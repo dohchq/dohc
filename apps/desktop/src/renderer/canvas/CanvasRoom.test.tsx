@@ -5,7 +5,8 @@ import { settingsWithAgent, testAgent } from "../../testing/agentSettings";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import type { CanvasContext } from "./types";
 import { deferred } from "../../testing/deferred";
-import { bridgeMock, channel, message, thread } from "../workbench/ChatsView.testHarness";
+import { bridgeMock, channel } from "../workbench/ChatsView.testHarness";
+import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -18,6 +19,8 @@ const nova = {
   }),
   source: "stored" as const,
 };
+let chat = inMemoryChat("home");
+const started = () => chat.calls("startChannelThread");
 const empty = { settings: DEFAULT_USER_SETTINGS, source: "default" as const };
 function start(id: string, settings: CanvasContext["settings"]) {
   initializeRoomAgent("home", channel({ id, type: "chat" }), settings, vi.fn());
@@ -62,9 +65,8 @@ const choose = async (trigger: RegExp, menuId: string, label: string) => {
 
 beforeEach(() => {
   localStorage.clear();
-  bridgeMock.onWorkspaceActivity.mockReturnValue(vi.fn());
-  bridgeMock.listChannelThreads.mockResolvedValue({ threads: [] });
-  bridgeMock.listChatMessages.mockResolvedValue({ messages: [] });
+  chat = inMemoryChat("home");
+  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port });
 });
 
 it("starts a new Room with the chosen agent, sends only on Enter, and never follows a replacement", async () => {
@@ -81,17 +83,13 @@ it("starts a new Room with the chosen agent, sends only on Enter, and never foll
   await screen.findByText(/Ask Jules/);
   expect(document.activeElement).toBe(input());
   expect(focus).toHaveBeenCalledOnce();
-  expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
-  bridgeMock.startChannelThread.mockResolvedValueOnce({
-    thread: thread(),
-    message: message({ body: "Take stock" }),
-  });
+  expect(started()).toEqual([]);
   write("Take stock");
   fireEvent.keyDown(input(), { key: "Enter" });
   await waitFor(() =>
-    expect(bridgeMock.startChannelThread).toHaveBeenCalledWith(
+    expect(started()).toEqual([
       expect.objectContaining({ targetAgentId: "first", body: "Take stock" }),
-    ),
+    ]),
   );
   view.rerender(
     room("Shop", {
@@ -107,7 +105,7 @@ it("keeps typing through setup, including a delayed settings read, without chang
   const view = render(room("Shop", null));
   write("Design my flyer");
   fireEvent.keyDown(input(), { key: "Enter" });
-  expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
+  expect(started()).toEqual([]);
   view.rerender(room("Shop", empty));
   expect(screen.getByRole("button", { name: "Set up an agent" })).toBeTruthy();
   view.rerender(room("Shop"));
@@ -170,14 +168,10 @@ it("keeps local conversations local after the first local message", async () => 
   start("Shop", empty);
   const view = render(room("Shop", empty));
   await screen.findByText(/Send a message/);
-  bridgeMock.startChannelThread.mockResolvedValueOnce({
-    thread: thread(),
-    message: message({ body: "One idea" }),
-  });
   write("One idea");
   fireEvent.keyDown(input(), { key: "Enter" });
-  await waitFor(() => expect(bridgeMock.startChannelThread).toHaveBeenCalledOnce());
-  expect(bridgeMock.startChannelThread.mock.calls[0]?.[0]).not.toHaveProperty("targetAgentId");
+  await waitFor(() => expect(started()).toHaveLength(1));
+  expect(started()[0]).not.toHaveProperty("targetAgentId");
   view.rerender(room("Shop"));
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
 });
@@ -223,11 +217,10 @@ it("preserves an existing Room's initial No agent, unsent text, agent and model"
   view.rerender(room("Shop"));
   await screen.findByText(/Ask Nova/);
   expect(input().value).toBe("Check stock");
-  const asked = deferred<unknown>();
-  bridgeMock.startChannelThread.mockReturnValueOnce(asked.promise);
+  const answer = chat.hold("startChannelThread");
   fireEvent.keyDown(input(), { key: "Enter" });
   await waitFor(() =>
-    expect(bridgeMock.startChannelThread).toHaveBeenCalledWith(
+    expect(started()).toEqual([
       expect.objectContaining({
         channelId: "Shop",
         body: "Check stock",
@@ -235,19 +228,17 @@ it("preserves an existing Room's initial No agent, unsent text, agent and model"
         targetAgentId: "default",
         agentModel: { tool: "claude", id: "opus" },
       }),
-    ),
+    ]),
   );
   view.rerender(room("Fair"));
-  await act(async () =>
-    asked.resolve({ thread: thread(), message: message({ body: "Check stock" }) }),
-  );
+  await act(async () => answer());
   expect(input().value).toBe("New opening time");
   expect(screen.queryByText("Check stock")).toBeNull();
 });
 
 it("offers one Add menu for copies, workspace files, polls and keyboard mentions", async () => {
   const importing = vi.fn(async () => ({ imported: ["Shop/picture.jpg"], skipped: 0 }));
-  vi.stubGlobal("dohcDesktop", { ...bridgeMock, importWorkspaceFiles: importing });
+  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port, importWorkspaceFiles: importing });
   render(room("Shop"));
   await screen.findByText(/Send a message or choose/);
   const add = async () => {
@@ -272,7 +263,7 @@ it("offers one Add menu for copies, workspace files, polls and keyboard mentions
   expect(screen.getByLabelText("Choice 1")).toBeTruthy();
   fireEvent.click((await add()).getByText("Remove poll"));
   expect(screen.queryByLabelText("Choice 1")).toBeNull();
-  expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
+  expect(started()).toEqual([]);
 });
 
 it("attaches a file to the draft where it was dropped even if the copy finishes later", async () => {
@@ -280,6 +271,7 @@ it("attaches a file to the draft where it was dropped even if the copy finishes 
   const importing = vi.fn(() => added.promise);
   vi.stubGlobal("dohcDesktop", {
     ...bridgeMock,
+    ...chat.port,
     importWorkspaceFiles: importing,
     getDroppedFilePaths: () => ["/desk/clip.mp4"],
   });
@@ -302,11 +294,10 @@ it("attaches a file to the draft where it was dropped even if the copy finishes 
 });
 
 it("keeps replies and the chosen agent with the room when switching", async () => {
-  bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
-  bridgeMock.listChatMessages.mockResolvedValue({ messages: [message({ body: "Opening" })] });
-  bridgeMock.sendChatMessage.mockResolvedValue({
-    message: message({ id: "second", body: "Agreed" }),
-  });
+  for (const id of ["Shop", "Fair"]) {
+    chat.addThread(`${id}-thread`, id);
+    chat.post(`${id}-thread`, "message-1", "Opening");
+  }
   const view = render(room("Shop"));
   await screen.findByText("Opening");
   await choose(/^Room agent/, "room-agents", "Nova");
@@ -323,47 +314,42 @@ it("keeps replies and the chosen agent with the room when switching", async () =
   expect(again.value).toBe("Agreed");
   fireEvent.keyDown(again, { key: "Enter" });
   await waitFor(() =>
-    expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith(
+    expect(chat.calls("sendChatMessage")).toEqual([
       expect.objectContaining({
         targetAgentId: "default",
         parentMessageId: "message-1",
         body: "Agreed",
       }),
-    ),
+    ]),
   );
 });
 
 it("uses an accessible canvas title for the busy agent and keeps Stop in the active room", async () => {
-  bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
-  bridgeMock.listChatMessages.mockResolvedValue({ messages: [message({ body: "Question" })] });
+  for (const id of ["Fair", "Weekend"]) {
+    chat.addThread(`${id}-thread`, id);
+    chat.post(`${id}-thread`, "question", "Question");
+  }
   const waiting = (roomFolder: string) => ({
     liveRunId: null,
     liveTriggerMessageId: null,
     pendingCount: 1,
     paused: false,
-    waiting: { name: "Nova", agentId: "default", triggerMessageIds: ["message-1"], roomFolder },
+    waiting: { name: "Nova", agentId: "default", triggerMessageIds: ["question"], roomFolder },
   });
-  bridgeMock.chatDispatchStateForThread.mockResolvedValue(waiting("shop-folder"));
+  chat.setDispatch(waiting("shop-folder"));
   const view = render(room("Fair"));
   await screen.findByText("Waiting for Nova to finish in Shop.");
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-  bridgeMock.chatDispatchStateForThread.mockResolvedValue(waiting("unavailable"));
+  chat.setDispatch(waiting("unavailable"));
   view.rerender(room("Weekend"));
   await screen.findByText("Waiting for Nova to finish its current run.");
   expect(screen.queryByText(/unavailable/)).toBeNull();
 });
 
 it("reads a previous conversation without posting or marking it read", async () => {
-  bridgeMock.listChatChannels.mockResolvedValue({
-    channels: [channel({ threadCount: 1 })],
-    fileThreads: [],
-  });
-  bridgeMock.listChannelThreads.mockImplementation(async ({ lane }) => ({
-    threads: lane === "chat" ? [thread()] : [],
-  }));
-  bridgeMock.listChatMessages.mockResolvedValue({
-    messages: [message({ body: "Last year's plan" })],
-  });
+  chat.addChannel("channel-1", { name: "general", threadCount: 1 });
+  chat.addThread("thread-1", "channel-1");
+  chat.post("thread-1", "message-1", "Last year's plan");
   render(
     <WorkspaceSessionProvider workspaceId="home">
       <EarlierChats workspaceId="home" report={vi.fn()} />
@@ -377,5 +363,5 @@ it("reads a previous conversation without posting or marking it read", async () 
   await screen.findByText(/Last year's plan/);
   expect(screen.getByRole("button", { name: "Copy transcript" })).toBeTruthy();
   expect(screen.queryByRole("textbox")).toBeNull();
-  expect(bridgeMock.markChatThreadRead).not.toHaveBeenCalled();
+  expect(chat.calls("markChatThreadRead")).toEqual([]);
 });

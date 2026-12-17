@@ -5,6 +5,7 @@ import type {
   ChatDecisionRecord,
   ChatDispatchStateForThreadResult,
   ChatMessageRecord,
+  DohcDesktopBridge,
   JoinedSharedChannelRow,
   ListChatChannelSharesResult,
   SendChatMessageResult,
@@ -13,7 +14,10 @@ import type {
 import type { ChatListPort } from "./chatList";
 import type { ChatThreadPort } from "./chatThreadView";
 
-type Port = ChatThreadPort & ChatListPort;
+// The Room also starts threads and follows the signed-in account.
+type Port = ChatThreadPort &
+  ChatListPort &
+  Pick<DohcDesktopBridge, "startChannelThread" | "onCloudSessionChanged">;
 type Method = keyof Port;
 
 interface Thread {
@@ -78,6 +82,26 @@ export function inMemoryChat(workspaceId = "workspace-a") {
     const found = threads.get(id);
     if (!found) throw new Error(`No thread ${id}.`);
     return found;
+  };
+  const addThread = (id: string, channelId: string, lane: "chat" | "posts") => {
+    at += 1;
+    threads.set(id, {
+      record: {
+        id,
+        title: id,
+        createdAtMs: at,
+        updatedAtMs: at,
+        channelId,
+        messageCount: 0,
+        lastReadSequence: 0,
+        unreadCount: 0,
+      },
+      lane,
+      revision: 0,
+      messages: [],
+      decisions: [],
+      attachments: [],
+    });
   };
   const owns = (input: { workspaceId: string }) => {
     if (input.workspaceId !== workspaceId) throw new Error(`No workspace ${input.workspaceId}.`);
@@ -220,6 +244,20 @@ export function inMemoryChat(workspaceId = "workspace-a") {
           ...failed,
         };
       }),
+    // A new thread in the channel, opened by the message sent.
+    startChannelThread: (input) =>
+      answer("startChannelThread", input, () => {
+        owns(input);
+        sent += 1;
+        const threadId = input.threadId ?? `thread-${sent}`;
+        addThread(threadId, input.channelId, input.lane ?? "chat");
+        const message = save(threadId, input.messageId ?? `sent-${sent}`, input.body);
+        return {
+          thread: { ...thread(threadId).record },
+          message: { ...message },
+          viewerAuthorId: "viewer",
+        };
+      }),
     resolveChatDecision: (input) =>
       answer("resolveChatDecision", input, () => {
         owns(input);
@@ -236,6 +274,8 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
+    // The signed-in account never changes here.
+    onCloudSessionChanged: () => () => {},
     listChatChannels: (input) =>
       answer("listChatChannels", input, () => {
         owns(input);
@@ -268,24 +308,7 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       calls.filter((call) => call.method === method).map((call) => call.input),
     // A thread in a channel's chat lane, or among an agent DM's earlier posts.
     addThread(id: string, channelId: string, lane: "chat" | "posts" = "chat") {
-      at += 1;
-      threads.set(id, {
-        record: {
-          id,
-          title: id,
-          createdAtMs: at,
-          updatedAtMs: at,
-          channelId,
-          messageCount: 0,
-          lastReadSequence: 0,
-          unreadCount: 0,
-        },
-        lane,
-        revision: 0,
-        messages: [],
-        decisions: [],
-        attachments: [],
-      });
+      addThread(id, channelId, lane);
     },
     // A message saved in a thread, unread until marked.
     post(threadId: string, id: string, body = id): ChatMessageRecord {

@@ -18,6 +18,7 @@ import {
   NOW,
   thread,
 } from "./ChatsView.testHarness";
+import { inMemoryChat } from "./chatThreadView.testHarness";
 import { ReactionStoreProvider } from "./reactionStore";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { PendingSendsProvider } from "./pendingSends";
@@ -123,8 +124,10 @@ it("shows the line over the composer of an agent's own chat, for its conversatio
 });
 
 it("shows the line over the composer of a Room's conversation", async () => {
-  bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
-  bridgeMock.listChatMessages.mockResolvedValue({ messages: [message({ body: "Old message" })] });
+  const chat = inMemoryChat("workspace-a");
+  chat.addThread("thread-1", "channel-1");
+  chat.post("thread-1", "message-1", "Old message");
+  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port });
   render(lane("channel"));
   await screen.findByText("Old message");
   push([line("thread-1", "in-line")]);
