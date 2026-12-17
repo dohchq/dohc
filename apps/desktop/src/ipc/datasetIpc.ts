@@ -1554,7 +1554,7 @@ export function createDatasetHandler<
               operationSource: generated.operationSource,
             });
             // Avoid writing draft revision files for a change that would stop pending deliveries.
-            // Local forms stay strict (datasetRevisionsPreserveAccess without generatedSources requires unchanged schema & operations).
+            // Local forms allow non-breaking generated edits and refuse only breaking changes.
             // The local host checks again at approval in case a link opens during review.
             if (!shared && !datasetRevisionsPreserveAccess(approved.revision, expected)) {
               const place = await dependencies.collectionPlace?.(
@@ -1564,7 +1564,12 @@ export function createDatasetHandler<
               );
               current();
               if (place?.kind === "here") {
-                const refusal = (await localHost()).intakes.changeRefusal(input.datasetId);
+                const refusal = (await localHost()).intakes.changeRefusal(
+                  input.datasetId,
+                  expected,
+                  generated.schemaSql,
+                  generated.operationSource,
+                );
                 if (refusal) throw new FieldChangeRefusalError(refusal);
               }
             }

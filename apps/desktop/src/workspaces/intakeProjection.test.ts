@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import {
@@ -11,8 +12,10 @@ import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
 import { generateDatasetFormSources } from "./datasetFormGenerator";
 import { generateDatasetSources } from "./datasetGenerator";
 import {
+  buildIntakeMigrationSql,
   INTAKE_APP_ROOT,
   INTAKE_DELETE_OPERATION,
+  INTAKE_NOT_EMPTY_MARKER,
   INTAKE_READ_OPERATION,
   prepareIntake,
 } from "./intakeProjection";
@@ -431,10 +434,32 @@ describe("preparing a form to take entries from a link", () => {
     ],
     ["sign-in", (f) => f.editManifest((manifest) => (manifest.signIn = true)), /one list/],
     [
-      "a field other than text",
-      (f) =>
-        f.editManifest((manifest) => manifest.dataset.createFields[0]!.fieldIds.push(PRIORITY)),
-      /Priority can't be filled from a link/,
+      "an attachment field",
+      (f) => {
+        const nextDef = structuredClone(f.revision.definition);
+        const fileFieldId = id(20);
+        nextDef.tables[0]!.fields.push({
+          fieldId: fileFieldId,
+          name: "Photo",
+          sqlColumn: "photo",
+          type: "attachment",
+          required: false,
+          unique: false,
+        });
+        nextDef.operations[0]!.fieldIds.push(fileFieldId);
+        const regenerated = generateDatasetSources(nextDef);
+        const schemaSql = regenerated.files[regenerated.definition.schemaPath]!;
+        const operationSource = regenerated.files[regenerated.definition.operationsPath]!;
+        const rev = describeDatasetRevision({
+          definition: regenerated.definition,
+          revision: 1,
+          schemaSql,
+          operationSource,
+        });
+        f.state.artifacts = { revision: rev, schemaSql, operationSource, active: true };
+        f.editManifest((manifest) => manifest.dataset.createFields[0]!.fieldIds.push(fileFieldId));
+      },
+      /Photo can't be filled from a link/,
     ],
     [
       "a required field left out",
@@ -485,4 +510,191 @@ describe("preparing a form to take entries from a link", () => {
       await expect(fixture().prepare(deploymentId)).rejects.toThrow(/new random ID/);
     },
   );
+
+  it("projects scalar, choice, and defaulted fields and advances remote revision only on schema edits", async () => {
+    const [QTY, AGREE, DUE, SITE, TAGS] = [21, 22, 23, 24, 25].map(id) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    const rich = structuredClone(definition);
+    rich.tables[0]!.fields.push(
+      {
+        fieldId: QTY,
+        name: "Quantity",
+        sqlColumn: "quantity",
+        type: "number",
+        required: false,
+        unique: false,
+        default: 1,
+      },
+      {
+        fieldId: AGREE,
+        name: "Newsletter",
+        sqlColumn: "newsletter",
+        type: "checkbox",
+        required: false,
+        unique: false,
+        default: false,
+      },
+      {
+        fieldId: DUE,
+        name: "Due date",
+        sqlColumn: "due_date",
+        type: "date",
+        required: false,
+        unique: false,
+      },
+      {
+        fieldId: SITE,
+        name: "Website",
+        sqlColumn: "website",
+        type: "url",
+        required: false,
+        unique: false,
+      },
+      {
+        fieldId: TAGS,
+        name: "Tags",
+        sqlColumn: "tags",
+        type: "multi-select",
+        required: false,
+        unique: false,
+        options: ["Urgent", "VIP"],
+      },
+    );
+    rich.operations[0]!.fieldIds.push(QTY, AGREE, DUE, SITE, TAGS);
+    const f = fixture(rich);
+    f.editManifest((manifest) =>
+      manifest.dataset.createFields[0]!.fieldIds.push(PRIORITY, QTY, AGREE, DUE, SITE, TAGS),
+    );
+    const deploymentId = randomUUID();
+    const first = await f.prepare(deploymentId);
+    expect(first.fields).toEqual([
+      { fieldId: NAME, name: "Name", required: true, type: "text" },
+      { fieldId: REQUEST, name: "Request", required: true, type: "text" },
+      {
+        fieldId: PRIORITY,
+        name: "Priority",
+        required: false,
+        type: "select",
+        options: ["Low", "High"],
+      },
+      { fieldId: QTY, name: "Quantity", required: false, type: "number", hasDefault: true },
+      { fieldId: AGREE, name: "Newsletter", required: false, type: "checkbox", hasDefault: true },
+      { fieldId: DUE, name: "Due date", required: false, type: "date" },
+      { fieldId: SITE, name: "Website", required: false, type: "url" },
+      {
+        fieldId: TAGS,
+        name: "Tags",
+        required: false,
+        type: "multi-select",
+        options: ["Urgent", "VIP"],
+      },
+    ]);
+    // Frontend-only update keeps remote revision 1.
+    f.sources.set(
+      `${appRoot}/frontend.js`,
+      `${f.sources.get(`${appRoot}/frontend.js`)}\n// v2 copy\n`,
+    );
+    const updateWorkspaceId = randomUUID();
+    const frontendOnly = await prepareIntake(
+      {
+        workspaceId: updateWorkspaceId,
+        appRoot,
+        deploymentId,
+        previousRemote: {
+          revision: first.projection.revision.revision,
+          revisionSha256: first.projection.revision.revisionSha256,
+        },
+      },
+      {
+        deferredWrites: [],
+        adapter: sourceCaptureAdapter(f.sources, { workspaceId: updateWorkspaceId }),
+        signal: new AbortController().signal,
+        assertCurrent() {},
+        compile: f.compile,
+        host: { approvedArtifacts: () => f.state.artifacts } as unknown as Pick<
+          LocalDatasetHost,
+          "approvedArtifacts"
+        >,
+      },
+    );
+    expect(frontendOnly.projection.revision.revision).toBe(1);
+    expect(frontendOnly.projection.revision.revisionSha256).toBe(
+      first.projection.revision.revisionSha256,
+    );
+
+    // Schema update (dropping Tags from form) advances remote revision to 2.
+    f.editManifest((manifest) => {
+      manifest.dataset.createFields[0]!.fieldIds =
+        manifest.dataset.createFields[0]!.fieldIds.filter((fieldId) => fieldId !== TAGS);
+    });
+    const schemaChanged = await prepareIntake(
+      {
+        workspaceId: updateWorkspaceId,
+        appRoot,
+        deploymentId,
+        previousRemote: {
+          revision: first.projection.revision.revision,
+          revisionSha256: first.projection.revision.revisionSha256,
+        },
+      },
+      {
+        deferredWrites: [],
+        adapter: sourceCaptureAdapter(f.sources, { workspaceId: updateWorkspaceId }),
+        signal: new AbortController().signal,
+        assertCurrent() {},
+        compile: f.compile,
+        host: { approvedArtifacts: () => f.state.artifacts } as unknown as Pick<
+          LocalDatasetHost,
+          "approvedArtifacts"
+        >,
+      },
+    );
+    expect(schemaChanged.projection.revision.revision).toBe(2);
+    expect(schemaChanged.projection.revision.revisionSha256).not.toBe(
+      first.projection.revision.revisionSha256,
+    );
+  });
+
+  it("buildIntakeMigrationSql replaces the table when empty and aborts cleanly when rows remain", () => {
+    const v1Sql = `CREATE TABLE "entries" ("id" TEXT PRIMARY KEY NOT NULL, "f1" TEXT NOT NULL) STRICT;`;
+    const v2Sql = `CREATE TABLE "entries" ("id" TEXT PRIMARY KEY NOT NULL, "f1" TEXT NOT NULL, "f2" INTEGER) STRICT;`;
+    const migrationSql = buildIntakeMigrationSql(v2Sql, "entries");
+
+    // 1. Empty table -> migration succeeds cleanly and leaves zero transient tables or triggers.
+    const emptyDb = new DatabaseSync(":memory:");
+    try {
+      emptyDb.exec(v1Sql);
+      emptyDb.exec("BEGIN IMMEDIATE;");
+      emptyDb.exec(migrationSql);
+      emptyDb.exec("COMMIT;");
+      const objects = emptyDb
+        .prepare("SELECT type, name FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name")
+        .all();
+      expect(objects).toEqual([{ type: "table", name: "entries" }]);
+      const cols = emptyDb.prepare('PRAGMA table_info("entries")').all() as Array<{ name: string }>;
+      expect(cols.map((c) => c.name)).toEqual(["id", "f1", "f2"]);
+    } finally {
+      emptyDb.close();
+    }
+
+    // 2. Non-empty table -> aborts with INTAKE_NOT_EMPTY_MARKER and keeps the existing row intact on rollback.
+    const busyDb = new DatabaseSync(":memory:");
+    try {
+      busyDb.exec(v1Sql);
+      busyDb.prepare('INSERT INTO "entries" ("id", "f1") VALUES (?, ?)').run("r1", "Ada");
+      busyDb.exec("BEGIN IMMEDIATE;");
+      expect(() => busyDb.exec(migrationSql)).toThrow(new RegExp(INTAKE_NOT_EMPTY_MARKER));
+      busyDb.exec("ROLLBACK;");
+      expect(busyDb.prepare('SELECT "id", "f1" FROM "entries"').all()).toEqual([
+        { id: "r1", f1: "Ada" },
+      ]);
+    } finally {
+      busyDb.close();
+    }
+  });
 });

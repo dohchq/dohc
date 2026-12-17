@@ -30,9 +30,18 @@ export function intakeAllows(route: SyncRelayRoute): boolean {
     case "link-app-publication":
       return true;
     case "owner-app-publication":
-      return route.action === "publish";
+      return route.action === "publish" || route.action === "reactivate";
     case "dataset":
-      return !route.named && (route.action === "activate" || route.action === "invoke");
+      return (
+        !route.named &&
+        (route.action === "activate" ||
+          route.action === "invoke" ||
+          route.action === "describe" ||
+          route.action === "artifacts" ||
+          route.action === "prepare-migration" ||
+          route.action === "approve-migration" ||
+          route.action === "discard-migration")
+      );
     case "app-backend":
       return route.workspaceId === undefined
         ? route.action === "invoke" || route.action === "attempt"
@@ -70,19 +79,45 @@ export function intakeWorkspaceOf(
   );
 }
 
+export const INTAKE_ALLOWED_FIELD_TYPES = new Set([
+  "text",
+  "number",
+  "checkbox",
+  "date",
+  "url",
+  "select",
+  "multi-select",
+]);
+
 /**
- * Whether a revision is the intake's pinned one: generated operations, one
- * link create of text fields, and owner reads and deletes.
+ * Whether a revision is valid for this intake deployment: generated operations,
+ * a single table with scalar/choice fields, one link create without row rules,
+ * and owner reads and deletes.
  */
-export function isIntakeRevision(pin: IntakePin, revision: DatasetRevision): boolean {
-  if (revision.datasetId !== pin.datasetId || revision.revisionSha256 !== pin.revisionSha256)
+export function isIntakeRevision(
+  pin: IntakePin,
+  revision: DatasetRevision,
+  options?: { allowRevisionAdvance?: boolean },
+): boolean {
+  if (
+    revision.datasetId !== pin.datasetId ||
+    (!options?.allowRevisionAdvance && revision.revisionSha256 !== pin.revisionSha256)
+  )
     return false;
   // Never the host's cached verdict: this revision isn't approved yet.
   if (!hasGeneratedDatasetRevision(revision)) return false;
   const { tables, operations } = revision.definition;
   const [table] = tables;
   if (!table || tables.length !== 1) return false;
-  const text = new Set(table.fields.filter((f) => f.type === "text").map((f) => f.fieldId));
+  const primary = table.fields.find((f) => "sqlColumn" in f && f.sqlColumn === table.primaryKey);
+  if (!primary || primary.type !== "text") return false;
+  const collectable = new Set<string>();
+  for (const field of table.fields) {
+    if (!INTAKE_ALLOWED_FIELD_TYPES.has(field.type)) return false;
+    if ("sqlColumn" in field && field.sqlColumn !== table.primaryKey && !field.unique) {
+      collectable.add(field.fieldId);
+    }
+  }
   const [create, ...others] = [...operations].sort(
     (a, b) => Number(a.access === "owner") - Number(b.access === "owner"),
   );
@@ -90,8 +125,10 @@ export function isIntakeRevision(pin: IntakePin, revision: DatasetRevision): boo
     create?.kind === "create" &&
     create.access === "link" &&
     create.tableId === table.tableId &&
+    !create.rowFilter &&
+    !create.rowStamp &&
     create.fieldIds.length > 0 &&
-    create.fieldIds.every((fieldId) => text.has(fieldId)) &&
+    create.fieldIds.every((fieldId) => collectable.has(fieldId)) &&
     others.every((op) => op.access === "owner" && (op.kind === "read" || op.kind === "delete"))
   );
 }

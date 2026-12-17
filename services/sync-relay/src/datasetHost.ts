@@ -173,7 +173,25 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   const transaction = <T>(run: () => T): T => storage.tx(run);
   // A deferred read takes no write lock and stamps nothing; the journal refuses a read that writes.
   const readTransaction = <T>(run: () => T): T => storage.readShareTx(run);
-  const journal = createDatasetJournal({ db: storage.db, transaction, readTransaction, nowMs });
+  const rawJournal = createDatasetJournal({ db: storage.db, transaction, readTransaction, nowMs });
+  const journal: typeof rawJournal = {
+    ...rawJournal,
+    transitionCheckpoint(input) {
+      const pin = storage.workspaces.intake(input.expected.workspaceId);
+      if (!pin) return rawJournal.transitionCheckpoint(input);
+      return rawJournal.transitionCheckpoint({
+        ...input,
+        account(allocation) {
+          input.account?.(allocation);
+          storage.db
+            .prepare(
+              "UPDATE sync_relay_intake_scopes SET revision_sha256 = ? WHERE workspace_id = ? AND dataset_id = ?",
+            )
+            .run(input.approvedRevisionHash, input.expected.workspaceId, input.expected.datasetId);
+        },
+      });
+    },
+  };
   storage.tx(() =>
     storage.db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_dataset_usage (
     workspace_id TEXT NOT NULL, dataset_id TEXT NOT NULL, storage_bytes INTEGER NOT NULL CHECK(storage_bytes>=0),
@@ -1355,6 +1373,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       resolveAuthority,
       resolveGovernor: governor,
       compileOperations: options.compileOperations,
+      isIntakeScope: (scope) => Boolean(storage.workspaces.intake(scope.workspaceId)),
       persistentRuntime: options.runtime,
       recovery: {
         directory: async () => recoveryDirectory,
@@ -2081,6 +2100,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             )
               throw notFound();
           },
+          { includePriorCommitted: Boolean(storage.workspaces.intake(workspaceId)) },
         );
       },
       /**

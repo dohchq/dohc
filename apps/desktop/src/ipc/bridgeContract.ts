@@ -4241,11 +4241,19 @@ export type BrowserViewEvent = z.infer<typeof BrowserViewEvent>;
 // A window opens, themes and closes apps only in the workspace open in it.
 const intakeHome = { workspaceId: WORKSPACE_ID };
 const intakeDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const intakeField = z.strictObject({
+  fieldId: z.string(),
+  name: z.string(),
+  required: z.boolean(),
+  type: z.enum(["text", "number", "checkbox", "date", "url", "select", "multi-select"]).optional(),
+  options: z.array(z.string()).optional(),
+  hasDefault: z.boolean().optional(),
+});
 const intakeReview = z.strictObject({
   appRoot: SAFE_RELATIVE_PATH,
   listName: z.string(),
   action: z.string(),
-  fields: z.array(z.strictObject({ fieldId: z.string(), name: z.string(), required: z.boolean() })),
+  fields: z.array(intakeField),
   files: z.array(z.string()),
 });
 export const IntakeRequest = z.discriminatedUnion("action", [
@@ -4262,6 +4270,7 @@ export const IntakeResult = z.strictObject({
   items: z.array(
     intakeReview.extend({
       deploymentId: z.uuid(),
+      digest: intakeDigest,
       serverUrl: z.string(),
       accountMatches: z.boolean(),
       phase: z.enum(["starting", "live", "draining"]),

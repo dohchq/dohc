@@ -16,7 +16,7 @@ import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-aut
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { ClosedAppBuild } from "./closedAppCompiler";
 import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
-import { intakeColumns } from "./localIntakes";
+import { intakeColumns, type IntakeFieldType, type IntakeRecord } from "./localIntakes";
 import { generateDatasetSources } from "./datasetGenerator";
 import type { LocalDatasetHost } from "./localDatasetHost";
 import {
@@ -38,7 +38,7 @@ export interface PreparedIntake {
   /** The local list and create action that accepted entries are delivered to. */
   local: AppDatasetBinding;
   listName: string;
-  fields: Array<{ fieldId: string; name: string; required: boolean }>;
+  fields: IntakeRecord["fields"];
   /** The create action's label. */
   action: string;
   /** A new, empty generated list on the relay. Its ID is the deployment's. */
@@ -58,14 +58,39 @@ function derivedId(deploymentId: string, role: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+export const INTAKE_NOT_EMPTY_MARKER = "intake_not_empty: ";
+
+/**
+ * Migration SQL that replaces the relay's intake table only when zero
+ * undelivered submissions remain, so a concurrent visitor submission never gets
+ * dropped during an in-place form schema update.
+ */
+export function buildIntakeMigrationSql(nextSchemaSql: string, currentTableSqlName = "entries") {
+  const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+  const guard = "migration_00000000000000000000000000000001";
+  return [
+    `CREATE TABLE ${quote(guard)} (n INTEGER);`,
+    `CREATE TRIGGER ${quote(`${guard}_check`)} BEFORE INSERT ON ${quote(guard)} BEGIN SELECT RAISE(ABORT, '${INTAKE_NOT_EMPTY_MARKER}Pending submissions arrived before updating the form.'); END;`,
+    `INSERT INTO ${quote(guard)} SELECT 1 FROM ${quote(currentTableSqlName)} LIMIT 1;`,
+    `DROP TABLE ${quote(guard)};`,
+    `DROP TABLE ${quote(currentTableSqlName)};`,
+    nextSchemaSql,
+  ].join("\n");
+}
+
 /**
  * Prepares a generated form for a link that takes entries while this computer is off.
  * The form compiles from main under INTAKE_APP_ROOT without app.publish.json, and writes
- * only to a new list on the relay with the form's text fields. Nothing else in the home,
+ * only to a new or updated list on the relay with the form's fields. Nothing else in the home,
  * including the local list's records, rules and paths, goes into the result.
  */
 export async function prepareIntake(
-  input: { workspaceId: string; appRoot: string; deploymentId: string },
+  input: {
+    workspaceId: string;
+    appRoot: string;
+    deploymentId: string;
+    previousRemote?: { revision: number; revisionSha256: string };
+  },
   deps: AppPublicationPreparationDependencies & {
     host: Pick<LocalDatasetHost, "approvedArtifacts">;
   },
@@ -166,9 +191,11 @@ export async function prepareIntake(
             fieldId: field.fieldId,
             name: field.name,
             sqlColumn: `f${index + 1}`,
-            type: "text" as const,
+            type: field.type as IntakeFieldType,
             required: field.required,
             unique: false,
+            ...(field.options ? { options: [...field.options] } : {}),
+            ...(Object.hasOwn(field, "default") ? { default: field.default } : {}),
           })),
         ],
       },
@@ -194,12 +221,21 @@ export async function prepareIntake(
   const generated = generateDatasetSources(draft);
   const schemaSql = generated.files[generated.definition.schemaPath]!;
   const operationSource = generated.files[generated.definition.operationsPath]!;
-  const projected = describeDatasetRevision({
+  const baseRevision = input.previousRemote?.revision ?? 1;
+  let projected = describeDatasetRevision({
     definition: generated.definition,
-    revision: 1,
+    revision: baseRevision,
     schemaSql,
     operationSource,
   });
+  if (input.previousRemote && projected.revisionSha256 !== input.previousRemote.revisionSha256) {
+    projected = describeDatasetRevision({
+      definition: generated.definition,
+      revision: baseRevision + 1,
+      schemaSql,
+      operationSource,
+    });
+  }
 
   const candidate = parseAppPublicationCandidate(
     {
@@ -229,7 +265,14 @@ export async function prepareIntake(
     files: prepared.files,
     local,
     listName: revision.definition.name,
-    fields: selected.map(({ fieldId, name, required }) => ({ fieldId, name, required })),
+    fields: selected.map((field) => ({
+      fieldId: field.fieldId,
+      name: field.name,
+      required: field.required,
+      type: field.type as IntakeFieldType,
+      ...(field.options ? { options: [...field.options] } : {}),
+      ...(Object.hasOwn(field, "default") ? { hasDefault: true } : {}),
+    })),
     action: operation.label,
     projection: { revision: projected, schemaSql, operationSource },
     readId,

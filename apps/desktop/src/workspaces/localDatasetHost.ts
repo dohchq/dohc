@@ -14,7 +14,6 @@ import {
   parseAppBackendFile,
 } from "@dohc/security-contract/app-backend";
 import {
-  datasetRevisionsPreserveAccess,
   parseDatasetDefinition,
   parseDatasetRevision,
   type DatasetDefinition,
@@ -125,6 +124,7 @@ import {
 import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { DatasetPermissionsPage } from "@dohc/cli/dataset";
 import {
+  advanceIntakeLocalBinding,
   assertIntakeSuccessor,
   createIntakeStore,
   INTAKE_LIMITS,
@@ -132,10 +132,12 @@ import {
   intakeAppId,
   intakeColumns,
   intakeInput,
+  intakeLocalCompatibilityRefusal,
   intakeOperationId,
   intakePrincipal,
   intakeRetryKey,
   parseIntakeRecord,
+  type IntakeFieldValue,
   type IntakeRecord,
 } from "./localIntakes";
 
@@ -629,21 +631,44 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       "SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? LIMIT 1",
     );
     const intakes = createIntakeStore(db, workspaceId);
-    const intakeFor = (datasetId: string) =>
-      intakes.list().find((entry) => entry.local.datasetId === datasetId);
-    function changeRefusal(datasetId: string) {
-      const record = intakeFor(datasetId);
-      if (!record) return null;
+    const intakesFor = (datasetId: string) =>
+      intakes.list().filter((entry) => entry.local.datasetId === datasetId);
+    function changeRefusal(
+      datasetId: string,
+      nextRevision?: DatasetRevision,
+      nextSchemaSql?: string,
+      nextOperationSource?: string,
+    ) {
+      const linked = intakesFor(datasetId);
+      if (!linked.length) return null;
+      if (nextRevision && nextSchemaSql !== undefined) {
+        for (const record of linked) {
+          const refusal = intakeLocalCompatibilityRefusal(
+            record,
+            nextRevision,
+            nextSchemaSql,
+            nextOperationSource,
+          );
+          if (refusal) return refusal;
+        }
+        return null;
+      }
+      const record = linked[0]!;
       return record.phase === "draining"
         ? `Wait for submissions from ${record.appRoot} to arrive.`
         : `End the link for ${record.appRoot} in Settings → Published apps and wait for all submissions to arrive.`;
     }
-    function assertCanChange(datasetId: string) {
-      const refusal = changeRefusal(datasetId);
+    function assertCanChange(
+      datasetId: string,
+      nextRevision?: DatasetRevision,
+      nextSchemaSql?: string,
+      nextOperationSource?: string,
+    ) {
+      const refusal = changeRefusal(datasetId, nextRevision, nextSchemaSql, nextOperationSource);
       if (refusal)
         throw new JournalError(
           "conflict",
-          `${refusal} If this list is archived, restore it first.`,
+          nextRevision ? refusal : `${refusal} If this list is archived, restore it first.`,
         );
     }
     const changeListeners = new Set<(datasetId: string | null) => void>();
@@ -701,18 +726,42 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     const journal: typeof rawJournal = {
       ...rawJournal,
       transitionCheckpoint(input) {
-        // An accepted submission can still be on the server. Keep the exact same
-        // access that delivery and its durable retry receipt require, including after End link.
-        const record = intakeFor(input.expected.datasetId);
-        if (record) {
-          const current = resolveCompatibleDatasetRevision(db, input.expected, record.local);
+        // An accepted submission can still be on the server. Allow non-breaking
+        // schema edits and atomically advance each linked intake's local binding
+        // inside the migration transaction; refuse only breaking changes.
+        const linked = intakesFor(input.expected.datasetId);
+        if (linked.length) {
           const next = parseDatasetRevision(JSON.parse(input.definitionJson));
-          // Local forms stay strict: datasetRevisionsPreserveAccess without generatedSources requires unchanged schema & operations.
-          if (
-            !datasetRevisionsPreserveAccess(current, next) ||
-            rawJournal.head(input.expected, input.authorize).source !== input.source
-          )
-            assertCanChange(input.expected.datasetId);
+          assertCanChange(input.expected.datasetId, next, input.schemaSql);
+          return rawJournal.transitionCheckpoint({
+            ...input,
+            account(allocation) {
+              input.account?.(allocation);
+              for (const record of linked) {
+                const updated = advanceIntakeLocalBinding(record, next);
+                charge(null, intakes.put(updated));
+                const appId = intakeAppId(record.deploymentId);
+                const existingBinding = db
+                  .prepare(
+                    "SELECT binding_json FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+                  )
+                  .get(workspaceId, input.expected.datasetId, appId) as
+                  | { binding_json: string }
+                  | undefined;
+                if (existingBinding) {
+                  const nextBindingJson = JSON.stringify(updated.local);
+                  charge(
+                    input.expected.datasetId,
+                    Buffer.byteLength(nextBindingJson, "utf8") -
+                      Buffer.byteLength(existingBinding.binding_json, "utf8"),
+                  );
+                  db.prepare(
+                    "UPDATE dohc_dataset_bindings SET binding_json=? WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+                  ).run(nextBindingJson, workspaceId, input.expected.datasetId, appId);
+                }
+              }
+            },
+          });
         }
         return rawJournal.transitionCheckpoint(input);
       },
@@ -1646,10 +1695,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         signal?: AbortSignal;
       }) {
         return tracked(() =>
-          trackDatasetOperation(input.datasetId, () => {
-            assertCanChange(input.datasetId);
-            return transfers.transfer({ ...input, signal: signal(input.signal) });
-          }),
+          trackDatasetOperation(input.datasetId, () =>
+            transfers.transfer({ ...input, signal: signal(input.signal) }),
+          ),
         ).then(changed);
       },
       withExclusiveDatasets<T>(
@@ -2018,11 +2066,21 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             { datasetId } = record.local,
             appId = intakeAppId(record.deploymentId);
           const previous = intakes.get(record.deploymentId);
-          const put = () => charge(null, intakes.put(record));
           if (previous) {
-            assertIntakeSuccessor(previous, record);
-            // Ending a link only records that it ended. The list may have changed, moved or been archived since.
-            if (record.phase === "draining") return transaction(put);
+            // Ending a link only records that it ended. A non-breaking local migration may have
+            // advanced `previous.local` while the relay revoke was in flight.
+            const next =
+              record.phase === "draining" && record.local.revision < previous.local.revision
+                ? {
+                    ...record,
+                    local: previous.local,
+                    listName: previous.listName,
+                    fields: previous.fields,
+                  }
+                : record;
+            assertIntakeSuccessor(previous, next);
+            if (next.phase === "draining")
+              return transaction(() => charge(null, intakes.put(next)));
           } else {
             const count = intakes.count();
             if (count >= INTAKE_LIMITS.links)
@@ -2036,6 +2094,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             )
               throw new Error("This link id is already in use. Publish the app again.");
           }
+          const put = () => charge(null, intakes.put(record));
           intakeHere(datasetId);
           assertDatasetWritable(datasetId);
           intakeColumns(
@@ -2089,7 +2148,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         deliver(input: {
           deploymentId: string;
           rowId: string;
-          values: Record<string, string | null>;
+          values: Record<string, IntakeFieldValue>;
           signal: AbortSignal;
           assertCurrent(): void;
         }): Promise<void> {
@@ -2112,17 +2171,68 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                 assertCurrent: input.assertCurrent,
               });
               intakeContexts.add(context);
-              await host.invoke(context, {
-                workspaceId,
-                datasetId,
-                revision,
-                revisionSha256,
-                operationId: intakeOperationId(record),
-                input: body,
-                idempotencyKey: intakeRetryKey(record.deploymentId, input.rowId),
-                access: { kind: "app", appId: intakeAppId(record.deploymentId) },
-                signal: signal(input.signal),
-              });
+              const operationId = intakeOperationId(record);
+              const idempotencyKey = intakeRetryKey(record.deploymentId, input.rowId);
+              const access = { kind: "app" as const, appId: intakeAppId(record.deploymentId) };
+              try {
+                await host.invoke(context, {
+                  workspaceId,
+                  datasetId,
+                  revision,
+                  revisionSha256,
+                  operationId,
+                  input: body,
+                  idempotencyKey,
+                  access,
+                  signal: signal(input.signal),
+                });
+              } catch (error) {
+                // If a non-breaking local migration advanced `record.local` between local commit
+                // and relay ack, replay cleanly when a durable receipt matches an earlier approved
+                // revision with the exact same operation and input.
+                if (
+                  error instanceof JournalError &&
+                  error.code === "conflict" &&
+                  error.message.includes("retry key")
+                ) {
+                  input.assertCurrent();
+                  const callerKey = digest(
+                    JSON.stringify([intakePrincipal(workspaceId, record.deploymentId), access]),
+                  );
+                  const receipt = db
+                    .prepare(
+                      "SELECT payload_sha256 FROM dohc_dataset_receipts WHERE workspace_id=? AND dataset_id=? AND caller_key=? AND idempotency_key=?",
+                    )
+                    .get(workspaceId, datasetId, callerKey, idempotencyKey) as
+                    | { payload_sha256: string }
+                    | undefined;
+                  if (receipt) {
+                    const historyRows = db
+                      .prepare(
+                        "SELECT revision_json FROM dohc_dataset_catalog_history WHERE workspace_id=? AND dataset_id=?",
+                      )
+                      .all(workspaceId, datasetId) as Array<{ revision_json: string }>;
+                    const matchedEarlier = historyRows.some((row) => {
+                      const prev = parseDatasetRevision(JSON.parse(row.revision_json));
+                      let prevBody: Record<string, unknown>;
+                      try {
+                        prevBody = intakeInput(
+                          advanceIntakeLocalBinding(record, prev),
+                          input.values,
+                        );
+                      } catch {
+                        return false;
+                      }
+                      return (
+                        digest(JSON.stringify([prev.revisionSha256, operationId, prevBody])) ===
+                        receipt.payload_sha256
+                      );
+                    });
+                    if (matchedEarlier) return;
+                  }
+                }
+                throw error;
+              }
             });
           });
         },

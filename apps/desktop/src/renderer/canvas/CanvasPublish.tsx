@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, Globe, LockKeyhole } from "lucide-react";
 import type { WorkspaceSummary } from "../../ipc/bridgeContract";
 import { appLinkUrl } from "../appReviewCollectionContext";
@@ -18,27 +18,31 @@ function useSessionRefresh(retry?: () => Promise<void>) {
   }, [retry]);
 }
 
-// One receiver for the home. A committed row refreshes every placement through the existing list subscription.
+// One receiver for the home. On unsynced homes it polls while form links exist; on synced homes
+// it checks once and polls only if pre-sync local form links still remain to deliver or drain.
 export function useIntakeDelivery({
   workspaceId,
   sync,
 }: Pick<WorkspaceSummary, "workspaceId" | "sync">) {
-  const enabled = !sync;
+  const enabled = sync !== "paused";
   const query = useWorkspaceQuery(useWorkspaceSession(), {
-    key: `form-delivery:${enabled}`,
+    key: `form-delivery:${sync ?? "local"}`,
     manual: !enabled,
     load: () => bridge().publishIntake({ workspaceId, action: "receive" }),
   });
   const { value, error, pending, retry } = query;
   useEffect(() => {
-    if (!enabled || pending || (!error && !value?.items.length)) return;
+    if (!enabled || pending) return;
+    if (!error && !value?.items.length) return;
     const timer = setTimeout(
       retry,
       error || value?.items.some((item) => item.problem) ? 30_000 : 3_000,
     );
     return () => clearTimeout(timer);
   }, [enabled, value, error, pending, retry]);
-  useSessionRefresh(enabled ? retry : undefined);
+  const refreshOnSession =
+    enabled && (sync !== "on" || Boolean(error) || Boolean(value?.items.length));
+  useSessionRefresh(refreshOnSession ? retry : undefined);
   return enabled ? query : null;
 }
 
@@ -68,14 +72,30 @@ export function IntakeDeliveryMonitor({
 const reason = (error: unknown) =>
   error instanceof Error ? error.message : "Couldn’t check the form. Try again.";
 
+const FIELD_TYPE_LABELS: Record<string, string> = {
+  number: "Number",
+  checkbox: "Checkbox",
+  date: "Date",
+  url: "URL",
+  select: "Choice",
+  "multi-select": "Multi-choice",
+};
+
+const needsSyncGuidance = (message: string) =>
+  /only add records|can't be filled|numbers its records|custom rules|sign-in/i.test(message);
+
 export function CanvasPublish({
   workspaceId,
   appRoot,
   receive,
+  onOpenSync,
+  syncedHome = false,
 }: {
   workspaceId: string;
   appRoot?: string;
   receive: () => Promise<void>;
+  onOpenSync?: () => void;
+  syncedHome?: boolean;
 }) {
   const [selected, select] = useState(appRoot);
   const [confirm, setConfirm] = useState(false);
@@ -91,12 +111,13 @@ export function CanvasPublish({
   const { account, items = [] } = status.value ?? {};
   const active = items.find((item) => item.appRoot === selected);
   const review = useWorkspaceQuery(session, {
-    key: JSON.stringify(["publish", selected, account, active?.phase, ended]),
+    key: JSON.stringify(["publish", selected, account, active?.phase, active?.digest, ended]),
     manual:
+      syncedHome ||
       !selected ||
       !account ||
       ended ||
-      (active && (!active.accountMatches || active.phase !== "starting")),
+      (active && (!active.accountMatches || active.phase === "draining")),
     load: () => bridge().publishIntake({ workspaceId, action: "review", appRoot: selected! }),
   });
   const { retry } = status;
@@ -108,7 +129,8 @@ export function CanvasPublish({
   );
   useSessionRefresh(retry);
   const draft = review.value?.review;
-  const details = active ?? draft;
+  const details = draft ?? active;
+  const hasChanges = Boolean(active?.phase === "live" && draft && draft.digest !== active.digest);
   async function change(end: boolean) {
     const action =
       end && active
@@ -225,8 +247,12 @@ export function CanvasPublish({
             </p>
             {active?.phase === "live" ? (
               <p role="status">
-                <b>Published.</b> The link opens this snapshot. To share your edits, end this link
-                and publish again.
+                <b>Published.</b>{" "}
+                {syncedHome
+                  ? "This form link was published before sync. Submissions continue arriving here until you end it."
+                  : hasChanges
+                    ? "Your draft has changes. Update it to share them on the same link."
+                    : "The link opens this version."}
               </p>
             ) : (
               active && (
@@ -245,6 +271,9 @@ export function CanvasPublish({
                     {details.fields.map((field) => (
                       <li key={field.fieldId}>
                         {field.name}
+                        {field.type && FIELD_TYPE_LABELS[field.type] && (
+                          <small>{FIELD_TYPE_LABELS[field.type]}</small>
+                        )}
                         {field.required && <small>Required</small>}
                       </li>
                     ))}
@@ -295,38 +324,55 @@ export function CanvasPublish({
                       End link
                     </button>
                   )}
-                  {active?.phase === "live" ? (
+                  {active?.phase === "live" && (
                     <CopyButton
                       label="Copy app link"
                       getText={copy}
-                      primary
+                      primary={!hasChanges}
                       sensitive={{
                         what: "the app link",
                         again: "Open Published apps to copy it again.",
                       }}
                     />
-                  ) : review.error || failure ? (
+                  )}
+                  {hasChanges && !review.error && !failure && draft && (
                     <button
-                      className="cv-btn"
+                      className="cv-primary"
                       disabled={busy || review.pending}
-                      onClick={() => {
-                        setFailure(undefined);
-                        void review.retry();
-                      }}
+                      onClick={() => void change(false)}
                     >
-                      Review again
+                      {busy ? "Updating…" : "Update published app"}
+                      <ArrowRight size={15} />
                     </button>
-                  ) : (
-                    draft && (
+                  )}
+                  {!syncedHome && (review.error || failure) && (
+                    <>
+                      {onOpenSync && review.error && needsSyncGuidance(reason(review.error)) && (
+                        <button className="cv-btn" onClick={onOpenSync}>
+                          Sync settings
+                        </button>
+                      )}
                       <button
-                        className="cv-primary"
+                        className="cv-btn"
                         disabled={busy || review.pending}
-                        onClick={() => void change(false)}
+                        onClick={() => {
+                          setFailure(undefined);
+                          void review.retry();
+                        }}
                       >
-                        {busy ? "Publishing…" : "Publish app"}
-                        <ArrowRight size={15} />
+                        Review again
                       </button>
-                    )
+                    </>
+                  )}
+                  {active?.phase !== "live" && !review.error && !failure && draft && (
+                    <button
+                      className="cv-primary"
+                      disabled={busy || review.pending}
+                      onClick={() => void change(false)}
+                    >
+                      {busy ? "Publishing…" : "Publish app"}
+                      <ArrowRight size={15} />
+                    </button>
                   )}
                 </>
               )}
@@ -402,12 +448,22 @@ export function CanvasSyncedPublishedApps({
   workspaceId,
   onSelect,
   onOpenSync,
+  receive,
 }: {
   workspaceId: string;
   onSelect: (appRoot: string) => void;
   onOpenSync?: () => void;
+  receive?: () => Promise<void>;
 }) {
+  const [preSyncRoot, setPreSyncRoot] = useState<string>();
   const session = useWorkspaceSession();
+  const preSync = useWorkspaceQuery(session, {
+    key: "synced-presync-intakes",
+    load: async () => {
+      if (!bridge().publishIntake) return { account: null, items: [] };
+      return bridge().publishIntake({ workspaceId, action: "list" });
+    },
+  });
   const listed = useWorkspaceQuery(session, {
     key: "synced-published-apps",
     load: async (signal) => {
@@ -436,7 +492,35 @@ export function CanvasSyncedPublishedApps({
       return { unavailable: false as const, ...groupSyncedPublications(rows) };
     },
   });
-  useSessionRefresh(listed.retry);
+  const refreshBoth = useCallback(async () => {
+    await Promise.all([listed.retry(), preSync.retry()]);
+  }, [listed.retry, preSync.retry]);
+  useSessionRefresh(refreshBoth);
+  if (preSyncRoot) {
+    return (
+      <>
+        <button
+          className="cv-btn"
+          onClick={() => {
+            setPreSyncRoot(undefined);
+            void preSync.retry();
+          }}
+        >
+          Back to published apps
+        </button>
+        <CanvasPublish
+          workspaceId={workspaceId}
+          appRoot={preSyncRoot}
+          syncedHome
+          receive={async () => {
+            await receive?.();
+            await preSync.retry();
+          }}
+        />
+      </>
+    );
+  }
+  const preSyncItems = preSync.value?.items ?? [];
   if (listed.error)
     return (
       <div className="cv-publish">
@@ -454,9 +538,9 @@ export function CanvasSyncedPublishedApps({
       </div>
     );
   if (!listed.value) return <p role="status">Checking published apps…</p>;
-  if (listed.value.unavailable)
+  if (listed.value.unavailable && !preSyncItems.length)
     return <p>This server does not have app publishing enabled for this workspace.</p>;
-  if (!listed.value.items.length && listed.value.unavailableCount === 0)
+  if (!listed.value.items.length && listed.value.unavailableCount === 0 && !preSyncItems.length)
     return (
       <p>
         Publish an app from its widget’s … menu. You can copy links or unpublish here even after you
@@ -465,13 +549,14 @@ export function CanvasSyncedPublishedApps({
     );
   return (
     <>
-      {listed.value.items.map((item) => (
-        <button className="cv-row" key={item.appRoot} onClick={() => onSelect(item.appRoot)}>
-          <Globe size={16} />
-          {item.appRoot}
-          <small>{syncedPublicationStatus(item)}</small>
-        </button>
-      ))}
+      {!listed.value.unavailable &&
+        listed.value.items.map((item) => (
+          <button className="cv-row" key={item.appRoot} onClick={() => onSelect(item.appRoot)}>
+            <Globe size={16} />
+            {item.appRoot}
+            <small>{syncedPublicationStatus(item)}</small>
+          </button>
+        ))}
       {listed.value.unavailableCount > 0 && (
         <p className="cv-note">
           {listed.value.unavailableCount === 1
@@ -482,6 +567,30 @@ export function CanvasSyncedPublishedApps({
               ? `${listed.value.unavailableCount} other publications’ sources are unavailable on the server.`
               : `${listed.value.unavailableCount} publications’ sources are unavailable on the server.`}
         </p>
+      )}
+      {preSyncItems.length > 0 && (
+        <>
+          <p className="cv-note">Published before sync</p>
+          {preSyncItems.map((item) => (
+            <button
+              className="cv-row"
+              key={item.deploymentId}
+              onClick={() => setPreSyncRoot(item.appRoot)}
+            >
+              <Globe size={16} />
+              {item.appRoot}
+              <small>
+                {item.problem
+                  ? "Check delivery"
+                  : item.phase === "live"
+                    ? "Published"
+                    : item.phase === "draining"
+                      ? "Link ended"
+                      : "Check setup"}
+              </small>
+            </button>
+          ))}
+        </>
       )}
     </>
   );

@@ -1351,6 +1351,35 @@ operators what the upgrade deletes. See the
 [stored data tests](../../services/sync-relay/src/directMessageRemoval.test.ts) and the
 [removed route tests](../../services/sync-relay/src/phoneSessions.test.ts).
 
+## Local form links stay bounded across updates and sync
+
+A local workspace can publish a generated single-list form without syncing the home. The relay
+allocates an isolated intake workspace (`sync_relay_intake_scopes`) whose `workspace_id` and
+`dataset_id` stay immutable for life. An intake scope permits only a generated single-table
+Collection with scalar and choice fields (`text`, `number`, `checkbox`, `date`, `url`, `select`,
+`multi-select`, with optional defaults; never `attachment`, `relation`, `vector`, or custom rules),
+one `link`-accessible `create` operation without row rules, and owner-only `read`/`delete`
+operations.
+
+- **In-place updates on the same URL.** The owner can update a live form's frontend or collected
+  fields in place while keeping the original `?app=<linkPublicationId>` URL (the relay forwards
+  earlier publication IDs via `successor_publication_id` and allows owner `reactivate` only when
+  the candidate matches the current intake pin). When collected fields change, the owner drains
+  pending rows, clears stale uncommitted visitor attempts, and runs an owner-only dataset migration
+  guarded by an atomic `count(*) = 0` check before recreating the table; `sync_relay_intake_scopes.revision_sha256`
+  advances atomically inside the migration commit transaction. Every other workspace, sync, member,
+  and dataset route continues answering `404`.
+- **Non-breaking local edits and enabling sync.** Local list migrations that preserve delivery for
+  already-accepted submissions (adding optional or defaulted fields, renaming fields or tables,
+  adding choice options, or relaxing required fields) atomically advance the saved intake binding
+  inside the local migration transaction; breaking edits (deleting a collected field, removing an
+  accepted option, changing a collected field's type, requiring a field without a default, or
+  permanent deletion) remain refused until the link ends and drains. Enabling sync on a local home
+  drains pending same-account form submissions locally before Collections move to the server, then
+  continues delivering and ending pre-sync form links through the synced server without blocking
+  sync setup. See the [intake scope tests](../../services/sync-relay/src/intakeScope.test.ts) and
+  [local intake tests](../../apps/desktop/src/workspaces/localIntakes.test.ts).
+
 ## Decision numbers in existing code
 
 Existing comments cite the former ADR numbers. Their current boundaries are here:

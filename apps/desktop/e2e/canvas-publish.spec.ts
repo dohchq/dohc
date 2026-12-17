@@ -190,8 +190,13 @@ window.addEventListener("message",event=>{
 
     /** How many of the owner's records hold `text`, read through the list's own read action. */
     const ownerCount = async (text: string) => {
+      const { dataset: current } = await cli<{
+        dataset: { revision: number; revisionSha256: string };
+      }>("dataset", "describe", { datasetPath: seeded.pinned.datasetPath });
       const listed = await cli("dataset", "invoke", {
-        ...seeded.pinned,
+        datasetPath: seeded.pinned.datasetPath,
+        revision: current.revision,
+        revisionSha256: current.revisionSha256,
         operationId: seeded.readOperationId,
         input: { limit: 100 },
         idempotencyKey: `read-${randomBytes(6).toString("hex")}`,
@@ -378,13 +383,22 @@ window.addEventListener("message",event=>{
       await listShows(widget("table"), name);
       await page.screenshot({ path: info.outputPath("fair.png") });
       await expect.poll(() => missedAck).toBe(true);
-      const before = await readdir(join(workspace.rootPath, LIST), { recursive: true });
+      // Non-breaking schema edits (adding an optional field) succeed without ending the link.
       await widget("table").getByRole("button", { name: "Add field", exact: true }).click();
       const fields = page.getByRole("dialog", { name: "Fields and names" });
       await fields.getByRole("textbox", { name: "Name", exact: true }).fill("Status");
       await fields.getByRole("button", { name: "Add field", exact: true }).click();
+      await expect(fields).toBeHidden();
+      await expect(widget("table")).toContainText("Status");
+      // Breaking schema edits (removing a field the published form collects) are refused before writing revision files.
+      const before = await readdir(join(workspace.rootPath, LIST), { recursive: true });
+      await widget("table").getByRole("button", { name: "Add field", exact: true }).click();
+      await expect(fields).toBeVisible();
+      await fields.getByLabel("Change").selectOption("removeField");
+      await fields.getByLabel("Field").selectOption({ label: "Request" });
+      await fields.getByRole("button", { name: "Remove field", exact: true }).click();
       await expect(fields.getByRole("alert")).toContainText(
-        /end the link.*Published apps.*submissions/i,
+        /Cannot remove Request.*Published apps/i,
       );
       await page.screenshot({ path: info.outputPath("blocked-field.png") });
       await fields.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -449,6 +463,29 @@ window.addEventListener("message",event=>{
       await showCanvas(fair);
       await listShows(widget("table"), name);
       await showCanvas(shop);
+    });
+
+    await test.step("Updating the published form in place keeps the same link URL", async () => {
+      await appendFile(
+        join(workspace.rootPath, APP, "frontend.js"),
+        `\n(() => { const note = document.createElement("p"); note.textContent = "Updated form v2"; document.body.prepend(note); })();\n`,
+      );
+      const dialog = await openPublish();
+      await expect(
+        dialog.getByRole("button", { name: "Update published app", exact: true }),
+      ).toBeVisible();
+      await dialog.getByRole("button", { name: "Update published app", exact: true }).click();
+      await expect(
+        dialog.getByRole("button", { name: "Update published app", exact: true }),
+      ).toHaveCount(0);
+      const updatedUrl = await copyAppLink(info, desktop!.app, dialog);
+      expect(updatedUrl).toBe(appUrl);
+      await closePanel();
+
+      const updatedVisitor = await visitor();
+      await openAppLink(updatedVisitor, appUrl);
+      await expect(formOf(updatedVisitor).getByText("Updated form v2")).toBeVisible();
+      await updatedVisitor.close();
     });
 
     await test.step("Ending the link stops an open visitor and a new one, and keeps the list", async () => {

@@ -324,7 +324,7 @@ import {
   type SyncPauseReopen,
 } from "./workspaces/stopWorkspaceSync";
 import { registerCloudIpcHandlers } from "./ipc/cloudIpc";
-import { createIntakePublication } from "./ipc/intakePublication";
+import { createIntakePublication, drainLocalIntakesBeforeSync } from "./ipc/intakePublication";
 import { createSharedChannelsIpc } from "./ipc/sharedChannelsIpc";
 import { createShareHandoffIpcHandlers, sendShareHandoffStatus } from "./ipc/shareHandoffIpc";
 import { createDesktopSharedChannelSync } from "./workspaces/desktopSharedChannelSync";
@@ -11194,10 +11194,19 @@ function registerIpcHandlers(): AgentDoors {
     installWorkspaceDataKey,
     async assertCanStartSync(workspace, signal) {
       if (workspace.pausedRemote || !(await localDatasetStoreExists(workspace.rootPath))) return;
-      if ((await localDatasetHostFor(workspace, signal)).intakes.list().length)
-        throw new Error(
-          "End your form links in Published apps and finish receiving submissions before syncing this workspace.",
-        );
+      await warmCredentialCache().catch(() => undefined);
+      await drainLocalIntakesBeforeSync({
+        workspace,
+        credentials: cachedCredentials,
+        credentialGeneration: credentialCacheGeneration,
+        signal,
+        deps: {
+          currentCredentialGeneration: () => credentialCacheGeneration,
+          relayJson: relayShareJsonWithCredentials,
+          findWorkspace,
+          hostForWorkspace: localDatasetHostFor,
+        },
+      });
     },
     async sendCollectionsUp(workspace, credentials) {
       if (!(await localDatasetStoreExists(workspace.rootPath))) return;

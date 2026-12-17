@@ -17,7 +17,7 @@ import {
 import { generateDatasetSources } from "./datasetGenerator";
 import { generateFieldMigration } from "./datasetFieldMigration";
 import { STORE_PATH } from "./localDatasetFolders";
-import type { IntakeRecord } from "./localIntakes";
+import type { IntakeFieldValue, IntakeRecord } from "./localIntakes";
 
 const compile = createDatasetFixtureCompiler();
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -131,25 +131,27 @@ async function fixture(extra: Partial<LocalDatasetHostOptions> = {}) {
     phase: "starting",
     ...over,
   });
-  const rows = async (on = host) =>
-    (
+  const rows = async (on = host) => {
+    const current = on.approvedArtifacts(id(1)).revision;
+    return (
       (
         await on.query({
           datasetId: id(1),
-          revision: revision.revision,
-          revisionSha256: revision.revisionSha256,
+          revision: current.revision,
+          revisionSha256: current.revisionSha256,
           operationId: id(8),
           idempotencyKey: "read",
           input: {},
         })
-      ).result as { rows: Array<{ values: Record<string, string | null> }> }
+      ).result as { rows: Array<{ values: Record<string, IntakeFieldValue> }> }
     ).rows.map((row) => row.values);
+  };
   return { host, workspaceRoot, record, rows, adapter, revision };
 }
 const deliver = (
   host: LocalDatasetHost,
   rowId: string,
-  values: Record<string, string | null>,
+  values: Record<string, IntakeFieldValue>,
   assertCurrent = () => {},
 ) =>
   host.intakes.deliver({
@@ -297,7 +299,7 @@ it("ends a link after its list is archived", async () => {
   expect(f.host.intakes.list()).toEqual([]);
 });
 
-it("refuses to prepare an optional field before writing any revision files", async () => {
+it("refuses a breaking required field before writing any revision files, while allowing optional fields", async () => {
   const { host, adapter, revision, record } = await fixture();
   host.intakes.save(record({ registered: true, phase: "live" }));
   const dataset = createDatasetHandler({
@@ -324,15 +326,30 @@ it("refuses to prepare an optional field before writing any revision files", asy
       revision: revision.revision,
       revisionSha256: revision.revisionSha256,
       change: {
+        kind: "removeField",
+        tableId: id(2),
+        fieldId: id(5),
+      },
+    }),
+  ).rejects.toMatchObject({
+    name: "FieldChangeRefusalError",
+    message: expect.stringMatching(/Cannot remove Note while app collects it.*Published apps/),
+  });
+  // An optional field is non-breaking, so prepareSchemaChange proceeds past the refusal check to writeSources.
+  await expect(
+    dataset("owner", {
+      action: "prepareSchemaChange",
+      workspaceId: "w",
+      datasetPath: "data/dataset.json",
+      revision: revision.revision,
+      revisionSha256: revision.revisionSha256,
+      change: {
         kind: "addField",
         tableId: id(2),
         field: { name: "Status", type: "text", required: false, unique: false },
       },
     }),
-  ).rejects.toMatchObject({
-    name: "FieldChangeRefusalError",
-    message: expect.stringMatching(/Published apps/),
-  });
+  ).rejects.toThrow("Attempted to write revision files");
 });
 
 it.each(["rename", "add", "type"])(
@@ -371,14 +388,239 @@ it.each(["rename", "add", "type"])(
         approvalDigest: review.approvalDigest,
       });
     };
-    if (change === "rename") await apply();
-    else await expect(apply()).rejects.toThrow(/Published apps/);
+    const nonBreaking = change === "rename" || change === "add";
+    if (nonBreaking) {
+      await apply();
+      // Atomic migration advanced the intake's local binding to revision 2.
+      expect(f.host.intakes.list()[0]!.local.revision).toBe(2);
+    } else {
+      await expect(apply()).rejects.toThrow(/Published apps/);
+    }
     f.host.intakes.save(f.record({ registered: true, phase: "draining" }));
-    if (change !== "rename") await expect(apply()).rejects.toThrow(/Wait for submissions/);
+    if (!nonBreaking) await expect(apply()).rejects.toThrow(/Wait for submissions/);
     await deliver(f.host, "first", { [id(4)]: "Ana" });
     await deliver(f.host, "second", { [id(4)]: "Ben" });
     expect(await f.rows()).toHaveLength(2);
     f.host.intakes.remove(id(50));
-    if (change !== "rename") await apply();
+    if (!nonBreaking) await apply();
   },
 );
+
+it("delivers typed fields and preserves explicit null for optional fields with defaults", async () => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-intakes-typed-"));
+  roots.push(workspaceRoot);
+  const host = await open(workspaceRoot);
+  const [QTY, AGREE, SIZE, TAGS] = [10, 11, 12, 13].map(id) as [string, string, string, string];
+  const typedDef: DatasetDefinition = {
+    formatVersion: 1,
+    datasetId: id(1),
+    name: "Orders",
+    schemaPath: "data/schema.sql",
+    operationsPath: "data/operations.js",
+    tables: [
+      {
+        tableId: id(2),
+        name: "Orders",
+        sqlName: "orders",
+        primaryKey: "id",
+        fields: [
+          { ...text(3, "ID", true), unique: true },
+          text(4, "Name", true),
+          {
+            fieldId: QTY,
+            name: "Qty",
+            sqlColumn: "qty",
+            type: "number",
+            required: false,
+            unique: false,
+            default: 5,
+          },
+          {
+            fieldId: AGREE,
+            name: "OptIn",
+            sqlColumn: "opt_in",
+            type: "checkbox",
+            required: false,
+            unique: false,
+            default: true,
+          },
+          {
+            fieldId: SIZE,
+            name: "Size",
+            sqlColumn: "size",
+            type: "select",
+            required: false,
+            unique: false,
+            options: ["S", "M", "L"],
+            default: "M",
+          },
+          {
+            fieldId: TAGS,
+            name: "Tags",
+            sqlColumn: "tags",
+            type: "multi-select",
+            required: false,
+            unique: false,
+            options: ["Rush", "Gift"],
+          },
+        ],
+      },
+    ],
+    operations: [
+      {
+        operationId: id(7),
+        name: "submit",
+        label: "Submit",
+        tableId: id(2),
+        kind: "create",
+        access: "link",
+        readOnly: false,
+        fieldIds: [id(4), QTY, AGREE, SIZE, TAGS],
+      },
+      {
+        operationId: id(8),
+        name: "list",
+        label: "List",
+        tableId: id(2),
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [id(3), id(4), QTY, AGREE, SIZE, TAGS],
+      },
+    ],
+  };
+  const adapter = sourceCaptureAdapter(
+    new Map(Object.entries(generateDatasetSources(typedDef).files)),
+  );
+  const prepared = await host.prepare({ descriptorPath: "data/dataset.json", adapter });
+  const revision = await host.approve({
+    preparationId: prepared.preparationId,
+    revisionSha256: prepared.revision.revisionSha256,
+  });
+  host.intakes.save({
+    deploymentId: id(50),
+    appRoot: "app",
+    serverUrl: "http://127.0.0.1:8787",
+    relayUrl: "http://localhost:8787/relay",
+    userId: "user-1",
+    digest: "a".repeat(64),
+    listName: "Orders",
+    fields: [
+      { fieldId: id(4), name: "Name", required: true, type: "text" },
+      { fieldId: QTY, name: "Qty", required: false, type: "number", hasDefault: true },
+      { fieldId: AGREE, name: "OptIn", required: false, type: "checkbox", hasDefault: true },
+      {
+        fieldId: SIZE,
+        name: "Size",
+        required: false,
+        type: "select",
+        options: ["S", "M", "L"],
+        hasDefault: true,
+      },
+      {
+        fieldId: TAGS,
+        name: "Tags",
+        required: false,
+        type: "multi-select",
+        options: ["Rush", "Gift"],
+      },
+    ],
+    action: "Submit",
+    files: ["app/index.html"],
+    local: {
+      kind: "dataset",
+      datasetId: id(1),
+      revision: revision.revision,
+      revisionSha256: revision.revisionSha256,
+      operationIds: [id(7)],
+      createFields: [{ operationId: id(7), fieldIds: [id(4), QTY, AGREE, SIZE, TAGS] }],
+    },
+    remote: { revision: 1, revisionSha256: "b".repeat(64), readId: id(60), deleteId: id(61) },
+    registered: true,
+    phase: "live",
+  });
+  await host.intakes.deliver({
+    deploymentId: id(50),
+    rowId: "row-explicit-null",
+    values: { [id(4)]: "Ada", [QTY]: null, [AGREE]: false, [SIZE]: null, [TAGS]: ["Rush", "Gift"] },
+    signal: new AbortController().signal,
+    assertCurrent() {},
+  });
+  const queried = (
+    await host.query({
+      datasetId: id(1),
+      revision: revision.revision,
+      revisionSha256: revision.revisionSha256,
+      operationId: id(8),
+      idempotencyKey: "read-typed",
+      input: {},
+    })
+  ).result as { rows: Array<{ values: Record<string, IntakeFieldValue> }> };
+  expect(queried.rows[0]!.values).toEqual(
+    expect.objectContaining({
+      [id(4)]: "Ada",
+      [QTY]: null,
+      [AGREE]: false,
+      [SIZE]: null,
+      [TAGS]: ["Rush", "Gift"],
+    }),
+  );
+});
+
+it("replays receipts across default-changing migrations and accounts binding bytes across digit boundaries", async () => {
+  const f = await fixture();
+  f.host.intakes.save(f.record({ registered: true, phase: "live" }));
+  // 1. Deliver a row with null for optional Note (no default at rev 1 -> Note omitted in body).
+  await deliver(f.host, "row-before-default", { [id(4)]: "Ada", [id(5)]: null });
+  expect(await f.rows()).toHaveLength(1);
+
+  const migrateTo = async (mutate: (def: DatasetDefinition) => void) => {
+    const previous = f.host.approvedArtifacts(id(1));
+    const next = structuredClone(previous.revision.definition);
+    mutate(next);
+    const files = new Map(Object.entries(generateDatasetSources(next).files));
+    const { migrationSql } = generateFieldMigration({
+      previous: previous.revision.definition,
+      next,
+      schemaSql: previous.schemaSql,
+      tableId: id(2),
+      field: text(5, "Note"),
+      numberMarks: { group: ",", decimal: "." },
+    });
+    files.set("data/migration.sql", migrationSql);
+    const review = await f.host.prepareMigration({
+      datasetId: id(1),
+      descriptorPath: "data/dataset.json",
+      migrationPath: "data/migration.sql",
+      adapter: sourceCaptureAdapter(files),
+    });
+    await f.host.approveMigration({
+      preparationId: review.preparationId,
+      revisionSha256: review.revision.revisionSha256,
+      approvalDigest: review.approvalDigest,
+    });
+  };
+
+  // 2. Migrate rev 1 -> rev 2 adding a default on Note (hasDefault changes false -> true!).
+  await migrateTo((def) => {
+    Object.assign(def.tables[0]!.fields[2]!, { default: "fallback" });
+  });
+  expect(f.host.intakes.list()[0]!.local.revision).toBe(2);
+
+  // Replaying the EXACT same rowId (simulating lost relay ack across the default-adding migration)
+  // must match the rev-1 receipt idempotently without duplicating or wedging!
+  await deliver(f.host, "row-before-default", { [id(4)]: "Ada", [id(5)]: null });
+  expect(await f.rows()).toHaveLength(1);
+
+  // 3. Advance through revision 10 (crossing the 9 -> 10 digit boundary where binding_json grows by 1 byte),
+  // then drain and remove the intake — binding byte accounting must stay exact without underflow!
+  for (let rev = 3; rev <= 10; rev++) {
+    await migrateTo((def) => {
+      def.tables[0]!.fields[1]!.name = `Name ${rev}`;
+    });
+  }
+  expect(f.host.intakes.list()[0]!.local.revision).toBe(10);
+  f.host.intakes.save(f.record({ registered: true, phase: "draining" }));
+  f.host.intakes.remove(id(50));
+  expect(f.host.intakes.list()).toEqual([]);
+});

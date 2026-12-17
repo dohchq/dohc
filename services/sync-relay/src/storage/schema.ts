@@ -1380,17 +1380,19 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
           ON DELETE CASCADE
       ) STRICT;
 
-      -- A workspace that only hosts one published app's intake. The pin is
-      -- written with the workspace row and never changes.
+      -- A workspace that only hosts one published app's intake. Its workspace and
+      -- dataset identity never change; revision_sha256 advances only atomically
+      -- when the owner approves an intake migration.
       CREATE TABLE IF NOT EXISTS sync_relay_intake_scopes (
         workspace_id TEXT PRIMARY KEY
           REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
         dataset_id TEXT NOT NULL,
         revision_sha256 TEXT NOT NULL
       ) STRICT;
-      CREATE TRIGGER IF NOT EXISTS trg_sync_relay_intake_scopes_immutable
+      CREATE TRIGGER IF NOT EXISTS trg_sync_relay_intake_scopes_identity_immutable
       BEFORE UPDATE ON sync_relay_intake_scopes
-      BEGIN SELECT RAISE(ABORT, 'intake scope is immutable'); END;
+      WHEN NEW.workspace_id <> OLD.workspace_id OR NEW.dataset_id <> OLD.dataset_id
+      BEGIN SELECT RAISE(ABORT, 'intake scope identity is immutable'); END;
 
       -- Every epoch that stops being active remains durable here. This makes
       -- stale pre-reset credentials permanently identifiable after rotation.
@@ -1685,6 +1687,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
     `);
   retireReadReplicaTriggers(db);
   initializeLinkCredentialSealSchema(db);
+  initializeIntakeScopeRevisionAdvanceSchema(db);
   initializeSessionHostControlSchema(db);
   initializeDeviceHostCredentialSchema(db);
   initializeLiveDocumentAuthoritySchema(db);
@@ -2344,6 +2347,28 @@ function initializeProposalOpStateSchema(db: SqliteDb): void {
   `);
   db.prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)").run(
     PROPOSAL_OP_STATE_MIGRATION,
+    Date.now(),
+  );
+}
+
+const INTAKE_SCOPE_REVISION_ADVANCE_MIGRATION = "intake-scope-revision-advance-v1";
+
+function initializeIntakeScopeRevisionAdvanceSchema(db: SqliteDb): void {
+  if (
+    db
+      .prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?")
+      .get(INTAKE_SCOPE_REVISION_ADVANCE_MIGRATION)
+  )
+    return;
+  db.exec(`
+    DROP TRIGGER IF EXISTS trg_sync_relay_intake_scopes_immutable;
+    CREATE TRIGGER IF NOT EXISTS trg_sync_relay_intake_scopes_identity_immutable
+    BEFORE UPDATE ON sync_relay_intake_scopes
+    WHEN NEW.workspace_id <> OLD.workspace_id OR NEW.dataset_id <> OLD.dataset_id
+    BEGIN SELECT RAISE(ABORT, 'intake scope identity is immutable'); END;
+  `);
+  db.prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)").run(
+    INTAKE_SCOPE_REVISION_ADVANCE_MIGRATION,
     Date.now(),
   );
 }

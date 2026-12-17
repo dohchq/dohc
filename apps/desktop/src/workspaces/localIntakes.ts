@@ -10,12 +10,25 @@ import {
 } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
 import { APP_PUBLICATION_MAX_FILES } from "@dohc/security-contract/app-publication";
+import { hasGeneratedDatasetSources } from "@dohc/app-backend-runtime/dataset-host";
 
 /** Well above a person's links on one home, each a short form. */
 export const INTAKE_LIMITS = { links: 64, fields: DATASET_MAX_FIELDS, recordBytes: 1024 * 1024 };
 export const INTAKE_TABLE =
   "CREATE TABLE IF NOT EXISTS local_dataset_intakes(workspace_id TEXT NOT NULL,deployment_id TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(workspace_id,deployment_id)) STRICT";
 const PHASES = ["starting", "live", "draining"] as const;
+export const INTAKE_FIELD_TYPES = [
+  "text",
+  "number",
+  "checkbox",
+  "date",
+  "url",
+  "select",
+  "multi-select",
+] as const;
+export type IntakeFieldType = (typeof INTAKE_FIELD_TYPES)[number];
+export type IntakeFieldValue = string | number | boolean | string[] | null;
+const intakeFieldTypeSet = new Set<string>(INTAKE_FIELD_TYPES);
 
 // Dataset, field and operation ids, as dataset definitions name them.
 const id = z
@@ -41,6 +54,14 @@ const address = z
     const { username, password, search, hash } = new URL(value);
     return !username && !password && !search && !hash;
   });
+const IntakeFieldSchema = z.strictObject({
+  fieldId: id,
+  name: label,
+  required: z.boolean(),
+  type: z.enum(INTAKE_FIELD_TYPES).optional(),
+  options: z.array(label).min(1).max(200).optional(),
+  hasDefault: z.boolean().optional(),
+});
 const IntakeSchema = z.strictObject({
   deploymentId: id,
   appRoot: path,
@@ -49,10 +70,7 @@ const IntakeSchema = z.strictObject({
   userId: label,
   digest: sha256,
   listName: label,
-  fields: z
-    .array(z.strictObject({ fieldId: id, name: label, required: z.boolean() }))
-    .min(1)
-    .max(INTAKE_LIMITS.fields),
+  fields: z.array(IntakeFieldSchema).min(1).max(INTAKE_LIMITS.fields),
   /** What the owner reviewed the link doing, as words. Checks and invocations use `intakeOperationId`. */
   action: label,
   files: z.array(path).min(1).max(APP_PUBLICATION_MAX_FILES),
@@ -67,6 +85,8 @@ const IntakeSchema = z.strictObject({
   registered: z.literal(true).optional(),
   grant: z.strictObject({ shareId: label, grantId: label }).optional(),
   publicationId: label.optional(),
+  /** First published ID on this link, so Copy app link always returns the exact same URL across updates. */
+  linkPublicationId: label.optional(),
   phase: z.enum(PHASES),
 });
 
@@ -111,21 +131,42 @@ export function parseIntakeRecord(value: unknown): IntakeRecord {
   return record;
 }
 
-/** Throws unless a saved link may become `next`: only its status, registration, grant and publication advance. */
+/**
+ * Throws unless a saved link may become `next`: server, account, app, list and
+ * link identity remain fixed, while phase, local/remote revisions and updated
+ * publication details may advance.
+ */
 export function assertIntakeSuccessor(previous: IntakeRecord, next: IntakeRecord): void {
-  const fixed = ({
-    phase: _p,
-    registered: _r,
-    grant: _g,
-    publicationId: _id,
-    ...rest
-  }: IntakeRecord) => JSON.stringify(rest);
+  const fixedIdentity = (record: IntakeRecord) =>
+    JSON.stringify({
+      deploymentId: record.deploymentId,
+      appRoot: record.appRoot,
+      serverUrl: record.serverUrl,
+      relayUrl: record.relayUrl,
+      userId: record.userId,
+      datasetId: record.local.datasetId,
+      readId: record.remote.readId,
+      deleteId: record.remote.deleteId,
+    });
+  const previousLinkPub = previous.linkPublicationId ?? previous.publicationId;
+  const nextLinkPub = next.linkPublicationId ?? next.publicationId;
+  const drainingChangedRemote =
+    previous.phase === "draining" &&
+    (JSON.stringify(previous.remote) !== JSON.stringify(next.remote) ||
+      previous.publicationId !== next.publicationId);
   if (
-    fixed(previous) !== fixed(next) ||
+    fixedIdentity(previous) !== fixedIdentity(next) ||
     PHASES.indexOf(next.phase) < PHASES.indexOf(previous.phase) ||
     (previous.registered && !next.registered) ||
     (previous.grant && JSON.stringify(previous.grant) !== JSON.stringify(next.grant)) ||
-    (previous.publicationId !== undefined && previous.publicationId !== next.publicationId)
+    (previousLinkPub !== undefined &&
+      nextLinkPub !== undefined &&
+      previousLinkPub !== nextLinkPub) ||
+    (previous.linkPublicationId !== undefined &&
+      next.linkPublicationId !== previous.linkPublicationId) ||
+    next.local.revision < previous.local.revision ||
+    next.remote.revision < previous.remote.revision ||
+    drainingChangedRemote
   )
     throw new Error(
       "A published link keeps its server, account, app and list. End the link and publish again to change them.",
@@ -144,7 +185,7 @@ export function intakeRetryKey(deploymentId: string, rowId: string): string {
   return digest(["dohc-intake-response-v1", deploymentId, rowId]);
 }
 
-/** Throws unless `pinned` takes this link's responses: one generated, link-visible create over plain text fields. */
+/** Throws unless `pinned` takes this link's responses: one generated, link-visible create over supported scalar/choice fields. */
 export function intakeColumns(
   pinned: DatasetRevision,
   binding: AppDatasetBinding,
@@ -169,19 +210,23 @@ export function intakeColumns(
   const primary = columns.find((field) => field.sqlColumn === table.primaryKey);
   if (primary?.type !== "text")
     throw new Error(`${pinned.definition.name} numbers its records, so a link can't add to it.`);
-  const selected = create.fieldIds.map((id) => {
-    const field = columns.find((column) => column.fieldId === id);
+  const selected = create.fieldIds.map((fieldId) => {
+    const field = columns.find((column) => column.fieldId === fieldId);
+    const prev = reviewed?.find((entry) => entry.fieldId === fieldId);
     if (
       !field ||
-      !operation.fieldIds.includes(id) ||
-      (reviewed && field.required && !reviewed.find((entry) => entry.fieldId === id)?.required)
+      !operation.fieldIds.includes(fieldId) ||
+      (prev && field.required && !prev.required) ||
+      (prev && (prev.type ?? "text") !== field.type) ||
+      (prev?.options &&
+        (!field.options || prev.options.some((option) => !field.options!.includes(option))))
     )
       throw new Error(
         `${pinned.definition.name}'s rules no longer take this link's responses. Review the list.`,
       );
-    if (field.type !== "text" || field.unique || Object.hasOwn(field, "default"))
+    if (!intakeFieldTypeSet.has(field.type) || field.unique)
       throw new Error(
-        `${field.name} can't be filled from a link. Choose text fields without defaults or unique values.`,
+        `${field.name} can't be filled from a link. Choose text, number, checkbox, date, URL, or choice fields without unique values.`,
       );
     return field;
   });
@@ -200,22 +245,152 @@ export function intakeColumns(
 }
 
 /**
+ * Returns an actionable refusal if migrating a local list to `next` would break
+ * delivery for an already-published intake `record`, or null when the edit is
+ * non-breaking (such as adding optional/defaulted fields, renaming, or adding options).
+ */
+export function intakeLocalCompatibilityRefusal(
+  record: IntakeRecord,
+  next: DatasetRevision,
+  nextSchemaSql: string,
+  nextOperationSource?: string,
+): string | null {
+  const hint =
+    record.phase === "draining"
+      ? `Wait for submissions from ${record.appRoot} to arrive.`
+      : `End the link for ${record.appRoot} in Settings → Published apps and wait for all submissions to arrive.`;
+  if (!hasGeneratedDatasetSources(next, nextSchemaSql, nextOperationSource))
+    return `Cannot switch to custom rules while ${record.appRoot} is published. ${hint}`;
+  const operationId = intakeOperationId(record);
+  const operation = next.definition.operations.find((op) => op.operationId === operationId);
+  const table = next.definition.tables.find((entry) => entry.tableId === operation?.tableId);
+  if (
+    !table ||
+    operation?.kind !== "create" ||
+    operation.access !== "link" ||
+    operation.rowFilter ||
+    operation.rowStamp
+  )
+    return `Cannot remove or restrict the form's submit action while ${record.appRoot} is published. ${hint}`;
+  const columns = datasetColumnFields(table);
+  const primary = columns.find((field) => field.sqlColumn === table.primaryKey);
+  if (primary?.type !== "text")
+    return `Cannot change ${next.definition.name}'s record IDs while ${record.appRoot} is published. ${hint}`;
+  const collectedIds = new Set(record.fields.map((field) => field.fieldId));
+  for (const field of record.fields) {
+    const nextField = columns.find((col) => col.fieldId === field.fieldId);
+    if (!nextField || !operation.fieldIds.includes(field.fieldId))
+      return `Cannot remove ${field.name} while ${record.appRoot} collects it. ${hint}`;
+    if (nextField.unique)
+      return `Cannot make ${field.name} unique while ${record.appRoot} collects it. ${hint}`;
+    if (nextField.type !== (field.type ?? "text"))
+      return `Cannot change ${field.name}'s type while ${record.appRoot} collects it. ${hint}`;
+    if (!field.required && nextField.required)
+      return `Cannot make ${field.name} required while ${record.appRoot} treats it as optional. ${hint}`;
+    if (
+      field.options &&
+      (!nextField.options || field.options.some((opt) => !nextField.options!.includes(opt)))
+    )
+      return `Cannot remove an option from ${field.name} while ${record.appRoot} accepts it. ${hint}`;
+  }
+  for (const col of columns) {
+    if (col === primary || collectedIds.has(col.fieldId)) continue;
+    if (col.unique && col.default != null)
+      return `Cannot require unique values with a default on ${col.name} while ${record.appRoot} is published. ${hint}`;
+    if (col.required && !Object.hasOwn(col, "default"))
+      return `Cannot require ${col.name} without a default while ${record.appRoot} is published. Add a default or make it optional, or ${hint.charAt(0).toLowerCase()}${hint.slice(1)}`;
+  }
+  return null;
+}
+
+/** Advances an intake's local binding after a compatible local list migration. */
+export function advanceIntakeLocalBinding(
+  record: IntakeRecord,
+  next: DatasetRevision,
+): IntakeRecord {
+  const operationId = intakeOperationId(record);
+  const operation = next.definition.operations.find((op) => op.operationId === operationId);
+  const table = next.definition.tables.find((entry) => entry.tableId === operation?.tableId);
+  const columns = table ? datasetColumnFields(table) : [];
+  return {
+    ...record,
+    listName: next.definition.name,
+    fields: record.fields.map((field) => {
+      const nextField = columns.find((col) => col.fieldId === field.fieldId);
+      if (!nextField) return field;
+      const hasDefault = Object.hasOwn(nextField, "default");
+      return {
+        ...field,
+        name: nextField.name,
+        ...(hasDefault ? { hasDefault: true } : { hasDefault: undefined }),
+      };
+    }),
+    local: {
+      ...record.local,
+      revision: next.revision,
+      revisionSha256: next.revisionSha256,
+    },
+  };
+}
+
+const intakeFieldValue = z.union([
+  z.string(),
+  z.number().finite(),
+  z.boolean(),
+  z.array(z.string()),
+  z.null(),
+]);
+
+function matchesFieldValue(
+  field: IntakeRecord["fields"][number],
+  value: Exclude<IntakeFieldValue, null>,
+): boolean {
+  const type = field.type ?? "text";
+  switch (type) {
+    case "text":
+    case "date":
+    case "url":
+      return typeof value === "string";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "checkbox":
+      return typeof value === "boolean";
+    case "select":
+      return typeof value === "string" && (!field.options || field.options.includes(value));
+    case "multi-select":
+      return (
+        Array.isArray(value) &&
+        value.every(
+          (item) => typeof item === "string" && (!field.options || field.options.includes(item)),
+        ) &&
+        new Set(value).size === value.length
+      );
+  }
+}
+
+/**
  * The create input for one accepted response, the same for every retry. An
- * empty optional field is left out where the list stores empty anyway.
+ * empty optional field is left out where the list stores empty anyway, and kept
+ * as explicit `null` when the field has a default so defaults never overwrite blank values.
  */
 export function intakeInput(
   record: IntakeRecord,
-  values: Record<string, string | null>,
-): { values: Record<string, string | null> } {
-  const parsed = z.record(z.string(), z.string().nullable()).safeParse(values);
+  values: Record<string, IntakeFieldValue>,
+): { values: Record<string, IntakeFieldValue> } {
+  const parsed = z.record(z.string(), intakeFieldValue).safeParse(values);
   if (!parsed.success) throw new Error("This response is invalid.");
   if (Object.keys(parsed.data).some((key) => !record.fields.some((field) => field.fieldId === key)))
     throw new Error("This response has fields the link does not collect.");
-  const result: Record<string, string | null> = {};
+  const result: Record<string, IntakeFieldValue> = {};
   for (const field of record.fields) {
-    const value = parsed.data[field.fieldId] ?? null;
-    if (value === null && field.required) throw new Error(`This response has no ${field.name}.`);
-    if (value !== null) result[field.fieldId] = value;
+    const value = Object.hasOwn(parsed.data, field.fieldId) ? parsed.data[field.fieldId]! : null;
+    if (value === null) {
+      if (field.required) throw new Error(`This response has no ${field.name}.`);
+      if (field.hasDefault) result[field.fieldId] = null;
+      continue;
+    }
+    if (!matchesFieldValue(field, value)) throw new Error("This response is invalid.");
+    result[field.fieldId] = value;
   }
   return { values: result };
 }
