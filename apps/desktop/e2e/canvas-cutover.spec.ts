@@ -12,6 +12,7 @@ import {
   cleanupDesktopWorkspace,
   closeCanvasSyncSettings,
   closeHomeFile,
+  closeSettingsIfOpen,
   createTempWorkspace,
   createCanvas,
   openCanvasSyncSettings,
@@ -354,6 +355,7 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
 
     await historyModal.getByRole("button", { name: "Close", exact: true }).click();
     await expect(historyModal).toHaveCount(0);
+    await closeSettingsIfOpen(reopened);
 
     // Create a canvas and verify Notices bell in the top toolbar never covers the floating Add button.
     await reopened.getByRole("button", { name: "New canvas", exact: true }).click();

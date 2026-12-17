@@ -1951,11 +1951,11 @@ function Desk({
                 <div className="cv-prefs" hidden={inSettings}>
                   {!id && (
                     <>
-                      <button className="cv-row" onClick={browseFiles}>
+                      <button className="cv-row" onClick={() => runtime.openHomeFiles()}>
                         <Files size={16} />
                         Files
                       </button>
-                      <button className="cv-row" onClick={showAllChanges}>
+                      <button className="cv-row" onClick={() => runtime.openHomeHistory()}>
                         <History size={16} />
                         History
                       </button>
