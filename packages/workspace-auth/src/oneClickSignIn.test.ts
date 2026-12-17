@@ -414,7 +414,7 @@ describeWithPostgres("emailed sign-in links", () => {
     expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
   });
 
-  it("refuses a device poll that began before ownership was assigned when magic-link verification runs before session creation", async () => {
+  it("stops a pending poll before consumption when an unverified approval races it, and verification clears the code", async () => {
     const auth = authWith();
     const email = unique();
     const squatter = await auth.api.signUpEmail({
@@ -427,25 +427,15 @@ describeWithPostgres("emailed sign-in links", () => {
 
     const ctx = await auth.$context;
     const origFindOne = ctx.adapter.findOne.bind(ctx.adapter);
-    const origConsumeOne = ctx.adapter.consumeOne.bind(ctx.adapter);
     let initialReadDone!: () => void;
     let releaseAfterInitialRead!: () => void;
-    let consumedDone!: () => void;
-    let releaseAfterConsume!: () => void;
     const initialRead = new Promise<void>((resolve) => {
       initialReadDone = resolve;
     });
     const holdAfterInitialRead = new Promise<void>((resolve) => {
       releaseAfterInitialRead = resolve;
     });
-    const consumed = new Promise<void>((resolve) => {
-      consumedDone = resolve;
-    });
-    const holdAfterConsume = new Promise<void>((resolve) => {
-      releaseAfterConsume = resolve;
-    });
     let pausedInitialRead = false;
-    let pausedConsume = false;
     ctx.adapter.findOne = (async (query) => {
       const result = await origFindOne(query);
       if (
@@ -459,18 +449,9 @@ describeWithPostgres("emailed sign-in links", () => {
       }
       return result;
     }) as typeof ctx.adapter.findOne;
-    ctx.adapter.consumeOne = (async (query) => {
-      const result = await origConsumeOne(query);
-      if (!pausedConsume && query.model === "deviceCode") {
-        pausedConsume = true;
-        consumedDone();
-        await holdAfterConsume;
-      }
-      return result;
-    }) as typeof ctx.adapter.consumeOne;
 
     try {
-      // Poll begins before device ownership is assigned (userId is still null).
+      // Poll begins before device ownership is assigned (status is still pending).
       const exchangePromise = post(auth, "/device/token", {
         grant_type: "urn:ietf:params:oauth:grant-type:device_code",
         device_code: device.device_code,
@@ -488,14 +469,20 @@ describeWithPostgres("emailed sign-in links", () => {
           .status,
       ).toBe(200);
       releaseAfterInitialRead();
-      await consumed;
-      expect((await openLink(auth, email)).status).toBe(302);
-      releaseAfterConsume();
       const exchanged = await exchangePromise;
-      expect(exchanged.status).toBeGreaterThanOrEqual(400);
+      expect(exchanged.status).toBe(400);
+      expect(await exchanged.json()).toMatchObject({ error: "authorization_pending" });
+      // Owner verifies via magic link, wiping the squatter's approved device code.
+      expect((await openLink(auth, email)).status).toBe(302);
+      const retry = await post(auth, "/device/token", {
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: device.device_code,
+        client_id: "dohc-desktop",
+      });
+      expect(retry.status).toBe(400);
+      expect(await retry.json()).toMatchObject({ error: "invalid_grant" });
     } finally {
       ctx.adapter.findOne = origFindOne;
-      ctx.adapter.consumeOne = origConsumeOne;
     }
 
     const owner = await user(email);
@@ -504,6 +491,92 @@ describeWithPostgres("emailed sign-in links", () => {
       [owner!.id],
     );
     expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
+  });
+
+  it("lets a verified user's approval overlapping a pending poll succeed on the next poll without consuming the code", async () => {
+    const auth = authWith();
+    const email = unique();
+    await post(auth, "/sign-in/magic-link", { email });
+    const verified = await openLink(auth, email);
+    expect(verified.status).toBe(302);
+    const ownerCookie = verified.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const device = await auth.api.deviceCode({ body: { client_id: "dohc-desktop" } });
+
+    const ctx = await auth.$context;
+    const origFindOne = ctx.adapter.findOne.bind(ctx.adapter);
+    let initialReadDone!: () => void;
+    let releaseAfterInitialRead!: () => void;
+    const initialRead = new Promise<void>((resolve) => {
+      initialReadDone = resolve;
+    });
+    const holdAfterInitialRead = new Promise<void>((resolve) => {
+      releaseAfterInitialRead = resolve;
+    });
+    let pausedInitialRead = false;
+    ctx.adapter.findOne = (async (query) => {
+      const result = await origFindOne(query);
+      if (
+        !pausedInitialRead &&
+        query.model === "deviceCode" &&
+        query.where.some((w) => w.field === "deviceCode" && w.value === device.device_code)
+      ) {
+        pausedInitialRead = true;
+        initialReadDone();
+        await holdAfterInitialRead;
+      }
+      return result;
+    }) as typeof ctx.adapter.findOne;
+
+    try {
+      const exchangePromise = post(auth, "/device/token", {
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: device.device_code,
+        client_id: "dohc-desktop",
+      });
+      await initialRead;
+      const claimed = await auth.handler(
+        new Request(`${BASE}/api/auth/device?user_code=${encodeURIComponent(device.user_code)}`, {
+          headers: { cookie: ownerCookie, [CLIENT_IP_HEADER]: clientIp() },
+        }),
+      );
+      expect(claimed.status).toBe(200);
+      expect(
+        (await post(auth, "/device/approve", { userCode: device.user_code }, ownerCookie)).status,
+      ).toBe(200);
+      releaseAfterInitialRead();
+      const first = await exchangePromise;
+      expect(first.status).toBe(400);
+      expect(await first.json()).toMatchObject({ error: "authorization_pending" });
+      // Polling interval is preserved: an immediate retry receives slow_down.
+      const tooFast = await post(auth, "/device/token", {
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: device.device_code,
+        client_id: "dohc-desktop",
+      });
+      expect(tooFast.status).toBe(400);
+      expect(await tooFast.json()).toMatchObject({ error: "slow_down" });
+      // Once the polling interval passes, the next poll succeeds and issues a desktop session.
+      await pool.query('UPDATE "deviceCode" SET "lastPolledAt" = $1 WHERE "deviceCode" = $2', [
+        new Date(Date.now() - 10_000),
+        device.device_code,
+      ]);
+      const second = await post(auth, "/device/token", {
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: device.device_code,
+        client_id: "dohc-desktop",
+      });
+      expect(second.status).toBe(200);
+      expect(await second.json()).toMatchObject({ access_token: expect.any(String) });
+    } finally {
+      ctx.adapter.findOne = origFindOne;
+    }
+
+    const owner = await user(email);
+    const kinds = await pool.query<{ clientKind: string }>(
+      'SELECT "clientKind" FROM session WHERE "userId" = $1 ORDER BY "clientKind"',
+      [owner!.id],
+    );
+    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser", "desktop"]);
   });
 });
 

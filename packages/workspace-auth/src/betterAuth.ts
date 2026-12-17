@@ -154,16 +154,63 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
         if (ctx.path === "/device/token") {
           const deviceCode =
             "device_code" in body && typeof body.device_code === "string" ? body.device_code : "";
+          const clientId =
+            "client_id" in body && typeof body.client_id === "string" ? body.client_id : "";
           if (deviceCode) {
             const record = await ctx.context.adapter.findOne<{
               id: string;
               status?: string | null;
               userId?: string | null;
               scope?: string | null;
+              clientId?: string | null;
+              lastPolledAt?: Date | string | null;
+              pollingInterval?: number | null;
+              expiresAt?: Date | string | null;
             }>({
               model: "deviceCode",
               where: [{ field: "deviceCode", value: deviceCode }],
             });
+            // Stop pending polls before Better Auth's handler runs so a
+            // concurrent verified approval cannot race into consumeOne and fail
+            // the session-verification guard with invalid_grant.
+            if (record?.status === "pending") {
+              if (!DEVICE_CLIENT_KINDS.has(clientId))
+                throw new APIError("BAD_REQUEST", {
+                  error: "invalid_grant",
+                  error_description: "Invalid client ID",
+                });
+              if (record.clientId && record.clientId !== clientId)
+                throw new APIError("BAD_REQUEST", {
+                  error: "invalid_grant",
+                  error_description: "Client ID mismatch",
+                });
+              if (record.lastPolledAt && record.pollingInterval) {
+                if (Date.now() - new Date(record.lastPolledAt).getTime() < record.pollingInterval)
+                  throw new APIError("BAD_REQUEST", {
+                    error: "slow_down",
+                    error_description: "Polling too frequently",
+                  });
+              }
+              await ctx.context.adapter.update({
+                model: "deviceCode",
+                where: [{ field: "id", value: record.id }],
+                update: { lastPolledAt: new Date() },
+              });
+              if (record.expiresAt && new Date(record.expiresAt) < new Date()) {
+                await ctx.context.adapter.delete({
+                  model: "deviceCode",
+                  where: [{ field: "id", value: record.id }],
+                });
+                throw new APIError("BAD_REQUEST", {
+                  error: "expired_token",
+                  error_description: "Device code has expired",
+                });
+              }
+              throw new APIError("BAD_REQUEST", {
+                error: "authorization_pending",
+                error_description: "Authorization pending",
+              });
+            }
             const owner = record?.userId
               ? await ctx.context.internalAdapter.findUserById(record.userId)
               : null;
