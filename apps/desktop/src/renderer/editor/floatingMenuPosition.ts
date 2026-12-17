@@ -173,7 +173,12 @@ export function useCloseOnScrollAway(
       closed = true;
       latest.current.onClose();
     };
-    const unregister = registerMenuCloser(close);
+    const unregister = registerMenuCloser(() => {
+      close();
+      // As Escape does, the keys go back to the note.
+      const editor = latest.current.view;
+      if (editor && !editor.isDestroyed) editor.focus();
+    });
     const stop = onScrollOutside(menu, () => {
       const { view: editor, from: pos } = latest.current;
       const was = placed.current;

@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { bridge } from "../bridge";
+import { closeTopMenu } from "../ui/useDismiss";
 import { normalizeLinkUrl } from "../linkActivation";
 import {
   applyLinkMenu,
@@ -306,5 +307,41 @@ describe("page links in an editable page", () => {
     expect(writeText).toHaveBeenCalledWith(href);
     editor.destroy();
     Reflect.deleteProperty(navigator, "clipboard");
+  });
+});
+
+describe("LinkMenu — ⌘W", () => {
+  afterEach(() => cleanup());
+
+  it("closes the menu and gives the keys back to the note, as Escape does", () => {
+    const element = document.body.appendChild(document.createElement("div"));
+    const editor = new Editor({
+      element,
+      extensions: [StarterKit.configure({ link: { openOnClick: false, linkOnPaste: false } })],
+      content: "<p>the plan</p>",
+    });
+    const onDismiss = vi.fn();
+    const state: LinkMenuState = {
+      open: true,
+      from: 1,
+      to: 9,
+      url: "",
+      hasLink: false,
+      x: 0,
+      y: 0,
+      maxHeight: 140,
+      placement: "below",
+    };
+    const { container } = render(
+      createElement(LinkMenu, { editor, state, onDismiss, openWorkspaceLink: vi.fn() }),
+    );
+    const input = container.querySelector("input")!;
+    input.focus();
+
+    expect(closeTopMenu()).toBe(true);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(editor.view.dom);
+    editor.destroy();
+    element.remove();
   });
 });
