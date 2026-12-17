@@ -557,7 +557,7 @@ it.skipIf(engine.missing)(
 );
 
 it.skipIf(engine.missing)(
-  "reads a never-opened sketch without mutating relay state, then seeds and saves edits cleanly, while denying Members 404",
+  "reads a never-opened sketch without mutating relay state, then seeds and saves edits cleanly, while allowing Member reads and denying Member writes",
   async () => {
     const { storage, owner, op, call, failNextCopyRpc } = await setupE2E();
     const fileId = "raw-img-1";
@@ -981,7 +981,7 @@ it.skipIf(engine.missing)(
       files: { "f-4mb": { id: "f-4mb", mimeType: "image/png", dataURL: fourMbDataUrl } },
     });
 
-    // Joined Member gets 404 on every sketch op.
+    // Joined Member can read sketches in their reach, and still gets 404 on write ops.
     expect(
       storage.members.invite({
         workspaceId: WORKSPACE,
@@ -995,9 +995,12 @@ it.skipIf(engine.missing)(
         nowMs: Date.now(),
       }),
     ).toMatchObject({ ok: true });
-    expect((await call("readSketch", { path: "NeverOpened.excalidraw" }, "member")).status).toBe(
-      404,
-    );
+    const memberRead = await call("readSketch", { path: "NeverOpened.excalidraw" }, "member");
+    expect(memberRead.status).toBe(200);
+    expect(memberRead.body).toMatchObject({
+      ok: true,
+      objectId,
+    });
     expect(
       (await call("createSketch", { path: "X.excalidraw", requestId: "req-m" }, "member")).status,
     ).toBe(404);
