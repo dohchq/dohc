@@ -19,7 +19,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Platform, StyleSheet, Text, View } from "react-native";
+import { Dimensions, Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useAccountStores, useSignIn } from "../account/AccountProvider";
@@ -1694,6 +1694,31 @@ const Conversation = memo(function Conversation({
       feed && item.type === "message" && item.message.post ? "post" : item.type,
     [feed],
   );
+  // iOS can measure the list at full window height before the navigation bar takes its space.
+  // Check the end once both the rows and the shorter viewport are ready, unless the reader moved.
+  const opening = useMemo(() => {
+    if (Platform.OS !== "ios" || feed || anchor !== null) return {};
+    let loaded = false;
+    let done = false;
+    const settle = () => {
+      const current = list.current;
+      if (!loaded || done || !current) return;
+      const { scroll, scrollLength, contentLength } = current.getState();
+      if (!scrollLength || scrollLength >= Dimensions.get("window").height) return;
+      done = true;
+      if (contentLength > scroll + scrollLength + 1) void current.scrollToEnd({ animated: false });
+    };
+    return {
+      onLayout: settle,
+      onLoad() {
+        loaded = true;
+        settle();
+      },
+      onScrollBeginDrag() {
+        done = true;
+      },
+    };
+  }, [feed, anchor]);
   // A chat opens at its end, or at the anchored message, and holds to its end. A feed opens at its top.
   const ends = feed
     ? {}
@@ -1702,6 +1727,7 @@ const Conversation = memo(function Conversation({
         initialScrollAtEnd: anchorIndex < 0,
         ...(anchorIndex < 0 ? {} : { initialScrollIndex: anchorIndex }),
         maintainScrollAtEnd: true,
+        ...opening,
       };
   const gap = useWorkspaceGap();
   const screenOptions = useMemo(
@@ -1813,10 +1839,10 @@ const Conversation = memo(function Conversation({
                         keyExtractor={keyOf}
                         getItemType={itemType}
                         estimatedItemSize={64}
+                        onScrollBeginDrag={dismissOnDrag}
                         {...ends}
                         keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
                         keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-                        onScrollBeginDrag={dismissOnDrag}
                         keyboardShouldPersistTaps="handled"
                         {...(onViewableItemsChanged
                           ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
