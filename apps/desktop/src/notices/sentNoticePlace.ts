@@ -28,7 +28,7 @@ export type SentNoticePlace =
  * stays where the person is when it can.
  */
 export function sentNoticePlace(
-  notice: Pick<NoticeRow, "workspaceId" | "recipientShareId" | "target"> & { kind?: string },
+  notice: Pick<NoticeRow, "workspaceId" | "recipientShareId" | "target">,
   workspaces: readonly WorkspaceSummary[],
   currentWorkspaceId: string,
 ): SentNoticePlace {
