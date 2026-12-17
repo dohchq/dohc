@@ -21,7 +21,10 @@ import {
   type SyncRelayIndependentGrantInventoryPage,
 } from "./types";
 import { accountIsFenced } from "./accountDeletion";
-import { pauseIncomingWebhooksForShareInTx } from "./incomingWebhooks";
+import {
+  pauseIncomingWebhooksForShareInTx,
+  pauseIncomingWebhooksForWorkspaceSharesInTx,
+} from "./incomingWebhooks";
 import { advanceNoticeHead } from "./notices";
 import { type StorageContext } from "./context";
 import { nextShareDiscussionRevision } from "./discussion";
@@ -963,7 +966,19 @@ export function claimPendingSharesForEmail(
     // A request that passed the fence before deletion began must not claim
     // an invite sent to the address afterward.
     if (accountIsFenced(storage, userId)) return 0;
-    claimWorkspaceInvitesInTransaction(storage, normalized, userId, Date.now());
+    const nowMs = Date.now();
+    const affectedWorkspaces = new Set<string>(
+      storage.db
+        .prepare(
+          `SELECT DISTINCT s.workspace_id
+             FROM sync_relay_share_grants g
+             JOIN sync_relay_shares s ON s.share_id = g.share_id
+            WHERE g.principal_kind = 'email' AND g.principal_email = ? AND g.status = 'active'`,
+        )
+        .all(normalized)
+        .map((row) => String(row.workspace_id)),
+    );
+    claimWorkspaceInvitesInTransaction(storage, normalized, userId, nowMs);
     const result = storage.db
       .prepare(
         `UPDATE sync_relay_share_grants
@@ -971,6 +986,9 @@ export function claimPendingSharesForEmail(
            WHERE principal_kind = 'email' AND principal_email = ? AND status = 'active'`,
       )
       .run(userId, normalized);
+    for (const workspaceId of affectedWorkspaces) {
+      pauseIncomingWebhooksForWorkspaceSharesInTx(storage, workspaceId, nowMs);
+    }
     return Number(result.changes ?? 0);
   });
 }

@@ -8,11 +8,14 @@ import {
   type IncomingWebhookSummary,
   type IncomingWebhookUpdateInput,
 } from "@dohc/workspace-contracts/incoming-webhooks";
+import { AUTOMATION_SERVER_INSTALL_ID } from "@dohc/workspace-contracts/relay";
 import { Pause, Play, Plus, RefreshCw, Server, ShieldAlert, Trash2, Webhook } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type { ScheduleHostResult } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { Overlay } from "../Overlay";
+import { computerInSentence, shownScheduleHost } from "../scheduleHost";
 import { ConfirmDialog, confirmPanel, FOCUS_RING, useOpeningFocus } from "../ui/ConfirmDialog";
 import { CopyField } from "../ui/CopyButton";
 import {
@@ -66,9 +69,17 @@ function hostFromOrigin(origin: string): string {
   }
 }
 
+interface WebhookHostSwitchPrompt {
+  canSwitch: boolean;
+  switching: boolean;
+  waitingFromLabel: string | null;
+  onSwitchToServer: () => Promise<void>;
+}
+
 function CreateWebhookDialog(props: {
   onCancel: () => void;
   onCreate: (input: IncomingWebhookCreateInput) => Promise<void>;
+  hostPrompt?: WebhookHostSwitchPrompt;
 }) {
   const [name, setName] = useState("");
   const [collectionPath, setCollectionPath] = useState(INBOX_COLLECTION_PATH);
@@ -277,6 +288,38 @@ function CreateWebhookDialog(props: {
             ) : null}
           </div>
 
+          {props.hostPrompt && (props.hostPrompt.canSwitch || props.hostPrompt.waitingFromLabel) ? (
+            <div
+              data-testid="incoming-webhook-dialog-host-prompt"
+              className="flex flex-col gap-2 rounded-md border border-line bg-bg px-3 py-2.5 text-[12px] text-muted"
+            >
+              {props.hostPrompt.canSwitch ? (
+                <>
+                  <p className="m-0">
+                    Incoming webhooks run on your sync server. Switching moves all automations and
+                    schedules for this workspace to your server.
+                  </p>
+                  <div>
+                    <SecondaryButton
+                      size="compact"
+                      data-testid="incoming-webhook-dialog-switch-host"
+                      disabled={saving || props.hostPrompt.switching}
+                      onClick={() => void props.hostPrompt?.onSwitchToServer()}
+                    >
+                      {props.hostPrompt.switching
+                        ? "Switching…"
+                        : "Switch automation host to server"}
+                    </SecondaryButton>
+                  </div>
+                </>
+              ) : (
+                <p className="m-0">
+                  {`Waiting for ${props.hostPrompt.waitingFromLabel} to hand over schedules before webhooks can run.`}
+                </p>
+              )}
+            </div>
+          ) : null}
+
           {submitError ? (
             <FieldError id={`${id}-submit-error`} testId="incoming-webhook-submit-error">
               {submitError}
@@ -423,7 +466,10 @@ export function WorkspaceWebhooksSettings(props: {
   const { workspaceId, onError } = props;
   const session = useWorkspaceSession();
   const requests = useRequestSequence([workspaceId]);
+  const hostRequests = useRequestSequence([workspaceId]);
   const [overrideState, setOverrideState] = useState<IncomingWebhooksState | null>(null);
+  const [hostOverride, setHostOverride] = useState<ScheduleHostResult | null>(null);
+  const [switchingHost, setSwitchingHost] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [revealed, setRevealed] = useState<{
     result: IncomingWebhookCreatedResult;
@@ -437,15 +483,29 @@ export function WorkspaceWebhooksSettings(props: {
     key: `incoming-webhooks:${workspaceId}`,
     load: () => bridge().listIncomingWebhooks({ workspaceId }),
   });
+  const hostQuery = useWorkspaceQuery(session, {
+    key: `incoming-webhooks-host:${workspaceId}`,
+    load: () =>
+      typeof bridge().readScheduleHost === "function"
+        ? bridge().readScheduleHost({ workspaceId })
+        : Promise.resolve<ScheduleHostResult>({ kind: "none" }),
+  });
   const retryQuery = query.retry;
+  const retryHostQuery = hostQuery.retry;
   const reloadWebhooks = useCallback(() => {
     requests.next();
+    hostRequests.next();
     setOverrideState(null);
+    setHostOverride(null);
+    setSwitchingHost(false);
     void retryQuery();
-  }, [requests, retryQuery]);
+    void retryHostQuery();
+  }, [hostRequests, requests, retryHostQuery, retryQuery]);
 
   useEffect(() => {
     setOverrideState(null);
+    setHostOverride(null);
+    setSwitchingHost(false);
     setCreateOpen(false);
     setRevealed(null);
     setRotatingHook(null);
@@ -457,19 +517,78 @@ export function WorkspaceWebhooksSettings(props: {
     () =>
       bridge().onCloudSessionChanged(() => {
         requests.next();
+        hostRequests.next();
         setOverrideState(null);
+        setHostOverride(null);
+        setSwitchingHost(false);
         setCreateOpen(false);
         setRevealed(null);
         setRotatingHook(null);
         setDeletingHook(null);
         setBusyWebhookId(null);
         void retryQuery();
+        void retryHostQuery();
       }),
-    [requests, retryQuery],
+    [hostRequests, requests, retryHostQuery, retryQuery],
   );
 
+  useEffect(() => {
+    if (typeof bridge().onScheduleHostChanged !== "function") return;
+    return bridge().onScheduleHostChanged((changed) => {
+      if (changed !== workspaceId) return;
+      hostRequests.next();
+      setHostOverride(null);
+      setSwitchingHost(false);
+      void retryHostQuery();
+    });
+  }, [hostRequests, retryHostQuery, workspaceId]);
+
   const state = overrideState ?? query.value;
+  const hostState = hostOverride ?? hostQuery.value;
   const serverOrigin = state?.kind === "ready" ? state.serverOrigin : null;
+
+  const shownHost = hostState?.kind === "relay" ? shownScheduleHost(hostState) : null;
+  const serverHost =
+    hostState?.kind === "relay"
+      ? (hostState.computers.find((computer) => computer.kind === "server") ?? null)
+      : null;
+  const waitingHandoverFrom =
+    hostState?.kind === "relay" && shownHost?.handoverFrom
+      ? (hostState.computers.find((computer) => computer.installId === shownHost.handoverFrom) ??
+        null)
+      : null;
+  const canSwitchToServer =
+    hostState?.kind === "relay" &&
+    serverHost !== null &&
+    shownHost !== null &&
+    shownHost.hostInstallId !== AUTOMATION_SERVER_INSTALL_ID;
+  const waitingHandoverLabel =
+    shownHost?.hostInstallId === AUTOMATION_SERVER_INSTALL_ID && waitingHandoverFrom
+      ? computerInSentence(waitingHandoverFrom)
+      : null;
+
+  const handleSwitchHostToServer = useCallback(async () => {
+    if (hostState?.kind !== "relay" || !serverHost) return;
+    const token = hostRequests.next();
+    setSwitchingHost(true);
+    try {
+      const next = await bridge().chooseScheduleHost({
+        workspaceId,
+        installId: AUTOMATION_SERVER_INSTALL_ID,
+        generation: hostState.generation,
+      });
+      if (!hostRequests.isCurrent(token)) return;
+      setHostOverride(next);
+    } catch (error) {
+      if (!hostRequests.isCurrent(token)) return;
+      onError?.(
+        ipcErrorMessage(error, "dohc could not move this workspace's automations to your server."),
+        error,
+      );
+    } finally {
+      if (hostRequests.isCurrent(token)) setSwitchingHost(false);
+    }
+  }, [hostRequests, hostState, onError, serverHost, workspaceId]);
 
   const handleCreate = useCallback(
     async (input: IncomingWebhookCreateInput) => {
@@ -646,6 +765,33 @@ export function WorkspaceWebhooksSettings(props: {
         </SecondaryButton>
       </div>
 
+      {canSwitchToServer ? (
+        <div
+          data-testid="incoming-webhooks-host-prompt"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-line bg-bg px-3 py-2.5 text-[12px] text-muted"
+        >
+          <p className="m-0 min-w-0 flex-1">
+            Incoming webhooks run on your sync server. Switching moves all automations and schedules
+            for this workspace to your server.
+          </p>
+          <SecondaryButton
+            size="compact"
+            data-testid="incoming-webhooks-switch-host-server"
+            disabled={switchingHost}
+            onClick={() => void handleSwitchHostToServer()}
+          >
+            {switchingHost ? "Switching…" : "Switch automation host to server"}
+          </SecondaryButton>
+        </div>
+      ) : waitingHandoverLabel ? (
+        <p
+          data-testid="incoming-webhooks-host-handover"
+          className="m-0 rounded-md border border-line bg-bg px-3 py-2 text-[12px] text-muted"
+        >
+          {`Waiting for ${waitingHandoverLabel} to hand over schedules before webhooks can run.`}
+        </p>
+      ) : null}
+
       {state.webhooks.length === 0 ? (
         <SettingsSection>
           <div className="py-8">
@@ -719,7 +865,16 @@ export function WorkspaceWebhooksSettings(props: {
       )}
 
       {createOpen ? (
-        <CreateWebhookDialog onCancel={() => setCreateOpen(false)} onCreate={handleCreate} />
+        <CreateWebhookDialog
+          onCancel={() => setCreateOpen(false)}
+          onCreate={handleCreate}
+          hostPrompt={{
+            canSwitch: canSwitchToServer,
+            switching: switchingHost,
+            waitingFromLabel: waitingHandoverLabel,
+            onSwitchToServer: handleSwitchHostToServer,
+          }}
+        />
       ) : null}
 
       {revealed ? (

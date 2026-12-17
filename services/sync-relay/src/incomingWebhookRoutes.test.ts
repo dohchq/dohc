@@ -1478,6 +1478,7 @@ describe("incoming webhooks relay routes and drain", () => {
       }),
     );
     expect(createOnComputer.status).toBe(409);
+    expect(await createOnComputer.json()).toMatchObject({ ok: false, code: "host-not-server" });
     expect(countRows(storagePath(storage), "sync_relay_incoming_webhooks")).toBe(0);
 
     // 2b. Desktop-to-server handover in progress (installId = server, handoverFrom = desktop-computer-1)
@@ -1537,6 +1538,7 @@ describe("incoming webhooks relay routes and drain", () => {
       }),
     );
     expect(resumeOnComputer.status).toBe(409);
+    expect(await resumeOnComputer.json()).toMatchObject({ ok: false, code: "host-not-server" });
 
     // Unpause directly in DB to verify public ingress also refuses with 503 when host is a computer.
     storage.db
@@ -2228,5 +2230,204 @@ describe("signed incoming webhooks", () => {
           .all(),
       ),
     ).toEqual([{ name: "event_types_json" }, { name: "signing_json" }]);
+  });
+
+  it("keeps document webhooks active across unclaimed invites, unrelated folder shares, and hidden member folders, and pauses atomically once a recipient gains reach", async () => {
+    const { storage, handler } = await setup();
+
+    // Commit a private Leads collection and an unrelated Notes folder.
+    const commitFile = (path: string, text: string, originSeq: number) => {
+      const bytes = new TextEncoder().encode(text);
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 1_000 });
+      storage.appendLogBatch({
+        workspaceId: "ws-1",
+        originId: "owner-origin",
+        ops: [
+          {
+            originSeq,
+            opKind: "moment.append",
+            payloadJson: JSON.stringify({
+              versionId: "main",
+              objectId: `obj_${originSeq}`,
+              momentId: `mom_${originSeq}`,
+              operation: "write",
+              path,
+              payloadAfterPath: path,
+              payloadAfterBlobSha256: sha,
+              payloadAfterContentKind: "text",
+              payloadAfterByteLength: bytes.byteLength,
+              recordedAtMs: 1_000 + originSeq,
+            }),
+            recordedAtMs: 1_000 + originSeq,
+          },
+        ],
+      });
+    };
+    commitFile("Leads/collection.yaml", "id: col_leads\nname: Leads\n", 0);
+    commitFile("Notes/readme.md", "# Notes\n", 1);
+
+    // Hide Leads from workspace members (`members: null`).
+    const hideRule = storage.changeFolderRule({
+      workspaceId: "ws-1",
+      actorUserId: "owner",
+      change: { kind: "create", folder: "Leads", rule: { members: null, people: new Map() } },
+      nowMs: 2_000,
+    });
+    expect(hideRule.ok).toBe(true);
+
+    const created = await handler(
+      request("owner", "/sync/ws-1/webhooks", {
+        ...jsonBody({ name: "Leads Hook", collectionPath: "Leads" }),
+        method: "POST",
+      }),
+    );
+    expect(created.status).toBe(201);
+    const { webhook, token } = (await created.json()) as {
+      webhook: { webhookId: string };
+      token: string;
+    };
+
+    // 1. Unrelated folder share (Notes) does not pause Leads webhook.
+    await createShare(handler, "owner", "ws-1", {
+      recipientUserId: "viewer-notes",
+      paths: ["Notes"],
+      access: "view",
+    });
+    expect(
+      (
+        await handler(
+          publicHookRequest(token, {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: "After unrelated share" }),
+          }),
+        )
+      ).status,
+    ).toBe(202);
+
+    // 2. Unclaimed workspace member invite does NOT pause Leads webhook.
+    const invitedPending = storage.members.invite({
+      workspaceId: "ws-1",
+      actorUserId: "owner",
+      email: "pending@dohc.test",
+      recipientUserId: null,
+      workspaceName: "Home",
+      newShareId: () => "shr_members",
+      newMemberId: () => "mem_pending",
+      newGrantId: () => "grt_pending",
+      nowMs: 3_000,
+    });
+    expect(invitedPending.ok).toBe(true);
+    expect(
+      (
+        await handler(
+          publicHookRequest(token, {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: "After pending member invite" }),
+          }),
+        )
+      ).status,
+    ).toBe(202);
+
+    // 3. Active workspace member joins: Leads is hidden by folder rule (`members: null`), so webhook STILL stays active!
+    const invitedActive = storage.members.invite({
+      workspaceId: "ws-1",
+      actorUserId: "owner",
+      email: "member@dohc.test",
+      recipientUserId: "member-1",
+      workspaceName: "Home",
+      newShareId: () => "shr_members_unused",
+      newMemberId: () => "mem_active",
+      newGrantId: () => "grt_active",
+      nowMs: 3_100,
+    });
+    expect(invitedActive.ok).toBe(true);
+    expect(
+      (
+        await handler(
+          publicHookRequest(token, {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: "After active member with hidden folder" }),
+          }),
+        )
+      ).status,
+    ).toBe(202);
+
+    // 4. Unclaimed direct email share covering Leads does NOT pause until claimed.
+    storage.createShare({
+      share: {
+        shareId: "shr_email_leads",
+        workspaceId: "ws-1",
+        granterUserId: "owner",
+        selectorJson: JSON.stringify({ paths: ["Leads"], versionId: null }),
+        createdAtMs: 3_200,
+      },
+      grant: {
+        grantId: "grt_email_leads",
+        shareId: "shr_email_leads",
+        principalKind: "email",
+        principalUserId: null,
+        principalEmail: "invitee@dohc.test",
+        access: "view",
+        generation: 1,
+        status: "active",
+        createdAtMs: 3_200,
+        revokedAtMs: null,
+        parentGrantId: null,
+      },
+    });
+    expect(
+      (
+        await handler(
+          publicHookRequest(token, {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: "Before email invite claimed" }),
+          }),
+        )
+      ).status,
+    ).toBe(202);
+
+    // 5. Claiming the email share invite immediately pauses the Leads webhook atomically!
+    expect(storage.claimPendingSharesForEmail("invitee@dohc.test", "invitee-1")).toBe(1);
+    expect(
+      (
+        await handler(
+          publicHookRequest(token, {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: "After email invite claimed" }),
+          }),
+        )
+      ).status,
+    ).toBe(404);
+
+    // Revoke the claimed direct share and resume Leads webhook (active member still cannot see Leads!).
+    storage.revokeShare("shr_email_leads", 4_000);
+    const resumed = await handler(
+      request("owner", `/sync/ws-1/webhooks/${webhook.webhookId}`, {
+        ...jsonBody({ paused: false }),
+        method: "PATCH",
+      }),
+    );
+    expect(resumed.status).toBe(200);
+
+    // 6. Clearing the folder hide rule exposes Leads to member-1 -> atomically pauses Leads webhook!
+    if (!hideRule.ok) throw new Error("expected hideRule ok");
+    const cleared = storage.changeFolderRule({
+      workspaceId: "ws-1",
+      actorUserId: "owner",
+      change: { kind: "clear", ruleId: hideRule.ruleId, revision: hideRule.revision },
+      nowMs: 5_000,
+    });
+    expect(cleared.ok).toBe(true);
+    expect(
+      (
+        await handler(
+          publicHookRequest(token, {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: "After folder rule cleared" }),
+          }),
+        )
+      ).status,
+    ).toBe(404);
   });
 });

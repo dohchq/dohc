@@ -20,6 +20,7 @@ import {
   type AccessRuleStatements,
 } from "./accessRules";
 import type { StorageContext } from "./context";
+import { pauseIncomingWebhooksForWorkspaceSharesInTx } from "./incomingWebhooks";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
 import { standingFor } from "./workspaceStanding";
 
@@ -258,6 +259,7 @@ function writeMarkers(
       .get(workspaceId)?.head ?? 0,
   );
   for (const folder of input.folders) refreshFolderAccess(statements, workspaceId, folder, head);
+  pauseIncomingWebhooksForWorkspaceSharesInTx(storage, workspaceId, nowMs);
 }
 
 export type FolderState = "covered" | "marker-missing" | "folder-missing";

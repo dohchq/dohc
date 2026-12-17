@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
+import { isShareAccessValue } from "@dohc/security-contract/share-selector";
 import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import {
   INCOMING_WEBHOOK_DAILY_DELIVERY_CAP,
@@ -427,8 +428,22 @@ export function collectionHasAnyActiveShareGrant(
   const looseCollection = loosePathKey(collectionPath);
   for (const grant of listActiveWorkspaceShareGrants(storage, workspaceId)) {
     if (grant.principalKind === "user" && grant.principalUserId === ownerUserId) continue;
+    // Unclaimed email and workspace member invites admit no one until claimed.
+    if (grant.pendingMemberInvite) continue;
+    if (grant.principalKind === "email" && grant.principalUserId === null) continue;
     const storedSelector = parseStoredAnyShareSelectorJson(grant.selectorJson);
     if (storedSelector === null) return true;
+    if ("kind" in storedSelector && storedSelector.kind === "workspace") {
+      if (!isShareAccessValue(grant.access)) return true;
+      const userId = grant.principalKind === "user" ? grant.principalUserId : null;
+      if (userId === null) return true;
+      const member = storage.members.roleOf(workspaceId, userId);
+      if (!member) return true;
+      if (member.role === "admin") return true;
+      const reach = storage.memberReach(workspaceId, userId, "member", grant.access);
+      if (reach.folderLevel(collectionPath) !== null) return true;
+      continue;
+    }
     const effective = effectiveShareSelector(storedSelector, grant.access);
     if (effective === null) return true;
     const fileSide = fileSideOf(effective);
@@ -445,26 +460,44 @@ export function collectionHasAnyActiveShareGrant(
   return false;
 }
 
-export function selectorCoversCollectionPath(
-  selectorJson: string,
-  access: string,
-  collectionPath: string,
-): boolean {
-  const storedSelector = parseStoredAnyShareSelectorJson(selectorJson);
-  if (storedSelector === null) return true;
-  const effective = effectiveShareSelector(storedSelector, access);
-  if (effective === null) return true;
-  const fileSide = fileSideOf(effective);
-  if (fileSide === null) return false;
-  if (fileSide.paths.length === 0) return true;
-  const looseCollection = loosePathKey(collectionPath);
-  return fileSide.paths.some((granted) => pathWithinFolder(looseCollection, loosePathKey(granted)));
+/**
+ * Called inside share, membership, invite-claim, and folder-rule transactions:
+ * pauses any active document incoming webhook whose target Collection is now
+ * reachable by any active non-owner grant or workspace member, and releases
+ * buffered pending payload bytes.
+ */
+export function pauseIncomingWebhooksForWorkspaceSharesInTx(
+  storage: StorageContext,
+  workspaceId: string,
+  nowMs: number,
+): number {
+  const ownerUserId = storage.workspaces.owner(workspaceId);
+  if (ownerUserId === null) return 0;
+  const activeWebhooks = storage.db
+    .prepare(
+      `SELECT webhook_id, collection_path
+         FROM sync_relay_incoming_webhooks
+         WHERE workspace_id = ? AND paused = 0 AND dataset_target_json IS NULL`,
+    )
+    .all(workspaceId);
+  if (activeWebhooks.length === 0) return 0;
+
+  let pausedCount = 0;
+  for (const row of activeWebhooks) {
+    const collectionPath = String(row.collection_path);
+    if (!collectionHasAnyActiveShareGrant(storage, workspaceId, ownerUserId, collectionPath)) {
+      continue;
+    }
+    pauseIncomingWebhookInTx(storage, String(row.webhook_id), SHARE_PAUSE_REASON, nowMs);
+    pausedCount += 1;
+  }
+  return pausedCount;
 }
 
 /**
  * Called inside share-creation/retuning/undo SQLite transactions: pauses any active
- * incoming webhook whose target Collection (or an ancestor) is covered by the
- * share grant (even View) and releases any buffered pending payload bytes.
+ * incoming webhook whose target Collection (or an ancestor) is covered by an
+ * active non-owner grant and releases any buffered pending payload bytes.
  */
 export function pauseIncomingWebhooksForShareInTx(
   storage: StorageContext,
@@ -481,23 +514,10 @@ export function pauseIncomingWebhooksForShareInTx(
   if (input.principalKind === "user" && input.principalUserId === input.granterUserId) {
     return 0;
   }
-  const activeWebhooks = storage.db
-    .prepare(
-      `SELECT webhook_id, collection_path
-         FROM sync_relay_incoming_webhooks
-         WHERE workspace_id = ? AND paused = 0 AND dataset_target_json IS NULL`,
-    )
-    .all(input.workspaceId);
-  if (activeWebhooks.length === 0) return 0;
-
-  let pausedCount = 0;
-  for (const row of activeWebhooks) {
-    const collectionPath = String(row.collection_path);
-    if (!selectorCoversCollectionPath(input.selectorJson, input.access, collectionPath)) continue;
-    pauseIncomingWebhookInTx(storage, String(row.webhook_id), SHARE_PAUSE_REASON, input.nowMs);
-    pausedCount += 1;
+  if (input.principalKind === "email" && input.principalUserId === null) {
+    return 0;
   }
-  return pausedCount;
+  return pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, input.nowMs);
 }
 
 /** Pauses a webhook and drops every delivery still waiting, so none of their bytes stay counted. */

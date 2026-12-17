@@ -1232,11 +1232,13 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   action; the CLI and MCP text says so.
 - **Private-Collection boundary.** Document webhooks deliver only to private solo Collections
   in v1. A Collection action webhook doesn't pause when its Collection is shared, since the
-  Collection's rules, not its sharing, decide what the action may do. Creating, retuning, or
-  undoing the removal of any share grant (View, Comment, or Edit, including whole-version
-  `paths: []` shares) covering a document webhook's Collection or any ancestor
-  folder atomically pauses the webhook and clears queued payload bytes; resuming is refused with
-  `409` while the share remains active. Both the drain and `appendLogBatchInTransaction` (under
+  Collection's rules, not its sharing, decide what the action may do. Creating, retuning, claiming,
+  or undoing the removal of any active share grant (View, Comment, or Edit, including whole-version
+  `paths: []` shares) — or any workspace membership, role, level, or folder-rule change — that
+  exposes a document webhook's Collection or an ancestor folder to a non-owner atomically pauses
+  the webhook and clears queued payload bytes; resuming is refused with `409` while that reach
+  remains active. Unclaimed email or member invites and workspace members whose folder access rules
+  hide the Collection (`folderLevel === null`) do not pause it until an active non-owner gains reach. Both the drain and `appendLogBatchInTransaction` (under
   SQLite `BEGIN IMMEDIATE`) enforce Collection privacy: any in-flight replica write from a webhook
   whose Collection was shared before replication commits is atomically marked
   `relay_admission = 'departed'` so zero rows enter `sync_relay_current_files` or

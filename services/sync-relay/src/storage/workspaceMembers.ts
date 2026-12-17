@@ -8,6 +8,7 @@ import {
   type WorkspaceRole,
 } from "@dohc/security-contract/workspace-members";
 import { accountIsFenced } from "./accountDeletion";
+import { pauseIncomingWebhooksForWorkspaceSharesInTx } from "./incomingWebhooks";
 import { startPersonalAgentsInMembership } from "./personalAgents";
 import { bindTo, type Bound, type StorageContext } from "./context";
 import {
@@ -630,7 +631,10 @@ function inviteWorkspaceMember(
       }),
     );
     queueAddedNotice(storage, grantId, nowMs);
-    if (recipient !== null) startPersonalAgentsInMembership(storage, input.workspaceId, recipient);
+    if (recipient !== null) {
+      startPersonalAgentsInMembership(storage, input.workspaceId, recipient);
+      pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, nowMs);
+    }
     return { ok: true, invitation: invitationOf(membership, grantId) };
   });
 }
@@ -705,6 +709,11 @@ function setWorkspaceMemberLevel(
       .all(input.workspaceId)
       .map(rowToMember);
     retuneGrants(storage, membership, entries);
+    pauseIncomingWebhooksForWorkspaceSharesInTx(
+      storage,
+      input.workspaceId,
+      Math.trunc(input.nowMs),
+    );
     return { ok: true };
   });
 }
@@ -735,6 +744,9 @@ function setWorkspaceMemberRole(
       .prepare(`UPDATE ${MEMBERS} SET role = ? WHERE member_id = ?`)
       .run(input.role, found.entry.memberId);
     retuneGrants(storage, found.membership, [{ ...found.entry, role: input.role }]);
+    if (input.role === "admin") {
+      pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, Date.now());
+    }
     return { ok: true };
   });
 }
@@ -824,6 +836,7 @@ function letWorkspaceMemberBackIn(
       }),
     );
     queueAddedNotice(storage, grantId, nowMs);
+    pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, nowMs);
     return { ok: true };
   });
 }
@@ -1031,6 +1044,7 @@ function joinWorkspace(
         principal: { kind: "user", userId: input.userId },
       }),
     );
+    pauseIncomingWebhooksForWorkspaceSharesInTx(storage, membership.workspaceId, nowMs);
     return joined(grantId);
   });
 }
