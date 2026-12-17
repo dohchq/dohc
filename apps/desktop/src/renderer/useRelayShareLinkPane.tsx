@@ -44,7 +44,6 @@ import {
   ShareAccessMenu,
   ShareLinkRow,
   ShareOptionsMenu,
-  SharePersonRow,
 } from "./shareAccess";
 import {
   isShareAccess,
@@ -440,11 +439,6 @@ function DependentNames({ dependents }: { dependents: RelayShareLinkDependent[] 
 
 function linkAccessOf(access: string): LinkAccess | null {
   return access === "view" || access === "comment" || access === "edit" ? access : null;
-}
-
-function accessWords(access: string): string {
-  const known = linkAccessOf(access);
-  return known === null ? access : SHARE_ACCESS_WORDS[known];
 }
 
 const AGENT_COPY_WORDS = { copied: "Copied for an agent" };
@@ -1507,10 +1501,23 @@ export function useRelayShareLinkPane(props: {
         shareRemovals,
         restored: readAgain,
       });
-      if (isCurrentLinkScope(scopeGeneration))
+      if (isCurrentLinkScope(scopeGeneration)) {
         setIndependentGrants((current) =>
           current.filter((grant) => grant.grantId !== action.grantId),
         );
+        setLinks((current) =>
+          current.map((row) =>
+            row.dependents.some((dependent) => dependent.grantId === action.grantId)
+              ? {
+                  ...row,
+                  dependents: row.dependents.filter(
+                    (dependent) => dependent.grantId !== action.grantId,
+                  ),
+                }
+              : row,
+          ),
+        );
+      }
       props.people.removed(action.grantId);
     };
     const retry = () =>
@@ -1865,12 +1872,9 @@ export function useRelayShareLinkPane(props: {
       grantId: row.grantId,
       expectedDependentGrantIds: dependentGrantIds(row),
     };
-    // A change that may replace or end the link's URL, whether or not the
-    // dialog had one to show.
-    const changesCredential =
-      action.kind === "reset" ||
-      action.kind === "end" ||
-      (action.kind === "retune" && shareAccessRank(action.access) > shareAccessRank(row.access));
+    // A change that replaces or ends the link's URL, whether or not the
+    // dialog had one to show. Widening keeps the same link on current relays.
+    const changesCredential = action.kind === "reset" || action.kind === "end";
     setMutationBusy({ kind: action.kind, grantId: row.grantId });
     setLifecycleError(null);
     if (changesCredential && mintCopied.current?.grantId === row.grantId) mintCopied.current = null;
@@ -1928,10 +1932,12 @@ export function useRelayShareLinkPane(props: {
         return;
       }
 
-      if (result.outcome === "rotated" || result.outcome === "widened") {
+      const rotatedUrl =
+        result.outcome === "rotated" || result.outcome === "widened" ? result.url : undefined;
+      if (rotatedUrl !== undefined) {
         setMinted({
           grantId: row.grantId,
-          url: result.url,
+          url: rotatedUrl,
           access: action.kind === "retune" ? action.access : linkAccessOf(row.access),
         });
         // The answer names the current URL, so it is no longer in doubt.
@@ -1941,6 +1947,12 @@ export function useRelayShareLinkPane(props: {
           next.delete(row.grantId);
           return next;
         });
+      } else if (result.outcome === "widened") {
+        setMinted((current) =>
+          current?.grantId === row.grantId && action.kind === "retune"
+            ? { ...current, access: action.access }
+            : current,
+        );
       } else if (result.outcome !== "narrowed") {
         setMinted((current) => (current?.grantId === row.grantId ? null : current));
       }
@@ -1958,10 +1970,7 @@ export function useRelayShareLinkPane(props: {
               url: null,
             };
           }
-          const url =
-            result.outcome === "rotated" || result.outcome === "widened"
-              ? result.url
-              : currentRow.url;
+          const url = rotatedUrl !== undefined ? rotatedUrl : currentRow.url;
           return action.kind === "retune" && currentRow.selector !== null
             ? { ...currentRow, access: action.access, url }
             : { ...currentRow, url };
@@ -2053,8 +2062,11 @@ export function useRelayShareLinkPane(props: {
                 {confirmation.access === "edit"
                   ? "Turn on editing for this link?"
                   : "Turn on comments for this link?"}{" "}
-                The current link stops working right away, and you get a new link to send. Published
-                apps stop working until you review and publish them again.
+                The same link and published apps keep working. Everyone with this link, including
+                connected agents, gains{" "}
+                {confirmation.access === "edit"
+                  ? "Edit access and the share's history."
+                  : "Comment access."}
                 {row.dependents.length > 0 ? (
                   <>
                     {" "}
@@ -2556,39 +2568,78 @@ export function useRelayShareLinkPane(props: {
       >
         {linkedPeople.map(({ row, dependent }) => {
           const name = dependentName(dependent);
-          const error = refused(`promote:${dependent.grantId}`);
+          const [person] = props.people.answered([
+            {
+              shareId: group.shareId,
+              grantId: dependent.grantId,
+              name,
+              email: dependent.recipientEmail,
+              access: isShareAccess(dependent.access) ? dependent.access : null,
+              generation: dependent.generation,
+            },
+          ]);
+          const removal: NamedRemoval = {
+            shareId: group.shareId,
+            grantId: dependent.grantId,
+            name,
+          };
+          const promoteError = refused(`promote:${dependent.grantId}`);
+          const removeError =
+            ownerMutationError?.shareId === group.shareId &&
+            ownerMutationError.actionKey === `revoke:${dependent.grantId}`
+              ? ownerMutationError.message
+              : undefined;
           return (
-            <div
+            <PersonAccessRow
               key={`${row.grantId}:${dependent.grantId}`}
-              data-testid={`share-dependent-${dependent.grantId}`}
-              className="flex flex-col gap-1"
+              testId={`share-dependent-${dependent.grantId}`}
+              workspaceId={props.workspaceId}
+              target={props.target}
+              person={person!}
+              maxAccess={isShareAccess(row.access) ? row.access : undefined}
+              detail="Joined through a link"
+              busy={ownerMutationBusy !== null}
+              actions={[
+                {
+                  id: "promote",
+                  label: "Make independent",
+                  ...waits(ownerMutationBusy !== null),
+                  onSelect: () =>
+                    setOwnerConfirmation({
+                      kind: "promote",
+                      shareId: group.shareId,
+                      grantId: dependent.grantId,
+                      parentGrantId: row.grantId,
+                      parentGeneration: row.generation,
+                      name,
+                    }),
+                },
+                {
+                  id: "remove",
+                  label: "Remove access",
+                  danger: true,
+                  testId: `share-remove-${dependent.grantId}`,
+                  onSelect: () => endNamedAccess(removal),
+                },
+              ]}
+              onAccessChanged={(changed) => {
+                props.shareRemovals?.changed?.(props.workspaceId);
+                if (!isCurrentLinkScope(scopeGeneration)) return;
+                props.people.changed({ ...person!, ...changed });
+                void refreshLinks(scopeGeneration);
+              }}
             >
-              <SharePersonRow name={name} detail="Joined through a link">
-                <ShareAccessLevel>{accessWords(dependent.access)}</ShareAccessLevel>
-                <ShareOptionsMenu
-                  label={`Options for ${name}`}
-                  testId={`share-person-options-${dependent.grantId}`}
-                  width={176}
-                  items={[
-                    {
-                      id: "promote",
-                      label: "Make independent",
-                      ...waits(ownerMutationBusy !== null),
-                      onSelect: () =>
-                        setOwnerConfirmation({
-                          kind: "promote",
-                          shareId: group.shareId,
-                          grantId: dependent.grantId,
-                          parentGrantId: row.grantId,
-                          parentGeneration: row.generation,
-                          name,
-                        }),
-                    },
-                  ]}
-                />
-              </SharePersonRow>
-              {error ? <div className={SHARE_ROW_INSET}>{error}</div> : null}
-            </div>
+              {promoteError}
+              {removeError ? (
+                <PersonRemovalError
+                  grantId={dependent.grantId}
+                  busy={ownerMutationBusy !== null}
+                  onRetry={() => endNamedAccess(removal)}
+                >
+                  {removeError}
+                </PersonRemovalError>
+              ) : null}
+            </PersonAccessRow>
           );
         })}
         {independentPeople.map((person) => {

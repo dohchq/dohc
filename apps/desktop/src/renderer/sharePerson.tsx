@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { shareAccessRank } from "@dohc/security-contract/share-selector";
 import type { ResendRelayShareInvitationResult, ShareAccess } from "../ipc/bridgeContract";
 import { AutomationShareNote, useAutomationShareCheck } from "./automationShareCheck";
 import { bridge } from "./bridge";
@@ -417,6 +418,7 @@ export function PersonAccessRow(props: {
   workspaceId: string;
   target: RelayShareTarget;
   person: SharedPerson;
+  maxAccess?: ShareAccess;
   detail?: ReactNode;
   actions: readonly MenuEntry[];
   busy?: boolean;
@@ -438,10 +440,16 @@ export function PersonAccessRow(props: {
       description,
       testId: `share-person-access-${person.grantId}-${value}`,
     }));
-    return person.access === "comment"
-      ? [offered[0]!, { value: "comment" as const }, ...offered.slice(1)]
-      : offered;
-  }, [person.access, person.grantId, target.kind]);
+    const withCurrent =
+      person.access === "comment"
+        ? [offered[0]!, { value: "comment" as const }, ...offered.slice(1)]
+        : offered;
+    if (!props.maxAccess) return withCurrent;
+    const maxRank = shareAccessRank(props.maxAccess);
+    return withCurrent.filter(
+      (option) => shareAccessRank(option.value) <= maxRank || option.value === person.access,
+    );
+  }, [person.access, person.grantId, props.maxAccess, target.kind]);
   const shareOf = (access: ShareAccess) => ({
     recipientEmail: person.email,
     recipientName: person.name,

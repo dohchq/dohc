@@ -1856,6 +1856,7 @@ export interface SyncRelayStorage {
     changedAtMs: number;
     expectedDependentGrantIds: readonly string[];
     guard: () => void;
+    preserveUrl?: boolean;
     mintCredential?: () => SyncRelayLinkCredentialMint;
   }): LinkGrantTransitionResult;
   retuneNamedShareGrant(input: {

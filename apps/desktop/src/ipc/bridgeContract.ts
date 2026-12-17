@@ -4872,16 +4872,20 @@ export const RelayShareLinkRotateResponse = z.object({
   url: RELAY_SHARE_LINK_URL,
 });
 
-export const RelayShareLinkRetuneWidenResponse = z.object({
-  ok: z.literal(true),
-  access: SHARE_ACCESS.refine((access) => shareAccessRank(access) > shareAccessRank("view")),
-  url: RELAY_SHARE_LINK_URL,
-});
+export const RelayShareLinkRetuneWidenResponse = z
+  .object({
+    ok: z.literal(true),
+    access: SHARE_ACCESS.refine((access) => shareAccessRank(access) > shareAccessRank("view")),
+    url: RELAY_SHARE_LINK_URL.optional(),
+    direction: z.literal("widened").optional(),
+  })
+  .refine((value) => value.url !== undefined || value.direction === "widened");
 
 export const RelayShareLinkRetuneNarrowResponse = z.object({
   ok: z.literal(true),
   access: SHARE_ACCESS,
   url: z.never().optional(),
+  direction: z.literal("narrowed").optional(),
 });
 
 export const RelayShareLinkEndResponse = z.object({
@@ -4911,7 +4915,7 @@ export const RetuneRelayShareLinkResult = z.discriminatedUnion("outcome", [
   z
     .object({
       outcome: z.literal("widened"),
-      url: RELAY_SHARE_LINK_URL,
+      url: RELAY_SHARE_LINK_URL.optional(),
     })
     .strict(),
   z.object({ outcome: z.literal("narrowed") }).strict(),

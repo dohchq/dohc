@@ -5,6 +5,7 @@ import {
   parseWorkspaceJoinResult,
   type WorkspaceJoinPreview,
 } from "@dohc/security-contract/workspace-members";
+import { buildConnectServerUrl } from "@dohc/workspace-contracts/deep-links";
 import { fetchShareWeb } from "./apiVersion";
 import { DohcMark, Icon, type IconName } from "./icons";
 import { isJoinToken, JOIN_API, type JoinRefusal } from "./joinWire";
@@ -351,11 +352,20 @@ export default function JoinApp(props: { token: string | null }) {
 
 /**
  * Where a person in the workspace goes next: their workspace page in this
- * browser, or the dohc app, which lists it in Sharing. The owner has no
- * member page, so only dohc is offered to them.
+ * browser, or the dohc app, which opens through the server's connect link.
+ * The owner has no member page, so only dohc is offered to them.
  */
 function OpenActions(props: { grantId: string | null; workspaceName: string }) {
   const [where, setWhere] = useState(false);
+  const openInDohc = () => {
+    setWhere(true);
+    try {
+      const url = buildConnectServerUrl(location.origin);
+      location.assign(url);
+    } catch {
+      /* Non-canonical origin (such as local test host): keep the text hint visible. */
+    }
+  };
   return (
     <div className="join-actions">
       {props.grantId ? (
@@ -368,15 +378,17 @@ function OpenActions(props: { grantId: string | null; workspaceName: string }) {
       ) : null}
       <button
         className="handoff-button secondary join-primary"
+        type="button"
         aria-expanded={where}
         aria-controls="join-in-dohc"
-        onClick={() => setWhere((shown) => !shown)}
+        onClick={openInDohc}
       >
         <DohcMark size={14} />
         Open in dohc
       </button>
       <p id="join-in-dohc" hidden={!where}>
-        In the dohc app, open Sharing. {props.workspaceName} is under Shared with me.
+        If dohc didn't open, open Sharing in the dohc app. {props.workspaceName} is under Shared
+        with me.
       </p>
     </div>
   );

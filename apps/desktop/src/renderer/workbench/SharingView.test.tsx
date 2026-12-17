@@ -77,6 +77,28 @@ const bridgeMock = {
         grantId: string;
       }) => Promise<{ undo: { undoId: string; expiresAtMs: number } }>
     >(),
+  listRelayShareLinks: vi.fn<
+    (input: { workspaceId: string; cursor?: string }) => Promise<{
+      links: Array<{
+        shareId: string;
+        grantId: string;
+        dependents: Array<{ grantId: string }>;
+      }>;
+      nextCursor?: string;
+    }>
+  >(),
+  revokeRelayShareLink:
+    vi.fn<
+      (input: {
+        workspaceId: string;
+        shareId: string;
+        grantId: string;
+        expectedDependentGrantIds: string[];
+      }) => Promise<
+        | { outcome: "ended"; undo: { undoId: string; expiresAtMs: number } }
+        | { outcome: "dependents-changed"; dependents: Array<{ grantId: string }> }
+      >
+    >(),
 };
 
 const notices = { report: vi.fn(), clear: vi.fn() };
@@ -668,6 +690,87 @@ describe("Shared with me, by who shared", () => {
         workspaceId: "workspace-a",
         lane: "received",
       });
+    });
+  });
+
+  describe("link and dependent management in Sharing", () => {
+    it("lets owners retune and remove link-joined people and end links directly without the Share dead end", async () => {
+      const linkRow = granted({
+        shareId: "share-link-1",
+        grantId: "grant-link-1",
+        via: "link",
+        recipientUserId: null,
+        recipientEmail: null,
+        access: "edit",
+      });
+      const dependentRow = granted({
+        shareId: "share-link-1",
+        grantId: "grant-dep-1",
+        via: "dependent",
+        recipientUserId: "alex",
+        recipientEmail: "alex@example.com",
+        access: "view",
+      });
+      answerWith({ granted: answer("granted", { rows: [linkRow, dependentRow] }) });
+      bridgeMock.retuneRelayShareGrant.mockResolvedValue({ access: "edit", generation: 2 });
+      bridgeMock.revokeRelayShareGrant.mockResolvedValue({
+        undo: { undoId: "undo-dep", expiresAtMs: Date.now() + 60_000 },
+      });
+      bridgeMock.listRelayShareLinks.mockResolvedValue({
+        links: [
+          {
+            shareId: "share-link-1",
+            grantId: "grant-link-1",
+            dependents: [{ grantId: "grant-dep-1" }],
+          },
+        ],
+      });
+      bridgeMock.revokeRelayShareLink.mockResolvedValue({
+        outcome: "ended",
+        undo: { undoId: "undo-link", expiresAtMs: Date.now() + 60_000 },
+      });
+
+      const user = userEvent.setup();
+      render(<View />);
+      const toggle = await screen.findByTestId("sharing-item-toggle");
+      await user.click(toggle);
+
+      expect(screen.queryByText("End links in Share.")).toBeNull();
+
+      // Dependent grant can be retuned directly.
+      await user.click(await screen.findByTestId("sharing-person-access-grant-dep-1"));
+      await user.click(await screen.findByTestId("sharing-person-access-grant-dep-1-edit"));
+      await waitFor(() =>
+        expect(bridgeMock.retuneRelayShareGrant).toHaveBeenCalledWith({
+          workspaceId: "workspace-a",
+          shareId: "share-link-1",
+          grantId: "grant-dep-1",
+          access: "edit",
+        }),
+      );
+
+      // Removing a dependent uses accurate toast copy (no false rejoin warning).
+      await user.click(screen.getByTestId("sharing-person-access-grant-dep-1"));
+      await user.click(await screen.findByTestId("sharing-person-remove-grant-dep-1"));
+      await waitFor(() => expect(shareRemovals.removed).toHaveBeenCalledTimes(1));
+      expect(shareRemovals.removed.mock.calls[0]![0].message).not.toContain("join again");
+      expect(shareRemovals.removed.mock.calls[0]![0].message).toContain(
+        "still view in a browser while the link works.",
+      );
+
+      // Ending a link directly from SharingView calls revokeRelayShareLink with sorted dependents.
+      await user.click(screen.getByTestId("sharing-link-menu-grant-link-1"));
+      await user.click(await screen.findByTestId("sharing-link-end-grant-link-1"));
+      await user.click(await screen.findByTestId("sharing-end-link"));
+      await waitFor(() =>
+        expect(bridgeMock.revokeRelayShareLink).toHaveBeenCalledWith({
+          workspaceId: "workspace-a",
+          shareId: "share-link-1",
+          grantId: "grant-link-1",
+          expectedDependentGrantIds: ["grant-dep-1"],
+        }),
+      );
+      expect(shareRemovals.removed).toHaveBeenCalledTimes(2);
     });
   });
 });

@@ -732,3 +732,50 @@ describe("owner operation admission", () => {
     },
   );
 });
+
+describe("retuneRelayShareLink", () => {
+  it("requests preserveUrl: true and accepts both in-place and legacy rotated widen responses", async () => {
+    const h = harness();
+    h.request
+      .mockResolvedValueOnce({
+        kind: "ok",
+        status: 200,
+        body: { ok: true, access: "comment", direction: "widened" },
+      })
+      .mockResolvedValueOnce({
+        kind: "ok",
+        status: 200,
+        body: {
+          ok: true,
+          access: "edit",
+          url: "https://share.dohc.test/s/#" + "A".repeat(43),
+        },
+      });
+    const inPlace = await h.invoke(relayShareOperations.retuneRelayShareLink.channel, {
+      workspaceId,
+      shareId: "share",
+      grantId: "grant",
+      expectedDependentGrantIds: [],
+      access: "comment",
+    });
+    expect(inPlace).toEqual({ outcome: "widened" });
+    const firstInit = h.request.mock.calls[0]?.[2] as { body?: string } | undefined;
+    expect(JSON.parse(firstInit?.body ?? "{}")).toMatchObject({
+      workspaceId,
+      access: "comment",
+      expectedDependentGrantIds: [],
+      preserveUrl: true,
+    });
+    const legacyRotated = await h.invoke(relayShareOperations.retuneRelayShareLink.channel, {
+      workspaceId,
+      shareId: "share",
+      grantId: "grant",
+      expectedDependentGrantIds: [],
+      access: "edit",
+    });
+    expect(legacyRotated).toEqual({
+      outcome: "widened",
+      url: "https://share.dohc.test/s/#" + "A".repeat(43),
+    });
+  });
+});

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { LinkAbout, LinkAgent } from "./LinkEntry";
+import { CopyShareLink, LinkAbout, LinkAgent } from "./LinkEntry";
 it("names the authorized link target with its access, without inventing a sharer", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const node = document.createElement("div"),
@@ -60,6 +60,25 @@ it("shows the MCP address format and copies exactly that address", async () => {
     await act(async () => button.click());
     expect(button.title).toBe("Could not copy");
     expect(section?.querySelector("code")?.textContent).toBe(`${location.origin}/mcp/s/<secret>`);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("copies the full share link including the fragment secret when available", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const secret = "S".repeat(43);
+  const node = document.createElement("div"),
+    root = createRoot(node);
+  try {
+    await act(async () => root.render(<CopyShareLink secret={secret} menu />));
+    const button = node.querySelector("button") as HTMLButtonElement;
+    expect(button.textContent).toBe("Copy share link");
+    await act(async () => button.click());
+    expect(writeText).toHaveBeenCalledWith(`${location.origin}/s/#${secret}`);
+    expect(button.textContent).toBe("Copied");
   } finally {
     await act(async () => root.unmount());
   }

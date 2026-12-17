@@ -423,6 +423,7 @@ export function retuneShareGrant(
     changedAtMs: number;
     expectedDependentGrantIds: readonly string[];
     guard: () => void;
+    preserveUrl?: boolean;
     mintCredential?: () => SyncRelayLinkCredentialMint;
   },
 ): LinkGrantTransitionResult {
@@ -454,18 +455,19 @@ export function retuneShareGrant(
     }
 
     const widening = to > from;
+    const rotate = widening && input.preserveUrl !== true;
     const current = storage.getCurrentLinkCredential(grant.grantId);
     if (!current || current.generation !== grant.generation) {
       return { ok: false };
     }
-    if (widening && !input.mintCredential) {
+    if (rotate && !input.mintCredential) {
       return { ok: false };
     }
-    if (!widening && input.mintCredential) {
+    if (!rotate && input.mintCredential) {
       return { ok: false };
     }
 
-    const wideningCredential = widening ? input.mintCredential!() : null;
+    const wideningCredential = rotate ? input.mintCredential!() : null;
     if (
       wideningCredential &&
       (!wideningCredential.credentialId || !wideningCredential.secretHash)
@@ -473,7 +475,7 @@ export function retuneShareGrant(
       return { ok: false };
     }
 
-    const generation = widening ? grant.generation + 1 : grant.generation;
+    const generation = rotate ? grant.generation + 1 : grant.generation;
     const covered = widening ? [] : serviceHostEnrollmentsCoveredByShare(storage, grant.shareId);
     storage.db
       .prepare("UPDATE sync_relay_share_grants SET access = ?, generation = ? WHERE grant_id = ?")
@@ -494,6 +496,8 @@ export function retuneShareGrant(
       storage.db.prepare("DELETE FROM sync_relay_link_usage WHERE grant_id = ?").run(grant.grantId);
       pruneRetiredLinkCredentials(storage, grant.grantId);
       incrementActiveDependentGenerations(storage, grant.grantId);
+    } else if (widening) {
+      nextShareDiscussionRevision(storage, grant.shareId);
     } else {
       nextShareDiscussionRevision(storage, grant.shareId);
       for (const dependent of dependents) {

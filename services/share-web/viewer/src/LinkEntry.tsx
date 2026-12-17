@@ -16,11 +16,13 @@ export function LinkAbout({
   meta,
   fileCount,
   updated,
+  secret,
   children,
 }: {
   meta: ViewMeta;
   fileCount: number;
   updated: string;
+  secret?: string | null;
   children?: ReactNode;
 }) {
   const { paths, versionId } = meta.effectiveSelector;
@@ -60,6 +62,11 @@ export function LinkAbout({
           </div>
         </li>
       </ul>
+      {secret ? (
+        <div className="link-about-copy">
+          <CopyShareLink secret={secret} />
+        </div>
+      ) : null}
       {children}
     </section>
   );
@@ -106,8 +113,30 @@ const COPY_WORD: Record<CopyState, string> = {
   failed: "Could not copy",
 };
 
+/** One-click copy for the shareable `#<secret>` URL while held in memory (address bar stays scrubbed). */
+export function CopyShareLink({ secret, menu = false }: { secret: string; menu?: boolean }) {
+  return (
+    <CopyAddress
+      text={`${location.origin}/s/#${secret}`}
+      idleLabel="Copy share link"
+      idleWord="Copy share link"
+      className={menu ? "menu-item" : "handoff-button secondary"}
+    />
+  );
+}
+
 // The viewer's own copy control: write the text, then show the result for 2 s.
-function CopyAddress({ text }: { text: string }) {
+function CopyAddress({
+  text,
+  idleLabel = COPY_LABEL.idle,
+  idleWord = COPY_WORD.idle,
+  className = "handoff-button primary link-agent-copy",
+}: {
+  text: string;
+  idleLabel?: string;
+  idleWord?: string;
+  className?: string;
+}) {
   const [state, setState] = useState<CopyState>("idle");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -122,19 +151,20 @@ function CopyAddress({ text }: { text: string }) {
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setState("idle"), 2000);
   };
-  const label = COPY_LABEL[state];
+  const label = state === "idle" ? idleLabel : COPY_LABEL[state];
+  const word = state === "idle" ? idleWord : COPY_WORD[state];
   return (
     <>
       <button
         type="button"
-        className="handoff-button primary link-agent-copy"
+        className={className}
         data-copy-feedback={state === "idle" ? undefined : state}
         aria-label={label}
         title={label}
         onClick={() => void copy()}
       >
         <Icon name={state === "copied" ? "check" : state === "failed" ? "x" : "copy"} size={14} />
-        {COPY_WORD[state]}
+        {word}
       </button>
       <span className="sr-only" aria-live="polite">
         {state === "idle" ? "" : label}

@@ -16,7 +16,7 @@ import {
 } from "react";
 import { CommentsPanel } from "./CommentsPanel";
 import { LinkChannelPanel } from "./LinkChannelPanel";
-import { LinkAbout, LinkAgent } from "./LinkEntry";
+import { CopyShareLink, LinkAbout, LinkAgent } from "./LinkEntry";
 import { DohcMark, Icon, fileIcon } from "./icons";
 import { RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
 import {
@@ -107,14 +107,7 @@ interface HandoffResponse {
   expiresAtMs: number;
 }
 
-type HandoffState =
-  | "idle"
-  | "confirming"
-  | "opening"
-  | "opened"
-  | "not-found"
-  | "rate-limited"
-  | "retryable";
+type HandoffState = "idle" | "opening" | "opened" | "not-found" | "rate-limited" | "retryable";
 
 function isCurrentHandoffResponse(value: unknown, nowMs: number): value is HandoffResponse {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -184,13 +177,6 @@ function metaAtAccess(meta: ViewMeta, access: ShareAccess): ViewMeta {
         access,
         effectiveSelector: { ...meta.effectiveSelector, access },
       };
-}
-
-function retainNarrowedAccess(current: ViewMeta, incoming: ViewMeta): ViewMeta {
-  const ranks = { view: 0, comment: 1, edit: 2 };
-  return ranks[current.access] < ranks[incoming.access]
-    ? metaAtAccess(incoming, current.access)
-    : incoming;
 }
 
 function scrubFragment(): void {
@@ -275,8 +261,8 @@ function Unavailable() {
   return (
     <StatePage icon="unlink" title="This link isn't available.">
       <p>
-        Ask the person who shared it to send the link again. The address in a browser's address bar
-        works only in that browser.
+        Ask the person who shared it to send the link again, or copy it with Copy share link. The
+        address in a browser's address bar works only in that browser.
       </p>
     </StatePage>
   );
@@ -370,38 +356,11 @@ function OpenInDohc(props: { session: string }) {
       <button
         className="handoff-button secondary handoff-open"
         type="button"
-        onClick={() => setHandoffState("confirming")}
+        onClick={() => void mintAndOpen()}
       >
         <DohcMark size={14} />
         Open in dohc
       </button>
-    );
-  }
-  if (handoffState === "confirming") {
-    return (
-      <div className="handoff-panel">
-        <p>This opens the share in the dohc app on this computer.</p>
-        <p>
-          The person who shared it will see the email of the dohc account that opens it. dohc asks
-          that account to agree first.
-        </p>
-        <div className="handoff-buttons">
-          <button
-            className="handoff-button primary"
-            type="button"
-            onClick={() => void mintAndOpen()}
-          >
-            Agree and open
-          </button>
-          <button
-            className="handoff-button secondary"
-            type="button"
-            onClick={() => setHandoffState("idle")}
-          >
-            Cancel
-          </button>
-        </div>
-      </div>
     );
   }
   if (handoffState === "opening") {
@@ -524,6 +483,7 @@ export function App() {
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [surface, closeSurface]);
   const readyStateRef = useRef<ReadyState | null>(null);
+  const accessVersionRef = useRef(0);
   const refreshReadyStateRef = useRef<(() => Promise<ReadyState | null>) | null>(null);
   const refreshStaleBlob = useCallback(
     async (path: string, blobSha256: string): Promise<boolean> => {
@@ -537,8 +497,9 @@ export function App() {
   const applyDiscussionAccess = useCallback((session: string, access: ShareAccess): void => {
     const previous = readyStateRef.current;
     if (!previous || previous.session !== session) return;
-    const meta = retainNarrowedAccess(previous.meta, metaAtAccess(previous.meta, access));
+    const meta = metaAtAccess(previous.meta, access);
     if (meta === previous.meta) return;
+    accessVersionRef.current += 1;
     const nextState = { ...previous, meta };
     readyStateRef.current = nextState;
     setState((value) =>
@@ -638,13 +599,18 @@ export function App() {
       previous: ReadyState,
       loaded: Omit<LoadedCurrentState, "levels">,
       expectedVersion: number,
+      accessVersionAtStart: number,
     ): ReadyState | null => {
       if (!current || operationVersion !== expectedVersion) return null;
       const latest = readyStateRef.current;
       if (!latest || latest.session !== readySession) return null;
+      const meta =
+        accessVersionRef.current === accessVersionAtStart
+          ? loaded.meta
+          : metaAtAccess(loaded.meta, latest.meta.access);
       const nextState: ReadyState = {
         ...previous,
-        meta: retainNarrowedAccess(latest.meta, loaded.meta),
+        meta,
         fileAccumulator: loaded.fileAccumulator,
         files: filesFromAccumulator(loaded.fileAccumulator),
         nextCursor: loaded.nextCursor,
@@ -664,11 +630,12 @@ export function App() {
       }
       operationVersion += 1;
       const expectedVersion = operationVersion;
+      const accessVersionAtStart = accessVersionRef.current;
       followerController?.abort();
       const refreshPromise = (async (): Promise<ReadyState | null> => {
         try {
           const reloaded = await loadCurrentState(readySession, sessionController.signal);
-          return commit(previous, reloaded, expectedVersion);
+          return commit(previous, reloaded, expectedVersion, accessVersionAtStart);
         } catch (error: unknown) {
           refuseIfTerminal(error);
           return null;
@@ -709,8 +676,9 @@ export function App() {
             previous.meta.access !== "edit",
           );
           readingLog = false;
+          const accessVersionAtStart = accessVersionRef.current;
           const meta = await loadMeta(readySession, requestController.signal);
-          if (commit(previous, { ...log, meta }, expectedVersion) === null) {
+          if (commit(previous, { ...log, meta }, expectedVersion, accessVersionAtStart) === null) {
             continue;
           }
           retryDelayMs = RETRY_INITIAL_MS;
@@ -1314,7 +1282,12 @@ export function App() {
               <LinkAgent secret={agentLink.current.secret} />
             </div>
             <div className="popover" id="link-about" tabIndex={-1} hidden={surface !== "about"}>
-              <LinkAbout meta={ready.meta} fileCount={files.length} updated={updated} />
+              <LinkAbout
+                meta={ready.meta}
+                fileCount={files.length}
+                updated={updated}
+                secret={agentLink.current.secret}
+              />
             </div>
             <div
               className={appsLead ? "popover apps-lead" : "popover"}
@@ -1339,6 +1312,9 @@ export function App() {
                   <Icon name="bot" />
                   Use with an agent
                 </button>
+              ) : null}
+              {agentLink.current.secret ? (
+                <CopyShareLink secret={agentLink.current.secret} menu />
               ) : null}
               <button className="menu-item" type="button" onClick={() => setSurface("about")}>
                 <Icon name="info" />

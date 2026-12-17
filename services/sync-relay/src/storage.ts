@@ -1750,6 +1750,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     changedAtMs: number;
     expectedDependentGrantIds: readonly string[];
     guard: () => void;
+    preserveUrl?: boolean;
     mintCredential?: () => SyncRelayLinkCredentialMint;
   }): LinkGrantTransitionResult {
     return sharesStorage.retuneShareGrant(this, input);
