@@ -376,7 +376,16 @@ const UNPLACED_SLASH_MENU: SlashMenuPlace = {
   placement: "below",
 };
 
-// The menu goes under a gutter block, or beside the "/".
+// The first line of a block, where its gutter + sits. None for a block without text, like a rule.
+function firstLine(view: EditorView, blockPos: number) {
+  const node = view.state.doc.nodeAt(blockPos);
+  const start = TextSelection.findFrom(view.state.doc.resolve(blockPos + 1), 1, true);
+  return node && start && start.from < blockPos + node.nodeSize
+    ? view.coordsAtPos(start.from)
+    : null;
+}
+
+// The menu goes under the gutter + that opened it, or beside the "/".
 function placeSlashMenu(
   view: EditorView,
   from: number,
@@ -385,9 +394,10 @@ function placeSlashMenu(
   try {
     const dom = gutterBlock === undefined ? null : view.nodeDOM(gutterBlock);
     const rect = dom instanceof HTMLElement ? dom.getBoundingClientRect() : null;
+    const line = gutterBlock === undefined ? null : firstLine(view, gutterBlock);
     const cursorRect =
       rect && (rect.width > 0 || rect.height > 0)
-        ? { left: rect.left, top: rect.bottom, bottom: rect.bottom }
+        ? { left: rect.left, top: line?.top ?? rect.bottom, bottom: line?.bottom ?? rect.bottom }
         : view.coordsAtPos(from);
     const position = resolveFloatingMenuPosition({
       cursorRect,
