@@ -235,13 +235,9 @@ it.each<[string, ((h: Home) => unknown) | null, (h: Home) => unknown, string[]]>
   ],
   [
     "the owner's computer captures a rule's marker in the page's folder",
-    null,
+    (h) => h.rule({ kind: "create", folder: "plans", rule: parseAccessRule("members: view\n")! }),
     (h) => {
-      const { ruleId, revision } = h.rule({
-        kind: "create",
-        folder: "plans",
-        rule: parseAccessRule("members: view\n")!,
-      });
+      const { ruleId, revision } = h.storage.readFolderRules(h.workspaceId)[0]!;
       h.capture(MARKER, folderMarkerText(ruleId, revision), { objectId: "copied-marker" });
     },
     ["member", "reader"],
