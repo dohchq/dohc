@@ -239,3 +239,16 @@ it("returns to the newest page when the workspace changes broadly, as a version 
     limit: 50,
   });
 });
+
+it("drops the newest page's rows when a broad change's read fails", async () => {
+  listHistory
+    .mockResolvedValueOnce(timelinePage([file(source)]))
+    .mockRejectedValueOnce(new Error("internal-key"));
+  setup();
+  await screen.findByText("flyer.pdf saved");
+  vi.useFakeTimers();
+  await activity({ workspaceId: "workspace" });
+  await settle();
+  expect(screen.getByText(/Couldn’t load/)).toBeTruthy();
+  expect(screen.queryByText(/flyer\.pdf/)).toBeNull();
+});

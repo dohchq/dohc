@@ -57,6 +57,7 @@ vi.mock("../shell/lazyViews", async () => {
       tableId: string;
       placementView?: { value: { kind: string } };
       onTitle?: (title: string) => void;
+      onOpenFile: (path: string) => void;
     }) => {
       useEffect(() => {
         props.onTitle?.(props.tableId === "table-1" ? "Stock" : "Sales");
@@ -68,7 +69,14 @@ vi.mock("../shell/lazyViews", async () => {
           data-dataset={props.expectedDatasetId}
           data-table={props.tableId}
           data-view={props.placementView?.value.kind}
-        />
+        >
+          <button type="button" onClick={() => props.onOpenFile(props.datasetPath)}>
+            Open source
+          </button>
+          <button type="button" onClick={() => props.onOpenFile("Stock/notes.md")}>
+            Open notes
+          </button>
+        </div>
       );
     },
   };
@@ -396,6 +404,7 @@ describe("CanvasFileModal", () => {
       },
     }));
     vi.stubGlobal("dohcDesktop", { platform: "win32", dataset });
+    const onOpenPath = vi.fn();
     render(
       <WorkspaceSessionProvider workspaceId="ws-list">
         <CanvasFileModal
@@ -407,7 +416,7 @@ describe("CanvasFileModal", () => {
           mountContentEpoch={0}
           report={vi.fn()}
           notice={vi.fn()}
-          onOpenPath={vi.fn()}
+          onOpenPath={onOpenPath}
           onPlaceOnCanvas={vi.fn()}
           onClose={vi.fn()}
         />
@@ -419,6 +428,7 @@ describe("CanvasFileModal", () => {
       workspaceId: "ws-list",
       datasetPath: "Stock/dataset.json",
       action: "describe",
+      includeArchived: true,
     });
     expect(list.dataset).toMatchObject({
       path: "Stock/dataset.json",
@@ -432,6 +442,44 @@ describe("CanvasFileModal", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Sales" }));
     await waitFor(() => expect(screen.getByTestId("mock-list").dataset.table).toBe("table-2"));
     expect(screen.getByRole("heading", { name: "Sales" })).toBeTruthy();
+    // Other files open as usual; Manage list's Open source shows the descriptor here.
+    fireEvent.click(screen.getByRole("button", { name: "Open notes" }));
+    expect(onOpenPath).toHaveBeenCalledWith("Stock/notes.md");
+    fireEvent.click(screen.getByRole("button", { name: "Open source" }));
+    expect(screen.getByTestId("mock-file-inspector").dataset.path).toBe("Stock/dataset.json");
+    expect(screen.getByRole("heading", { name: "dataset.json" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to list" }));
+    expect(await screen.findByTestId("mock-list")).toBeTruthy();
+    expect(onOpenPath).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens a dataset.json no Collection reads as a file", async () => {
+    vi.stubGlobal("dohcDesktop", {
+      platform: "win32",
+      dataset: vi.fn(async () => {
+        throw new Error("No Collection uses this path.");
+      }),
+    });
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-not-list">
+        <CanvasFileModal
+          workspaceId="ws-not-list"
+          path="exports/dataset.json"
+          files={[{ path: "exports/dataset.json", kind: "file" }]}
+          revision={0}
+          versionEpoch={0}
+          mountContentEpoch={0}
+          report={vi.fn()}
+          notice={vi.fn()}
+          onOpenPath={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </WorkspaceSessionProvider>,
+    );
+    expect((await screen.findByTestId("mock-file-inspector")).dataset.path).toBe(
+      "exports/dataset.json",
+    );
+    expect(screen.queryByText("Back to list")).toBeNull();
   });
 
   it("keeps a received copy's dataset.json in the file view", async () => {

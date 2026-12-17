@@ -1,7 +1,7 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { Plus, X } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import type { CollectionTableView } from "../collectionTableViews";
@@ -45,7 +45,9 @@ export function CanvasFileModal(props: {
   const { workspaceId, path, files, folders, revision, versionEpoch, mountContentEpoch } = props;
   const collectionFolder = documentCollectionFolder(path);
   // A Data Collection's descriptor opens as its List. A received copy keeps the file view.
-  const list = isDatasetDescriptor(path) && !isSharedWithMePath(path);
+  // A file that only shares the name, or a descriptor no Collection reads, stays a file.
+  const [notList, setNotList] = useState(false);
+  const list = isDatasetDescriptor(path) && !isSharedWithMePath(path) && !notList;
   const [listTitle, setListTitle] = useState<string | null>(null);
   const collectionLineage = useCollectionWriteLineage(workspaceId);
   const allows = pathAllows({ shareView: false }, path);
@@ -81,13 +83,14 @@ export function CanvasFileModal(props: {
     onRefreshFiles: props.onRefreshFiles,
     report: reportCollectionError,
   });
-  const title = list
-    ? (listTitle ?? (basenameOf(dirnameOf(path)) || "List"))
-    : collectionFolder !== null && !showSchema
-      ? collectionFolder
-        ? basenameOf(collectionFolder)
-        : "Collection"
-      : basenameOf(path);
+  const title =
+    list && !showSchema
+      ? (listTitle ?? (basenameOf(dirnameOf(path)) || "List"))
+      : collectionFolder !== null && !showSchema
+        ? collectionFolder
+          ? basenameOf(collectionFolder)
+          : "Collection"
+        : basenameOf(path);
 
   return (
     <Overlay
@@ -105,6 +108,15 @@ export function CanvasFileModal(props: {
           <span className="truncate text-[12px] text-subtle">{path}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {list && showSchema ? (
+            <button
+              type="button"
+              onClick={() => setShowSchema(false)}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+            >
+              Back to list
+            </button>
+          ) : null}
           {collectionFolder !== null ? (
             <button
               type="button"
@@ -135,15 +147,19 @@ export function CanvasFileModal(props: {
         </div>
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {list ? (
+        {list && !showSchema ? (
           <DatasetList
             workspaceId={workspaceId}
             path={path}
             report={props.report}
             notice={props.notice}
-            onOpenPath={props.onOpenPath}
+            // Open source in Manage list asks for this file: show it here, as a List widget opens it.
+            onOpenPath={(target) =>
+              target === path ? setShowSchema(true) : props.onOpenPath(target)
+            }
             onOpenSettings={props.onOpenSettings ?? NOOP}
             onTitle={setListTitle}
+            onNotList={() => setNotList(true)}
           />
         ) : collectionFolder !== null && !showSchema ? (
           <>
@@ -199,12 +215,23 @@ function DatasetList(props: {
   onOpenPath: (path: string) => void;
   onOpenSettings: () => void;
   onTitle: (title: string) => void;
+  onNotList: () => void;
 }) {
-  const { workspaceId, path } = props;
+  const { workspaceId, path, onNotList } = props;
+  // An archived List still opens, so its Owner can restore it.
   const described = useWorkspaceQuery(useWorkspaceSession(), {
     key: "list:" + path,
-    load: () => bridge().dataset({ workspaceId, datasetPath: path, action: "describe" }),
+    load: () =>
+      bridge().dataset({
+        workspaceId,
+        datasetPath: path,
+        action: "describe",
+        includeArchived: true,
+      }),
   });
+  useEffect(() => {
+    if (described.error) onNotList();
+  }, [described.error, onNotList]);
   const dataset = described.value?.kind === "description" ? described.value.dataset : null;
   const tables = dataset?.tables;
   const [selected, setSelected] = useState<string | null>(null);
@@ -212,7 +239,7 @@ function DatasetList(props: {
   // A view names its table's fields, so each List starts from its plain table.
   const [view, setView] = useState(tableView);
   if (!table)
-    return described.value === undefined && !described.error ? (
+    return described.value === undefined ? (
       <p role="status" className="m-auto text-[13px] text-muted">
         Opening list…
       </p>

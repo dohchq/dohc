@@ -97,8 +97,9 @@ function Timeline({ ctx, close, openHomeHistory }: Props) {
         }) ?? [],
       );
   // Reads the newest page again. Older pages reload on demand, as in the home's History.
-  function reload() {
-    if (page.cursor) setPage({ index: page.index + 1, prior: [] });
+  // A fresh page shows no rows until it answers, for rows that may be another version's.
+  function reload(fresh = false) {
+    if (fresh || page.cursor) setPage({ index: page.index + 1, prior: [] });
     else void query.retry();
   }
   function refresh() {
@@ -112,11 +113,16 @@ function Timeline({ ctx, close, openHomeHistory }: Props) {
   // broadly, as a version switch does, so the shown rows may be another
   // version's.
   useEffect(() => {
-    const reads = createActivityCoalescer(() => reloadRef.current());
+    let fresh = false;
+    const reads = createActivityCoalescer(() => {
+      reloadRef.current(fresh);
+      fresh = false;
+    });
     const stopActivity = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== workspaceId) return;
       if (!activityAffectsFiles(event)) return;
       if (event.paths && !event.paths.some((path) => path.startsWith(folder + "/"))) return;
+      fresh ||= !event.paths;
       reads.schedule();
     });
     const stopNames = bridge().onHistoryNamesChanged((event) => {
