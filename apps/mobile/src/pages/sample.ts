@@ -12,7 +12,7 @@ import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-br
 import * as Y from "yjs";
 import type { LiveSocket, OpenSocket } from "../server/client";
 import type { SampleOps } from "../server/sample";
-import type { PageRead } from "../server/workspaceReads";
+import type { PageRead, WorkspaceFile } from "../server/workspaceReads";
 import { fromBase64 } from "./liveBridge";
 
 // Sample pages for design review only, which the shipped Page screen reads through the sample server. The packing list
@@ -61,6 +61,8 @@ const budget = `Shared costs for the Lisbon trip, split four ways.
 <table><tr><td>Flat</td><td>€1,120</td></tr><tr><td>Trains</td><td>€184</td></tr></table>
 
 See the [exchange rates][rates] before paying.
+
+[[packing-list|The packing list]]
 
 [rates]: https://example.com/rates
 `;
@@ -118,6 +120,18 @@ const LIMITS: NamedLiveBrowserLimits = {
   drainPollMs: 50,
 };
 const LINEAGE = "sample";
+
+/** The sample workspace's files: its pages, which a link in one of them finds by the engine's rule. */
+export const sampleFiles: readonly WorkspaceFile[] = [
+  "itinerary/days.md",
+  LIVE_PAGE,
+  "trip/budget.md",
+  "trip/journal.md",
+].map((path) => ({
+  path,
+  objectId: path === LIVE_PAGE ? OBJECT_ID : `sample-${path}`,
+  page: true,
+}));
 
 /**
  * The server's answer to opening a page: the packing list opens live. It refuses every page in the read-only sample,

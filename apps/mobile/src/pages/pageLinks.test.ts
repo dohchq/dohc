@@ -201,9 +201,24 @@ describe("a wikilink", () => {
     expect(wikilink("b")).toEqual({ kind: "page", path: "shared/b.md" });
     expect(wikilink("readme", "shared/b.md")).toEqual({ kind: "page", path: "readme.md" });
     expect(wikilink("board")).toEqual({ kind: "sketch", path: "docs/board.excalidraw" });
+    // The engine trims Unicode white space, which takes in a tab and U+0085.
+    expect(wikilink("plan\t#Next")).toEqual({
+      kind: "page",
+      path: "docs/plan.md",
+      heading: "Next",
+    });
+    expect(wikilink("\u0085plan")).toEqual({ kind: "page", path: "docs/plan.md" });
   });
 
-  it("goes nowhere for a name two files share, a missing page, a heading alone, or a web address", () => {
+  it("goes to a heading on this page, as the desktop does", () => {
+    expect(wikilink("#Getting started")).toEqual({ kind: "heading", heading: "Getting started" });
+    expect(resolvePageLink("#Next", "docs/a.md", null, false, "wikilink")).toEqual({
+      kind: "heading",
+      heading: "Next",
+    });
+  });
+
+  it("goes nowhere for a name two files share, a missing page, NUL, or a web address", () => {
     const twice = listed("notes/report.md", "other/report.md", "a.md");
     expect(wikilink("report", "a.md", twice)).toBeNull();
     expect(wikilink("report", "notes/x.md", twice)).toEqual({
@@ -211,7 +226,7 @@ describe("a wikilink", () => {
       path: "notes/report.md",
     });
     expect(wikilink("missing")).toBeNull();
-    expect(wikilink("#Getting started")).toBeNull();
+    expect(wikilink("plan\u0000")).toBeNull();
     expect(wikilink("https://example.com")).toBeNull();
     expect(resolvePageLink("plan", "docs/a.md", null, false, "wikilink")).toBeNull();
   });

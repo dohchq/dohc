@@ -47,12 +47,13 @@ export function resolvePageLink(
   linkKind: LinkKind = "markdown",
 ): ResolvedPageLink | null {
   const href = rawHref.trim();
-  if (!href || /\p{Cc}/u.test(href)) return null;
+  if (!href) return null;
+  if (href.startsWith("#")) {
+    const heading = decoded(href.slice(1)).trim();
+    return heading ? { kind: "heading", heading } : null;
+  }
   if (linkKind === "markdown") {
-    if (href.startsWith("#")) {
-      const heading = decoded(href.slice(1)).trim();
-      return heading ? { kind: "heading", heading } : null;
-    }
+    if (/\p{Cc}/u.test(href)) return null;
     if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
       if (/^https?:\/\/[^/?#\s]/i.test(href))
         return {

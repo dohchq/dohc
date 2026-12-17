@@ -648,6 +648,32 @@ describe("what a relaunch restores from cache.db", () => {
     expect(count(server, CHATS)).toBe(1);
   });
 
+  it("reads the Collections list Home asks for while the cache restores, though the saved names are fresh", async () => {
+    const server = testServer();
+    const D = "00000000-0000-4000-8000-000000000001";
+    server.on("POST", "/sync/ws-a/ops/collections", () =>
+      ops({ collections: [{ datasetId: D, name: "Sign-ups" }], nextCursor: null }, "0.5.2"),
+    );
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    const cache = await savedEarlier(server, [
+      {
+        id: "collections",
+        value: [{ datasetId: D, name: "Registrations" }],
+        cursor: "0.5.2",
+        stale: false,
+      },
+    ]);
+    const { data } = open(server, "ws-a", cache);
+    // Home and a chip in a chat that links to the Collection. Until the cache restores, the list shows as loading.
+    data.subscribe(views.collections, () => {});
+    data.subscribe(views.collections, () => {});
+    expect(data.state(views.collections).loading).toBe(true);
+
+    await data.refresh(views.collections);
+    expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Sign-ups" }]);
+    expect(data.state(views.collections).fromCache).toBeFalsy();
+  });
+
   it("reads a thread saved before messages kept their reactions afresh, so its next read lands", async () => {
     const server = testServer();
     server.on("POST", CHAT, ops(thread("thread-1", "hello"), "0.5.2"));

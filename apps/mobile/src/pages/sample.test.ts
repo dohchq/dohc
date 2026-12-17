@@ -5,7 +5,16 @@ import { createLiveAdapter } from "../../editor/liveAdapter";
 import { createSampleClient } from "../server/sample";
 import { fromBase64, toBase64 } from "./liveBridge";
 import { createPageLive, liveMark, type PageLive } from "./pageLive";
-import { createSampleRelay, LIVE_PAGE, PACKING_DOC, packing, samplePageOps } from "./sample";
+import { resolvePageLink } from "./pageLinks";
+import {
+  createSampleRelay,
+  LIVE_PAGE,
+  PACKING_DOC,
+  packing,
+  sampleFiles,
+  samplePageOps,
+  samplePageReads,
+} from "./sample";
 
 // The sample's pages through the shipped page session (pageLive.ts) and the editor's provider, as the Page screen runs
 // them: the sample server answers the open, and its relay takes the live connection.
@@ -67,5 +76,21 @@ describe("the sample's packing list", () => {
       await vi.waitFor(() => expect(live.state().phase).toBe("refused"));
       expect(liveMark(live.state())).toBe(mark);
     }
+  });
+});
+
+describe("the sample's budget", () => {
+  // The iOS and Android sample checks tap this link (uitests/PageLinkTests.swift, scripts/verification/android-ui.mjs).
+  it("links to the packing list by its name alone", () => {
+    const budget = samplePageReads.get("page:trip/budget.md");
+    expect(budget?.kind === "page" && budget.markdown).toContain(
+      "[[packing-list|The packing list]]",
+    );
+    expect(
+      resolvePageLink("packing-list", "trip/budget.md", sampleFiles, false, "wikilink"),
+    ).toEqual({
+      kind: "page",
+      path: LIVE_PAGE,
+    });
   });
 });

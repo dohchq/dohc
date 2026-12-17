@@ -471,7 +471,8 @@ function Files({
   }, [focused, apps]);
   const collectionsReadAt = useRef<{ readonly data: object; readonly at: number } | null>(null);
   useEffect(() => {
-    if (!focused || !data || data.state(views.collections).loading) return;
+    // A read asked for while the cache restores waits for it, so a name the cache kept is checked too.
+    if (!focused || !data) return;
     const last = collectionsReadAt.current;
     if (last?.data === data && Date.now() - last.at < COLLECTIONS_RECHECK_MS) return;
     collectionsReadAt.current = { data, at: Date.now() };

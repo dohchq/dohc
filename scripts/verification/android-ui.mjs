@@ -1,6 +1,6 @@
 // The Android sample check: installs the sample app, opens the canvas and focused screens through dohc:// links in light,
 // then dark, and fails when the app dies, logs a crash or a JavaScript error, or a screen never shows its label.
-// It checks system Back from a canvas page and Jump to latest in the chat.
+// It checks system Back from a canvas page and Jump to latest in the chat, and taps a wikilink in a page.
 // Usage, from the repository root, with one emulator on adb: node scripts/verification/android-ui.mjs <apk> <out dir>
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -148,6 +148,35 @@ for (const mode of ["light", "dark"]) {
     if (!running) shell(`am start -W -n ${app}/.MainActivity > /dev/null`);
   }
 }
+// A [[wikilink]] in the budget, a page the desktop wrote, opens the packing list it names.
+async function wikilink() {
+  shell(
+    `am start -W -a android.intent.action.VIEW -d 'dohc:///page?path=trip%2Fbudget.md' ${app} > /dev/null`,
+  );
+  const label = 'text="The packing list"';
+  const missing = await waitFor(label);
+  writeFileSync(
+    `${out}/wikilink.png`,
+    execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
+  );
+  if (missing) return missing;
+  const [, left, top, , bottom] = screenText()
+    .match(/text="The packing list"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u)
+    .map(Number);
+  // Near the text's start, as a paragraph's node can be wider than its words.
+  shell(`input tap ${left + 24} ${(top + bottom) / 2}`);
+  const opened = await waitFor('text="First-aid kit"');
+  writeFileSync(
+    `${out}/wikilink-opened.png`,
+    execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
+  );
+  return opened && `after a tap on the wikilink, ${opened}`;
+}
+shell("cmd uimode night no");
+const linked = await wikilink().catch((error) => String(error));
+console.log(`${linked ? "FAIL" : "PASS"} wikilink${linked ? `\n  ${linked}` : ""}`);
+if (linked) failed += 1;
+
 // An error logged after the last screen's read.
 const late = problems(since, uid);
 if (late.length)
@@ -155,7 +184,7 @@ if (late.length)
 writeFileSync(`${out}/logcat.txt`, adb("logcat", "-d"));
 if (failed || late.length) {
   console.error(
-    `${failed} of ${screens.length * 2} screens failed${late.length ? ", and the app logged an error after the last" : ""}.`,
+    `${failed} of ${screens.length * 2 + 1} checks failed${late.length ? ", and the app logged an error after the last" : ""}.`,
   );
   process.exit(1);
 }

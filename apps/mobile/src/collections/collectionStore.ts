@@ -209,7 +209,7 @@ interface PrefetchedCollection {
 }
 
 export function createWorkspaceCollections(
-  signIn: Pick<SignIn, "client" | "isCurrent" | "origin" | "userId">,
+  signIn: Pick<SignIn, "client" | "isCurrent">,
   workspaceId: string,
   ends: Pick<ScopedEnds, "add">,
   open: () => boolean = () => true,
