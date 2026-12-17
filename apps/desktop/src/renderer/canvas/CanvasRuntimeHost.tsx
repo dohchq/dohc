@@ -46,6 +46,7 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { closeTopOverlay } from "../overlayStack";
 import { closeTopMenu } from "../ui/useDismiss";
 import { settlePendingEditorDrafts } from "../pendingEditorDrafts";
+import { settleYDocDeliveries } from "../pendingYDocDeliveries";
 import { RelayShareDialog, type RelayShareTarget } from "../RelayShareDialog";
 import { addedShareNotice, editCopyAt } from "../shell/shareCopyEdit";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
@@ -892,7 +893,9 @@ function RuntimeInner(props: {
   // Lineage gate + version rounds (CLI / MCP version switches).
   const beginLineageOperation = useCallback(async () => {
     const release = await beginCollectionLineageOperation(workspaceId, async () => {
-      if (!(await settlePendingEditorDrafts())) {
+      // An open document's typing reaches main as Y.Doc updates, apart from
+      // the drafts; both must land before the version changes under them.
+      if (!(await settleYDocDeliveries()) || !(await settlePendingEditorDrafts())) {
         throw new Error("Open edits could not be saved before changing versions.");
       }
     });
