@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Selection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
+import { registerMenuCloser } from "../ui/useDismiss";
 
 export type FloatingMenuPlacement = "above" | "below";
 
@@ -149,6 +150,7 @@ function place(view: EditorView, from: number): Placement {
   return { at, doc: view.state.doc, selection: view.state.selection };
 }
 
+/** Closes an editor menu when a scroll moves its anchor away, and on ⌘W before anything behind it. */
 export function useCloseOnScrollAway(
   menuRef: RefObject<HTMLElement | null>,
   view: EditorView | null,
@@ -166,8 +168,19 @@ export function useCloseOnScrollAway(
     const menu = menuRef.current;
     if (!open || !menu) return;
     let closed = false;
-    return onScrollOutside(menu, () => {
-      const { view: editor, from: pos, onClose: close } = latest.current;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      latest.current.onClose();
+    };
+    const unregister = registerMenuCloser(() => {
+      close();
+      // As Escape does, the keys go back to the note.
+      const editor = latest.current.view;
+      if (editor && !editor.isDestroyed) editor.focus();
+    });
+    const stop = onScrollOutside(menu, () => {
+      const { view: editor, from: pos } = latest.current;
       const was = placed.current;
       if (closed || !editor || pos === null || !was) return;
       const now = place(editor, pos);
@@ -180,8 +193,11 @@ export function useCloseOnScrollAway(
           return;
         }
       }
-      closed = true;
       close();
     });
+    return () => {
+      unregister();
+      stop();
+    };
   }, [open, menuRef]);
 }

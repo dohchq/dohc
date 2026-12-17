@@ -7,6 +7,7 @@ import { StarterKit } from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
 import type { JSONContent } from "@tiptap/core";
 import { desktopMarkdownExtensions } from "./extensions";
+import { closeTopMenu } from "../ui/useDismiss";
 import { applyWikilinkPick, WikilinkPicker, type WikilinkPickerState } from "./WikilinkPicker";
 import type { WikilinkFile } from "./wikilinkPlugin";
 
@@ -106,6 +107,30 @@ describe("WikilinkPicker — dismiss leaves the literal text intact", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(editor.getText()).toBe("@road");
     expect(firstWikilinkNode(editor.getJSON())).toBeUndefined();
+    editor.destroy();
+  });
+
+  it("⌘W closes the picker before the window, as Escape does", () => {
+    const editor = makeEditor("@road");
+    const onDismiss = vi.fn();
+    render(
+      createElement(WikilinkPicker, {
+        state: { open: true, from: 1, query: "road" },
+        files,
+        view: editor.view,
+        insertMode: "node",
+        onDismiss,
+      }),
+    );
+    expect(screen.getByRole("option", { name: /Roadmap/ })).toBeTruthy();
+
+    // File > Close asks for the newest menu first, and only an empty answer closes the window.
+    expect(closeTopMenu()).toBe(true);
+
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(editor.getText()).toBe("@road");
+    cleanup();
+    expect(closeTopMenu()).toBe(false);
     editor.destroy();
   });
 });
