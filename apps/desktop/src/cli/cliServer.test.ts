@@ -1190,7 +1190,7 @@ describe("CLI socket server", () => {
         .resolves.toMatchObject(blocked);
     }
     context.appPublication = async (_input, _agent, build) => {
-      if (!build) throw Error("Unexpected approval");
+      if (!build || "room" in build) throw Error("Unexpected approval");
       build.check();
       expect(build.runId).toBe("run-1");
       throw Error("Bound to this Room");
