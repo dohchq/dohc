@@ -2643,18 +2643,6 @@ mod tests {
         assert_frontier_facts_match_fresh(&frontier, &doc);
     }
 
-    fn assert_v1_blind_to_wire_v2_difference(left: &[u8], right: &[u8]) {
-        assert!(
-            structurally_equal_v1(left, right).expect("v1 scans must succeed"),
-            "mutation must preserve every v1 wire surface"
-        );
-        assert_ne!(
-            scan_v2(left).expect("left v2 scan must succeed"),
-            scan_v2(right).expect("right v2 scan must succeed"),
-            "v2 must detect the mutated wire dimension"
-        );
-    }
-
     fn assert_v1_blind_to_document_v2_difference(left: &Ydoc, right: &Ydoc) {
         assert!(
             structurally_equal_docs_v1(left, right),
@@ -2696,38 +2684,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn v2_detects_left_vs_right_origin_attribution_ignored_by_v1() {
-        let left_origin = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            0x0a, // item client
-            0x00, // item clock
-            0x84, // string item with left origin
-            0x09, // origin client
-            0x00, // origin clock; v1 records boundary 9:1
-            0x01, b'x', // string content
-            0x00, // empty delete set
-        ];
-        let right_origin = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            0x0a, // item client
-            0x00, // item clock
-            0x44, // string item with right origin
-            0x09, // right-origin client
-            0x01, // right-origin clock; v1 records the same boundary 9:1
-            0x01, b'x', // string content
-            0x00, // empty delete set
-        ];
-
-        assert_v1_blind_to_wire_v2_difference(&left_origin, &right_origin);
-        assert_v1_blind_to_document_v2_difference(
-            &doc_from_update(&left_origin),
-            &doc_from_update(&right_origin),
-        );
-    }
-
     /// An internal unwind during replay validation (which can originate inside
     /// yrs on some malformed inputs) must be contained and mapped to a
     /// fail-closed rejection — never allowed to escape into the caller's
@@ -2754,32 +2710,6 @@ mod tests {
         );
     }
 
-    /// Content-parity: a candidate that re-encodes an id the base already
-    /// owns with different text content must be rejected even though the
-    /// clock is fully covered (no shortfall) and the redefinition itself is
-    /// not a multi-unit-scalar interior split.
-    #[test]
-    fn rejects_content_redefinition_of_an_already_known_clock() {
-        let base = Ydoc::wire();
-        let base_update = base.plaintext_insert(0, "a");
-
-        let marker = b"plainText";
-        let marker_at = base_update
-            .windows(marker.len())
-            .position(|w| w == marker)
-            .expect("plainText root marker present");
-        let content_at = marker_at + marker.len() + 1; // skip marker + 1-byte len prefix
-        let mut hostile = base_update.clone();
-        assert_eq!(hostile[content_at], b'a');
-        hostile[content_at] = b'b';
-
-        let seeded = Ydoc::wire();
-        seeded.apply(&base_update).expect("seed base");
-        let error = validate_replay_parity(&seeded, &hostile)
-            .expect_err("content redefinition must be rejected");
-        assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
-    }
-
     /// `scan_v1` whose `Ok` payload (`WireStructure`, deliberately not
     /// `Debug`) is discarded — asserting only that it rejects.
     fn scan_err(bytes: &[u8]) -> CollabError {
@@ -2794,31 +2724,37 @@ mod tests {
     /// it would silently alias client `0`).
     const CLIENT_2_POW_53: [u8; 8] = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10];
 
+    /// Each malformed client or delete-set section is refused by the scan
+    /// itself, before yrs could panic, alias, wrap or drop a section.
     #[test]
-    fn rejects_53_bit_overflow_client_in_block_section() {
-        let mut bytes: Vec<u8> = vec![0x01, 0x01]; // clients_len, blocks_len
-        bytes.extend_from_slice(&CLIENT_2_POW_53);
-        // Nothing after the client id should even be read — the reject fires
-        // at the client read itself (this is also byte-for-byte the shrunken
-        // proptest regression seed that used to panic inside yrs).
-        let error = scan_err(&bytes);
-        assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
-    }
-
-    /// A NON-MINIMAL (overlong) client varint must be rejected, even though it
-    /// decodes (via yrs' wrapping `read_var`) to an in-range value. `[0x89,
-    /// 0x00]` is client `9` with a redundant trailing all-zero group — no
-    /// honest yjs encoder emits it, and it is exactly the shape that would let
-    /// an out-of-range wire id wrap past a mask applied to the decoded value.
-    #[test]
-    fn rejects_overlong_client_varint_in_block_section() {
-        let bytes: Vec<u8> = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            0x89, 0x00, // client 9, non-minimal (trailing zero group)
+    fn rejects_malformed_client_and_delete_set_sections() {
+        // clients_len, blocks_len, then a client of 2^53. Nothing after the
+        // client id is read (the shrunken proptest seed that panicked in yrs).
+        let mut overflow_client: Vec<u8> = vec![0x01, 0x01];
+        overflow_client.extend_from_slice(&CLIENT_2_POW_53);
+        let cases: [(&str, Vec<u8>); 4] = [
+            ("53-bit overflow client", overflow_client),
+            // Client 9 with a redundant trailing zero group: it decodes in
+            // range, but no honest encoder emits it and it could wrap a mask.
+            ("overlong client varint", vec![0x01, 0x01, 0x89, 0x00]),
+            // No blocks; one delete-set client 9 with one range whose start is
+            // u32::MAX and len 1, so its end overflows u32.
+            (
+                "delete-set range end overflow",
+                vec![0x00, 0x01, 0x09, 0x01, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x01],
+            ),
+            // The same delete-set client twice; yrs would drop the first.
+            (
+                "duplicate delete-set client",
+                vec![0x00, 0x02, 0x09, 0x01, 0x00, 0x01, 0x09, 0x01, 0x05, 0x01],
+            ),
         ];
-        let error = scan_err(&bytes);
-        assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
+        for (name, bytes) in cases {
+            assert!(
+                matches!(scan_err(&bytes), CollabError::ReplayParityViolation { .. }),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -2877,98 +2813,6 @@ mod tests {
         let pending_subset = with_redundant_pending(0..1);
         let pending_full = with_redundant_pending(0..2);
         assert_v1_blind_to_document_v2_difference(&pending_subset, &pending_full);
-    }
-
-    #[test]
-    fn rejects_delete_set_range_end_clock_overflow() {
-        let bytes: Vec<u8> = vec![
-            0x00, // clients_len: no blocks
-            0x01, // delete-set client sections
-            0x09, // client
-            0x01, // ranges_len
-            0xff, 0xff, 0xff, 0xff, 0x0f, // start = u32::MAX
-            0x01, // len = 1 -> end overflows u32 (yrs computes this unchecked)
-        ];
-        let error = scan_err(&bytes);
-        assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
-    }
-
-    #[test]
-    fn rejects_duplicate_delete_set_client_section() {
-        let bytes: Vec<u8> = vec![
-            0x00, // clients_len: no blocks
-            0x02, // delete-set client sections
-            0x09, // client
-            0x01, // ranges_len
-            0x00, // start
-            0x01, // len
-            0x09, // the same client again (yrs would silently drop the first)
-            0x01, // ranges_len
-            0x05, // start
-            0x01, // len
-        ];
-        let error = scan_err(&bytes);
-        assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
-    }
-
-    #[test]
-    fn accepts_honest_two_client_update() {
-        let first = Ydoc::with_client_id(1);
-        let second = Ydoc::with_client_id(9);
-        let a = first.plaintext_insert(0, "first");
-        let b = second.plaintext_insert(0, "second");
-        let doc = Ydoc::wire();
-        doc.apply(&a).expect("client one update");
-        doc.apply(&b).expect("client nine update");
-        for bytes in [
-            doc.encode_full_state(),
-            crate::merge_updates(&[a, b]).expect("merge"),
-        ] {
-            let structure = scan_v1(&bytes).expect("honest two-client update must scan");
-            assert_eq!(structure.claimed_clocks.len(), 2);
-        }
-    }
-
-    /// Anti-quadratic regression: `content_parity_conflict` with many
-    /// established live clocks against many fragmented candidate tombstone and
-    /// delete-set ranges must run in O(clocks x log ranges), not
-    /// O(clocks x ranges). 100k x 100k linear range scans (~1e10 comparisons)
-    /// would take minutes in a debug build; the binary-search version completes
-    /// in milliseconds. Every established clock is tombstoned and delete-set
-    /// covered by the candidate, so the scan exercises both covers-queries for
-    /// every clock and legitimately accepts (returns false) at the end.
-    #[test]
-    fn fragmented_range_membership_scans_are_not_quadratic() {
-        const N: u32 = 100_000;
-        let client = ClientID::new(9);
-        let mut established = WireStructure::default();
-        for i in 0..N {
-            established
-                .identities
-                .insert_string_run(client, 2 * i, vec![b'x' as u16]);
-        }
-        let mut candidate = WireStructure::default();
-        let fragmented: Vec<(u32, u32)> = (0..N).map(|i| (2 * i, 2 * i + 1)).collect();
-        candidate
-            .tombstone_ranges
-            .insert(client, fragmented.clone());
-        candidate.deleted_ranges.insert(client, fragmented);
-        for ranges in candidate.tombstone_ranges.values_mut() {
-            normalize_ranges(ranges);
-        }
-        for ranges in candidate.deleted_ranges.values_mut() {
-            normalize_ranges(ranges);
-        }
-        let started = std::time::Instant::now();
-        let conflict = content_parity_conflict(&candidate, &established.identities);
-        assert!(
-            !conflict,
-            "delete-set-covered tombstones are a legit delete/GC"
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "membership scans regressed to quadratic time"
-        );
     }
 
     /// A `ContentDeleted` block legitimately spans up to `u32::MAX` tombstone

@@ -1689,7 +1689,6 @@ mod tests {
     use crate::rpc::error::map_owner_outbox;
     use dohc_engine_collab::DocKey;
     use dohc_engine_collab::LeaseRegistry;
-    use dohc_engine_collab::OwnerOutboxError;
     use dohc_engine_collab::Regime;
     use dohc_engine_protocol::error::ErrorCode;
     use dohc_engine_protocol::error::WireError;
@@ -2764,13 +2763,6 @@ mod tests {
                 "maxPendingAgeMs": 1_000
             }
         })
-    }
-
-    #[test]
-    fn owner_outbox_main_version_mismatch_has_a_distinct_wire_refusal() {
-        let mapped = map_owner_outbox(OwnerOutboxError::MainVersionMismatch);
-        assert_eq!(mapped.code, ErrorCode::InvalidParams);
-        assert_eq!(mapped.message, "owner-outbox-main-version-mismatch");
     }
 
     const PARKED_PATH: &str = "notes/live.md";

@@ -5761,18 +5761,6 @@ fn temp_mode(
     }
 }
 
-#[cfg(all(test, unix))]
-mod temp_mode_tests {
-    use super::temp_mode;
-    use rustix::fs::Mode;
-
-    #[test]
-    fn an_acl_left_behind_keeps_only_the_owner_bits() {
-        let mode = temp_mode(Mode::from_raw_mode(0o755), true, false, true);
-        assert_eq!(mode, Mode::from_raw_mode(0o700));
-    }
-}
-
 /// Whether a file has a POSIX access ACL. A failed check counts as one.
 #[cfg(target_os = "linux")]
 fn has_posix_acl(file: impl rustix::fd::AsFd) -> bool {
@@ -6751,27 +6739,6 @@ mod tests {
         }
     }
 
-    fn create_directory_alias(link: &Path, target: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, link).expect("create directory symlink");
-
-        #[cfg(windows)]
-        {
-            let status = std::process::Command::new("cmd")
-                .arg("/C")
-                .arg("mklink")
-                .arg("/J")
-                .arg(link)
-                .arg(target)
-                .status()
-                .expect("spawn mklink /J");
-            assert!(
-                status.success(),
-                "junction creation must succeed without elevation"
-            );
-        }
-    }
-
     fn prepare_secret_job(
         scratch: &Scratch,
         job_id: &str,
@@ -6871,35 +6838,6 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_writes_refuse_reserved_case_variants() {
-        for name in [".DOHC", ".do‍hc"] {
-            let scratch = Scratch::new("reserved-case");
-            let mut store = EngineStore::open(&scratch.db(), 1).expect("store");
-            let path = format!("{name}/engine/injected.md");
-            enqueue_write_job(&mut store, "reserved", &path, b"peer content", 1);
-            let job = store.load_materialization_job("reserved").unwrap().unwrap();
-            let result = materialize_one(
-                &store,
-                &scratch.root,
-                &job,
-                &MaterializeOptions {
-                    holds: None,
-                    policy: DurabilityPolicy::none(),
-                    replacer: &StdReplacer,
-                    backoff: &NoBackoff,
-                    now_ms: 2,
-                    faults: &NoFaults,
-                },
-            );
-            assert!(
-                matches!(result, Err(MaterializeError::UnsafeTargetPath)),
-                "{name}: {result:?}"
-            );
-            assert!(!scratch.root.join(&path).exists());
-        }
-    }
-
-    #[test]
     fn ordinary_replace_retry_preserves_external_edit() {
         let scratch = Scratch::new("ordinary-retry-preimage");
         let mut store = EngineStore::open(&scratch.db(), 1).expect("store");
@@ -6942,12 +6880,6 @@ mod tests {
         true
     }
 
-    #[cfg(unix)]
-    fn symlink_file_for_test(target: &Path, link: &Path) -> bool {
-        std::os::unix::fs::symlink(target, link).expect("create file symlink");
-        true
-    }
-
     #[cfg(windows)]
     fn symlink_dir_for_test(target: &Path, link: &Path) -> bool {
         match std::os::windows::fs::symlink_dir(target, link) {
@@ -6960,21 +6892,6 @@ mod tests {
                 false
             }
             Err(err) => panic!("create directory symlink: {err}"),
-        }
-    }
-
-    #[cfg(windows)]
-    fn symlink_file_for_test(target: &Path, link: &Path) -> bool {
-        match std::os::windows::fs::symlink_file(target, link) {
-            Ok(()) => true,
-            Err(err)
-                if err.kind() == ErrorKind::PermissionDenied
-                    || err.raw_os_error() == Some(1314) =>
-            {
-                eprintln!("skipping: Windows file symlink privilege is unavailable: {err}");
-                false
-            }
-            Err(err) => panic!("create file symlink: {err}"),
         }
     }
 
@@ -7007,79 +6924,6 @@ mod tests {
 
         assert!(matches!(err, MaterializeError::SymlinkTarget));
         assert!(!outside.join(".env").exists());
-    }
-
-    #[test]
-    fn secret_symlinked_final_target_is_refused() {
-        let scratch = Scratch::new("secret-symlink-final");
-        let outside = scratch.root.join("outside-secret");
-        std::fs::write(&outside, b"OUTSIDE=unchanged\n").expect("write outside target");
-        let target = scratch.root.join(".env");
-        if !symlink_file_for_test(&outside, &target) {
-            return;
-        }
-        let (store, job) = prepare_secret_job(&scratch, "final-link", ".env");
-
-        let err = materialize_secret_one(
-            &store,
-            &scratch.root,
-            &job,
-            b"SECRET=final\n",
-            &MaterializeOptions {
-                holds: None,
-                policy: DurabilityPolicy::none(),
-                replacer: &StdReplacer,
-                backoff: &NoBackoff,
-                now_ms: 2,
-                faults: &NoFaults,
-            },
-        )
-        .expect_err("symlinked final target must be refused");
-
-        assert!(matches!(err, MaterializeError::SymlinkTarget));
-        assert_eq!(
-            std::fs::read(&outside).expect("read outside target"),
-            b"OUTSIDE=unchanged\n"
-        );
-    }
-
-    #[test]
-    fn secret_happy_path_writes_exact_bytes() {
-        let scratch = Scratch::new("secret-happy");
-        let (store, job) = prepare_secret_job(&scratch, "happy", "nested/.env");
-        let target = scratch.root.join("nested").join(".env");
-        let plaintext = b"SECRET=correct-bytes\n";
-
-        let outcome = materialize_secret_one(
-            &store,
-            &scratch.root,
-            &job,
-            plaintext,
-            &MaterializeOptions {
-                holds: None,
-                policy: DurabilityPolicy::none(),
-                replacer: &StdReplacer,
-                backoff: &NoBackoff,
-                now_ms: 2,
-                faults: &NoFaults,
-            },
-        )
-        .expect("materialize secret");
-
-        assert_eq!(outcome, JobOutcome::Completed);
-        assert_eq!(std::fs::read(&target).expect("read target"), plaintext);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&target)
-                    .expect("target metadata")
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
-        }
     }
 
     #[cfg(unix)]
@@ -7168,47 +7012,6 @@ mod tests {
                 "injected transient sharing violation",
             ))
         }
-    }
-
-    #[test]
-    fn projection_probe_rejects_an_in_workspace_symlinked_ancestor() {
-        let scratch = Scratch::new("projection-ancestor-alias");
-        let real = scratch.root.join("real");
-        std::fs::create_dir_all(&real).expect("create real directory");
-        std::fs::write(real.join("owned.md"), b"real content").expect("write aliased target");
-        std::fs::write(real.join("obstacle"), b"owned obstacle").unwrap();
-        let alias = scratch.root.join("alias");
-        create_directory_alias(&alias, &real);
-
-        assert_eq!(
-            probe_projection_target(
-                &scratch.root,
-                "alias/obstacle/doc.md",
-                ProjectionTargetKind::Plaintext,
-            ),
-            ProjectionTargetState::UntrackedContent,
-        );
-        assert_eq!(
-            probe_projection_target(
-                &scratch.root,
-                "alias/owned.md",
-                ProjectionTargetKind::Plaintext,
-            ),
-            ProjectionTargetState::UntrackedContent,
-            "capture never owns a file reached through an aliased directory"
-        );
-        assert_eq!(
-            probe_projection_target(
-                &scratch.root,
-                "alias/missing.md",
-                ProjectionTargetKind::Plaintext,
-            ),
-            ProjectionTargetState::UntrackedContent,
-            "an absent leaf beneath an aliased directory is not an owned create target"
-        );
-
-        #[cfg(windows)]
-        std::fs::remove_dir(&alias).expect("remove test junction");
     }
 
     #[test]

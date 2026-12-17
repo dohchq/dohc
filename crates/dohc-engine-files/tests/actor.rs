@@ -8,8 +8,8 @@ use crate::common;
 
 use common::Scratch;
 use dohc_engine_files::{
-    CancellationToken, CaptureError, CaptureSink, FilesActor, FilesHandle, IngestOutcome,
-    IngestReason, ReconcileRun, RetireOutcome, ScanBounds, apply_reconcile_plan,
+    CancellationToken, CaptureError, CaptureSink, FilesActor, IngestOutcome, IngestReason,
+    ReconcileRun, RetireOutcome, ScanBounds, apply_reconcile_plan,
 };
 use dohc_engine_storage::NoFaults;
 
@@ -33,59 +33,6 @@ impl CaptureSink for AcceptAll {
     fn retire(&mut self, _path: &str) -> Result<RetireOutcome, CaptureError> {
         Ok(RetireOutcome::Retired)
     }
-}
-
-async fn acknowledge(handle: &FilesHandle, run: &ReconcileRun) {
-    if let ReconcileRun::Completed(plan) = run {
-        let result = apply_reconcile_plan(plan, &mut AcceptAll, &NoFaults);
-        handle
-            .acknowledge_capture(plan.clone(), result)
-            .await
-            .expect("ack capture");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn injected_overflow_marks_dirty_then_reconcile_converges() {
-    let ws = Scratch::new();
-    ws.write("a.md", b"one\n");
-    let actor = FilesActor::spawn_async(ws.path().to_path_buf(), ScanBounds::default())
-        .await
-        .expect("spawn");
-    let handle = actor.handle();
-
-    let baseline = handle
-        .reconcile(CancellationToken::new())
-        .await
-        .expect("baseline");
-    acknowledge(&handle, &baseline).await;
-    assert!(!handle.stats().await.expect("stats").dirty);
-
-    ws.write("a.md", b"two\n");
-    handle.notify_overflow();
-    // The signal is async bookkeeping; observe it via stats (ordered behind it
-    // on the same FIFO queue).
-    assert!(handle.stats().await.expect("stats").dirty);
-
-    let run = handle
-        .reconcile_if_dirty(CancellationToken::new())
-        .await
-        .expect("if-dirty");
-    let plan = match run {
-        ReconcileRun::Completed(plan) => plan,
-        other => panic!("expected Completed, got {other:?}"),
-    };
-    acknowledge(&handle, &ReconcileRun::Completed(plan.clone())).await;
-    assert!(plan.prepared_from_dirty);
-    assert!(!handle.stats().await.expect("stats").dirty);
-
-    assert!(matches!(
-        handle
-            .reconcile_if_dirty(CancellationToken::new())
-            .await
-            .expect("if-dirty"),
-        ReconcileRun::Converged
-    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

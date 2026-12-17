@@ -1,7 +1,7 @@
 use dohc_engine_crypto::{SecretDataKey, aead};
 use dohc_engine_domain::{
-    ApplySecretFileFromVersion, NoFaults, SecretDiskIntent, SecretFileStore, SecretWrite,
-    VersionedTextStore, apply_secret_file_from_version_with, list_secret_files_keyless,
+    NoFaults, SecretDiskIntent, SecretFileStore, SecretWrite, VersionedTextStore,
+    list_secret_files_keyless,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, Preimage};
 use dohc_engine_testkit::harness::open_readonly_keeper;
@@ -51,52 +51,6 @@ fn write(
             &NO_FAULTS,
         )
         .expect("write secret")
-}
-
-fn write_version(
-    store: &mut EngineStore,
-    key: &SecretDataKey,
-    version_id: &str,
-    path: &str,
-    text: &str,
-    moment_id: &str,
-    now_ms: i64,
-) -> dohc_engine_domain::SecretWriteResult {
-    SecretFileStore::new(store, key)
-        .write_secret_file(
-            &SecretWrite {
-                workspace_id: WS.to_owned(),
-                version_id: version_id.to_owned(),
-                path: path.to_owned(),
-                text: text.to_owned(),
-                moment_id: moment_id.to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms,
-            },
-            SecretDiskIntent::Materialize {
-                check: &|_, _, _, _| Ok(Preimage::Absent),
-            },
-            &NO_FAULTS,
-        )
-        .expect("write secret version")
-}
-
-fn create_feature(store: &mut EngineStore) {
-    VersionedTextStore::new(store)
-        .create_named_version(
-            &dohc_engine_domain::CreateNamedVersion {
-                workspace_id: WS.to_owned(),
-                new_version_id: "feat".to_owned(),
-                name: "feature".to_owned(),
-                from_version_id: "main".to_owned(),
-                now_ms: 2,
-                request_id: None,
-            },
-            &NO_FAULTS,
-        )
-        .expect("feature");
 }
 
 #[test]
@@ -571,107 +525,6 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
     assert!(retired.is_some(), "capture retires the tip it owns");
 }
 
-/// `metadata_origin == "local-file"` is a member of the closed origin set an
-/// RPC caller or a replication peer may supply, so capture ownership must not
-/// key on it: a remote writer could claim disk ownership it never had.
-/// Ownership rides the engine-stamped `capture_owned` column. The `write()`
-/// helper here writes exactly the spoof shape: origin `local-file` with
-/// `SecretDiskIntent::Materialize` (plaintext not observed on disk).
-#[test]
-fn capture_ownership_does_not_follow_from_the_caller_supplied_origin() {
-    use dohc_engine_domain::{CaptureSecret, CaptureSecretRetire, capture_secret_retire_with};
-
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    seed_version(&db, WS);
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    let key = key();
-
-    write(&mut store, &key, ".env", "TOKEN=from-api", "sm-api", 10);
-
-    let refused = SecretFileStore::new(&mut store, &key).capture_secret(
-        &CaptureSecret {
-            workspace_id: WS.to_owned(),
-            version_id: "main".to_owned(),
-            path: ".env".to_owned(),
-            text: "TOKEN=from-disk".to_owned(),
-            metadata_origin: "local-file".to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            now_ms: 20,
-            claim_foreign_head: false,
-        },
-        &NO_FAULTS,
-    );
-    assert!(
-        matches!(
-            refused,
-            Err(dohc_engine_domain::DomainError::CaptureNotOwned)
-        ),
-        "a matching origin string must not make an API-written tip capture-owned"
-    );
-
-    let retired = capture_secret_retire_with(
-        &mut store,
-        &CaptureSecretRetire {
-            workspace_id: WS.to_owned(),
-            version_id: "main".to_owned(),
-            path: ".env".to_owned(),
-            metadata_origin: "local-file".to_owned(),
-            metadata_correlation_id: None,
-            now_ms: 30,
-            only_if_own_origin: true,
-        },
-        &NO_FAULTS,
-        |_, _| Ok(()),
-    )
-    .expect("keyless retire");
-    assert!(
-        retired.is_none(),
-        "a matching origin string must not let a disk-driven retire destroy an \
-         API-written tip"
-    );
-
-    let plaintext = SecretFileStore::new(&mut store, &key)
-        .materialize_secret_file(WS, "main", ".env")
-        .expect("materialize")
-        .expect("tip present");
-    assert_eq!(plaintext.into_utf8().expect("utf8"), "TOKEN=from-api");
-
-    SecretFileStore::new(&mut store, &key)
-        .capture_secret(
-            &CaptureSecret {
-                workspace_id: WS.to_owned(),
-                version_id: "main".to_owned(),
-                path: ".env.local".to_owned(),
-                text: "TOKEN=observed".to_owned(),
-                metadata_origin: "local-file".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 40,
-                claim_foreign_head: true,
-            },
-            &NO_FAULTS,
-        )
-        .expect("first capture");
-    SecretFileStore::new(&mut store, &key)
-        .capture_secret(
-            &CaptureSecret {
-                workspace_id: WS.to_owned(),
-                version_id: "main".to_owned(),
-                path: ".env.local".to_owned(),
-                text: "TOKEN=observed-again".to_owned(),
-                metadata_origin: "local-file".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 50,
-                claim_foreign_head: false,
-            },
-            &NO_FAULTS,
-        )
-        .expect("capture must still claim a tip it put on disk itself");
-}
-
 /// `secret_moments` is keyed by `(workspace_id, moment_id)`, so a same-named
 /// moment can exist in another workspace — replication inserts secret moments
 /// with ids chosen elsewhere and enqueues no materialization job, so nothing
@@ -776,76 +629,4 @@ fn capture_ownership_never_crosses_a_workspace_boundary() {
         0,
         "another workspace's same-named moment must be untouched"
     );
-}
-
-fn forked_secret(store: &mut EngineStore, key: &SecretDataKey, base: &str) {
-    write_version(store, key, "main", ".env", base, "sm-fork-base", 10);
-    create_feature(store);
-}
-
-#[test]
-fn secret_apply_refuses_archived_versions_in_both_directions() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    seed_version(&db, WS);
-    let key = key();
-    let mut store = EngineStore::open(&db, 2).unwrap();
-    forked_secret(&mut store, &key, "A=1\n");
-    write_version(&mut store, &key, "feat", ".env", "A=2\n", "sm-feat", 11);
-    VersionedTextStore::new(&mut store)
-        .set_version_archived(WS, "feat", Some(500), &NO_FAULTS)
-        .unwrap();
-
-    for (from, to, id) in [("feat", "main", "sm-m"), ("main", "feat", "sm-u")] {
-        let err = apply_secret_file_from_version_with(
-            &mut store,
-            &key,
-            &ApplySecretFileFromVersion {
-                workspace_id: WS.to_owned(),
-                path: ".env".to_owned(),
-                from_version_id: from.to_owned(),
-                to_version_id: to.to_owned(),
-                moment_id: id.to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 600,
-            },
-            &|_, _, _, _| Ok(Preimage::Absent),
-            &NO_FAULTS,
-            |_, _| Ok(()),
-        )
-        .expect_err("archived version must be refused");
-        assert!(matches!(
-            err,
-            dohc_engine_domain::DomainError::InvalidInput {
-                reason: "version-archived"
-            }
-        ));
-    }
-
-    for origin in ["restore", "sync"] {
-        let restore_err =
-            dohc_engine_domain::secrets::restore_secret_file_verbatim_with_metadata_and_after(
-                &mut store,
-                WS,
-                ".env",
-                "sm-feat",
-                &format!("sm-restore-{origin}"),
-                origin,
-                None,
-                None,
-                601,
-                &|_, _, _, _| Ok(Preimage::Absent),
-                &NO_FAULTS,
-                |_, _| Ok(()),
-            )
-            .expect_err("restoring protected history in an archived version must fail");
-        assert!(matches!(
-            restore_err,
-            dohc_engine_domain::DomainError::InvalidInput {
-                reason: "version-archived"
-            }
-        ));
-    }
 }

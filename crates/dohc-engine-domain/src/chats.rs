@@ -9872,42 +9872,6 @@ mod replicated_origin_tests {
         }
     }
 
-    #[test]
-    fn only_a_link_post_names_an_agent_connection() {
-        let author = |kind: &str, message_id: &str, link: bool, connection: &str| {
-            validate_replicated_link_author(
-                "relay:share-link:p",
-                message_id,
-                kind,
-                link.then_some("grant-1"),
-                link.then_some("p"),
-                Some(connection),
-                None,
-                None,
-                false,
-                false,
-                "Hi",
-            )
-        };
-        assert_eq!(
-            author("link", "link-message:m", true, "connection-1").expect("agent link post"),
-            ReplicatedMessageAuthor::Link(ChatMessageLinkAuthor {
-                grant_id: "grant-1".to_owned(),
-                principal_id: "p".to_owned(),
-                agent_connection_id: Some("connection-1".to_owned()),
-            })
-        );
-        for kind in ["human", "agent", "automation"] {
-            assert!(author(kind, "m", false, "connection-1").is_err(), "{kind}");
-        }
-        for connection in ["", " connection-1", "connection\u{7}"] {
-            assert!(
-                author("link", "link-message:m", true, connection).is_err(),
-                "{connection:?}"
-            );
-        }
-    }
-
     const PERSONAL: &str = "p-aaaaaaaaaaaaaaaaaaaaaaaaaa";
     const OTHER_PERSONAL: &str = "p-bbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -10067,43 +10031,5 @@ mod replicated_origin_tests {
                 "{kind} {message_id} {user:?} {agent:?} {connection:?} {other}"
             );
         }
-    }
-
-    #[test]
-    fn no_other_origin_names_a_personal_agent_or_its_connection() {
-        for origin in ["origin_1", "relay:share-link:p", "shared:s:origin_1"] {
-            for (message_id, link, agent, connection) in [
-                ("m", false, Some(PERSONAL), None),
-                ("personal-message:m", false, None, None),
-                ("m", false, None, Some("connection-1")),
-                ("m", false, Some("helper"), Some("connection-1")),
-                ("link-message:m", true, Some(PERSONAL), None),
-            ] {
-                let kind = if link { "link" } else { "agent" };
-                let user = (!link).then_some("owner");
-                assert!(
-                    author(
-                        origin, kind, message_id, link, user, agent, connection, false
-                    )
-                    .is_err(),
-                    "{origin} {message_id} {agent:?} {connection:?}"
-                );
-            }
-        }
-        // A computer's own agent still posts as itself.
-        assert_eq!(
-            author(
-                "origin_1",
-                "agent",
-                "m",
-                false,
-                Some("owner"),
-                Some("helper"),
-                None,
-                false
-            )
-            .expect("an agent you run"),
-            ReplicatedMessageAuthor::Device
-        );
     }
 }

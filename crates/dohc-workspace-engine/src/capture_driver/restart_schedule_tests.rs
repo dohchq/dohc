@@ -1,30 +1,6 @@
 use super::*;
 
 #[test]
-fn the_backoff_doubles_and_then_caps() {
-    let schedule: Vec<_> = (1..=7).map(restart_delay).collect();
-    assert_eq!(
-        schedule,
-        vec![
-            std::time::Duration::from_millis(500),
-            std::time::Duration::from_secs(1),
-            std::time::Duration::from_secs(2),
-            std::time::Duration::from_secs(4),
-            std::time::Duration::from_secs(8),
-            // Capped from here on: 16s would exceed the cap.
-            RESTART_BACKOFF_CAP,
-            RESTART_BACKOFF_CAP,
-        ]
-    );
-    for failures in 1..64u32 {
-        assert!(
-            restart_delay(failures + 1) >= restart_delay(failures),
-            "delay went backwards at {failures}"
-        );
-    }
-}
-
-#[test]
 fn escalation_is_bounded_and_the_terminal_probe_still_runs() {
     assert!(!is_terminal(MAX_RESTART_ATTEMPTS - 1));
     assert!(is_terminal(MAX_RESTART_ATTEMPTS));

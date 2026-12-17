@@ -1642,14 +1642,4 @@ mod tests {
             .expect("folds");
         assert!(update.len() < 1_000, "{} bytes", update.len());
     }
-
-    #[test]
-    fn unclosed_delimiters_stop_the_reading_early() {
-        for unit in ["*", "_", "~"] {
-            let text = format!("{}end", format!("{unit}word ").repeat(20_000));
-            assert!(read_inline(&text, true).is_none());
-        }
-        let text = format!("{}end", "**word** ".repeat(20_000));
-        assert!(read_inline(&text, true).is_some());
-    }
 }

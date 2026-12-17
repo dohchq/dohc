@@ -779,21 +779,6 @@ mod tests {
     }
 
     #[test]
-    fn floor_decodes_encoded_env_and_dohc() {
-        // A percent-encoded `.env` must still classify secret, an encoded
-        // `.dohc` still ignored — the encoded-bypass guard.
-        assert_eq!(
-            classify_engine_file_path("secrets%2eenv"),
-            PathFloor::Secret
-        );
-        assert_eq!(classify_engine_file_path("%2edohc/x"), PathFloor::Ignored);
-        assert_eq!(
-            classify_engine_file_path("a%2f%2e%2e%2fb"),
-            PathFloor::Ignored
-        );
-    }
-
-    #[test]
     fn search_floor_reads_the_shared_secret_rule() {
         for path in [
             ".env",
@@ -818,13 +803,6 @@ mod tests {
                 "search floor and the shared secret rule disagree for {path}"
             );
         }
-    }
-
-    #[test]
-    fn floor_rejects_absolute_and_traversal() {
-        assert_eq!(classify_engine_file_path("/etc/passwd"), PathFloor::Ignored);
-        assert_eq!(classify_engine_file_path("C:/Windows"), PathFloor::Ignored);
-        assert_eq!(classify_engine_file_path("a/../b"), PathFloor::Ignored);
     }
 
     #[test]

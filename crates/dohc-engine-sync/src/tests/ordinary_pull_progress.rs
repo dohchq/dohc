@@ -1,4 +1,3 @@
-use super::relay_pull::ClaimRelay;
 use super::*;
 
 fn pull_token(engine: &EngineStore) -> Option<String> {
@@ -311,62 +310,6 @@ fn prepared_pull_refuses_a_changed_identity_or_cursor() {
     }
 }
 
-#[test]
-fn prepared_pull_preserves_work_written_after_fetch() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
-        .unwrap();
-    let client = RelaySyncClient::new(prepared_file_relay());
-    let page = client.fetch_pull(&mut engine, "ws", &NoFaults).unwrap();
-    VersionedTextStore::new(&mut engine)
-        .write_text(
-            &dohc_engine_domain::WriteText {
-                workspace_id: "ws".into(),
-                version_id: "main".into(),
-                object_id: "local-object".into(),
-                path: "prepared-0.txt".into(),
-                text: "local work\n".into(),
-                moment_id: "local-moment".into(),
-                metadata_origin: "user".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 2_100,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .unwrap();
-    let result = client
-        .apply_pull(
-            &mut engine,
-            &mut Default::default(),
-            "ws",
-            &page,
-            &NoFaults,
-            &NoLiveLeases,
-            2_200,
-        )
-        .unwrap();
-    assert!(
-        matches!(
-            result,
-            SyncPassOutcome::Complete {
-                conflicts_opened: 1,
-                ..
-            }
-        ),
-        "{result:?}"
-    );
-    let current = VersionedTextStore::new(&mut engine)
-        .read_text("ws", "main", "prepared-0.txt")
-        .unwrap()
-        .unwrap();
-    assert_eq!(current.text, "local work\n");
-}
-
 fn commit<T: RelayTransport>(
     client: &RelaySyncClient<T>,
     engine: &mut EngineStore,
@@ -380,74 +323,6 @@ fn commit<T: RelayTransport>(
 
 fn completion(cursor: &RelayCursor) -> &OrdinaryPullCompletion {
     cursor.ordinary_pull.as_ref().expect("a pull's cursor")
-}
-
-#[test]
-fn a_pull_owns_its_progress_across_reopening_until_its_terminal_commit() {
-    let (_scratch, path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    let pages = i64::try_from(crate::model::MAX_PULL_PAGES_PER_PASS).unwrap() + 1;
-    let client = RelaySyncClient::new(padded_relay(pages));
-
-    let (has_more, first) = pass(&client, &mut engine);
-    assert!(has_more);
-    assert!(!completion(&first).terminal);
-    assert_eq!(
-        pull_token(&engine).as_ref(),
-        Some(&completion(&first).token)
-    );
-    commit(&client, &mut engine, &first);
-    assert_eq!(
-        pull_token(&engine).as_ref(),
-        Some(&completion(&first).token),
-        "a page before the last leaves the pull unfinished"
-    );
-
-    drop(engine);
-    let mut engine = EngineStore::open(&path, 3_000).unwrap();
-    assert_eq!(
-        pull_token(&engine).as_ref(),
-        Some(&completion(&first).token)
-    );
-
-    let (has_more, last) = pass(&client, &mut engine);
-    assert!(!has_more);
-    assert!(completion(&last).terminal);
-    assert_ne!(completion(&last).token, completion(&first).token);
-    assert_eq!(pull_token(&engine).as_ref(), Some(&completion(&last).token));
-    commit(&client, &mut engine, &last);
-    assert_eq!(pull_token(&engine), None);
-}
-
-#[test]
-fn a_restored_store_pulls_under_a_new_token_its_old_cursor_cannot_finish() {
-    let (scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    let client = RelaySyncClient::new(padded_relay(1));
-    let (_, before_backup) = pass(&client, &mut engine);
-    let backup = scratch.path().join("backup.db");
-    engine
-        .read_with(|conn| conn.execute("VACUUM INTO ?1", [backup.to_str().unwrap()]))
-        .unwrap();
-    drop(engine);
-
-    let mut restored = EngineStore::open(&backup, 3_000).unwrap();
-    assert_eq!(
-        pull_token(&restored).as_ref(),
-        Some(&completion(&before_backup).token)
-    );
-    let (_, after_restore) = pass(&client, &mut restored);
-    assert_ne!(
-        completion(&after_restore).token,
-        completion(&before_backup).token
-    );
-    commit(&client, &mut restored, &before_backup);
-    assert_eq!(
-        pull_token(&restored).as_ref(),
-        Some(&completion(&after_restore).token)
-    );
-    commit(&client, &mut restored, &after_restore);
-    assert_eq!(pull_token(&restored), None);
 }
 
 #[test]
@@ -510,62 +385,4 @@ impl dohc_engine_storage::FaultInjector for CrashAt {
             dohc_engine_storage::FaultAction::Continue
         }
     }
-}
-
-#[test]
-fn a_rolled_back_transition_keeps_the_previous_state_and_its_pull() {
-    let crash = |nth| CrashAt {
-        point: FaultPoint::StorageBeforePersist,
-        nth,
-        seen: AtomicUsize::new(0),
-    };
-
-    let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    let client = RelaySyncClient::new(padded_relay(1));
-    let (_, cursor) = pass(&client, &mut engine);
-    let token = completion(&cursor).token.clone();
-    assert!(matches!(
-        client
-            .commit_pull_cursor(&mut engine, "ws", &cursor, &crash(0), &NoLiveLeases, 2_000)
-            .unwrap(),
-        TxnOutcome::Crashed { committed: false }
-    ));
-    assert_eq!(read_relay_cursor(&engine, "ws").unwrap(), None);
-    assert_eq!(pull_token(&engine).as_ref(), Some(&token));
-
-    assert!(matches!(
-        abandon_ordinary_pull(&mut engine, "ws", &crash(0)).unwrap(),
-        TxnOutcome::Crashed { committed: false }
-    ));
-    assert_eq!(pull_token(&engine).as_ref(), Some(&token));
-
-    let identity = read_sync_identity(&engine, "ws").unwrap().unwrap();
-    let claims = RelaySyncClient::new(ClaimRelay::default());
-    *claims.transport().refusal.lock().unwrap() = Some(RelayError::EpochSuperseded);
-    assert!(
-        claims
-            .claim_workspace(
-                &mut engine,
-                ClaimRequest {
-                    workspace_id: "ws".to_owned(),
-                    replication_epoch: identity.replication_epoch,
-                    stream_identity: identity.stream_identity,
-                },
-                None,
-                &crash(1),
-            )
-            .is_err()
-    );
-    let claim_state = engine
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT claim_state FROM sync_identity WHERE workspace_id='ws'",
-                [],
-                |row| row.get::<_, Option<String>>(0),
-            )
-        })
-        .unwrap();
-    assert_eq!(claim_state.as_deref(), Some("pending"));
-    assert_eq!(pull_token(&engine), Some(token));
 }

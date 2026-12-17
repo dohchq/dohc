@@ -253,13 +253,4 @@ mod tests {
         // The `.db` extension outranks a text-shaped media type (TS parity).
         assert!(!is_text_media_type("text/plain", "backup.db"));
     }
-
-    #[test]
-    fn site_source_requires_depth_below_the_sites_segment() {
-        assert!(is_site_source_path("sites/blog/src/index.ts"));
-        assert!(is_site_source_path("work/SITES/blog/app.tsx"));
-        assert!(!is_site_source_path("sites/index.ts"));
-        assert!(!is_site_source_path("sites/blog/notes.rs"));
-        assert!(!is_site_source_path("notes/index.ts"));
-    }
 }

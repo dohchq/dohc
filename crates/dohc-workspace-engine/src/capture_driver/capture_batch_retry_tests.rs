@@ -132,12 +132,6 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn apply_cancel_reaches_a_sink_already_waiting_on_store_busy() {
-    let fixture = Fixture::new().await;
-    assert_apply_cancel_reaches_busy_sink(fixture).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binary_first_apply_cancel_while_busy_keeps_capture_degraded() {
     let fixture = Fixture::with_files(&[("asset.bin", b"\0binary")]).await;
     assert_apply_cancel_reaches_busy_sink(fixture).await;

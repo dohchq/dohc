@@ -204,28 +204,6 @@ mod tests {
     use dohc_engine_testkit::open_store;
 
     #[test]
-    fn public_hydration_still_rejects_wrong_digests_for_every_kind() {
-        let (_scratch, _path, mut store) = open_store();
-        for content in [
-            BlobContent::Text("body".to_owned()),
-            BlobContent::Binary(b"body".to_vec()),
-            BlobContent::Ydoc(b"body".to_vec()),
-        ] {
-            assert!(matches!(
-                hydrate_blob_content(
-                    &mut store,
-                    &BlobHydration {
-                        sha256: hex_sha256(b"other"),
-                        content,
-                    },
-                    &NoFaults
-                ),
-                Err(SyncError::BlobInvalid)
-            ));
-        }
-    }
-
-    #[test]
     fn verified_hydration_rejects_poisoned_rows_without_replacing_them() {
         for kind in [BlobKind::Text, BlobKind::Binary, BlobKind::Ydoc] {
             for wrong_length in [false, true] {

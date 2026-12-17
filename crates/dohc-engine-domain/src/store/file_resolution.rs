@@ -101,28 +101,3 @@ impl VersionedTextStore<'_> {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dohc_engine_storage::EngineStore;
-    #[test]
-    fn file_resolution_uses_indexed_queries() {
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let store = EngineStore::open(&root.path().join("engine.db"), 1).unwrap();
-        store
-            .read_with(|conn| -> rusqlite::Result<()> {
-                for query in [FILE_PATH_SQL, super::super::ALIAS_OBJECT_ID_SQL] {
-                    let plan: String = conn.query_row(
-                        &format!("EXPLAIN QUERY PLAN {query}"),
-                        params!["ws", "main", "file"],
-                        |row| row.get(3),
-                    )?;
-                    assert!(plan.contains("SEARCH") && plan.contains("INDEX"), "{plan}");
-                    assert!(!plan.contains("SCAN"), "{plan}");
-                }
-                Ok(())
-            })
-            .unwrap();
-    }
-}

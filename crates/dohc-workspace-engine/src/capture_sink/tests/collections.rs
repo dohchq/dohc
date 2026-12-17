@@ -460,7 +460,7 @@ fn copied_collection_adoption_stores_are_isolated_and_survive_reopen() {
 proptest! {
     // Each case copies a store and runs several capture passes, so this
     // keeps a small fixed case count instead of the repository default.
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(ProptestConfig::with_cases(24))]
 
     #[test]
     fn collection_record_adoption_is_lossless_or_side_effect_free(

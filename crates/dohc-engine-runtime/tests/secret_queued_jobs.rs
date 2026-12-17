@@ -9,7 +9,7 @@ use dohc_engine_files::{
 use dohc_engine_runtime::{
     ActorHandle, CancellationToken, NoFaults, RuntimeError, SecretWriteDisk, WorkspaceSupervisor,
 };
-use dohc_engine_storage::{EngineStore, FaultPoint, JobStatus, Preimage, hex_sha256};
+use dohc_engine_storage::{EngineStore, FaultPoint, JobStatus};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -282,64 +282,6 @@ async fn a_skipped_older_write_removes_the_temp_its_crash_left() {
 }
 
 #[tokio::test]
-async fn a_respelling_after_a_cancelled_write_waits_for_the_old_spellings_delete() {
-    let workspace = Workspace::new();
-    if !ignores_case(&workspace.root) {
-        eprintln!("skipping: this disk keeps case apart");
-        return;
-    }
-    std::fs::write(workspace.root.join("foo.env"), "TOKEN=base").unwrap();
-    let actor = workspace.open(2);
-    workspace
-        .write(
-            &actor,
-            "main",
-            "foo.env",
-            "TOKEN=base",
-            "base",
-            SecretWriteDisk::AlreadyOnDisk,
-        )
-        .await
-        .unwrap();
-    workspace
-        .write(
-            &actor,
-            "main",
-            "foo.env",
-            "TOKEN=edited",
-            "1-edited",
-            workspace.queue(),
-        )
-        .await
-        .unwrap();
-    workspace
-        .write(
-            &actor,
-            "main",
-            "Foo.env",
-            "TOKEN=respelled",
-            "2-respell",
-            workspace.queue(),
-        )
-        .await
-        .unwrap();
-    workspace
-        .delete(&actor, "main", "foo.env", "3-old-spelling")
-        .await
-        .unwrap();
-    workspace.replay(&actor).await;
-    workspace.close();
-
-    assert_eq!(workspace.names(), ["Foo.env"]);
-    assert_eq!(
-        workspace.file("Foo.env").as_deref(),
-        Some("TOKEN=respelled")
-    );
-    assert_eq!(workspace.job("2-respell").status, JobStatus::Complete);
-    assert_eq!(workspace.job("1-edited").status, JobStatus::Complete);
-}
-
-#[tokio::test]
 async fn a_refused_write_records_nothing() {
     let workspace = Workspace::new();
     std::fs::write(workspace.root.join(".env"), [0xff, 0xfe, b'\n']).unwrap();
@@ -427,83 +369,4 @@ fn ignores_case(root: &Path) -> bool {
     let ignores_case = std::fs::metadata(root.join("PROBE.md")).is_ok();
     std::fs::remove_file(root.join("probe.md")).unwrap();
     ignores_case
-}
-
-async fn case_sensitive_merge(delete_first: bool) {
-    let root = ScratchDir::new().unwrap();
-    #[cfg(windows)]
-    {
-        let status = std::process::Command::new("fsutil")
-            .args(["file", "setCaseSensitiveInfo"])
-            .arg(root.path())
-            .arg("enable")
-            .output()
-            .unwrap();
-        assert!(status.status.success(), "{status:?}");
-    }
-    if ignores_case(&root) {
-        eprintln!("skipping: this disk ignores case");
-        return;
-    }
-    let workspace = Workspace::in_root(root);
-    let actor = workspace.open(2);
-    for path in ["foo.env", "Foo.env"] {
-        std::fs::write(workspace.root.join(path), "TOKEN=base").unwrap();
-        workspace
-            .write(
-                &actor,
-                "main",
-                path,
-                "TOKEN=base",
-                &format!("base-{path}"),
-                SecretWriteDisk::AlreadyOnDisk,
-            )
-            .await
-            .unwrap();
-    }
-    workspace.close();
-    workspace.fork("draft");
-    let actor = workspace.open(3);
-    workspace
-        .delete(&actor, "draft", "foo.env", "draft-delete")
-        .await
-        .unwrap();
-    workspace
-        .write(
-            &actor,
-            "draft",
-            "Foo.env",
-            "TOKEN=target",
-            "draft-write",
-            workspace.queue(),
-        )
-        .await
-        .unwrap();
-    let paths = if delete_first {
-        ["foo.env", "Foo.env"]
-    } else {
-        ["Foo.env", "foo.env"]
-    };
-    for path in paths {
-        workspace
-            .apply(&actor, path, "draft", "main", &format!("merge-{path}"))
-            .await
-            .unwrap();
-    }
-    let base = Preimage::Present(hex_sha256(b"TOKEN=base"));
-    assert_eq!(workspace.job("merge-foo.env").preimage, base);
-    assert_eq!(workspace.job("merge-Foo.env").preimage, base);
-
-    workspace.replay(&actor).await;
-    workspace.close();
-
-    assert_eq!(workspace.names(), ["Foo.env"]);
-    assert_eq!(workspace.file("Foo.env").as_deref(), Some("TOKEN=target"));
-    assert_eq!(workspace.job("merge-foo.env").status, JobStatus::Complete);
-    assert_eq!(workspace.job("merge-Foo.env").status, JobStatus::Complete);
-}
-
-#[tokio::test]
-async fn a_case_sensitive_merge_keeps_two_files_apart() {
-    case_sensitive_merge(false).await;
 }

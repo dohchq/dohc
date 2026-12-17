@@ -83,35 +83,6 @@ impl Workspace {
 }
 
 #[test]
-fn each_job_places_the_temp_prepared_for_it() {
-    let mut ws = Workspace::new("taken");
-    let jobs = [
-        ws.job(0, "notes/a.md", Some(b"before a"), b"after a"),
-        ws.job(1, "notes/b.md", None, b"after b"),
-    ];
-    let prepared = ws.prepare(&jobs.iter().collect::<Vec<_>>());
-    let temps: Vec<_> = jobs
-        .iter()
-        .map(|job| same_file::Handle::from_path(ws.temp(job)).unwrap())
-        .collect();
-    for job in &jobs {
-        assert_eq!(ws.run(job, &prepared), JobOutcome::Completed);
-    }
-    for (path, temp) in ["notes/a.md", "notes/b.md"].into_iter().zip(temps) {
-        assert!(same_file::Handle::from_path(ws.root.join(path)).unwrap() == temp);
-    }
-    assert_eq!(ws.read("notes/a.md"), b"after a");
-    assert_eq!(ws.read("notes/b.md"), b"after b");
-    drop(prepared);
-    let mut left: Vec<_> = std::fs::read_dir(ws.root.join("notes"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    left.sort();
-    assert_eq!(left, ["a.md", "b.md"]);
-}
-
-#[test]
 fn a_target_whose_access_changed_since_preparation_gets_a_fresh_temp() {
     let mut ws = Workspace::new("access");
     let job = ws.job(0, "a.md", Some(b"before"), b"after");

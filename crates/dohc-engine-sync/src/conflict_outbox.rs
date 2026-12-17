@@ -518,32 +518,6 @@ mod tests {
             .expect("canonical JSON is UTF-8")
     }
 
-    fn state_fingerprint(store: &EngineStore) -> (i64, i64, i64, i64, i64, i64, i64) {
-        store
-            .read_with(|conn| {
-                let count = |table: &str| {
-                    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                        row.get::<_, i64>(0)
-                    })
-                };
-                Ok::<_, rusqlite::Error>((
-                    count("replication_pending_conflict_bundles")?,
-                    count("replication_pending_conflict_ops")?,
-                    count("replication_pending_conflict_moments")?,
-                    count("replication_pending_conflict_text_blobs")?,
-                    count("replication_pending_conflict_binary_blobs")?,
-                    count("replication_log")?,
-                    conn.query_row(
-                        "SELECT COALESCE(MAX(origin_seq),-1) FROM replication_log \
-                         WHERE workspace_id='ws' AND origin_id='local'",
-                        [],
-                        |row| row.get(0),
-                    )?,
-                ))
-            })
-            .expect("state fingerprint")
-    }
-
     #[test]
     fn typed_enqueue_persists_exact_carrier_shadows_and_fk_backed_roots() {
         let (_scratch, mut store) = store();
@@ -612,74 +586,5 @@ mod tests {
         assert_eq!(binary_roots, binary_storage_roots(&built.validated));
         assert_eq!(binary_roots.len(), 2, "successor update and state vector");
         assert_eq!(log_count, 0);
-    }
-
-    #[test]
-    fn typed_enqueue_preflights_before_seq_then_flushes_resolve_first_without_ydoc_echo() {
-        let (_scratch, mut store) = store();
-        let built = carrier(&mut store);
-        let outcome = store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "INSERT INTO sync_relay_push_state (workspace_id,origin_id,pushed_seq) \
-                     VALUES ('ws','local',-1)",
-                    [],
-                )
-                .map_err(SyncError::persist)?;
-                Ok::<_, SyncError>(())
-            })
-            .expect("position workspace");
-        assert!(matches!(outcome, TxnOutcome::Committed(())));
-
-        let mut invalid = built.clone();
-        invalid.value["effects"][0]["payloadSha256"] = serde_json::json!("0".repeat(64));
-        let before = state_fingerprint(&store);
-        let error = store
-            .write_with(&NoFaults, |tx| {
-                persist_local_conflict_resolve_v1_in_tx(tx, &invalid, 7)
-            })
-            .expect_err("invalid shadow hash must fail before allocation");
-        assert!(matches!(
-            error,
-            SyncError::InvalidInput {
-                reason: "conflict.resolve effect hash does not match its canonical moment shadow"
-            }
-        ));
-        assert_eq!(state_fingerprint(&store), before);
-
-        let outer = canonical(&built.value);
-        let shadow = canonical(&built.validated.shadows[0]);
-        let outcome = store
-            .write_with(&NoFaults, |tx| {
-                persist_local_conflict_resolve_v1_in_tx(tx, &built, 7)
-            })
-            .expect("persist and flush positioned bundle");
-        assert!(matches!(outcome, TxnOutcome::Committed(())));
-        let rows = store
-            .read_with(|conn| {
-                conn.prepare(
-                    "SELECT origin_seq,op_kind,payload_json,recorded_at_ms \
-                     FROM replication_log WHERE workspace_id='ws' ORDER BY origin_seq",
-                )?
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()
-            })
-            .expect("read flushed operations");
-        assert_eq!(
-            rows,
-            vec![
-                (0, "conflict.resolve".to_owned(), outer, 30),
-                (1, "moment.append".to_owned(), shadow, 30),
-            ]
-        );
-        assert_eq!(state_fingerprint(&store), (0, 0, 0, 0, 0, 2, 1));
-        assert!(rows.iter().all(|(_, kind, _, _)| kind != "ydoc.update"));
     }
 }

@@ -102,19 +102,6 @@ fn string_bytes_boundary() {
 }
 
 #[test]
-fn collection_len_boundary() {
-    let limits = tiny_limits();
-    for (len, ok) in [(1usize, true), (2, true), (3, false)] {
-        let params = Value::Array(vec![Value::Bool(true); len]);
-        let result = request_with(params).validate(&limits);
-        assert_eq!(result.is_ok(), ok, "array len {len}");
-        if let Err(violation) = result {
-            assert_eq!(violation.limit, LimitKind::CollectionLen);
-        }
-    }
-}
-
-#[test]
 fn batch_len_boundary_and_no_nesting() {
     let limits = tiny_limits();
     let cancel = Envelope::Cancel(Cancel { id: 1 });

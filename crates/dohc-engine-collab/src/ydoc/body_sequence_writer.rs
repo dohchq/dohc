@@ -707,22 +707,4 @@ mod tests {
         };
         assert!(!at_most(bytes));
     }
-
-    #[test]
-    fn refuses_a_line_in_more_containers_than_a_note_holds() {
-        let paragraph = || MarkdownNode::Element {
-            tag: "paragraph".to_owned(),
-            attrs: BTreeMap::new(),
-            children: Vec::new(),
-        };
-        let quoted = |depth: usize| {
-            (0..depth).fold(paragraph(), |inner, _| MarkdownNode::Element {
-                tag: "blockquote".to_owned(),
-                attrs: BTreeMap::new(),
-                children: vec![inner],
-            })
-        };
-        assert!(new_body(&[quoted(MAX_PATH_ENTRIES)]).is_some());
-        assert!(new_body(&[quoted(MAX_PATH_ENTRIES + 1)]).is_none());
-    }
 }

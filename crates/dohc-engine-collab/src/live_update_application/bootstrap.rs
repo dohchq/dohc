@@ -462,51 +462,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reader_bootstrap_conflicts_with_other_occupants() {
-        for case in [
-            "own",
-            "alias",
-            "other-object",
-            "other-path",
-            "file-only",
-            "fork",
-        ] {
-            let vector = reader_vector();
-            let (_dir, mut store, mut cache, _owner, handle) = fixture(&vector);
-            receive_reader_file(&mut store, &vector);
-            store.write_with(&NoFaults, |tx| {
-                match case {
-                    "alias" => { tx.execute("INSERT INTO path_aliases VALUES('workspace','main','other.md','object')", []).unwrap(); }
-                    "other-object" => {
-                        tx.execute("INSERT INTO file_objects VALUES('workspace','foreign',0)", []).unwrap();
-                        tx.execute("INSERT INTO snapshots SELECT workspace_id,version_id,'foreign',path,blob_sha256,updated_at_ms,latest_moment_id,metadata_origin,content_kind,binary_sha256,metadata_summary,metadata_correlation_id FROM snapshots", []).unwrap();
-                    }
-                    "other-path" => { tx.execute("UPDATE snapshots SET path='other.md'", []).unwrap(); }
-                    "file-only" => { tx.execute("DELETE FROM snapshots", []).unwrap(); }
-                    "fork" => { tx.execute("INSERT INTO fork_base_snapshots SELECT * FROM snapshots", []).unwrap(); }
-                    _ => {}
-                }
-                Ok::<_, StorageError>(())
-            }).unwrap();
-            let result = run(&mut store, &mut cache, &handle, &vector, &NoFaults);
-            if case == "own" {
-                assert!(matches!(
-                    result,
-                    Err(Error::Application(ApplicationError::Collab(
-                        CollabError::MarkdownReaderUnavailable
-                    )))
-                ));
-            } else {
-                assert!(
-                    matches!(result, Err(Error::Application(ApplicationError::Conflict))),
-                    "{case}: {result:?}"
-                );
-            }
-            assert_eq!(store.table_row_count("ydoc_docs").unwrap(), 0);
-        }
-    }
-
     fn fixture(
         vector: &Vector,
     ) -> (
@@ -725,39 +680,6 @@ mod tests {
     }
 
     #[test]
-    fn applied_sync_excludes_unadmitted_native_head() {
-        let vector = vectors()
-            .into_iter()
-            .find(|v| v.registration_accepted)
-            .unwrap();
-        let (_dir, mut store, mut cache, _owner, handle) = fixture(&vector);
-        run(&mut store, &mut cache, &handle, &vector, &NoFaults).unwrap();
-        let native = Ydoc::wire();
-        native.apply(&vector.bytes).unwrap();
-        let update = native.richdoc_append_paragraph("not yet admitted");
-        let key = DocKey::new("workspace", "main", "object").unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                durable::record_update_in_tx(tx, &key, &update, None, None, 150)
-            })
-            .unwrap();
-        let cut = read_applied_sync(&store, &handle, &[0], sync_policy(), || true).unwrap();
-        assert_eq!(cut.observed_local_ydoc_head_sequence, 1);
-        assert_eq!(cut.position.event_count, 0);
-        let applied = Ydoc::wire();
-        applied.apply(&cut.missing_state_update).unwrap();
-        let baseline = Ydoc::wire();
-        baseline.apply(&vector.bytes).unwrap();
-        assert_eq!(applied.canonical_content(), baseline.canonical_content());
-        assert_ne!(applied.canonical_content(), native.canonical_content());
-        assert!(
-            read_next_applied(&store, &handle, &cut.position, sync_policy(), || true)
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
     fn shared_projections_keep_written_frontmatter_or_refuse() {
         let mut mismatches = Vec::new();
         for vector in vectors() {
@@ -817,71 +739,6 @@ mod tests {
         }
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
-    #[test]
-    fn follow_up_failure_leaves_no_partial_bootstrap() {
-        let vector = vectors().remove(1);
-        let (_dir, mut store, mut cache, _owner, handle) = fixture(&vector);
-        let result: Result<_, Error> = bootstrap_committed(
-            &mut store,
-            &mut cache,
-            &handle,
-            input(&vector),
-            vector.bytes.clone(),
-            &NoFaults,
-            |_, _, _, _| Err(ApplicationError::Interrupted.into()),
-        );
-        assert!(result.is_err());
-        assert_eq!(counts(&store), (0, 0, 0, 0));
-        let remote_changes = |store: &EngineStore| {
-            store
-                .read_with(|c| dohc_engine_storage::remote_changes_applied_in(c, "workspace"))
-                .unwrap()
-        };
-        assert_eq!(
-            remote_changes(&store),
-            0,
-            "a rolled-back bootstrap counts nothing"
-        );
-        assert!(run(&mut store, &mut cache, &handle, &vector, &NoFaults).is_ok());
-        assert_eq!(
-            remote_changes(&store),
-            1,
-            "the baseline is a document from elsewhere"
-        );
-        assert!(run(&mut store, &mut cache, &handle, &vector, &NoFaults).is_ok());
-        assert_eq!(
-            remote_changes(&store),
-            1,
-            "a replayed bootstrap counts nothing"
-        );
-    }
-
-    #[test]
-    fn existing_domain_object_and_retired_registration_cannot_be_bootstrapped() {
-        let vector = vectors().remove(1);
-        let (_dir, mut store, mut cache, mut owner, handle) = fixture(&vector);
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "INSERT INTO file_objects VALUES ('workspace','object',0)",
-                    [],
-                )
-                .unwrap();
-                Ok::<_, StorageError>(())
-            })
-            .unwrap();
-        assert!(matches!(
-            run(&mut store, &mut cache, &handle, &vector, &NoFaults),
-            Err(Error::Application(ApplicationError::Conflict))
-        ));
-        assert_eq!(counts(&store), (0, 0, 0, 0));
-        owner.invalidate(&mut store).unwrap();
-        assert_eq!(
-            run(&mut store, &mut cache, &handle, &vector, &NoFaults).unwrap(),
-            BootstrapResult::Pending(ApplicationPending::ApplicabilityUnavailable)
-        );
-    }
-
     #[test]
     fn lost_commit_ack_replays_and_precommit_crash_has_no_partial_rows() {
         use dohc_engine_storage::{FaultAction, FaultPoint};

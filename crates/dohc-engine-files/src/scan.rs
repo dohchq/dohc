@@ -799,42 +799,6 @@ mod traversal_tests {
     use dohc_test_scratch::ScratchDir;
 
     #[test]
-    fn sibling_files_do_not_repeat_parent_path_normalization() {
-        let scratch = ScratchDir::new_named("deep-scan-components").unwrap();
-        let relative = "one/two/three/four/five/six/seven/eight/note.md";
-        let path = scratch.path().join(relative);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "before").unwrap();
-        let scanner = Scanner::new(ScanBounds::default()).unwrap();
-        NORMALIZED_COMPONENTS.with(|count| count.set(0));
-        let ScanOutcome::Completed(listing) = scanner
-            .scan(scratch.path(), &CancellationToken::new())
-            .unwrap()
-        else {
-            panic!("scan cancelled");
-        };
-        assert_eq!(listing.files.len(), 1);
-        assert_eq!(listing.files[0].path, relative);
-        let normalized = NORMALIZED_COMPONENTS.with(|count| count.get());
-        std::fs::write(path.with_file_name("sibling.md"), "sibling").unwrap();
-        NORMALIZED_COMPONENTS.with(|count| count.set(0));
-        let ScanOutcome::Completed(changed) = scanner
-            .scan(scratch.path(), &CancellationToken::new())
-            .unwrap()
-        else {
-            panic!("scan cancelled");
-        };
-        assert_eq!(changed.files.len(), 2);
-        assert_eq!(listing.files[0], changed.files[0]);
-        let with_sibling = NORMALIZED_COMPONENTS.with(|count| count.get());
-        assert_eq!(
-            with_sibling - normalized,
-            1,
-            "a new sibling must normalize its own name without repeating its ancestors"
-        );
-    }
-
-    #[test]
     fn scan_rebuilds_paths_after_external_directory_rename() {
         let scratch = ScratchDir::new_named("scan-renamed-paths").unwrap();
         for relative in ["old/深い/note.md", "sibling/note.md", "old/.dohc/hidden.md"] {

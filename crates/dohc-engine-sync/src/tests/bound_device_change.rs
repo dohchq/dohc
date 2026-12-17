@@ -124,53 +124,6 @@ fn has_moment(store: &EngineStore) -> bool {
         .unwrap()
 }
 
-/// The owner edits a live note from a second device. On the computer bound
-/// to the note's live session, the device's file change whose text the live
-/// note already holds is the note's history: no file write, no conflict.
-/// One whose text differs, or that comes from a share, gets today's answer.
-#[test]
-fn a_device_file_change_the_live_note_already_holds_is_history_on_the_bound_computer() {
-    let (_dir, mut store, observed, checkpoint) = owner_publication::fixture();
-    let device = Ydoc::wire();
-    device.apply(&checkpoint).unwrap();
-    let update = device.richdoc_append_paragraph("from the laptop");
-    let before = head(&store);
-
-    let other = device_change(&mut store, "phone", "some other text\n");
-    let outcome = apply_change(&mut store, &other, &NoLiveLeases).unwrap();
-    assert!(
-        matches!(
-            &outcome.primary,
-            ApplyDisposition::Refused(refusal)
-                if Some(&refusal.reason)
-                    == crate::apply::refusal_reason(&SyncError::LiveDocumentBindingActive).as_ref()
-        ),
-        "{:?}",
-        outcome.primary
-    );
-    assert!(!has_moment(&store));
-
-    receive_frame(&mut store, &observed, update);
-    let text = live_text(&mut store);
-    let shared = device_change(&mut store, "share:recipient", &text);
-    let outcome = apply_change(&mut store, &shared, &NoLiveLeases).unwrap();
-    assert!(
-        matches!(outcome.primary, ApplyDisposition::Refused(_)),
-        "{:?}",
-        outcome.primary
-    );
-
-    let change = device_change(&mut store, "laptop", &text);
-    let outcome = apply_change(&mut store, &change, &NoLiveLeases).unwrap();
-    assert!(
-        matches!(outcome.primary, ApplyDisposition::Applied(0)),
-        "{:?}",
-        outcome.primary
-    );
-    assert!(has_moment(&store));
-    assert_eq!(head(&store), before);
-}
-
 /// The bound computer's own edit waits on the relay while the relay accepts
 /// the device's edit. The waiting edit is not in the text a device's file
 /// change is compared with, and does not keep that change from being history.

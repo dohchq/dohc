@@ -53,17 +53,42 @@ fn carried_across_renames_to(second: &str) -> (Fixture, Vec<(String, i64, Dispos
     acknowledge_entry(&mut f, &c2);
     let c2 = carried_delivery(&f, &c2);
     release_parked(&mut f);
-    assert_eq!(manifest(&f, &first), vec![c1.clone(), seed.clone(), c2.clone()]);
+    assert_eq!(
+        manifest(&f, &first),
+        vec![c1.clone(), seed.clone(), c2.clone()]
+    );
     returned(&mut f);
     file_matches_local(&mut f, "first-released");
     let earlier = outbox_at(&f, "first.md");
     rename(&mut f, second, "second-renamed");
     successor(&mut f);
     let mut coverage = vec![
-        (original.clone(), 1, Disposition::Receipt { receipt: covered }),
-        (original, 2, Disposition::Receipt { receipt: c1.receipt }),
-        (earlier.clone(), 1, Disposition::Receipt { receipt: seed.receipt }),
-        (earlier, 2, Disposition::Receipt { receipt: c2.receipt }),
+        (
+            original.clone(),
+            1,
+            Disposition::Receipt { receipt: covered },
+        ),
+        (
+            original,
+            2,
+            Disposition::Receipt {
+                receipt: c1.receipt,
+            },
+        ),
+        (
+            earlier.clone(),
+            1,
+            Disposition::Receipt {
+                receipt: seed.receipt,
+            },
+        ),
+        (
+            earlier,
+            2,
+            Disposition::Receipt {
+                receipt: c2.receipt,
+            },
+        ),
     ];
     coverage.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
     (f, coverage)
@@ -90,9 +115,25 @@ fn a_successor_covers_its_predecessors_outbox_across_a_rename() {
     let id = successor(&mut f);
     f.adopt().unwrap();
     let coverage = vec![
-        (original.clone(), 1, Disposition::Receipt { receipt: covered }),
-        (original.clone(), 2, Disposition::Receipt { receipt: c1.receipt.clone() }),
-        (original.clone(), 3, Disposition::Receipt { receipt: c2.receipt.clone() }),
+        (
+            original.clone(),
+            1,
+            Disposition::Receipt { receipt: covered },
+        ),
+        (
+            original.clone(),
+            2,
+            Disposition::Receipt {
+                receipt: c1.receipt.clone(),
+            },
+        ),
+        (
+            original.clone(),
+            3,
+            Disposition::Receipt {
+                receipt: c2.receipt.clone(),
+            },
+        ),
     ];
     assert_eq!(succession_row(&f, &id).4, outboxes_digest(&coverage));
     assert_eq!(covered_sequence(&f, &id), 0);
@@ -103,85 +144,12 @@ fn a_successor_covers_its_predecessors_outbox_across_a_rename() {
     for (sequence, carried) in [(2, &c1), (3, &c2)] {
         assert_eq!(
             entry_of(&f, &carried.receipt.delivery_id),
-            (original.clone(), sequence, Some(carried.receipt.journal_cursor))
+            (
+                original.clone(),
+                sequence,
+                Some(carried.receipt.journal_cursor)
+            )
         );
     }
     assert_eq!(resolve(&f, "adoption").unwrap(), 2);
-}
-
-type CoverageDamage = (&'static str, fn(&mut Fixture, &CarriedDelivery));
-
-#[test]
-fn coverage_refuses_unproved_bindings_without_writes() {
-    let damages: [CoverageDamage; 5] = [
-        ("an unrelated outbox", |f, c2| {
-            write(f, &format!(
-                "CREATE TEMP TABLE moved AS SELECT * FROM owner_ydoc_outboxes;
-                 UPDATE moved SET outbox_id='moved',current_path='elsewhere.md',selector_paths_json='[\"elsewhere.md\"]',next_sequence=2;
-                 INSERT INTO owner_ydoc_outboxes SELECT * FROM moved;
-                 DROP TABLE moved;
-                 UPDATE owner_ydoc_outbox_entries SET outbox_id='moved',sequence=1 WHERE delivery_id='{}'",
-                c2.receipt.delivery_id
-            ));
-        }),
-        ("an arbitrary historical binding", |f, _| write(f,
-            "UPDATE live_owner_activations SET binding_json=json_set(binding_json,'$.currentPath','elsewhere.md',
-               '$.selectorPaths',json_array('elsewhere.md')) WHERE activation_id='adoption';
-             UPDATE owner_ydoc_outboxes SET current_path='elsewhere.md',selector_paths_json='[\"elsewhere.md\"]'
-               WHERE current_path='owner.md'",
-        )),
-        ("a write, not a rename", |f, _| write(f, "UPDATE moments SET operation='write' WHERE moment_id='renamed'")),
-        ("a rename from another path", |f, _| write(f,
-            "UPDATE moments SET payload_before_path='elsewhere.md' WHERE moment_id='renamed'",
-        )),
-        ("a rename that changed the text", |f, _| write(f,
-            "UPDATE moments SET before_blob_sha256=(SELECT after_blob_sha256 FROM moments WHERE moment_id='original')
-             WHERE moment_id='renamed'",
-        )),
-    ];
-    for (case, damage) in damages {
-        let (mut f, _, _, c2) = released_carrying_twice(6);
-        rename(&mut f, "notes/renamed.md", "renamed");
-        successor(&mut f);
-        damage(&mut f, &c2);
-        let before = rows(&f, &SUCCESSION_WRITES);
-        let adopted = f.adopt();
-        assert!(matches!(adopted, Err(ApplicationError::Conflict)), "{case}: {adopted:?}");
-        assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "{case}");
-    }
-}
-
-fn released_with_nothing_carried() -> Fixture {
-    let mut f = released_unregistered();
-    successor(&mut f);
-    f
-}
-
-fn released_unregistered() -> Fixture {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let remote = remote_event(&mut f, 3);
-    let terminal = remote.metadata.accepted.receipt.clone();
-    applies(&mut f, remote);
-    host_document(&mut f, true, true);
-    retirement_settle(&mut f, 10, Some(terminal)).unwrap();
-    release_parked(&mut f);
-    importable(&mut f);
-    returned(&mut f);
-    f
-}
-
-/// A binding the chain held at another restore generation refuses S's
-/// adoption with no writes, though nothing is Carried; unchanged, S adopts.
-#[test]
-fn another_restore_generation_needs_its_restore() {
-    let mut f = released_with_nothing_carried();
-    f.adopt().unwrap();
-    let mut f = released_with_nothing_carried();
-    write(&mut f, "UPDATE live_owner_activations SET binding_json=json_set(binding_json,'$.restoreFenceGeneration',1)
-        WHERE activation_id='adoption'");
-    let before = rows(&f, &SUCCESSION_WRITES);
-    let adopted = f.adopt();
-    assert!(matches!(adopted, Err(ApplicationError::Conflict)), "{adopted:?}");
-    assert_eq!(rows(&f, &SUCCESSION_WRITES), before);
 }

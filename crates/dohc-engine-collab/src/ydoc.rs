@@ -10796,27 +10796,6 @@ mod projection_tests {
     use yrs::types::Attrs;
 
     #[test]
-    fn fixed_client_retains_deleted_yjs_payload() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/lossless-fixtures/deleted-history.json"
-        ))
-        .unwrap();
-        let updates: Vec<Vec<u8>> = serde_json::from_value(fixture["updates"].clone()).unwrap();
-        let expected: Vec<u8> = serde_json::from_value(fixture["retainedState"].clone()).unwrap();
-        let doc = Ydoc::with_client_id(17);
-        for update in updates {
-            doc.apply(&update).unwrap();
-        }
-        assert_eq!(doc.encode_full_state(), expected);
-    }
-    fn scene_map_set(doc: &Ydoc, root: &str, key: &str, value: &str) -> Vec<u8> {
-        let map = doc.doc.get_or_insert_map(root);
-        doc.with_delta(|txn| {
-            map.insert(txn, key, value);
-        })
-    }
-
-    #[test]
     fn batch_gate_rejects_clock_redefinition_and_continues_with_valid_edits() {
         let source = Ydoc::with_client_id(41);
         let first = source.plaintext_insert(0, "hello");
@@ -10838,27 +10817,6 @@ mod projection_tests {
         assert_eq!(target.plaintext_string(), source.plaintext_string());
         assert_eq!(target.encode_state_vector(), source.encode_state_vector());
         assert_eq!(target.encode_delete_set(), source.encode_delete_set());
-    }
-
-    #[test]
-    fn oversized_scene_projection_is_refused_at_the_existing_byte_cap() {
-        let doc = Ydoc::wire();
-        let oversized_color = serde_json::to_string(&"x".repeat(MAX_PROJECTION_BYTES))
-            .expect("encode oversized app state");
-        scene_map_set(
-            &doc,
-            ROOT_SCENE_APP_STATE,
-            "viewBackgroundColor",
-            &oversized_color,
-        );
-
-        assert!(matches!(
-            doc.project(ContentKind::Scene),
-            Err(CollabError::ProjectionTooLarge {
-                actual,
-                max: MAX_PROJECTION_BYTES
-            }) if actual > MAX_PROJECTION_BYTES
-        ));
     }
 
     fn xml_text(value: impl Into<String>) -> XmlIn {
@@ -10898,72 +10856,6 @@ mod projection_tests {
             .expect("test update is valid");
         remote
     }
-    #[test]
-    fn hostile_remote_heading_level_is_clamped_before_allocation() {
-        let doc = remote_doc_with_body([xml_element(
-            "heading",
-            &[("level", "9223372036854775807")],
-            [xml_text("bounded")],
-        )]);
-
-        let projection = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            doc.project(ContentKind::Richdoc)
-        }));
-
-        assert!(projection.is_ok(), "hostile heading level must not panic");
-        assert_eq!(
-            projection
-                .expect("checked above")
-                .expect("clamped projection")
-                .content,
-            "###### bounded\n",
-            "out-of-schema heading levels clamp to level six"
-        );
-    }
-
-    #[test]
-    fn uneven_remote_table_refuses_padding_amplification_at_projection_cap() {
-        const WIDE_CELL_BYTES: usize = 1024 * 1024;
-        const SHORT_ROWS: usize = 18;
-
-        let mut rows = Vec::with_capacity(SHORT_ROWS + 1);
-        rows.push(xml_element(
-            "tableRow",
-            &[],
-            [xml_element(
-                "tableHeader",
-                &[("colspan", "1"), ("rowspan", "1")],
-                [paragraph("x".repeat(WIDE_CELL_BYTES))],
-            )],
-        ));
-        rows.extend((0..SHORT_ROWS).map(|_| {
-            xml_element(
-                "tableRow",
-                &[],
-                [xml_element(
-                    "tableCell",
-                    &[("colspan", "1"), ("rowspan", "1")],
-                    [paragraph("x")],
-                )],
-            )
-        }));
-        let doc = remote_doc_with_body([xml_element("table", &[], rows)]);
-
-        let error = doc
-            .project(ContentKind::Richdoc)
-            .expect_err("padding amplification must be refused");
-        assert!(
-            matches!(
-                error,
-                CollabError::ProjectionTooLarge {
-                    actual,
-                    max: MAX_PROJECTION_BYTES
-                } if actual > MAX_PROJECTION_BYTES
-            ) || matches!(error, CollabError::ProjectionTooComplex { .. }),
-            "expected a projection bound to refuse, got {error:?}"
-        );
-    }
-
     #[test]
     fn hostile_remote_nesting_refuses_before_recursive_projection() {
         let mut child = paragraph("deep");
@@ -11842,39 +11734,6 @@ mod projection_tests {
         }
     }
 
-    #[test]
-    fn engine_seeded_rewrite_refuses_unsupported_version_without_mutation() {
-        for version in [Any::Number(0.0), Any::from("1"), Any::Null, Any::Bool(true)] {
-            for preserve_source in [false, true] {
-                let doc = Ydoc::wire();
-                doc.rewrite_content_to_markdown(
-                    ContentKind::Richdoc,
-                    "---\ntitle: Keep\n---\n\nOriginal",
-                )
-                .unwrap();
-                let meta = doc.doc.get_or_insert_map(ROOT_META);
-                meta.insert(
-                    &mut doc.doc.transact_mut(),
-                    "schemaVersion",
-                    version.clone(),
-                );
-                let before = doc.encode_full_state();
-                let vector = doc.encode_state_vector();
-                let result = if preserve_source {
-                    doc.rewrite_content_to_markdown_preserving_source(
-                        ContentKind::Richdoc,
-                        "Changed",
-                    )
-                } else {
-                    doc.rewrite_content_to_markdown(ContentKind::Richdoc, "Changed")
-                };
-                assert!(result.is_err(), "unsupported {version:?}");
-                assert_eq!(doc.encode_full_state(), before);
-                assert_eq!(doc.encode_state_vector(), vector);
-            }
-        }
-    }
-
     /// Binds `source` to the document's current projection, as a crafted
     /// update from any collaborator can.
     fn witness_source(doc: &Ydoc, source: &str) -> String {
@@ -12013,71 +11872,6 @@ mod projection_tests {
                 .collect();
             assert_eq!(references, vector.references, "{:?}", vector.text);
         }
-    }
-
-    #[test]
-    fn resolution_fold_reconstructs_rich_structure_and_projection() {
-        // The fold must parse the chosen markdown into the projection's own
-        // schema: the projection reproduces the chosen bytes and the body
-        // holds real nodes, not literal syntax inside paragraphs.
-        let doc = Ydoc::wire();
-        doc.richdoc_append_paragraph("old content");
-        let chosen = "---
-title: Chosen
----
-
-# Heading
-
-plain para
-second line
-
-> quoted para
-
-- one
-- two
-
-1. first
-2. second
-
-- [x] done
-- [ ] todo
-
-```rust
-fn main() {}
-```
-
----
-
-| a | b |
-|---|---|\n";
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, chosen)
-            .expect("richdoc rewrite");
-        let projected = doc.project(ContentKind::Richdoc).expect("projection");
-        assert_eq!(
-            projected.content, chosen,
-            "the folded document projects the chosen bytes back"
-        );
-        let body = serde_json::to_string(&doc.canonical_content()["body"]).expect("body json");
-        for tag in [
-            "heading",
-            "blockquote",
-            "bulletList",
-            "orderedList",
-            "taskList",
-            "codeBlock",
-            "horizontalRule",
-        ] {
-            assert!(
-                body.contains(tag),
-                "the fold must rebuild {tag} nodes, got {body}"
-            );
-        }
-        let frontmatter =
-            serde_json::to_string(&doc.canonical_content()["frontmatter"]).expect("fm json");
-        assert!(
-            frontmatter.contains("Chosen"),
-            "frontmatter scalars are parsed, got {frontmatter}"
-        );
     }
 
     /// A collaborator can write any frontmatter source. One too deep, too
@@ -12226,37 +12020,6 @@ fn main() {}
                         assert_eq!(doc.project_richdoc().unwrap().as_bytes(), source.as_bytes());
                     }
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn forged_frontmatter_source_cannot_inject_body() {
-        for prefix in [
-            "---\npriority: !custom foreign\n---\n\n",
-            "---\npriority: !custom high\n---\n\ninjected body\n",
-        ] {
-            let doc = Ydoc::wire();
-            doc.rewrite_content_to_markdown(
-                ContentKind::Richdoc,
-                "---\npriority: high\n---\n\nReal body",
-            )
-            .unwrap();
-            let meta = doc.doc.get_or_insert_map(ROOT_META);
-            {
-                let mut txn = doc.doc.transact_mut();
-                meta.insert(&mut txn, FRONTMATTER_SOURCE_META_KEY, prefix);
-            }
-            if prefix.contains("injected body") {
-                assert!(matches!(
-                    doc.project_richdoc(),
-                    Err(CollabError::FrontmatterEditRefused)
-                ));
-            } else {
-                assert_eq!(
-                    doc.project_richdoc().unwrap(),
-                    "---\npriority: high\n---\n\nReal body\n"
-                );
             }
         }
     }

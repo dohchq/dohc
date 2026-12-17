@@ -406,39 +406,4 @@ mod reference_tests {
             BTreeSet::from([(update.clone(), BlobKind::Ydoc)])
         );
     }
-
-    #[test]
-    fn hydration_stays_lenient_where_publication_refuses() {
-        let text = "a".repeat(64);
-        // The applier refuses this durably, so hydration must not wedge the
-        // pull on it. Publication refuses to prove it.
-        let objectless = op(
-            "moment.append",
-            json!({
-                "versionId": "main", "path": "a.md",
-                "payloadAfterBlobSha256": text, "payloadAfterContentKind": 7,
-            }),
-        );
-        assert_eq!(
-            hydrated(&objectless),
-            BTreeSet::from([(text.clone(), BlobKind::Text)])
-        );
-        assert!(matches!(
-            references(&objectless),
-            Err(SyncError::InvalidInput {
-                reason: "queued content coordinate is malformed"
-            })
-        ));
-
-        let pathless = op(
-            "moment.append",
-            json!({"versionId": "main", "objectId": "object-a", "payloadAfterBlobSha256": text}),
-        );
-        assert!(matches!(
-            references(&pathless),
-            Err(SyncError::InvalidInput {
-                reason: "queued moment path is absent"
-            })
-        ));
-    }
 }

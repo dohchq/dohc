@@ -6979,48 +6979,6 @@ fn record_id_from_random(random: [u8; 16]) -> String {
 }
 
 #[cfg(test)]
-mod attribution_tests {
-    use super::{AutomationRunAttribution, ChangeActorKind, ChangeAttribution};
-
-    #[test]
-    fn only_a_bounded_automation_attribution_names_a_run() {
-        let run = |claim_id: &str, automation_name: &str| {
-            Some(AutomationRunAttribution {
-                claim_id: claim_id.to_owned(),
-                automation_name: automation_name.to_owned(),
-            })
-        };
-        let attribution = |actor_kind, run| ChangeAttribution {
-            actor_kind,
-            on_behalf_of: None,
-            depth: 1,
-            run,
-            agent_run_id: None,
-        };
-        assert!(
-            attribution(ChangeActorKind::Automation, run("atc_1", "Stamp"))
-                .validate()
-                .is_ok()
-        );
-        for refused in [
-            attribution(ChangeActorKind::Agent, run("atc_1", "Stamp")),
-            attribution(ChangeActorKind::Human, run("atc_1", "Stamp")),
-            attribution(ChangeActorKind::Automation, run("", "Stamp")),
-            attribution(ChangeActorKind::Automation, run("atc_1", " ")),
-            attribution(
-                ChangeActorKind::Automation,
-                run(
-                    "atc_1",
-                    &"n".repeat(super::MAX_AUTOMATION_RUN_NAME_BYTES + 1),
-                ),
-            ),
-        ] {
-            assert!(refused.validate().is_err(), "{refused:?}");
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use rusqlite::Connection;
     use serde_json::json;

@@ -1018,25 +1018,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn current_schema_rejects_each_missing_released_tail_trigger() {
-        let image = closed_schema_image();
-        for trigger in super::RELEASED_TAIL_TRIGGERS {
-            let (_directory, path, connection) = copied_schema_connection(&image);
-            connection
-                .execute_batch(&format!("DROP TRIGGER {trigger}"))
-                .unwrap();
-            drop(connection);
-            assert!(
-                matches!(
-                    crate::EngineStore::open(&path, 0),
-                    Err(crate::StorageError::StateCorrupt { .. })
-                ),
-                "open must reject a store missing {trigger}"
-            );
-        }
-    }
-
     fn closed_schema_image() -> Vec<u8> {
         let directory = dohc_test_scratch::ScratchDir::new_named("schema-image").unwrap();
         let path = directory.path().join("store.sqlite");

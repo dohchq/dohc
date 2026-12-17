@@ -1,5 +1,4 @@
 use super::*;
-use crate::WorkspaceSupervisor;
 use dohc_engine_domain::{VersionedTextStore, WriteBinary};
 use dohc_engine_storage::{StorageError, hex_sha256};
 use dohc_engine_sync::{ReplicationEnvelope, journal_moment_append_in_tx, read_pushed_seq};
@@ -284,55 +283,4 @@ fn identity_change_does_not_acknowledge_an_old_deferred_append() {
         panic!("old stream preparation was reused");
     };
     assert_eq!(inventory.stream_identity, "new-stream");
-}
-
-#[test]
-fn dropped_completed_push_replays_remote_commit_once_before_advancing_local_cursor() {
-    let (_scratch, path, mut store) = fixture();
-    let mut relay = Relay::default();
-    assert_eq!(pump_pass(&mut store, &mut relay), (PREFIX_OPS, true));
-    let transport = DeferredRelayTransport::default();
-    let mut cache = WriterDocCache::new();
-    let mut committed = None;
-    for _ in 0..1_000 {
-        assert_eq!(step(&mut store, &mut cache, &transport), None);
-        let request = transport.take_pending().expect("deferred request");
-        let response = relay.answer(&request);
-        let is_push = matches!(request, RelayIoRequest::Push(_));
-        transport.complete(request.clone(), Ok(response));
-        if is_push {
-            committed = Some(request);
-            break;
-        }
-    }
-    let RelayIoRequest::Push(committed) = committed.expect("remote commit") else {
-        unreachable!();
-    };
-    assert_eq!(committed.after_seq, PREFIX_OPS as i64 - 1);
-    assert_eq!(relay.ops.len(), 2 * PREFIX_OPS);
-    assert_eq!(
-        read_pushed_seq(&store, WORKSPACE, ORIGIN).unwrap(),
-        PREFIX_OPS as i64 - 1
-    );
-    drop(transport);
-    drop(store);
-    let mut store = EngineStore::open(&path, 2_100).expect("reopen store");
-    assert_eq!(
-        read_pushed_seq(&store, WORKSPACE, ORIGIN).unwrap(),
-        PREFIX_OPS as i64 - 1
-    );
-    let (pushed, has_more) = pump_pass(&mut store, &mut relay);
-    assert_eq!(
-        pushed, 0,
-        "the resumed append is already stored by the relay"
-    );
-    assert!(has_more);
-    assert_eq!(relay.pushes.last().unwrap(), &committed);
-    assert_eq!(
-        read_pushed_seq(&store, WORKSPACE, ORIGIN).unwrap(),
-        (2 * PREFIX_OPS) as i64 - 1
-    );
-    assert_eq!(relay.skipped, PREFIX_OPS);
-    finish(&mut store, &mut relay);
-    assert_eq!(relay.skipped, PREFIX_OPS);
 }

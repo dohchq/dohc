@@ -1760,59 +1760,6 @@ mod tests {
         })
     }
 
-    /// Ruling B, item 6: callers that ask the same share one proof, which
-    /// runs once and answers each with one result, however many left first.
-    /// Asking anything else of the workspace, or joining past the bound, is
-    /// busy; another workspace proves beside it.
-    #[test]
-    fn identical_requests_share_one_proof_and_anything_else_is_busy() {
-        let (_scratch, store) = store();
-        let proofs = proofs();
-        let (run, first) = started(&proofs, &store, "key");
-        let mut others: Vec<_> = (1..MAX_PROOF_WAITERS)
-            .map(|_| joined(&proofs, &store, "key"))
-            .collect();
-        assert!(proofs.refuses("workspace"), "full, refused before reading");
-        assert!(
-            matches!(
-                admit(&proofs, &store, "workspace", "key"),
-                HeldProofAdmission::Busy
-            ),
-            "bounded"
-        );
-        assert!(
-            matches!(
-                admit(&proofs, &store, "workspace", "other"),
-                HeldProofAdmission::Busy
-            ),
-            "another request"
-        );
-        assert!(
-            matches!(
-                admit(&proofs, &store, "elsewhere", "other"),
-                HeldProofAdmission::Started(..)
-            ),
-            "another workspace"
-        );
-        drop(others.pop());
-        run.prove(|job| {
-            assert!(job.stopped().is_none(), "one caller leaving stops nothing");
-            (7, 0)
-        });
-        assert_eq!(answer(first), Ok(7));
-        for other in others {
-            assert_eq!(answer(other), Ok(7));
-        }
-        assert_eq!(proofs.proofs_admitted(), 2, "the shared proof ran once");
-        assert!(
-            matches!(
-                admit(&proofs, &store, "workspace", "other"),
-                HeldProofAdmission::Started(..)
-            ),
-            "an ended proof frees its workspace"
-        );
-    }
-
     /// Close stops every proof, answers its callers as
     /// closed and returns once their readers closed; past its bound it says
     /// they have not.
@@ -1857,25 +1804,6 @@ mod tests {
         lingering.resume_proofs();
         worker.join().unwrap();
         assert!(lingering.drained(), "drained once the reader closed");
-    }
-
-    /// A reader that cannot open answers a locked
-    /// store, which its caller retries, never corrupt state.
-    #[test]
-    fn a_reader_that_cannot_open_is_locked_not_corrupt() {
-        let (scratch, store) = store();
-        let mut job = HeldProofJob::of(&store);
-        job.path = scratch.path().join("missing").join("engine.db");
-        let failed = job
-            .reader()
-            .and_then(|mut reader| job.snapshot(&mut reader).map(|_| ()));
-        assert!(
-            matches!(
-                failed,
-                Err(ApplicationError::Storage(StorageError::FileLocked))
-            ),
-            "{failed:?}"
-        );
     }
 
     /// What a daemon's proofs

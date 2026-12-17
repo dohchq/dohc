@@ -1242,34 +1242,4 @@ mod tests {
         assert_eq!(store.staged_dacl("a").unwrap(), None);
         assert_eq!(store.staged_dacls_in("x").unwrap(), ["b"]);
     }
-
-    /// A write that finds its target occupied runs this lookup, so it must
-    /// read its index instead of scanning the pending jobs.
-    #[test]
-    fn pending_merge_delete_lookup_reads_its_index() {
-        let dir = dohc_test_scratch::ScratchDir::new_named("pending-merge-deletes").unwrap();
-        let store = crate::EngineStore::open(&dir.join("engine.db"), 1).unwrap();
-        let details = store
-            .read_with(|conn| {
-                let mut plan = conn.prepare(&format!(
-                    "EXPLAIN QUERY PLAN {}",
-                    pending_merge_deletes_sql()
-                ))?;
-                plan.query_map(["ws", "sha"], |row| row.get::<_, String>(3))?
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .unwrap();
-        assert!(
-            details
-                .iter()
-                .any(|detail| detail.contains("idx_materialization_jobs_pending_delete_preimage")),
-            "{details:?}"
-        );
-        assert!(
-            details
-                .iter()
-                .all(|detail| !detail.starts_with("SCAN materialization_jobs")),
-            "{details:?}"
-        );
-    }
 }

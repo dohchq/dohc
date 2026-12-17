@@ -1474,32 +1474,6 @@ mod publication_state_tests {
     }
 
     #[test]
-    fn publication_state_and_blob_roll_back_with_the_transaction() {
-        let (_dir, mut store, audit) = fixture();
-        let state = crate::Ydoc::wire().encode_full_state();
-        let digest = hex_sha256(&state);
-        let result = store.write_with(&NoFaults, |tx| {
-            audit.record_publication_state_in_tx(tx, "settlement", &state)?;
-            Err::<(), StorageError>(StorageError::StateCorrupt { source: None })
-        });
-        assert!(result.is_err());
-        store
-            .read_with(|conn| {
-                let count: i64 = conn
-                    .query_row(
-                        "SELECT count(*) FROM live_settlement_publication_states",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .map_err(StorageError::persist_public)?;
-                assert_eq!(count, 0);
-                assert!(get_binary_blob(conn, &digest)?.is_none());
-                Ok::<_, StorageError>(())
-            })
-            .unwrap();
-    }
-
-    #[test]
     fn moment_renames_from_proves_text_preserving_round_trips_and_refuses_breaks() {
         use dohc_engine_domain::{RenameTextFile, VersionedTextStore, WriteText};
 

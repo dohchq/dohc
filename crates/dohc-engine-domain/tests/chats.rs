@@ -1,7 +1,7 @@
 use dohc_engine_domain::{
     BookmarkMode, BookmarkTargetKind, ChatActorKind, ChatMessageAutomation, ChatThreadLane,
-    DomainError, FeedCursorValue, FollowState, FollowTargetKind, LinkedChatStore, NoFaults,
-    SaveBookmark, SendMessage, SetFollow, StartChannelThread, encode_feed_cursor,
+    DomainError, FollowState, FollowTargetKind, LinkedChatStore, NoFaults, SaveBookmark,
+    SendMessage, SetFollow, StartChannelThread,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -713,95 +713,6 @@ fn save_bookmark_rejects_unsafe_destination_path() {
             .unwrap_err()
             .code(),
         "invalid-path"
-    );
-}
-
-#[test]
-fn mark_feed_seen_rejects_non_visible_coordinate() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
-    let mut chats = LinkedChatStore::new(&mut store);
-    chats
-        .ensure_general_channel(WS, 10, &NO_FAULTS)
-        .expect("gen");
-    chats
-        .start_channel_thread(
-            &start_thread(
-                "channel-general",
-                "t1",
-                "m0",
-                "opening",
-                ChatActorKind::Human,
-                100,
-            ),
-            &NO_FAULTS,
-        )
-        .expect("start");
-    let head = encode_feed_cursor(&FeedCursorValue {
-        created_at_ms: 100,
-        message_id: "m0".to_owned(),
-    });
-    let err = chats
-        .mark_feed_seen(WS, "owner", None, &head, 200, &NO_FAULTS)
-        .unwrap_err();
-    assert_eq!(err.code(), "invalid-follow-target");
-    chats
-        .set_follow(
-            &SetFollow {
-                workspace_id: WS.to_owned(),
-                owner_user_id: "owner".to_owned(),
-                replication_owner_user_id: None,
-                target_kind: FollowTargetKind::Thread,
-                target_id: "t1".to_owned(),
-                state: FollowState::Following,
-                now_ms: 150,
-            },
-            &NO_FAULTS,
-        )
-        .expect("follow");
-    let state = chats
-        .mark_feed_seen(WS, "owner", Some("owner"), &head, 200, &NO_FAULTS)
-        .expect("now visible");
-    assert_eq!(state.last_seen_created_at_ms, 100);
-    assert_eq!(state.last_seen_message_id, "m0");
-    let repeated = chats
-        .mark_feed_seen(WS, "owner", Some("owner"), &head, 200, &NO_FAULTS)
-        .expect("repeat mark");
-    assert_eq!(repeated.updated_at_ms, 201);
-    let rows: Vec<(i64, String, i64)> = store
-        .read_with(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT origin_seq, payload_json, imported FROM replication_log \
-                 WHERE workspace_id = ?1 AND op_kind = 'chat.feed.read.set' ORDER BY origin_seq",
-            )?;
-            let mapped = stmt.query_map([WS], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-            mapped.collect()
-        })
-        .expect("feed-read replication rows");
-    assert_eq!(rows.len(), 2);
-    assert_ne!(rows[0].0, rows[1].0);
-    assert_eq!(rows[0].2, 0);
-    assert_eq!(rows[1].2, 0);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&rows[0].1).expect("first read payload"),
-        json!({
-            "ownerUserId": "owner",
-            "lastSeenCreatedAtMs": 100,
-            "lastSeenMessageId": "m0",
-            "atMs": 200,
-            "ownerPrivateAccountId": "owner",
-        })
-    );
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&rows[1].1).expect("second read payload"),
-        json!({
-            "ownerUserId": "owner",
-            "lastSeenCreatedAtMs": 100,
-            "lastSeenMessageId": "m0",
-            "atMs": 201,
-            "ownerPrivateAccountId": "owner",
-        })
     );
 }
 

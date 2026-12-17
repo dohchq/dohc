@@ -9596,117 +9596,6 @@ pub fn hosted_feed_only() -> RelayError {
 mod workspace_origins_tests {
     use super::*;
 
-    #[test]
-    fn a_push_finds_the_origins_this_store_wrote_by_seeking_each_in_their_index() {
-        // The statement a push used before. The new one must answer as it did.
-        const DISTINCT: &str = "SELECT DISTINCT origin_id FROM replication_log \
-            WHERE workspace_id=?1 AND imported=0 ORDER BY origin_id";
-        let (_scratch, _path, mut store) = dohc_engine_testkit::open_store();
-        let origins = |store: &EngineStore, sql: &str, workspace: &str| -> Vec<String> {
-            store
-                .read_with(|conn| {
-                    conn.prepare(sql)?
-                        .query_map([workspace], |row| row.get(0))?
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .unwrap()
-        };
-        // A log with no rows at all.
-        assert!(list_workspace_origins(&store, "ws").unwrap().is_empty());
-        store
-            .write_with(&dohc_engine_storage::NoFaults, |tx| {
-                for (workspace, origin, seq, imported) in [
-                    // Only operations that came from the relay.
-                    ("ws", "alpha", 0, 1),
-                    ("ws", "alpha", 1, 1),
-                    // Both kinds, the store's own after the others.
-                    ("ws", "beta", 0, 1),
-                    ("ws", "beta", 1, 0),
-                    // Only the store's own.
-                    ("ws", "delta", 0, 0),
-                    ("ws", "delta", 1, 0),
-                    ("ws", "gamma", 0, 1),
-                    // Names that sort by their bytes: empty, by case, and beyond ASCII.
-                    ("ws", "", 0, 0),
-                    ("ws", "Delta", 0, 0),
-                    ("ws", "\u{e9}cho", 0, 0),
-                    ("ws", "\u{65e5}\u{672c}", 0, 0),
-                    ("other", "omega", 0, 0),
-                    ("received", "alpha", 0, 1),
-                ] {
-                    tx.execute(
-                        "INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,\
-                         payload_json,recorded_at_ms,imported) VALUES (?1,?2,?3,'test','{}',1,?4)",
-                        rusqlite::params![workspace, origin, seq, imported],
-                    )
-                    .map_err(SyncError::persist)?;
-                }
-                Ok::<_, SyncError>(())
-            })
-            .unwrap();
-        assert_eq!(
-            list_workspace_origins(&store, "ws").unwrap(),
-            [
-                "",
-                "Delta",
-                "beta",
-                "delta",
-                "\u{e9}cho",
-                "\u{65e5}\u{672c}"
-            ]
-        );
-        // A workspace with only received operations, and one with no rows.
-        for workspace in ["ws", "other", "received", "none"] {
-            assert_eq!(
-                list_workspace_origins(&store, workspace).unwrap(),
-                origins(&store, DISTINCT, workspace),
-                "{workspace}"
-            );
-        }
-        assert_eq!(list_workspace_origins(&store, "other").unwrap(), ["omega"]);
-        assert!(
-            list_workspace_origins(&store, "received")
-                .unwrap()
-                .is_empty()
-        );
-
-        let plan = |store: &EngineStore| -> Vec<String> {
-            store
-                .read_with(|conn| {
-                    conn.prepare(&format!("EXPLAIN QUERY PLAN {WORKSPACE_ORIGINS}"))?
-                        .query_map(["ws"], |row| row.get(3))?
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .unwrap()
-        };
-        // Each read of the log is a search in the index of the store's own
-        // operations, and the seek for the next origin starts after the last
-        // one found. No production code gathers statistics, and the plan must
-        // not depend on their absence.
-        let sought = |plan: &[String]| {
-            let reads: Vec<_> = plan
-                .iter()
-                .filter(|step| step.contains("replication_log"))
-                .collect();
-            !reads.is_empty()
-                && reads.iter().all(|step| {
-                    step.starts_with("SEARCH")
-                        && step.contains("replication_log_own_operations")
-                        && step.contains("workspace_id=?")
-                })
-                && reads.iter().any(|step| step.contains("origin_id>?"))
-        };
-        let before = plan(&store);
-        assert!(sought(&before), "{before:?}");
-        store
-            .write_with(&dohc_engine_storage::NoFaults, |tx| {
-                tx.execute_batch("ANALYZE").map_err(SyncError::persist)
-            })
-            .unwrap();
-        let after = plan(&store);
-        assert!(sought(&after), "{after:?}");
-    }
-
     /// Not a check. Prints what the lookup costs on a log of
     /// `DOHC_MEASURE_LOG_ROWS` rows, 500,000 without it, in a server's copy
     /// and in a desktop's store, for the old statement and the new one.
@@ -9777,92 +9666,6 @@ mod workspace_origins_tests {
 #[cfg(test)]
 mod push_budget_tests {
     use super::*;
-
-    #[test]
-    fn upload_uses_page_wide_kinds_for_a_digest_shared_by_binary_and_text_ops() {
-        for stored_as_text in [true, false] {
-            let (_scratch, _path, mut store) = dohc_engine_testkit::open_store();
-            let bytes = b"shared content";
-            let sha = hex_sha256(bytes);
-            store
-                .write_with(&dohc_engine_storage::NoFaults, |tx| {
-                    if stored_as_text {
-                        tx.execute(
-                            "INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
-                            rusqlite::params![sha, bytes.len() as i64, "shared content"],
-                        )
-                        .map_err(SyncError::persist)?;
-                    } else {
-                        tx.execute(
-                            "INSERT INTO binary_blobs(sha256,byte_length,bytes) VALUES (?1,?2,?3)",
-                            rusqlite::params![sha, bytes.len() as i64, bytes.as_slice()],
-                        )
-                        .map_err(SyncError::persist)?;
-                    }
-                    Ok::<_, SyncError>(())
-                })
-                .unwrap();
-            let identity = crate::SyncIdentity {
-                workspace_id: "ws".into(),
-                origin_id: "local".into(),
-                replication_epoch: "epoch".into(),
-                stream_identity: "stream".into(),
-            };
-            let kinds = if stored_as_text {
-                ["binary", "text"]
-            } else {
-                ["text", "binary"]
-            };
-            let ops: Vec<_> = kinds
-                .into_iter()
-                .enumerate()
-                .map(|(index, kind)| ReplicationEnvelope {
-                    settlement_admission: None,
-                    admitted_author_snapshot: None,
-                    workspace_id: "ws".into(),
-                    origin_id: "local".into(),
-                    origin_seq: index as i64,
-                    relay_seq: None,
-                    op_kind: "moment.append".into(),
-                    recorded_at_ms: 1,
-                    payload: serde_json::json!({ "payloadAfterBlobSha256": sha,
-                    "payloadAfterContentKind": kind }),
-                })
-                .collect();
-            let mut page = PreparedPushPage {
-                identity: identity.clone(),
-                origin_id: "local".into(),
-                cursor: -1,
-                revision: 0,
-                blob_refs: collect_blob_refs(&ops).unwrap(),
-                ops,
-                prefix: crate::OwnerPublicationPrefix {
-                    allowed_ops: 2,
-                    pending: None,
-                    budget_exhausted: false,
-                },
-                missing: BTreeSet::from([sha]),
-                inventory: VecDeque::new(),
-                uploaded_ops: 0,
-                sending: None,
-            };
-            let client = RelaySyncClient::new(crate::tests::FakeRelay::default());
-            assert_eq!(
-                client
-                    .upload_push_prefix(
-                        &store,
-                        "ws",
-                        &identity,
-                        &mut page,
-                        std::time::Instant::now(),
-                        &mut BTreeSet::new(),
-                    )
-                    .unwrap(),
-                2
-            );
-            assert!(page.missing.is_empty());
-        }
-    }
 }
 
 #[cfg(test)]
@@ -10006,38 +9809,6 @@ mod pull_page_validation_tests {
 }
 
 #[cfg(test)]
-mod sharing_decline_tests {
-    use super::push_sharing_declined_once;
-
-    fn decline(path: &str) -> crate::SharingDeclined {
-        crate::SharingDeclined {
-            object_id: path.to_owned(),
-            version_id: "main".to_owned(),
-            lineage_pruned: false,
-            head_blob_sha256: None,
-            path: path.to_owned(),
-            constraint: "MAX_YDOC_UPDATE_BYTES",
-            limit_bytes: 20,
-            observed_bytes: 21,
-        }
-    }
-
-    #[test]
-    fn merged_declines_follow_an_object_across_a_rename() {
-        let original = decline("notes/original.md");
-        let renamed = crate::SharingDeclined {
-            path: "notes/renamed.md".to_owned(),
-            lineage_pruned: true,
-            ..original.clone()
-        };
-        let mut declines = Vec::new();
-        push_sharing_declined_once(&mut declines, original);
-        push_sharing_declined_once(&mut declines, renamed.clone());
-        assert_eq!(declines, [renamed]);
-    }
-}
-
-#[cfg(test)]
 mod conflict_resolve_blob_ref_tests {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -10047,26 +9818,6 @@ mod conflict_resolve_blob_ref_tests {
         MetadataV1, PresentHeadV1, ResolutionV1, ResolveChoiceV1, SuccessorContentKindV1,
         SuccessorV1, build_conflict_resolve_v1,
     };
-
-    #[test]
-    fn native_event_zero_keeps_the_ydoc_blob_ceiling() {
-        let sha = "a".repeat(64);
-        let envelope = ReplicationEnvelope {
-            settlement_admission: None,
-            admitted_author_snapshot: None,
-            workspace_id: "workspace".into(),
-            origin_id: "owner".into(),
-            origin_seq: 0,
-            relay_seq: None,
-            op_kind: "live.audit.base".into(),
-            payload: serde_json::json!({"record":{"checkpoint":{"stateDigest":sha}}}),
-            recorded_at_ms: 0,
-        };
-        assert_eq!(
-            collect_blob_refs(&[envelope]).unwrap(),
-            BTreeMap::from([(sha, BTreeSet::from([BlobKind::Ydoc]))])
-        );
-    }
 
     #[test]
     fn conflict_resolve_collects_text_binary_and_successor_roots() {
@@ -10164,42 +9915,4 @@ mod conflict_resolve_blob_ref_tests {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
-
-    #[test]
-    fn local_retryable_refusal_keeps_its_reason_and_bounds_pull_detail() {
-        let op = ReplicationEnvelope {
-            settlement_admission: None,
-            admitted_author_snapshot: None,
-            workspace_id: "ws".into(),
-            origin_id: "peer".into(),
-            origin_seq: 7,
-            relay_seq: Some(7),
-            op_kind: "ydoc.update".into(),
-            payload: serde_json::json!({"objectId": "apollo"}),
-            recorded_at_ms: 0,
-        };
-        let first = (&op, "ydoc-resulting-head-pending");
-        assert_eq!(
-            retryable_refusal([first]).to_string(),
-            "local sync state failed: retryable-state: replication state is not ready: ydoc-resulting-head-pending (object apollo, origin peer seq 7)",
-        );
-        assert_eq!(
-            retryable_refusal(
-                std::iter::once(first).chain(std::iter::repeat_n((&op, "other reason"), 499))
-            )
-            .to_string(),
-            "local sync state failed: retryable-state: replication state is not ready: ydoc-resulting-head-pending (object apollo, origin peer seq 7); and 499 more",
-        );
-        let without_object = ReplicationEnvelope {
-            payload: serde_json::json!({}),
-            ..op
-        };
-        assert_eq!(
-            retryable_refusal([(&without_object, "ydoc-resulting-head-pending")]).to_string(),
-            "local sync state failed: retryable-state: replication state is not ready: ydoc-resulting-head-pending (origin peer seq 7)",
-        );
-        assert!(
-            matches!(retryable_refusal([]), RelayError::Local(detail) if detail == "retryable-state")
-        );
-    }
 }

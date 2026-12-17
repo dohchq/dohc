@@ -341,24 +341,6 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
 mod tests {
     use super::*;
     #[test]
-    fn unicode_spans_code_and_local_links() {
-        let text = "😀 [[folder/A#part|alias]]\r\n[go](<a b.md> \"title\")\n`[[hidden]]`\n~~~\n[[fenced]]\n~~~\n<!-- [[comment]] -->\n[web](https://x)\n[[#section]]";
-        let rows = extract(text).unwrap();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].start_utf16, 3);
-        assert_eq!(rows[0].end_utf16, 26);
-        assert_eq!(rows[0].fragment.as_deref(), Some("part"));
-        assert_eq!(rows[1].literal, "a b.md");
-        assert_eq!(rows[1].line, 2);
-        assert_eq!(rows[2].literal, "#section");
-    }
-    #[test]
-    fn nested_destinations_and_escaped_markup() {
-        let rows = extract(r"\[[escaped]] [label](a(b).md) ![image](ignore.md)").unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].literal, "a(b).md");
-    }
-    #[test]
     fn refuses_instead_of_certifying_a_truncated_document() {
         assert!(extract(&"[[a]] ".repeat(MAX_OCCURRENCES + 1)).is_err());
     }

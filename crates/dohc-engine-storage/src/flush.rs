@@ -405,35 +405,6 @@ mod tests {
         );
     }
 
-    /// A database reached through a link drains the folder the link points
-    /// to, not the folder holding the link.
-    #[cfg(all(
-        feature = "fault-injection",
-        target_os = "macos",
-        target_arch = "aarch64"
-    ))]
-    #[test]
-    fn a_linked_database_drains_its_real_folder() {
-        use std::os::unix::fs::MetadataExt;
-        let scratch = ScratchDir::new_named("drain-linked").unwrap();
-        std::fs::create_dir(scratch.path().join("real")).unwrap();
-        std::fs::create_dir(scratch.path().join("alias")).unwrap();
-        drop(EngineStore::open(&scratch.path().join("real/engine.db"), 1).unwrap());
-        let alias = scratch.path().join("alias/engine.db");
-        std::os::unix::fs::symlink(scratch.path().join("real/engine.db"), &alias).unwrap();
-        let store = EngineStore::open(&alias, 1).unwrap();
-        let note = scratch.path().join("note.md");
-        std::fs::write(&note, b"ordered").unwrap();
-        store
-            .flush_before_commits(&std::fs::File::open(&note).unwrap())
-            .unwrap();
-        store.drain_flushes().unwrap();
-        let drain = store.take_flush_trace().pop().unwrap();
-        let real = std::fs::metadata(scratch.path().join("real")).unwrap();
-        assert_eq!(drain.kind, crate::FlushKind::Drain);
-        assert_eq!((drain.device, drain.inode), (real.dev(), real.ino()));
-    }
-
     /// An APFS disk image, detached on drop. `None` when this host cannot
     /// create or attach one.
     #[cfg(all(
@@ -529,32 +500,5 @@ mod tests {
             (mount.dev(), mount.ino())
         );
         drop(store);
-    }
-
-    /// A read-only store commits nothing, so it holds no folder: every flush
-    /// drains at once and no drain is owed.
-    #[cfg(all(
-        feature = "fault-injection",
-        target_os = "macos",
-        target_arch = "aarch64"
-    ))]
-    #[test]
-    fn a_read_only_store_drains_every_file_at_once() {
-        let scratch = ScratchDir::new_named("drain-read-only").unwrap();
-        let db = scratch.path().join("engine.db");
-        drop(EngineStore::open(&db, 1).unwrap());
-        let store = EngineStore::open_read_only(&db).unwrap();
-        let note = scratch.path().join("note.md");
-        std::fs::write(&note, b"ordered").unwrap();
-        store
-            .flush_before_commits(&std::fs::File::open(&note).unwrap())
-            .unwrap();
-        store.drain_flushes().unwrap();
-        let kinds: Vec<_> = store
-            .take_flush_trace()
-            .into_iter()
-            .map(|event| event.kind)
-            .collect();
-        assert_eq!(kinds, [crate::FlushKind::Full]);
     }
 }

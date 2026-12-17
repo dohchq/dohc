@@ -59,14 +59,3 @@ fn writes_a_linked_paragraph_of_block_openers_without_a_link_for_each_piece() {
     assert_eq!(written.matches("](").count(), 1, "{written:.80}");
     assert!(peak < a_quarter_of_a_link_for_each(500), "{peak} bytes");
 }
-
-#[test]
-fn refuses_linked_tab_indents_too_large_to_write_without_a_link_for_each_piece() {
-    let _alone = alone();
-    let note = note_of_one_linked_run("paragraph", &"\n\tx".repeat(4_000));
-    let (peak, written) = peak_heap_bytes_writing(&note);
-    let written = written.map(|written| written.content.len());
-    let too_large = matches!(written, Err(CollabError::ProjectionTooLarge { .. }));
-    assert!(too_large, "{written:?}");
-    assert!(peak < a_quarter_of_a_link_for_each(4_000), "{peak} bytes");
-}

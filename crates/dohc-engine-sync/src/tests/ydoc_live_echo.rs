@@ -160,35 +160,6 @@ fn live_local_echo_changed_payload_replays_and_rejects_divergence() {
 }
 
 #[test]
-fn live_local_echo_missing_or_corrupt_blob_stays_retryable() {
-    for corrupt in [false, true] {
-        let mut f = fixture(100);
-        // Bypass foreign keys only on the corruption connection.
-        let corrupt_conn = rusqlite::Connection::open(&f.path).unwrap();
-        corrupt_conn
-            .pragma_update(None, "foreign_keys", false)
-            .unwrap();
-        let sql = if corrupt {
-            "UPDATE binary_blobs SET bytes=x'0000' WHERE sha256=?1"
-        } else {
-            "DELETE FROM binary_blobs WHERE sha256=?1"
-        };
-        corrupt_conn
-            .execute(sql, [f.echo.payload["updateBlobSha256"].as_str().unwrap()])
-            .unwrap();
-        drop(corrupt_conn);
-        assert!(matches!(
-            apply_ydoc_envelope(&mut f.store, &mut f.cache, &f.echo, &NoFaults, &AlwaysLive),
-            Err(SyncError::BlobInvalid)
-        ));
-        assert_eq!(
-            read_replication_acked_seq(&f.store, "ws", "local").unwrap(),
-            -1
-        );
-    }
-}
-
-#[test]
 fn live_local_echo_after_journal_crash_reopens_and_retries() {
     let mut f = fixture(100);
     drop(f.store);

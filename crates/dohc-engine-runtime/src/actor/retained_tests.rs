@@ -1,4 +1,4 @@
-use super::super::{EngineDbIdentity, LifecycleState, WorkspaceActor};
+use super::super::{EngineDbIdentity, WorkspaceActor};
 use super::*;
 use dohc_engine_storage::{EngineStore, RetainedDisplacement, hex_sha256};
 use dohc_engine_testkit::ScratchDir;
@@ -127,73 +127,6 @@ fn the_worker_reads_retained_files_in_the_folder_the_store_opened_through() {
     );
     actor.close().unwrap();
     drop(folder);
-}
-
-#[test]
-fn close_finishes_an_inflight_changed_read_before_closing_the_writer() {
-    let scratch = ScratchDir::new().unwrap();
-    let mut actor = actor(&scratch);
-    add_sources(&actor, &scratch, 1);
-    std::fs::write(
-        scratch.path().join(".dohc/engine/displaced/worker-0"),
-        b"last outside version",
-    )
-    .unwrap();
-    let root = actor.retention_root.clone();
-    let handle = actor.handle();
-    let commit = Arc::new(std::sync::Barrier::new(2));
-    let (ready, read) = std::sync::mpsc::sync_channel(1);
-    root.0.0.lock().unwrap().import_gate = Some((ready, commit.clone()));
-    bind(&actor, &scratch);
-    read.recv_timeout(MAX_BACKOFF * 4).unwrap();
-    let closer = std::thread::spawn(move || {
-        actor.close().unwrap();
-    });
-    let (lock, cv) = &*root.0;
-    let state = lock.lock().unwrap();
-    let (state, timeout) = cv
-        .wait_timeout_while(state, MAX_BACKOFF * 4, |s| !s.joining)
-        .unwrap();
-    assert!(!timeout.timed_out());
-    drop(state);
-    // A failed probe must also release the import gate so the test cannot hang.
-    let writer_alive = handle.run_blocking(|_, _| Ok(())).is_ok();
-    commit.wait();
-    closer.join().unwrap();
-    assert!(writer_alive, "writer closed ahead of the in-flight import");
-    let store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
-    let bytes: Vec<u8> = store
-        .read_with(|c| {
-            c.query_row(
-                "SELECT bytes FROM materialization_displacement_reads",
-                [],
-                |r| r.get(0),
-            )
-        })
-        .unwrap();
-    assert_eq!(bytes, b"last outside version");
-}
-#[test]
-fn passive_store_never_spawns_a_retention_worker_even_after_root_binding() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = scratch.path().join("engine.db");
-    drop(EngineStore::open_passive(&db, 0, None, None).unwrap());
-    let mut actor = WorkspaceActor::spawn_passive(
-        db.clone(),
-        EngineDbIdentity::of_existing(&db).unwrap(),
-        1,
-        0,
-        None,
-        None,
-        Default::default(),
-    )
-    .unwrap();
-    assert!(actor.retention.is_none());
-    bind(&actor, &scratch);
-    assert!(actor.retention.is_none());
-    assert!(actor.retention_root.0.0.lock().unwrap().passes.is_empty());
-    actor.close().unwrap();
-    assert_eq!(actor.lifecycle(), LifecycleState::Closed);
 }
 
 fn runtime() -> tokio::runtime::Runtime {

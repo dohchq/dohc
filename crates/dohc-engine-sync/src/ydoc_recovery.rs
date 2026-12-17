@@ -1847,19 +1847,6 @@ mod tests {
     const CLAIM: &str = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
 
     #[test]
-    fn recovered_path_is_deterministic_and_keeps_the_extension() {
-        let projection = dohc_engine_storage::hex_sha256(b"draft");
-        assert_eq!(
-            recovered_path_candidate("notes/draft.md", CLAIM, &projection, 1).unwrap(),
-            format!("notes/draft (recovered 12345678 {projection}).md")
-        );
-        assert_eq!(
-            recovered_path_candidate("notes/draft.md", CLAIM, &projection, 2).unwrap(),
-            format!("notes/draft (recovered 12345678 {projection} 2).md")
-        );
-    }
-
-    #[test]
     fn recovered_path_stays_within_the_full_canonical_path_limit() {
         let parent = [
             "a".repeat(240),

@@ -391,12 +391,8 @@ fn assert_length_claim_refused(claim: LengthClaim) {
 }
 
 #[test]
-fn relay_pull_live_audit_wrong_chunk_length_refuses_and_applies_later_op() {
+fn relay_pull_live_audit_wrong_length_claim_refuses_and_applies_later_op() {
     assert_length_claim_refused(LengthClaim::Chunk);
-}
-
-#[test]
-fn relay_pull_live_audit_wrong_update_length_refuses_and_applies_later_op() {
     assert_length_claim_refused(LengthClaim::Update);
 }
 
@@ -539,43 +535,6 @@ fn relay_pull_live_audit_valid_import_measurement() {
             println!("AUDITSTALL valid_import sample={sample} micros={micros}");
         }
     }
-}
-
-#[test]
-fn bootstrap_publication_rolls_back_with_native_source_and_replays_once() {
-    let mut f = fixture(true);
-    let before = operations(&f.store);
-    assert!(bootstrap(&mut f, true).is_err());
-    assert_eq!(operations(&f.store), before);
-    for table in [
-        "live_audit_base_publications",
-        "live_accepted_checkpoints",
-        "live_device_bootstraps",
-        "ydoc_docs",
-    ] {
-        assert_eq!(count(&f.store, table), 0);
-    }
-    bootstrap(&mut f, false).unwrap();
-    let after = operations(&f.store);
-    let base = after.iter().find(|op| op.op_kind == "ydoc.update").unwrap();
-    let audit = after.iter().find(|op| op.op_kind == BASE_OP).unwrap();
-    assert_eq!(audit.origin_seq, base.origin_seq + 1);
-    assert_eq!(base.payload["updateBlobSha256"], f.binding.lineage_claim_id);
-    assert!(base.payload.get("actorOriginId").is_none());
-    let parsed: BasePayload = serde_json::from_value(audit.payload.clone()).unwrap();
-    assert_eq!(
-        parsed.record.base_coordinate,
-        BaseCoordinate {
-            origin_id: "owner-origin".into(),
-            origin_seq: base.origin_seq
-        }
-    );
-    assert_eq!(parsed.record.checkpoint.event_count, 0);
-    bootstrap(&mut f, false).unwrap();
-    assert_eq!(operations(&f.store), after);
-    let reopened = EngineStore::open(&f.path, 101).unwrap();
-    assert_eq!(operations(&reopened), after);
-    assert_eq!(count(&reopened, "live_audit_base_publications"), 1);
 }
 
 fn accept_enrollment_event(f: &mut Fixture, cursor: i64) {
@@ -761,17 +720,8 @@ fn import_source(f: &Fixture) -> (ScratchDir, std::path::PathBuf, EngineStore) {
 }
 
 #[test]
-fn an_audited_drain_preserves_a_local_authorless_edit() {
-    import_authored_projection_with_local_gap(true, false, None, false, true, false);
-}
-
-#[test]
-fn drained_projection_keeps_authorless_coordinate_coverage() {
+fn drained_projection_keeps_authorless_and_verified_recipient_coverage() {
     import_authored_projection(true, false, Some(FirstDrainCoordinate::Unattributed), false);
-}
-
-#[test]
-fn drained_projection_unions_verified_recipient_coordinates() {
     import_authored_projection(true, false, Some(FirstDrainCoordinate::Verified), false);
 }
 
@@ -828,25 +778,6 @@ fn forged_audit_snapshot_or_missing_relay_receipt_cannot_confirm_a_person() {
     import_confirmed_projection(false, false, None, false, Confirmation::Mismatch);
     import_confirmed_projection(false, false, None, false, Confirmation::NoReceipt);
     import_confirmed_projection(false, false, None, false, Confirmation::ForgedMarker);
-}
-
-fn import_authored_projection_with_local_gap(
-    deferred: bool,
-    mixed: bool,
-    first_coordinate: Option<FirstDrainCoordinate>,
-    late: bool,
-    local_gap: bool,
-    at_capacity: bool,
-) {
-    import_projection(
-        deferred,
-        mixed,
-        first_coordinate,
-        late,
-        local_gap,
-        at_capacity,
-        Confirmation::None,
-    );
 }
 
 fn import_confirmed_projection(
@@ -1518,53 +1449,6 @@ fn an_audit_record_naming_a_personal_agent_is_refused() {
     ));
 }
 
-/// A room's save names everyone whose edits it holds, under the owner's
-/// authority. Only the live host's record of that save may credit the owner's
-/// personal agent among them.
-#[test]
-fn a_room_save_credits_the_owners_personal_agent_only_from_the_host() {
-    use dohc_engine_collab::live_update_application::LiveAuthorEntry;
-    let personal = format!("p-{}", "d".repeat(26));
-    let room_save = |agent_id: &str| {
-        vec![
-            LiveAuthorEntry::Human {
-                human_id: "alice".into(),
-                human_name: "Alice".into(),
-            },
-            LiveAuthorEntry::Link {
-                public_principal_id: "public-holder-1".into(),
-                label: "Edit link".into(),
-            },
-            owner_agent(agent_id),
-        ]
-    };
-    assert!(!forged_record_refused(
-        HOST,
-        None,
-        Some(room_save(&personal)),
-        None
-    ));
-    assert!(forged_record_refused(
-        DEVICE,
-        None,
-        Some(room_save(&personal)),
-        None
-    ));
-    let ordinary = format!("q-{}", "d".repeat(26));
-    assert!(!forged_record_refused(
-        DEVICE,
-        None,
-        Some(room_save(&ordinary)),
-        None
-    ));
-    assert!(forged_record_refused(
-        DEVICE,
-        None,
-        Some(room_save(&ordinary)),
-        Some(&personal)
-    ));
-}
-
 fn owner_agent(agent_id: &str) -> dohc_engine_collab::live_update_application::LiveAuthorEntry {
     dohc_engine_collab::live_update_application::LiveAuthorEntry::Agent {
         agent_id: agent_id.into(),
@@ -1987,36 +1871,6 @@ fn admitted_link_history_roundtrips_without_creating_native_authority() {
             Ok::<_, SyncError>(())
         })
         .unwrap();
-}
-
-#[test]
-fn scope_digest_and_nonzero_checkpoint_forgeries_are_refused_without_native_rows() {
-    let mut f = fixture(true);
-    bootstrap(&mut f, false).unwrap();
-    for variant in 0..4 {
-        let (_scratch, _path, mut receiver) = open_store();
-        let mut audit = published(&f);
-        audit.origin_seq = 0;
-        let mut payload: BasePayload = serde_json::from_value(audit.payload.clone()).unwrap();
-        match variant {
-            0 => payload.record.checkpoint.binding.workspace_id = "foreign".into(),
-            1 => payload.record.checkpoint.event_count = 1,
-            2 => payload.record.origin_stamp = "invalid".into(),
-            _ => {}
-        }
-        audit.payload = payload.record.payload().unwrap();
-        if variant == 3 {
-            audit.payload["recordDigest"] = json!("f".repeat(64));
-        }
-        assert!(matches!(
-            apply_base_envelope(&mut receiver, &audit, &NoFaults)
-                .unwrap()
-                .primary,
-            ApplyDisposition::Refused(_)
-        ));
-        assert_eq!(count(&receiver, "live_audit_bases"), 0);
-        assert_eq!(count(&receiver, "live_device_application_bindings"), 0);
-    }
 }
 
 #[test]

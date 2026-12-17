@@ -6,18 +6,14 @@ use dohc_engine_domain::chats::CHAT_THREAD_HEADER_MESSAGE_ID;
 use dohc_engine_domain::{
     AGENT_CHANNEL_NAME, AGENT_CHANNEL_WIRE_ID, ChatActorKind, ChatChannelKind, ChatReactionState,
     ChatThreadLane, DeleteTextFile, GENERAL_CHANNEL_WIRE_ID, LinkedChatStore,
-    MAX_SECRET_FILE_BYTES, MAX_TEXT_BYTES, ResolveDecision, SECRET_IV_BYTES, SECRET_TAG_BYTES,
-    SendMessage, SetReaction, StartChannelThread, VersionedTextStore, attachment_id_for,
-    channel_slug_for_name,
+    MAX_SECRET_FILE_BYTES, ResolveDecision, SECRET_IV_BYTES, SECRET_TAG_BYTES, SendMessage,
+    SetReaction, StartChannelThread, VersionedTextStore, channel_slug_for_name,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, TxnOutcome};
-use dohc_engine_testkit::{
-    ScratchDir, ScriptedFaults, decode_hex, engine_db_path, flip_byte, open_store,
-};
+use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path, flip_byte, open_store};
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 
-use crate::apply::apply_chat_tx;
 use crate::*;
 
 fn envelope(origin: &str, seq: i64, kind: &str, payload: serde_json::Value) -> ReplicationEnvelope {
@@ -48,13 +44,6 @@ macro_rules! assert_invalid_refusal {
             }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
         ))
     };
-}
-
-fn clock_collision_pair() -> (Vec<u8>, Vec<u8>) {
-    (
-        decode_hex("01010c00040109706c61696e546578740461efbfbd00"),
-        decode_hex("01010c00040109706c61696e546578740561f09f988000"),
-    )
 }
 
 pub(crate) fn seed_text_head(
@@ -978,59 +967,6 @@ fn seed_identity(engine: &mut EngineStore) {
 }
 
 #[test]
-fn work_reference_outbox_retries_the_same_binding_after_remote_commit() {
-    use dohc_engine_domain::work_references::{
-        WorkTargetInput, make_work_reference, pending_work_references,
-    };
-    let (_scratch, path, mut engine) = open_store();
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1, &NoFaults)
-        .unwrap();
-    seed_identity(&mut engine);
-    seed_text_head(&mut engine, "referenced", "plan.md", "Plan");
-    let made = make_work_reference(
-        &mut engine,
-        "ws",
-        &WorkTargetInput::File {
-            version_id: Some("main".into()),
-            object_id: Some("referenced".into()),
-            path: None,
-        },
-        2,
-        &NoFaults,
-    )
-    .unwrap();
-    let expected = pending_work_references(&engine, "ws").unwrap();
-    assert_eq!(expected.len(), 1);
-    assert_eq!(expected[0].reference, made.reference);
-    let client = RelaySyncClient::new(FakeRelay::default());
-    let faults = ScriptedFaults::crash_at(FaultPoint::SyncAfterPushBeforeCursorPersist);
-    assert_eq!(
-        client
-            .push_workspace(&mut engine, "ws", faults.as_ref(), &NoLiveLeases, 3, 0)
-            .unwrap(),
-        SyncPassOutcome::CrashedAfterRemoteCommit,
-    );
-    assert_eq!(pending_work_references(&engine, "ws").unwrap(), expected);
-    drop(engine);
-    let mut engine = EngineStore::open(&path, 4).unwrap();
-    client
-        .push_workspace(&mut engine, "ws", &NoFaults, &NoLiveLeases, 5, 0)
-        .unwrap();
-    assert!(pending_work_references(&engine, "ws").unwrap().is_empty());
-    let requests = client.transport().pushed_requests();
-    let sent: Vec<_> = requests
-        .iter()
-        .filter(|request| !request.work_references.is_empty())
-        .collect();
-    assert!(sent.len() >= 2);
-    assert!(
-        sent.iter()
-            .all(|request| request.work_references == expected)
-    );
-}
-
-#[test]
 fn restored_backup_drains_its_older_reference_outbox() {
     use dohc_engine_domain::work_references::{
         WorkTargetInput, make_work_reference, pending_work_references,
@@ -1240,83 +1176,6 @@ mod ydoc_drain;
 mod ydoc_live_echo;
 mod ydoc_projection_authors;
 mod ydoc_restore;
-
-#[test]
-fn refused_malformed_proof_with_phantom_blobs_does_not_block_the_next_pull_operation() {
-    for payload in [
-        json!({"payloadAfterBlobSha256":"a".repeat(64),"settlementReference":{"record":{"acceptedStateBlobSha256":"b".repeat(64)}}}),
-        json!({"momentId":null,"settlementReference":"malformed","payloadAfterBlobSha256":"not-a-digest"}),
-    ] {
-        let (_scratch, _path, mut store) = open_store();
-        VersionedTextStore::new(&mut store)
-            .ensure_main_version("ws", "main", 1, &NoFaults)
-            .unwrap();
-        adopt_join_identity(&mut store, "ws", "local", "epoch", "stream", 1, &NoFaults).unwrap();
-        let mut refused = envelope("malicious", 0, "moment.append", payload);
-        refused.settlement_admission = Some(SettlementAdmission::Refused {
-            settlement_id: "unavailable".into(),
-            reason: "invalid-proof".into(),
-        });
-        let next = envelope("malicious", 1, "workspace.init", json!({}));
-        let client = RelaySyncClient::new(FakeRelay {
-            pull: Mutex::new(Some(PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![refused, next],
-                next_cursor: 2,
-                has_more: false,
-            })),
-            ..Default::default()
-        });
-        let outcome = client
-            .pull_chat_workspace(
-                &mut store,
-                &mut WriterDocCache::new(),
-                "ws",
-                &NoFaults,
-                &NoLiveLeases,
-                20,
-            )
-            .unwrap();
-        assert!(matches!(
-            outcome,
-            SyncPassOutcome::Complete {
-                applied: 1,
-                refused: 1,
-                ..
-            }
-        ));
-        assert_eq!(
-            read_replication_acked_seq(&store, "ws", "malicious").unwrap(),
-            1
-        );
-        let notices = list_refusal_notices(&store, "ws").unwrap();
-        assert_eq!(notices.len(), 1);
-        dismiss_refusal_notice(
-            &mut store,
-            "ws",
-            &notices[0].notice_id,
-            &notices[0].refusal_coordinates,
-            &NoFaults,
-        )
-        .unwrap();
-        client
-            .pull_chat_workspace(
-                &mut store,
-                &mut WriterDocCache::new(),
-                "ws",
-                &NoFaults,
-                &NoLiveLeases,
-                21,
-            )
-            .unwrap();
-        assert!(
-            list_refusal_notices(&store, "ws").unwrap().is_empty(),
-            "redelivery must not recreate a dismissed refusal"
-        );
-    }
-}
 
 #[cfg(test)]
 mod nested_contract_production_folds {

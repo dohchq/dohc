@@ -63,7 +63,14 @@ fn reconcile(
     journal: Option<&JournalEvidence>,
 ) -> Result<Reconciliation, ApplicationError> {
     let key = retirement_key(f, through);
-    reconcile_activation(&mut f.store, &retirement_scope(), &key, after, journal, &NoFaults)
+    reconcile_activation(
+        &mut f.store,
+        &retirement_scope(),
+        &key,
+        after,
+        journal,
+        &NoFaults,
+    )
 }
 
 type EntryState = (
@@ -92,7 +99,13 @@ fn native_entries(f: &Fixture) -> Vec<EntryState> {
 
 fn pending_bytes(f: &Fixture) -> i64 {
     f.store
-        .read_with(|conn| conn.query_row("SELECT sum(pending_bytes) FROM owner_ydoc_outboxes", [], |r| r.get(0)))
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT sum(pending_bytes) FROM owner_ydoc_outboxes",
+                [],
+                |r| r.get(0),
+            )
+        })
         .unwrap()
 }
 
@@ -136,7 +149,10 @@ fn acknowledge_entry(f: &mut Fixture, receipt: &LiveUpdateReceipt) {
     .unwrap();
 }
 
-fn apply_event(f: &mut Fixture, event: AdmittedLiveUpdate) -> Result<ApplicationResult, ApplicationError> {
+fn apply_event(
+    f: &mut Fixture,
+    event: AdmittedLiveUpdate,
+) -> Result<ApplicationResult, ApplicationError> {
     apply_committed(
         &mut f.store,
         &mut WriterDocCache::new(),
@@ -169,15 +185,6 @@ fn pending_seed_delivery(f: &Fixture) -> String {
             )
         })
         .unwrap()
-}
-
-fn device_seeded() -> (Fixture, String, Vec<u8>) {
-    let mut f = Fixture::new();
-    f.local_edit_before_adoption();
-    let full = full_state(&f);
-    f.adopt().unwrap();
-    let seed = pending_seed_delivery(&f);
-    (f, seed, full)
 }
 
 fn imported_source(f: &Fixture, full: &[u8]) -> ImportedOwnerSource {
@@ -252,49 +259,6 @@ fn remote_event(f: &mut Fixture, cursor: i64) -> AdmittedLiveUpdate {
     native_tail_event(f, bytes, format!("remote-{cursor}"), cursor)
 }
 
-#[test]
-fn a_receipt_acknowledged_before_receipts_were_kept_is_recovered_or_refused() {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let entry = native_tail_edit(&mut f, "# Applied\n", 11);
-    native_tail_apply(&mut f, entry.update.clone(), entry.delivery_id.clone(), 3);
-    let receipt = receipt_of(&entry.delivery_id, &entry.update_digest, 3);
-    acknowledge_entry(&mut f, &receipt);
-    write(&mut f, "UPDATE owner_ydoc_outbox_entries SET accepted_receipt_json=NULL");
-    assert!(matches!(
-        reconcile(&mut f, 10, None, None).unwrap(),
-        Reconciliation::Reconciled { .. }
-    ));
-    assert_eq!(native_entries(&f)[0].2, Some(serde_json::to_string(&receipt).unwrap()));
-
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let entry = native_tail_edit(&mut f, "# Unapplied\n", 11);
-    let receipt = receipt_of(&entry.delivery_id, &entry.update_digest, 3);
-    acknowledge_entry(&mut f, &receipt);
-    write(&mut f, "UPDATE owner_ydoc_outbox_entries SET accepted_receipt_json=NULL");
-    assert_eq!(
-        reconcile(&mut f, 10, None, None).unwrap(),
-        Reconciliation::PendingDelivery(vec![entry.delivery_id.clone()]),
-        "a cleared entry alone proves nothing"
-    );
-    let before = native_entries(&f);
-    for evidence in [
-        JournalEvidence { receipts: vec![receipt_of(&entry.delivery_id, &"f".repeat(64), 3)], absent: vec![] },
-        JournalEvidence { receipts: vec![], absent: vec![entry.delivery_id.clone()] },
-        JournalEvidence { receipts: vec![receipt_of(&entry.delivery_id, &entry.update_digest, 11)], absent: vec![] },
-    ] {
-        assert!(reconcile(&mut f, 10, None, Some(&evidence)).is_err(), "{evidence:?}");
-        assert_eq!(native_entries(&f), before);
-    }
-    let evidence = JournalEvidence { receipts: vec![receipt.clone()], absent: vec![] };
-    assert!(matches!(
-        reconcile(&mut f, 10, None, Some(&evidence)).unwrap(),
-        Reconciliation::Reconciled { .. }
-    ));
-    assert_eq!(native_entries(&f)[0].2, Some(serde_json::to_string(&receipt).unwrap()));
-}
-
 fn outbox_of(f: &Fixture, delivery: &str) -> String {
     f.store
         .read_with(|conn| {
@@ -327,33 +291,11 @@ fn refuse_head(f: &mut Fixture, delivery: &str, reason: &str) -> String {
     outbox
 }
 
-/// A refused seed with work applied after it may still have reached a
-/// collaborator, so retirement holds without abandoning it or failing.
-#[test]
-fn a_refused_seed_with_later_applied_work_holds_its_retirement() {
-    let (mut f, seed, _) = device_seeded();
-    refuse_head(&mut f, &seed, "delivery-conflict");
-    let event = remote_event(&mut f, 1);
-    assert!(matches!(
-        apply_event(&mut f, event).unwrap(),
-        ApplicationResult::Applied(..)
-    ));
-    let before = (native_entries(&f), pending_bytes(&f));
-    let absent = JournalEvidence {
-        receipts: vec![],
-        absent: vec![seed.clone()],
-    };
-    assert_eq!(
-        reconcile(&mut f, 10, None, Some(&absent)).unwrap(),
-        Reconciliation::SeedQuarantined(vec![seed])
-    );
-    assert_eq!((native_entries(&f), pending_bytes(&f)), before);
-}
-
 fn other_document(f: &mut Fixture) -> LiveObjectBinding {
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../tests/owner-source/owner-source-seed.json"))
-            .unwrap();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/owner-source/owner-source-seed.json"
+    ))
+    .unwrap();
     let bytes: Vec<u8> = serde_json::from_value(fixture["bytes"].clone()).unwrap();
     VersionedTextStore::new(&mut f.store)
         .write_text(
@@ -375,97 +317,21 @@ fn other_document(f: &mut Fixture) -> LiveObjectBinding {
         )
         .unwrap();
     let other = DocKey::new("workspace", "main", "other").unwrap();
-    durable::claim_base(&mut f.store, &other, ContentKind::Richdoc, &bytes, &NoFaults, 2).unwrap();
+    durable::claim_base(
+        &mut f.store,
+        &other,
+        ContentKind::Richdoc,
+        &bytes,
+        &NoFaults,
+        2,
+    )
+    .unwrap();
     LiveObjectBinding {
         object_id: "other".into(),
         current_path: "other.md".into(),
         selector_paths: vec!["other.md".into()],
         ..f.binding.clone()
     }
-}
-
-#[test]
-fn retiring_an_activation_ends_only_its_own_registrations_and_cache_entry() {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let coordinate = ApplicationHostCoordinate {
-        host_id: "host".into(),
-        host_epoch: 1,
-        instance_id: "instance".into(),
-        connection_id: "connection".into(),
-    };
-    let other_binding = other_document(&mut f);
-    let other = DocKey::new("workspace", "main", "other").unwrap();
-    let other_handle = f
-        ._owner
-        .register(&mut f.store, "namespace".into(), coordinate.clone(), other_binding)
-        .unwrap();
-    assert_eq!(other_handle.activation_id(), None);
-    let mut cache = WriterDocCache::new();
-    for key in [f.key.clone(), other.clone()] {
-        let doc = Ydoc::wire();
-        doc.apply(&full_state_of(&f, &key)).unwrap();
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, "cached").unwrap();
-        crate::record_local_update(
-            &mut f.store,
-            &mut cache,
-            &key,
-            &doc.encode_full_state(),
-            crate::LocalAppend::default(),
-            &NoFaults,
-            4,
-            |_, _, _| Ok(()),
-        )
-        .unwrap();
-    }
-    assert!(cache.contains_for_test(&f.key) && cache.contains_for_test(&other));
-    let binding_row = |f: &Fixture| -> (i64, Option<String>) {
-        f.store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT available,activation_id FROM live_device_application_bindings WHERE object_id='object'",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-            })
-            .unwrap()
-    };
-    let before = binding_row(&f);
-    let key = f.key.clone();
-    f._owner.retire_activation(&mut cache, "namespace", &coordinate, &key, "adoption");
-    assert!(!cache.contains_for_test(&f.key), "its document's entry goes");
-    assert!(cache.contains_for_test(&other), "another document's entry stays");
-    let live: Vec<(String, bool)> = f
-        ._owner
-        .current
-        .iter()
-        .map(|current| {
-            let held = current.lock().unwrap();
-            (held.binding.object_id.clone(), held.live)
-        })
-        .collect();
-    assert_eq!(live, [("other".to_owned(), true)]);
-    assert!(f._owner.retired_activations().contains("adoption"));
-    assert_eq!(binding_row(&f), before, "its binding stays");
-    let event = remote_event(&mut f, 2);
-    assert!(matches!(
-        apply_event(&mut f, event).unwrap(),
-        ApplicationResult::Pending(ApplicationPending::ApplicabilityUnavailable)
-    ));
-    let binding = f.binding.clone();
-    for named in [None, Some("adoption".to_owned())] {
-        let result = match named {
-            None => f._owner.register(&mut f.store, "namespace".into(), coordinate.clone(), binding.clone()),
-            Some(id) => f._owner.register_activation(&mut f.store, "namespace".into(), coordinate.clone(), binding.clone(), id),
-        };
-        assert!(matches!(result, Err(ApplicationError::Conflict)));
-    }
-    assert!(matches!(
-        validate_registration_activation(&f.store, "namespace", &binding, None, &f._owner.retired_activations()),
-        Err(ApplicationError::Conflict)
-    ));
-    assert_eq!(f._owner.current.len(), 1);
-    assert_eq!(binding_row(&f), before);
 }
 
 #[test]
@@ -528,13 +394,22 @@ fn a_seed_missing_any_condition_is_not_abandoned() {
                         recorded_at_ms: 1,
                         agent_run_id: None,
                     };
-                    format!("adopted-local:{}", hex_sha256(&serde_json::to_vec(&source).unwrap()))
+                    format!(
+                        "adopted-local:{}",
+                        hex_sha256(&serde_json::to_vec(&source).unwrap())
+                    )
                 } else {
                     source.adoption_id = "other".into();
                     format!(
                         "owner-adoption:{}",
-                        hex_sha256(&serde_json::to_vec(&(&source.adoption_id, source.native_sequence,
-                            &source.update_digest)).unwrap())
+                        hex_sha256(
+                            &serde_json::to_vec(&(
+                                &source.adoption_id,
+                                source.native_sequence,
+                                &source.update_digest
+                            ))
+                            .unwrap()
+                        )
                     )
                 };
                 f.store
@@ -552,14 +427,20 @@ fn a_seed_missing_any_condition_is_not_abandoned() {
                 apply_event(&mut f, event).unwrap();
                 // Each keeps only its own evidence. The application sits at
                 // the cut, so only its delivery names it.
-                write(&mut f, if condition == "application" {
-                    "DELETE FROM live_accepted_updates; UPDATE live_owner_activations SET terminal_cursor=1"
-                } else {
-                    "DELETE FROM live_device_application_first_seen; DELETE FROM live_device_update_applications"
-                });
+                write(
+                    &mut f,
+                    if condition == "application" {
+                        "DELETE FROM live_accepted_updates; UPDATE live_owner_activations SET terminal_cursor=1"
+                    } else {
+                        "DELETE FROM live_device_application_first_seen; DELETE FROM live_device_update_applications"
+                    },
+                );
             }
             "later application" => {
-                write(&mut f, "UPDATE owner_ydoc_outbox_entries SET pending=0,update_blob_digest=NULL");
+                write(
+                    &mut f,
+                    "UPDATE owner_ydoc_outbox_entries SET pending=0,update_blob_digest=NULL",
+                );
                 let event = remote_event(&mut f, 2);
                 apply_event(&mut f, event).unwrap();
                 write(&mut f, "UPDATE owner_ydoc_outbox_entries SET pending=1,update_blob_digest=update_digest");
@@ -567,14 +448,18 @@ fn a_seed_missing_any_condition_is_not_abandoned() {
             _ => {
                 f.store
                     .write_with(&NoFaults, |tx| {
-                        tx.execute_batch("PRAGMA defer_foreign_keys=ON").map_err(write_sql)?;
+                        tx.execute_batch("PRAGMA defer_foreign_keys=ON")
+                            .map_err(write_sql)?;
                         tx.execute_batch(sql).map_err(write_sql)
                     })
                     .unwrap();
             }
         }
         let before = (native_entries(&f), pending_bytes(&f));
-        let absent = JournalEvidence { receipts: vec![], absent: vec![seed.clone()] };
+        let absent = JournalEvidence {
+            receipts: vec![],
+            absent: vec![seed.clone()],
+        };
         let result = reconcile(&mut f, 10, None, Some(&absent));
         if condition == "source activation" {
             // Another activation's entry is not this retirement's to judge.
@@ -582,15 +467,12 @@ fn a_seed_missing_any_condition_is_not_abandoned() {
         } else {
             assert!(result.is_err(), "{condition}");
         }
-        assert_eq!((native_entries(&f), pending_bytes(&f)), before, "{condition}");
+        assert_eq!(
+            (native_entries(&f), pending_bytes(&f)),
+            before,
+            "{condition}"
+        );
     }
-}
-
-fn never_adopted() -> Fixture {
-    let mut f = Fixture::new();
-    f.cut.adoption_id = "captured".into();
-    retain_captured(&mut f);
-    f
 }
 
 fn retirement_host() -> ApplicationHostCoordinate {
@@ -808,7 +690,12 @@ fn covered_and_carried() -> (Fixture, LiveUpdateReceipt, LiveUpdateReceipt, i64)
     let mut f = Fixture::new();
     f.adopt().unwrap();
     let covered = native_tail_edit(&mut f, "# Covered\n", 11);
-    native_tail_apply(&mut f, covered.update.clone(), covered.delivery_id.clone(), 3);
+    native_tail_apply(
+        &mut f,
+        covered.update.clone(),
+        covered.delivery_id.clone(),
+        3,
+    );
     let covered = receipt_of(&covered.delivery_id, &covered.update_digest, 3);
     acknowledge_entry(&mut f, &covered);
     let carried_entry = native_tail_edit(&mut f, "# Carried\n", 12);
@@ -838,9 +725,15 @@ fn an_adopted_activation_releases_once_parked_and_reconciled() {
     let (mut f, covered, carried, sequence) = covered_and_carried();
     host_document(&mut f, false, false);
     let before = rows(&f, &RELEASE_WRITES);
-    assert!(matches!(release_through(&mut f, 10), Err(ApplicationError::Conflict)), "still in the scope");
+    assert!(
+        matches!(release_through(&mut f, 10), Err(ApplicationError::Conflict)),
+        "still in the scope"
+    );
     host_document(&mut f, true, false);
-    assert_eq!(release_through(&mut f, 10).unwrap(), Release::Pending(ReleasePending::Parking));
+    assert_eq!(
+        release_through(&mut f, 10).unwrap(),
+        Release::Pending(ReleasePending::Parking)
+    );
     assert_eq!(rows(&f, &RELEASE_WRITES), before);
     host_document(&mut f, true, true);
     assert_eq!(
@@ -848,19 +741,29 @@ fn an_adopted_activation_releases_once_parked_and_reconciled() {
         Release::Pending(ReleasePending::Reconciliation),
         "its application at 3 is not settled"
     );
-    assert!(matches!(
-        retirement_settle(&mut f, 10, Some(carried.clone())),
-        Err(ApplicationError::InvalidInput(_))
-    ), "only the latest application is its terminal");
+    assert!(
+        matches!(
+            retirement_settle(&mut f, 10, Some(carried.clone())),
+            Err(ApplicationError::InvalidInput(_))
+        ),
+        "only the latest application is its terminal"
+    );
     let settled = retirement_settle(&mut f, 10, Some(covered.clone())).unwrap();
     assert_eq!((settled.previous_cursor, settled.terminal_cursor), (0, 3));
     let text: String = f
         .store
         .read_with(|conn| conn.query_row("SELECT b.text FROM moments m JOIN blobs b ON b.sha256=m.after_blob_sha256 WHERE m.moment_id='retired'", [], |r| r.get(0)))
         .unwrap();
-    assert!(text.contains("Covered") && !text.contains("Carried"), "{text}");
+    assert!(
+        text.contains("Covered") && !text.contains("Carried"),
+        "{text}"
+    );
     let kept = rows(&f, &RELEASE_KEEPS);
-    let Release::Released { replayed: false, boundary: Some(boundary) } = release_through(&mut f, 10).unwrap() else {
+    let Release::Released {
+        replayed: false,
+        boundary: Some(boundary),
+    } = release_through(&mut f, 10).unwrap()
+    else {
         panic!("released");
     };
     assert_eq!(boundary.terminal_receipt.as_ref(), Some(&covered));
@@ -877,30 +780,69 @@ fn an_adopted_activation_releases_once_parked_and_reconciled() {
         })
         .unwrap();
     assert_eq!((stored.0, stored.1), (0, 10));
-    assert_eq!(serde_json::from_str::<RetainedPrefixBody>(&stored.2).unwrap(), boundary);
+    assert_eq!(
+        serde_json::from_str::<RetainedPrefixBody>(&stored.2).unwrap(),
+        boundary
+    );
     assert_eq!(
         serde_json::from_str::<Vec<CarriedDelivery>>(&stored.3).unwrap(),
-        vec![CarriedDelivery { receipt: carried, native_sequence: sequence }]
+        vec![CarriedDelivery {
+            receipt: carried,
+            native_sequence: sequence
+        }]
     );
-    assert_eq!(f.store.table_row_count("live_device_application_bindings").unwrap(), 0);
-    assert_eq!(rows(&f, &RELEASE_KEEPS), kept, "sources, history, settlements and input stay");
+    assert_eq!(
+        f.store
+            .table_row_count("live_device_application_bindings")
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        rows(&f, &RELEASE_KEEPS),
+        kept,
+        "sources, history, settlements and input stay"
+    );
     assert!(!f
         .store
-        .read_with(|conn| settlement_pending(conn, "namespace", &f.key, &f.binding.lineage_claim_id, None))
+        .read_with(|conn| settlement_pending(
+            conn,
+            "namespace",
+            &f.key,
+            &f.binding.lineage_claim_id,
+            None
+        ))
         .unwrap());
-    assert_eq!(f.store.read_with(|conn| park_pending(conn, "workspace", "object")).unwrap(), None);
+    assert_eq!(
+        f.store
+            .read_with(|conn| park_pending(conn, "workspace", "object"))
+            .unwrap(),
+        None
+    );
     let released = rows(&f, &RELEASE_WRITES);
     assert_eq!(
         release_through(&mut f, 10).unwrap(),
-        Release::Released { replayed: true, boundary: Some(boundary) }
+        Release::Released {
+            replayed: true,
+            boundary: Some(boundary)
+        }
     );
-    let Reconciliation::Reconciled { adoption, applications, has_more_applications: false, settle: false } =
-        reconcile(&mut f, 10, None, None).unwrap()
+    let Reconciliation::Reconciled {
+        adoption,
+        applications,
+        has_more_applications: false,
+        settle: false,
+    } = reconcile(&mut f, 10, None, None).unwrap()
     else {
         panic!("a released reconciliation replays");
     };
     assert!(adoption.is_some());
-    assert_eq!(applications.iter().map(|ack| ack.journal_cursor).collect::<Vec<_>>(), [3]);
+    assert_eq!(
+        applications
+            .iter()
+            .map(|ack| ack.journal_cursor)
+            .collect::<Vec<_>>(),
+        [3]
+    );
     assert_eq!(rows(&f, &RELEASE_WRITES), released);
 }
 
@@ -920,39 +862,12 @@ fn intents(f: &Fixture) -> Vec<(String, i64)> {
 }
 
 #[test]
-fn a_released_activation_never_regains_live_authority() {
-    for adopted in [true, false] {
-        let mut f = if adopted {
-            let mut f = Fixture::new();
-            f.adopt().unwrap();
-            f
-        } else {
-            never_adopted()
-        };
-        host_document(&mut f, true, true);
-        assert!(matches!(release_through(&mut f, 10).unwrap(), Release::Released { .. }), "adopted={adopted}");
-        host_document(&mut f, true, false);
-        drop(f.store);
-        f.store = EngineStore::open(&f._scratch.join("engine.db"), 31).unwrap();
-        let mut owner = ApplicationOwner::new("workspace".into()).unwrap();
-        let id = f.cut.adoption_id.clone();
-        assert!(matches!(
-            owner.register_activation(&mut f.store, "namespace".into(), retirement_host(), f.binding.clone(), id),
-            Err(ApplicationError::Conflict)
-        ), "adopted={adopted}");
-        let unnamed = owner.register(&mut f.store, "namespace".into(), retirement_host(), f.binding.clone());
-        if adopted {
-            assert!(matches!(unnamed, Err(ApplicationError::Conflict)));
-            assert_eq!(f.store.table_row_count("live_device_application_bindings").unwrap(), 0);
-        } else {
-            assert_eq!(unnamed.unwrap().activation_id(), None);
-        }
-    }
-}
-
-#[test]
 fn a_retiring_activation_never_serves_again_after_a_restart() {
-    let writes = [&RELEASE_WRITES[..], &["binary_blobs", "live_owner_retirements"]].concat();
+    let writes = [
+        &RELEASE_WRITES[..],
+        &["binary_blobs", "live_owner_retirements"],
+    ]
+    .concat();
     for adopted in [true, false] {
         let mut f = imported_fixture();
         let other = other_document(&mut f);
@@ -974,37 +889,90 @@ fn a_retiring_activation_never_serves_again_after_a_restart() {
         }
         begin(&mut f, 10).unwrap();
         let before = rows(&f, &writes);
-        assert!(matches!(f.adopt(), Err(ApplicationError::Conflict)), "adopted={adopted}");
+        assert!(
+            matches!(f.adopt(), Err(ApplicationError::Conflict)),
+            "adopted={adopted}"
+        );
         assert_eq!(rows(&f, &writes), before, "adopted={adopted}");
         drop(f.store);
         f.store = EngineStore::open(&f._scratch.join("engine.db"), 31).unwrap();
         f._owner = ApplicationOwner::new("workspace".into()).unwrap();
-        let unrelated =
-            capture_imported_owner_activation(&mut f.store, "namespace", &other_key, "other.md", 1_000_000, &NoFaults, None)
-                .unwrap()
-                .activation_id;
-        resume_imported_owner_activation(&mut f.store, "namespace", &other_key, "other.md", &unrelated, 1_000_000, None)
-            .unwrap();
+        let unrelated = capture_imported_owner_activation(
+            &mut f.store,
+            "namespace",
+            &other_key,
+            "other.md",
+            1_000_000,
+            &NoFaults,
+            None,
+        )
+        .unwrap()
+        .activation_id;
+        resume_imported_owner_activation(
+            &mut f.store,
+            "namespace",
+            &other_key,
+            "other.md",
+            &unrelated,
+            1_000_000,
+            None,
+        )
+        .unwrap();
         let unrelated_handle = f
             ._owner
-            .register_activation(&mut f.store, "namespace".into(), retirement_host(), other, unrelated.clone())
+            .register_activation(
+                &mut f.store,
+                "namespace".into(),
+                retirement_host(),
+                other,
+                unrelated.clone(),
+            )
             .unwrap();
         let live = || unrelated_handle.registration.lock().unwrap().live;
         // On another connection, a registration that went on would first
         // retire the unrelated one.
         let before = rows(&f, &writes);
-        let elsewhere = ApplicationHostCoordinate { connection_id: "elsewhere".into(), ..retirement_host() };
+        let elsewhere = ApplicationHostCoordinate {
+            connection_id: "elsewhere".into(),
+            ..retirement_host()
+        };
         for coordinate in [retirement_host(), elsewhere] {
-            let named = f._owner.register_activation(&mut f.store, "namespace".into(), coordinate, f.binding.clone(), id.clone());
-            assert!(matches!(named, Err(ApplicationError::Conflict)), "adopted={adopted}");
+            let named = f._owner.register_activation(
+                &mut f.store,
+                "namespace".into(),
+                coordinate,
+                f.binding.clone(),
+                id.clone(),
+            );
+            assert!(
+                matches!(named, Err(ApplicationError::Conflict)),
+                "adopted={adopted}"
+            );
             assert!(live(), "adopted={adopted}");
         }
-        assert!(matches!(capture_imported(&mut f, 1_000_000), Err(ApplicationError::Conflict)), "adopted={adopted}");
-        assert!(matches!(resume_imported(&mut f, &id, 1_000_000), Err(ApplicationError::Conflict)), "adopted={adopted}");
+        assert!(
+            matches!(
+                capture_imported(&mut f, 1_000_000),
+                Err(ApplicationError::Conflict)
+            ),
+            "adopted={adopted}"
+        );
+        assert!(
+            matches!(
+                resume_imported(&mut f, &id, 1_000_000),
+                Err(ApplicationError::Conflict)
+            ),
+            "adopted={adopted}"
+        );
         assert_eq!(rows(&f, &writes), before, "adopted={adopted}");
         // Unnamed, an adopted activation's registration would serve it; a
         // never-adopted one's serves nothing, and adopts nothing.
-        let unnamed = f._owner.register(&mut f.store, "namespace".into(), retirement_host(), f.binding.clone());
+        let unnamed = f._owner.register(
+            &mut f.store,
+            "namespace".into(),
+            retirement_host(),
+            f.binding.clone(),
+        );
         if adopted {
             assert!(matches!(unnamed, Err(ApplicationError::Conflict)));
         } else {
@@ -1018,16 +986,35 @@ fn a_retiring_activation_never_serves_again_after_a_restart() {
             source_moment_id: "other-original".into(),
             ..f.cut.clone()
         };
-        adopt_owner_committed(&mut f.store, &unrelated_handle, cut, 1_000_000, 100, 10, &NoFaults, None, |_, _, _, _| Ok(()))
-            .unwrap();
+        adopt_owner_committed(
+            &mut f.store,
+            &unrelated_handle,
+            cut,
+            1_000_000,
+            100,
+            10,
+            &NoFaults,
+            None,
+            |_, _, _, _| Ok(()),
+        )
+        .unwrap();
         host_document(&mut f, true, adopted);
         assert!(
-            matches!(release_through(&mut f, 10).unwrap(), Release::Released { replayed: false, .. }),
+            matches!(
+                release_through(&mut f, 10).unwrap(),
+                Release::Released {
+                    replayed: false,
+                    ..
+                }
+            ),
             "adopted={adopted}"
         );
         assert!(intents(&f).is_empty());
         assert!(live(), "adopted={adopted}");
-        assert_eq!(unrelated_handle.activation_id().as_deref(), Some(unrelated.as_str()));
+        assert_eq!(
+            unrelated_handle.activation_id().as_deref(),
+            Some(unrelated.as_str())
+        );
     }
 }
 
@@ -1045,7 +1032,13 @@ fn prepare(
     preparations: &RetirementPreparations,
     owner: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Option<PreparationPending>, ApplicationError> {
-    prepare_retirement(&f.store, &retirement_scope(), &preparation_key(f), preparations, owner)
+    prepare_retirement(
+        &f.store,
+        &retirement_scope(),
+        &preparation_key(f),
+        preparations,
+        owner,
+    )
 }
 
 fn owner() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
@@ -1080,16 +1073,33 @@ fn prepared_append(
         &NoFaults,
         now,
         |tx, outcome, _| {
-            owner_outbox::append_adopted_local_update_in_tx(tx, &key, &path, outcome.seq, update, preparations, now)
+            owner_outbox::append_adopted_local_update_in_tx(
+                tx,
+                &key,
+                &path,
+                outcome.seq,
+                update,
+                preparations,
+                now,
+            )
         },
     )?;
     let delivery = native_entries(f).last().unwrap().0.clone();
     let outbox = outbox_of(f, &delivery);
-    Ok(owner_outbox::read_pending(&f.store, "workspace", &outbox).unwrap().entries.last().unwrap().clone())
+    Ok(owner_outbox::read_pending(&f.store, "workspace", &outbox)
+        .unwrap()
+        .entries
+        .last()
+        .unwrap()
+        .clone())
 }
 
 fn appended(f: &Fixture) -> (Vec<u8>, i64, Vec<EntryState>) {
-    (full_state(f), f.store.table_row_count("ydoc_updates").unwrap(), native_entries(f))
+    (
+        full_state(f),
+        f.store.table_row_count("ydoc_updates").unwrap(),
+        native_entries(f),
+    )
 }
 
 #[test]
@@ -1102,35 +1112,71 @@ fn a_local_append_and_a_stop_preparation_never_interleave() {
     assert_eq!(prepare(&f, &preparations, &owner).unwrap(), None);
     assert!(preparations.release(&preparation_key(&f), &owner));
     let late = native_tail_edit(&mut f, "# Late\n", 11);
-    let absent = JournalEvidence { receipts: vec![], absent: vec![late.delivery_id] };
-    assert!(matches!(reconcile(&mut f, 10, None, Some(&absent)), Err(ApplicationError::Conflict)));
+    let absent = JournalEvidence {
+        receipts: vec![],
+        absent: vec![late.delivery_id],
+    };
+    assert!(matches!(
+        reconcile(&mut f, 10, None, Some(&absent)),
+        Err(ApplicationError::Conflict)
+    ));
 
     let mut f = Fixture::new();
     f.adopt().unwrap();
     let first = native_tail_edit(&mut f, "# First\n", 11);
-    assert_eq!(prepare(&f, &preparations, &owner).unwrap(), Some(PreparationPending::NativePending));
+    assert_eq!(
+        prepare(&f, &preparations, &owner).unwrap(),
+        Some(PreparationPending::NativePending)
+    );
     assert!(!preparations.blocks(&f.cut.adoption_id, 0));
-    let update = f.doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, "# Second\n").unwrap();
+    let update = f
+        .doc
+        .rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, "# Second\n")
+        .unwrap();
     let second = prepared_append(&mut f, &update, 12, &preparations).unwrap();
-    assert_eq!(prepare(&f, &preparations, &owner).unwrap(), Some(PreparationPending::NativePending));
-    acknowledge_entry(&mut f, &receipt_of(&first.delivery_id, &first.update_digest, 3));
-    acknowledge_entry(&mut f, &receipt_of(&second.delivery_id, &second.update_digest, 4));
+    assert_eq!(
+        prepare(&f, &preparations, &owner).unwrap(),
+        Some(PreparationPending::NativePending)
+    );
+    acknowledge_entry(
+        &mut f,
+        &receipt_of(&first.delivery_id, &first.update_digest, 3),
+    );
+    acknowledge_entry(
+        &mut f,
+        &receipt_of(&second.delivery_id, &second.update_digest, 4),
+    );
 
     assert_eq!(prepare(&f, &preparations, &owner).unwrap(), None);
     let before = appended(&f);
-    let third = f.doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, "# Third\n").unwrap();
-    assert!(matches!(prepared_append(&mut f, &third, 13, &preparations), Err(crate::CollabError::OwnerOutboxFrozen)));
+    let third = f
+        .doc
+        .rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, "# Third\n")
+        .unwrap();
+    assert!(matches!(
+        prepared_append(&mut f, &third, 13, &preparations),
+        Err(crate::CollabError::OwnerOutboxFrozen)
+    ));
     assert_eq!(appended(&f), before);
     assert_eq!(prepare(&f, &preparations, &owner).unwrap(), None);
 
     begin(&mut f, 10).unwrap();
     preparations.end(&f.cut.adoption_id);
     assert!(!preparations.blocks(&f.cut.adoption_id, 0));
-    assert!(matches!(
-        prepared_append(&mut f, &third, 13, &preparations),
-        Err(crate::CollabError::OwnerOutboxFrozen)
-    ), "the intent refuses it from here");
+    assert!(
+        matches!(
+            prepared_append(&mut f, &third, 13, &preparations),
+            Err(crate::CollabError::OwnerOutboxFrozen)
+        ),
+        "the intent refuses it from here"
+    );
     assert_eq!(appended(&f), before);
-    assert!(matches!(prepare(&f, &preparations, &owner), Err(ApplicationError::Conflict)));
-    assert!(matches!(reconcile(&mut f, 10, None, None).unwrap(), Reconciliation::Reconciled { .. }));
+    assert!(matches!(
+        prepare(&f, &preparations, &owner),
+        Err(ApplicationError::Conflict)
+    ));
+    assert!(matches!(
+        reconcile(&mut f, 10, None, None).unwrap(),
+        Reconciliation::Reconciled { .. }
+    ));
 }

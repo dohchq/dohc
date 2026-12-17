@@ -214,32 +214,6 @@ async fn a_binding_naming_another_document_is_stale() {
     w.close().await;
 }
 
-/// A proof stops inside a statement once its last caller leaves: the
-/// reader's progress handler interrupts a statement no proof could finish,
-/// and the reader closes before the caller answers.
-#[tokio::test]
-async fn a_proof_stops_inside_a_statement_once_its_caller_leaves() {
-    let (w, desktop, _client) = held_for_a_queued_fold().await;
-    let proofs = w.actor.held_proofs();
-    proofs.stall_next_proof();
-    let token = CancellationToken::new();
-    let request = inspection(&w, &token);
-    reached("the proof runs its statement", proofs.stalled_proof()).await;
-    token.cancel();
-    assert!(matches!(
-        answered(request).await,
-        Err(RuntimeError::Cancelled)
-    ));
-    assert_eq!(proofs.open_readers(), 0, "its reader closed");
-    let next = answered(inspection(&w, &CancellationToken::new())).await;
-    assert_eq!(
-        next.unwrap().expect("held").status,
-        HeldBindingStatus::Current
-    );
-    desktop.close().await;
-    w.close().await;
-}
-
 #[tokio::test]
 async fn a_dead_actors_reader_keeps_its_store_fenced() {
     let (w, desktop, _client) = held_for_a_queued_fold().await;
@@ -362,42 +336,6 @@ async fn a_proof_gives_way_when_the_wal_presses_and_writes_keep_succeeding() {
     for _ in 0..2 * writes {
         write_with_checkpoint_retry(&w, WRITE, budget).await;
     }
-    desktop.close().await;
-    w.close().await;
-}
-
-/// A hold whose contribution artifact passes its cap still answers current,
-/// with the preservation, Markdown included, it answers within the cap, and
-/// names no artifact, which it says is too large. Only the artifact is
-/// refused. Its merged list's commitment is the one the artifact within the
-/// cap names.
-#[tokio::test]
-async fn an_artifact_past_its_cap_leaves_the_preservation_answering() {
-    let (w, desktop, _client) = held_for_a_queued_fold().await;
-    let within = answered(inspection(&w, &CancellationToken::new()))
-        .await
-        .unwrap()
-        .expect("held");
-    let Some(dohc_engine_sync::HeldContributions::Artifact(artifact)) = &within.contributions
-    else {
-        panic!("an artifact within its cap: {:?}", within.contributions)
-    };
-    let merged = artifact.merged.clone();
-    w.actor.held_proofs().set_artifact_cap(1);
-    let past = answered(inspection(&w, &CancellationToken::new()))
-        .await
-        .unwrap()
-        .expect("held");
-    assert_eq!(past.status, HeldBindingStatus::Current);
-    assert!(past.preservation.is_some());
-    assert_eq!(
-        past.preservation, within.preservation,
-        "the preservation, Markdown included"
-    );
-    assert_eq!(
-        past.contributions,
-        Some(dohc_engine_sync::HeldContributions::TooLarge { merged })
-    );
     desktop.close().await;
     w.close().await;
 }

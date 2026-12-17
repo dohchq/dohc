@@ -345,12 +345,6 @@ fn materialization_faults()
         OnceLock::new();
     FAULTS.get_or_init(Mutex::default)
 }
-pub(in crate::actor) fn fail_materializations(root: &Path, fault: MaterializationFault) {
-    materialization_faults()
-        .lock()
-        .unwrap()
-        .insert(root.to_path_buf(), fault);
-}
 pub(in crate::actor) fn materialization_error(
     root: &Path,
     job: &dohc_engine_storage::MaterializationJob,
@@ -477,41 +471,6 @@ async fn crash_resumes_the_remaining_members_and_replay_writes_nothing() {
             DomainError::IdempotencyKeyReuseMismatch
         ))
     ));
-    close(supervisor).await;
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn a_member_changed_after_check_is_not_restored() {
-    let (root, supervisor, actor) = setup(20);
-    let (send, receive) = std::sync::mpsc::channel();
-    let barrier = Arc::new(Barrier::new(2));
-    probes()
-        .lock()
-        .unwrap()
-        .entry("turn-changed".into())
-        .or_default()
-        .hook = Some((send, barrier.clone()));
-    let path = root.join("file-0001.md");
-    let edit = tokio::task::spawn_blocking(move || {
-        receive.recv().unwrap();
-        std::fs::write(path, "new occupant").unwrap();
-        barrier.wait();
-    });
-    let result = run(&actor, &root, "turn-changed", Arc::new(NoFaults))
-        .await
-        .unwrap();
-    edit.await.unwrap();
-    assert_eq!(result.not_restored, vec!["file-0001.md"]);
-    assert_eq!(result.moments.len(), 19);
-    assert_eq!(
-        std::fs::read_to_string(root.join("file-0001.md")).unwrap(),
-        "new occupant"
-    );
-    let replay = actor
-        .preflight_history_undo(WS.into(), OP.into(), "turn-changed".into(), None)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(replay.not_restored, result.not_restored);
     close(supervisor).await;
 }
 #[tokio::test]

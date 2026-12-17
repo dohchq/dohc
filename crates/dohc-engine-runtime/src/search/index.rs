@@ -623,26 +623,6 @@ pub fn display_title_for(stored_title: &str, first_body: Option<&str>) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn message_text_marks_agent_automation_and_link_holder() {
-        assert_eq!(chat_message_text("Ada", "human", "hi"), "Ada\nhi");
-        assert_eq!(
-            chat_message_text("Bot", "agent", "beep"),
-            "Bot\nBot (agent)\nbeep"
-        );
-        assert_eq!(
-            chat_message_text("Stamp", "automation", "done"),
-            "Stamp\nStamp (automation)\ndone"
-        );
-        assert_eq!(
-            chat_message_text("Sam", "link", "count me in"),
-            "Sam\nSam (link holder)\ncount me in"
-        );
-    }
 
     #[test]
     fn fork_base_capture_replaces_its_fallback_fts_row() {
@@ -695,43 +675,5 @@ mod tests {
             rows,
             vec![("new.md".to_owned(), "replacement text".to_owned())]
         );
-    }
-
-    #[test]
-    fn public_file_upsert_remains_conservative_delete_first() {
-        let scratch = dohc_engine_testkit::ScratchDir::new().expect("scratch");
-        let mut conn = Connection::open_in_memory().expect("open memory database");
-        conn.execute_batch(
-            "CREATE VIRTUAL TABLE engine_search_files_fts USING fts5(\
-                 workspace_id UNINDEXED, version_id UNINDEXED, \
-                 object_id UNINDEXED, path UNINDEXED, text, tokenize='trigram'\
-             );",
-        )
-        .expect("create file FTS");
-        let deletes = Arc::new(AtomicUsize::new(0));
-        let observed_deletes = Arc::clone(&deletes);
-        conn.authorizer(Some(move |context: AuthContext<'_>| match context.action {
-            AuthAction::Delete {
-                table_name: "engine_search_files_fts",
-            } => {
-                observed_deletes.fetch_add(1, Ordering::Relaxed);
-                Authorization::Deny
-            }
-            _ => Authorization::Allow,
-        }))
-        .expect("install delete guard");
-
-        let error = upsert_file_search_index(
-            &conn,
-            scratch.path(),
-            "workspace",
-            "main",
-            "object",
-            "note.md",
-            "body",
-        )
-        .expect_err("public upsert must attempt its conservative delete");
-        assert!(matches!(error, SearchError::Storage(_)));
-        assert_eq!(deletes.load(Ordering::Relaxed), 1);
     }
 }

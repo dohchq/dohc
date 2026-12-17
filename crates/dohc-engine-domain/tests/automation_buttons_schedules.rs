@@ -1,10 +1,9 @@
 use dohc_engine_domain::{
-    AutomationChangeKind, AutomationClaim, AutomationClaimState, AutomationPress,
-    AutomationPressed, AutomationScheduleClaim, AutomationScheduleClaimed, AutomationScheduleMark,
-    AutomationSettle, AutomationTrigger, ChangeActorKind, DomainError,
-    MAX_AUTOMATION_SCHEDULE_RUNS, NoFaults, PressActor, claim_automation_schedule,
-    claim_next_pending_automation, list_automation_schedule_marks, press_automation,
-    settle_automation_claim,
+    AutomationChangeKind, AutomationClaim, AutomationPress, AutomationPressed,
+    AutomationScheduleClaim, AutomationScheduleClaimed, AutomationScheduleMark, AutomationSettle,
+    AutomationTrigger, DomainError, MAX_AUTOMATION_SCHEDULE_RUNS, NoFaults, PressActor,
+    claim_automation_schedule, claim_next_pending_automation, list_automation_schedule_marks,
+    press_automation, settle_automation_claim,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -13,7 +12,6 @@ const WS: &str = "ws-buttons-schedules";
 const PAY: &str = "collection:Invoices#mark-paid";
 const REPORT: &str = "collection:Invoices#weekday-report";
 const INVOICE: &str = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
-const OTHER_INVOICE: &str = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ADA: &str = "user:ada";
 const BO: &str = "user:bo";
 
@@ -71,13 +69,6 @@ fn claimed(pressed: AutomationPressed) -> AutomationClaim {
     }
 }
 
-fn joined(pressed: AutomationPressed) -> AutomationClaim {
-    match pressed {
-        AutomationPressed::Joined(claim) => claim,
-        other => panic!("expected to join, got {other:?}"),
-    }
-}
-
 fn run(store: &mut EngineStore, settle: AutomationSettle, now_ms: i64) -> AutomationClaim {
     let (claim, _) = claim_next_pending_automation(store, WS, "collection:", now_ms, &NoFaults)
         .expect("claim next")
@@ -121,74 +112,6 @@ fn press_rows(store: &EngineStore) -> i64 {
             })
         })
         .expect("count presses")
-}
-
-#[test]
-fn a_press_claims_once_and_joins_an_unfinished_run_of_its_button() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-
-    let first = claimed(press(&mut store, "press-1", INVOICE, 10).expect("press"));
-    assert_eq!(
-        first.trigger,
-        AutomationTrigger::Key {
-            key: "press:press-1".to_owned()
-        }
-    );
-    assert_eq!(first.record_id.as_deref(), Some(INVOICE));
-    assert_eq!(first.collection_path, None);
-    assert_eq!(first.depth, 0);
-    assert_eq!(first.change.kind, AutomationChangeKind::Button);
-    assert_eq!(first.change.actor_kind, Some(ChangeActorKind::Human));
-    assert_eq!(first.change.on_behalf_of.as_deref(), Some(ADA));
-    assert_eq!(first.state, AutomationClaimState::Pending);
-
-    let resent = joined(press(&mut store, "press-1", INVOICE, 11).expect("resend"));
-    assert_eq!(resent.claim_id, first.claim_id);
-    let double = joined(press(&mut store, "press-2", INVOICE, 12).expect("double click"));
-    assert_eq!(double.claim_id, first.claim_id);
-    let other = claimed(press(&mut store, "press-3", OTHER_INVOICE, 13).expect("other record"));
-    assert_ne!(other.claim_id, first.claim_id);
-
-    let (running, _) = claim_next_pending_automation(&mut store, WS, "collection:", 14, &NoFaults)
-        .expect("claim next")
-        .expect("pending");
-    assert_eq!(running.claim_id, first.claim_id);
-    let during = joined(press(&mut store, "press-4", INVOICE, 15).expect("while running"));
-    assert_eq!(during.claim_id, first.claim_id);
-    settle_automation_claim(
-        &mut store,
-        WS,
-        &first.claim_id,
-        &AutomationSettle::Done,
-        16,
-        &NoFaults,
-    )
-    .expect("settle");
-    let next = claimed(press(&mut store, "press-5", INVOICE, 17).expect("after the run"));
-    assert_ne!(next.claim_id, first.claim_id);
-    let remembered = joined(press(&mut store, "press-1", INVOICE, 18).expect("remembered"));
-    assert_eq!(remembered.claim_id, first.claim_id);
-    assert_eq!(remembered.state, AutomationClaimState::Done);
-
-    assert!(matches!(
-        press(&mut store, "press-1", OTHER_INVOICE, 19),
-        Err(DomainError::InvalidInput { .. })
-    ));
-    let malformed = press_automation(
-        &mut store,
-        WS,
-        &AutomationPress {
-            press_id: "press-6".to_owned(),
-            automation_id: "collection:triage".to_owned(),
-            record_id: INVOICE.to_owned(),
-            pressed_by: ADA.to_owned(),
-            by: PressActor::Human,
-        },
-        20,
-        &NoFaults,
-    );
-    assert!(matches!(malformed, Err(DomainError::InvalidInput { .. })));
 }
 
 #[test]

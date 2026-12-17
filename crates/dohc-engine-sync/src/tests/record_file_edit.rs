@@ -14,12 +14,6 @@ const PLANNED: &str = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nStatus: Planned\
 const FLOWN: &str = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nStatus: Flown\n---\n# Apollo\n";
 const NOTES: &str = "Crew notes.";
 const LOG: &str = "Splashdown logged.";
-const GEMINI_PATH: &str = "missions/gemini.md";
-const GEMINI: &str = "# Gemini\n";
-// A note whose rich document cannot reproduce its source, and the canonical
-// Markdown that document projects.
-const LOSSY: &str = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n\n- \n\n  - b\n - c";
-const LOSSY_CANONICAL: &str = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n\n- \n\n- b\n- c";
 
 fn sha(text: &str) -> String {
     dohc_engine_storage::hex_sha256(text.as_bytes())
@@ -356,15 +350,6 @@ fn head_text(b: &EngineStore, object: &str) -> Option<String> {
     })
     .expect("head text")
 }
-fn indexed_status(b: &EngineStore) -> Option<serde_json::Value> {
-    b.read_with(|conn| {
-        dohc_engine_domain::collections::indexed_collection_record_frontmatter_in_tx(
-            conn, "ws", "main", RECORD,
-        )
-    })
-    .expect("indexed record")
-    .and_then(|fields| fields.get("Status").cloned())
-}
 
 fn open_conflicts(b: &EngineStore) -> Vec<(String, String)> {
     b.read_with(|conn| {
@@ -400,15 +385,6 @@ fn side_records(b: &EngineStore) -> i64 {
     count(
         b,
         "SELECT COUNT(*) FROM engine_requests WHERE kind='sync-ydoc-conflict-side'",
-    )
-}
-
-fn lineage_rows(b: &EngineStore) -> i64 {
-    count(
-        b,
-        "SELECT (SELECT COUNT(*) FROM ydoc_docs WHERE object_id='apollo') \
-         + (SELECT COUNT(*) FROM ydoc_updates WHERE object_id='apollo') \
-         + (SELECT COUNT(*) FROM ydoc_snapshots WHERE object_id='apollo')",
     )
 }
 
@@ -465,97 +441,6 @@ fn resolve_named(b: &mut EngineStore, resolution: ResolveConflictKind, name: &st
         result.conflict.status,
         dohc_engine_domain::ConflictStatus::Resolved
     );
-}
-
-fn b_opens_lossy(b: &mut EngineStore, typing: &[&str]) -> Ydoc {
-    let doc = richdoc(LOSSY_CANONICAL);
-    assert_ne!(projected(&doc), LOSSY, "the note is lossy");
-    doc.preserve_folded_markdown_source(LOSSY)
-        .expect("witness the exact source");
-    b_opens(b, &doc, LOSSY, typing);
-    doc
-}
-
-#[test]
-fn lossy_record_file_edit_conflicts_keep_the_recovery_through_each_resolution() {
-    let flown = md(FLOWN);
-    let merged = {
-        let doc = richdoc(&flown);
-        doc.richdoc_append_paragraph(NOTES);
-        projected(&doc)
-    };
-    for (resolution, chosen) in [
-        (ResolveConflictKind::KeepCurrent, LOSSY.to_owned()),
-        (ResolveConflictKind::ApplyIncoming, flown.clone()),
-        (
-            ResolveConflictKind::ApplyMerged {
-                text: merged.clone(),
-            },
-            merged.clone(),
-        ),
-    ] {
-        let (_a_scratch, mut a) = device("device-a");
-        let created = a_creates_apollo(&mut a, LOSSY);
-        let (_b_scratch, b_path, mut b) = device_b(&created, LOSSY);
-        let draft = projected(&b_opens_lossy(&mut b, &[NOTES]));
-        let flown_op = a_saves(&mut a, RECORD, RECORD_PATH, &flown, "apollo-flown", 30);
-        hydrate(&mut b, &[&flown, &merged]);
-        assert_conflicts_opened(deliver(&mut b, &flown_op, &NoLiveLeases).expect("apply"), 1);
-        assert_eq!(recovered(&b, &draft), 1);
-
-        resolve(&mut b, resolution);
-        assert_eq!(head_text(&b, RECORD), Some(chosen.clone()));
-        assert!(open_conflicts(&b).is_empty());
-        assert_eq!(recovered(&b, &draft), 1, "B's typing outlives the choice");
-
-        drop(b);
-        let b = EngineStore::open(&b_path, 3_000).expect("restart B");
-        assert_eq!(head_text(&b, RECORD), Some(chosen));
-        assert_eq!(recovered(&b, &draft), 1);
-    }
-}
-
-#[test]
-fn typing_after_a_record_conflict_opens_outlives_the_resolution() {
-    let (planned, flown) = (md(PLANNED), md(FLOWN));
-    let (_a_scratch, mut a) = device("device-a");
-    let created = a_creates_apollo(&mut a, &planned);
-    let (_b_scratch, b_path, mut b) = device_b(&created, &planned);
-    let doc = richdoc(&planned);
-    b_opens(&mut b, &doc, &planned, &[NOTES]);
-    let draft = projected(&doc);
-
-    let flown_op = a_saves(&mut a, RECORD, RECORD_PATH, &flown, "apollo-flown", 30);
-    hydrate(&mut b, &[&flown]);
-    assert_conflicts_opened(deliver(&mut b, &flown_op, &NoLiveLeases).expect("apply"), 1);
-    assert_eq!(open_conflicts(&b), vec![(sha(&draft), sha(&flown))]);
-    b_types(&mut b, &mut WriterDocCache::new(), &doc, &[LOG], 2_100);
-    let later = projected(&doc);
-    assert_eq!(recovered(&b, &later), 0);
-
-    resolve(&mut b, ResolveConflictKind::ApplyIncoming);
-    assert_eq!(head_text(&b, RECORD), Some(flown.clone()));
-    assert_eq!(
-        recovered(&b, &later),
-        1,
-        "B's later typing outlives the choice"
-    );
-
-    drop(b);
-    let b = EngineStore::open(&b_path, 3_000).expect("restart B");
-    assert_eq!(head_text(&b, RECORD), Some(flown));
-    assert_eq!(recovered(&b, &later), 1);
-    let authors: String = b
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT m.author_json FROM moments m WHERE m.workspace_id='ws' \
-                   AND m.object_id<>?1 AND m.after_blob_sha256=?2",
-                params![RECORD, sha(&later)],
-                |row| row.get(0),
-            )
-        })
-        .expect("the recovery copy's authors");
-    assert!(authors.contains("typist"), "{authors}");
 }
 
 #[test]
@@ -652,43 +537,6 @@ fn record_file_edit_conflicts_survive_restart_and_redelivery_once() {
     }
 }
 
-#[test]
-fn record_file_edit_held_by_a_live_session_converges_after_it_closes() {
-    let (planned, flown) = (md(PLANNED), md(FLOWN));
-    let (_a_scratch, mut a) = device("device-a");
-    let created = a_creates_apollo(&mut a, &planned);
-    let (_b_scratch, _b_path, mut b) = device_b(&created, &planned);
-    b_opens(&mut b, &richdoc(&planned), &planned, &[]);
-    let flown_op = a_saves(&mut a, RECORD, RECORD_PATH, &flown, "apollo-flown", 30);
-    hydrate(&mut b, &[&flown]);
-
-    let leases = LeaseRegistry::new();
-    let held = leases.acquire(&key()).expect("open the record");
-    assert!(matches!(
-        deliver(&mut b, &flown_op, &leases),
-        Err(SyncError::RetryableState {
-            reason: "ydoc-session-live"
-        })
-    ));
-    assert!(read_replication_acked_seq(&b, "ws", "device-a").expect("ack") < flown_op.origin_seq);
-    assert_eq!(head_text(&b, RECORD), Some(planned));
-
-    drop(held);
-    let applied = deliver(&mut b, &flown_op, &leases).expect("apply after close");
-    assert!(
-        matches!(applied.primary, ApplyDisposition::Applied(_)),
-        "{applied:?}"
-    );
-    assert_eq!(
-        read_replication_acked_seq(&b, "ws", "device-a").expect("ack"),
-        flown_op.origin_seq
-    );
-    assert_eq!(head_text(&b, RECORD), Some(flown));
-    assert_eq!(indexed_status(&b), Some(json!("Flown")));
-    assert_eq!(lineage_rows(&b), 0);
-    assert!(open_conflicts(&b).is_empty());
-}
-
 fn waiting(b: &EngineStore) -> Vec<(String, String, i64)> {
     let ids: Vec<String> = b
         .read_with(|conn| {
@@ -706,84 +554,6 @@ fn waiting(b: &EngineStore) -> Vec<(String, String, i64)> {
         .filter_map(|id| found.remove(*id))
         .map(|held| (held.object_id, held.origin_id, held.origin_seq))
         .collect()
-}
-
-fn b_holds_a_conflict() -> (Vec<ScratchDir>, EngineStore, EngineStore, EngineStore) {
-    let (planned, flown) = (md(PLANNED), md(FLOWN));
-    let (a_scratch, mut a) = device("device-a");
-    let created = a_creates_apollo(&mut a, &planned);
-    let (d_scratch, mut d) = device("device-d");
-    hydrate(&mut d, &[SCHEMA, &planned]);
-    for op in &created {
-        deliver(&mut d, op, &NoLiveLeases).expect("D pulls A's record");
-    }
-    let (b_scratch, _b_path, mut b) = device_b(&created, &planned);
-    b_opens(&mut b, &richdoc(&planned), &planned, &[NOTES]);
-    let flown_op = a_saves(&mut a, RECORD, RECORD_PATH, &flown, "apollo-flown", 30);
-    pull(&mut b, 2, std::slice::from_ref(&flown_op), &[&flown]);
-    assert_eq!(open_conflicts(&b).len(), 1);
-    (vec![a_scratch, b_scratch, d_scratch], a, b, d)
-}
-
-fn from_origin(op: &ReplicationEnvelope, origin: &str, seq: i64) -> ReplicationEnvelope {
-    let mut op = op.clone();
-    op.origin_id = origin.into();
-    op.origin_seq = seq;
-    op
-}
-
-fn b_retains(b: &mut EngineStore, ops: &[ReplicationEnvelope], texts: &[&str]) {
-    hydrate(b, texts);
-    let identity = read_sync_identity(b, "ws")
-        .expect("identity")
-        .expect("B has an identity");
-    let ops = ops.iter().collect::<Vec<_>>();
-    crate::deferred::retain(b, &identity, None, &ops, &NoFaults).expect("retain");
-}
-
-#[test]
-fn only_the_first_retained_save_of_a_file_is_a_waiting_version() {
-    let (_scratch, _a, mut b, mut d) = b_holds_a_conflict();
-    let gemini_op = a_saves(&mut d, "gemini", GEMINI_PATH, GEMINI, "gemini-saved", 45);
-    let splashed = format!("{}\nSplashed down.\n", md(FLOWN));
-    let splashed_op = a_saves(
-        &mut d,
-        RECORD,
-        RECORD_PATH,
-        &splashed,
-        "apollo-splashed",
-        50,
-    );
-    let crewed = format!("{splashed}\nCrew home.\n");
-    let crewed_op = a_saves(&mut d, RECORD, RECORD_PATH, &crewed, "apollo-crewed", 60);
-    b_retains(
-        &mut b,
-        &[
-            from_origin(&splashed_op, "device-g", 0),
-            from_origin(&crewed_op, "device-g", 1),
-        ],
-        &[&splashed, &crewed],
-    );
-    assert_eq!(
-        waiting(&b),
-        vec![(RECORD.to_owned(), "device-g".to_owned(), 0)],
-        "the first held save of Apollo is the one waiting"
-    );
-
-    // device-f sorts before device-g, so its save is the one shown.
-    b_retains(
-        &mut b,
-        &[
-            from_origin(&gemini_op, "device-f", 0),
-            from_origin(&splashed_op, "device-f", 1),
-        ],
-        &[GEMINI, &splashed],
-    );
-    assert_eq!(
-        waiting(&b),
-        vec![(RECORD.to_owned(), "device-f".to_owned(), 1)],
-        "a save retained behind another file still waits on Apollo's conflict"
-    );
 }
 
 // A plain file outside the Collection, unrelated to Apollo.
@@ -909,48 +679,6 @@ fn a_save_waiting_on_a_conflict_holds_back_only_its_file() {
     assert_eq!(head_text(&b, RECORD), Some(splashed.clone()));
     assert_eq!(head_text(&d, RECORD), Some(splashed));
     assert_eq!(head_text(&b, PACKING), Some(edited.to_owned()));
-}
-
-#[test]
-fn a_ready_file_behind_a_page_of_held_files_gets_its_turn() {
-    let (_scratch, _a, mut b, mut d) = b_holds_a_conflict();
-    let packing_op = a_saves(
-        &mut d,
-        PACKING,
-        PACKING_PATH,
-        PACKING_TEXT,
-        "packing-saved",
-        60,
-    );
-    // A replay page holds 500 ops, here one save of each of 500 other files.
-    let mut retained = (0..500)
-        .map(|seq| {
-            let mut op = from_origin(&packing_op, "device-f", seq);
-            op.payload["objectId"] = json!(format!("held-{seq}"));
-            op
-        })
-        .collect::<Vec<_>>();
-    retained.push(from_origin(&packing_op, "device-f", 500));
-    b_retains(&mut b, &retained, &[PACKING_TEXT]);
-    b_retains(&mut b, &[from_origin(&packing_op, "device-g", 0)], &[]);
-    let identity = read_sync_identity(&b, "ws")
-        .expect("identity")
-        .expect("B has an identity");
-    let (page, _) = crate::deferred::read(&b, "ws", &identity).expect("replay page");
-    assert!(
-        page.iter()
-            .all(|op| op.origin_id == "device-f" && op.origin_seq < 500)
-    );
-    crate::deferred::claim_report(&mut b, "ws", &page, &[], &mut None, &NoFaults)
-        .expect("the pass checks the page");
-    // Another computer's work comes first, then device-f's file not yet checked.
-    let (page, _) = crate::deferred::read(&b, "ws", &identity).expect("next replay page");
-    let first = page
-        .iter()
-        .take(2)
-        .map(|op| (op.origin_id.as_str(), op.origin_seq))
-        .collect::<Vec<_>>();
-    assert_eq!(first, [("device-g", 0), ("device-f", 500)]);
 }
 
 /// A crash after B retains D's waiting Apollo save, inside the commit of

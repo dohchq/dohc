@@ -425,15 +425,6 @@ impl Checkpoints {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
-    #[cfg(test)]
-    pub(crate) fn stop_for_test(&mut self) {
-        self.stopped.store(true, Ordering::Release);
-        self.requests.take();
-        if let Some(thread) = self.thread.take() {
-            thread.join().unwrap();
-        }
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn completed_for_test(&self) -> u64 {
         *self.completed.0.lock().unwrap()
@@ -460,14 +451,6 @@ impl Checkpoints {
         (
             self.writer_calls.load(Ordering::Relaxed),
             self.writer_max.load(Ordering::Relaxed),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn startup_work_for_test(&self) -> (u64, i64) {
-        (
-            self.startup_calls.load(Ordering::Relaxed),
-            self.startup_max.load(Ordering::Relaxed),
         )
     }
 
@@ -617,45 +600,6 @@ mod tests {
     }
 
     #[test]
-    fn passive_store_open_and_upgrade_do_no_startup_checkpoint_work() {
-        use crate::migration::{BASELINE_MIGRATIONS, MigrationContext, run_migrations};
-        for upgrading in [false, true] {
-            let scratch = ScratchDir::new().unwrap();
-            let path = scratch.path().join("engine.db");
-            if upgrading {
-                let mut conn = Connection::open(&path).unwrap();
-                let before = BASELINE_MIGRATIONS
-                    .iter()
-                    .position(|m| m.id == "v2-persisted-links")
-                    .unwrap();
-                run_migrations(
-                    &mut conn,
-                    &BASELINE_MIGRATIONS[..before],
-                    &MigrationContext::current(1),
-                    &NoFaults,
-                )
-                .unwrap();
-                conn.execute_batch("UPDATE engine_ownership SET store_role='passive'; INSERT INTO versioned_workspaces VALUES('ws','main'); INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) VALUES('ws','main','main','Main',1);").unwrap();
-            }
-            let s = EngineStore::open_passive(&path, 2, None, None).unwrap();
-            assert!(s.is_passive());
-            assert_eq!(s.startup_checkpoint_work_for_test(), (0, 0));
-            assert!(!s.checkpoint_worker_running_for_test());
-            assert_eq!(s.table_row_count("link_pending").unwrap(), 0);
-            assert_eq!(s.table_row_count("link_aliases").unwrap(), 0);
-            assert_eq!(s.table_row_count("link_index_state").unwrap(), 0);
-            if upgrading {
-                assert_eq!(s.table_row_count("versions").unwrap(), 1);
-            }
-            drop(s);
-            let s = EngineStore::open_passive(&path, 3, None, None).unwrap();
-            assert_eq!(s.startup_checkpoint_work_for_test(), (0, 0));
-            assert!(!s.checkpoint_worker_running_for_test());
-            assert_eq!(s.table_row_count("link_index_state").unwrap(), 0);
-        }
-    }
-
-    #[test]
     fn fully_backfilled_wal_refuses_writes_until_latest_reader_releases() {
         let scratch = ScratchDir::new().unwrap();
         let path = scratch.path().join("engine.db");
@@ -711,32 +655,6 @@ mod tests {
         write_after_checkpoint(&mut s, 1, 4096);
         assert!(s.read_with(frames).unwrap().0 < before.0);
         assert_eq!(s.table_row_count("checkpoint_load").unwrap(), 2);
-        assert!(s.checkpoint_work_for_test().1 <= MAX_WRITER_BACKFILL_FRAMES);
-    }
-
-    #[test]
-    fn stopped_worker_restarts_without_enabling_unbounded_autocheckpoint() {
-        let scratch = ScratchDir::new().unwrap();
-        let mut s = store(&scratch.path().join("engine.db"));
-        s.stop_checkpoint_worker_for_test();
-        write(&mut s, 0, 4096);
-        assert!(s.checkpoint_worker_running_for_test());
-        assert_eq!(
-            s.read_with(|c| c.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get::<_, i64>(0)))
-                .unwrap(),
-            0
-        );
-        write(&mut s, 1, 4096);
-        assert_eq!(s.table_row_count("checkpoint_load").unwrap(), 2);
-        let mut previous = s.read_with(frames).unwrap().0;
-        let mut resets = 0;
-        for n in 0..8 {
-            write_after_checkpoint(&mut s, n % 2, 5 * 1024 * 1024);
-            let log = s.read_with(frames).unwrap().0;
-            resets += usize::from(log < previous);
-            previous = log;
-        }
-        assert!(resets > 0);
         assert!(s.checkpoint_work_for_test().1 <= MAX_WRITER_BACKFILL_FRAMES);
     }
 

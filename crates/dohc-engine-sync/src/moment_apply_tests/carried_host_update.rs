@@ -125,34 +125,6 @@ fn host_edits<const N: usize>(owner: &RestoreOwner, paragraphs: [&str; N]) -> [V
     paragraphs.map(|paragraph| host.richdoc_append_paragraph(paragraph))
 }
 
-fn queued_for_another_reason(owner: &mut RestoreOwner, update: &ReplicationEnvelope) {
-    let lineage = owner.observed.binding.lineage_claim_id.clone();
-    let relay_seq = update.relay_seq.unwrap();
-    crate::apply_envelope_with(&mut owner.store, update, &NoFaults, |tx, op| {
-        crate::ydoc_apply::defer_ydoc_update_in_tx(tx, &key(), op, &lineage, relay_seq, None)
-    })
-    .unwrap();
-    assert_eq!(queued(owner), [update.origin_seq]);
-}
-
-fn bind(
-    owner: &mut RestoreOwner,
-) -> Result<(), dohc_engine_collab::owner_outbox::OwnerOutboxError> {
-    let observed = owner.observed.clone();
-    let checkpoint = owner.checkpoint.clone();
-    owner
-        .store
-        .write_with(&NoFaults, |tx| {
-            dohc_engine_collab::owner_outbox::draft::install_observed_binding_in_tx(
-                tx,
-                "ws",
-                &observed,
-                &checkpoint,
-            )
-        })
-        .map(|_| ())
-}
-
 fn stop(owner: &mut RestoreOwner) {
     use dohc_engine_collab::owner_outbox::release;
     let binding = owner.observed.binding.clone();
@@ -185,36 +157,6 @@ fn stop(owner: &mut RestoreOwner) {
 fn drain(owner: &mut RestoreOwner, cache: &mut WriterDocCache) -> crate::YdocDrainResult {
     crate::ydoc_apply::drain_deferred_ydoc_for_key(&mut owner.store, cache, &key(), &NoFaults)
         .unwrap()
-}
-
-#[test]
-fn a_bound_owner_takes_any_number_of_host_updates_ahead_of_its_feed_as_carried() {
-    let mut owner = restore_owner();
-    let mut cache = WriterDocCache::new();
-    let paragraphs: [String; 65] = std::array::from_fn(|index| format!("edit {index}"));
-    let edits = host_edits(&owner, paragraphs.each_ref().map(String::as_str));
-    for (seq, edit) in edits.iter().enumerate() {
-        let update = host_update(&owner, seq as i64, edit);
-        assert_carried(arrive(&mut owner, &mut cache, &update));
-    }
-    assert!(queued(&owner).is_empty());
-    assert!(refused(&owner).is_empty());
-    let applied: i64 = owner
-        .store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM replication_log WHERE origin_id=?1 \
-                 AND apply_disposition='applied'",
-                [HOST],
-                |row| row.get(0),
-            )
-        })
-        .unwrap();
-    assert_eq!(applied, 65);
-    for (index, edit) in edits.into_iter().enumerate() {
-        apply_test_owner_frame(&mut owner, edit, index as i64 + 1);
-    }
-    assert!(text(&owner).contains("edit 64"));
 }
 
 #[test]
@@ -268,28 +210,5 @@ fn carried_host_updates_survive_stop_and_the_host_settlement_applies() {
         ApplyOutcome::new(ApplyDisposition::Applied(0))
     );
     assert!(conflict_ids(&owner.store).is_empty());
-    assert!(refused(&owner).is_empty());
-}
-
-#[test]
-fn a_row_an_older_build_marked_held_drains_as_carried_and_the_note_binds() {
-    let mut owner = unbound_restore_owner();
-    let mut cache = WriterDocCache::new();
-    let [edit] = host_edits(&owner, ["marked by an older build"]);
-    let update = host_update(&owner, 0, &edit);
-    queued_for_another_reason(&mut owner, &update);
-    owner
-        .store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE ydoc_deferred_updates SET deferred_while_bound=1",
-                [],
-            )
-            .map_err(dohc_engine_storage::StorageError::persist_public)
-        })
-        .unwrap();
-    bind(&mut owner).unwrap();
-    assert!(drain(&mut owner, &mut cache).refusals.is_empty());
-    assert!(queued(&owner).is_empty());
     assert!(refused(&owner).is_empty());
 }

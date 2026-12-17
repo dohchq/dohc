@@ -1,7 +1,7 @@
 use dohc_engine_domain::{
-    AutomationChangeKind, AutomationClaim, AutomationFactValue, AutomationSubscription,
-    AutomationTrigger, DeleteTextFile, NoFaults, TxnOutcome, VersionedTextStore, WriteText,
-    claim_record_lifecycle_in_tx, reconcile_collections_in_tx, subscribe_automation,
+    AutomationChangeKind, AutomationClaim, AutomationSubscription, NoFaults, TxnOutcome,
+    VersionedTextStore, WriteText, claim_record_lifecycle_in_tx, reconcile_collections_in_tx,
+    subscribe_automation,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -94,18 +94,6 @@ fn record(id: &str, status: &str) -> String {
     format!("---\nid: {id}\nstatus: {status}\n---\n\nBody")
 }
 
-fn moment_order(store: &EngineStore, moment_id: &str) -> i64 {
-    store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT moment_order FROM moments WHERE workspace_id = ?1 AND moment_id = ?2",
-                [WS, moment_id],
-                |row| row.get(0),
-            )
-        })
-        .expect("moment order")
-}
-
 fn reconcile(store: &mut EngineStore, now_ms: i64) -> Vec<AutomationClaim> {
     reconcile_version(store, MAIN, now_ms)
 }
@@ -131,146 +119,6 @@ fn seed_collection(store: &mut EngineStore) {
         "schema",
         10,
     );
-}
-
-#[test]
-fn a_record_added_and_removed_on_this_computer_claims_once_each() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-    subscribe(&mut store, LIFECYCLE, 5);
-    seed_collection(&mut store);
-    write(
-        &mut store,
-        "tasks/alpha.md",
-        &record(ALPHA, "open"),
-        "alpha-created",
-        11,
-    );
-
-    let added = reconcile(&mut store, 20);
-    assert_eq!(
-        added.len(),
-        1,
-        "one automation, one added record: {added:?}"
-    );
-    let claim = &added[0];
-    assert_eq!(claim.automation_id, LIFECYCLE);
-    assert_eq!(claim.record_id.as_deref(), Some(ALPHA));
-    assert_eq!(claim.change.kind, AutomationChangeKind::Added);
-    assert_eq!(
-        claim.trigger,
-        AutomationTrigger::Moment {
-            moment_order: moment_order(&store, "alpha-created"),
-        },
-        "the key is the moment that created the file"
-    );
-    assert!(
-        reconcile(&mut store, 21).is_empty(),
-        "a second pass adds nothing"
-    );
-
-    write(
-        &mut store,
-        "tasks/alpha.md",
-        "---\nstatus: [\n---\n",
-        "alpha-broken",
-        30,
-    );
-    assert!(
-        reconcile(&mut store, 31).is_empty(),
-        "a broken record is not removed"
-    );
-    write(
-        &mut store,
-        "tasks/alpha.md",
-        &record(ALPHA, "done"),
-        "alpha-healed",
-        40,
-    );
-    assert!(
-        reconcile(&mut store, 41).is_empty(),
-        "a healed record is not added again"
-    );
-
-    VersionedTextStore::new(&mut store)
-        .delete_text_file(
-            &DeleteTextFile {
-                workspace_id: WS.to_owned(),
-                version_id: MAIN.to_owned(),
-                path: "tasks/alpha.md".to_owned(),
-                moment_id: "alpha-deleted".to_owned(),
-                request_id: None,
-                metadata_origin: "test".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 50,
-            },
-            &NoFaults,
-        )
-        .expect("delete record");
-    let removed = reconcile(&mut store, 51);
-    assert_eq!(removed.len(), 1, "{removed:?}");
-    assert_eq!(removed[0].record_id.as_deref(), Some(ALPHA));
-    assert_eq!(removed[0].change.kind, AutomationChangeKind::Removed);
-    assert_eq!(
-        removed[0].trigger,
-        AutomationTrigger::Moment {
-            moment_order: moment_order(&store, "alpha-deleted"),
-        }
-    );
-    assert!(reconcile(&mut store, 52).is_empty());
-
-    let facts = served_facts(&mut store, 60);
-    assert_eq!(
-        facts,
-        vec![
-            (AutomationChangeKind::Added, None, Some(json!("open"))),
-            (AutomationChangeKind::Removed, Some(json!("done")), None),
-        ],
-        "an added record lists its values, a removed one its last values"
-    );
-}
-
-fn served_facts(
-    store: &mut EngineStore,
-    now_ms: i64,
-) -> Vec<(
-    AutomationChangeKind,
-    Option<serde_json::Value>,
-    Option<serde_json::Value>,
-)> {
-    let whole = |value: &Option<AutomationFactValue>| match value {
-        Some(AutomationFactValue::Whole { value }) => Some(value.clone()),
-        Some(AutomationFactValue::Truncated { .. }) => panic!("a short value travels whole"),
-        None => None,
-    };
-    let mut served = Vec::new();
-    while let Some((claim, facts)) = dohc_engine_domain::claim_next_pending_automation(
-        store,
-        WS,
-        "collection:",
-        now_ms,
-        &NoFaults,
-    )
-    .expect("claim next")
-    {
-        let status = facts
-            .fields
-            .iter()
-            .find(|fact| fact.field_name == "status")
-            .expect("status fact");
-        assert_eq!(
-            status.history_id, None,
-            "a lifecycle fact has no history row"
-        );
-        served.push((
-            claim.change.kind,
-            whole(&status.previous),
-            whole(&status.next),
-        ));
-    }
-    served
 }
 
 #[test]

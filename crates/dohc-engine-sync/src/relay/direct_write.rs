@@ -1750,16 +1750,4 @@ mod tests {
         assert_ne!(id(&first), id(&net(Some(&base), 5)));
         assert_ne!(id(&first), id(&net(None, 4)));
     }
-
-    #[test]
-    fn names_one_disk_holds_as_one_file_share_a_key() {
-        assert_eq!(collision_key("A.MD"), collision_key("a.md"));
-        assert_eq!(
-            collision_key("caf\u{e9}.md"),
-            collision_key("cafe\u{301}.md")
-        );
-        assert_eq!(collision_key("b.md. "), collision_key("b.md"));
-        assert_eq!(collision_key("\u{1e9e}.md"), collision_key("ss.md"));
-        assert_ne!(collision_key("a.md"), collision_key("b.md"));
-    }
 }

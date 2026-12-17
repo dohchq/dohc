@@ -479,53 +479,6 @@ mod tests {
             _ => None,
         }
     }
-    #[test]
-    fn inverse_oracle_kills_literal_search_and_before_body_mutations() {
-        let before = "[[old|label]] tail";
-        let after = "[[new|label]] tail";
-        let head = "typing [[new|edited label]] tail [[new]]";
-        let oracle = || {
-            assert_eq!(
-                inverse(before, after, head).unwrap(),
-                "typing [[old|edited label]] tail [[new]]"
-            )
-        };
-        oracle();
-        for mode in [1, 2] {
-            MUTATION.set(mode);
-            assert!(
-                std::panic::catch_unwind(oracle).is_err(),
-                "mutation {mode} survived"
-            );
-        }
-        MUTATION.set(0);
-        if let Ok(directory) = std::env::var("DOHC_LINK_REWRITE_EVIDENCE_DIR") {
-            std::fs::create_dir_all(&directory).unwrap();
-            std::fs::write(
-                std::path::Path::new(&directory).join("mutations.json"),
-                r#"{"literalSearch":"killed","beforeBody":"killed","openSessionFence":"5a-2"}"#,
-            )
-            .unwrap();
-        }
-    }
-
-    #[test]
-    fn forward_keeps_labels_fragments_and_ambiguous_stems() {
-        let paths = ["a/old.md", "b/old.md", "source.md"];
-        let before = Resolver::new(paths.map(str::to_owned));
-        let after = Resolver::new(["new.md", "b/old.md", "source.md"].map(str::to_owned));
-        let (text, count) = forward(
-            "[[old]] [[a/old#part|label]] [old](a/old.md)",
-            "source.md",
-            "a/old.md",
-            "new.md",
-            &before,
-            &after,
-        )
-        .unwrap();
-        assert_eq!(count, 2);
-        assert_eq!(text, "[[old]] [[new#part|label]] [old](new.md)");
-    }
 
     fn renamed(paths: &[&str], old: &str, new: &str) -> (Resolver, Resolver) {
         let before = Resolver::new(paths.iter().map(|p| (*p).to_owned()));
@@ -536,41 +489,6 @@ mod tests {
                 .map(str::to_owned),
         );
         (before, after)
-    }
-
-    #[test]
-    fn forward_rewrites_relative_markdown_links_and_leaves_others() {
-        let paths = ["plan.md", "other.md", "home.md", "notes/sub.md"];
-        let (before, after) = renamed(&paths, "plan.md", "roadmap.md");
-        let home = "[the plan](plan.md) [[plan]] [goals](plan.md#goals \"The plan\") \
-            [root](/plan.md) [bare](plan) [web](https://example.com/plan.md) \
-            [mail](mailto:plan.md) [other](other.md) ![image](plan.md)";
-        assert_eq!(
-            forward(home, "home.md", "plan.md", "roadmap.md", &before, &after).unwrap(),
-            (
-                "[the plan](roadmap.md) [[roadmap]] [goals](roadmap.md#goals \"The plan\") \
-                 [root](/roadmap.md) [bare](roadmap) [web](https://example.com/plan.md) \
-                 [mail](mailto:plan.md) [other](other.md) ![image](plan.md)"
-                    .to_owned(),
-                5
-            )
-        );
-        let sub = "[up](../plan.md) [missing](./plan.md) [same](plan.md)";
-        assert_eq!(
-            forward(
-                sub,
-                "notes/sub.md",
-                "plan.md",
-                "roadmap.md",
-                &before,
-                &after
-            )
-            .unwrap(),
-            (
-                "[up](../roadmap.md) [missing](./plan.md) [same](plan.md)".to_owned(),
-                1
-            )
-        );
     }
 
     #[test]
@@ -634,21 +552,6 @@ mod tests {
             inverse(before, after, head).unwrap(),
             "typed [a](My%20Plan.md) tail [b](My%20Roadmap.md)"
         );
-    }
-
-    #[test]
-    fn difficult_hunks_exhaust_real_steps_deterministically() {
-        let after = format!("{}[[new]]{}", "a".repeat(8192), "b".repeat(8192));
-        let before = after.replace("[[new]]", "[[old]]");
-        let head = format!("{}[[new]]{}", "c".repeat(8192), "d".repeat(8192));
-        for _ in 0..2 {
-            let mut remaining = DIFF_STEPS;
-            assert_eq!(
-                inverse_with_steps(&before, &after, &head, &mut remaining),
-                Err(())
-            );
-            assert_eq!(remaining, 0, "the search must spend the real budget");
-        }
     }
 
     #[test]

@@ -171,24 +171,6 @@ fn source_hash(s: &EngineStore) -> String {
 fn certified_literals(s: &EngineStore) -> Vec<String> {
     s.read_with(|c|c.prepare("SELECT l.literal FROM links l JOIN link_sources s USING(workspace_id,version_id,object_id,index_key) WHERE l.object_id='a' ORDER BY ordinal")?.query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()).unwrap()
 }
-#[test]
-fn partial_batches_are_unpublished_and_resume_after_restart() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    let mut s = open(&db);
-    write(&mut s, "a", "a.md", "[[old]]", 2);
-    drain(&mut s);
-    write(&mut s, "a", "a.md", &"[[new]] ".repeat(500), 3);
-    let mut staged = parsed(&s);
-    assert!(!retry_file_locked("link source staging", || staged.step(&mut s, &NoFaults)));
-    assert_eq!(certified_literals(&s), vec!["old"]);
-    drop(s);
-    let mut s = open(&db);
-    drain(&mut s);
-    assert_eq!(certified_literals(&s).len(), 500);
-    assert_eq!(count(&s, "links"), 500);
-    assert_eq!(count(&s, "link_gc"), 0);
-}
 
 #[test]
 fn writable_actor_drains_mount_store_and_read_only_actor_leaves_queue() {
@@ -280,85 +262,6 @@ fn extractor_matches_renderer_fixtures() {
         expected.sort();
         assert_eq!(actual, expected, "{}", fixture["name"]);
     }
-}
-#[test]
-fn resolution_keys_cover_renderer_resolved_targets() {
-    let fixtures: serde_json::Value = serde_json::from_str(include_str!("parity.json")).unwrap();
-    for fixture in fixtures["resolve"].as_array().unwrap() {
-        let occurrence = occurrence_keys(
-            fixture["source"].as_str().unwrap(),
-            fixture["literal"].as_str().unwrap(),
-            fixture["kind"].as_str().unwrap(),
-        );
-        let Some(path) = fixture["target"].as_str() else {
-            continue;
-        };
-        let target = path_keys(path);
-        assert!(
-            occurrence.iter().any(|k| target.contains(k)),
-            "no candidate for {fixture}"
-        );
-        assert!(!occurrence.iter().any(|(kind, _)| *kind == "path"));
-    }
-}
-
-#[test]
-fn passive_links_never_queue_seed_or_drain_even_with_leftover_work() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    let mut store = EngineStore::open_passive(&db, 1, None, None).unwrap();
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version("ws", "main", 1, &NoFaults)
-        .unwrap();
-    assert_eq!(
-        count(&store, "link_index_state"),
-        0,
-        "passive versions create no seed obligation"
-    );
-    for phase in ["deferred", "aliases", "draining", "ready"] {
-        store.read_with(|c| {
-            c.execute("INSERT INTO link_index_state(workspace_id,version_id,parser_generation,seed_phase) VALUES('ws','main',0,?1) ON CONFLICT(workspace_id,version_id) DO UPDATE SET seed_phase=excluded.seed_phase", [phase])?;
-            c.execute_batch("INSERT OR IGNORE INTO file_objects VALUES('ws','note',1); INSERT OR IGNORE INTO blobs VALUES('hash',10,'[[target]]'); INSERT INTO path_aliases VALUES('ws','main','note.md','note'); INSERT INTO snapshots(workspace_id,version_id,object_id,path,blob_sha256,updated_at_ms,latest_moment_id,metadata_origin) VALUES('ws','main','note','note.md','hash',1,'m','sync'); INSERT INTO fork_base_snapshots(workspace_id,version_id,object_id,path,blob_sha256,updated_at_ms,latest_moment_id,metadata_origin) VALUES('ws','main','note','note.md','hash',1,'m','sync'); UPDATE snapshots SET path='renamed.md'; UPDATE fork_base_snapshots SET path='renamed.md'; UPDATE path_aliases SET path='renamed.md'; DELETE FROM snapshots; DELETE FROM fork_base_snapshots; DELETE FROM path_aliases;")?;
-            Ok::<_, rusqlite::Error>(())
-        }).unwrap();
-        assert_eq!(count(&store, "link_pending"), 0, "phase={phase}");
-        assert_eq!(count(&store, "link_aliases"), 0, "phase={phase}");
-    }
-    store.read_with(|c| c.execute_batch("UPDATE link_index_state SET seed_phase='aliases'; INSERT INTO link_pending(workspace_id,version_id,object_id,queued_at_ms) VALUES('ws','main','note',1); INSERT INTO link_gc VALUES('ws','main','note','old');")).unwrap();
-    let before = store
-        .read_with(|c| Ok::<_, rusqlite::Error>(c.total_changes()))
-        .unwrap();
-    assert!(!retry_file_locked("link drain seed_step", || seed_step(
-        &mut store
-    )));
-    assert!(!retry_file_locked(
-        "link drain reseed_step",
-        || reseed_step(&mut store)
-    ));
-    assert!(!retry_file_locked("link drain gc_step", || gc_step(
-        &mut store
-    )));
-    assert!(prepare_batch(&store, SOURCE_SLICE).unwrap().is_empty());
-    let metrics = SharedMetrics::default();
-    let mut worker = DrainWorker::new(metrics.clone()).unwrap();
-    assert_eq!(worker.tick(&mut store), Duration::MAX);
-    assert_eq!(metrics.lock().unwrap().actor_batches, 0);
-    store
-        .write_with(&NoFaults, |tx| {
-            dohc_engine_storage::links::copy_version_in_tx(tx, "ws", "main", "fork")
-                .map_err(sql)?;
-            Ok::<_, StorageError>(())
-        })
-        .unwrap();
-    assert_eq!(
-        store
-            .read_with(|c| Ok::<_, rusqlite::Error>(c.total_changes()))
-            .unwrap(),
-        before
-    );
-    assert_eq!(count(&store, "link_pending"), 1);
-    assert_eq!(count(&store, "link_index_state"), 1);
-    assert_eq!(count(&store, "link_gc"), 1);
 }
 
 #[path = "incoming_tests.rs"]

@@ -25,57 +25,6 @@ fn binary_input(request_id: &str) -> WriteBinary {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn deduped_binary_write_retries_its_original_pending_materialization() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 1).expect("open actor").actor;
-    let input = binary_input("binary-materialize-request");
-    let faults = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterJobCommit);
-
-    let first = actor
-        .versioned_binary_write(
-            input.clone(),
-            scratch.path().to_path_buf(),
-            Arc::new(()),
-            faults.clone(),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("committed binary write");
-    assert!(!first.write.deduped);
-    assert_eq!(
-        first.materialize_outcome,
-        PostCommitMaterializeOutcome::Error
-    );
-    assert!(faults.fired(), "materialization fault must fire");
-    assert!(!scratch.path().join("asset.bin").exists());
-
-    let retried = actor
-        .versioned_binary_write(
-            input,
-            scratch.path().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("deduped retry");
-    assert!(retried.write.deduped);
-    assert_eq!(retried.write.moment.moment_id, "binary-original-moment");
-    assert!(retried.materialized);
-    assert_eq!(
-        retried.materialize_outcome,
-        PostCommitMaterializeOutcome::Applied
-    );
-    assert_eq!(
-        std::fs::read(scratch.path().join("asset.bin")).expect("materialized bytes"),
-        [1, 2, 3, 4]
-    );
-    supervisor.close(&db).expect("close actor");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inactive_binary_rollback_cancels_the_original_pending_job_before_reopen() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");

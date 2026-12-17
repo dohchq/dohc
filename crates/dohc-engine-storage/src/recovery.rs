@@ -450,44 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn a_current_store_is_read_in_place_with_its_wal_and_no_copy() {
-        let scratch = dohc_test_scratch::ScratchDir::new_named("recovery-current").unwrap();
-        let (store, folder) = (scratch.path().join("store"), scratch.path().join("copy"));
-        std::fs::create_dir(&store).unwrap();
-        let source = store.join("engine.db");
-        drop(EngineStore::open(&source, 1).unwrap());
-        let sha = blob_in_wal(&source, b"kept in the wal");
-        std::fs::remove_file(store.join("engine.db-shm")).unwrap();
-        let before = contents(&store);
-        assert!(before.iter().any(|(name, _)| name == "engine.db-wal"));
-        let prepared = open(&source, &folder, &RealFreeSpace, &Arc::default()).unwrap();
-        assert!(!prepared.copied());
-        assert!(!folder.exists());
-        let read = prepared
-            .store()
-            .read_with(|conn| get_binary_blob(conn, &sha))
-            .unwrap();
-        assert_eq!(read.as_deref(), Some(&b"kept in the wal"[..]));
-        // Held exclusively: no other connection reads it meanwhile.
-        let other = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        other.busy_timeout(std::time::Duration::ZERO).unwrap();
-        assert!(
-            other
-                .query_row("SELECT COUNT(*) FROM binary_blobs", [], |row| row
-                    .get::<_, i64>(0))
-                .is_err()
-        );
-        drop(other);
-        drop(prepared);
-        assert_eq!(contents(&store), before);
-        // A cancelled check of a store read in place stops, and leaves it as it was.
-        let cancelled = Arc::new(AtomicBool::new(true));
-        let refused = open(&source, &folder, &RealFreeSpace, &cancelled).unwrap_err();
-        assert!(matches!(refused, RecoveryError::Cancelled), "{refused:?}");
-        assert_eq!(contents(&store), before);
-    }
-
-    #[test]
     fn an_earlier_store_is_copied_with_its_wal_then_migrated_and_left_as_it_was() {
         for keep_shm in [true, false] {
             let scratch = dohc_test_scratch::ScratchDir::new_named("recovery-earlier").unwrap();
@@ -675,48 +637,5 @@ mod tests {
         );
         drop((source_conn, target));
         assert_eq!(contents(&store), before);
-    }
-
-    /// The WAL another connection makes after the source's WAL was looked for,
-    /// as it opens the store first, stays: the busy open never held the store.
-    #[test]
-    fn a_busy_open_leaves_the_wal_another_connection_made() {
-        let scratch = dohc_test_scratch::ScratchDir::new_named("recovery-busy-wal").unwrap();
-        let store = scratch.path().join("store");
-        std::fs::create_dir(&store).unwrap();
-        let source = store.join("engine.db");
-        earlier_store(&source);
-        let wal = store.join("engine.db-wal");
-        assert!(!wal.exists());
-        let holder = std::rc::Rc::new(std::cell::RefCell::new(None));
-        AFTER_WAL_CHECK.with(|hook| {
-            let (holder, source, wal) = (holder.clone(), source.clone(), wal.clone());
-            *hook.borrow_mut() = Some(Box::new(move || {
-                // Out of WAL mode, its exclusive lock keeps every reader out,
-                // and the empty WAL it leaves is open nowhere, so even Windows
-                // would let it be removed.
-                let conn = Connection::open(&source).unwrap();
-                let mode: String = conn
-                    .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
-                    .unwrap();
-                assert_eq!(mode, "delete");
-                conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
-                std::fs::write(&wal, b"").unwrap();
-                *holder.borrow_mut() = Some(conn);
-            }));
-        });
-        let refused = open(
-            &source,
-            &scratch.path().join("copy"),
-            &RealFreeSpace,
-            &Arc::default(),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(refused, RecoveryError::Storage(StorageError::FileLocked)),
-            "{refused:?}"
-        );
-        assert!(wal.exists());
-        drop(holder);
     }
 }

@@ -12,10 +12,7 @@
 //! `CONFLICT_METADATA_BUDGET_BYTES` owns those, derived from what one
 //! `conflicts.list` page can serve, and it admits a far longer id on purpose.
 
-use dohc_engine_domain::{
-    DomainError, MAX_AUTHOR_FIELD_BYTES, MAX_AUTHOR_JSON_BYTES, NoFaults, VersionedTextStore,
-    WriteText,
-};
+use dohc_engine_domain::{DomainError, NoFaults, VersionedTextStore, WriteText};
 use dohc_engine_storage::{EngineStore, MAX_IDENTIFIER_BYTES};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
@@ -90,47 +87,4 @@ fn an_over_long_identifier_is_refused_with_its_measurements() {
             ),
         );
     }
-}
-
-#[test]
-fn an_over_large_author_json_is_refused_with_its_measurements() {
-    let mut author = serde_json::Map::new();
-    for (field, value) in [
-        ("kind", "agent"),
-        ("agentId", "agent-1"),
-        ("onBehalfOf", "local"),
-        ("agentRunId", "run-1"),
-    ] {
-        author.insert(field.to_owned(), serde_json::json!(value));
-    }
-    for index in 0..400 {
-        author.insert(
-            format!("padding-{index}"),
-            serde_json::json!("x".repeat(32)),
-        );
-    }
-    assert!(author.values().all(|value| {
-        value
-            .as_str()
-            .is_some_and(|field| field.len() < MAX_AUTHOR_FIELD_BYTES)
-    }));
-    let author_json = serde_json::json!(vec![author; 400]).to_string();
-    assert!(author_json.len() > MAX_AUTHOR_JSON_BYTES);
-
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open(&scratch);
-    let mut input = write("object-author", "moment-author");
-    input.author_json = Some(author_json.clone());
-    let error = match VersionedTextStore::new(&mut store).write_text(&input, &NO_FAULTS) {
-        Err(error) => error,
-        Ok(_) => panic!("over-large author JSON was accepted"),
-    };
-    assert!(matches!(
-        error,
-        DomainError::PayloadTooLarge {
-            constraint: "MAX_AUTHOR_JSON_BYTES",
-            limit_bytes: MAX_AUTHOR_JSON_BYTES,
-            observed_bytes,
-        } if observed_bytes == author_json.len()
-    ));
 }

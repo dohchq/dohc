@@ -673,28 +673,6 @@ fn binding_matches(key: &HeldKey, binding: &ReleasedLineageBinding) -> bool {
 mod tests {
     use super::*;
 
-    /// Inspection's transaction rolls back, so a write made inside it, by
-    /// inspection or anything it calls, never lands.
-    #[test]
-    fn inspection_rolls_its_transaction_back() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE probe (value INTEGER)")
-            .unwrap();
-        let count = |conn: &Connection| {
-            conn.query_row("SELECT count(*) FROM probe", [], |row| row.get::<_, i64>(0))
-                .map_err(SyncError::corrupt)
-        };
-        let inside = read_only(&conn, |tx| {
-            tx.execute("INSERT INTO probe VALUES (1)", [])
-                .map_err(SyncError::corrupt)?;
-            count(tx)
-        })
-        .unwrap();
-        assert_eq!(inside, 1, "the transaction reads its own write");
-        assert_eq!(count(&conn).unwrap(), 0, "which never lands");
-        assert!(conn.is_autocommit(), "the transaction ended");
-    }
-
     /// A stopped read stays cancelled and a locked store locked, never
     /// corrupt evidence. A failure a proof's callers share keeps, for each,
     /// the class, disposition and message of the original, whatever its

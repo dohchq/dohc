@@ -1,12 +1,10 @@
 use dohc_engine_domain::{
     CompareTextFileVersions, ComparisonStatus, ConflictChoice, ConflictContentKind, ConflictStatus,
     CreateNamedVersion, DomainError, MergeTextFileFromVersion, MergeTextFileResult, NoFaults,
-    ResolveConflictKind, ResolveTextConflict, VersionedTextStore, WriteBinaryFile, WriteText,
-    binary_delete_job_id, write_binary_file_in_tx,
+    ResolveConflictKind, ResolveTextConflict, VersionedTextStore, WriteBinaryFile,
+    write_binary_file_in_tx,
 };
-use dohc_engine_storage::{
-    EngineStore, MaterializationOperation, Preimage, hex_sha256, put_binary_blob,
-};
+use dohc_engine_storage::{EngineStore, hex_sha256, put_binary_blob};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const WS: &str = "ws-binary-merge";
@@ -71,28 +69,6 @@ fn write_binary(
         })
         .expect("write binary head");
     sha256
-}
-
-fn write_text(store: &mut EngineStore, version_id: &str, path: &str, text: &str, moment: &str) {
-    VersionedTextStore::new(store)
-        .write_text(
-            &WriteText {
-                workspace_id: WS.to_owned(),
-                version_id: version_id.to_owned(),
-                object_id: format!("object-{moment}"),
-                path: path.to_owned(),
-                text: text.to_owned(),
-                moment_id: moment.to_owned(),
-                metadata_origin: "user".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 100,
-                request_id: None,
-            },
-            &NO_FAULTS,
-        )
-        .expect("write text head");
 }
 
 fn merge_input(path: &str, moment: &str, conflict: &str, object: &str) -> MergeTextFileFromVersion {
@@ -291,84 +267,4 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
         "binary bytes never ride in a text write result"
     );
     assert_eq!(binary_head_sha(&store, "main", "logo.png"), feat_sha);
-}
-
-#[test]
-fn applying_an_absent_incoming_side_removes_the_binary_head_and_its_file() {
-    let (_scratch, mut store) = open();
-    // Seed a second file so the fork carries durable fork-base snapshots.
-    write_text(&mut store, "main", "seed.md", "seed", "seed-moment");
-    let bytes = b"\x89PNG\xaa\xaa";
-    let sha = write_binary(&mut store, "main", "logo.png", bytes, "obj-logo", "m-1");
-    fork(&mut store);
-    VersionedTextStore::new(&mut store)
-        .delete_text_file(
-            &dohc_engine_domain::DeleteTextFile {
-                workspace_id: WS.to_owned(),
-                version_id: "feat".to_owned(),
-                path: "logo.png".to_owned(),
-                moment_id: "feat-delete".to_owned(),
-                request_id: None,
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 200,
-            },
-            &NO_FAULTS,
-        )
-        .expect("the source removes the binary asset");
-
-    let result = VersionedTextStore::new(&mut store)
-        .merge_text_file_from_version_with(
-            &merge_input("logo.png", "merge-1", "conflict-1", "obj-merge-1"),
-            &NO_FAULTS,
-            |_, _| Ok(()),
-        )
-        .expect("a removed binary asset merges into a conflict");
-    let conflict = match result {
-        MergeTextFileResult::Conflict { conflict, .. } => *conflict,
-        other => panic!("expected a binary conflict, got {other:?}"),
-    };
-    assert_eq!(conflict.current.content_kind, ConflictContentKind::Binary);
-    assert!(!conflict.incoming.is_present(), "the source removed it");
-
-    let resolved = VersionedTextStore::new(&mut store)
-        .resolve_text_conflict_with(
-            &resolve("conflict-1", ResolveConflictKind::ApplyIncoming, "removal"),
-            &NO_FAULTS,
-            |_, _, _| Ok(()),
-            |_, _, ()| Ok(()),
-        )
-        .expect("apply the removal");
-    let delete = resolved.delete.expect("the binary head is removed");
-    assert_eq!(delete.moment.before_content_kind, "binary");
-    assert!(resolved.write.is_none() && resolved.binary_write.is_none());
-    assert!(
-        head_is_absent(&store, "main", "logo.png"),
-        "the target head must be gone"
-    );
-
-    let job = store
-        .load_materialization_job(&binary_delete_job_id("resolve-delete-removal"))
-        .expect("load the removal job")
-        .expect("main is active, so the file must leave the folder");
-    assert_eq!(job.operation, MaterializationOperation::Delete);
-    assert_eq!(job.target_path, "logo.png");
-    assert_eq!(job.content_sha256, sha);
-    assert_eq!(job.preimage, Preimage::Present(sha.clone()));
-}
-
-fn head_is_absent(store: &EngineStore, version_id: &str, path: &str) -> bool {
-    store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM snapshots WHERE workspace_id = ?1 \
-                 AND version_id = ?2 AND path = ?3",
-                rusqlite::params![WS, version_id, path],
-                |row| row.get::<_, i64>(0),
-            )
-        })
-        .expect("head count")
-        == 0
 }

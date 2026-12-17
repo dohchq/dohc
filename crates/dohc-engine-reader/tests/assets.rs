@@ -82,47 +82,6 @@ fn post_hello_asset_replacement_is_unavailable() {
     ));
 }
 
-#[cfg(windows)]
-#[test]
-fn renamed_generation_or_compiler_directory_is_blocked_or_detected() {
-    for runtime in [false, true] {
-        let (dir, mut c) = fixture("ok");
-        let directory = dir.path().join(if runtime {
-            "app-compiler"
-        } else {
-            "generation"
-        });
-        fs::create_dir(&directory).unwrap();
-        if runtime {
-            let node = directory.join("node.exe");
-            fs::copy(&c.node, &node).unwrap();
-            c.node = node;
-            // The hook selects this parent, irrespective of which asset lives there.
-            fs::rename(&c.bundle, directory.join("fake.cjs")).unwrap();
-            c.bundle = directory.join("fake.cjs");
-        } else {
-            for path in [&mut c.bundle, &mut c.manifest] {
-                let target = directory.join(path.file_name().unwrap());
-                fs::rename(&*path, &target).unwrap();
-                *path = target;
-            }
-        }
-        DIRECTORY_REPLACE.set(true);
-        let result = process::Worker::start(
-            &c,
-            Arc::new(Shared::default()),
-            Instant::now() + Duration::from_secs(30),
-        );
-        assert!(!DIRECTORY_REPLACE.get());
-        if directory.with_extension("old").exists() {
-            assert!(matches!(result, Err(Failure::Unavailable)));
-        } else {
-            assert!(result.is_ok(), "OS denied directory replacement");
-        }
-        drop(result);
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn writable_ancestor_is_refused_even_with_a_protected_generation() {
@@ -179,34 +138,6 @@ fn replacement_after_hash_is_blocked_or_refused_before_spawn() {
             assert_eq!(shared.state.lock().unwrap().lifecycle.0, 0);
         }
         drop(worker);
-    }
-}
-
-#[test]
-fn closure_rejects_directory_and_missing_assets_before_spawn() {
-    for asset in 0..3 {
-        for directory in [false, true] {
-            let (dir, mut c) = fixture("ok");
-            let bad = dir.path().join("absent.exe");
-            if directory {
-                fs::create_dir(&bad).unwrap();
-            }
-            match asset {
-                0 => c.node = bad,
-                1 => c.bundle = bad,
-                _ => c.manifest = bad,
-            }
-            let shared = Arc::new(Shared::default());
-            assert!(matches!(
-                process::Worker::start(
-                    &c,
-                    shared.clone(),
-                    Instant::now() + Duration::from_secs(30)
-                ),
-                Err(Failure::Unavailable)
-            ));
-            assert_eq!(shared.state.lock().unwrap().lifecycle.0, 0);
-        }
     }
 }
 

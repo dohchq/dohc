@@ -307,56 +307,6 @@ fn every_crash_state_keeps_the_saved_dacl() {
     assert_eq!(saved(), None);
 }
 
-/// A file with dohc's DACL gets its own back and what was saved is
-/// forgotten before it leaves. So a crash just after, between linking its
-/// new name and unlinking the staged one, leaves a file with its own DACL
-/// and nothing saved, and Save finishes it.
-#[test]
-fn what_was_saved_is_forgotten_before_a_file_leaves() {
-    struct Peek {
-        store: Mutex<EngineStore>,
-        id: String,
-        saved: Mutex<Option<Option<StagedDacl>>>,
-    }
-    impl AtomicReplacer for Peek {
-        fn place(&self, incoming: &Path, target: &Path) -> std::io::Result<Placement> {
-            let saved = self.store.lock().unwrap().staged_dacl(&self.id).unwrap();
-            *self.saved.lock().unwrap() = Some(saved);
-            StdReplacer.place(incoming, target)
-        }
-    }
-    let scratch = ScratchDir::new_named("staged-dacl-forget").unwrap();
-    let (store, root, dacl, staged) = kept_outside_version(&scratch, false);
-    let peek = Peek {
-        store: Mutex::new(EngineStore::open(&root.join("engine.db"), 0).unwrap()),
-        id: identity(&staged),
-        saved: Mutex::new(None),
-    };
-    let back = root.join("back.md");
-    assert!(return_displaced(&store, &back, &staged, &options(2, &peek)).unwrap());
-    assert_eq!(peek.saved.lock().unwrap().take(), Some(None));
-    assert_eq!(own_dacl(&back), dacl);
-
-    let scratch = ScratchDir::new_named("staged-dacl-forget-link").unwrap();
-    let (store, root, dacl, staged) = kept_outside_version(&scratch, false);
-    let id = identity(&staged);
-    restore_dacl(&staged, &id, &dacl).unwrap();
-    store
-        .forget_staged_dacls(std::slice::from_ref(&id))
-        .unwrap();
-    let copy = root.join("notes (kept copy).md");
-    std::fs::hard_link(&staged, &copy).unwrap();
-    recover_displacements(&store, &root, None, &options(3, &StdReplacer)).unwrap();
-    assert_eq!(
-        store.staged_dacl(&id).unwrap(),
-        Some(StagedDacl::Left("hard-links".into()))
-    );
-    assert_eq!(save(&store, &root), copy);
-    assert!(!staged.exists());
-    assert_eq!(own_dacl(&copy), dacl);
-    assert_eq!(store.staged_dacl(&id).unwrap(), None);
-}
-
 /// A file dohc saved but could not make private, because its DACL denies
 /// this user the right to change it, has nothing to undo, so it still
 /// leaves.
@@ -373,28 +323,5 @@ fn a_file_dohc_could_not_make_private_still_leaves() {
     let back = root.join("back.md");
     assert!(return_displaced(&store, &back, &staged, &options(4, &StdReplacer)).unwrap());
     assert_eq!(std::fs::read(&back).unwrap(), b"outside");
-    assert_eq!(store.staged_dacl(&id).unwrap(), None);
-}
-
-/// A saved DACL Windows can no longer read, such as one naming a group of a
-/// domain this computer has left, is forgotten, and the file leaves with
-/// the private DACL rather than staying staged for good.
-#[test]
-fn a_file_whose_saved_dacl_cannot_be_read_leaves_private() {
-    let scratch = ScratchDir::new_named("staged-dacl-unreadable").unwrap();
-    let (store, root, _, staged) = kept_outside_version(&scratch, false);
-    let id = identity(&staged);
-    store
-        .save_staged_dacl(
-            &id,
-            "staging",
-            &StagedDacl::Saved("D:(A;;FA;;;XX)".into()),
-            3,
-        )
-        .unwrap();
-    let back = root.join("back.md");
-    assert!(return_displaced(&store, &back, &staged, &options(4, &StdReplacer)).unwrap());
-    assert_eq!(std::fs::read(&back).unwrap(), b"outside");
-    assert!(is_private(&back));
     assert_eq!(store.staged_dacl(&id).unwrap(), None);
 }

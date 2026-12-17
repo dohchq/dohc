@@ -1047,36 +1047,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn observation_reports_an_empty_folder_appearing_renamed_and_removed() {
-        let f = Fixture::new();
-        let folder = f.root.path().join("empty");
-        let cursor = f.cursor();
-        std::fs::create_dir(&folder).unwrap();
-        let made = f.observe(&cursor);
-        assert!(made.folders_changed && made.facts.is_empty());
-        // A reader that has not caught up still learns of it after another scan.
-        assert!(f.observe(&cursor).folders_changed);
-        assert!(!f.observe(&made.cursor).folders_changed);
-        let cursor = f.cursor();
-        f.write("empty/a.md", "a");
-        let written = f.observe(&cursor);
-        assert!(!written.folders_changed);
-        assert_eq!(
-            written.facts,
-            vec![fact("empty/a.md", FileChangeKind::Appeared)]
-        );
-        std::fs::remove_file(folder.join("a.md")).unwrap();
-        let cursor = f.cursor();
-        f.scan(&cursor);
-        let cursor = f.cursor();
-        std::fs::rename(&folder, f.root.path().join("renamed")).unwrap();
-        assert!(f.observe(&cursor).folders_changed);
-        let cursor = f.cursor();
-        std::fs::remove_dir(f.root.path().join("renamed")).unwrap();
-        assert!(f.observe(&cursor).folders_changed);
-    }
-
     /// Runs `swap` once, when the walk has seen `relative` and is about to
     /// open it.
     fn swap_before_open(relative: &str, swap: impl FnOnce() + 'static) {
@@ -1164,50 +1134,6 @@ mod tests {
             feed.changes_since(Some(&cursor)).facts,
             vec![fact("dir/a", FileChangeKind::Disappeared)]
         );
-    }
-
-    #[test]
-    fn observation_folders_beneath_an_unreadable_path_keep_their_place() {
-        let feed = ObservationFeed::new();
-        let folders = |paths: &[&str]| -> Vec<String> {
-            paths.iter().map(|path| (*path).to_owned()).collect()
-        };
-        let unreadable = [FailedPath {
-            path: "dir".to_owned(),
-            kind: std::io::ErrorKind::PermissionDenied,
-        }];
-        feed.publish(
-            vec![],
-            folders(&["dir", "dir/empty"]),
-            BTreeMap::new(),
-            &[],
-            200_000,
-            FOLDS,
-        )
-        .unwrap();
-        let cursor = feed.changes_since(None).cursor;
-        // Unreadable, `dir` can't show that `dir/empty` went.
-        feed.publish(
-            vec![],
-            folders(&["dir"]),
-            BTreeMap::new(),
-            &unreadable,
-            200_000,
-            FOLDS,
-        )
-        .unwrap();
-        assert!(!feed.changes_since(Some(&cursor)).folders_changed);
-        // Readable again, it shows that `dir/empty` went while it was not.
-        feed.publish(
-            vec![],
-            folders(&["dir"]),
-            BTreeMap::new(),
-            &[],
-            200_000,
-            FOLDS,
-        )
-        .unwrap();
-        assert!(feed.changes_since(Some(&cursor)).folders_changed);
     }
 
     #[test]

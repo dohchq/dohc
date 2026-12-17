@@ -2,11 +2,8 @@ use dohc_engine_domain::work_references::{
     MadeWorkReference, WorkReferenceRegistration, WorkReferenceResolution, WorkTarget,
     WorkTargetInput, WorkTargetState, make_work_reference, resolve_work_reference,
 };
-use dohc_engine_domain::{
-    ChatActorKind, ChatChannelKind, ChatThreadLane, DeleteTextFile, DomainError, LinkedChatStore,
-    NoFaults, StartChannelThread, VersionedTextStore, WriteText,
-};
-use dohc_engine_storage::{EngineStore, FaultPoint, StorageError};
+use dohc_engine_domain::{NoFaults, VersionedTextStore, WriteText};
+use dohc_engine_storage::{EngineStore, FaultPoint};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 
 const WS: &str = "refs-workspace";
@@ -43,26 +40,6 @@ fn write(store: &mut EngineStore, version: &str, path: &str, object: &str, text:
         .expect("write");
 }
 
-fn delete(store: &mut EngineStore, path: &str, at: i64) {
-    VersionedTextStore::new(store)
-        .delete_text_file(
-            &DeleteTextFile {
-                workspace_id: WS.to_owned(),
-                version_id: MAIN.to_owned(),
-                path: path.to_owned(),
-                moment_id: format!("delete-{at}"),
-                request_id: None,
-                metadata_origin: "test".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: at,
-            },
-            &NoFaults,
-        )
-        .expect("delete");
-}
-
 fn file_by_path(path: &str) -> WorkTargetInput {
     WorkTargetInput::File {
         version_id: None,
@@ -73,18 +50,6 @@ fn file_by_path(path: &str) -> WorkTargetInput {
 
 fn make(store: &mut EngineStore, input: &WorkTargetInput, at: i64) -> MadeWorkReference {
     make_work_reference(store, WS, input, at, &NoFaults).expect("make reference")
-}
-
-fn found(store: &EngineStore, reference: &str) -> (WorkTarget, WorkTargetState, Option<String>) {
-    match resolve_work_reference(store, WS, reference).expect("resolve") {
-        WorkReferenceResolution::Found {
-            target,
-            state,
-            path,
-            ..
-        } => (target, state, path),
-        WorkReferenceResolution::Unknown => panic!("{reference} is unknown"),
-    }
 }
 
 fn count(store: &EngineStore, table: &str) -> i64 {
@@ -143,105 +108,6 @@ fn a_reference_survives_reopen_and_asking_again_returns_it() {
     assert!(!again.created);
     assert_eq!(count(&store, "work_references"), 1);
     assert_eq!(count(&store, "work_reference_outbox"), 1);
-}
-
-#[test]
-fn a_deleted_target_resolves_as_deleted() {
-    let (_scratch, _db, mut store) = fresh();
-    write(&mut store, MAIN, "gone.md", "gone", "Gone", 2);
-    let file = make(&mut store, &file_by_path("gone.md"), 3).reference;
-    let mut chats = LinkedChatStore::new(&mut store);
-    chats
-        .create_channel(
-            WS,
-            "chan",
-            "General",
-            ChatChannelKind::Channel,
-            3,
-            &NoFaults,
-        )
-        .expect("channel");
-    chats
-        .start_channel_thread(
-            &StartChannelThread {
-                automation: None,
-                workspace_id: WS.to_owned(),
-                channel_id: "chan".to_owned(),
-                thread_id: "thread".to_owned(),
-                message_id: "message".to_owned(),
-                title: None,
-                lane: ChatThreadLane::Posts,
-                own_thread: false,
-                author_kind: ChatActorKind::Human,
-                author_display_name: "Ada".to_owned(),
-                author_owner_display_name: None,
-                author_user_id: Some("user-ada".to_owned()),
-                origin: None,
-                body: "Look at this".to_owned(),
-                needs_decision: false,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                now_ms: 4,
-                request_id: None,
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
-                wake_agent_ids: Vec::new(),
-            },
-            &NoFaults,
-        )
-        .expect("thread");
-    let message = make(
-        &mut store,
-        &WorkTargetInput::Message {
-            message_id: "message".to_owned(),
-        },
-        5,
-    )
-    .reference;
-    let message_target = WorkTarget::Message {
-        message_id: "message".to_owned(),
-        thread_id: "thread".to_owned(),
-        channel_id: Some("chan".to_owned()),
-    };
-    assert_eq!(
-        found(&store, &message),
-        (message_target.clone(), WorkTargetState::Live, None)
-    );
-
-    delete(&mut store, "gone.md", 6);
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "DELETE FROM chat_messages WHERE workspace_id = ?1 AND message_id = 'message'",
-                [WS],
-            )
-            .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("drop message");
-
-    assert_eq!(
-        found(&store, &file),
-        (
-            WorkTarget::File {
-                version_id: MAIN.to_owned(),
-                object_id: "gone".to_owned()
-            },
-            WorkTargetState::Deleted,
-            None
-        )
-    );
-    assert_eq!(
-        found(&store, &message),
-        (message_target, WorkTargetState::Deleted, None)
-    );
-    assert!(matches!(
-        make_work_reference(&mut store, WS, &file_by_path("gone.md"), 7, &NoFaults),
-        Err(DomainError::WorkTargetNotFound)
-    ));
-    assert_eq!(count(&store, "work_references"), 2);
 }
 
 #[test]

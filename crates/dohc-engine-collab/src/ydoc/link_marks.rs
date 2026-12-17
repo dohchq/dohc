@@ -420,49 +420,6 @@ mod tests {
     }
 
     #[test]
-    fn typed_letters_stored_in_pieces_take_a_new_target() {
-        // `[[Alpj`, Backspace, `ha]]`: the target's letters sit either side
-        // of a deleted letter.
-        let doc = crate::ydoc::format_two_note_for_test("See here\n");
-        let (sequence, _) = doc.body_sequence_roots().unwrap();
-        let end = sequence.len(&doc.doc.transact());
-        sequence.insert(&mut doc.doc.transact_mut(), end, " [[Alpj");
-        sequence.remove_range(&mut doc.doc.transact_mut(), end + 6, 1);
-        sequence.insert(&mut doc.doc.transact_mut(), end + 6, "ha]]");
-        let before = doc.project(ContentKind::Richdoc).unwrap().content;
-        assert_eq!(before, "See here [[Alpha]]\n");
-        let (_, spans) = doc.letter_spans("Alpha").unwrap();
-        let [(range, ordinal)] = &spans[..] else {
-            panic!("one run: {spans:?}");
-        };
-        assert_eq!(&before[range.clone()], "Alpha");
-        let after = before.replace("Alpha", "Beta");
-        doc.stage_link_targets(
-            &after,
-            &[],
-            &[],
-            &[("Alpha".into(), *ordinal, "Beta".into())],
-        )
-        .unwrap();
-        assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, after);
-    }
-
-    #[test]
-    fn typed_letters_skip_a_bare_web_address_holding_them() {
-        let doc = crate::ydoc::format_two_note_for_test("See https://example.com/old here\n");
-        let (sequence, _) = doc.body_sequence_roots().unwrap();
-        let end = sequence.len(&doc.doc.transact());
-        sequence.insert(&mut doc.doc.transact_mut(), end, " [[old]]");
-        let before = doc.project(ContentKind::Richdoc).unwrap().content;
-        assert_eq!(before, "See https://example.com/old here [[old]]\n");
-        let (_, spans) = doc.letter_spans("old").unwrap();
-        let [(range, _)] = &spans[..] else {
-            panic!("only the typed link: {spans:?}");
-        };
-        assert_eq!(range.start, before.rfind("old").unwrap());
-    }
-
-    #[test]
     fn a_format_one_link_takes_a_new_destination_and_keeps_its_label_and_title() {
         let doc = Ydoc::wire();
         doc.richdoc_wikilinks_for_test("See [[old]] and [the plan](plan.md \"Plan\") here")

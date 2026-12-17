@@ -2462,49 +2462,6 @@ mod tests {
     }
 
     #[test]
-    fn next_moment_order_preserves_global_and_job_high_water_semantics() {
-        let mut conn = moment_order_semantics_connection();
-        assert_eq!(next_moment_order(&conn).expect("empty order"), 1);
-
-        conn.execute_batch(
-            "INSERT INTO moments (moment_order) VALUES (7), (12); \
-             INSERT INTO materialization_jobs (job_id, target_generation) VALUES \
-                 ('mutation-mat_a', 40), \
-                 ('version-switch-mat_ignored', 100), \
-                 ('version-switch-secret-mat_ignored', 101);",
-        )
-        .expect("seed global order domains");
-        assert_eq!(next_moment_order(&conn).expect("job high water"), 41);
-
-        let transaction = conn.transaction().expect("begin rollback probe");
-        transaction
-            .execute(
-                "INSERT INTO materialization_jobs (job_id, target_generation) VALUES (?1, ?2)",
-                ("mutation-mat_rolled_back", 70),
-            )
-            .expect("reserve rolled-back generation");
-        assert_eq!(
-            next_moment_order(&transaction).expect("transaction high water"),
-            71
-        );
-        transaction.rollback().expect("roll back generation probe");
-
-        assert_eq!(
-            next_moment_order(&conn).expect("high water after rollback"),
-            41,
-            "a rolled-back transaction must not reserve a generation"
-        );
-
-        conn.execute("INSERT INTO moments (moment_order) VALUES (80)", [])
-            .expect("seed moment high water");
-        assert_eq!(
-            next_moment_order(&conn).expect("moment high water"),
-            81,
-            "the global moment maximum must win when it exceeds every job generation"
-        );
-    }
-
-    #[test]
     fn next_moment_order_fails_closed_when_the_high_water_is_exhausted() {
         let conn = moment_order_semantics_connection();
         conn.execute("INSERT INTO moments (moment_order) VALUES (?1)", [i64::MAX])

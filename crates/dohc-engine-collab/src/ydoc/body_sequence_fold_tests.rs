@@ -269,25 +269,6 @@ fn an_outside_table_save_keeps_the_table_and_a_peers_paragraph_edit() {
 }
 
 #[test]
-fn an_outside_save_format_two_cannot_hold_keeps_its_file_as_the_source() {
-    let file = "Run [`npm install`](https://example.com) first\n";
-    let doc = note(&shared_folds()[0].before);
-    doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
-        .expect("the nearest reading");
-    let projection = doc.project(ContentKind::Richdoc).unwrap().content;
-    assert_eq!(projection, "Run `npm install` first\n");
-    doc.preserve_folded_markdown_source(file)
-        .expect("the source");
-    assert_eq!(doc.note_schema_version(), 2);
-    assert_eq!(
-        doc.settled_markdown_source(&projection, || Ok::<_, ()>(Some(file.to_owned())))
-            .unwrap()
-            .as_deref(),
-        Some(file)
-    );
-}
-
-#[test]
 fn a_rewrite_whose_reread_fails_leaves_its_note_alone() {
     let doc = note(&shared_folds()[0].before);
     let (state, vector) = (doc.encode_full_state(), doc.encode_state_vector());

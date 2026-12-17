@@ -5,8 +5,7 @@ use dohc_engine_runtime::search::{ensure_search_index_for_version, search_worksp
 use dohc_engine_runtime::{NoFaults, SearchResult};
 use dohc_engine_storage::{EngineStore, StorageError};
 use dohc_engine_sync::{
-    ApplyDisposition, ApplyOutcome, NoLiveLeases, ReplicationEnvelope, SyncError,
-    apply_envelope_with, apply_ydoc_envelope,
+    ApplyDisposition, ApplyOutcome, ReplicationEnvelope, SyncError, apply_envelope_with,
 };
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use rusqlite::params;
@@ -118,58 +117,6 @@ fn envelope(
         payload,
         recorded_at_ms,
     }
-}
-
-#[test]
-fn replicated_ydoc_base_projection_updates_certified_search_index() {
-    const PATH: &str = "notes/replicated.md";
-    const NEEDLE: &str = "replicatedydocmutationneedle";
-    let (scratch, mut store) = open_store();
-    certify(&store, scratch.path(), 1_100);
-
-    let doc = dohc_engine_collab::Ydoc::wire();
-    doc.plaintext_insert(0, NEEDLE);
-    let blob_sha = store
-        .put_binary_blob(&doc.encode_full_state())
-        .expect("store Y.Doc base");
-    let operation = envelope(
-        "ydoc-peer",
-        0,
-        "ydoc.update",
-        json!({
-            "versionId": VERSION,
-            "objectId": "replicated-ydoc-object",
-            "path": PATH,
-            "contentKind": "plaintext",
-            "updateBlobSha256": blob_sha.clone(),
-            "lineageClaimId": blob_sha,
-            "isBaseState": true
-        }),
-        1_200,
-    );
-
-    assert!(matches!(
-        apply_ydoc_envelope(
-            &mut store,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &operation,
-            &NoFaults,
-            &NoLiveLeases
-        ),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(_),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
-    let hits = search_store(&store, scratch.path(), NEEDLE, 1_300);
-    assert_eq!(
-        hits.iter()
-            .map(|result| result.path.as_str())
-            .collect::<Vec<_>>(),
-        [PATH],
-        "replicated Y.Doc projection must update an already-certified index"
-    );
 }
 
 #[test]

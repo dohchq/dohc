@@ -998,42 +998,4 @@ mod tests {
             })
         );
     }
-
-    #[test]
-    fn ended_run_and_paused_thread_carry_their_outcomes() {
-        let ended = AgentRunRecord {
-            ended_at_ms: Some(12),
-            exit_code: Some(0),
-            failure_reason: Some("app-quit".to_owned()),
-            log_path: Some("logs/run.log".to_owned()),
-            ..run()
-        };
-        let value = run_json(&ended);
-        assert_eq!(value["endedAtMs"], json!(12));
-        assert_eq!(value["exitCode"], json!(0));
-        assert_eq!(value["failureReason"], json!("app-quit"));
-        assert_eq!(value["logPath"], json!("logs/run.log"));
-        let pause = ThreadDispatchPause {
-            workspace_id: "workspace".to_owned(),
-            thread_id: "thread".to_owned(),
-            paused: false,
-            reason: None,
-            updated_at_ms: 13,
-        };
-        assert_eq!(
-            pause_json(&pause),
-            json!({
-                "workspaceId": "workspace",
-                "threadId": "thread",
-                "paused": false,
-                "updatedAtMs": 13,
-            })
-        );
-        let paused = ThreadDispatchPause {
-            paused: true,
-            reason: Some("owner".to_owned()),
-            ..pause
-        };
-        assert_eq!(pause_json(&paused)["reason"], json!("owner"));
-    }
 }

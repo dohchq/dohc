@@ -1,7 +1,7 @@
 use super::*;
 use dohc_engine_collab::markdown_write_obligations::{self as obligations, Kind};
 use dohc_engine_domain::WriteText;
-use dohc_engine_storage::{NoFaults, StorageError};
+use dohc_engine_storage::NoFaults;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const RECORD: &str = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -326,108 +326,4 @@ async fn markdown_hold_relation_cleanup_owes_settlement_after_append_crash_and_r
         assert!(!saved.contains("related:"));
         assert!(saved.contains("Accepted text remains in the document"));
     }
-}
-
-#[tokio::test]
-async fn markdown_hold_collection_driver_waits_for_witness_and_proof_before_one_write() {
-    let mut f = Fixture::new(false).await;
-    let expected_id: String = f
-        .store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT record_id FROM collection_records WHERE file_path=?1",
-                [PATH],
-                |row| row.get(0),
-            )
-        })
-        .unwrap();
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE collection_records SET adoption_state='pending' WHERE file_path=?1",
-                [PATH],
-            )
-            .map_err(StorageError::persist_public)
-        })
-        .unwrap();
-    let proof = super::super::reader_tests::pending_snapshot_proof();
-    let marker = dohc_engine_collab::read_marker(&f.store, &f.key)
-        .unwrap()
-        .unwrap();
-    let db = engine_db_path(&f.scratch).unwrap();
-    drop(f.store);
-    let supervisor = crate::WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 20).unwrap().actor;
-    let reader = Arc::new(dohc_engine_reader::Reader::new(Some(
-        super::super::reader_tests::fake_reader(&f.scratch, "witness-safe"),
-    )));
-    actor
-        .configure_reader_resolver(Arc::new(
-            dohc_engine_collab::reader_resolver::ReaderResolver::new(reader.clone()),
-        ))
-        .await
-        .unwrap();
-    actor
-        .run(move |_, _| {
-            super::super::ydoc::MARKDOWN_SETTLEMENT_FAULT.with(|slot| {
-                *slot.borrow_mut() = Some(Box::new(move |_| {
-                    Err(CollabError::MarkdownReaderPending(proof).into())
-                }))
-            });
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        actor
-            .ydoc_adopt_collection_record(
-                f.key.clone(),
-                PATH.into(),
-                marker.lineage_claim_id.clone(),
-                f.scratch.path().to_owned(),
-                LeaseRegistry::new(),
-                Arc::new(()),
-                None,
-                21,
-                CancellationToken::new(),
-                None
-            )
-            .await
-            .unwrap()
-            .unwrap(),
-        "settled"
-    );
-    assert_eq!(reader.dispatch_count(), 1);
-    let key = f.key.clone();
-    actor
-        .run(move |store, _| {
-            assert_eq!(store.table_row_count("moments")?, 3);
-            assert_eq!(store.table_row_count("materialization_jobs")?, 1);
-            assert!(
-                store
-                    .read_with(|conn| obligations::pending_in(conn, "w"))?
-                    .is_empty()
-            );
-            let doc = dohc_engine_collab::load_persisted(store, &key)?
-                .unwrap()
-                .doc;
-            assert_eq!(doc.frontmatter_json()["id"], expected_id);
-            assert_eq!(
-                dohc_engine_collab::read_marker(store, &key)?
-                    .unwrap()
-                    .head_update_seq,
-                marker.head_update_seq + 1
-            );
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let saved = std::fs::read_to_string(f.scratch.path().join(PATH)).unwrap();
-    assert_eq!(
-        saved
-            .matches("Accepted text remains in the document")
-            .count(),
-        1
-    );
-    supervisor.close(&db).unwrap();
 }

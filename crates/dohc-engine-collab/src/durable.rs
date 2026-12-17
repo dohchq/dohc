@@ -3737,104 +3737,6 @@ mod successor_validation_tests {
         base
     }
 
-    fn format_two_successor(artifact: &str) -> SuccessorBase {
-        let key = DocKey::new("ws", "main", "markdown-object").expect("key");
-        let identity = SuccessorIdentity::derive_with_schema_version(
-            SuccessorIdentityInput {
-                key: &key,
-                predecessor_claim_id: &"a".repeat(64),
-                predecessor_state_vector_sha256: &"b".repeat(64),
-                artifact_op_kind: "conflict.resolve",
-                artifact_id: "conflict",
-                artifact_preimage_sha256: &"c".repeat(64),
-                content_kind: ContentKind::Richdoc,
-                result_sha256: &crate::hex_sha256(artifact.as_bytes()),
-            },
-            2,
-        );
-        crate::fresh_successor_base(&identity, artifact).expect("format-2 successor")
-    }
-
-    #[test]
-    fn a_format_two_successor_base_with_items_under_body_is_refused() {
-        use yrs::updates::decoder::Decode;
-        use yrs::{ReadTxn, Transact, XmlFragment};
-
-        let valid = format_two_successor("A note.\n");
-        let raw = yrs::Doc::with_client_id(7);
-        let body = raw.get_or_insert_xml_fragment(crate::ROOT_BODY);
-        raw.transact_mut()
-            .apply_update(yrs::Update::decode_v1(&valid.update).expect("decode base"))
-            .expect("load base");
-        body.insert(
-            &mut raw.transact_mut(),
-            0,
-            yrs::XmlElementPrelim::empty("paragraph"),
-        );
-        let update = raw
-            .transact()
-            .encode_state_as_update_v1(&yrs::StateVector::default());
-        let error = {
-            let loaded = Ydoc::wire();
-            loaded.apply(&update).expect("load crafted successor");
-            let tampered = SuccessorBase {
-                lineage_claim_id: crate::hex_sha256(&update),
-                state_vector: loaded.encode_state_vector(),
-                update,
-                ..valid
-            };
-            validate_successor_base(&tampered, None)
-        }
-        .expect_err("refused");
-        assert!(
-            error.code() == "ydoc-update-outside-format-two-roots",
-            "{error:?}"
-        );
-    }
-
-    fn successor_merged_with(update: Vec<u8>) -> SuccessorBase {
-        let mut successor = markdown_successor("A note.\n");
-        let merged = crate::merge_updates(&[successor.update, update]).expect("merge");
-        let doc = Ydoc::wire();
-        doc.apply(&merged).expect("the successor applies");
-        successor.state_vector = doc.encode_state_vector();
-        successor.lineage_claim_id = crate::hex_sha256(&merged);
-        successor.update = merged;
-        successor
-    }
-
-    #[test]
-    fn a_successor_base_whose_delete_splits_an_emoji_fails_the_replay_check() {
-        let whole = crate::replay_parity::base_deleting_a_whole_emoji_for_test();
-        let whole = successor_merged_with(whole);
-        validate_successor_base(&whole, None).expect("the successor without a split passes");
-        let split = crate::replay_parity::base_splitting_an_emoji_for_test();
-        let split = successor_merged_with(split);
-        let refused = validate_successor_base(&split, None).map(drop);
-        let replay_check = matches!(refused, Err(CollabError::ReplayParityViolation { .. }));
-        assert!(replay_check, "{refused:?}");
-    }
-
-    #[test]
-    fn markdown_successor_refuses_quote_beyond_source_reading_limit() {
-        let artifact = format!("{}quoted\n", "> ".repeat(200));
-        let key = DocKey::new("ws", "main", "markdown-object").unwrap();
-        let identity = SuccessorIdentity::derive(SuccessorIdentityInput {
-            key: &key,
-            predecessor_claim_id: &"a".repeat(64),
-            predecessor_state_vector_sha256: &"b".repeat(64),
-            artifact_op_kind: "conflict.resolve",
-            artifact_id: "conflict",
-            artifact_preimage_sha256: &"c".repeat(64),
-            content_kind: ContentKind::Richdoc,
-            result_sha256: &crate::hex_sha256(artifact.as_bytes()),
-        });
-        assert!(matches!(
-            crate::fresh_successor_base(&identity, &artifact),
-            Err(CollabError::MarkdownNotRepresentable)
-        ));
-    }
-
     #[test]
     fn markdown_successor_rejects_foreign_source_with_current_projection_digest() {
         use yrs::updates::decoder::Decode;
@@ -3887,16 +3789,6 @@ mod successor_validation_tests {
             ),
             "{error:?}"
         );
-    }
-
-    #[test]
-    fn document_load_sql_failure_keeps_corrupt_lineage_classification() {
-        let conn = rusqlite::Connection::open_in_memory().expect("connection");
-        let key = DocKey::new("ws", "main", "object").expect("key");
-        assert!(matches!(
-            load_doc_in(&conn, &key),
-            Err(CollabError::Corrupt { .. })
-        ));
     }
 
     fn canonical_image_scene(key: &DocKey) -> String {

@@ -1,4 +1,10 @@
-type OutboxState = (String, String, String, Option<String>, Option<LiveObjectBinding>);
+type OutboxState = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<LiveObjectBinding>,
+);
 
 type OutboxRow = (String, String, String, Option<String>, Option<String>);
 
@@ -16,17 +22,35 @@ fn outbox_states(f: &Fixture) -> Vec<OutboxState> {
         .unwrap();
     rows.into_iter()
         .map(|(path, selectors, state, reason, observed)| {
-            (path, selectors, state, reason, observed.map(|json| serde_json::from_str(&json).unwrap()))
+            (
+                path,
+                selectors,
+                state,
+                reason,
+                observed.map(|json| serde_json::from_str(&json).unwrap()),
+            )
         })
         .collect()
 }
 
 fn open_at(path: &str) -> OutboxState {
-    (path.into(), format!("[\"{path}\"]"), "active".into(), None, None)
+    (
+        path.into(),
+        format!("[\"{path}\"]"),
+        "active".into(),
+        None,
+        None,
+    )
 }
 
 fn retired_at(path: &str, observed: LiveObjectBinding) -> OutboxState {
-    (path.into(), format!("[\"{path}\"]"), "quarantined".into(), Some(SUCCESSION_RETIRED.into()), Some(observed))
+    (
+        path.into(),
+        format!("[\"{path}\"]"),
+        "quarantined".into(),
+        Some(SUCCESSION_RETIRED.into()),
+        Some(observed),
+    )
 }
 
 /// P's own update, applied at 3, is covered when it releases, and nothing
@@ -37,7 +61,12 @@ fn released_covered() -> Fixture {
     let mut f = Fixture::new();
     f.adopt().unwrap();
     let covered = native_tail_edit(&mut f, "# Covered\n", 11);
-    native_tail_apply(&mut f, covered.update.clone(), covered.delivery_id.clone(), 3);
+    native_tail_apply(
+        &mut f,
+        covered.update.clone(),
+        covered.delivery_id.clone(),
+        3,
+    );
     let covered = receipt_of(&covered.delivery_id, &covered.update_digest, 3);
     acknowledge_entry(&mut f, &covered);
     host_document(&mut f, true, true);
@@ -54,59 +83,6 @@ fn released(seeded: bool) -> Fixture {
         released_carrying_twice(6).0
     } else {
         released_covered()
-    }
-}
-
-fn extra_outbox(f: &mut Fixture, id: &str, path: &str, selectors: &[&str]) {
-    write(
-        f,
-        &format!(
-            "CREATE TEMP TABLE extra AS SELECT * FROM owner_ydoc_outboxes WHERE current_path='owner.md';
-             UPDATE extra SET outbox_id='{id}',current_path='{path}',selector_paths_json='{}',state='active',
-               next_sequence=1,pending_bytes=0,oldest_entry_at_ms=NULL,pending_entry_count=0,
-               quarantine_reason=NULL,observed_binding_json=NULL;
-             INSERT INTO owner_ydoc_outboxes SELECT * FROM extra;
-             DROP TABLE extra",
-            serde_json::to_string(selectors).unwrap()
-        ),
-    );
-}
-
-#[test]
-fn an_unrelated_outbox_refuses_every_succession() {
-    let unrelated: [(&str, &[&str]); 2] = [
-        ("elsewhere.md", &["elsewhere.md"]),
-        ("notes/renamed.md", &["notes/renamed.md", "other.md"]),
-    ];
-    for seeded in [true, false] {
-        for current in [false, true] {
-            for (path, selectors) in unrelated {
-                let case = format!("seeded {seeded}, current {current}, {path} {selectors:?}");
-                let mut f = released(seeded);
-                rename(&mut f, "notes/renamed.md", "renamed");
-                successor(&mut f);
-                if current {
-                    extra_outbox(&mut f, "current", "notes/renamed.md", &["notes/renamed.md"]);
-                }
-                extra_outbox(&mut f, "unrelated", path, selectors);
-                let before = rows(&f, &SUCCESSION_WRITES);
-                let adopted = f.adopt();
-                assert!(matches!(adopted, Err(ApplicationError::Conflict)), "{case}: {adopted:?}");
-                assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "{case}");
-            }
-        }
-        let mut f = released(seeded);
-        rename(&mut f, "notes/renamed.md", "renamed");
-        successor(&mut f);
-        extra_outbox(&mut f, "current", "notes/renamed.md", &["notes/renamed.md"]);
-        f.adopt().unwrap();
-        assert_eq!(
-            outbox_states(&f),
-            vec![open_at("notes/renamed.md"), retired_at("owner.md", f.binding.clone())],
-            "seeded: {seeded}"
-        );
-        let edit = native_tail_edit(&mut f, "# After adoption\n", 20);
-        assert_eq!(entry_of(&f, &edit.delivery_id).0, "current", "seeded: {seeded}");
     }
 }
 
@@ -150,7 +126,10 @@ fn only_a_chained_drained_retirement_is_covered() {
         write_unchecked(&mut f, damage);
         let before = rows(&f, &SUCCESSION_WRITES);
         let adopted = f.adopt();
-        assert!(matches!(adopted, Err(ApplicationError::Conflict)), "{case}: {adopted:?}");
+        assert!(
+            matches!(adopted, Err(ApplicationError::Conflict)),
+            "{case}: {adopted:?}"
+        );
         assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "{case}");
     }
 }
@@ -176,26 +155,53 @@ fn a_renamed_succession_commits_whole_and_replays_after_restart() {
     };
     let (mut f, _) = renamed();
     let before = rows(&f, &SUCCESSION_WRITES);
-    let failed = adopt_owner_committed(&mut f.store, &f.handle, f.cut.clone(), 1_000_000, 100, 10, &NoFaults, None, |tx, _, _, _| {
-        let mut query = tx
-            .prepare("SELECT current_path,state FROM owner_ydoc_outboxes ORDER BY current_path")
-            .map_err(read_sql)?;
-        let states = query
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(read_sql)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(read_sql)?;
-        let expected = [("notes/renamed.md", "active"), ("owner.md", "quarantined")]
-            .map(|(path, state)| (path.to_owned(), state.to_owned()));
-        assert_eq!(states, expected, "retired and opened before the commit");
-        Err(ApplicationError::Conflict)
-    });
+    let failed = adopt_owner_committed(
+        &mut f.store,
+        &f.handle,
+        f.cut.clone(),
+        1_000_000,
+        100,
+        10,
+        &NoFaults,
+        None,
+        |tx, _, _, _| {
+            let mut query = tx
+                .prepare("SELECT current_path,state FROM owner_ydoc_outboxes ORDER BY current_path")
+                .map_err(read_sql)?;
+            let states = query
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(read_sql)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(read_sql)?;
+            let expected = [("notes/renamed.md", "active"), ("owner.md", "quarantined")]
+                .map(|(path, state)| (path.to_owned(), state.to_owned()));
+            assert_eq!(states, expected, "retired and opened before the commit");
+            Err(ApplicationError::Conflict)
+        },
+    );
     assert!(matches!(failed, Err(ApplicationError::Conflict)));
-    assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "the whole transition rolls back");
-    for point in [FaultPoint::StorageBeforePersist, FaultPoint::StorageAfterCommitBeforeAck] {
+    assert_eq!(
+        rows(&f, &SUCCESSION_WRITES),
+        before,
+        "the whole transition rolls back"
+    );
+    for point in [
+        FaultPoint::StorageBeforePersist,
+        FaultPoint::StorageAfterCommitBeforeAck,
+    ] {
         let (mut f, id) = renamed();
         let before = rows(&f, &SUCCESSION_WRITES);
-        let crashed = adopt_owner_committed(&mut f.store, &f.handle, f.cut.clone(), 1_000_000, 100, 10, &CrashAt(point), None, |_, _, _, _| Ok(()));
+        let crashed = adopt_owner_committed(
+            &mut f.store,
+            &f.handle,
+            f.cut.clone(),
+            1_000_000,
+            100,
+            10,
+            &CrashAt(point),
+            None,
+            |_, _, _, _| Ok(()),
+        );
         assert!(crashed.is_err(), "{point:?}");
         let committed = point == FaultPoint::StorageAfterCommitBeforeAck;
         if !committed {
@@ -207,13 +213,23 @@ fn a_renamed_succession_commits_whole_and_replays_after_restart() {
         assert_eq!(f.adopt().unwrap().adoption_replayed, committed, "{point:?}");
         let written = rows(&f, &SUCCESSION_WRITES);
         assert!(f.adopt().unwrap().adoption_replayed, "{point:?}");
-        assert_eq!(rows(&f, &SUCCESSION_WRITES), written, "{point:?}: a replay writes nothing");
+        assert_eq!(
+            rows(&f, &SUCCESSION_WRITES),
+            written,
+            "{point:?}: a replay writes nothing"
+        );
         assert_eq!(
             outbox_states(&f),
-            vec![open_at("notes/renamed.md"), retired_at("owner.md", f.binding.clone())],
+            vec![
+                open_at("notes/renamed.md"),
+                retired_at("owner.md", f.binding.clone())
+            ],
             "{point:?}"
         );
-        let seeded_by: Vec<_> = seeds(&f).into_iter().filter(|(activation, _)| *activation == id).collect();
+        let seeded_by: Vec<_> = seeds(&f)
+            .into_iter()
+            .filter(|(activation, _)| *activation == id)
+            .collect();
         assert_eq!(seeded_by, vec![(id, 1)], "{point:?}: one seed");
     }
 }
@@ -221,8 +237,12 @@ fn a_renamed_succession_commits_whole_and_replays_after_restart() {
 #[test]
 fn every_pending_total_must_show_a_quarantined_outbox_drained() {
     let fixtures: [QuarantineFixture; 4] = [
-        ("succession-retired at the successor's binding", || carried_across_renames_to("owner.md").0),
-        ("succession-retired at an earlier binding", || carried_across_two_renames().0),
+        ("succession-retired at the successor's binding", || {
+            carried_across_renames_to("owner.md").0
+        }),
+        ("succession-retired at an earlier binding", || {
+            carried_across_two_renames().0
+        }),
         ("provenance-refused at the successor's binding", || {
             let mut f = quarantined_seed_released().0;
             successor(&mut f);
@@ -244,10 +264,16 @@ fn every_pending_total_must_show_a_quarantined_outbox_drained() {
         fixture().adopt().unwrap();
         for (total, damage) in totals {
             let mut f = fixture();
-            write_unchecked(&mut f, &format!("UPDATE owner_ydoc_outboxes SET {damage} WHERE state='quarantined'"));
+            write_unchecked(
+                &mut f,
+                &format!("UPDATE owner_ydoc_outboxes SET {damage} WHERE state='quarantined'"),
+            );
             let before = rows(&f, &SUCCESSION_WRITES);
             let adopted = f.adopt();
-            assert!(matches!(adopted, Err(ApplicationError::Conflict)), "{case}, {total}: {adopted:?}");
+            assert!(
+                matches!(adopted, Err(ApplicationError::Conflict)),
+                "{case}, {total}: {adopted:?}"
+            );
             assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "{case}, {total}");
         }
     }

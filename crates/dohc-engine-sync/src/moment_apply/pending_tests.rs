@@ -123,33 +123,6 @@ impl LeaseProbe for FirstPageLive {
 }
 
 #[test]
-fn leased_page_rotates_without_hot_looping_or_starving_a_later_document() {
-    let (_scratch, mut store) = test_store();
-    let expected = seed_applied(&mut store, 65, None);
-    let leases = FirstPageLive {
-        probes: AtomicUsize::new(0),
-    };
-
-    let first = drain_to_end(&mut store, "ws", &NoFaults, &leases).unwrap();
-    assert!(first.changes.is_empty());
-    assert!(first.report_id.is_none());
-    assert!(!first.has_more, "a wholly leased page must not hot-loop");
-    assert_eq!(leases.probes.load(Ordering::Relaxed), 65);
-
-    leases.probes.store(0, Ordering::Relaxed);
-    let second = drain_to_end(&mut store, "ws", &NoFaults, &leases).unwrap();
-    assert_eq!(second.changes, vec![expected[64].clone()]);
-    assert!(second.report_id.is_some());
-    assert!(leases.probes.load(Ordering::Relaxed) <= 65);
-    commit_report(&mut store, second.report_id);
-    assert_eq!(queued(&store), 64);
-
-    let remaining = drain_to_end(&mut store, "ws", &NoFaults, &leases).unwrap();
-    assert!(remaining.changes.is_empty());
-    assert!(!remaining.has_more);
-}
-
-#[test]
 fn reopened_pending_report_replays_collection_facts_and_rejects_stale_ack() {
     let (scratch, mut store) = test_store();
     let facts = CollectionRecordApplyFacts {

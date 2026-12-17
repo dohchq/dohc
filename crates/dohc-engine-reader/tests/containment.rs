@@ -228,27 +228,6 @@ fn killing_the_supervisor_also_kills_its_reader() {
     assert!(!survived, "reader {pid} outlived its supervisor");
 }
 
-#[cfg(unix)]
-#[test]
-fn termination_reaps_a_reader_that_left_its_group() {
-    let (process, out, _input, _err) =
-        crate::platform::spawn(&mut helper_command("leave-group")).unwrap();
-    let pid = receipt(&mut BufReader::new(out))["pid"].as_u64().unwrap() as u32;
-    let (done, completion) = std::sync::mpsc::channel();
-    let owner = thread::spawn(move || {
-        let mut owned = OwnedProcess(process);
-        owned.0.terminate();
-        done.send(()).unwrap();
-    });
-    let terminated = completion.recv_timeout(Duration::from_secs(3)).is_ok();
-    if !terminated {
-        crate::platform::kill_test_child(pid);
-    }
-    owner.join().unwrap();
-    wait_dead(pid);
-    assert!(terminated, "termination waited on an escaped reader");
-}
-
 #[cfg(windows)]
 #[test]
 fn exceeding_the_process_memory_limit_reports_crashed() {

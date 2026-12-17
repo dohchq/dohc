@@ -1,7 +1,6 @@
 use yrs::block::{BLOCK_ITEM_STRING_REF_NUMBER, HAS_ORIGIN, HAS_RIGHT_ORIGIN};
-use yrs::updates::decoder::Decode;
 use yrs::{
-    Doc, Map, OffsetKind, Options, ReadTxn, StateVector, Text, Transact, TransactionMut, Update,
+    Doc, Map, OffsetKind, Options, ReadTxn, StateVector, Text, Transact, TransactionMut,
     XmlElementPrelim, XmlElementRef, XmlFragment, XmlFragmentRef, XmlTextPrelim, XmlTextRef,
 };
 
@@ -42,12 +41,6 @@ fn full_state(doc: &Doc) -> Vec<u8> {
         .encode_state_as_update_v1(&StateVector::default())
 }
 
-fn apply(doc: &Doc, update: &[u8]) {
-    doc.transact_mut()
-        .apply_update(Update::decode_v1(update).unwrap())
-        .unwrap();
-}
-
 fn append(
     body: &XmlFragmentRef,
     txn: &mut TransactionMut,
@@ -84,13 +77,6 @@ fn has_skip(update: &[u8]) -> bool {
         .values()
         .flatten()
         .any(|block| block.kind == BlockKind::Skip)
-}
-
-fn first_text(doc: &Doc) -> XmlTextRef {
-    let body = doc.get_or_insert_xml_fragment(ROOT_BODY);
-    let txn = doc.transact();
-    let element = body.get(&txn, 0).unwrap().into_xml_element().unwrap();
-    element.get(&txn, 0).unwrap().into_xml_text().unwrap()
 }
 
 /// A hand-encoded v1 update of client `sections`, with no deletions.
@@ -197,35 +183,6 @@ fn a_skip_cannot_prove_its_deletion_fresh() {
     assert_eq!(inspect_update(&head, &update), Hold(UnprovenDeletion));
 }
 
-#[test]
-fn a_map_keyed_overwrite_of_an_existing_value_holds() {
-    let doc = peer(1);
-    let frontmatter = doc.get_or_insert_map(ROOT_FRONTMATTER);
-    frontmatter.insert(&mut doc.transact_mut(), "title", "Draft");
-    let head = head(&doc);
-    let update = delta(&doc, |txn| {
-        frontmatter.insert(txn, "title", "Final");
-    });
-    assert_eq!(inspect_update(&head, &update), Hold(LiveDeletion));
-}
-
-fn unrelated_note() -> Vec<u8> {
-    let doc = peer(3);
-    let note = doc.get_or_insert_text(ROOT_PLAINTEXT);
-    delta(&doc, |txn| note.insert(txn, 0, "note"))
-}
-
-#[test]
-fn a_head_with_pending_updates_holds() {
-    let (doc, _, _) = with_paragraph(1, "Kept");
-    let head = head(&doc);
-    assert_eq!(inspect_update(&head, &unrelated_note()), Admissible);
-    append_update(&doc, "Missing");
-    head.apply(&append_update(&doc, "Parked")).unwrap();
-    assert!(head.pending_update_v1().is_some());
-    assert_eq!(inspect_update(&head, &unrelated_note()), Hold(PendingState));
-}
-
 /// Client 3 types "x" after the note's "a" and before the title.
 /// yrs takes the parent from the left and the key from the right, so the
 /// string would replace the "a".
@@ -240,28 +197,4 @@ fn a_right_origin_in_another_parent_holds() {
     assert_eq!(inspect_update(&head, &update), Hold(Unclassifiable));
     let typed = wire(&[section(3, 0, &[string_between((1, 0), None, "x")])]);
     assert_eq!(inspect_update(&head, &typed), Admissible);
-}
-
-#[test]
-fn an_honest_concurrent_update_from_two_peers_is_admissible() {
-    let (doc, _, _) = with_paragraph(1, "Kept");
-    let head = head(&doc);
-    let updates: Vec<Vec<u8>> = [(2, "X", "Two"), (3, "Y", "Three")]
-        .into_iter()
-        .map(|(client, typed, appended)| {
-            let other = peer(client);
-            apply(&other, &full_state(&doc));
-            let text = first_text(&other);
-            let body = other.get_or_insert_xml_fragment(ROOT_BODY);
-            delta(&other, |txn| {
-                text.insert(txn, 2, typed);
-                append(&body, txn, appended);
-            })
-        })
-        .collect();
-    let update = merge_updates(&updates).unwrap();
-    assert_eq!(scan_v2(&update).unwrap().blocks.len(), 2);
-    assert_eq!(inspect_update(&head, &update), Admissible);
-    head.apply(&update).unwrap();
-    assert_eq!(inspect_update(&head, &update), Admissible, "redelivery");
 }

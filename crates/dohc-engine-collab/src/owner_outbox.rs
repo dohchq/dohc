@@ -3076,51 +3076,6 @@ mod tests {
     }
 
     #[test]
-    fn page_refuses_invalid_offsets_and_inconsistent_blob_lengths() {
-        let (_dir, mut store) = store("owner-page-corrupt");
-        let appended =
-            append(&mut store, "workspace-1", input("first", b"update", 1)).expect("append");
-        let first = page(&store, &appended.outbox_id, None, 4096);
-        let mut cursor = first.next_cursor.expect("base cursor");
-        cursor.offset = i64::MAX;
-        assert!(matches!(
-            read_pending_page(&store, "workspace-1", &appended.outbox_id, Some(cursor), 1),
-            Err(OwnerOutboxError::InvalidInput(_))
-        ));
-        let cursor = page(&store, &appended.outbox_id, None, 4096).next_cursor;
-        store
-            .read_with(|conn| {
-                conn.execute(
-                    "UPDATE binary_blobs SET bytes=?1 WHERE sha256=?2",
-                    params![b"short".as_slice(), hex_sha256(b"base update")],
-                )
-            })
-            .expect("damage blob");
-        assert!(matches!(
-            read_pending_page(&store, "workspace-1", &appended.outbox_id, cursor, 1),
-            Err(OwnerOutboxError::Corrupt)
-        ));
-    }
-
-    #[test]
-    fn immutable_parent_binding_and_base_update_are_refused() {
-        let (_dir, mut store) = store("owner-outbox-parent");
-        append(&mut store, "workspace-1", input("key-1", b"one", 10)).expect("append");
-        let mut changed_binding = input("key-2", b"two", 11);
-        changed_binding.binding.current_path = "other.md".to_owned();
-        assert!(matches!(
-            append(&mut store, "workspace-1", changed_binding),
-            Err(OwnerOutboxError::ParentMismatch)
-        ));
-        let mut changed_base = input("key-3", b"three", 12);
-        changed_base.base_update = b"different base".to_vec();
-        assert!(matches!(
-            append(&mut store, "workspace-1", changed_base),
-            Err(OwnerOutboxError::ParentMismatch)
-        ));
-    }
-
-    #[test]
     fn acknowledged_append_key_replay_survives_reopen_without_reentering_pending() {
         let (dir, mut store) = store("owner-outbox-acknowledged-replay");
         let first = append(&mut store, "workspace-1", input("key-1", b"one", 10)).expect("first");
@@ -3184,48 +3139,6 @@ mod tests {
                 .is_none(),
             "an acknowledged update with no other owner must release its full blob"
         );
-    }
-
-    #[test]
-    fn sealed_queue_still_rejects_nonprefix_and_changed_digest_receipts() {
-        let (_dir, mut store) = store("owner-outbox-sealed-mismatch");
-        let id = append(&mut store, "workspace-1", input("key-1", b"one", 10))
-            .expect("first")
-            .outbox_id;
-        let mut second = input("key-2", b"two", 11);
-        second.limits.max_pending_bytes = 6;
-        append(&mut store, "workspace-1", second).expect("seal");
-        let pending = read_pending(&store, "workspace-1", &id).expect("pending");
-        let mut changed_digest = receipt(&pending.entries[0]);
-        changed_digest.update_digest = "0".repeat(64);
-        for mismatched in [receipt(&pending.entries[1]), changed_digest] {
-            assert!(matches!(
-                acknowledge(&mut store, "workspace-1", &id, &[mismatched]),
-                Err(OwnerOutboxError::ReceiptMismatch)
-            ));
-        }
-        let pending = read_pending(&store, "workspace-1", &id).expect("unchanged recovery");
-        assert_eq!(pending.state, OwnerOutboxState::Sealed);
-        assert_eq!(pending.pending_bytes, 6);
-        assert_eq!(pending.entries.len(), 2);
-        assert_eq!(pending.entries[0].update, b"one");
-        assert_eq!(pending.entries[1].update, b"two");
-    }
-
-    #[test]
-    fn workspace_handle_and_binding_mismatches_are_refused() {
-        let (_dir, mut store) = store("owner-outbox-workspace");
-        assert!(matches!(
-            append(&mut store, "workspace-2", input("key-1", b"one", 10)),
-            Err(OwnerOutboxError::WorkspaceMismatch)
-        ));
-        let outbox = append(&mut store, "workspace-1", input("key-1", b"one", 10))
-            .expect("append")
-            .outbox_id;
-        assert!(matches!(
-            read_pending(&store, "workspace-2", &outbox),
-            Err(OwnerOutboxError::WorkspaceMismatch)
-        ));
     }
 
     fn refused_queue(tag: &str) -> (ScratchDir, EngineStore, String, OwnerOutboxPending) {

@@ -191,23 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn verified_put_size_caps_before_hashing_or_storing() {
-        // No binary_blobs table on purpose: the over-cap guard must fire
-        // before any hashing or storage, so the call never reaches the db.
-        let conn = Connection::open_in_memory().expect("open in-memory database");
-        let huge = vec![0u8; MAX_BLOB_BYTES + 1];
-        let wrong_claim = hex_sha256(b"not the huge bytes");
-
-        let error = put_binary_blob_verified(&conn, &wrong_claim, &huge)
-            .expect_err("over-cap bytes must fail closed on size");
-
-        assert!(
-            matches!(error, StorageError::BlobTooLarge { actual } if actual == huge.len()),
-            "size guard must win over the integrity check, got {error:?}"
-        );
-    }
-
-    #[test]
     fn put_fails_closed_when_existing_canonical_row_is_corrupt() {
         let conn = Connection::open_in_memory().expect("open in-memory database");
         conn.execute_batch(

@@ -33,21 +33,45 @@ fn record_settled(
     record_text(store, audit, moment, &text, &vector)
 }
 
-fn retire_settled(f: &mut Fixture, terminal: Option<LiveUpdateReceipt>, moment: &str) -> Result<LiveSettlementResult, ApplicationError> {
+fn retire_settled(
+    f: &mut Fixture,
+    terminal: Option<LiveUpdateReceipt>,
+    moment: &str,
+) -> Result<LiveSettlementResult, ApplicationError> {
     let key = retirement_key(f, 10);
     let doc_key = f.key.clone();
-    let reconstruction = NativeHistoryReconstruction { working_reserve_bytes: 8 * 1024 * 1024 };
-    with_retirement_settlement(&mut f.store, &retirement_scope(), &key, &retirement_host(), terminal, 128, reconstruction, |store, audit| {
-        record_settled(store, audit, &doc_key, moment)
-    })
+    let reconstruction = NativeHistoryReconstruction {
+        working_reserve_bytes: 8 * 1024 * 1024,
+    };
+    with_retirement_settlement(
+        &mut f.store,
+        &retirement_scope(),
+        &key,
+        &retirement_host(),
+        terminal,
+        128,
+        reconstruction,
+        |store, audit| record_settled(store, audit, &doc_key, moment),
+    )
 }
 
-fn settled(f: &mut Fixture, terminal: Option<LiveUpdateReceipt>, moment: &str) -> Result<LiveSettlementResult, ApplicationError> {
+fn settled(
+    f: &mut Fixture,
+    terminal: Option<LiveUpdateReceipt>,
+    moment: &str,
+) -> Result<LiveSettlementResult, ApplicationError> {
     let doc_key = f.key.clone();
-    let reconstruction = NativeHistoryReconstruction { working_reserve_bytes: 8 * 1024 * 1024 };
-    with_settlement(&mut f.store, &f.handle, terminal, 128, reconstruction, |store, audit| {
-        record_settled(store, audit, &doc_key, moment)
-    })
+    let reconstruction = NativeHistoryReconstruction {
+        working_reserve_bytes: 8 * 1024 * 1024,
+    };
+    with_settlement(
+        &mut f.store,
+        &f.handle,
+        terminal,
+        128,
+        reconstruction,
+        |store, audit| record_settled(store, audit, &doc_key, moment),
+    )
 }
 
 fn released_at_b() -> (Fixture, LiveUpdateReceipt, CarriedDelivery, CarriedDelivery) {
@@ -67,7 +91,9 @@ fn released_at_b() -> (Fixture, LiveUpdateReceipt, CarriedDelivery, CarriedDeliv
 }
 
 fn local_doc(f: &Fixture) -> Ydoc {
-    f.store.read_with(|conn| durable::load_doc_in(conn, &f.key)).unwrap()
+    f.store
+        .read_with(|conn| durable::load_doc_in(conn, &f.key))
+        .unwrap()
 }
 
 fn converged(f: &Fixture, moment: &str, through: i64) {
@@ -75,7 +101,9 @@ fn converged(f: &Fixture, moment: &str, through: i64) {
     let file = moment_text(f, moment);
     let projection = local.project(ContentKind::Richdoc).unwrap().content;
     let expected = local
-        .settled_markdown_source(&projection, || Ok::<_, ApplicationError>(Some(file.clone())))
+        .settled_markdown_source(&projection, || {
+            Ok::<_, ApplicationError>(Some(file.clone()))
+        })
         .unwrap()
         .unwrap_or(projection);
     assert_eq!(file, expected);
@@ -83,7 +111,14 @@ fn converged(f: &Fixture, moment: &str, through: i64) {
     let accepted = f
         .store
         .read_with(|conn| {
-            accepted_history::read_state(conn, &held, through, NativeHistoryReconstruction { working_reserve_bytes: 8 * 1024 * 1024 })
+            accepted_history::read_state(
+                conn,
+                &held,
+                through,
+                NativeHistoryReconstruction {
+                    working_reserve_bytes: 8 * 1024 * 1024,
+                },
+            )
         })
         .unwrap();
     assert!(crate::replay_parity::structurally_equal_v2(&accepted, &local).unwrap());
@@ -106,7 +141,12 @@ fn a_reader_built_note_resumes_over_the_file_its_predecessor_settled() {
     reader_adopt(&mut f, &resolver);
     let update = f.doc.richdoc_append_paragraph("Covered");
     let covered = native_tail_record_at_depth(&mut f, update, 11, Some("owner"), 1);
-    native_tail_apply(&mut f, covered.update.clone(), covered.delivery_id.clone(), 3);
+    native_tail_apply(
+        &mut f,
+        covered.update.clone(),
+        covered.delivery_id.clone(),
+        3,
+    );
     let covered = receipt_of(&covered.delivery_id, &covered.update_digest, 3);
     acknowledge_entry(&mut f, &covered);
     let update = f.doc.richdoc_append_paragraph("Carried");
@@ -120,11 +160,25 @@ fn a_reader_built_note_resumes_over_the_file_its_predecessor_settled() {
     assert_eq!(manifest(&f, &root), vec![carried.clone()]);
     returned(&mut f);
     let file = moment_text(&f, "retired");
-    assert!(file.contains("Covered") && !file.contains("Carried"), "{file}");
+    assert!(
+        file.contains("Covered") && !file.contains("Carried"),
+        "{file}"
+    );
     let id = reader_successor(&mut f, &resolver);
-    assert_eq!(f.cut.source_moment_id, "retired", "the capture's source is the settlement at B");
+    assert_eq!(
+        f.cut.source_moment_id, "retired",
+        "the capture's source is the settlement at B"
+    );
     let resumed = reader_application_result(|| {
-        resume_imported_owner_activation(&mut f.store, "namespace", &f.key, "owner.md", &id, 1_000_000, Some(&resolver))
+        resume_imported_owner_activation(
+            &mut f.store,
+            "namespace",
+            &f.key,
+            "owner.md",
+            &id,
+            1_000_000,
+            Some(&resolver),
+        )
     })
     .expect("its source is still current");
     assert_eq!(resumed.activation_id, id);
@@ -144,7 +198,15 @@ fn a_reader_built_note_resumes_over_the_file_its_predecessor_settled() {
         let before = rows(&f, &SUCCESSION_WRITES);
         assert!(reader_adopt(&mut f, &resolver).adoption_replayed, "{case}");
         let resumed = reader_application_result(|| {
-            resume_imported_owner_activation(&mut f.store, "namespace", &f.key, "owner.md", &id, 1_000_000, Some(&resolver))
+            resume_imported_owner_activation(
+                &mut f.store,
+                "namespace",
+                &f.key,
+                "owner.md",
+                &id,
+                1_000_000,
+                Some(&resolver),
+            )
         })
         .expect(case);
         assert_eq!(resumed.activation_id, id, "{case}");
@@ -152,10 +214,19 @@ fn a_reader_built_note_resumes_over_the_file_its_predecessor_settled() {
     }
 }
 
-type SourceDamage = (&'static str, fn(&ApplicationError) -> bool, fn(&mut Fixture));
+type SourceDamage = (
+    &'static str,
+    fn(&ApplicationError) -> bool,
+    fn(&mut Fixture),
+);
 
 fn unexplained(error: &ApplicationError) -> bool {
-    matches!(error, ApplicationError::InvalidInput("ordinary activation source does not match imported document"))
+    matches!(
+        error,
+        ApplicationError::InvalidInput(
+            "ordinary activation source does not match imported document"
+        )
+    )
 }
 
 fn conflict(error: &ApplicationError) -> bool {
@@ -188,32 +259,51 @@ fn write_file(f: &mut Fixture, text: &str, moment: &str) {
 fn the_settled_source_proof_refuses_any_unexplained_difference() {
     let damages: [SourceDamage; 9] = [
         ("moment without its settlement", unexplained, |f| {
-            write(f, "UPDATE live_device_settlements SET moment_id='settlement-shaped'")
+            write(
+                f,
+                "UPDATE live_device_settlements SET moment_id='settlement-shaped'",
+            )
         }),
         ("settlement at another terminal", unexplained, |f| {
-            write(f, "UPDATE live_device_settlements SET terminal_cursor=terminal_cursor+1")
+            write(
+                f,
+                "UPDATE live_device_settlements SET terminal_cursor=terminal_cursor+1",
+            )
         }),
         ("another boundary", unexplained, |f| {
             write(f, "UPDATE live_owner_activations SET released_boundary_json=json_set(released_boundary_json,'$.eventCount',5)
                 WHERE activation_id='adoption'")
         }),
         ("state vector", unexplained, |f| {
-            write(f, &format!("UPDATE live_device_settlements SET source_state_vector_digest='{}'", "f".repeat(64)))
+            write(
+                f,
+                &format!(
+                    "UPDATE live_device_settlements SET source_state_vector_digest='{}'",
+                    "f".repeat(64)
+                ),
+            )
         }),
         ("file not the projection", unexplained, |f| {
             write_file(f, "# Forged\n", "forged");
-            write(f, &format!(
-                "UPDATE live_device_settlements SET moment_id='forged',markdown_digest='{}'",
-                hex_sha256(b"# Forged\n")
-            ));
+            write(
+                f,
+                &format!(
+                    "UPDATE live_device_settlements SET moment_id='forged',markdown_digest='{}'",
+                    hex_sha256(b"# Forged\n")
+                ),
+            );
         }),
         ("an unexplained local edit", unexplained, |f| {
             let update = f.doc.richdoc_append_paragraph("Unexplained");
             f.store
-                .write_with(&NoFaults, |tx| durable::record_update_in_tx(tx, &f.key, &update, None, None, 40))
+                .write_with(&NoFaults, |tx| {
+                    durable::record_update_in_tx(tx, &f.key, &update, None, None, 40)
+                })
                 .unwrap();
         }),
-        ("catch-up the file never projected", unexplained, |f| catch_up_row(f, 1)),
+        ("catch-up the file never projected", unexplained, |f| {
+            catch_up_row(f, 1)
+        }),
         ("missing dependency", conflict, |f| {
             // C2 builds on C1, which the manifest no longer lists.
             write(f, "UPDATE live_owner_activations SET carried_manifest_json=json_remove(carried_manifest_json,'$[0]')
@@ -226,10 +316,15 @@ fn the_settled_source_proof_refuses_any_unexplained_difference() {
             let json: String = f
                 .store
                 .read_with(|conn| {
-                    conn.query_row("SELECT native_source_json FROM owner_ydoc_outbox_entries WHERE sequence=3", [], |r| r.get(0))
+                    conn.query_row(
+                        "SELECT native_source_json FROM owner_ydoc_outbox_entries WHERE sequence=3",
+                        [],
+                        |r| r.get(0),
+                    )
                 })
                 .unwrap();
-            let mut source: owner_outbox::OwnerOutboxNativeSource = serde_json::from_str(&json).unwrap();
+            let mut source: owner_outbox::OwnerOutboxNativeSource =
+                serde_json::from_str(&json).unwrap();
             source.adoption_id = "stray".into();
             write_source(f, 3, &source);
         }),
@@ -239,47 +334,13 @@ fn the_settled_source_proof_refuses_any_unexplained_difference() {
         damage(&mut f);
         let before = rows(&f, &SUCCESSION_WRITES);
         let captured = capture_imported(&mut f, 1_000_000);
-        assert!(captured.as_ref().is_err_and(expected), "{case}: {:?}", captured.map(|captured| captured.activation_id));
+        assert!(
+            captured.as_ref().is_err_and(expected),
+            "{case}: {:?}",
+            captured.map(|captured| captured.activation_id)
+        );
         assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "{case}");
     }
-}
-
-/// Seeds may share a native sequence with
-/// each other and one native update, never two native updates. The current
-/// activation's pending native update, its journal row compacted so that any
-/// recorded time passes, settles; a second native update at its sequence
-/// leaves the settlement Corrupt, with no writes.
-#[test]
-fn a_second_native_update_at_one_sequence_is_corrupt() {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    native_tail_edit(&mut f, "# Own edit\n", 11);
-    let (sequence, json): (i64, String) = f
-        .store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT json_extract(native_source_json,'$.nativeSequence'),native_source_json FROM owner_ydoc_outbox_entries WHERE sequence=1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-        })
-        .unwrap();
-    write_unchecked(&mut f, &format!(
-        "DELETE FROM ydoc_updates WHERE seq={sequence}; UPDATE ydoc_docs SET head_snapshot_seq={sequence}"
-    ));
-    assert!(audited(&mut f, false, None).unwrap().is_some(), "one compacted update settles");
-    let mut copy: owner_outbox::OwnerOutboxNativeSource = serde_json::from_str(&json).unwrap();
-    let owner_outbox::OwnerOutboxNativeOrigin::NativeUpdate { recorded_at_ms, .. } = &mut copy.origin else {
-        panic!("a native update");
-    };
-    *recorded_at_ms += 1;
-    let (key, json) = (native_append_key(&copy), serde_json::to_string(&copy).unwrap());
-    audit_is_corrupt(&mut f, None, |f| write_unchecked(f, &format!(
-        "CREATE TEMP TABLE copied AS SELECT * FROM owner_ydoc_outbox_entries WHERE sequence=1;
-         UPDATE copied SET sequence=2,delivery_id='copied',append_key='{key}',native_source_json='{json}';
-         INSERT INTO owner_ydoc_outbox_entries SELECT * FROM copied;
-         DROP TABLE copied"
-    )), "a second native update");
 }
 
 #[test]

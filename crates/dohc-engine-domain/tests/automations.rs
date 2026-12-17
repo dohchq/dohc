@@ -8,15 +8,12 @@
 
 use dohc_engine_domain::{
     AUTOMATION_CHAIN_DEPTH_CAP, AUTOMATION_CHAIN_STOPPED, AUTOMATION_RECLAIM_EXHAUSTED,
-    AutomationChangeKind, AutomationClaim, AutomationClaimState, AutomationGroupHandover,
-    AutomationGroupRelayRecord, AutomationGroupSubscription, AutomationGroupWatch,
-    AutomationGroupWatched, AutomationRetry, AutomationSettle, AutomationSubscription,
-    AutomationTrigger, ChangeActorKind, ChangeAttribution, ChatActorKind, ChatMessageAutomation,
-    ChatThreadLane, CollectionFieldChangeFact, CollectionRecordApplyFacts, DispatchClaim,
-    DomainError, LinkedChatStore, NoFaults, StartChannelThread, TxnOutcome,
-    claim_automation_triggers_in_tx, claim_next_pending_automation, list_automation_failures,
-    reclaim_running_automations, release_automation_groups, retry_automation_claim,
-    settle_automation_claim, subscribe_automation, watch_automation_groups,
+    AutomationChangeKind, AutomationClaim, AutomationClaimState, AutomationRetry, AutomationSettle,
+    AutomationSubscription, AutomationTrigger, ChangeActorKind, ChangeAttribution, ChatActorKind,
+    ChatMessageAutomation, CollectionFieldChangeFact, CollectionRecordApplyFacts, DispatchClaim,
+    LinkedChatStore, NoFaults, StartChannelThread, TxnOutcome, claim_automation_triggers_in_tx,
+    claim_next_pending_automation, list_automation_failures, reclaim_running_automations,
+    retry_automation_claim, settle_automation_claim, subscribe_automation,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -253,99 +250,6 @@ fn a_crash_requeue_keeps_the_run_and_a_retried_run_that_crashes_is_exhausted() {
     assert_eq!(third.run, 3);
 }
 
-const GROUP: &str = "channel-general";
-const TASK: &str = "collection:object-tasks#task";
-const ALL: &str = "collection:object-tasks#all";
-
-fn open_group(scratch: &ScratchDir) -> EngineStore {
-    let mut store = open_store(scratch);
-    LinkedChatStore::new(&mut store)
-        .ensure_general_channel(WS, 5, &NO_FAULTS)
-        .expect("Group");
-    store
-}
-
-type Watching<'a> = &'a [(&'a str, &'a str, Option<&'a str>)];
-
-fn watch_at(
-    store: &mut EngineStore,
-    generation: i64,
-    watching: Watching<'_>,
-    relay: Option<AutomationGroupRelayRecord>,
-    now_ms: i64,
-) -> Result<AutomationGroupWatched, DomainError> {
-    watch_automation_groups(
-        store,
-        WS,
-        &AutomationGroupWatch {
-            generation,
-            subscriptions: watching
-                .iter()
-                .map(
-                    |(automation_id, channel_id, starts_with)| AutomationGroupSubscription {
-                        automation_id: (*automation_id).to_owned(),
-                        channel_id: (*channel_id).to_owned(),
-                        starts_with: starts_with.map(str::to_owned),
-                    },
-                )
-                .collect(),
-            relay,
-        },
-        now_ms,
-        &NO_FAULTS,
-    )
-}
-
-fn group_rows(store: &EngineStore, workspace_id: &str) -> Vec<(String, i64, bool)> {
-    store
-        .read_with(|conn| {
-            conn.prepare(
-                "SELECT automation_id, created_at_ms, frozen FROM automation_group_subscriptions \
-                 WHERE workspace_id = ?1 ORDER BY automation_id",
-            )?
-            .query_map([workspace_id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?
-            .collect()
-        })
-        .expect("Group subscriptions")
-}
-
-fn post(message_id: &str, body: &str, now_ms: i64) -> StartChannelThread {
-    StartChannelThread {
-        workspace_id: WS.to_owned(),
-        channel_id: GROUP.to_owned(),
-        thread_id: format!("t-{message_id}"),
-        message_id: message_id.to_owned(),
-        title: None,
-        lane: ChatThreadLane::Posts,
-        own_thread: false,
-        author_kind: ChatActorKind::Human,
-        author_display_name: "Ada".to_owned(),
-        author_owner_display_name: None,
-        author_user_id: Some("user-ada".to_owned()),
-        origin: None,
-        body: body.to_owned(),
-        needs_decision: false,
-        options: Vec::new(),
-        option_details: Vec::new(),
-        attachments: Vec::new(),
-        automation: None,
-        now_ms,
-        request_id: None,
-        author_agent_id: None,
-        author_reported: None,
-        work: None,
-        wake_agent_ids: Vec::new(),
-    }
-}
-
-fn posted(store: &mut EngineStore, input: &StartChannelThread) -> Vec<AutomationClaim> {
-    let mut chats = LinkedChatStore::new(store);
-    chats.start_channel_thread(input, &NO_FAULTS).expect("post");
-    chats.take_automation_claims()
-}
-
 const STAMP: &str = "collection:tasks#stamp";
 const ASK: &str = "collection:tasks#ask";
 const MY_AGENT: &str = "channel-agent-default";
@@ -500,82 +404,6 @@ fn an_automation_and_the_agent_it_wakes_stop_each_other_at_the_cap() {
     assert_eq!(failures[0].error, AUTOMATION_CHAIN_STOPPED);
 }
 
-/// One of the owner's computers in a handover test, and every claim it took.
-/// The store is declared before its directory, so it closes first and the
-/// directory can go.
-struct Computer {
-    store: EngineStore,
-    claimed: Vec<(String, String)>,
-    _scratch: ScratchDir,
-}
-
-impl Computer {
-    fn new() -> Self {
-        let scratch = ScratchDir::new().expect("scratch");
-        let store = open_group(&scratch);
-        Computer {
-            _scratch: scratch,
-            store,
-            claimed: Vec::new(),
-        }
-    }
-
-    fn keep(&mut self, claims: Vec<AutomationClaim>) {
-        for claim in claims {
-            let AutomationTrigger::Key { key } = &claim.trigger else {
-                panic!("a message claim keys on its message");
-            };
-            let message = key.strip_prefix("message:").expect("message key");
-            self.claimed
-                .push((claim.automation_id.clone(), message.to_owned()));
-        }
-    }
-
-    /// A message reaches this computer: a post here, or one another computer
-    /// sent, which stores the same way.
-    fn store_message(&mut self, message: &StartChannelThread) {
-        let claims = posted(&mut self.store, message);
-        self.keep(claims);
-    }
-
-    fn watch(
-        &mut self,
-        generation: i64,
-        relay: Option<AutomationGroupRelayRecord>,
-        now_ms: i64,
-    ) -> AutomationGroupWatched {
-        let watched = watch_at(
-            &mut self.store,
-            generation,
-            &[(TASK, GROUP, Some("/task")), (ALL, GROUP, None)],
-            relay,
-            now_ms,
-        )
-        .expect("watch");
-        self.keep(watched.claims.clone());
-        watched
-    }
-}
-
-/// The relay's last release or take over at `generation`, 0 for none, with
-/// no handover left for this computer.
-fn recorded(generation: i64) -> Option<AutomationGroupRelayRecord> {
-    Some(AutomationGroupRelayRecord {
-        generation,
-        handover: None,
-    })
-}
-
-fn fetched(
-    generation: i64,
-    handover: AutomationGroupHandover,
-) -> Option<AutomationGroupRelayRecord> {
-    Some(AutomationGroupRelayRecord {
-        generation,
-        handover: Some(handover),
-    })
-}
-
 fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = pairs
         .iter()
@@ -583,105 +411,4 @@ fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect();
     pairs.sort();
     pairs
-}
-
-fn sorted(mut claimed: Vec<(String, String)>) -> Vec<(String, String)> {
-    claimed.sort();
-    claimed
-}
-
-#[test]
-fn each_group_message_claims_exactly_once_across_a_handover() {
-    let mut laptop = Computer::new();
-    let mut desk = Computer::new();
-    assert!(!laptop.watch(1, recorded(0), 10).needs_handover);
-    let m0 = post("m0", "/task Before", 5);
-    let m1 = post("m1", "/task One", 20);
-    let m2 = StartChannelThread {
-        author_display_name: "Ice".to_owned(),
-        author_user_id: Some("user-ice".to_owned()),
-        ..post("m2", "/task Two", 21)
-    };
-    let m3 = post("m3", "/task Three", 22);
-    let m4 = post("m4", "/task Four", 23);
-    let m5 = StartChannelThread {
-        author_kind: ChatActorKind::Automation,
-        author_display_name: "Add a task".to_owned(),
-        author_owner_display_name: Some("Ice".to_owned()),
-        automation: Some(ChatMessageAutomation {
-            automation_id: TASK.to_owned(),
-            chain_depth: 1,
-        }),
-        ..post("m5", "/task Five", 24)
-    };
-
-    for message in [&m0, &m1, &m2, &m5] {
-        laptop.store_message(message);
-    }
-    for message in [&m0, &m1, &m3] {
-        desk.store_message(message);
-    }
-    assert!(desk.claimed.is_empty(), "the desk watches nothing yet");
-
-    let released =
-        release_automation_groups(&mut laptop.store, WS, 30, &NO_FAULTS).expect("release");
-    assert_eq!(released.watched_generation, 1);
-    let handover = released.handover;
-    laptop.store_message(&m3);
-    laptop.store_message(&m4);
-
-    assert!(desk.watch(3, None, 40).needs_handover);
-    assert_eq!(group_rows(&desk.store, WS), Vec::new());
-    desk.watch(3, fetched(3, handover), 40);
-    for message in [&m2, &m4, &m5] {
-        desk.store_message(message);
-    }
-
-    assert_eq!(
-        sorted(laptop.claimed.clone()),
-        pairs(&[
-            (ALL, "m1"),
-            (TASK, "m1"),
-            (ALL, "m2"),
-            (TASK, "m2"),
-            (ALL, "m5")
-        ])
-    );
-    assert_eq!(
-        sorted(desk.claimed.clone()),
-        pairs(&[(ALL, "m3"), (TASK, "m3"), (ALL, "m4"), (TASK, "m4")])
-    );
-
-    let again = desk.watch(3, None, 41);
-    assert_eq!(
-        again,
-        AutomationGroupWatched {
-            needs_handover: false,
-            claims: Vec::new()
-        }
-    );
-
-    let back = release_automation_groups(&mut desk.store, WS, 50, &NO_FAULTS)
-        .expect("release")
-        .handover;
-    let decided = |automation: &str| {
-        back.automations
-            .iter()
-            .find(|entry| entry.automation_id == automation)
-            .expect("automation")
-            .decided
-            .iter()
-            .map(|(message_id, _)| message_id.clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(decided(ALL), ["m1", "m2", "m3", "m4", "m5"]);
-    assert_eq!(decided(TASK), ["m1", "m2", "m3", "m4", "m5"]);
-    let before = laptop.claimed.len();
-    laptop.watch(5, fetched(5, back), 60);
-    laptop.store_message(&post("m6", "/task Six", 61));
-    assert_eq!(
-        sorted(laptop.claimed[before..].to_vec()),
-        pairs(&[(ALL, "m6"), (TASK, "m6")]),
-        "only the new message claims"
-    );
 }

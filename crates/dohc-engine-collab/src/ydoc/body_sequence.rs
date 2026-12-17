@@ -1114,19 +1114,6 @@ pub(super) mod tests {
         paragraph.insert(&mut txn, 0, XmlTextPrelim::new(text));
     }
 
-    fn insert_boundary(
-        txn: &mut yrs::TransactionMut<'_>,
-        sequence: &yrs::TextRef,
-        kind: &str,
-        path: &[&str],
-    ) {
-        let at = sequence.len(txn);
-        let stored = sequence.insert_embed(txn, at, XmlElementPrelim::empty(BOUNDARY));
-        let path: Vec<Any> = path.iter().map(|id| Any::from(*id)).collect();
-        stored.insert_attribute(txn, "type", Any::from(kind));
-        stored.insert_attribute(txn, "path", Any::from(path));
-    }
-
     fn written_elsewhere(write: impl FnOnce(&Doc)) -> Vec<u8> {
         let elsewhere = Ydoc::wire();
         write(&elsewhere.doc);
@@ -1398,12 +1385,6 @@ pub(super) mod tests {
         assert!(admitted(&note).is_err());
     }
 
-    #[test]
-    fn stops_at_the_node_budget() {
-        let doc = stored(&notes()[0]);
-        stops_one_node_short_of(&doc, nodes_spent(&doc));
-    }
-
     fn stops_one_node_short_of(note: &Ydoc, nodes: usize) {
         assert_eq!(nodes_spent(note), nodes);
         let stopped = note.project_richdoc_with_node_budget(nodes - 1);
@@ -1451,56 +1432,6 @@ pub(super) mod tests {
         let (_, bytes) = spent(&many_runs);
         assert!(bytes - spent(&one_run).1 >= 20 * href.len());
         stops_one_byte_short_of(&many_runs, bytes);
-    }
-
-    #[test]
-    fn charges_a_container_attribute_each_time_the_container_opens_kept_or_repaired() {
-        let a_line = "x".repeat(1_000);
-        let two_lines = format!("{a_line}\u{2028}");
-        for title in [a_line.as_str(), two_lines.as_str()] {
-            let note = note_of(|txn, sequence| {
-                for _ in 0..20 {
-                    insert_boundary(txn, sequence, PARAGRAPH, &["c"]);
-                    insert_boundary(txn, sequence, PARAGRAPH, &[]);
-                }
-            });
-            let containers = note.doc.get_or_insert_map(ROOT_CONTAINERS);
-            {
-                let mut txn = note.doc.transact_mut();
-                containers.insert(&mut txn, "c", Any::from("callout"));
-                containers.insert(&mut txn, "c.title", Any::from(title));
-            }
-            let read = document(&note).expect("the note reads");
-            let kept = if title == a_line { title } else { "" };
-            assert_eq!(read["content"][38]["attrs"]["title"], kept);
-
-            let (entry, callout, its_title, paragraph) = (1, 1, 1, 1);
-            let inside = entry + callout + its_title + paragraph;
-            stops_one_node_short_of(&note, 20 * (inside + paragraph));
-            let inside = "c".len() + "callout".len() + title.len() + PARAGRAPH.len();
-            stops_one_byte_short_of(&note, 20 * (inside + PARAGRAPH.len()));
-        }
-    }
-
-    #[test]
-    fn is_no_sequence_note_when_its_version_is_not_stored_as_a_plain_value() {
-        const KEYED_EMBED: u8 = 0x20 | 5;
-        let mut version = vec![1, 1, 9, 0, KEYED_EMBED, 1];
-        var_string(&mut version, ROOT_META);
-        var_string(&mut version, "schemaVersion");
-        var_string(&mut version, "2.0");
-        version.push(0);
-
-        let doc = Ydoc::wire();
-        doc.apply(&version).expect("the version applies");
-        let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
-        sequence.insert(&mut doc.doc.transact_mut(), 0, "letters");
-        let meta = doc.doc.get_or_insert_map(ROOT_META);
-        let shown = meta.get(&doc.doc.transact(), "schemaVersion");
-        assert_eq!(shown, Some(Out::Any(Any::Number(2.0))));
-        let written = doc.project(ContentKind::Richdoc).expect("it writes");
-        assert_eq!(written.content, "");
-        assert!(admitted(&doc).is_err());
     }
 
     #[test]

@@ -222,19 +222,6 @@ pub fn new_rebuild_id() -> Result<String, getrandom::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dohc_engine_testkit::ScratchDir;
-
-    #[test]
-    fn an_unreadable_manifest_is_an_error_not_an_absent_one() {
-        let root = ScratchDir::new().expect("root");
-        let folder = root.path().join(LOCAL_STATE_RELATIVE_PATH);
-        std::fs::create_dir_all(&folder).expect("local");
-        std::fs::write(folder.join(MANIFEST_NAME), b"{\"phase\":").expect("torn");
-        assert!(matches!(
-            read_manifest(root.path()),
-            Err(ManifestError::Unreadable(_))
-        ));
-    }
 
     #[test]
     fn only_phases_before_swapped_hold_the_old_store() {

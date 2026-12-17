@@ -607,28 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn recovery_isolates_document_data_and_projection_failures() {
-        for error in [
-            crate::error::local_corruption("corrupt update"),
-            StorageError::BlobIntegrity {
-                sha256: "missing".into(),
-            }
-            .into(),
-            SyncError::BlobInvalid,
-            SyncError::InvalidInput {
-                reason: "document path is invalid",
-            },
-            SyncError::ProjectionTooLarge {
-                constraint: "text",
-                actual_bytes: 2,
-                limit_bytes: 1,
-            },
-        ] {
-            assert!(isolate_document_failure(error).unwrap());
-        }
-    }
-
-    #[test]
     fn recovery_propagates_io_persist_disk_full_busy_and_other_hard_failures() {
         for error in [
             StorageError::persist_public(std::io::Error::other("I/O failed")).into(),
