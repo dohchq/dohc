@@ -99,24 +99,40 @@ export function UnsupportedWorkspaceModeScreen(props: {
   );
 }
 
+// `unreadable`: the folder is there but dohc can't open it. The cover also
+// lifts by itself once it can.
 export function WorkspaceFolderMissingCover(props: {
   workspace: Workspace;
+  unreadable?: boolean;
+  // While unreadable, Try again checks again: a reload would reopen a folder
+  // dohc can't read.
+  onCheckAgain?: () => void;
   onManageWorkspaces?: () => void;
 }) {
   return (
     <div
-      data-testid="workspace-folder-missing"
+      data-testid={props.unreadable ? "workspace-folder-unreadable" : "workspace-folder-missing"}
       role="dialog"
       aria-modal="true"
-      aria-label="Workspace folder missing"
+      aria-label={props.unreadable ? "Workspace folder can't be read" : "Workspace folder missing"}
       className="fixed inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
     >
       <div className="max-w-md select-text cursor-text space-y-1.5">
-        <p className="text-sm font-medium text-ink">dohc cannot find this workspace's folder</p>
+        <p className="text-sm font-medium text-ink">
+          {props.unreadable
+            ? "dohc can't read this workspace's folder"
+            : "dohc cannot find this workspace's folder"}
+        </p>
         <p className="text-xs text-balance text-muted">
-          It was deleted, moved, or renamed outside dohc. If it is in the{" "}
-          {bridge().platform === "win32" ? "Recycle Bin" : "Trash"}, put it back, then choose Try
-          again.
+          {props.unreadable ? (
+            "Give dohc access to this folder, then choose Try again. dohc also carries on by itself once it can."
+          ) : (
+            <>
+              It was deleted, moved, or renamed outside dohc. If it is in the{" "}
+              {bridge().platform === "win32" ? "Recycle Bin" : "Trash"}, put it back, then choose
+              Try again.
+            </>
+          )}
         </p>
         <p title={displayPath(props.workspace.rootPath)}>
           <PathLine
@@ -126,7 +142,10 @@ export function WorkspaceFolderMissingCover(props: {
         </p>
       </div>
       <div className="flex items-center gap-2">
-        <PrimaryButton autoFocus onClick={requestGuardedReload}>
+        <PrimaryButton
+          autoFocus
+          onClick={props.unreadable ? props.onCheckAgain : requestGuardedReload}
+        >
           Try again
         </PrimaryButton>
         {props.onManageWorkspaces ? (

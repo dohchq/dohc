@@ -68,8 +68,8 @@ function reasonWords(reason: SaveFailureReason): { message: string; cause: strin
       };
     case "read-only":
       return {
-        message: "The file is read-only. Make it writable.",
-        cause: "The file is read-only.",
+        message: "dohc can't write to this file or its folder. Check their permissions.",
+        cause: "Permission denied.",
       };
     case "document-too-dense":
       return { message: DOCUMENT_TOO_DENSE_WORDS, cause: "document-too-dense" };
@@ -176,9 +176,10 @@ type Writer = "engine" | "text";
 
 // One writer's failed save: why, when a check could tell, and the newest
 // way to try that writer again. `recreateFile` is true only for Save it again.
+// An `automatic` retry opens no file, so the row stays until a save lands.
 interface WriterFailure {
   reason: SaveFailureReason;
-  retry: (failure: WriterFailure, recreateFile: boolean) => void;
+  retry: (failure: WriterFailure, recreateFile: boolean, automatic?: boolean) => void;
 }
 
 // A file whose save failed, with a failure for each writer that still has
@@ -208,6 +209,9 @@ const shownReason = (failed: FailedFile): SaveFailureReason =>
 // for the title bar.
 export function useDocumentSaveNotices(input: {
   workspaceId: string;
+  // True while dohc can't open the workspace folder. Once it can, every
+  // failed save that Try again could fix saves again by itself.
+  folderLocked?: boolean;
   report: (failure: DocumentSaveFailure) => void;
   clear: (identity: string) => void;
   // Try again on a file no editor can save now, such as one whose tab has
@@ -219,6 +223,12 @@ export function useDocumentSaveNotices(input: {
   latest.current = input;
   const { workspaceId } = input;
   const [failedSaves, setFailedSaves] = useState({ workspaceId, count: 0 });
+  const retryAll = useRef(() => {});
+  const wasLocked = useRef(input.folderLocked === true);
+  useEffect(() => {
+    if (wasLocked.current && input.folderLocked !== true) retryAll.current();
+    wasLocked.current = input.folderLocked === true;
+  }, [input.folderLocked]);
   useEffect(() => {
     const owner = workspaceId;
     const current = () => latest.current.workspaceId === owner;
@@ -303,25 +313,27 @@ export function useDocumentSaveNotices(input: {
     // Main settles whichever session is open for the document when Try
     // again is clicked, and puts a deleted file back first for Save it
     // again. A settle that could not start files the row again.
-    const retryDocument = (path: string) => (failure: WriterFailure, recreateFile: boolean) => {
-      void bridge()
-        .retryEngineYDocSave({
-          workspaceId: owner,
-          path,
-          ...(recreateFile ? { recreateFile } : {}),
-        })
-        .then(
-          (outcome) => {
-            if (outcome === "closed") reopen(path, "engine", failure);
-          },
-          (error: unknown) => {
-            const failed = files.get(path);
-            if (current() && failed?.writers.get("engine") === failure && !failed.reported) {
-              fileNotice(path, failed, error);
-            }
-          },
-        );
-    };
+    const retryDocument =
+      (path: string): WriterFailure["retry"] =>
+      (failure, recreateFile, automatic) => {
+        void bridge()
+          .retryEngineYDocSave({
+            workspaceId: owner,
+            path,
+            ...(recreateFile ? { recreateFile } : {}),
+          })
+          .then(
+            (outcome) => {
+              if (outcome === "closed" && !automatic) reopen(path, "engine", failure);
+            },
+            (error: unknown) => {
+              const failed = files.get(path);
+              if (current() && failed?.writers.get("engine") === failure && !failed.reported) {
+                fileNotice(path, failed, error);
+              }
+            },
+          );
+      };
     // Each removal keeps its own row until dismissed. The quote is one line,
     // because a notice reads its message as one; Copy text copies it as typed.
     let removals = 0;
@@ -425,8 +437,8 @@ export function useDocumentSaveNotices(input: {
         save.path,
         "text",
         reason,
-        (failure) => {
-          if (!failed.retry()) reopen(save.path, "text", failure);
+        (failure, _recreateFile, automatic) => {
+          if (!failed.retry() && !automatic) reopen(save.path, "text", failure);
         },
         failed.cause,
       );
@@ -483,6 +495,13 @@ export function useDocumentSaveNotices(input: {
           if (current() && !refusal.retry()) latest.current.open(path);
         },
       });
+    };
+    retryAll.current = () => {
+      for (const failed of files.values()) {
+        if (failed.shown === "deleted" || failed.shown === "document-too-dense") continue;
+        failed.reported = false;
+        for (const failure of [...failed.writers.values()]) failure.retry(failure, false, true);
+      }
     };
     textSaveListeners.add(textSave);
     replacementListeners.add(replacement);

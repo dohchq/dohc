@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   SyncStatusResult,
@@ -356,6 +356,40 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(pickWorkspaceRoot).toHaveBeenCalledTimes(1));
     fireEvent.click(cover.querySelectorAll("button")[1]!);
     await waitFor(() => expect(api.openWorkspaceManager).toHaveBeenCalledTimes(1));
+  });
+
+  it("covers a workspace whose folder dohc can't open, and lifts the cover once it opens", async () => {
+    let unreadable = true;
+    let activity: ((event: { workspaceId?: string }) => void) | null = null;
+    const { api } = setupBridge({
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> =>
+        unreadable ? { ...SYNCED, workspaceFolderUnreadable: true } : SYNCED,
+      ),
+      onWorkspaceActivity: vi.fn((listener: (event: { workspaceId?: string }) => void) => {
+        activity = listener;
+        return () => undefined;
+      }),
+    });
+    renderHost();
+
+    const cover = await screen.findByTestId("workspace-folder-unreadable");
+    expect(cover.textContent).toContain("dohc can't read this workspace's folder");
+    expect(cover.textContent).toContain("Give dohc access to this folder");
+    // Try again checks again; a reload would reopen a folder dohc can't read.
+    const asked = (api.getSyncStatus as ReturnType<typeof vi.fn>).mock.calls.length;
+    fireEvent.click(within(cover).getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect((api.getSyncStatus as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
+        asked,
+      ),
+    );
+    expect(screen.getByTestId("workspace-folder-unreadable")).toBeTruthy();
+    expect(screen.getByTestId("canvas-body").parentElement?.hasAttribute("inert")).toBe(true);
+
+    unreadable = false;
+    act(() => activity?.({ workspaceId: WORKSPACE.workspaceId }));
+    await waitFor(() => expect(screen.queryByTestId("workspace-folder-unreadable")).toBeNull());
+    expect(screen.getByTestId("canvas-body").parentElement?.hasAttribute("inert")).toBe(false);
   });
 
   it("loads sync status when ready transitions false -> true and supports engine-store rebuild when statusReady is true", async () => {

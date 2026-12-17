@@ -17,6 +17,20 @@ import { observeWorkspaceFiles } from "./workspaceFileObservation";
 import { createTestScratch } from "./testTemp";
 import type { ActiveAgentRun } from "../agents/activeAgentRun";
 import { SyncStatusResult } from "../ipc/bridgeContract";
+import { HistoryStillPausedError } from "../ipc/errorWords";
+
+// chmod does not stop a folder being opened on Windows, so the test refuses it here.
+const unopenable = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    opendir: (path: string, ...rest: []) =>
+      unopenable.has(path)
+        ? Promise.reject(Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }))
+        : fs.opendir(path, ...rest),
+  };
+});
 
 let root: string;
 
@@ -25,6 +39,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  unopenable.clear();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -766,6 +781,180 @@ describe("workspaceActivity cloud sync nudge", () => {
     await vi.waitFor(() =>
       expect(activity.getStatus("activity-test").workspaceFolderMissing).toBeUndefined(),
     );
+    await activity.stopAll();
+  });
+
+  it("reports a folder dohc can't open as the one problem, and restarts History before clearing it", async () => {
+    let hooks!: WorkspaceCaptureHooks;
+    let finishRetry!: () => void;
+    const retryHistoryCapture = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRetry = resolve;
+        }),
+    );
+    const activity = createWorkspaceActivity(vi.fn(), {
+      folderCheckMs: 20,
+      captureFor: (_workspace, captureHooks) => {
+        hooks = captureHooks;
+        return {
+          shareView: false,
+          capture: {
+            start: vi.fn(),
+            observeFileEvents: vi.fn(),
+            settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
+            stop: vi.fn(async () => undefined),
+            retryHistoryCapture,
+            listKeptCopies: vi.fn(async () => {
+              hooks.onOutsideWriteCopies?.([], null);
+              hooks.onProtectedCopies?.([], null);
+            }),
+          } as never,
+        };
+      },
+    });
+    await activity.open(workspace());
+
+    unopenable.add(root);
+    hooks.onCaptureOutcome("other");
+    const notOpened = "dohc has not finished opening this workspace. Try again when it opens.";
+    hooks.onOutsideWriteCopies?.(null, notOpened);
+    hooks.onProtectedCopies?.(null, notOpened);
+    await vi.waitFor(() =>
+      expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBe(true),
+    );
+    const locked = activity.getStatus("activity-test");
+    expect(locked.workspaceFolderMissing).toBeUndefined();
+    expect(locked.historyCaptureFailed).toBeUndefined();
+    expect(locked.outsideWriteCopyReadError).toBeNull();
+    expect(locked.protectedCopyReadError).toBeNull();
+
+    unopenable.delete(root);
+    await vi.waitFor(() => expect(retryHistoryCapture).toHaveBeenCalledOnce());
+    // The first new note after the cover lifts needs History running again.
+    expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBe(true);
+    hooks.onCaptureOutcome(null);
+    finishRetry();
+    await vi.waitFor(() =>
+      expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBeUndefined(),
+    );
+    // Nothing the outage left behind shows as the cover lifts.
+    const recovered = activity.getStatus("activity-test");
+    expect(recovered.outsideWriteCopyReadError).toBeNull();
+    expect(recovered.protectedCopyReadError).toBeNull();
+    expect(retryHistoryCapture).toHaveBeenCalledOnce();
+    await activity.stopAll();
+  });
+
+  it("clears an unreadable folder even when History can't restart", async () => {
+    const retryHistoryCapture = vi.fn(async () => {
+      throw new Error("History is still paused.");
+    });
+    const activity = createWorkspaceActivity(vi.fn(), {
+      folderCheckMs: 20,
+      captureFor: () => ({
+        shareView: false,
+        capture: {
+          start: vi.fn(),
+          observeFileEvents: vi.fn(),
+          settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
+          stop: vi.fn(async () => undefined),
+          retryHistoryCapture,
+          listKeptCopies: vi.fn(async () => undefined),
+        } as never,
+      }),
+    });
+    await activity.open(workspace());
+    unopenable.add(root);
+    await activity.checkFolderNow("activity-test");
+    expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBe(true);
+
+    unopenable.delete(root);
+    // A check on a failed call never clears it; only the timer does.
+    await activity.checkFolderNow("activity-test");
+    expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBe(true);
+    await vi.waitFor(() =>
+      expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBeUndefined(),
+    );
+    expect(retryHistoryCapture).toHaveBeenCalled();
+    await activity.stopAll();
+  });
+
+  it("keeps rows a missing folder causes out of its status", async () => {
+    let hooks!: WorkspaceCaptureHooks;
+    const activity = createWorkspaceActivity(vi.fn(), {
+      folderCheckMs: 20,
+      captureFor: (_workspace, captureHooks) => {
+        hooks = captureHooks;
+        return {
+          shareView: false,
+          capture: {
+            start: vi.fn(),
+            observeFileEvents: vi.fn(),
+            settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
+            stop: vi.fn(async () => undefined),
+          } as never,
+        };
+      },
+    });
+    await activity.open(workspace());
+    await rm(root, { recursive: true, force: true });
+    hooks.onCaptureOutcome("other");
+    hooks.onOutsideWriteCopies?.(null, "dohc has not finished opening this workspace.");
+    await vi.waitFor(() =>
+      expect(activity.getStatus("activity-test").workspaceFolderMissing).toBe(true),
+    );
+    const missing = activity.getStatus("activity-test");
+    expect(missing.historyCaptureFailed).toBeUndefined();
+    expect(missing.outsideWriteCopyReadError).toBeNull();
+    await activity.stopAll();
+  });
+
+  it("keeps the cover while History has not restarted, and lifts it once it records again", async () => {
+    let hooks!: WorkspaceCaptureHooks;
+    let attempts = 0;
+    let recordAgain!: () => void;
+    const recording = new Promise<void>((resolve) => {
+      recordAgain = resolve;
+    });
+    const retryHistoryCapture = vi.fn(async () => {
+      attempts += 1;
+      if (attempts < 3) throw new HistoryStillPausedError([]);
+      await recording;
+      hooks.onCaptureOutcome(null);
+    });
+    const activity = createWorkspaceActivity(vi.fn(), {
+      folderCheckMs: 20,
+      captureFor: (_workspace, captureHooks) => {
+        hooks = captureHooks;
+        return {
+          shareView: false,
+          capture: {
+            start: vi.fn(),
+            observeFileEvents: vi.fn(),
+            settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
+            stop: vi.fn(async () => undefined),
+            retryHistoryCapture,
+            listKeptCopies: vi.fn(async () => undefined),
+          } as never,
+        };
+      },
+    });
+    await activity.open(workspace());
+    unopenable.add(root);
+    hooks.onCaptureOutcome("other");
+    await activity.checkFolderNow("activity-test");
+
+    unopenable.delete(root);
+    // Two restarts failed while the folder could be read: the cover stays.
+    await vi.waitFor(() => expect(attempts).toBe(3));
+    expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBe(true);
+    recordAgain();
+    await vi.waitFor(() =>
+      expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBeUndefined(),
+    );
+    expect(attempts).toBe(3);
+    expect(activity.getStatus("activity-test").historyCaptureFailed).toBeUndefined();
     await activity.stopAll();
   });
 

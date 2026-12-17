@@ -7,6 +7,7 @@ import {
   type CaptureRecoveryStatusResult,
   type ChatDispatchNoticesEvent,
   type CollectionCopiesLeft,
+  type EngineYDocSaveStateEvent,
   type KeptTyping,
   type ListOwnerLiveRecoveryPackagesResult,
   type LiveDraftRecoveryChangedEvent,
@@ -543,6 +544,46 @@ describe("WorkspaceNotices", () => {
     expect(
       await within(reopened).findByText("dohc could not watch file changes for this workspace."),
     ).toBeTruthy();
+  });
+
+  it("waits to save again until a folder dohc couldn't read is back, not when it goes missing", () => {
+    const saveListeners = new Set<(event: EngineYDocSaveStateEvent) => void>();
+    const retryEngineYDocSave = vi.fn(async () => "settled" as const);
+    Object.assign(window.dohcDesktop!, {
+      retryEngineYDocSave,
+      onEngineYDocSaveState: (listener: (event: EngineYDocSaveStateEvent) => void) => {
+        saveListeners.add(listener);
+        return () => saveListeners.delete(listener);
+      },
+    });
+    const { rerender } = render(
+      <Owner syncStatus={{ ...SYNCED, workspaceFolderUnreadable: true }} />,
+    );
+    act(() => {
+      for (const listener of saveListeners) {
+        listener({
+          sessionId: "session-1",
+          workspaceId: HOME_A.workspaceId,
+          path: "notes/a.md",
+          state: {
+            kind: "error",
+            reason: "dohc could not confirm the file was saved.",
+            issueId: null,
+          },
+          saveFailure: { reason: "read-only" },
+          seq: 1,
+        });
+      }
+    });
+
+    rerender(<Owner syncStatus={{ ...SYNCED, workspaceFolderMissing: true }} />);
+    expect(retryEngineYDocSave).not.toHaveBeenCalled();
+
+    rerender(<Owner syncStatus={SYNCED} />);
+    expect(retryEngineYDocSave).toHaveBeenCalledWith({
+      workspaceId: HOME_A.workspaceId,
+      path: "notes/a.md",
+    });
   });
 
   it("routes paused-agent notices with channel and focusThreadId on both title click and Open, and handles Pause sync", async () => {

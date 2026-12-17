@@ -1691,6 +1691,9 @@ const SYNC_STATUS_BASE_FIELDS = {
   // moved to the Trash, or renamed outside dohc. Nothing in the workspace can
   // work until it is back, so the window shows one whole-workspace state.
   workspaceFolderMissing: z.literal(true).optional(),
+  // True while the workspace folder is there but dohc can't open it, such
+  // as after its permissions changed. Omitted once it opens again.
+  workspaceFolderUnreadable: z.literal(true).optional(),
   // True when this workspace is a shared view, fed by the share's pull
   // and never a recorder of its own. A capability, not a failure. Required
   // for the same reason as its neighbour.

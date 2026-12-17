@@ -1,9 +1,10 @@
 import { isWorkspaceVisibilityPolicyPath } from "../ipc/bridgeContract";
 import { workspaceRootsMatch } from "./workspaceRootsMatch";
-import { stat } from "node:fs/promises";
+import { opendir, stat } from "node:fs/promises";
 import { deriveSyncStatus, type WatcherEvent } from "@dohc/workspace-core";
 import { engineStoreRefusalOf, type EngineStoreRefusal } from "@dohc/workspace-engine-client";
 import type { SyncStatusResult } from "../ipc/bridgeContract";
+import { HistoryStillPausedError } from "../ipc/errorWords";
 import type { CloudSyncEngine } from "./relaySyncEngine";
 import type { CreatedWorkspace } from "./createWorkspaceFolder";
 import type {
@@ -38,8 +39,10 @@ interface WatchedWorkspace {
   // not a capability, and the notice states which.
   historyRecordingUnavailable: boolean;
   fileObservationFailure: NonNullable<SyncStatusResult["fileObservationFailure"]> | null;
-  // True once a check finds no folder at the workspace root.
-  folderMissing: boolean;
+  // What the last check found wrong with the workspace root.
+  folderProblem: FolderProblem;
+  // Checks since an unreadable root opened again while History has not.
+  recoveryChecks: number;
   // True when this workspace is a shared view: no recorder by design.
   // Same rule as above — the cause travels with the decision so no consumer
   // has to guess it.
@@ -313,7 +316,7 @@ export function createWorkspaceActivity(
         ? { syncNotRunning: true as const }
         : {}),
       ...(w?.fileObservationFailure ? { fileObservationFailure: w.fileObservationFailure } : {}),
-      ...(w?.folderMissing ? { workspaceFolderMissing: true as const } : {}),
+      ...(w?.folderProblem === "missing" ? { workspaceFolderMissing: true as const } : {}),
       historyShareView: w?.historyShareView ?? false,
       atomicPlacementUnavailable: w?.atomicPlacementUnavailable ?? false,
       ...(w?.onNetworkShare ? { onNetworkShare: true } : {}),
@@ -354,6 +357,16 @@ export function createWorkspaceActivity(
       ...(snap?.syncFailure ? { syncFailure: snap.syncFailure } : {}),
       liveSessionsGeneration,
     };
+    // The window shows this one cause, so the reads it fails stay out of Notices.
+    if (w?.folderProblem) {
+      const { fileObservationFailure: _, ...rest } = baseStatus;
+      return {
+        ...rest,
+        ...(w.folderProblem === "unreadable" ? { workspaceFolderUnreadable: true as const } : {}),
+        outsideWriteCopyReadError: null,
+        protectedCopyReadError: null,
+      };
+    }
     if (historyCaptureFailure) {
       return {
         ...baseStatus,
@@ -439,7 +452,8 @@ export function createWorkspaceActivity(
         capture: null,
         historyRecordingUnavailable: false,
         fileObservationFailure: null,
-        folderMissing: false,
+        folderProblem: null,
+        recoveryChecks: 0,
         historyShareView: false,
         historyCaptureFailure: null,
         historyCaptureDetail: null,
@@ -594,22 +608,43 @@ export function createWorkspaceActivity(
       // The folder itself can go (deleted, moved to the Trash, or renamed
       // outside dohc) without a watcher event, so a timer checks it. The next
       // check waits for this one, so a hung network folder piles none up.
+      // The cover stays until History records again, or a note made meanwhile
+      // waits out capture's backoff and can't be found, and until the kept-copy
+      // lists and file watching read again, so no stale failure shows. After
+      // RECOVERY_CHECKS tries, the rows say what is still wrong.
       const checkFolderLater = (): void => {
         const timer = setTimeout(() => {
           if (state.entry !== entry) return;
-          void stat(workspace.rootPath)
-            .then(
-              (stats) => stats.isDirectory(),
-              (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
-            )
-            .then((present) => {
+          void folderProblemAt(workspace.rootPath).then(async (problem) => {
+            if (state.entry !== entry) return;
+            if (problem === null && entry.folderProblem === "unreadable") {
+              const restart = await entry.capture?.retryHistoryCapture().then(
+                () => null,
+                (error: unknown) => error,
+              );
+              await entry.capture?.listKeptCopies().catch(() => undefined);
+              await entry.handle.retry().catch(() => undefined);
               if (state.entry !== entry) return;
-              if (entry.folderMissing !== !present) {
-                entry.folderMissing = !present;
-                notify({ workspaceId: workspace.workspaceId });
+              const waiting =
+                (restart != null &&
+                  !(restart instanceof HistoryStillPausedError && restart.paths.length > 0)) ||
+                entry.fileObservationFailure !== null ||
+                !!entry.outsideWriteCopyReadError ||
+                !!entry.protectedCopyReadError;
+              if (waiting && ++entry.recoveryChecks < RECOVERY_CHECKS) {
+                checkFolderLater();
+                return;
               }
-              checkFolderLater();
-            });
+              if (waiting)
+                console.error("[desktop] History did not restart once the folder opened:", restart);
+            }
+            entry.recoveryChecks = 0;
+            if (entry.folderProblem !== problem) {
+              entry.folderProblem = problem;
+              notify({ workspaceId: workspace.workspaceId });
+            }
+            checkFolderLater();
+          });
         }, options.folderCheckMs ?? 2_000);
         timer.unref?.();
       };
@@ -1108,6 +1143,15 @@ export function createWorkspaceActivity(
   function pullStarting(state: WorkspaceActivityState): void {
     state.entry?.handle.pullStarting();
   }
+  // For a failed call. Only the timer clears a problem.
+  async function checkFolderNow(state: WorkspaceActivityState): Promise<void> {
+    const entry = state.entry;
+    if (!entry || entry.folderProblem !== null) return;
+    const problem = await folderProblemAt(entry.workspace.rootPath);
+    if (problem === null || state.entry !== entry || entry.folderProblem !== null) return;
+    entry.folderProblem = problem;
+    notify({ workspaceId: entry.workspace.workspaceId });
+  }
   function retryFileObservation(state: WorkspaceActivityState): Promise<void> {
     if (!state.entry) return Promise.reject(new Error("This workspace is not open."));
     return state.entry.handle.retry();
@@ -1298,6 +1342,7 @@ export function createWorkspaceActivity(
     catchUpCloudSync,
     pullStarting,
     retryFileObservation,
+    checkFolderNow,
     pullFinished,
     handlePulledPaths,
     drainObservations,
@@ -1312,4 +1357,21 @@ export function createWorkspaceActivity(
     registerExpectedEngineEvents,
     stop,
   };
+}
+
+type FolderProblem = "missing" | "unreadable" | null;
+const RECOVERY_CHECKS = 15;
+
+// Opening the folder is the check: access() can pass where opening fails
+// (ACLs, macOS privacy settings). Other errors say nothing about the folder.
+async function folderProblemAt(rootPath: string): Promise<FolderProblem> {
+  try {
+    if (!(await stat(rootPath)).isDirectory()) return "missing";
+    await (await opendir(rootPath)).close();
+    return null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return "missing";
+    return code === "EACCES" || code === "EPERM" ? "unreadable" : null;
+  }
 }
