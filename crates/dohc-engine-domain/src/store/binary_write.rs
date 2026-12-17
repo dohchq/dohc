@@ -5,11 +5,11 @@ use super::{
     require_writable_version, validate_identifier, validate_moment_id,
     validate_plaintext_storable_path, version_is_active,
 };
-use crate::conflicts::{WriteBinaryFile, write_binary_file_in_tx};
+use crate::conflicts::{WriteBinaryFile, write_binary_file_with_reuse_in_tx};
 use crate::error::DomainError;
-use crate::records::{BinaryWriteResult, WriteBinary};
+use crate::records::{BinaryWriteResult, MomentOp, WriteBinary};
 use dohc_engine_storage::{FaultInjector, Preimage, put_binary_blob};
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 impl<'a> VersionedTextStore<'a> {
     /// Write a binary head and, for an active-version change, enqueue its
@@ -43,13 +43,17 @@ pub fn write_binary_in_tx(
     tx: &Transaction<'_>,
     input: &WriteBinary,
 ) -> Result<BinaryWriteResult, DomainError> {
-    write_published_binary_in_tx(tx, input, None)
+    write_published_binary_in_tx(tx, input, None, None)
 }
 
+/// With `restore_before_moment_id`, the write puts back the bytes a deleted or
+/// changed file held before that moment. A file restored to a free path keeps
+/// its object identity, so references to it resolve again.
 pub fn write_published_binary_in_tx(
     tx: &Transaction<'_>,
     input: &WriteBinary,
     conditions: Option<&str>,
+    restore_before_moment_id: Option<&str>,
 ) -> Result<BinaryWriteResult, DomainError> {
     // RESERVED ORIGIN at the door, like the text write: capture's binary
     // primitive never routes through this fn, so the reservation cannot be
@@ -92,6 +96,15 @@ pub fn write_published_binary_in_tx(
     } else {
         payload_hash
     };
+    let payload_hash = if let Some(source) = restore_before_moment_id {
+        hash_fields(&[
+            payload_hash.as_bytes(),
+            b"restore-before",
+            source.as_bytes(),
+        ])
+    } else {
+        payload_hash
+    };
     if let Some(request_id) = &input.request_id
         && let Some(recorded) = lookup_request(tx, request_id)?
     {
@@ -100,6 +113,30 @@ pub fn write_published_binary_in_tx(
         }
         return reconstruct_binary_write(tx, &input.workspace_id, recorded.result_seq);
     }
+    let history_source = match restore_before_moment_id {
+        Some(source) => {
+            validate_moment_id(source)?;
+            let source =
+                get_moment(tx, &input.workspace_id, source)?.ok_or(DomainError::InvalidInput {
+                    reason: "history moment is unavailable",
+                })?;
+            if source.version_id != input.version_id
+                || source.path != path
+                || source.operation == MomentOp::Rename
+                || source.sync_record_only
+                || !source.before_present
+                || source.before_content_kind != "binary"
+                || source.before_binary_sha256.as_deref() != Some(sha256.as_str())
+                || input.metadata_origin != "restore"
+            {
+                return Err(DomainError::InvalidInput {
+                    reason: "history restore does not match its preimage",
+                });
+            }
+            Some(source)
+        }
+        None => None,
+    };
     put_binary_blob(tx, &input.bytes).map_err(DomainError::from)?;
     let existing_object = alias_object_id(tx, &input.workspace_id, &input.version_id, &path)?;
     let before = existing_object
@@ -143,7 +180,33 @@ pub fn write_published_binary_in_tx(
         });
     }
 
-    let object_id = existing_object.unwrap_or_else(|| input.object_id.clone());
+    // A restore to a free path brings the file back under its own object id,
+    // unless that object still lives at another path in this version (renamed
+    // after the moment). Then the restore writes a copy under a new id.
+    let revived_object = match (&existing_object, &history_source) {
+        (None, Some(source)) => tx
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM path_aliases WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3) AND NOT EXISTS (SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
+                params![input.workspace_id, input.version_id, source.object_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(DomainError::sql_corrupt)?
+            .then(|| source.object_id.clone()),
+        _ => None,
+    };
+    if let Some(object_id) = &revived_object {
+        crate::synced_deletion::refuse_synced_deletion_revival(
+            tx,
+            &input.workspace_id,
+            &input.version_id,
+            object_id,
+            None,
+        )?;
+    }
+    let revived = revived_object.is_some();
+    let object_id = existing_object
+        .or(revived_object)
+        .unwrap_or_else(|| input.object_id.clone());
     let preimage = before.as_ref().map_or(Preimage::Absent, |snapshot| {
         if snapshot.content_kind == "binary" {
             Preimage::Present(snapshot.binary_sha256.clone().unwrap_or_default())
@@ -152,7 +215,7 @@ pub fn write_published_binary_in_tx(
         }
     });
     let version_is_active = version_is_active(tx, &input.workspace_id, &input.version_id)?;
-    write_binary_file_in_tx(
+    write_binary_file_with_reuse_in_tx(
         tx,
         &WriteBinaryFile {
             workspace_id: input.workspace_id.clone(),
@@ -172,7 +235,11 @@ pub fn write_published_binary_in_tx(
             materialize: version_is_active.then_some(preimage),
             now_ms: input.now_ms,
         },
+        revived,
     )?;
+    if let Some(source) = &history_source {
+        super::clear_capture_recovery_in(tx, &input.workspace_id, &source.moment_id)?;
+    }
     let moment = get_moment(tx, &input.workspace_id, &input.moment_id)?.ok_or(
         DomainError::StateCorrupt {
             reason: "binary write moment vanished within its transaction",

@@ -28,11 +28,11 @@ pub(crate) fn refuse_synced_deletion_revival(
            WHERE workspace_id=?1 AND target_version_id=?2 AND metadata_origin='sync'
            AND ((status='resolved' AND (
              (chosen_from='current' AND current_exists=0 AND incoming_exists=1
-               AND incoming_content_kind='text' AND incoming_object_id=?3) OR
+               AND incoming_content_kind IN ('text','binary') AND incoming_object_id=?3) OR
              (chosen_from='incoming' AND incoming_exists=0 AND current_exists=1
-               AND current_content_kind='text' AND current_object_id=?3))) OR
+               AND current_content_kind IN ('text','binary') AND current_object_id=?3))) OR
              (status='open' AND current_exists=0 AND incoming_exists=0
-               AND base_exists=1 AND base_content_kind='text' AND base_object_id=?3))
+               AND base_exists=1 AND base_content_kind IN ('text','binary') AND base_object_id=?3))
          )",
             params![workspace_id, version_id, object_id],
             |row| row.get(0),
@@ -64,11 +64,11 @@ pub(crate) fn refuse_synced_deletion_revival(
            SELECT 1 FROM sides WHERE
              (chosen='current' AND json_extract(current_side,'$.present')=0
                AND json_extract(incoming_side,'$.present')=1
-               AND json_extract(incoming_side,'$.contentKind')='text'
+               AND json_extract(incoming_side,'$.contentKind') IN ('text','binary')
                AND json_extract(incoming_side,'$.objectId')=?3) OR
              (chosen='incoming' AND json_extract(incoming_side,'$.present')=0
                AND json_extract(current_side,'$.present')=1
-               AND json_extract(current_side,'$.contentKind')='text'
+               AND json_extract(current_side,'$.contentKind') IN ('text','binary')
                AND json_extract(current_side,'$.objectId')=?3)
          )",
         params![workspace_id, version_id, object_id], |row| row.get(0),

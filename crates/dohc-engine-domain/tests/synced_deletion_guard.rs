@@ -1,7 +1,8 @@
 use dohc_engine_domain::{
-    ConflictChoice, ConflictFileState, ConflictMetadata, ConflictStatus, DeleteTextFile,
-    DomainError, NoFaults, ResolveConflictKind, ResolveTextConflict, TextConflict,
-    VersionedTextStore, WriteText, insert_text_conflict_if_absent, write_history_text_in_tx,
+    ConflictChoice, ConflictFileState, ConflictMetadata, ConflictResolution, ConflictStatus,
+    DeleteTextFile, DomainError, NoFaults, ResolveConflictKind, ResolveTextConflict, TextConflict,
+    VersionedTextStore, WriteBinary, WriteText, insert_text_conflict_if_absent,
+    write_history_text_in_tx, write_published_binary_in_tx,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -305,4 +306,92 @@ fn deletion_evidence_is_scoped_to_sync_version_and_object() {
             })
             .unwrap();
     }
+}
+
+/// A PDF whose deletion arrived through sync stays deleted when someone
+/// restores it from History, as a note does.
+#[test]
+fn synced_deletion_guard_covers_binary_restore() {
+    let dir = ScratchDir::new().unwrap();
+    let mut store = EngineStore::open(&engine_db_path(&dir).unwrap(), 1).unwrap();
+    let bytes = b"%PDF-1.7 flyer".to_vec();
+    let flyer = |object: &str, moment: &str, origin: &str| WriteBinary {
+        workspace_id: "ws".into(),
+        version_id: "main".into(),
+        object_id: object.into(),
+        path: "flyer.pdf".into(),
+        bytes: bytes.clone(),
+        moment_id: moment.into(),
+        metadata_origin: origin.into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: 1,
+        request_id: None,
+    };
+    let mut files = VersionedTextStore::new(&mut store);
+    files
+        .ensure_main_version("ws", "main", 1, &NoFaults)
+        .unwrap();
+    files
+        .write_binary(&flyer("flyer", "create", "user"), &NoFaults)
+        .unwrap();
+    files
+        .delete_text_file(
+            &DeleteTextFile {
+                workspace_id: "ws".into(),
+                version_id: "main".into(),
+                path: "flyer.pdf".into(),
+                moment_id: "delete".into(),
+                request_id: None,
+                metadata_origin: "user".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 3,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    let head = ConflictFileState::binary_head(
+        "flyer.pdf",
+        dohc_engine_storage::hex_sha256(&bytes),
+        bytes.len() as i64,
+        "flyer",
+        "create",
+        1,
+    );
+    let conflict = TextConflict {
+        conflict_id: "conflict".into(),
+        workspace_id: "ws".into(),
+        path: "flyer.pdf".into(),
+        target_version_id: "main".into(),
+        source_version_id: "main".into(),
+        created_at_ms: 2,
+        updated_at_ms: 2,
+        status: ConflictStatus::Resolved,
+        chosen_from: ConflictChoice::Current,
+        resolution: Some(ConflictResolution::KeptCurrent),
+        metadata: ConflictMetadata::origin("sync"),
+        base: head.clone(),
+        current: ConflictFileState::text("flyer.pdf", None),
+        incoming: head,
+    };
+    store
+        .write_with(&NoFaults, |tx| {
+            insert_text_conflict_if_absent(tx, &conflict)
+        })
+        .unwrap();
+    let result = store.write_with(&NoFaults, |tx| {
+        write_published_binary_in_tx(
+            tx,
+            &flyer("fresh", "restore", "restore"),
+            None,
+            Some("delete"),
+        )
+    });
+    assert_eq!(
+        result.unwrap_err().code(),
+        "synced-deletion-revival-refused"
+    );
 }

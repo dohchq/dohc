@@ -135,6 +135,8 @@ struct VersionedBinaryWriteParams {
     #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
     #[serde(default)]
+    restore_before_moment_id: Option<String>,
+    #[serde(default)]
     object_id: Option<String>,
     path: String,
     #[serde(default)]
@@ -171,6 +173,8 @@ struct VersionedBinaryWriteBlobParams {
     expected_path_clear_object_id: Option<String>,
     #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
+    #[serde(default)]
+    restore_before_moment_id: Option<String>,
     #[serde(default)]
     object_id: Option<String>,
     path: String,
@@ -673,6 +677,7 @@ impl EngineService {
                     expected_sha256: params.expected_sha256,
                     path_clear_since,
                 },
+                params.restore_before_moment_id,
                 Arc::new(self.self_writes.scoped(&open.root)),
                 Arc::new(NoFaults),
                 cancellation.token(),
@@ -789,6 +794,7 @@ impl EngineService {
                     expected_sha256: params.expected_sha256,
                     path_clear_since,
                 },
+                params.restore_before_moment_id,
                 Arc::new(self.self_writes.scoped(&open.root)),
                 Arc::new(NoFaults),
                 cancellation.token(),
@@ -1303,6 +1309,10 @@ mod tests {
             service
                 .versioned_text_write_blob(&RequestContext::unbounded(), request)
                 .await
+        } else if method == "versionedBinary.write" {
+            service
+                .versioned_binary_write(&RequestContext::unbounded(), request)
+                .await
         } else {
             service
                 .versioned_text_write(&RequestContext::unbounded(), request)
@@ -1396,6 +1406,152 @@ mod tests {
             check_move(&service, &handle, "notes/owned.md", Some("rename"))
                 .await
                 .is_err()
+        );
+        service.workspace_close(Some(handle)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn binary_history_restore_keeps_the_deleted_object_identity() {
+        let scratch = ScratchDir::new().unwrap();
+        let service = EngineService::new();
+        let handle = open_for_test(&service, scratch.path()).await;
+        let bytes: Vec<u8> = b"%PDF-1.7 flyer".to_vec();
+        let created = write_for_test(
+            &service,
+            &handle,
+            1,
+            "create",
+            "versionedBinary.write",
+            json!({"versionId": "main", "path": "flyer.pdf", "bytes": bytes, "createOnly": true}),
+        )
+        .await
+        .unwrap();
+        let request = Request {
+            id: 2,
+            method: "versionedText.delete".into(),
+            workspace: Some(handle.clone()),
+            deadline_ms: None,
+            idempotency_key: Some("delete".into()),
+            progress: false,
+            params: json!({"versionId": "main", "path": "flyer.pdf", "origin": "restore",
+                "expectedObjectId": created["snapshot"]["objectId"],
+                "expectedSha256": dohc_engine_storage::hex_sha256(&bytes)}),
+        };
+        let removed = service
+            .versioned_text_delete(&RequestContext::unbounded(), request)
+            .await
+            .unwrap();
+        assert!(!scratch.path().join("flyer.pdf").exists());
+        let other = write_for_test(
+            &service,
+            &handle,
+            3,
+            "other",
+            "versionedBinary.write",
+            json!({"versionId": "main", "path": "flyer.pdf", "bytes": b"other".to_vec(),
+                "origin": "restore", "createOnly": true,
+                "restoreBeforeMomentId": removed["moment"]["momentId"]}),
+        )
+        .await;
+        assert!(
+            other.is_err(),
+            "bytes that differ from the preimage are refused"
+        );
+        let params = json!({"versionId": "main", "path": "flyer.pdf", "bytes": bytes,
+            "origin": "restore", "createOnly": true,
+            "restoreBeforeMomentId": removed["moment"]["momentId"]});
+        let restored = write_for_test(
+            &service,
+            &handle,
+            4,
+            "undo",
+            "versionedBinary.write",
+            params.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            restored["snapshot"]["objectId"],
+            created["snapshot"]["objectId"]
+        );
+        assert_eq!(
+            std::fs::read(scratch.path().join("flyer.pdf")).unwrap(),
+            bytes
+        );
+        let replay = write_for_test(
+            &service,
+            &handle,
+            5,
+            "undo",
+            "versionedBinary.write",
+            params,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay["moment"], restored["moment"]);
+        service.workspace_close(Some(handle)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn binary_history_restore_copies_a_file_renamed_since() {
+        let scratch = ScratchDir::new().unwrap();
+        let service = EngineService::new();
+        let handle = open_for_test(&service, scratch.path()).await;
+        let draft: Vec<u8> = b"%PDF-1.7 draft".to_vec();
+        let created = write_for_test(
+            &service,
+            &handle,
+            1,
+            "create",
+            "versionedBinary.write",
+            json!({"versionId": "main", "path": "report.pdf", "bytes": draft, "createOnly": true}),
+        )
+        .await
+        .unwrap();
+        let edited = write_for_test(
+            &service,
+            &handle,
+            2,
+            "edit",
+            "versionedBinary.write",
+            json!({"versionId": "main", "path": "report.pdf", "bytes": b"%PDF-1.7 final".to_vec(),
+                "expectedSha256": dohc_engine_storage::hex_sha256(&draft)}),
+        )
+        .await
+        .unwrap();
+        let request = Request {
+            id: 3,
+            method: "versionedText.rename".into(),
+            workspace: Some(handle.clone()),
+            deadline_ms: None,
+            idempotency_key: Some("rename".into()),
+            progress: false,
+            params: json!({"versionId": "main", "fromPath": "report.pdf", "toPath": "final.pdf",
+                "origin": "api"}),
+        };
+        service
+            .versioned_text_rename(&RequestContext::unbounded(), request)
+            .await
+            .unwrap();
+        let restored = write_for_test(
+            &service,
+            &handle,
+            4,
+            "undo",
+            "versionedBinary.write",
+            json!({"versionId": "main", "path": "report.pdf", "bytes": draft,
+                "origin": "restore", "createOnly": true,
+                "restoreBeforeMomentId": edited["moment"]["momentId"]}),
+        )
+        .await
+        .unwrap();
+        assert_ne!(
+            restored["snapshot"]["objectId"], created["snapshot"]["objectId"],
+            "the renamed file keeps its identity, so the restore is a copy"
+        );
+        assert_eq!(
+            std::fs::read(scratch.path().join("report.pdf")).unwrap(),
+            draft
         );
         service.workspace_close(Some(handle)).await.unwrap();
     }

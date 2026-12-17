@@ -300,6 +300,46 @@ describe("VersionedLiveAdapter", () => {
     await expect(adapter.writeTextFile({ ...ordinary, createOnly: true })).rejects.toThrow();
   });
 
+  it("replays a retried binary restore that brought its object back", async () => {
+    const loopback = new VersionedLoopbackEngine();
+    const adapter = new VersionedLiveAdapter(
+      {
+        sendRequest: (request) => loopback.sendRequest(request),
+        close: () => undefined,
+      },
+      WORKSPACE,
+      { workspaceId: WORKSPACE },
+    );
+    await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
+    const bytes = Buffer.from("%PDF-1.7 flyer");
+    const created = await adapter.writeBinaryFile({
+      workspaceId: WORKSPACE,
+      versionId: "main",
+      path: "flyer.pdf",
+      bytes,
+      metadata: { origin: "api" },
+    });
+    const deleted = await adapter.deleteTextFile({
+      workspaceId: WORKSPACE,
+      versionId: "main",
+      path: "flyer.pdf",
+      metadata: { origin: "api" },
+    });
+    const restore = {
+      workspaceId: WORKSPACE,
+      versionId: "main",
+      path: "flyer.pdf",
+      bytes,
+      requestId: "restore-key",
+      restoreBeforeMomentId: deleted.moment.momentId,
+      metadata: { origin: "restore" },
+    } as const;
+    const first = await adapter.writeBinaryFile(restore);
+    const retried = await adapter.writeBinaryFile(restore);
+    expect(first.object.id).toBe(created.object.id);
+    expect(retried).toEqual({ ...first, deduped: true });
+  });
+
   it("refuses a body requestId beside the envelope key on every versioned mutation", async () => {
     const loopback = new VersionedLoopbackEngine();
     const adapter = new VersionedLiveAdapter(

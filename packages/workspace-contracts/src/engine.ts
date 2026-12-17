@@ -651,6 +651,8 @@ export interface VersionedTextStore {
     expectedPathClearHeadMomentId?: VersionedTextMomentId;
     bytes: Uint8Array;
     createOnly?: boolean;
+    /** Put back the bytes this file held before the moment, under its own identity. */
+    restoreBeforeMomentId?: VersionedTextMomentId;
     metadata: ActorNeutralWriteMetadata;
     author?: MomentWriteAuthor;
     momentId?: VersionedTextMomentId;

@@ -219,14 +219,14 @@ const VERSIONED_PARAM_SHAPES = {
   },
   [VERSIONED_METHOD.binaryWrite]: {
     requiredStrings: ["versionId", "path"],
-    optionalStrings: [...WRITE_OPTIONAL_STRINGS, "bytesBase64"],
+    optionalStrings: [...WRITE_OPTIONAL_STRINGS, "bytesBase64", "restoreBeforeMomentId"],
     optionalI64: ["nowMs", "expectedPathClearSinceOrder"],
     optionalBytes: ["bytes"],
     optionalJson: ["author", "createOnly"],
   },
   [VERSIONED_METHOD.binaryWriteBlob]: {
     requiredStrings: ["versionId", "path", "sha256"],
-    optionalStrings: [...WRITE_OPTIONAL_STRINGS, "bytesBase64"],
+    optionalStrings: [...WRITE_OPTIONAL_STRINGS, "bytesBase64", "restoreBeforeMomentId"],
     optionalI64: ["nowMs", "expectedPathClearSinceOrder"],
     optionalJson: ["author", "createOnly"],
   },
@@ -1743,11 +1743,40 @@ export class VersionedLoopbackEngine implements EngineTransport {
     if (versionId !== (state.activeVersionId ?? "main")) throw new Error("invalid-version");
     const version = this.mutationVersion(state, workspace, versionId);
     const requestId = parsed.requestId;
-    const objectId =
+    // Daemon parity: a restore puts back the preimage of its moment, and a
+    // file restored to a free path keeps that moment's object identity.
+    const restoreBeforeMomentId = serdeOptionalParamString(params, "restoreBeforeMomentId");
+    const historySource =
+      restoreBeforeMomentId === undefined ? undefined : state.moments.get(restoreBeforeMomentId);
+    if (
+      restoreBeforeMomentId !== undefined &&
+      (!historySource ||
+        origin !== "restore" ||
+        historySource.wire.versionId !== versionId ||
+        historySource.wire.path !== path ||
+        historySource.wire.operation === "rename" ||
+        historySource.wire.syncRecordOnly ||
+        historySource.before?.contentKind !== "binary" ||
+        historySource.before.binarySha !== sha256(bytes))
+    ) {
+      throw new Error("invalid-input");
+    }
+    // An object renamed since the moment keeps living elsewhere; restore a copy.
+    const revivedObjectId =
+      historySource &&
+      ![...version.files.values()].some((file) => file.objectId === historySource.wire.objectId)
+        ? historySource.wire.objectId
+        : undefined;
+    const requestedObjectId =
       parsed.objectId ??
       (requestId !== undefined
         ? this.generatedWriteId("object", requestId, parsed.path)
-        : (version.files.get(path)?.objectId ?? `object-${this.nextObjectId++}`));
+        : undefined);
+    const objectId =
+      revivedObjectId ??
+      requestedObjectId ??
+      version.files.get(path)?.objectId ??
+      `object-${this.nextObjectId++}`;
     const momentId =
       parsed.momentId ??
       (requestId !== undefined
@@ -1758,7 +1787,8 @@ export class VersionedLoopbackEngine implements EngineTransport {
       { ...params, path },
       bytes,
       origin,
-      objectId,
+      // A retry finds its object revived, so fingerprint the requested id.
+      requestedObjectId ?? objectId,
       momentId,
     );
     const replay = this.replay(state, requestId, params, replayFingerprint);
@@ -3416,6 +3446,9 @@ export class VersionedLoopbackEngine implements EngineTransport {
       versionId: params.versionId,
       path: params.path,
       sha256: sha256(bytes),
+      ...(params.restoreBeforeMomentId !== undefined
+        ? { restoreBeforeMomentId: params.restoreBeforeMomentId }
+        : {}),
       momentId,
       objectId,
       metadataOrigin: origin,

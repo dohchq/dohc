@@ -1401,7 +1401,7 @@ pub fn write_binary_file_in_tx(
     write_binary_file_with_reuse_in_tx(tx, input, false)
 }
 
-fn write_binary_file_with_reuse_in_tx(
+pub(crate) fn write_binary_file_with_reuse_in_tx(
     tx: &Transaction<'_>,
     input: &WriteBinaryFile,
     revived: bool,
