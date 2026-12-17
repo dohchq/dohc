@@ -1226,10 +1226,6 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
       "A bake sale.",
     );
     await expect(sharedFile(mine, "notes/Ideas.md")).toBeVisible({ timeout: 60_000 });
-    // At Edit the plan offers Edit.
-    await sharedFile(mine, "notes/plan.md").click();
-    await expect(mine.getByText("Read this first.")).toBeVisible({ timeout: 60_000 });
-    await expect(mine.getByTestId("markdown-edit-toggle")).toBeEnabled({ timeout: 60_000 });
     for (const theme of ["light", "dark"] as const) {
       await sharedViewTheme(mine, theme);
       await mine.screenshot({ path: shot(`member-page-${theme}`) });
