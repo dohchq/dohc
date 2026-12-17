@@ -921,6 +921,8 @@ test("@two-client a waiting editor becomes editable on the server while the owne
         // The record's page is the editor that waits, so it is open before the owner's computer stops.
         await newRecordPage(page);
         await written;
+        // The page is on screen and read-only while its record waits to be sent.
+        await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeDisabled();
         await expect(page.getByTestId("property-add")).toHaveCount(0);
         await expect(page.locator('[contenteditable="true"]')).toHaveCount(0);
         await fixture.stopOwner();
@@ -946,8 +948,17 @@ test("@two-client a waiting editor becomes editable on the server while the owne
           .poll(() => fixture.ownerText(created!.path), { timeout: 120_000, intervals: [1000] })
           .toContain("Task: Continue while the owner is away");
         await expect
-          .poll(() => fixture.recipientText(created!.path), { timeout: 120_000, intervals: [1000] })
-          .toBe(await fixture.ownerText(created!.path));
+          .poll(
+            async () => {
+              const [owner, recipient] = await Promise.all([
+                fixture.ownerText(created!.path),
+                fixture.recipientText(created!.path),
+              ]);
+              return { owner, recipient, same: owner === recipient };
+            },
+            { timeout: 120_000, intervals: [1000] },
+          )
+          .toMatchObject({ same: true });
         expect(creationOps(await log(fixture.relay))).toHaveLength(1);
       },
     );
