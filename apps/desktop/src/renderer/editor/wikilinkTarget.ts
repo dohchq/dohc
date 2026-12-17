@@ -50,11 +50,22 @@ export function wikilinkTargets(
   }
 
   return (source, target) => {
-    const full = target.replace(/\.md$/i, "");
-    const name = full.slice(full.lastIndexOf("/") + 1);
+    const path = target.replace(/\.md$/i, "");
+    // A leading slash reads from the top of the home, so a note there isn't
+    // taken for one beside the source with the same name.
+    const full = path.includes("/") ? path : `/${path}`;
+    const name = path.slice(path.lastIndexOf("/") + 1);
     // Characters the engine reads as a fragment, query, alias, escape or
-    // percent-encoding keep the full path, as before.
-    if (!name || name.startsWith(".") || /[#?%|[\]\\]/.test(name)) return full;
+    // percent-encoding keep the full path, as before. So do a name the
+    // engine would read as a link scheme ("Re: Packing") and one it would trim.
+    if (
+      !name ||
+      name.startsWith(".") ||
+      /[#?%|[\]\\]/.test(name) ||
+      /^[a-z][a-z0-9+.-]*:/i.test(name) ||
+      name !== name.trim()
+    )
+      return full;
     return resolveBare(dirnameOf(source), name) === target ? name : full;
   };
 }

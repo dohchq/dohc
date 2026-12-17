@@ -741,12 +741,13 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         map.set(file.path, file);
         const withoutExt = file.path.replace(/\.(md|markdown)$/i, "");
         map.set(withoutExt, file);
-        if (file.link) map.set(file.link, file);
         const stem = withoutExt.split("/").pop();
         if (stem && stemCounts.get(stem) === 1 && !map.has(stem)) {
           map.set(stem, file);
         }
       }
+      // The link the picker writes names its file, over any other file's path.
+      for (const file of knownFiles) if (file.link) map.set(file.link, file);
       return map;
     }, [knownFiles]);
     const knownFilesRef = useRef<ReadonlyMap<string, WikilinkFile>>(knownFilesMap);

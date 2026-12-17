@@ -53,6 +53,25 @@ describe("wikilinkTargets", () => {
     );
   });
 
+  it("links a note at the top of the home from the top when one beside the source shares its name", () => {
+    const paths = [`${canvas}/Notes.md`, `${canvas}/Packing.md`, "Packing.md"];
+    expect(wikilinkTarget(`${canvas}/Notes.md`, "Packing.md", paths)).toBe("/Packing");
+    expect(wikilinkTarget(`${canvas}/Notes.md`, `${canvas}/Packing.md`, paths)).toBe("Packing");
+  });
+
+  it("keeps the path for a name the engine would read as a scheme or trim", () => {
+    const paths = [`${canvas}/Notes.md`, `${canvas}/Re: Packing.md`, `${canvas}/ Packing.md`];
+    expect(wikilinkTarget(`${canvas}/Notes.md`, `${canvas}/Re: Packing.md`, paths)).toBe(
+      `${canvas}/Re: Packing`,
+    );
+    expect(wikilinkTarget(`${canvas}/Notes.md`, `${canvas}/ Packing.md`, paths)).toBe(
+      `${canvas}/ Packing`,
+    );
+    expect(wikilinkTarget("Notes.md", "Re: Packing.md", ["Notes.md", "Re: Packing.md"])).toBe(
+      "/Re: Packing",
+    );
+  });
+
   it("links a note at the home's top level by name", () => {
     const paths = ["Notes.md", "Inbox.md"];
     expect(wikilinkTarget("Notes.md", "Inbox.md", paths)).toBe("Inbox");
