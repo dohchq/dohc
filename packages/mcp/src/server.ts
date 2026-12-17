@@ -59,7 +59,6 @@ import {
   requestDeclaredTool,
   requestDeclaredWriteTool,
   makeLink,
-  readCanvas,
   placeWidget,
   readOperation,
   undoOperation,
@@ -1243,16 +1242,6 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     },
   );
 
-  register(
-    "dohc_read_canvas",
-    {
-      description:
-        "Inspect the canvas that started this private Room run. Returns the title, folder for attachments and work references. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.",
-      inputSchema: {},
-      annotations: READ,
-    },
-    async () => text(await readCanvas(ctx)),
-  );
   register(
     "dohc_place_widget",
     {

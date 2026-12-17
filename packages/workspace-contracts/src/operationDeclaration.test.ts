@@ -81,3 +81,29 @@ it("refuses a declared read a shared view omits without its words for the refere
     "linksEdges needs notShared: a shared view does not offer dohc_links_edges.",
   );
 });
+
+it.each(["receivedShare", "readOnlyWorkspace"] as const)(
+  "refuses a declared read with no %s rule",
+  async (rule) => {
+    changeLinks((declarations) => {
+      const { [rule]: _removed, ...admission } = declarations.linksEdges.admission;
+      return { ...declarations, linksEdges: { ...declarations.linksEdges, admission } };
+    });
+    await expect(import("./capabilities")).rejects.toThrow(
+      `linksEdges has no listed ${rule} rule.`,
+    );
+  },
+);
+
+it("refuses a declared read whose rule its list does not hold", async () => {
+  changeLinks((declarations) => ({
+    ...declarations,
+    linksEdges: {
+      ...declarations.linksEdges,
+      admission: { ...declarations.linksEdges.admission, receivedShare: "everyone" as "owner" },
+    },
+  }));
+  await expect(import("./capabilities")).rejects.toThrow(
+    "linksEdges has no listed receivedShare rule.",
+  );
+});

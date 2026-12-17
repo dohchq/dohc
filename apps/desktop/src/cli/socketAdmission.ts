@@ -5,6 +5,7 @@
 // call runs. Each verb's path rule and the agent-run rules live here too;
 // handlers apply the run rules after their own port checks.
 import {
+  DECLARED_VERBS,
   DECLARED_WRITES,
   isDeclaredVerb,
   isDeclaredWriteVerb,
@@ -17,7 +18,7 @@ import {
   type DeclaredWriteVerb,
 } from "@dohc/cli/protocol";
 import { SHARE_OMITTED_CONNECTIONS } from "@dohc/workspace-contracts/links";
-import { mapNamed } from "@dohc/workspace-contracts/operation-declaration";
+import { mapNamed, type ReadAdmission } from "@dohc/workspace-contracts/operation-declaration";
 import {
   SECRET_READ_DENIED_REASON,
   classifyEngineFilePathForRead,
@@ -221,25 +222,10 @@ const DIRECT_SHARE_REFUSED = {
   },
 };
 
-// The type refuses a declared write's verb here, so a record left behind
-// cannot replace the declared one.
-const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredWriteVerb>> = {
+// The type refuses a declared verb here, so a record left behind cannot
+// replace the declared one.
+const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | DeclaredWriteVerb>> = {
   // Reads. Account deletion is the account's, not a workspace's.
-  chatLinks: { share: "anywhere" },
-  chatFileMentions: { share: "anywhere" },
-  outsideChanges: { share: "owner" },
-  drawingRead: { share: "owner" },
-  planUndoAgentRun: { share: "owner" },
-  inboxList: { share: "owner" },
-  workspaceSearch: { share: "owner" },
-  memberAppsList: { share: "anywhere" },
-  memberAppInspect: { share: "anywhere" },
-  linksConnections: { share: { answer: SHARE_OMITTED_CONNECTIONS } },
-  memberAppSource: { share: "anywhere" },
-  linksEdges: { share: "anywhere" },
-  linksIn: { share: "anywhere" },
-  linksResolve: { share: "anywhere" },
-  linksWork: { share: "owner" },
   accountDeletePreview: { share: "anywhere" },
   accountDelete: { share: "anywhere" },
   directList: { share: DIRECT_SHARE_REFUSED },
@@ -323,7 +309,6 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredWriteVerb>
     agentsOnly: "Chat watch is for agents. Use chat inbox for your unread threads.",
     readOnly: { refuse: "chat", joined: "watch" },
   },
-  canvasRead: { share: "owner", readOnly: { refuse: "chat" } },
   canvasPlace: { share: "owner", readOnly: { refuse: "file", joined: "owner" } },
   link: { share: "chat" },
   show: {
@@ -353,16 +338,25 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredWriteVerb>
   versionResolve: versionsInOwner,
 };
 
-// A declared write names its rules on its declaration. One that gives its own
-// answer from a received share keeps it here, and the type requires each.
-type OwnAnswerVerb = {
-  [
-    Verb in DeclaredWriteVerb
-  ]: DeclaredWriteOf<Verb>["socket"]["admission"]["receivedShare"] extends "own-answer"
-    ? Verb
-    : never;
-}[DeclaredWriteVerb];
+// A declared read or write names its rules on its declaration. One that gives
+// its own answer from a received share keeps it here, and the type requires each.
+type OwnAnswerVerb =
+  | {
+      [
+        Verb in DeclaredVerb
+      ]: (typeof DECLARED_VERBS)[Verb]["admission"]["receivedShare"] extends "own-answer"
+        ? Verb
+        : never;
+    }[DeclaredVerb]
+  | {
+      [
+        Verb in DeclaredWriteVerb
+      ]: DeclaredWriteOf<Verb>["socket"]["admission"]["receivedShare"] extends "own-answer"
+        ? Verb
+        : never;
+    }[DeclaredWriteVerb];
 const DECLARED_OWN_ANSWERS: { readonly [Verb in OwnAnswerVerb]: { answer: unknown } } = {
+  linksConnections: { answer: SHARE_OMITTED_CONNECTIONS },
   // Protected copies stay on the computer of the workspace that kept them.
   restoreProtectedCopy: { answer: keptCopiesUnavailable() },
   liveResume: liveDocumentsInOwner,
@@ -373,9 +367,8 @@ const READ_ONLY_KIND = {
   "refuse-collection": "collection",
   "refuse-file": "file",
 } as const;
-const DECLARED_WRITE_ADMISSION = mapNamed(
-  DECLARED_WRITES,
-  ({ socket: { verb, admission } }): VerbAdmission<CliRequest> => ({
+function declaredAdmission(verb: string, admission: ReadAdmission): VerbAdmission<CliRequest> {
+  return {
     share:
       admission.receivedShare === "own-answer"
         ? DECLARED_OWN_ANSWERS[verb as OwnAnswerVerb]
@@ -384,12 +377,13 @@ const DECLARED_WRITE_ADMISSION = mapNamed(
       admission.readOnlyWorkspace === "handler-decides"
         ? undefined
         : { refuse: READ_ONLY_KIND[admission.readOnlyWorkspace] },
-  }),
-);
+  };
+}
 
 export const SOCKET_ADMISSION: AdmissionTable<CliVerb> = {
   ...HAND_WRITTEN_ADMISSION,
-  ...DECLARED_WRITE_ADMISSION,
+  ...mapNamed(DECLARED_VERBS, ({ cli, admission }) => declaredAdmission(cli.verb, admission)),
+  ...mapNamed(DECLARED_WRITES, ({ socket }) => declaredAdmission(socket.verb, socket.admission)),
 };
 
 function admissionOf(request: CliRequest) {
@@ -466,7 +460,9 @@ export async function admitSocketCall(
   if (!workspace) throw new CliCommandError("not inside a dohc workspace");
   const found = workspace;
   if (isDeclaredRequest(request)) {
-    if (found.readOnly && admission.share === "owner")
+    // A read with a read-only rule is refused by that rule when it opens, after
+    // the caller's checks, as a workspace verb is.
+    if (found.readOnly && admission.share === "owner" && !admission.readOnly)
       throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
     return {
       at: "registry",

@@ -4,6 +4,7 @@ import type { OperationFamily } from "./operationDeclaration";
 export const DRAWING_DECLARATIONS = {
   drawingRead: {
     access: "read",
+    admission: { receivedShare: "owner", readOnlyWorkspace: "handler-decides" },
     capabilityId: "drawing.read",
     input: DrawingReadInput,
     result: DrawingReadResult,

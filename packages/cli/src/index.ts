@@ -548,7 +548,6 @@ function buildCliRequest(
           ...(command.level ? { level: command.level } : {}),
         },
       };
-    case "canvasRead":
     case "groups":
       return {
         verb: command.verb,

@@ -321,7 +321,6 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     mapNamed(DECLARED_WRITE_TOOLS, ({ socket }) => ({ cli: socket.verb })),
   ),
   {
-    dohc_read_canvas: { cli: "canvasRead" },
     dohc_place_widget: { cli: "canvasPlace" },
     dohc_link: { cli: "link" },
     dohc_read_share_copy: { cli: "shareCopy" },
@@ -617,8 +616,6 @@ export async function mcpToolNames(shareAccess?: ShareAccess): Promise<string[]>
 // Why a shared view does not offer a tool that reads. A declared tool carries
 // its own as mcp.notShared. Every other tool it does not offer changes the workspace.
 const NOT_SHARED_READS: Record<string, string> = {
-  dohc_read_canvas:
-    "Only the local agent running in the owning home's private Room can inspect this canvas.",
   dohc_wait_for_messages:
     "The agent inbox belongs to the owning workspace. Shared profiles do not offer this read.",
   dohc_read_operation:
@@ -687,7 +684,6 @@ const HAND_TOOL_GROUPS = {
       "dohc_duplicate_file",
       "dohc_move_path",
       "dohc_delete_path",
-      "dohc_read_canvas",
       "dohc_place_widget",
       "dohc_link",
     ],

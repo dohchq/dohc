@@ -42,4 +42,10 @@ describe("windowReads", () => {
     );
     expect(readers.chatLinks).not.toHaveBeenCalled();
   });
+
+  it("gives a read with no window door no row and no window reader", () => {
+    // canvasRead is the canvas family's only read, and it is read in the socket.
+    expect(declaredRows("canvas", z.string())).toEqual({});
+    expect(windowReads<"canvas", Operation, Sender>("canvas", {} as Readers)).toEqual({});
+  });
 });

@@ -49,7 +49,7 @@ describe("a call on the workspace its window has stopped", () => {
     const stopped = () => "w1";
     const reads = [
       ...Object.values<OperationFamily>(DECLARATION_FAMILIES).flatMap((family) =>
-        Object.values(family).map(({ ipc }) => ipc.channel),
+        Object.values(family).flatMap(({ ipc }) => ("none" in ipc ? [] : [ipc.channel])),
       ),
       heldChangeOperations.readHeldChange.channel,
       accessOperations.listSharingAccess.channel,

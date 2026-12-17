@@ -4,6 +4,7 @@ import type { OperationFamily } from "./operationDeclaration";
 export const RETRIEVAL_DECLARATIONS = {
   workspaceSearch: {
     access: "read",
+    admission: { receivedShare: "owner", readOnlyWorkspace: "handler-decides" },
     capabilityId: "workspace.search",
     input: WorkspaceSearchInput,
     result: WorkspaceSearchResult,
