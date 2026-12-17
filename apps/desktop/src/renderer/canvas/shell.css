@@ -100,7 +100,8 @@
 .cv-saving {font-size:12px;color:var(--cv-muted);white-space:nowrap}
 .cv-footer {
   position:absolute;z-index:8;bottom:13px;inset-inline:19px;pointer-events:none;
-  display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;
+  /* The tools' column never shrinks below them, so the tabs scroll instead of running under. */
+  display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);column-gap:14px;align-items:center;
 }
 .cv-strip,.cv-actions,.cv-zoom,.cv-tabs {display:flex;align-items:center;min-width:0}
 .cv-strip,.cv-actions {pointer-events:auto}
@@ -142,6 +143,11 @@
 [data-cv-focus] {
   & .cv-top:not(:hover,:has(:focus-visible,.cv-pop,[aria-expanded=true])) > :is(.cv-bar,.cv-tools) {opacity:0}
   & .cv-more-tabs {display:block}
+  /* The tools grow on hover here, and the tabs show only on their own hover,
+     so the columns stay fixed and the current tab never moves. */
+  @media not (max-width:1100px) {
+    & .cv-footer {grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}
+  }
   /* Only the current tab shows, as its own pill. The others keep their places,
      so revealing them on hover never moves the tab under the pointer. */
   & .cv-strip:not(:hover,:has(:focus-visible,[aria-expanded=true])) {
