@@ -67,7 +67,7 @@ The committed `dohc-release` skill is a public procedure. It contains no credent
 Contributors can use it to build local packages or operate workflows in their own forks.
 They need repository write access to dispatch this repository's workflow.
 Trusted collaborators with write access can also request publication through `dry_run=false`.
-While the repository is private, workflows from fork PRs never run. Before it goes public, require approval for every outside contributor's run ([setup](enable-blacksmith.md#prepare-the-account-at-launch)).
+Require approval for outside contributor workflow runs ([setup](enable-blacksmith.md#prepare-the-account)).
 
 The publish job receives a short-lived token scoped to this repository, with `contents: write`.
 A fork's token does not grant access to this repository's releases or signing secrets.
@@ -117,7 +117,7 @@ Then [add the macOS files](#add-the-macos-files) the same day.
 
 ### Publish nightlies on a schedule
 
-On the Mac mini, a LaunchAgent publishes each nightly with nobody at the Mac.
+On the macOS release host, a LaunchAgent publishes each nightly with nobody at the Mac.
 It publishes without asking each time.
 Every rule above still applies.
 
@@ -488,7 +488,7 @@ Windows publisher checks depend on the packaged `app-update.yml` configuration.
 Do not assume unsigned builds have the same update guarantees as signed releases.
 
 Development builds honor the override only with `DOHC_DESKTOP_MOCK_UPDATES=1`.
-Before launch, test tampered updates against signed Windows and macOS release artifacts.
+Before shipping a signed stable release, test tampered updates against signed Windows and macOS release artifacts.
 Linux updates have no signature. The app checks only the SHA-512 that the same
 release's manifest lists, when the download finishes, as T3 Code does. Whoever can
 publish a GitHub release or set `DOHC_UPDATE_URL` can offer an AppImage that runs
@@ -520,9 +520,8 @@ Before the first release that reports (or when cutting over to a dedicated
 desktop and Drive PostHog project):
 
 1. In PostHog, turn on **Discard client IP data** for the project.
-2. In PostHog, set a billing limit for product analytics and for error
-   tracking. Check the current free allowance for each on PostHog's pricing
-   page.
+2. In PostHog, set usage limits for product analytics and for error
+   tracking.
 3. Update `POSTHOG_CLI_PROJECT_ID` alongside `DOHC_POSTHOG_KEY` so uploaded
    source maps land in the same PostHog project that receives `$exception`
    events. If using `https://dohc.computer/telemetry`, include the key in
@@ -740,7 +739,7 @@ For Windows and macOS stable releases, confirm the signature with the platform
 tools before opening the installer. This workflow has no equivalent signing
 requirement for the AppImage, the `.deb`, or the `.rpm`.
 
-## Installer rehearsal before launch
+## Installer rehearsal
 
 Use a clean disposable OS account or virtual machine. Install the artifact,
 launch dohc, create a local workspace, edit a file, close dohc, and reopen it.

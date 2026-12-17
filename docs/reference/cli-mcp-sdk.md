@@ -14,7 +14,7 @@ Agents and developers use this page to work with dohc from outside the app. It l
 
 ## Versions and changes
 
-Agent prompts and scripts depend on these names. Before launch, a rename replaces the old name outright, with no alias.
+Agent prompts and scripts depend on these names. During early alpha, a rename replaces the old name outright, with no alias.
 
 - The desktop MCP server reports its version as `0.3.0`. A rename or removal of a tool, argument, or result field raises it.
 - `--json` output carries `schemaVersion: 3`. A change to the shape of that output raises it.

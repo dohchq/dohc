@@ -1,6 +1,6 @@
 # Enable Blacksmith CI
 
-This procedure is for the maintainer enabling paid CI at launch.
+This procedure is for maintainers enabling optional Blacksmith runners for PR checks.
 Blacksmith is optional and off. Without it, PR checks run on GitHub-hosted `ubuntu-24.04` runners.
 
 ## Keep Blacksmith off
@@ -26,17 +26,16 @@ gh variable set BLACKSMITH_ENABLED --repo dohchq/dohc --body false
 
 This switch does not install or uninstall Blacksmith's GitHub App.
 It does not stop the app receiving GitHub events when installed.
-Defer app installation too if Blacksmith must receive no repository activity before launch.
+Defer app installation too if Blacksmith should receive no repository activity while off.
 
-## Prepare the account at launch
+## Prepare the account
 
 1. Install the Blacksmith GitHub App for `dohchq/dohc` only.
 2. Restrict its runner group's repository access to `dohchq/dohc`.
-3. Set a monitored primary email under Account, then configure a $50 monthly threshold under Spending Alerts.
-4. Plan for $100 per month. Confirm any provider-enforced cutoff before enabling automatic runs.
-5. While private, keep fork PR workflows disabled in GitHub Actions settings.
-6. Before making the repository public, require approval for all external contributors in GitHub Actions settings.
-7. Inspect workflow changes before approving any outside contributor's run.
+3. Set a monitored primary email under Account and configure a monthly threshold under Spending Alerts.
+4. Confirm any provider-enforced spending cutoff before enabling automatic runs.
+5. Require approval for outside contributor runs in GitHub Actions settings.
+6. Inspect workflow changes before approving any outside contributor's run.
 
 Blacksmith's [documented spending threshold](https://docs.blacksmith.sh/introduction/settings) sends an email; it does not promise to stop jobs.
 GitHub's Actions spending limit does not cap Blacksmith's separate bill.
@@ -75,7 +74,7 @@ The cloud timing targets and ceilings apply to these runs. Read the timing verdi
 
 Compare cold and warm runs before choosing larger runners or shorter timeouts.
 Record elapsed time, billed cost, peak memory, and disk use for each gate.
-The first Linux cloud run remains a launch check; local verification cannot establish its runtime or cost.
+Measure the first Blacksmith run on Linux cloud runners; local verification cannot establish its runtime or cost.
 
 Run the first benchmark on `main`, then repeat it to measure cache reuse.
 PRs can restore caches from their base branch and the default branch.
@@ -95,9 +94,9 @@ Keep focused local checks for platform-specific behavior.
 Review spending, runs per PR, and cancelled runner minutes each week.
 Cancellation stops future work; Blacksmith still bills time already used.
 Count all gate jobs across every run on each PR, including cancelled runs. The 2-vCPU selection and verdict jobs add cost beyond the test-job minutes.
-The free allowance is shared across the organization; check its remaining balance before including it in the budget.
-At the $50 alert, compare the month's projected spend with the $100 budget.
-If projected spending exceeds the budget, reduce unnecessary reruns or follow the shutdown procedure below.
+The free allowance is shared across the organization; check its remaining balance before counting on it against your monthly limit.
+When the spending alert fires, compare the month's projected spend with your monthly limit.
+If projected spending exceeds it, reduce unnecessary reruns or follow the shutdown procedure below.
 PR checks continue on GitHub-hosted runners after Blacksmith is off.
 An 8-vCPU runner costs twice as much per minute. Choose it only after comparing cost per passing run.
 
@@ -119,9 +118,8 @@ When this job runs, it succeeds only when selection succeeds and every selected 
 Intentionally unselected gates must be skipped; failed or cancelled gates cannot pass.
 GitHub accepts skipped checks when their names match a required check.
 GitHub left this job's dynamic name unexpanded in a disabled run, so a required `PR verification` check can remain `Expected` for a skipped run.
-Resolve the fork-verification policy in [issue #1193](https://github.com/dohchq/dohc/issues/1193) before requiring this check for outside contributors.
 Drafts and other same-repository PRs without cloud checks need recorded local evidence before merging.
-Never check out, install, build, or test fork PR code on the shared Windows host, the shared Mac, or any machine with Ice's credentials. Ask Ice how to verify it.
+Never check out, install, build, or test untrusted fork PR code on a maintainer host or any machine holding maintainer credentials.
 A skipped check provides no verification evidence.
 Manual runs report `Manual verification`, so a partial benchmark cannot satisfy the required PR check.
 Retain evidence for every gate selected by the PR.

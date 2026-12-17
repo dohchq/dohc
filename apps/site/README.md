@@ -47,8 +47,8 @@ protected. `SITE_DEPLOY_ENABLED` turns deploys on and off; it protects nothing.
 
 Both jobs run on GitHub's hosted runners, which start fresh for each job, so
 nothing another workflow leaves on a runner reaches the deploy job. Keep them
-there: the self-hosted runner also runs pull requests' checks. Turn
-`SITE_DEPLOY_ENABLED` on when the repository goes public.
+on hosted runners rather than any shared runner that also runs pull request
+checks.
 
 To deploy by hand, run `pnpm --filter @dohc/site build`, then run
 `pnpm dlx wrangler@<version> deploy` from `apps/site` with the version the
