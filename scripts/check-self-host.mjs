@@ -2,10 +2,12 @@ import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import {
-  bundledComposeServices,
+  completedComposeServices,
   composeArgs,
+  composeConfig,
   composeEnv,
   deploymentChecks,
+  extraComposeServices,
   readSettings,
   rollingUpdateSteps,
   startupWaitSeconds,
@@ -83,7 +85,14 @@ else {
     }
     if ((values.start || values.running) && compose.status === 0 && deploymentOk) {
       let upOk = true;
-      if (values.start) {
+      let extra = { oneShot: [], longRunning: [] };
+      try {
+        extra = extraComposeServices(composeConfig(envFile, settings, docker));
+      } catch (error) {
+        record("compose extra services", false, error.message);
+        upOk = false;
+      }
+      if (values.start && upOk) {
         let env;
         try {
           env = composeEnv(settings);
@@ -130,11 +139,8 @@ else {
             ["workspace-api", "sync-relay", "share-web", "gateway"].every((service) =>
               alreadyRunning.has(service),
             );
-          const extraServices = [...services]
-            .filter((service) => !bundledComposeServices.has(service))
-            .sort();
           if (rolling) {
-            for (const step of rollingUpdateSteps(settings, alreadyRunning, extraServices)) {
+            for (const step of rollingUpdateSteps(settings, alreadyRunning, extra)) {
               if (!runUp(...step)) {
                 upOk = false;
                 break;
@@ -158,17 +164,32 @@ else {
           { encoding: "utf8" },
         );
         const running = new Set((ready.stdout ?? "").trim().split(/\r?\n/).filter(Boolean));
-        const extraServices = [...services]
-          .filter((service) => !bundledComposeServices.has(service))
-          .sort();
         for (const service of [
           "workspace-api",
           "sync-relay",
           "share-web",
           "gateway",
-          ...extraServices,
+          ...extra.longRunning,
         ])
           record(`running service:${service}`, ready.status === 0 && running.has(service));
+        if (extra.oneShot.length) {
+          const exited = spawnSync(
+            "docker",
+            composeArgs(envFile, settings, "ps", "--all", "--format", "json", ...extra.oneShot),
+            { encoding: "utf8" },
+          );
+          let completed = new Set();
+          let parseOk = exited.status === 0;
+          if (parseOk) {
+            try {
+              completed = completedComposeServices(exited.stdout);
+            } catch {
+              parseOk = false;
+            }
+          }
+          for (const service of extra.oneShot)
+            record(`completed service:${service}`, parseOk && completed.has(service));
+        }
         for (const service of ["workspace-api", "sync-relay", "share-web"]) {
           const health = spawnSync(
             "docker",

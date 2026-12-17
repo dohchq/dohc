@@ -427,9 +427,78 @@ export function composeEnv(settings, cwd = process.cwd(), base = process.env) {
   return { ...base, DOHC_GATEWAY_CONFIG_HASH: gatewayConfigHash(settings, cwd) };
 }
 
+/** Splits extra Compose services into one-shot tasks (restart: "no" or completed_successfully dependencies) and long-running services. */
+export function extraComposeServices(config) {
+  const services = config?.services ?? {};
+  const completedDeps = new Set();
+  for (const service of Object.values(services)) {
+    const deps = service?.depends_on;
+    if (!deps || Array.isArray(deps)) continue;
+    for (const [depName, depSpec] of Object.entries(deps)) {
+      if (depSpec?.condition === "service_completed_successfully") completedDeps.add(depName);
+    }
+  }
+  const oneShot = [];
+  const longRunning = [];
+  for (const name of Object.keys(services).sort()) {
+    if (bundledComposeServices.has(name)) continue;
+    if (services[name]?.restart === "no" || completedDeps.has(name)) oneShot.push(name);
+    else longRunning.push(name);
+  }
+  return { oneShot, longRunning };
+}
+
+function isOneOffContainer(entry) {
+  const labels = entry?.Labels;
+  if (typeof labels === "string")
+    return /(?:^|,)com\.docker\.compose\.oneoff=true(?:,|$)/i.test(labels);
+  if (labels && typeof labels === "object")
+    return String(labels["com.docker.compose.oneoff"] ?? "").toLowerCase() === "true";
+  return false;
+}
+
+/** Parses `docker compose ps --all --format json` (NDJSON or JSON array) and returns services whose non-one-off containers exited cleanly with code 0. */
+export function completedComposeServices(stdout) {
+  const trimmed = (stdout ?? "").trim();
+  if (!trimmed) return new Set();
+  const entries = trimmed.startsWith("[")
+    ? JSON.parse(trimmed)
+    : trimmed
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+  const byService = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry?.Service || isOneOffContainer(entry)) continue;
+    const list = byService.get(entry.Service) ?? [];
+    list.push(entry);
+    byService.set(entry.Service, list);
+  }
+  const completed = new Set();
+  for (const [service, list] of byService) {
+    if (
+      list.length > 0 &&
+      list.every(
+        (entry) =>
+          String(entry.State ?? "").toLowerCase() === "exited" && Number(entry.ExitCode) === 0,
+      )
+    )
+      completed.add(service);
+  }
+  return completed;
+}
+
 export function rollingUpdateSteps(settings, alreadyRunning, extraServices = []) {
-  const extra = [...new Set(extraServices)].filter(
+  const oneShotList = Array.isArray(extraServices) ? [] : (extraServices.oneShot ?? []);
+  const longRunningList = Array.isArray(extraServices)
+    ? extraServices
+    : (extraServices.longRunning ?? []);
+  const oneShot = [...new Set(oneShotList)].filter(
     (service) => service && !bundledComposeServices.has(service),
+  );
+  const oneShotSet = new Set(oneShot);
+  const longRunning = [...new Set(longRunningList)].filter(
+    (service) => service && !bundledComposeServices.has(service) && !oneShotSet.has(service),
   );
   return [
     ...(settings.DOHC_POSTGRES_HOST
@@ -456,8 +525,26 @@ export function rollingUpdateSteps(settings, alreadyRunning, extraServices = [])
             ["--profile", "snapshots", "rm", "-f", "relay-snapshot"],
           ]
         : []),
-    ...(extra.length
-      ? [["up", "-d", "--no-deps", "--wait", "--wait-timeout", "120", ...extra]]
+    ...oneShot.map((service) => [
+      "up",
+      "--no-deps",
+      "--force-recreate",
+      "--exit-code-from",
+      service,
+      service,
+    ]),
+    ...(longRunning.length
+      ? [
+          [
+            "up",
+            "-d",
+            "--no-deps",
+            "--wait",
+            "--wait-timeout",
+            String(startupWaitSeconds),
+            ...longRunning,
+          ],
+        ]
       : []),
   ];
 }

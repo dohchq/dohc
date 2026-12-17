@@ -11,10 +11,13 @@ import {
   privateRouteInstructions,
 } from "../tools/self-host/bootstrap.mjs";
 import {
+  completedComposeServices,
   deploymentChecks,
+  extraComposeServices,
   gatewayConfigFiles,
   gatewayConfigHash,
   rollingUpdateSteps,
+  startupWaitSeconds,
   validateSettings,
   composeArgs,
   dataDiskVolumeErrors,
@@ -732,10 +735,83 @@ test("rollingUpdateSteps updates services in dependency order and stops disabled
     "--no-deps",
     "--wait",
     "--wait-timeout",
-    "120",
+    String(startupWaitSeconds),
     "billing",
     "abuse-guard",
   ]);
+
+  const classified = extraComposeServices({
+    services: {
+      ...compose.services,
+      "billing-migrate": { image: "billing:v1", restart: "no" },
+      "seed-job": { image: "billing:v1" },
+      billing: {
+        image: "billing:v1",
+        restart: "unless-stopped",
+        depends_on: {
+          "billing-migrate": { condition: "service_completed_successfully" },
+          "seed-job": { condition: "service_completed_successfully" },
+        },
+      },
+      "abuse-guard": { image: "guard:v1", restart: "unless-stopped" },
+    },
+  });
+  assert.deepEqual(classified, {
+    oneShot: ["billing-migrate", "seed-job"],
+    longRunning: ["abuse-guard", "billing"],
+  });
+
+  const withOneShot = rollingUpdateSteps(settings(), running, classified);
+  assert.deepEqual(withOneShot.slice(-3), [
+    [
+      "up",
+      "--no-deps",
+      "--force-recreate",
+      "--exit-code-from",
+      "billing-migrate",
+      "billing-migrate",
+    ],
+    ["up", "--no-deps", "--force-recreate", "--exit-code-from", "seed-job", "seed-job"],
+    [
+      "up",
+      "-d",
+      "--no-deps",
+      "--wait",
+      "--wait-timeout",
+      String(startupWaitSeconds),
+      "abuse-guard",
+      "billing",
+    ],
+  ]);
+
+  assert.deepEqual(
+    [
+      ...completedComposeServices(
+        [
+          JSON.stringify({ Service: "billing-migrate", State: "exited", ExitCode: 0, Labels: "" }),
+          JSON.stringify({
+            Service: "billing-migrate",
+            State: "exited",
+            ExitCode: 1,
+            Labels: "com.docker.compose.oneoff=True",
+          }),
+          JSON.stringify({ Service: "seed-job", State: "exited", ExitCode: 1, Labels: "" }),
+          JSON.stringify({ Service: "still-running", State: "running", ExitCode: 0, Labels: "" }),
+        ].join("\n"),
+      ),
+    ],
+    ["billing-migrate"],
+  );
+  assert.deepEqual(
+    [
+      ...completedComposeServices(
+        JSON.stringify([{ Service: "billing-migrate", State: "exited", ExitCode: 0 }]),
+      ),
+    ],
+    ["billing-migrate"],
+  );
+  assert.deepEqual([...completedComposeServices("")], []);
+
   const sameKey = "s".repeat(32);
   assert.ok(
     validateSettings({

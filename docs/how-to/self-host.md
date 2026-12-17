@@ -500,6 +500,7 @@ Leave these settings empty to run the bundle unchanged.
 - `DOHC_EXTRA_COMPOSE_FILE` is the absolute path of your own Compose file on the server.
   The setup and recovery commands add it after the bundled files, so it can add services or change bundled ones.
   Use absolute paths inside it. Attach your services to the `dohc` network to reach the relay at `http://sync-relay:1788`.
+  Rolling upgrades start your extra services after the bundled ones are up, running one-shot tasks (`restart: "no"` or `service_completed_successfully` dependencies) before long-running services.
 - `DOHC_CADDY_ROUTES_DIR` is the absolute path of a folder of `.caddy` files on the server.
   The gateway mounts it read-only and imports every `.caddy` file into the server's own site, after it refuses `/internal/` paths and before it serves share links.
   An empty folder adds nothing. Each file holds Caddy route blocks, for example:
