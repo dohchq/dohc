@@ -30,7 +30,7 @@ test("rejects a new hand invoke even when another legacy invoke is removed", (t)
   const { failures } = checkIpcSites(dir, { sites: [oldSite] });
   assert.equal(failures.length, 2);
   assert.match(failures[0], /CHANNELS.new.*new hand-written IPC site/u);
-  assert.match(failures[0], /OperationTable in apps\/desktop\/src\/ipc\/bridgeContract\.ts/u);
+  assert.match(failures[0], /OperationTable listed in OPERATION_TABLES/u);
   assert.match(failures[0], /operationBridge and registerOperations/u);
   assert.match(failures[1], /CHANNELS.old.*stale entry/u);
   assert.doesNotMatch(failures[0], /[Ii]f this change only moves/u);

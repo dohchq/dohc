@@ -10393,10 +10393,12 @@ function isTrustedFrame(frameUrl: string): boolean {
   return decideNavigation(frameUrl, policy()).action === "allow";
 }
 
+const handledChannels = new Set<string>();
+
 // Every invoke handler registers here. Electron sends a rejected handler's
 // error to the renderer as one string, so this keeps its code in that string.
 // A handler that answers finished its action, which a usage report may count.
-const handledChannels = new Set<string>();
+// Registration ends in registerIpcHandlers, which checks handledChannels.
 function handleIpc(channel: string, listener: Parameters<typeof ipcMain.handle>[1]): void {
   handledChannels.add(channel);
   ipcMain.handle(channel, async (event, ...args) => {

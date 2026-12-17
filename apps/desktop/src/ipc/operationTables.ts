@@ -192,9 +192,7 @@ type Joined<Union> = (Union extends unknown ? (member: Union) => void : never) e
   ? Members
   : never;
 // Every listed row as one bridge member.
-export type OperationTablesBridge = Joined<
-  Tables extends infer Table extends OperationTable ? OperationBridge<Table> : never
->;
+export type OperationTablesBridge = Joined<OperationBridge<Tables>>;
 
 export function operationTablesBridge(
   invoke: (channel: string, payload: unknown) => Promise<unknown>,

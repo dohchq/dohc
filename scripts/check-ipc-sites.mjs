@@ -13,7 +13,7 @@ const { typescriptLanguage } = createRequire(join(repoRoot, "apps/desktop/packag
   "@codemirror/lang-javascript",
 );
 const fix =
-  "Declare a row in an OperationTable in apps/desktop/src/ipc/bridgeContract.ts; operationBridge and registerOperations derive the preload method and the main handler.";
+  "Declare a row in an OperationTable listed in OPERATION_TABLES (apps/desktop/src/ipc/operationTables.ts); operationBridge and registerOperations derive the preload method and the main handler.";
 const collectionFix =
   "Keep the row list in the loop, or declare the operation in an OperationTable in apps/desktop/src/ipc/bridgeContract.ts; operationBridge and registerOperations derive the preload method and the main handler.";
 // The derived bridges, and which argument is the invoke helper they forward through.
