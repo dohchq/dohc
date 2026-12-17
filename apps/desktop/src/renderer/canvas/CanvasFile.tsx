@@ -37,6 +37,10 @@ function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly Workspa
   }
 }
 
+// Folder names keep `[[` links unambiguous, so a note reads them, but not a fresh array of the same names.
+const sameFolders = (a: readonly string[], b: readonly string[]) =>
+  a === b || (a.length === b.length && a.every((folder, index) => folder === b[index]));
+
 // Re-render only for what a file reads, not for every desk revision, title or settings change.
 const sameFile = (a: Props, b: Props) =>
   a.path === b.path &&
@@ -55,7 +59,7 @@ const sameFile = (a: Props, b: Props) =>
     ] as const
   ).every((key) => a.ctx[key] === b.ctx[key]) &&
   ((sameMarkdownFiles(a.ctx.files, b.ctx.files) &&
-    a.ctx.folders === b.ctx.folders &&
+    sameFolders(a.ctx.folders, b.ctx.folders) &&
     a.ctx.canvasTitles === b.ctx.canvasTitles) ||
     fileKindForPath(b.path).displayKind !== "markdown");
 

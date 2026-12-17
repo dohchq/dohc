@@ -266,6 +266,20 @@ it("skips re-rendering a file for desk changes it does not read", () => {
     />,
   );
   expect(inspector.renders).toBe(before + 1);
+  // A new canvas folder can change which link reaches a note.
+  const withOther = {
+    ...ctx,
+    files: [
+      { path: "Note.md", kind: "file" as const },
+      { path: "Other.md", kind: "file" as const },
+    ],
+  };
+  view.rerender(<CanvasFile ctx={withOther} path="Note.md" revision={1} />);
+  expect(inspector.renders).toBe(before + 1);
+  view.rerender(
+    <CanvasFile ctx={{ ...withOther, folders: ["canvas-a1"] }} path="Note.md" revision={1} />,
+  );
+  expect(inspector.renders).toBe(before + 2);
   view.rerender(<CanvasFile ctx={ctx} path="Note.md" revision={2} />);
   expect(screen.getByRole("button", { name: "Note.md 2" })).toBeTruthy();
 });
