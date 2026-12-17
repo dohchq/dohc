@@ -351,6 +351,16 @@ export const DECLARED_VERBS = byName(declaredOperations, (operation) => operatio
 export function isDeclaredVerb(verb: string): verb is DeclaredVerb {
   return Object.hasOwn(DECLARED_VERBS, verb);
 }
+// A declared read the window offers. The app's reader serves both doors; the
+// socket reads every other declared read itself.
+export type WindowReadVerb = Extract<
+  DeclaredOperation,
+  { readonly ipc: { readonly channel: string } }
+>["cli"]["verb"];
+export type SocketReadVerb = Exclude<DeclaredVerb, WindowReadVerb>;
+export function isWindowReadVerb(verb: DeclaredVerb): verb is WindowReadVerb {
+  return !("none" in DECLARED_VERBS[verb].ipc);
+}
 
 // Requests a declared verb takes besides its input. The desktop resolves each
 // to the input before it reads.
@@ -1208,7 +1218,6 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
     })
     .strict(),
   z.object({ ...requestBase, verb: z.literal("groups"), args: groupsArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("canvasRead"), args: groupsArgsSchema }).strict(),
   z
     .object({
       ...requestBase,
@@ -1455,7 +1464,6 @@ export const CLI_CAPABILITIES = distinct(
   ),
   {
     stopSync: ["workspace.sync.stop"],
-    canvasRead: ["canvas.read"],
     canvasPlace: ["canvas.widget.place"],
     link: ["work.reference.make"],
     shareCopy: ["share.copy.read"],
@@ -3098,11 +3106,6 @@ export const cliResultSchemas = distinct(
         .strict(),
       rawFailureSchema,
     ]),
-    canvasRead: z.strictObject({
-      title: z.string(),
-      folder: z.string(),
-      references: z.array(WorkReference),
-    }),
     canvasPlace: z.strictObject({
       title: z.string(),
       widgetId: z.uuid(),

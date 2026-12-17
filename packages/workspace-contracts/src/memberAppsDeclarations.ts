@@ -13,6 +13,7 @@ const unavailable = "Workspace apps are unavailable in this workspace.";
 export const MEMBER_APPS_DECLARATIONS = {
   memberAppsList: {
     access: "read",
+    admission: { receivedShare: "anywhere", readOnlyWorkspace: "handler-decides" },
     capabilityId: "app.member.list",
     input: MemberAppsListInput,
     result: MemberAppsListResult,
@@ -39,6 +40,7 @@ export const MEMBER_APPS_DECLARATIONS = {
   },
   memberAppInspect: {
     access: "read",
+    admission: { receivedShare: "anywhere", readOnlyWorkspace: "handler-decides" },
     capabilityId: "app.member.inspect",
     input: MemberAppInspectInput,
     result: MemberAppInspectResult,
@@ -64,6 +66,7 @@ export const MEMBER_APPS_DECLARATIONS = {
   },
   memberAppSource: {
     access: "read",
+    admission: { receivedShare: "anywhere", readOnlyWorkspace: "handler-decides" },
     capabilityId: "app.member.source",
     input: MemberAppSourceInput,
     result: MemberAppSourceResult,

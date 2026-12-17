@@ -1,6 +1,5 @@
 import { chatTabPath } from "../workbench/workbenchState";
 import type { ChatsNav } from "../workbench/ChatsView";
-import { agentChatIdentity, type SettingsAgent } from "../workbench/agentChat";
 
 export function canonicalChatsNav(nav: ChatsNav): ChatsNav {
   if (nav.level !== "thread" || nav.channel.kind !== "agent") return nav;
@@ -50,18 +49,6 @@ export function threadHeading(nav: Extract<ChatsNav, { level: "thread" }>): stri
     nav.thread.title === "New chat"
     ? `Post in #${nav.channel.name}`
     : nav.thread.title;
-}
-
-// An agent's chat takes its own agent's name. A group's tab draws its "#",
-// so the name goes without one. An open post names the tab.
-export function chatEditorTitle(nav: ChatsNav | null, agents: readonly SettingsAgent[]): string {
-  if (!nav || nav.level === "feed") return "Chats";
-  if (nav.level === "channel" || nav.level === "thread") {
-    if (nav.channel.kind === "agent") return agentChatIdentity(nav.channel, agents).label;
-    return nav.level === "thread" ? threadHeading(nav) : nav.channel.name;
-  }
-  if (nav.level === "direct") return nav.title ?? "Direct message";
-  return nav.level === "direct-new" ? "New message" : "Chats";
 }
 
 export function chatEditorPath(nav: ChatsNav): string {

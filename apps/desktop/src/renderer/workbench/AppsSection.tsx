@@ -4,7 +4,7 @@ import { APP_CHECK_FALLBACK_MESSAGE } from "../appCopy";
 import type { SitePackageInfo } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
-import type { AboutNotices } from "./About";
+import type { AboutNotices } from "./AccessStatus";
 import type { PinnedApp } from "./pinnedApps";
 import { ipcErrorMessage } from "../ipcError";
 

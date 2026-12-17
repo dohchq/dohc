@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge } from "../bridge";
-import type { AboutNotices } from "../workbench/About";
+import type { AboutNotices } from "../workbench/AccessStatus";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import {

@@ -4,11 +4,18 @@ import type {
   WorkspaceFileEntry,
 } from "../../ipc/bridgeContract";
 
-import type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
+import type { CanvasView, Point, Source } from "../../canvasLayout";
+import type { TypeAheadHold } from "./typeAhead";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
+export type { Placement } from "../../canvasPlacement";
 export type Camera = Point & { zoom: number };
-export type Placement = { id: string; source: Source; bounds: Bounds; z: number };
-export type Report = (message: string, cause?: unknown, retry?: (() => void) | null) => void;
+// `identity` names a lasting problem, so its row can be taken back once it's fixed.
+export type Report = (
+  message: string,
+  cause?: unknown,
+  retry?: (() => void) | null,
+  identity?: string,
+) => void;
 export interface CanvasContext {
   changeView?(id: string, view: CanvasView): void;
   canvasTitles?: ReadonlyMap<string, string>;
@@ -20,7 +27,13 @@ export interface CanvasContext {
   title: string;
   settings: DesktopUserSettingsResult | null;
   revision: number;
-  open: (source: Source | Source[], at?: Point, intent?: "reference" | "edit") => void;
+  open: (
+    source: Source | Source[],
+    at?: Point,
+    intent?: "reference" | "edit",
+    // A new note's held typing, which its editor takes once ready.
+    hold?: TypeAheadHold,
+  ) => void;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
   refresh: () => void;

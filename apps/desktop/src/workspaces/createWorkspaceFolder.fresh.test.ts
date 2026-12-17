@@ -3,7 +3,11 @@ import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWorkspaceManifest } from "@dohc/workspace-core";
-import { createWorkspaceFolderWithFreshness, FOLDER_CHANGED } from "./createWorkspaceFolder";
+import {
+  createWorkspaceFolderWithFreshness,
+  existingFolderRefusal,
+  FOLDER_CHANGED,
+} from "./createWorkspaceFolder";
 import { createTestScratch } from "./testTemp";
 import { folderIdentity } from "./workspaceTrust";
 
@@ -34,7 +38,7 @@ afterEach(() => {
 
 const linkType = process.platform === "win32" ? "junction" : "dir";
 
-async function create(rootPath: string) {
+async function create(rootPath: string, newFolderOnly?: boolean) {
   const homeDir = await createTestScratch("dohc-fresh-home-");
   const stateDir = await createTestScratch("dohc-fresh-state-");
   return createWorkspaceFolderWithFreshness({
@@ -43,6 +47,7 @@ async function create(rootPath: string) {
     stateDir,
     kind: "personal",
     computer: { installId: "install-here", label: "This Mac" },
+    newFolderOnly,
   });
 }
 
@@ -58,6 +63,29 @@ describe("New workspace's claim that it made a folder from nothing", () => {
     await mkdir(root);
     await writeFile(join(root, "package.json"), "{}");
     expect((await create(root)).fresh).toBeNull();
+  });
+
+  it("refuses, for Create, a folder that already holds files or a workspace, and writes nothing", async () => {
+    const base = await createTestScratch("dohc-fresh-");
+    const files = join(base, "Trip");
+    await mkdir(files);
+    await writeFile(join(files, "package.json"), "{}");
+    await expect(create(files, true)).rejects.toMatchObject({
+      name: "WorkspaceFolderRefusalError",
+      message: existingFolderRefusal("Trip"),
+    });
+    expect(existsSync(join(files, ".dohc"))).toBe(false);
+
+    const workspace = join(base, "Shop");
+    await create(workspace);
+    await expect(create(workspace, true)).rejects.toMatchObject({
+      message: existingFolderRefusal("Shop"),
+    });
+
+    const empty = join(base, "Print fair");
+    await mkdir(empty);
+    expect((await create(empty, true)).fresh).not.toBeNull();
+    expect((await create(join(base, "New"), true)).fresh).not.toBeNull();
   });
 
   it("names no folder that a file arrived in between the check and the manifest", async () => {

@@ -4,6 +4,7 @@ import type { OperationFamily } from "./operationDeclaration";
 export const INBOX_DECLARATIONS = {
   inboxList: {
     access: "read",
+    admission: { receivedShare: "owner", readOnlyWorkspace: "handler-decides" },
     capabilityId: "inbox.list",
     input: InboxListInput,
     result: InboxListResult,

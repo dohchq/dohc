@@ -1,8 +1,7 @@
 import { hasPrimaryModifier, shortcutText } from "../shortcuts/shortcutRegistry";
 import { COMMAND_ROWS } from "./commands/commandRows";
 import { PENDING_SHARE, type SaveState } from "@dohc/workspace-contracts/save-state";
-import { RecordButtonsRow } from "./collections/RecordButtonsRow";
-import type { RecordHistoryTarget } from "./collections/useRecordHistory";
+import { RecordButtonsRow, type RecordHistoryTarget } from "./collections/RecordButtonsRow";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import {
   DocumentControls,
@@ -66,7 +65,7 @@ import {
   EMPTY_BLOCK_CHANGE_MARKS,
   MarkdownChangeMarksReader,
 } from "./editor/useMarkdownChangeMarks";
-import type { AboutNotices } from "./workbench/About";
+import type { AboutNotices } from "./workbench/AccessStatus";
 import { useShownWorkspaceId } from "./workspace/workspaceSession";
 import {
   applyFrontmatter,

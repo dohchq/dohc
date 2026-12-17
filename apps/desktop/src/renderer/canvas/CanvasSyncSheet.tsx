@@ -5,7 +5,7 @@ import { dialogPanel, Overlay } from "../Overlay";
 import type { RelayShareTarget } from "../RelayShareDialog";
 import { CloudSyncSettings, type CloudSettings } from "../settings/CloudSyncSettings";
 import type { ShareRemovalNotices } from "../shell/useShareRemovalNotices";
-import type { AboutNotices } from "../workbench/About";
+import type { AboutNotices } from "../workbench/AccessStatus";
 import type { AccessContext } from "../workbench/accessReason";
 import {
   SharingView,

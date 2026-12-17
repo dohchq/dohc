@@ -22,6 +22,7 @@ const databasePackages = new Set([
   "@dohc/workspace-auth",
   "@dohc/workspace-api",
   "@dohc/share-web",
+  "@dohc/sync-relay",
 ]);
 const longestFirst = [
   "@dohc/ydoc-projection",

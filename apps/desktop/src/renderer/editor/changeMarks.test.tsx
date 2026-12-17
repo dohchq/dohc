@@ -3,7 +3,7 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge, EngineMomentRecord } from "../../ipc/bridgeContract";
-import type { AboutNotices } from "../workbench/About";
+import type { AboutNotices } from "../workbench/AccessStatus";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { classifyMomentActor } from "./changeMarksModel";
 import {

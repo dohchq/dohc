@@ -1,9 +1,5 @@
 import type { CollectionGetRecordResult } from "@dohc/workspace-contracts";
-import type {
-  GetCollectionRecordHistoryResult,
-  LocateRecordHistoryRunResult,
-} from "./bridgeContract";
-import type { ServerAsker } from "../automations/serverRuns";
+import type { GetCollectionRecordHistoryResult } from "./bridgeContract";
 
 type HistoryEntry = CollectionGetRecordResult["history"][number];
 type Author = GetCollectionRecordHistoryResult["entries"][number]["author"];
@@ -25,56 +21,6 @@ export interface RecordHistoryAuthors {
 /** Device-local identities stay on this computer; the owner's rows need no person label. */
 export function recordHistoryPersonIsNamed(userId: string, ownerId: string | null = null): boolean {
   return !userId.startsWith("local:") && userId !== ownerId;
-}
-
-/**
- * Where a person can open a run: on this computer, or on the workspace
- * owner's server through the relay's owner-only route. The relay decides who
- * the owner is. Runs do not move, so a run the server showed stays available
- * for the rest of the session, to the account it was shown to only.
- */
-export function createRunLocator(dependencies: {
-  onThisComputer(workspaceId: string, automationId: string, claimId: string): Promise<boolean>;
-  /** Whether the server shows the run, and who asked; null when this computer cannot ask. Throws when dohc could not ask. */
-  onServer(
-    workspaceId: string,
-    automationId: string,
-    claimId: string,
-  ): Promise<{ shown: boolean; asker: ServerAsker } | null>;
-  signedInAccount(): string | null;
-}) {
-  const shownByServer = new Set<string>();
-  const keyOf = (account: string, workspaceId: string, automationId: string, claimId: string) =>
-    JSON.stringify([account, workspaceId, automationId, claimId]);
-  const available = async (
-    workspaceId: string,
-    automationId: string,
-    claimId: string,
-  ): Promise<boolean> => {
-    const account = dependencies.signedInAccount();
-    return (
-      (account !== null && shownByServer.has(keyOf(account, workspaceId, automationId, claimId))) ||
-      (await dependencies.onThisComputer(workspaceId, automationId, claimId))
-    );
-  };
-  return {
-    available,
-    async locate(
-      workspaceId: string,
-      automationId: string,
-      claimId: string,
-    ): Promise<LocateRecordHistoryRunResult["location"]> {
-      if (await available(workspaceId, automationId, claimId)) return "available";
-      const answer = await dependencies.onServer(workspaceId, automationId, claimId);
-      if (answer === null) return "unavailable";
-      // An answer, yes or no, for a sign-in that has since ended or changed is no answer.
-      if (!answer.asker.current())
-        throw new Error("Your sign-in changed while dohc checked this run.");
-      if (!answer.shown) return "unavailable";
-      shownByServer.add(keyOf(answer.asker.account, workspaceId, automationId, claimId));
-      return "available";
-    },
-  };
 }
 
 /**

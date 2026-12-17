@@ -1,12 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { DirectConversation } from "@dohc/security-contract/direct-messages";
-import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { ChatUnreadRow, DohcDesktopBridge } from "../../ipc/bridgeContract";
+import type { ChatUnreadRow } from "../../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
-import { ChatUnreadWatcher, NO_CHAT_UNREAD, type ChatUnreadSnapshot } from "../shell/chatUnread";
-import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ExplorerChatsSection, type ExplorerChatsSectionProps } from "./ExplorerChatsSection";
 import { CHATS_TAB_PATH, chatTabPath } from "./workbenchState";
 
@@ -15,10 +12,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function directMessages(
-  initial: DirectConversation[] = [],
-  listChatUnread?: DohcDesktopBridge["listChatUnread"],
-) {
+function directMessages(initial: DirectConversation[] = []) {
   let conversations = initial;
   let onChanged: (() => void) | undefined;
   const readConversations = vi.fn(async () => ({
@@ -28,7 +22,6 @@ function directMessages(
     conversations,
   }));
   vi.stubGlobal("dohcDesktop", {
-    listChatUnread,
     directConversations: readConversations,
     onCloudSessionChanged: () => () => {},
     onDirectChanged: (listener: () => void) => {
@@ -175,46 +168,28 @@ it("leaves the invitation to start a chat in the directory while All chats is op
   expect(screen.getByTestId("chats-open-tab").getAttribute("aria-current")).toBe("page");
 });
 
-it("uses the watcher snapshot to add, rename, and clear a running mark", async () => {
+it("adds, renames, and clears a running mark as its chats change", async () => {
   let chat: ChatUnreadRow = {
     channelId: "chat",
     kind: "channel",
     title: "Project one",
     unreadCount: 0,
   };
-  const listChatUnread = vi.fn(async () => ({ chats: [chat] }));
-  directMessages([], listChatUnread);
+  directMessages();
   const props = input();
-  const triggerRef = { current: () => {} };
-  function Sidebar({ revision }: { revision: number }) {
-    const [snapshot, setSnapshot] = useState<ChatUnreadSnapshot>();
-    return (
-      <WorkspaceSessionProvider workspaceId={props.workspaceId}>
-        <ChatUnreadWatcher
-          workspaceId={props.workspaceId}
-          enabled
-          runRevision={revision}
-          triggerRef={triggerRef}
-          onUnread={setSnapshot}
-        />
-        <ExplorerChatsSection {...props} chats={snapshot?.chats ?? NO_CHAT_UNREAD} />
-      </WorkspaceSessionProvider>
-    );
-  }
-  const view = await act(async () => render(<Sidebar revision={0} />));
+  const view = await act(async () => render(<ExplorerChatsSection {...props} chats={[chat]} />));
   expect(screen.getByText("Project one")).toBeTruthy();
   expect(screen.queryByRole("img", { name: "Agent is running" })).toBeNull();
   chat = { ...chat, activeRun: true };
-  await act(async () => view.rerender(<Sidebar revision={1} />));
+  await act(async () => view.rerender(<ExplorerChatsSection {...props} chats={[chat]} />));
   expect(screen.getByRole("img", { name: "Agent is running" })).toBeTruthy();
   chat = { ...chat, title: "Project two" };
-  await act(async () => view.rerender(<Sidebar revision={2} />));
+  await act(async () => view.rerender(<ExplorerChatsSection {...props} chats={[chat]} />));
   expect(screen.getByText("Project two")).toBeTruthy();
   chat = { ...chat, activeRun: false };
-  await act(async () => view.rerender(<Sidebar revision={3} />));
+  await act(async () => view.rerender(<ExplorerChatsSection {...props} chats={[chat]} />));
   expect(screen.queryByRole("img", { name: "Agent is running" })).toBeNull();
   expect(screen.getByText("Project two")).toBeTruthy();
-  expect(listChatUnread).toHaveBeenCalledTimes(4);
 });
 
 async function renderSection(props: ExplorerChatsSectionProps) {

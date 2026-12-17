@@ -120,7 +120,6 @@ type CollectionVerb =
   | "collectionSetFields";
 
 type CliCommandBody =
-  | { verb: "canvasRead" }
   | { verb: "canvasPlace"; reference: string }
   | { verb: "link"; target: CliLinkTarget }
   | { [Verb in DeclaredVerb]: { verb: Verb } & DeclaredRequestInput<Verb> }[DeclaredVerb]
@@ -2810,6 +2809,10 @@ const DECLARED_PARSERS: {
     command: string,
   ) => DeclaredRequestInput<Verb>;
 } = {
+  canvasRead: (input, command) => {
+    noExtraArgs(input.operands, command);
+    return {};
+  },
   linksConnections: (input, command) => {
     noExtraArgs(input.operands, command);
     return LinksConnectionsInput.parse({});
@@ -2999,16 +3002,6 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     summary: "Inspect and add widgets in the Room that started this agent run.",
     notes: ["Only a local agent that a person asked in a private Room can use these commands."],
     verbs: {
-      show: {
-        verb: "canvasRead",
-        capabilityId: "canvas.read",
-        summary: "Show this canvas and its work references.",
-        operands: "",
-        parse: ({ operands }) => {
-          noExtraArgs(operands, "canvas show");
-          return { verb: "canvasRead" };
-        },
-      },
       place: {
         verb: "canvasPlace",
         capabilityId: "canvas.widget.place",

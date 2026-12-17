@@ -124,7 +124,7 @@ import { findCollectionRecord, type RecordPlace } from "./collections/findCollec
 import { invalidateRelationPeekCache } from "./collections/relationPeekCache";
 import { RelationPeekCard, type SameCollectionPeekContext } from "./collections/RelationPeekCard";
 import { useRecordPanel, type RecordPanelHost } from "./collections/useRecordPanel";
-import type { RecordHistoryTarget } from "./collections/useRecordHistory";
+import type { RecordHistoryTarget } from "./collections/RecordButtonsRow";
 import { useDocumentCollectionChangeMarks } from "./collections/collectionChangeMarks";
 
 // The collection surface behind a tab://collection/<path> tab uses the shared

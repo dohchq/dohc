@@ -463,6 +463,7 @@ it("does not turn a browser session token into an agent bearer", async () => {
   const f = fixture();
   const browser = await f.send("/api/exchange", {
     method: "POST",
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({ secret }),
   });
   const { session } = (await browser.json()) as { session: string };

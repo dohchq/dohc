@@ -1,11 +1,9 @@
 import { agentKeyForGroup, agentColorChanges } from "../workspaces/actorPresentation";
 import type { AgentColorChangedEvent } from "./bridgeContract";
-import { join } from "node:path";
 import { DesktopUserSettingsResult, WorkspaceSettingsResult } from "./bridgeContract";
 import type { settingsOperations } from "./settingsOperations";
 import type { OperationHandlers } from "./operationTable";
 import {
-  DEFAULT_USER_SETTINGS,
   AgentColors,
   StoredUserSettingsResult,
   listAgents,
@@ -26,18 +24,14 @@ import {
   orderUserSettingsAgents,
   readCachedUserSettingsFile,
   reloadUserSettingsFile,
-  replaceUserSettingsFile,
   updateUserSettingsFile,
   USER_SETTINGS_FILE,
   writeUserSettingsFile,
 } from "../settings/userSettingsStore";
 import {
   readWorkspaceSettingsFile,
-  resetWorkspaceSettingsFile,
-  saveWorkspaceSettingsFile,
   workspaceSettingsPath,
 } from "../workspaces/workspaceSettingsFile";
-import { workspacePolicyFilePath } from "../workspaces/workspaceEnginePolicyFile";
 import { nextZoomLevel } from "../window/windowZoom";
 
 // Long enough for an editor to finish a save, which is often a write, a
@@ -326,14 +320,6 @@ export function createSettingsIpc<
       );
     },
 
-    resetUserSettings: async () => {
-      return saveUserSettings(() => replaceUserSettingsFile(stateDir(), DEFAULT_USER_SETTINGS));
-    },
-
-    getUserSettingsFilePath: () => {
-      return join(stateDir(), USER_SETTINGS_FILE);
-    },
-
     // The file lives in dohc's own folder, outside every workspace, so it
     // opens in the person's editor rather than dohc's: dohc's editor writes
     // only inside a workspace. The watcher applies the save.
@@ -355,31 +341,8 @@ export function createSettingsIpc<
       await openSettingsFile(path);
     },
 
-    // History's rules files, in the person's editor for the same reason. The
-    // renderer names one of the two files; main finds it in this workspace.
-    openWorkspacePolicyFile: async (input, { event }) => {
-      const path = await withRendererWorkspaceOperation(
-        event.sender,
-        input.workspaceId,
-        "History's rules file stopped opening because this window changed workspaces.",
-        (operation) => workspacePolicyFilePath(operation.workspace.rootPath, input.file),
-      );
-      await openSettingsFile(path);
-    },
-
     getWorkspaceSettings: async (_input, { operation }) =>
       WorkspaceSettingsResult.parse(await readWorkspaceSettingsFile(operation.workspace)),
-
-    // A save or reset before the engine prepared .dohc/local is refused with
-    // words that say why, and writes nothing. Only on Windows does a read wait
-    // for it, and only for an open under way.
-    setWorkspaceSettings: async (input, { operation }) =>
-      WorkspaceSettingsResult.parse(
-        await saveWorkspaceSettingsFile(operation.workspace, input.patch),
-      ),
-
-    resetWorkspaceSettings: async (_input, { operation }) =>
-      WorkspaceSettingsResult.parse(await resetWorkspaceSettingsFile(operation.workspace)),
   } satisfies OperationHandlers<typeof settingsOperations, Event, Operation>;
 
   return {

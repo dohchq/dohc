@@ -12,6 +12,7 @@ import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import {
   Layout,
   LayoutConflict,
+  canvasFolder,
   marker,
   markerId,
   mergeLayout,
@@ -21,6 +22,7 @@ import {
   saveChanges,
   type CanvasRecord,
 } from "./canvasStore";
+import { appKey } from "./canvasPlacement";
 import type { Report } from "./types";
 
 export const readLocal = <T>(key: string, schema: z.ZodType<T>): T | undefined => {
@@ -84,6 +86,9 @@ export function recoveryLayout({ base, draft, disk }: Recovery) {
   }
 }
 
+const REFRESH_FAILED = "canvas-refresh";
+const unreadableIdentity = (id: string) => "canvas-unreadable:" + id;
+
 export function useCanvasLayouts(
   workspaceId: string,
   localKey: string,
@@ -91,6 +96,8 @@ export function useCanvasLayouts(
   report: Report,
   initialUnavailable: string[] = [],
   running: readonly { key: string }[] = [],
+  // Takes back a reported row once what it named works again.
+  clear: (identity: string) => void,
 ) {
   const [records, setRecords] = useState(initial);
   const [unavailable, setUnavailable] = useState(initialUnavailable);
@@ -186,7 +193,7 @@ export function useCanvasLayouts(
   function protectApps(before: Layout, after: Layout) {
     return before.cards.some(
       (c) =>
-        apps.current.some((v) => v.key === before.id + "/" + c.id) &&
+        apps.current.some((v) => v.key === appKey(before.id, c.id)) &&
         (after.deleted ||
           !after.cards.some((next) => next.id === c.id && next.reference === c.reference)),
     );
@@ -220,14 +227,23 @@ export function useCanvasLayouts(
     [reads],
   );
 
+  // Each problem is reported once until it is fixed or someone tries again,
+  // and its row goes away once a read works.
+  const unreadable = useRef(new Set<string>());
+  // A restore reloads the home and mounts a new desk; what it read takes back
+  // the rows the earlier desk filed.
+  useEffect(() => {
+    for (const record of initial) clear(unreadableIdentity(record.layout.id));
+  }, []);
   useEffect(() => {
     if (!query.error) return;
     for (const id of pending.current.keys()) pending.current.set(id, {});
-    report("Couldn't refresh the canvases.", query.error, query.retry);
+    report("Couldn't refresh the canvases.", query.error, query.retry, REFRESH_FAILED);
   }, [query.error]);
   useEffect(() => {
     const result = query.value;
     if (!result) return;
+    clear(REFRESH_FAILED);
     for (const { id, token, before } of result.requests) {
       if (pending.current.get(id) !== token || writers.current.has(id)) continue;
       if (written.current.get(id) !== before) {
@@ -238,14 +254,22 @@ export function useCanvasLayouts(
       const disk = result.records.find((r) => r.layout.id === id);
       if (!disk || (before && !sameCanvas(before.layout, disk.layout))) {
         setUnavailable((all) => (all.includes(id) ? all : [...all, id]));
-        if (before)
+        if (!unreadable.current.has(id)) {
+          unreadable.current.add(id);
           report(
-            `Couldn’t read ${before.layout.title}. Check the layout file and its Room, then try again.`,
+            `Couldn’t read ${before ? before.layout.title : `the canvas in ${canvasFolder(id)}`}. Check the layout file and its Room, then try again.`,
             undefined,
-            () => refreshLayouts(),
+            () => {
+              unreadable.current.delete(id);
+              refreshLayouts([marker(id)]);
+            },
+            unreadableIdentity(id),
           );
+        }
         continue;
       }
+      unreadable.current.delete(id);
+      clear(unreadableIdentity(id));
       if (!before) {
         insert(disk);
         setRecoveries((all) => [

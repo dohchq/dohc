@@ -1,0 +1,123 @@
+// @vitest-environment jsdom
+import { fireEvent } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { createMarkdown } from "./CanvasFooter";
+import { holdTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
+import type { CanvasContext } from "./types";
+
+afterEach(() => {
+  // A press ends any hold a test left.
+  fireEvent.pointerDown(document.body);
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function context(createWorkspaceFile: () => Promise<{ path: string }>) {
+  vi.stubGlobal("dohcDesktop", { platform: "darwin", createWorkspaceFile });
+  return {
+    workspaceId: "ws",
+    folder: "canvas-1",
+    files: [],
+    folders: [],
+    open: vi.fn(),
+    refresh: vi.fn(),
+    report: vi.fn(),
+  } as unknown as CanvasContext & { open: ReturnType<typeof vi.fn> };
+}
+
+function type(text: string) {
+  for (const key of text) fireEvent.keyDown(document.body, { key });
+}
+
+it("keeps what is typed while a new note is created, away from the canvas", async () => {
+  let created!: (file: { path: string }) => void;
+  const ctx = context(() => new Promise((resolve) => (created = resolve)));
+  const canvas = vi.fn();
+  window.addEventListener("keydown", canvas);
+  try {
+    const creating = createMarkdown(ctx);
+    type("Pick");
+    fireEvent.keyDown(document.body, { key: "x" });
+    fireEvent.keyDown(document.body, { key: "Backspace" });
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    type(" up");
+    created({ path: "canvas-1/Untitled.md" });
+    await creating;
+    expect(ctx.open).toHaveBeenCalledWith(
+      { kind: "file", path: "canvas-1/Untitled.md" },
+      undefined,
+      "edit",
+      expect.anything(),
+    );
+    const hold = ctx.open.mock.calls[0]![3] as TypeAheadHold;
+    // The editor is still loading, so typing still waits for it.
+    type(" prints");
+    expect(canvas.mock.calls.map(([event]) => (event as KeyboardEvent).key)).toEqual(["k"]);
+    expect(takeTypeAhead(hold)).toBe("Pick up prints");
+    type("!");
+    expect(canvas).toHaveBeenCalledTimes(2);
+  } finally {
+    window.removeEventListener("keydown", canvas);
+  }
+});
+
+it("lets go of typing when creation fails, after a press elsewhere, in a field, or after five seconds", async () => {
+  vi.useFakeTimers();
+  const failing = context(async () => {
+    throw new Error("disk full");
+  });
+  await createMarkdown(failing);
+  expect(failing.report).toHaveBeenCalledOnce();
+  expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(true);
+
+  const ctx = context(() => new Promise(() => undefined));
+  void createMarkdown(ctx);
+  expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(false);
+  fireEvent.pointerDown(document.body);
+  expect(fireEvent.keyDown(document.body, { key: "b" })).toBe(true);
+
+  // Search opened meanwhile: its field gets what is typed there.
+  void createMarkdown(ctx);
+  const search = document.body.appendChild(document.createElement("input"));
+  expect(fireEvent.keyDown(search, { key: "d" })).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "e" })).toBe(true);
+  search.remove();
+
+  void createMarkdown(ctx);
+  vi.advanceTimersByTime(5_000);
+  expect(fireEvent.keyDown(document.body, { key: "c" })).toBe(true);
+});
+
+it("lets no earlier note take or end a newer note's typing", async () => {
+  let fail!: (error: Error) => void;
+  const earlier = context(() => new Promise((_, reject) => (fail = reject)));
+  const creating = createMarkdown(earlier);
+  const older = holdTypeAhead();
+  const newer = holdTypeAhead();
+  type("Pi");
+  expect(takeTypeAhead(older)).toBe("");
+  fail(new Error("disk full"));
+  await creating;
+  type("ck");
+  expect(takeTypeAhead(newer)).toBe("Pick");
+});
+
+it("tells a note placed after a newer one started that the newer one takes focus", async () => {
+  let created!: (file: { path: string }) => void;
+  const ctx = context(() => new Promise((resolve) => (created = resolve)));
+  const creating = createMarkdown(ctx);
+  const newer = holdTypeAhead();
+  created({ path: "canvas-1/Untitled.md" });
+  await creating;
+  expect((ctx.open.mock.calls[0]![3] as TypeAheadHold).replaced).toBe(true);
+  expect(newer.replaced).toBe(false);
+});
+
+it("tells an earlier note it was replaced even when a press ended its typing first", () => {
+  const older = holdTypeAhead();
+  // Clicking Markdown again presses before the newer note asks for typing.
+  fireEvent.pointerDown(document.body);
+  const newer = holdTypeAhead();
+  expect(older.replaced).toBe(true);
+  expect(newer.replaced).toBe(false);
+});

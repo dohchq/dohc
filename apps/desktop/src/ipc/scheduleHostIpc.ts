@@ -6,7 +6,7 @@ export function scheduleHostHandlers<Sender, Event extends { sender: Sender }>(d
   scheduleHostState(
     workspaceId: string,
     change?: {
-      action: "choose" | "take-over";
+      action: "take-over";
       body: Record<string, string | number>;
     },
     localOnly?: boolean,
@@ -24,13 +24,6 @@ export function scheduleHostHandlers<Sender, Event extends { sender: Sender }>(d
       return input.localOnly
         ? scheduleHostState(input.workspaceId, undefined, true)
         : scheduleHostState(input.workspaceId);
-    },
-    chooseScheduleHost: (input, { event }) => {
-      admit(event, input.workspaceId);
-      return scheduleHostState(input.workspaceId, {
-        action: "choose",
-        body: { installId: input.installId, generation: input.generation },
-      });
     },
     takeOverScheduleHost: (input, { event }) => {
       admit(event, input.workspaceId);

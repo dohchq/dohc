@@ -3,9 +3,9 @@ import { bridge } from "../bridge";
 import type { RelayShareTarget } from "../RelayShareDialog";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
+import type { ListWorkspaceFilesResult } from "../../ipc/bridgeContract";
 import type { useShellDialogs } from "./useShellDialogs";
 import type { useShellError } from "./useShellError";
-import type { useWorkspaceListing } from "./useWorkspaceListing";
 
 /**
  * Share's Set up: once sync and server setup leave sharing ready, Share opens
@@ -25,7 +25,7 @@ export function useShareAfterSetup(input: {
   // A shared view never resumes Share.
   shareView: boolean;
   setDialog: ReturnType<typeof useShellDialogs>["set"];
-  refreshFiles: ReturnType<typeof useWorkspaceListing>["refreshFiles"];
+  refreshFiles: () => Promise<ListWorkspaceFilesResult>;
   reportShellError: ReturnType<typeof useShellError>["reportShellError"];
   showWarningNotice: ReturnType<typeof useShellError>["showWarningNotice"];
 }) {

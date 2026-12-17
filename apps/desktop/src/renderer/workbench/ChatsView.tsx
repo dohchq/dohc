@@ -5,12 +5,7 @@ import { GENERAL_CHANNEL_WIRE_ID, isWorkspaceGroup } from "@dohc/security-contra
 import { ShareSender } from "../ShareSender";
 import { DeletedMessageLine, MessageGoneLine, MessageReactions } from "./chatMessages";
 import { WorkLinkText } from "./workReferences";
-import {
-  canonicalChatsNav,
-  chatEditorPath,
-  chatEditorTitle,
-  threadHeading,
-} from "../shell/chatsNav";
+import { canonicalChatsNav, chatEditorPath, threadHeading } from "../shell/chatsNav";
 import { CHATS_TAB_PATH, parseTab } from "./workbenchState";
 import { PostFeedList } from "./PostFeedList";
 import { BookmarkAction, PollOptions, ThreadMessages } from "./ChatPosts";
@@ -196,7 +191,6 @@ import { PresenceFaces, TypingIndicator } from "../collab/PresenceIndicators";
 import { usePresence } from "../collab/usePresence";
 import { useChatDispatchPaused } from "../useChatDispatchPaused";
 import { isLivePageOwnedRefusal, withErrorWords } from "../../ipc/errorWords";
-import { publishAboutConversation, type AboutConversationEntry } from "./aboutConversation";
 import { ShareRowMark } from "./shareRowMark";
 import type { InvitationLists } from "./invitationOutcome";
 import type { PresenceTransport } from "../collab/presenceChannel";
@@ -2812,61 +2806,6 @@ export function ChatsView(props: {
       presence.others.filter((peer) => (peer.state as { agent?: unknown } | null)?.agent !== true),
     [presence.others],
   );
-
-  // About for this tab: the conversation it shows, who is here, and whether
-  // it came through someone else's share. Only a tab's own page publishes.
-  const aboutConversation = useMemo<AboutConversationEntry | null>(() => {
-    if (props.sidePane || !props.editorTabPath) return null;
-    // A direct conversation has no workspace history or presence to show.
-    if (nav.level === "direct" || nav.level === "direct-new") return "none";
-    // A channel always has a wire id here, the same one presence keys on.
-    if (!activeChannel || activeWireId === null) {
-      // The tab's conversation is gone, or Chats could not list it: About
-      // has nothing to show. Until then it is still loading.
-      const tab = parseTab(props.editorTabPath);
-      const target = tab.kind === "chat" ? tab.target : null;
-      if (overview.status === "unavailable") return "none";
-      if (overview.status !== "ready") return null;
-      if (target?.kind === "channel") {
-        return overview.channels.some((channel) => channel.id === target.id) ? null : "none";
-      }
-      return "none";
-    }
-    if (activeChannel.kind === "agent") {
-      return {
-        kind: "agent",
-        name: chatEditorTitle(nav, settingsAgents),
-        channelWireId: activeWireId,
-        received: false,
-        // The agent is the conversation, so its own presence is not a face,
-        // the same as the page's header.
-        present: peoplePresence,
-      };
-    }
-    const joined = activeChannel.wireId ? joinedByWire.get(activeChannel.wireId) : null;
-    return {
-      kind: "group",
-      name: activeChannel.name,
-      channelWireId: activeWireId,
-      received: joined === undefined ? null : joined !== null,
-      present: presence.others,
-    };
-  }, [
-    activeChannel,
-    activeWireId,
-    settingsAgents,
-    joinedByWire,
-    nav,
-    overview,
-    peoplePresence,
-    presence.others,
-    props.editorTabPath,
-    props.sidePane,
-  ]);
-  useEffect(() => {
-    if (!props.editorTabPath || aboutConversation === null) return;
-    return publishAboutConversation(workspaceId, props.editorTabPath, aboutConversation);
-  }, [aboutConversation, props.editorTabPath, workspaceId]);
 
   // A cloud session transition re-scopes the relay-backed share rows: the
   // granted and received lanes belong to the signed-in account. The activity

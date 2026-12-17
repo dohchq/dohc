@@ -74,7 +74,6 @@ import { memberOperations } from "./memberOperations";
 import { directMessageOperations } from "./directMessageOperations";
 import { workspaceFileOperations } from "./workspaceFileOperations";
 import { workspaceSecretsOperations } from "./workspaceSecretsOperations";
-import { incomingWebhooksOperations } from "./incomingWebhooksOperations";
 import {
   inboxDesktopOperations,
   inboxReadOperations,
@@ -142,7 +141,6 @@ export const OPERATION_TABLES = [
   personalAgentsOperations,
   scheduleHostOperations,
   workspaceSecretsOperations,
-  incomingWebhooksOperations,
   inboxReadOperations,
   inboxWriteOperations,
   inboxDesktopOperations,
@@ -170,7 +168,8 @@ for (const names of [[...Object.values(CHANNELS), ...eventChannels, ...rowChanne
 }
 for (const family of Object.values<OperationFamily>(DECLARATION_FAMILIES)) {
   for (const [name, { ipc }] of Object.entries(family))
-    if (!rowChannels.includes(ipc.channel)) throw new Error(`${name} has no IPC row.`);
+    if (!("none" in ipc) && !rowChannels.includes(ipc.channel))
+      throw new Error(`${name} has no IPC row.`);
 }
 for (const family of Object.values<WriteFamily>(WRITE_DECLARATION_FAMILIES)) {
   for (const [name, { ipc }] of Object.entries(family))

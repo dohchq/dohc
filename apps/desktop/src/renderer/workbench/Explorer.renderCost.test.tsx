@@ -12,7 +12,6 @@ vi.mock("./path-tree", { spy: true });
 vi.mock("../path", { spy: true });
 vi.mock("@dohc/workspace-contracts/kinds", { spy: true });
 vi.mock("./workbenchState", { spy: true });
-vi.mock("./file-listing-index", { spy: true });
 
 beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();

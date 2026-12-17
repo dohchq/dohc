@@ -661,16 +661,6 @@ function discussionActivityRelayPath(request: Request): { path: string; holdMs: 
   };
 }
 
-function hasOnlySessionQuery(request: Request, discriminator: string): boolean {
-  const params = new URL(request.url).searchParams;
-  const session = params.get("session");
-  return (
-    [...params.keys()].every((key) => key === "session") &&
-    params.getAll("session").length <= 1 &&
-    (session === null || session === discriminator)
-  );
-}
-
 async function discussionState(
   relayResponse: Response,
 ): Promise<
@@ -2273,6 +2263,15 @@ export function createShareWebApplication({
 
     if (pathname === "/api/exchange" && request.method === "POST") {
       mark("/api/exchange");
+      // Only a script on this site can send JSON here: no form, and never another site's fetch.
+      const fetchSite = request.headers.get("sec-fetch-site");
+      if (
+        (fetchSite !== null && fetchSite !== "same-origin") ||
+        request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
+          "application/json"
+      ) {
+        return refused();
+      }
       const clientIp = request.headers.get("x-dohc-share-web-client-ip") ?? "unknown";
       const addressPending = exchangeAddressInFlight.get(clientIp) ?? 0;
       if (
@@ -2588,9 +2587,17 @@ export function createShareWebApplication({
         if (!parsedPath) return refused();
         relayPath = parsedPath;
       } else {
+        // Only the viewer page, as for the chat, or this server's own MCP tools.
+        const fetchSite = request.headers.get("sec-fetch-site");
         if (
           !relayExchangeKey ||
-          (browser ? !hasOnlySessionQuery(request, browser.discriminator) : search !== "")
+          search ||
+          (browser &&
+            (request.headers.get("origin") !== agentOrigin ||
+              (fetchSite !== null && fetchSite !== "same-origin") ||
+              !request.headers.has(LINK_SESSION_HEADER))) ||
+          request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
+            "application/json"
         ) {
           return refused();
         }

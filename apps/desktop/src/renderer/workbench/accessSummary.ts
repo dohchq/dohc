@@ -4,7 +4,7 @@ export type AccessSummary = { label: string; tone: "neutral" | "warn" | "muted" 
 
 // About's "Only you": a fresh, complete listing of the owner's own shares
 // with no row and no further page. Nothing less claims it.
-export function listsOnlyOwner(answer: AccessAnswer): boolean {
+function listsOnlyOwner(answer: AccessAnswer): boolean {
   const kind = answer.coverage.kind;
   return (
     (kind === "granted" || kind === "collection") &&

@@ -82,6 +82,22 @@ function preview(g: Gesture, point: Point) {
   return { id: p.id, bounds: adjust(p.bounds, g.edge, dx / c.zoom, dy / c.zoom) };
 }
 
+// Wheel events less than this far apart are one gesture: one swipe, with its
+// momentum, or one run of wheel notches.
+const WHEEL_GESTURE_GAP_MS = 150;
+
+// A mouse wheel moves a whole notch, 120 wheelDelta units, at a time. A
+// trackpad, or a wheel that spins freely, moves by pixels, so a swipe's
+// wheelDelta is rarely a whole notch and often has some sideways movement.
+// Without wheelDelta, a line or page delta and a purely vertical one count as
+// a notch.
+function notched(event: WheelEvent): boolean {
+  if (event.deltaX) return false;
+  if (event.deltaMode !== 0) return true;
+  const ticks = (event as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
+  return ticks === undefined || (ticks !== 0 && ticks % 120 === 0);
+}
+
 function same(a: Bounds, b: Bounds) {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
@@ -99,6 +115,8 @@ export function CanvasStage(props: Props) {
   const plane = useRef<HTMLDivElement>(null);
   const frame = useRef<number | null>(null);
   const gesture = useRef<Gesture | null>(null);
+  // Whether the wheel gesture under way zooms, and when its last event came.
+  const wheelGesture = useRef<{ at: number; zoom: boolean } | null>(null);
   const [draft, setDraft] = useState<ReturnType<typeof preview> | null>(null);
   const [hand, setHand] = useState(false);
   const [drop, setDrop] = useState<Point | null>(null);
@@ -286,7 +304,16 @@ export function CanvasStage(props: Props) {
     const modified = event.ctrlKey || event.metaKey;
     if (event.target.closest('[role="menu"]') || (!modified && event.target.closest(".cv-body")))
       return;
-    const zoom = modified || (props.wheelZoom !== false && !event.shiftKey && !event.deltaX);
+    // A pinch zooms. A wheel zooms when Scroll wheel zoom is on. A swipe pans,
+    // and so does the rest of a gesture once it looks like a swipe, so a
+    // swipe that wanders off vertical never switches between the two.
+    let zoom = modified;
+    if (!modified && !event.shiftKey) {
+      const last = wheelGesture.current;
+      const continues = last !== null && event.timeStamp - last.at < WHEEL_GESTURE_GAP_MS;
+      zoom = (continues ? last.zoom : props.wheelZoom !== false) && notched(event);
+      wheelGesture.current = { at: event.timeStamp, zoom };
+    }
     event.preventDefault();
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect().height : 1;
     const dy = event.deltaY * unit;
@@ -507,7 +534,7 @@ export function CanvasStage(props: Props) {
           const expanded = expandedId === p.id;
           const b = draft?.id === p.id ? draft.bounds : p.bounds;
           const actions: MenuEntry[] = [];
-          if (p.source.kind === "app" && props.onPublish) {
+          if (p.source?.kind === "app" && props.onPublish) {
             const appRoot = p.source.path;
             actions.push({
               id: "publish",
@@ -516,35 +543,36 @@ export function CanvasStage(props: Props) {
               onSelect: () => props.onPublish?.(appRoot),
             });
           }
-          if (p.source.kind === "app" && props.onShowRecords)
+          if (p.source?.kind === "app" && props.onShowRecords)
             actions.push({
               id: "tables",
               label: "Connected tables",
               icon: <Table2 size={15} />,
               onSelect: () => props.onShowRecords?.(p.id),
             });
-          if (p.source.kind === "room" && props.onRoomSettings)
+          if (p.source?.kind === "room" && props.onRoomSettings)
             actions.push({
               id: "agents",
               label: "Agent settings",
               icon: <Bot size={15} />,
               onSelect: props.onRoomSettings,
             });
+          const source = p.source;
           if (!expanded)
-            actions.push(
-              {
-                id: "fit",
-                label: "Zoom to widget",
-                icon: <Scan size={15} />,
-                onSelect: () => fitWidget(p),
-              },
-              {
-                id: "reset",
-                label: "Reset size",
-                icon: <RotateCcw size={15} />,
-                onSelect: () => props.onMove(p.id, { ...p.bounds, ...widgetSize(p.source) }),
-              },
-            );
+            actions.push({
+              id: "fit",
+              label: "Zoom to widget",
+              icon: <Scan size={15} />,
+              onSelect: () => fitWidget(p),
+            });
+          // An unavailable widget has no kind to size to until its source opens again.
+          if (!expanded && source)
+            actions.push({
+              id: "reset",
+              label: "Reset size",
+              icon: <RotateCcw size={15} />,
+              onSelect: () => props.onMove(p.id, { ...p.bounds, ...widgetSize(source) }),
+            });
           if (actions.length) actions.push("separator");
           actions.push({
             id: "remove",
@@ -557,7 +585,7 @@ export function CanvasStage(props: Props) {
               key={p.id}
               className="cv-card"
               data-cv-id={p.id}
-              data-cv-kind={p.source.kind}
+              data-cv-kind={p.source?.kind ?? "unavailable"}
               aria-labelledby={`cv-title-${p.id}`}
               tabIndex={-1}
               inert={!!expandedId && !expanded}

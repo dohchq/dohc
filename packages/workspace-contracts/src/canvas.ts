@@ -68,3 +68,12 @@ export const Layout = z.strictObject({
   }),
 });
 export type Layout = z.infer<typeof Layout>;
+
+// What a private Room run reads of the canvas that started it: its title, the
+// folder for attachments, and the work references its widgets show.
+export const CanvasReadInput = z.strictObject({});
+export const CanvasReadResult = z.strictObject({
+  title: z.string(),
+  folder: z.string(),
+  references: z.array(WorkReference),
+});

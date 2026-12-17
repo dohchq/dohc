@@ -1744,7 +1744,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   moveSharePath(...args: Parameters<SyncRelayStorage["moveSharePath"]>): void {
     sharesStorage.moveSharePath(this, ...args);
-    notifyDesktopReadiness(this, { shareId: args[0] });
   }
 
   retuneShareGrant(input: {
@@ -1756,9 +1755,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     guard: () => void;
     mintCredential?: () => SyncRelayLinkCredentialMint;
   }): LinkGrantTransitionResult {
-    const result = sharesStorage.retuneShareGrant(this, input);
-    if (result.ok) notifyDesktopReadiness(this, { shareId: result.grant.shareId });
-    return result;
+    return sharesStorage.retuneShareGrant(this, input);
   }
 
   retuneNamedShareGrant(input: {
@@ -1768,9 +1765,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     changedAtMs: number;
     guard: () => void;
   }): ShareGrantTransitionResult {
-    const result = sharesStorage.retuneNamedShareGrant(this, input);
-    if (result.ok) notifyDesktopReadiness(this, { shareId: result.grant.shareId });
-    return result;
+    return sharesStorage.retuneNamedShareGrant(this, input);
   }
 
   revokeShareGrant(input: {
@@ -1780,9 +1775,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     expectedDependentGrantIds?: readonly string[];
     guard?: () => void;
   }): LinkGrantTransitionResult {
-    const result = sharesStorage.revokeShareGrant(this, input);
-    if (result.ok) notifyDesktopReadiness(this, { shareId: result.grant.shareId });
-    return result;
+    return sharesStorage.revokeShareGrant(this, input);
   }
 
   promoteShareGrant(input: {
@@ -2016,10 +2009,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
 
   removeShareAccess(input: shareRemovalStorage.ShareRemovalInput) {
-    const result = shareRemovalStorage.removeShareAccess(this, input);
-    if (result.ok)
-      notifyDesktopReadiness(this, { shareId: result.grant?.shareId ?? input.shareId });
-    return result;
+    return shareRemovalStorage.removeShareAccess(this, input);
   }
 
   purgeExpiredShareRemovals(nowMs: number): void {
@@ -2039,18 +2029,11 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
 
   leaveShare(input: Parameters<typeof shareRemovalStorage.leaveShare>[1]) {
-    const result = shareRemovalStorage.leaveShare(this, input);
-    if (result.ok && result.workspaceId !== null)
-      notifyDesktopReadiness(this, { shareId: input.shareId });
-    return result;
+    return shareRemovalStorage.leaveShare(this, input);
   }
 
   revokeShare(shareId: string, revokedAtMs: number): boolean {
-    try {
-      return sharesStorage.revokeShare(this, shareId, revokedAtMs);
-    } finally {
-      notifyDesktopReadiness(this, { shareId });
-    }
+    return sharesStorage.revokeShare(this, shareId, revokedAtMs);
   }
 
   listObjectMomentLogRowsByBlob(input: {
@@ -2191,7 +2174,19 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   // A write no live host needs to hear about, such as current view persistence or a room's
   // taken edit, wakes no relay-write observer.
   quietTx<T>(run: () => T): T {
-    return this.owner.write(run);
+    return this.write(run);
+  }
+
+  /** Wakes readiness waits on the Shares and Workspaces a committed write touched. */
+  private write<T>(run: () => T): T {
+    let touched: ReturnType<typeof drainReadinessWrites> = [];
+    const result = this.owner.write(() => {
+      const value = run();
+      touched = drainReadinessWrites(this.db);
+      return value;
+    });
+    for (const scope of touched) notifyDesktopReadiness(this, scope);
+    return result;
   }
 
   /**
@@ -2204,13 +2199,13 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   tx<T>(run: () => T, scope?: RelayWriteScope): T {
     const operation = run;
     run = () => this.withTransactionRules(operation);
-    if (!hasRelayWriteObservers(this)) return this.owner.write(run);
+    if (!hasRelayWriteObservers(this)) return this.write(run);
     const revision = this.db
       .prepare(`SELECT total_changes() AS changes,(SELECT schema_version FROM pragma_schema_version) AS schema_version,
       ${LIVE_AUTHORITY_WRITE_COUNT} AS authority`);
     const before = revision.get()!;
     try {
-      return this.owner.write(run);
+      return this.write(run);
     } finally {
       // A committed write must not fail because this read did, so a failed read counts as a change.
       try {
@@ -2967,6 +2962,7 @@ import {
   type RelayWriteScope,
 } from "./relayWriteChanges";
 import {
+  drainReadinessWrites,
   LIVE_AUTHORITY_WRITE_COUNT,
   watchLiveAuthorityWrites,
 } from "./storage/liveAuthorityWrites";

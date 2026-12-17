@@ -2,7 +2,6 @@ import { useRequestSequence } from "./useRequestSequence";
 import { useContext, useEffect, useRef, useState } from "react";
 import { Menu } from "./ui/Menu";
 import { bridge } from "./bridge";
-import { CustomizeContext } from "./settings/customize";
 import {
   ShellErrorReporter,
   ShellNoticeClear,
@@ -13,12 +12,7 @@ import {
 // it as a .md file, or export a self-contained HTML/PDF render. The Menu part
 // owns the trigger, the list, and dismissal; this file owns what each row
 // does and what the menu says about it afterwards.
-type DocumentMenuItemId =
-  | "copy-markdown"
-  | "export-markdown"
-  | "export-html"
-  | "export-pdf"
-  | "customize";
+type DocumentMenuItemId = "copy-markdown" | "export-markdown" | "export-html" | "export-pdf";
 
 const ITEMS: ReadonlyArray<{ id: DocumentMenuItemId; label: string }> = [
   { id: "copy-markdown", label: "Copy as Markdown" },
@@ -26,8 +20,6 @@ const ITEMS: ReadonlyArray<{ id: DocumentMenuItemId; label: string }> = [
   { id: "export-html", label: "Export as HTML…" },
   { id: "export-pdf", label: "Export as PDF…" },
 ];
-// Opens the editor's settings, where a workspace shell provides them.
-const CUSTOMIZE_ITEM = { id: "customize", label: "Customize…" } as const;
 
 // How long a quiet inline confirmation ("Copied") replaces an item's label —
 // mirrors the code-block copy button's "copy" → "copied" swap
@@ -150,7 +142,6 @@ type DocumentMenuProps = {
 };
 
 export function DocumentMenu(props: DocumentMenuProps) {
-  const customize = useContext(CustomizeContext)?.customize;
   // A failure reaches the person through the shell's notices, since a copy
   // can fail after its menu has closed.
   const report = useContext(ShellErrorReporter);
@@ -169,7 +160,6 @@ export function DocumentMenu(props: DocumentMenuProps) {
       if (menus.size === 0 && openNotes.get(key) === menus) openNotes.delete(key);
     };
   }, [props.workspaceId, props.path]);
-  const items = customize ? [...ITEMS, CUSTOMIZE_ITEM] : ITEMS;
   const [open, setOpen] = useState(false);
   // The transient half: an item's label swaps for 1.2s to say what happened.
   const [feedback, setFeedback] = useState<Partial<Record<DocumentMenuItemId, string>>>({});
@@ -382,11 +372,6 @@ export function DocumentMenu(props: DocumentMenuProps) {
       void copyAsMarkdown(attempt, action);
       return;
     }
-    if (id === "customize") {
-      setOpen(false);
-      customize?.("editor");
-      return;
-    }
     void exportDocument(
       id === "export-pdf" ? "pdf" : id === "export-html" ? "html" : "markdown",
       action,
@@ -406,7 +391,7 @@ export function DocumentMenu(props: DocumentMenuProps) {
       onOpenChange={setOpen}
       closeOnPick={false}
       width={190}
-      items={items.map((item) => ({
+      items={ITEMS.map((item) => ({
         id: item.id,
         label: feedback[item.id] ?? item.label,
         testId: `document-menu-item-${item.id}`,

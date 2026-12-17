@@ -174,7 +174,6 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_stop_live_editing: ["share.live.document.stop"],
     dohc_list_retained_copies: ["file.retained.list"],
     dohc_delete_retained_copies: ["file.retained.delete"],
-    dohc_read_canvas: ["canvas.read"],
     dohc_place_widget: ["canvas.widget.place"],
     dohc_link: ["work.reference.make"],
     dohc_read_change: ["history.read"],
@@ -2661,9 +2660,6 @@ export async function readChat(
   };
 }
 
-export function readCanvas(ctx: ToolContext) {
-  return requestCli(ctx, "canvasRead", {});
-}
 export function placeWidget(ctx: ToolContext, args: { reference: string }) {
   return requestCli(ctx, "canvasPlace", args);
 }

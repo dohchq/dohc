@@ -74,7 +74,7 @@ import { basenameOf } from "../path";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "../WorkspaceOpenFailure";
-import { ShellErrorReporter } from "../shell/useShellError";
+import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -93,6 +93,7 @@ import { useCanvasListChanges } from "./canvasListChanges";
 import { CanvasLive } from "./CanvasLive";
 import { CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
+import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
 import { ReportsPrivacyContent } from "../settings/ReportsPrivacyDialog";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
@@ -113,8 +114,17 @@ import {
   type CanvasRecord,
 } from "./canvasStore";
 import type { CanvasContext, Camera, Placement, Point, Report, Source } from "./types";
-import { nextZ, placeCards } from "./canvasPlacement";
+import {
+  appKey,
+  changeView,
+  nextZ,
+  placeCards,
+  placement,
+  removeCard,
+  restoreCard,
+} from "./canvasPlacement";
 import { beside, viewport, world } from "./stageGeometry";
+import { takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
 type CanvasActivation = {
@@ -351,6 +361,8 @@ function HomeContent(
       "canvas-home-refresh",
     );
   }, [opened, homeError, notices.reportError, notices.clearIdentity, retryHome]);
+  // A full-screen Mac window has no traffic lights to make room for.
+  const fullScreen = useWindowFullScreen();
   useCanvasListChanges(props.workspace.workspaceId, Boolean(opened), {
     reportError: notices.reportError,
     clearIdentity: notices.clearIdentity,
@@ -362,6 +374,7 @@ function HomeContent(
       data-testid="workspace-shell"
       data-ready={opened ? "true" : "false"}
       data-platform={bridge().platform}
+      data-full-screen={fullScreen ? "" : undefined}
     >
       {!opened && <div className="cv-top" />}
       {opened ? (
@@ -439,10 +452,13 @@ function Desk({
   const { workspaceId } = workspace;
   const session = useWorkspaceSession();
   const errors = useContext(ShellErrorReporter);
+  const clearNotice = useContext(ShellNoticeClear);
   const report = useCallback<Report>(
-    (message, cause, retry) => errors?.({ message, cause, retry }),
+    (message, cause, retry, identity) =>
+      errors?.({ message, cause, retry, ...(identity ? { identity } : {}) }),
     [errors],
   );
+  const clearReport = useCallback((identity: string) => clearNotice?.(identity), [clearNotice]);
   const localKey = "dohc:canvas:" + workspaceId;
   const [prefs, setPrefs] = useState<z.infer<typeof Preferences>>(
     () => readLocal(localKey, Preferences) ?? { pinned: [], settled: [] },
@@ -466,6 +482,7 @@ function Desk({
     report,
     initial.unavailable,
     running,
+    clearReport,
   );
   const records = useMemo(() => allRecords.filter((r) => !r.layout.deleted), [allRecords]);
   const deleted = useMemo(() => allRecords.filter((r) => r.layout.deleted), [allRecords]);
@@ -515,9 +532,14 @@ function Desk({
   const inFlight = useRef(false);
   const navigateOnCreate = useRef(false);
   const [focusFile, setFocusFile] = useState<string>();
+  const focusHold = useRef<TypeAheadHold>(undefined);
   const focusCreatedFile = useCallback((page: PageEditor | null) => {
     setFocusFile(undefined);
+    // A note doesn't start with a space, which Markdown would have to escape.
+    const typed = takeTypeAhead(focusHold.current).replace(/^ +/, "");
     if (!page) return;
+    if (typed && page.editor.insertTypedText(typed, typed.length, "end"))
+      return page.editor.focus();
     const target = document.activeElement;
     if (!target || target === document.body) page.editor.focus("start");
   }, []);
@@ -634,7 +656,7 @@ function Desk({
         const source = lookup.value?.get(c.reference);
         const canvas = layout.id;
         return source?.kind === "app"
-          ? [{ canvas, key: canvas + "/" + c.id, title: shortName(source) }]
+          ? [{ canvas, key: appKey(canvas, c.id), title: shortName(source) }]
           : [];
       }),
     );
@@ -1055,7 +1077,25 @@ function Desk({
   function context(record: CanvasRecord): CanvasContext {
     const { layout, channel } = record;
     const canvas = layout.id;
-    const open = async (input: Source | Source[], at?: Point, intent?: "reference" | "edit") => {
+    const open = async (
+      input: Source | Source[],
+      at?: Point,
+      intent?: "reference" | "edit",
+      hold?: TypeAheadHold,
+    ) => {
+      // A new note that ends up with no editor to wait for lets go of typing.
+      try {
+        await place(input, at, intent, hold);
+      } finally {
+        if (focusHold.current !== hold) takeTypeAhead(hold);
+      }
+    };
+    const place = async (
+      input: Source | Source[],
+      at: Point | undefined,
+      intent: "reference" | "edit" | undefined,
+      hold: TypeAheadHold | undefined,
+    ) => {
       const pending = Array.isArray(input) ? input : [input];
       const camera = cameraFor(canvas);
       const area = viewport({ width: window.innerWidth, height: window.innerHeight });
@@ -1094,12 +1134,14 @@ function Desk({
           placedHere.current.add(added.id);
         const focus = placed.focus;
         if (focus && selected.current === canvas) {
-          setActive(focus.id);
-          if (intent === "edit" && placed.layout !== now) {
+          // A newer note took over, and its editor takes focus.
+          if (!hold?.replaced) setActive(focus.id);
+          if (intent === "edit" && placed.layout !== now && !hold?.replaced) {
             // Library returns focus to Add. Space must not reopen it while the editor loads.
             const target = document.activeElement;
             if (target instanceof HTMLElement && target.matches(".cv-add-button")) target.blur();
             setFocusFile(focus.id);
+            focusHold.current = hold;
           }
           if (focus.reference === "room") setFocusRoom(canvas);
           setExpanded(null);
@@ -1148,11 +1190,7 @@ function Desk({
       openToEditFor: runtime.openToEditFor,
       mountContentEpoch: runtime.mountContentEpoch,
       versionEpoch: runtime.versionEpoch,
-      changeView: (key, view) =>
-        edit(canvas, (v) => ({
-          ...v,
-          cards: v.cards.map((c) => (c.id === key ? { ...c, view } : c)),
-        })),
+      changeView: (key, view) => edit(canvas, (v) => changeView(v, key, view)),
     };
   }
   const canvasTitles = useMemo(
@@ -1446,39 +1484,23 @@ function Desk({
         const contextForCard = context(record);
         const { cards } = record.layout;
         const front = nextZ(cards);
-        const placements = cards.map((c) => {
-          const source = sourceFor(c.reference) ?? { kind: "file" as const, path: "" };
-          return {
-            ...c,
-            z: visible && c.id === active ? front : c.z,
-            source: source.kind === "table" ? { ...source, view: c.view } : source,
-          };
-        });
-        const unavailable = (p: Placement) => p.source.kind === "file" && !p.source.path;
-        const keyOf = (p: Placement) => canvas + "/" + p.id;
+        const placements = cards.map((c) => ({
+          ...placement(c, sourceFor(c.reference)),
+          z: visible && c.id === active ? front : c.z,
+        }));
+        const keyOf = (p: Placement) => appKey(canvas, p.id);
         function remove(cardId: string) {
           const card = cards.find((c) => c.id === cardId);
           if (!card) return;
+          const key = appKey(canvas, cardId);
           function discard() {
             setExpanded(null);
             setActive(null);
-            edit(canvas, (v) => ({ ...v, cards: v.cards.filter((c) => c.id !== cardId) }));
-            setRunning((all) => all.filter((v) => v.key !== canvas + "/" + cardId));
-            notice("Removed from canvas.", () =>
-              edit(canvas, (v) =>
-                v.cards.some(
-                  (c) =>
-                    c.id === cardId ||
-                    (c.reference === card!.reference &&
-                      c.view?.kind === card!.view?.kind &&
-                      c.view?.field === card!.view?.field),
-                )
-                  ? v
-                  : { ...v, cards: [...v.cards, card!] },
-              ),
-            );
+            edit(canvas, (v) => removeCard(v, cardId));
+            setRunning((all) => all.filter((v) => v.key !== key));
+            notice("Removed from canvas.", () => edit(canvas, (v) => restoreCard(v, card!)));
           }
-          if (running.some((v) => v.key === canvas + "/" + cardId))
+          if (running.some((v) => v.key === key))
             setConfirm({
               title: "Close this app?",
               detail:
@@ -1534,34 +1556,39 @@ function Desk({
               onDropFiles={(files, at) => void importCanvasFiles(contextForCard, files, at)}
               dropLabel={"Copy to " + record.layout.title}
               renderTitle={(p) => {
-                const Icon = unavailable(p)
-                  ? LockKeyhole
-                  : p.source.kind === "room"
+                const { source } = p;
+                if (!source)
+                  return (
+                    <span className="cv-heading">
+                      <LockKeyhole size={16} />
+                      <span>{lookup.pending ? "Opening…" : "Unavailable"}</span>
+                    </span>
+                  );
+                const Icon =
+                  source.kind === "room"
                     ? MessageCircle
-                    : p.source.kind === "app"
+                    : source.kind === "app"
                       ? AppWindow
                       : Table2;
-                const name = unavailable(p)
-                  ? lookup.pending
-                    ? "Opening…"
-                    : "Unavailable"
-                  : p.source.kind === "file"
-                    ? fileDisplayName(p.source.path)
-                    : (names[keyOf(p)] ?? shortName(p.source));
+                const name =
+                  source.kind === "file"
+                    ? fileDisplayName(source.path)
+                    : (names[keyOf(p)] ?? shortName(source));
                 return (
                   <span className="cv-heading">
-                    {p.source.kind === "file" && p.source.path ? (
-                      <CanvasFileIcon path={p.source.path} />
+                    {source.kind === "file" ? (
+                      <CanvasFileIcon path={source.path} />
                     ) : (
                       <Icon size={16} />
                     )}
                     <span>{name}</span>
-                    {p.source.kind === "room" && runFor(record) && <small>Running</small>}
+                    {source.kind === "room" && runFor(record) && <small>Running</small>}
                   </span>
                 );
               }}
               renderBody={(p) => {
-                if (unavailable(p))
+                const { source } = p;
+                if (!source)
                   return (
                     <div className="cv-empty">
                       {lookup.pending ? (
@@ -1581,14 +1608,14 @@ function Desk({
                     </div>
                   );
                 const key = keyOf(p);
-                if (p.source.kind === "app" && !running.some((v) => v.key === key))
+                if (source.kind === "app" && !running.some((v) => v.key === key))
                   return (
                     <div className="cv-empty">
                       <p>App paused</p>
                       <button
                         className="cv-btn"
                         onClick={() => {
-                          const target = { key, canvas, title: shortName(p.source) };
+                          const target = { key, canvas, title: shortName(source) };
                           if (running.length >= limit) {
                             setWaiting(target);
                             show("limit");
@@ -1599,7 +1626,7 @@ function Desk({
                       </button>
                     </div>
                   );
-                if (p.source.kind === "room")
+                if (source.kind === "room")
                   return visible &&
                     pendingPlan?.id !== canvas &&
                     (!expanded || expanded === p.id) ? (
@@ -1619,9 +1646,9 @@ function Desk({
                       }
                     />
                   ) : null;
-                if (p.source.kind === "file") {
+                if (source.kind === "file") {
                   if (!visible) return null;
-                  const path = p.source.path;
+                  const path = source.path;
                   return (
                     <div className="cv-file">
                       <CanvasFile

@@ -10,7 +10,6 @@ import type { memberAppsReadOperations, memberAppsWriteOperations } from "./memb
 import type { retrievalOperations } from "./retrievalOperations";
 import { heldChangeOperations } from "./heldChangeOperations";
 import type { workspaceSecretsOperations } from "./workspaceSecretsOperations";
-import type { incomingWebhooksOperations } from "./incomingWebhooksOperations";
 import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { OutsideChange } from "@dohc/workspace-contracts/outside-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
@@ -85,7 +84,6 @@ import type {
   AutomationSwitchResult,
 } from "@dohc/workspace-contracts/automation-controls";
 import type {
-  AutomationPlace,
   CollectionAutomationHolds,
   CollectionAutomationButton,
   CollectionAutomationRetry,
@@ -189,7 +187,6 @@ import {
   AgentThread,
   DesktopUserSettings as DesktopUserSettingsSchema,
   DesktopUserSettingsResult as DesktopUserSettingsResultSchema,
-  ZOOM_STEPS,
 } from "../settings/userSettings";
 import type {
   DesktopUserSettings as DesktopUserSettingsType,
@@ -197,7 +194,6 @@ import type {
 } from "../settings/userSettings";
 import {
   WorkspaceSettings as WorkspaceSettingsSchema,
-  WorkspaceSettingsPatch as WorkspaceSettingsPatchSchema,
   WorkspaceSettingsResult as WorkspaceSettingsResultSchema,
 } from "../workspaces/workspaceSettings";
 import type {
@@ -1077,9 +1073,8 @@ export const GetCollectionRecordHistoryPayload = z
 export type GetCollectionRecordHistoryPayload = z.infer<typeof GetCollectionRecordHistoryPayload>;
 
 const RecordHistoryValue = z.object({ present: z.boolean(), value: CollectionValueSchema });
-// Whether the person reading History can open a run: "available" when this
-// computer keeps it or the owner's server showed it to them this session,
-// "unchecked" when History must ask with locateRecordHistoryRun.
+// Whether the person reading History can open a run on this computer:
+// "available" when this computer keeps it, "unchecked" otherwise.
 const RecordHistoryRunLocation = z.enum(["available", "unchecked"]);
 const RecordHistoryAuthor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("link"), agentName: z.string().min(1).max(4096).optional() }).strict(),
@@ -2376,12 +2371,6 @@ export type WorkspacePolicyPath = z.infer<typeof WorkspacePolicyPath>;
 // file in the workspace's own .dohc folder; no other path opens.
 export const WorkspacePolicyFile = WorkspacePolicyPath.exclude([".dohc"]);
 export type WorkspacePolicyFile = z.infer<typeof WorkspacePolicyFile>;
-export const OpenWorkspacePolicyFilePayload = z
-  .object({
-    workspaceId: WORKSPACE_ID,
-    file: WorkspacePolicyFile,
-  })
-  .strict();
 
 // History hides everything while those rules cannot be read. `unreadable`
 // names what to fix; `policyErrors` say why, for Copy details only.
@@ -2528,21 +2517,6 @@ export const ListHistoryResult = z.union([
   HistoryPolicyUnreadableResult,
 ]);
 export type ListHistoryResult = z.infer<typeof ListHistoryResult>;
-// Each version's latest change of its own, for the Versions page. A version
-// with none since it was made has a null change. `personName` names one
-// person who made the change, never an agent, an automation or a link.
-export const ListVersionLastChangesPayload = z.object({ workspaceId: WORKSPACE_ID }).strict();
-export const ListVersionLastChangesResult = z.object({
-  versions: z.array(
-    z.object({
-      versionId: OPAQUE_ID,
-      lastChange: z
-        .object({ atMs: z.number(), personName: z.string().min(1).max(500).optional() })
-        .nullable(),
-    }),
-  ),
-});
-export type ListVersionLastChangesResult = z.infer<typeof ListVersionLastChangesResult>;
 
 export const historyOperations = {
   listHistory: {
@@ -2554,16 +2528,6 @@ export const historyOperations = {
     inactiveMessage: "History stopped loading because this window changed workspaces.",
     payload: ListHistoryPayload,
     result: ListHistoryResult,
-  },
-  listVersionLastChanges: {
-    capabilityId: "history.list",
-    channel: "desktop:list-version-last-changes",
-    reads: true,
-    guard: "active-workspace",
-    scope: "workspace",
-    inactiveMessage: "History stopped loading because this window changed workspaces.",
-    payload: ListVersionLastChangesPayload,
-    result: ListVersionLastChangesResult,
   },
 } as const satisfies OperationTable;
 
@@ -3654,51 +3618,6 @@ export const SwitchWorkspaceVersionResult = z.object({
 });
 export type SwitchWorkspaceVersionResult = z.infer<typeof SwitchWorkspaceVersionResult>;
 
-export const WorkspaceVersionFileChange = z.object({
-  path: PATH_STRING,
-  status: z.enum(["added", "modified", "deleted"]),
-  // Main's side; absent when the file only exists in the compared version.
-  currentText: VERSION_TEXT.optional(),
-  // The compared version's side; absent when the file only exists in Main.
-  incomingText: VERSION_TEXT.optional(),
-  // Secret-backed file: the compare view renders "Protected file
-  // changed" — both text sides are always absent when this is set.
-  protected: z.boolean().optional(),
-  // Binary files are byte-versioned but comparison is metadata-only.
-  binary: z.boolean().optional(),
-});
-export type WorkspaceVersionFileChange = z.infer<typeof WorkspaceVersionFileChange>;
-
-export const CompareWorkspaceVersionsPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  versionId: OPAQUE_ID,
-  // Continuation from the previous page's nextAfterPath; absent for the
-  // first page.
-  afterPath: PATH_STRING.optional(),
-});
-export type CompareWorkspaceVersionsPayload = z.infer<typeof CompareWorkspaceVersionsPayload>;
-
-// Page-shaped: the rows carry full text sides, so the message is
-// bounded by main's page budget (`COMPARE_PAGE_TEXT_BYTE_BUDGET`,
-// workspace-core versionCompare.ts) and the rest rides the continuation.
-export const CompareWorkspaceVersionsResult = z.object({
-  files: z.array(WorkspaceVersionFileChange),
-  // Non-null: more differing files exist past this page. Pass it back as
-  // afterPath to fetch them.
-  nextAfterPath: PATH_STRING.nullable(),
-});
-export type CompareWorkspaceVersionsResult = z.infer<typeof CompareWorkspaceVersionsResult>;
-
-// How many files differ between a version and Main, protected files
-// included: the number the compare page would list, without the rows.
-export const CountWorkspaceVersionChangesPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  versionId: OPAQUE_ID,
-});
-export const CountWorkspaceVersionChangesResult = z.object({
-  count: z.number().int().nonnegative(),
-});
-
 export const WorkspaceVersionConflict = z.object({
   conflictId: OPAQUE_ID,
   path: PATH_STRING,
@@ -3742,39 +3661,6 @@ export const WorkspaceVersionConflict = z.object({
 });
 export type WorkspaceVersionConflict = z.infer<typeof WorkspaceVersionConflict>;
 
-export const MergeWorkspaceVersionPayload = SwitchWorkspaceVersionPayload;
-export type MergeWorkspaceVersionPayload = z.infer<typeof MergeWorkspaceVersionPayload>;
-
-export const ArchiveWorkspaceVersionPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  versionId: OPAQUE_ID,
-  archived: z.boolean(),
-});
-export type ArchiveWorkspaceVersionPayload = z.infer<typeof ArchiveWorkspaceVersionPayload>;
-
-// Every conflict-carrying result is page-shaped: the daemon pages
-// `conflicts.list` under a byte budget, and these results pass one such page
-// through. Non-null nextAfterConflictId: more open conflicts exist past this
-// page — pass it back as afterConflictId to fetch them.
-export const MergeWorkspaceVersionResult = z.object({
-  mergedFileCount: z.number().int().min(0),
-  unchangedFileCount: z.number().int().min(0),
-  // How many files this merge left in conflict. The rows below are the first
-  // page of all open conflicts (a sync conflict can be among them), so the
-  // stage decision reads this count — unrelated open conflicts must not turn
-  // a clean merge into a conflicted one. The count sentence over the cards
-  // reads the loaded rows instead: it describes what the user is looking at.
-  conflictCount: z.number().int().min(0),
-  // Protected files whose copy in the target the merge replaced. Paths only,
-  // never contents: the result lists them because they never become conflicts.
-  replacedProtectedPaths: z.array(PATH_STRING),
-  // Protected files both sides changed, which an update left as they were.
-  skippedProtectedPaths: z.array(PATH_STRING),
-  conflicts: z.array(WorkspaceVersionConflict),
-  nextAfterConflictId: OPAQUE_ID.nullable(),
-});
-export type MergeWorkspaceVersionResult = z.infer<typeof MergeWorkspaceVersionResult>;
-
 const VersionConflictPair = z.object({
   sourceVersionId: OPAQUE_ID,
   targetVersionId: OPAQUE_ID,
@@ -3795,16 +3681,6 @@ export const ListWorkspaceVersionConflictsResult = z.object({
 });
 export type ListWorkspaceVersionConflictsResult = z.infer<
   typeof ListWorkspaceVersionConflictsResult
->;
-
-// Open conflicts a merge left, per version they came from, without their
-// text. The count reads a bounded number of pages; `more` says the list ran on.
-export const CountWorkspaceVersionConflictsResult = z.object({
-  versions: z.array(z.object({ versionId: OPAQUE_ID, count: z.number().int().positive() })),
-  more: z.boolean(),
-});
-export type CountWorkspaceVersionConflictsResult = z.infer<
-  typeof CountWorkspaceVersionConflictsResult
 >;
 
 export const ResolveWorkspaceVersionConflictPayload = z.object({
@@ -3943,15 +3819,6 @@ export const HeldNoteChangeResult = z
   .strict();
 export type HeldNoteChangeResult = z.infer<typeof HeldNoteChangeResult>;
 
-// The workspace's files the active version does not track, which have one
-// copy for every version. null on Main.
-export const ListNotVersionedFilesResult = z
-  .object({
-    paths: z.array(PATH_STRING).nullable(),
-  })
-  .strict();
-export type ListNotVersionedFilesResult = z.infer<typeof ListNotVersionedFilesResult>;
-
 export const workspaceVersionOperations = {
   heldNoteChange: {
     capabilityId: "document.held.change",
@@ -3968,14 +3835,6 @@ export const workspaceVersionOperations = {
     result: ListWorkspaceVersionsResult,
     ...versionGuard,
   },
-  listNotVersionedFiles: {
-    capabilityId: "version.unversioned.list",
-    channel: "desktop:list-not-versioned-files",
-    reads: true,
-    payload: WorkspaceIdPayload,
-    result: ListNotVersionedFilesResult,
-    ...versionGuard,
-  },
   createWorkspaceVersion: {
     capabilityId: "version.create",
     channel: "desktop:create-workspace-version",
@@ -3990,57 +3849,12 @@ export const workspaceVersionOperations = {
     result: SwitchWorkspaceVersionResult,
     ...versionGuard,
   },
-  compareWorkspaceVersions: {
-    capabilityId: "version.compare",
-    channel: "desktop:compare-workspace-versions",
-    reads: true,
-    payload: CompareWorkspaceVersionsPayload,
-    result: CompareWorkspaceVersionsResult,
-    ...versionGuard,
-  },
-  countWorkspaceVersionChanges: {
-    capabilityId: "version.compare",
-    channel: "desktop:count-workspace-version-changes",
-    reads: true,
-    payload: CountWorkspaceVersionChangesPayload,
-    result: CountWorkspaceVersionChangesResult,
-    ...versionGuard,
-  },
-  mergeWorkspaceVersion: {
-    capabilityId: "version.merge",
-    channel: "desktop:merge-workspace-version",
-    payload: MergeWorkspaceVersionPayload,
-    result: MergeWorkspaceVersionResult,
-    ...versionGuard,
-  },
-  updateWorkspaceVersion: {
-    capabilityId: "version.update",
-    channel: "desktop:update-workspace-version",
-    payload: MergeWorkspaceVersionPayload,
-    result: MergeWorkspaceVersionResult,
-    ...versionGuard,
-  },
-  archiveWorkspaceVersion: {
-    capabilityId: "version.archive",
-    channel: "desktop:archive-workspace-version",
-    payload: ArchiveWorkspaceVersionPayload,
-    result: z.void(),
-    ...versionGuard,
-  },
   listWorkspaceVersionConflicts: {
     capabilityId: "version.conflicts.list",
     channel: "desktop:list-workspace-version-conflicts",
     reads: true,
     payload: ListWorkspaceVersionConflictsPayload,
     result: ListWorkspaceVersionConflictsResult,
-    ...versionGuard,
-  },
-  countWorkspaceVersionConflicts: {
-    capabilityId: "version.conflicts.list",
-    channel: "desktop:count-workspace-version-conflicts",
-    reads: true,
-    payload: WorkspaceIdPayload,
-    result: CountWorkspaceVersionConflictsResult,
     ...versionGuard,
   },
   resolveWorkspaceVersionConflict: {
@@ -6228,15 +6042,6 @@ export const SwitchCollectionAutomationPayload = z.strictObject({
 });
 export type SwitchCollectionAutomationPayload = z.infer<typeof SwitchCollectionAutomationPayload>;
 export type SwitchCollectionAutomationResult = AutomationSwitchResult;
-export const ResolveAutomationControlsPayload = z.strictObject({
-  workspaceId: WORKSPACE_ID,
-  path: PATH_STRING,
-  automationId: z.string().min(1).max(4096),
-});
-export type ResolveAutomationControlsPayload = z.infer<typeof ResolveAutomationControlsPayload>;
-export type ResolveAutomationControlsResult =
-  | { status: "found"; collectionPath: string; automation: string }
-  | { status: "missing" };
 
 // One page of an automation's runs, newest first. `before` is the `next`
 // of the page before; `next` is null after the oldest.
@@ -6265,23 +6070,6 @@ export type GetCollectionAutomationRunResult =
   | { status: "found"; run: CollectionAutomationRun }
   | { status: "missing" }
   | { status: "unavailable"; reason?: string };
-
-// Where a record's History can open a run it could not place from this
-// computer. Main asks the owner's server through the relay's owner-only
-// route; "unavailable" when neither shows the run to this person. Rejects
-// when dohc could not check.
-export const LocateRecordHistoryRunPayload = z
-  .object({
-    workspaceId: WORKSPACE_ID,
-    automationId: COLLECTION_AUTOMATION_ID,
-    claimId: z.string().min(1).max(256),
-  })
-  .strict();
-export type LocateRecordHistoryRunPayload = z.infer<typeof LocateRecordHistoryRunPayload>;
-export const LocateRecordHistoryRunResult = z.object({
-  location: z.enum(["available", "unavailable"]),
-});
-export type LocateRecordHistoryRunResult = z.infer<typeof LocateRecordHistoryRunResult>;
 
 // The runs the owner's self-hosted server made, newest first. Read apart
 // from this computer's, so those show without waiting on the server. Null
@@ -6837,19 +6625,6 @@ export type FindDatasetCollectionPayload = z.infer<typeof FindDatasetCollectionP
 export type FindDatasetCollectionResult =
   | { status: "found"; collectionPath: string }
   | { status: "cannot-run"; reason: string }
-  | { status: "unavailable" };
-
-// Where an automation's Collection is now, found by its Collection id, so
-// Open automation follows a Collection that moved. A dataset's automation
-// opens on the table whose panel lists it. A shared view holds no executor.
-export const FindAutomationCollectionPayload = z.strictObject({
-  workspaceId: WORKSPACE_ID,
-  automationId: COLLECTION_AUTOMATION_ID,
-});
-export type FindAutomationCollectionPayload = z.infer<typeof FindAutomationCollectionPayload>;
-export type FindAutomationCollectionResult =
-  | ({ status: "found" } & AutomationPlace)
-  | { status: "missing" }
   | { status: "unavailable" };
 
 // Replaces the file's automations with these, over the content the panel
@@ -7441,17 +7216,6 @@ export const WorkspaceSettingsPayload = z
   .strict();
 export type WorkspaceSettingsPayload = z.infer<typeof WorkspaceSettingsPayload>;
 
-// A save carries the changed controls, not the whole file: main merges them
-// onto the settings on disk, so a stale caller cannot write back fields it
-// never touched.
-export const SetWorkspaceSettingsPayload = z
-  .object({
-    workspaceId: WORKSPACE_ID,
-    patch: WorkspaceSettingsPatchSchema,
-  })
-  .strict();
-export type SetWorkspaceSettingsPayload = z.infer<typeof SetWorkspaceSettingsPayload>;
-
 // Native window chrome. The renderer mirrors its theme flip to
 // main so the OS titleBarOverlay (Windows/Linux) re-tints with the app; main
 // feature-detects overlay support and no-ops where it doesn't exist.
@@ -7469,18 +7233,6 @@ export type WindowFullScreenEvent = z.infer<typeof WindowFullScreenEvent>;
 // change. Focus that moves into an app's webview leaves the window focused.
 export const WindowFocusedEvent = z.object({ focused: z.boolean() });
 export type WindowFocusedEvent = z.infer<typeof WindowFocusedEvent>;
-
-// One zoom mutation, owned by main: it persists appearance.zoomLevel before
-// applying it to the windows, and answers with the settings now on disk so
-// the caller can paint the level in effect. The menu accelerators call the
-// same mutation directly in main; this channel is for the palette and the
-// Settings stepper.
-export const StepWindowZoomPayload = z
-  .object({
-    step: z.enum(ZOOM_STEPS),
-  })
-  .strict();
-export type StepWindowZoomPayload = z.infer<typeof StepWindowZoomPayload>;
 
 export const EditHistoryCommand = z.enum(EDIT_HISTORY_COMMANDS);
 
@@ -8828,22 +8580,6 @@ export const scheduleHostOperations = {
     result: ScheduleHostResult,
     guard: "trusted-sender",
   },
-  // Starts a handover to another of the owner's computers.
-  chooseScheduleHost: {
-    capabilityId: "automation.host.choose",
-    scope: "workspace",
-    handlerCheck: {
-      check: "scheduleHostHandlers.currentRendererSession",
-      reason: "The sender must show this workspace; relay calls run without a workspace lease.",
-    },
-    channel: "desktop:choose-schedule-host",
-    payload: ScheduleHostWorkspace.extend({
-      installId: z.string().min(1).max(256),
-      generation: z.number().int().nonnegative(),
-    }),
-    result: ScheduleHostResult,
-    guard: "trusted-sender",
-  },
   // Ends a handover without the old computer, or moves a workspace that never
   // synced to this computer, at generation 0. A run can repeat if the old
   // computer is still on.
@@ -9656,7 +9392,6 @@ export interface DohcDesktopBridge
     OperationBridge<typeof noticeOperations>,
     OperationBridge<typeof scheduleHostOperations>,
     OperationBridge<typeof workspaceSecretsOperations>,
-    OperationBridge<typeof incomingWebhooksOperations>,
     OperationBridge<typeof chatDispatchNoticeOperations>,
     OperationBridge<typeof phoneAppOperations>,
     OperationBridge<typeof stoppedRunOperations>,
@@ -9747,9 +9482,6 @@ export interface DohcDesktopBridge
   getCollectionRecordHistory(
     payload: GetCollectionRecordHistoryPayload,
   ): Promise<GetCollectionRecordHistoryResult>;
-  locateRecordHistoryRun(
-    payload: LocateRecordHistoryRunPayload,
-  ): Promise<LocateRecordHistoryRunResult>;
   readWorkspaceDatabase(payload: ReadWorkspaceDatabasePayload): Promise<DatabaseSnapshotResult>;
   readWorkspaceDatabasePage(payload: ReadWorkspaceDatabasePagePayload): Promise<DatabasePageResult>;
   applyDatabaseEdit(payload: ApplyDatabaseEditPayload): Promise<DatabaseEditResult>;
@@ -9771,9 +9503,6 @@ export interface DohcDesktopBridge
   switchCollectionAutomation(
     payload: SwitchCollectionAutomationPayload,
   ): Promise<SwitchCollectionAutomationResult>;
-  resolveAutomationControls(
-    payload: ResolveAutomationControlsPayload,
-  ): Promise<ResolveAutomationControlsResult>;
   listCollectionAutomationRuns(
     payload: ListCollectionAutomationRunsPayload,
   ): Promise<ListCollectionAutomationRunsResult>;
@@ -9818,9 +9547,6 @@ export interface DohcDesktopBridge
   findDatasetCollection(
     payload: FindDatasetCollectionPayload,
   ): Promise<FindDatasetCollectionResult>;
-  findAutomationCollection(
-    payload: FindAutomationCollectionPayload,
-  ): Promise<FindAutomationCollectionResult>;
   writeCollectionAutomations(
     payload: WriteCollectionAutomationsPayload,
   ): Promise<WriteCollectionAutomationsResult>;
@@ -9877,7 +9603,6 @@ export interface DohcDesktopBridge
   onWindowFocused(listener: (event: WindowFocusedEvent) => void): () => void;
   onAgentColorChanged(listener: (event: AgentColorChangedEvent) => void): () => void;
   onUserSettingsChanged(listener: (result: DesktopUserSettingsResult) => void): () => void;
-  stepWindowZoom(payload: StepWindowZoomPayload): Promise<DesktopUserSettingsResult>;
   // Cached History names changed. Subscribers re-read with workspace/request guards.
   onHistoryNamesChanged(listener: (event: WorkspaceIdPayload) => void): () => void;
   // Live push: main signals the renderer when the active workspace's files

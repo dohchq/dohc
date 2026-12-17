@@ -303,15 +303,16 @@ export async function completePendingEngineStoreMove(
   rootPath: string,
   deps: EngineStoreRecoveryDependencies = {},
 ): Promise<void> {
+  // Looking for a move left unfinished is not a rebuild. A folder dohc can't
+  // read fails here with its own error, not as a failed rebuild.
+  const fileSystem = moveFileSystem(deps);
+  const backupDir = join(rootPath, ENGINE_STORE_BACKUP_DIR);
+  const backupEntry = await lstatIfExists(backupDir, fileSystem);
+  if (backupEntry === null || !backupEntry.isDirectory()) return;
+  const inProgressMarker = join(backupDir, MOVE_IN_PROGRESS);
+  const completeMarker = join(backupDir, MOVE_COMPLETE);
+  if ((await exists(completeMarker)) || !(await exists(inProgressMarker))) return;
   try {
-    const fileSystem = moveFileSystem(deps);
-    const backupDir = join(rootPath, ENGINE_STORE_BACKUP_DIR);
-    const backupEntry = await lstatIfExists(backupDir, fileSystem);
-    if (backupEntry === null || !backupEntry.isDirectory()) return;
-    const inProgressMarker = join(backupDir, MOVE_IN_PROGRESS);
-    const completeMarker = join(backupDir, MOVE_COMPLETE);
-    if ((await exists(completeMarker)) || !(await exists(inProgressMarker))) return;
-
     deps.rebuildGate?.begin();
     const manifest = await readMoveManifest(inProgressMarker);
     await completeManifestMove(

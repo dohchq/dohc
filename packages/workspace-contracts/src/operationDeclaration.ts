@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { SocketAdmission } from "./writeDeclaration";
 
 export type McpAccessLevel = "owner" | "view" | "comment" | "edit";
 
@@ -32,18 +33,36 @@ export const ENVELOPE_FIELDS = [
 ] as const;
 export type EnvelopeField = (typeof ENVELOPE_FIELDS)[number];
 
+// The socket's rules for a read, from the writes' lists: what it does from a
+// folder others share with you, and what a read-only shared view or a joined
+// workspace answers it. "handler-decides" lets the reader run there.
+export type ReadAdmission = Pick<SocketAdmission, "receivedShare" | "readOnlyWorkspace">;
+
+interface ReadCommand {
+  readonly verb: string;
+  readonly command: readonly [group: string, name: string];
+  readonly summary: string;
+  readonly operands: string;
+  readonly flags?: readonly {
+    readonly name: string;
+    readonly value?: string;
+    readonly text: string;
+  }[];
+  // Arguments after the command that reach the socket; the CLI inventory parses them.
+  readonly example: readonly string[];
+}
+
 // One read as each door offers it: the window's IPC row, the public CLI
 // command and its socket verb, and the desktop MCP tool. Those entries derive
-// from it; the CLI parser, socket reader, and IPC handler stay hand-written.
+// from it; the CLI parser, the readers, and the IPC handler stay hand-written.
 // The IPC row always runs in the sending window's active workspace, and the
-// CLI socket keeps its own workspace and received-share rules. mcp.levels
-// decides at which share levels the MCP server registers the tool, and a
-// socket request carries no share level. Declarations import only contract
-// schemas, so the preload can load them.
-export interface OperationDeclaration {
+// CLI socket applies the read's admission. mcp.levels decides at which share
+// levels the MCP server registers the tool, and a socket request carries no
+// share level. Declarations import only contract schemas, so the preload can
+// load them.
+export type OperationDeclaration = {
   readonly capabilityId: string;
-  // Only reads are declared. The CLI socket gives a declared verb no write
-  // admission and its reader no actor. The type refuses another access, and
+  // Only reads are declared here. The type refuses another access, and
   // allDeclarations.ts refuses one hidden by a cast when it loads.
   readonly access: "read";
   // What every caller sends. The IPC row adds the workspace. The type refuses a
@@ -52,27 +71,8 @@ export interface OperationDeclaration {
     Readonly<Record<string, z.core.$ZodType>> & { readonly [Field in EnvelopeField]?: never }
   >;
   readonly result: z.ZodType;
-  readonly ipc: {
-    readonly channel: `desktop:${string}`;
-    readonly inactiveMessage: string;
-    // What main parses before it replies, when that is not result.
-    readonly result?: z.ZodType;
-  };
-  readonly cli: {
-    readonly verb: string;
-    readonly command: readonly [group: string, name: string];
-    readonly summary: string;
-    readonly operands: string;
-    readonly flags?: readonly {
-      readonly name: string;
-      readonly value?: string;
-      readonly text: string;
-    }[];
-    // The socket's refusal when the app offers no reader for the verb.
-    readonly unavailable: string;
-    // Arguments after the command that reach the socket; the CLI inventory parses them.
-    readonly example: readonly string[];
-  };
+  // Each rule is required and comes from its list in writeDeclaration.ts.
+  readonly admission: ReadAdmission;
   readonly mcp: {
     readonly tool: string;
     readonly description: string;
@@ -82,7 +82,27 @@ export interface OperationDeclaration {
     // tool. allDeclarations.ts requires it when levels omit "view".
     readonly notShared?: string;
   };
-}
+} & (
+  | {
+      // The app's reader serves the window and the socket.
+      readonly ipc: {
+        readonly channel: `desktop:${string}`;
+        readonly inactiveMessage: string;
+        // What main parses before it replies, when that is not result.
+        readonly result?: z.ZodType;
+      };
+      readonly cli: ReadCommand & {
+        // The socket's refusal when the app offers no reader for the verb.
+        readonly unavailable: string;
+      };
+    }
+  | {
+      // The window does not offer the read, and says why. For now such a read
+      // is read in the socket as the caller it admitted, by the socket's own reader.
+      readonly ipc: { readonly none: string };
+      readonly cli: ReadCommand;
+    }
+);
 
 export type OperationFamily = Readonly<Record<string, OperationDeclaration>>;
 

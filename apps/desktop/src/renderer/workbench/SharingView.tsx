@@ -85,7 +85,7 @@ import {
   type AccessView,
   appendAccessPage,
   awaitingCheck,
-} from "./About";
+} from "./AccessStatus";
 import { accessReasonForLane, type AccessContext } from "./accessReason";
 import { neutralPresentation } from "./actorPresentation";
 import { ChatAvatar, LinkMark } from "./ChatAvatar";

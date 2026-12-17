@@ -11,6 +11,15 @@ import {
   type SeededLink,
 } from "./harness";
 
+// The viewer posts only from share-web's own https://<Host> origin, so the browser
+// reaches it through the harness's HTTPS front and its self-signed certificate.
+test.use({ httpsFront: true, ignoreHTTPSErrors: true });
+
+function frontUrl(stack: { httpsUrl: string | null }): string {
+  if (!stack.httpsUrl) throw new Error("the comments stack runs without its HTTPS front");
+  return stack.httpsUrl;
+}
+
 const ATTACK_SENTINEL = "__dohcCommentsAttackSentinel_802c4f9b";
 const SENTINEL_BASELINE = "comments-unmodified-802c4f9b";
 
@@ -140,7 +149,7 @@ test("keeps a narrowed Comment link readable without weakening transition invali
   const context = await browser.newContext();
   const replacementContext = await browser.newContext();
   try {
-    const page = await openLink(context, stack.shareWebUrl, seeded);
+    const page = await openLink(context, frontUrl(stack), seeded);
     const sessionPath = new URL(page.url()).pathname;
     expect(new URL(page.url()).hash).toBe("");
     expect(sessionPath).toMatch(/^\/s\/[A-Za-z0-9_-]{12}$/u);
@@ -188,7 +197,7 @@ test("keeps a narrowed Comment link readable without weakening transition invali
     await expect(page.getByText("Retuned link", { exact: true })).toBeVisible();
     await expect(page.getByLabel("Comment", { exact: true })).toHaveCount(0);
 
-    const replacementPage = await openLink(replacementContext, stack.shareWebUrl, {
+    const replacementPage = await openLink(replacementContext, frontUrl(stack), {
       grantId: seeded.grantId,
       secret: seeded.secret,
     });
@@ -218,7 +227,7 @@ test("keeps a narrowed Comment link readable without weakening transition invali
     ] as const;
     for (const invalidatingCase of invalidatingCases) {
       const link = await createSeededLink(stack.relayUrl, seeded, "view");
-      const transitionPage = await openLink(context, stack.shareWebUrl, link);
+      const transitionPage = await openLink(context, frontUrl(stack), link);
       await invalidatingCase.transition(link.grantId);
       const refused = await viewerRequest(transitionPage, { path: "/api/view/meta" });
       expect(refused.status, invalidatingCase.label).toBe(404);
@@ -238,8 +247,8 @@ test("keeps two open public comment sessions current", async ({ browser, stack }
   const firstContext = await browser.newContext();
   const secondContext = await browser.newContext();
   try {
-    const firstPage = await openLink(firstContext, stack.shareWebUrl, seeded);
-    const secondPage = await openLink(secondContext, stack.shareWebUrl, seeded);
+    const firstPage = await openLink(firstContext, frontUrl(stack), seeded);
+    const secondPage = await openLink(secondContext, frontUrl(stack), seeded);
     await expect(firstPage.getByText("No comments yet.", { exact: true })).toBeVisible();
     await expect(secondPage.getByText("No comments yet.", { exact: true })).toBeVisible();
 
@@ -282,6 +291,56 @@ test("keeps two open public comment sessions current", async ({ browser, stack }
   }
 });
 
+test("takes a comment only from the viewer's own origin", async ({ browser, stack }) => {
+  const seeded = await seedShare({
+    access: "comment",
+    relayUrl: stack.relayUrl,
+    files: [{ path: "docs/origin.md", content: "# Shared origin\n" }],
+  });
+  const context = await browser.newContext();
+  try {
+    const page = await openLink(context, frontUrl(stack), seeded);
+    const postedBody = "Posted from the viewer page.";
+    await page.getByLabel("Comment", { exact: true }).fill(postedBody);
+    const [appended] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === "/api/view/discussion",
+      ),
+      page.getByRole("button", { name: "Post comment" }).click(),
+    ]);
+    expect(appended.status()).toBe(200);
+    expect((await appended.request().allHeaders())["origin"]).toBe(frontUrl(stack));
+    await expect(page.getByText(postedBody, { exact: true })).toBeVisible();
+
+    // The same browser's cookies and session, sent from anywhere but the viewer page.
+    const session = new URL(page.url()).pathname.slice("/s/".length);
+    const refusedBody = "Sent without the viewer's origin.";
+    for (const headers of [
+      { origin: "https://other.example" },
+      { origin: frontUrl(stack), "sec-fetch-site": "same-site" },
+      {},
+    ] as Array<Record<string, string>>) {
+      const refused = await context.request.post(`${frontUrl(stack)}/api/view/discussion`, {
+        headers: {
+          "content-type": "application/json",
+          "x-dohc-link-session": session,
+          ...headers,
+        },
+        data: JSON.stringify({ body: refusedBody, idempotencyKey: randomBytes(8).toString("hex") }),
+      });
+      expect(refused.status(), JSON.stringify(headers)).toBe(404);
+    }
+    const discussion = await viewerRequest(page, { path: "/api/view/discussion" });
+    expect(discussion.status).toBe(200);
+    expect(discussion.body).toContain(postedBody);
+    expect(discussion.body).not.toContain(refusedBody);
+  } finally {
+    await context.close();
+  }
+});
+
 test("converges one browser profile name across two open tabs", async ({ browser, stack }) => {
   const seeded = await seedShare({
     access: "comment",
@@ -290,8 +349,8 @@ test("converges one browser profile name across two open tabs", async ({ browser
   });
   const context = await browser.newContext();
   try {
-    const firstPage = await openLink(context, stack.shareWebUrl, seeded);
-    const secondPage = await openLink(context, stack.shareWebUrl, seeded);
+    const firstPage = await openLink(context, frontUrl(stack), seeded);
+    const secondPage = await openLink(context, frontUrl(stack), seeded);
     await expect(firstPage.getByText("No comments yet.", { exact: true })).toBeVisible();
     await expect(secondPage.getByText("No comments yet.", { exact: true })).toBeVisible();
 
@@ -341,7 +400,7 @@ test("keeps mixed View and Comment links isolated over one committed discussion"
   });
   const context = await browser.newContext();
   try {
-    const commentPage = await openLink(context, stack.shareWebUrl, {
+    const commentPage = await openLink(context, frontUrl(stack), {
       grantId: seeded.grantId,
       secret: seeded.secret,
     });
@@ -353,7 +412,7 @@ test("keeps mixed View and Comment links isolated over one committed discussion"
     await expect(commentPage.getByText("Committed from Comment", { exact: true })).toBeVisible();
     await expect(commentPage.getByText("Unverified", { exact: true })).toBeVisible();
 
-    const viewPage = await openLink(context, stack.shareWebUrl, viewLink);
+    const viewPage = await openLink(context, frontUrl(stack), viewLink);
     await viewPage.reload();
     await openComments(viewPage);
     await expect(viewPage.getByRole("heading", { name: "Comments" })).toBeVisible();
@@ -442,7 +501,7 @@ test("keeps hostile comment text inert in the real viewer", async ({ browser, pr
       name: ATTACK_SENTINEL,
       value: SENTINEL_BASELINE,
     });
-    await page.goto(`${stack.shareWebUrl}/s/#${seeded.secret}`);
+    await page.goto(`${frontUrl(stack)}/s/#${seeded.secret}`);
     await openComments(page);
     await page.getByLabel("Name (optional)").fill(hostileName);
     await page.getByLabel("Comment", { exact: true }).fill(hostileBody);
@@ -513,7 +572,7 @@ test("keeps a Comment version share pinned through a main-version rename", async
     files: [{ path: "docs/pinned.md", content: pinnedContent }],
   });
   const pinned = seeded.files[0]!;
-  await page.goto(`${stack.shareWebUrl}/s/#${seeded.secret}`);
+  await page.goto(`${frontUrl(stack)}/s/#${seeded.secret}`);
   await expect(
     page
       .getByRole("navigation", { name: "Shared files" })
