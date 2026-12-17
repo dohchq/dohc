@@ -22,12 +22,7 @@ import {
   setCanvasTheme,
   showReceivedShares,
   createTempWorkspace,
-  explorerRow,
-  openAboutPanel,
-  openChatsView,
-  openExplorerView,
   openWorkspaceFromFirstRun,
-  revealExplorerPath,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
@@ -74,7 +69,14 @@ interface MembersView {
   workspaceName: string;
   memberLevel: string;
   inviteLink: { enabled: boolean; url: string | null } | null;
-  people: { memberId: string; role: string; state: string; email: string | null }[];
+  viewer: { memberId: string; role: string };
+  people: {
+    memberId: string;
+    role: string;
+    state: string;
+    name: string | null;
+    email: string | null;
+  }[];
 }
 
 async function membersView(
@@ -302,14 +304,6 @@ test("@two-client an owner invites, opens the link, and sets roles; members see 
     await cleanupDesktopWorkspace(owner, ownerTemp);
   }
 });
-
-async function setTheme(page: Page, theme: "Light" | "Dark") {
-  await openSettings(page);
-  await page.getByTestId(settingsNavPin("appearance")).click();
-  await page.getByRole("radio", { name: theme, exact: true }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", theme.toLowerCase());
-  await page.getByRole("button", { name: "Close settings", exact: true }).click();
-}
 
 // Closes the Sync and sharing sheet and the Settings under it, if open.
 async function closeSharing(page: Page) {
@@ -830,6 +824,11 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
       "Welcome, Sam.",
     );
 
+    // A member cannot create a Group.
+    expect(await refusal(samCli, ["chat", "create-group", "Side chat"])).toContain(
+      "only admins create Groups here.",
+    );
+
     // --- The owner moves members to View while Sam's window is open ---------
     const setLevel = await relayJson(
       relay.baseUrl,
@@ -872,7 +871,7 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
     await expect
       .poll(() => read(samCli, ["chat", "groups"]), { timeout: 120_000, intervals: [2_000] })
       .toContain("Field notes");
-    // A member cannot create a Group.
+    // Still not at View.
     expect(await refusal(samCli, ["chat", "create-group", "Side chat"])).toContain(
       "only admins create Groups here.",
     );
@@ -904,6 +903,8 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
     expect(samInvite.body).toContain("members_forbidden");
     // Sam sees names and roles, with no emails and no invite link.
     const samView = await membersView(relay, MEMBER.token, workspaceId);
+    expect(samView.viewer.role).toBe("member");
+    expect(samView.people.find((person) => person.role === "owner")?.name).toBe(OWNER.user);
     expect(samView.people.map((person) => person.role).sort()).toEqual([
       "admin",
       "member",
@@ -924,10 +925,11 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
   }
 });
 
-// Mention and reply Notices in a joined workspace. The member's agent
-// mentions the owner in a Group thread, and the owner's Notice on the canvas
-// opens that message in Earlier chats. The owner replies in the thread, and
-// the reply's Notice reaches the member. The row reads once opened.
+// Mention and reply Notices in a joined workspace. The member mentions the
+// owner in a Group thread from the CLI, and the owner's Notice on the canvas
+// opens that message in Earlier chats. The row reads once opened. The owner
+// replies in the thread, and the member's agent lists the reply's Notice with
+// the message it opens.
 test("@two-client a member mentions the owner, the owner replies, and each Notice opens the message", async () => {
   test.setTimeout(600_000);
   const ownerTemp = await createTempWorkspace();
@@ -1084,8 +1086,8 @@ test("@two-client a member mentions the owner, the owner replies, and each Notic
 // CLI tells agents to in a joined workspace. At Edit a member's page reaches
 // the owner's own folder. An admin's agent starts a folder with its first
 // page. At Comment the shared view reads Comment and a document opens to
-// read. A page written while the relay is down waits through a drop to
-// Comment and goes once members can edit again.
+// read only. A page written while the relay is down waits on the member's
+// computer through a drop to Comment, with no proposal to send.
 test("@two-client a member creates a page that reaches the owner, and an admin creates a folder with its first page", async () => {
   test.setTimeout(600_000);
   const ownerTemp = await createTempWorkspace();
@@ -1098,13 +1100,6 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
   let member: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   let admin: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   const shot = (name: string) => test.info().outputPath(`${name}.png`);
-  const themed = async (page: Page, name: string, ready: () => Promise<void>) => {
-    for (const theme of ["Light", "Dark"] as const) {
-      await setTheme(page, theme);
-      await ready();
-      await page.screenshot({ path: shot(`${name}-${theme.toLowerCase()}`) });
-    }
-  };
   let nudge = 0;
   // An idle owner pulls on its own sync cadence; a write wakes it. A missing
   // page answers with the updates the owner's engine refused.
@@ -1231,6 +1226,10 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
       "A bake sale.",
     );
     await expect(sharedFile(mine, "notes/Ideas.md")).toBeVisible({ timeout: 60_000 });
+    // At Edit the plan offers Edit.
+    await sharedFile(mine, "notes/plan.md").click();
+    await expect(mine.getByText("Read this first.")).toBeVisible({ timeout: 60_000 });
+    await expect(mine.getByTestId("markdown-edit-toggle")).toBeEnabled({ timeout: 60_000 });
     for (const theme of ["light", "dark"] as const) {
       await sharedViewTheme(mine, theme);
       await mine.screenshot({ path: shot(`member-page-${theme}`) });
@@ -1280,6 +1279,7 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
     await mine.screenshot({ path: shot("level-toast-dark") });
     await sharedFile(mine, "notes/plan.md").click();
     await expect(mine.getByText("Read this first.")).toBeVisible({ timeout: 60_000 });
+    await expect(mine.getByTestId("markdown-edit-toggle")).toBeDisabled({ timeout: 60_000 });
     await expect(mine.getByTestId("markdown-editor")).toHaveCount(0);
     for (const theme of ["light", "dark"] as const) {
       await sharedViewTheme(mine, theme);
