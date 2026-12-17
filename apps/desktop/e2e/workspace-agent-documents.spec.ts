@@ -13,6 +13,7 @@ import { waitForCliEndpoint } from "./helpers/dohcCli";
 import { ydocUpdateAuthors } from "./helpers/engineDb";
 import {
   cleanupDesktopWorkspace,
+  closeHomeFile,
   createTempWorkspace,
   openAboutPanel,
   openHomeFile,
@@ -47,6 +48,8 @@ async function agentCli<Verb extends CliVerb>(
 }
 
 async function openDocument(page: Page, path: string): Promise<void> {
+  // The open file covers the canvas, so close it before picking the next one.
+  await closeHomeFile(page);
   await openHomeFile(page, path);
   // The engine session is live once the local editor's Edit toggle is gone.
   await expect(page.getByTestId("markdown-edit-toggle")).toHaveCount(0, { timeout: 15_000 });
