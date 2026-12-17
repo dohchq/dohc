@@ -11,12 +11,13 @@ import {
   FileText,
   Table2,
 } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isPathTaken } from "../../ipc/errorWords";
 import { nextPagePath } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
+import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
 import type { CanvasContext } from "./types";
 
@@ -112,6 +113,16 @@ export function CanvasFooter({
   const currentIndex = tabs.findIndex((tab) => tab.id === id);
   const plus = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  // Quick add with keyboard focus in it is an open menu ⌘W closes. Shown on
+  // hover alone, it is not.
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    if (!open || !focused) return;
+    return registerMenuCloser(() => {
+      plus.current?.focus();
+      setOpen(false);
+    });
+  }, [open, focused]);
   const [menu, setMenu] = useState<{
     id: string;
     at: { x: number; y: number };
@@ -278,8 +289,11 @@ export function CanvasFooter({
           onPointerLeave={(e) => {
             if (!e.currentTarget.contains(document.activeElement)) setOpen(false);
           }}
+          onFocus={() => setFocused(true)}
           onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+            if (e.currentTarget.contains(e.relatedTarget)) return;
+            setFocused(false);
+            setOpen(false);
           }}
           onKeyDown={(e) => {
             if (e.key === "Escape" && open) {

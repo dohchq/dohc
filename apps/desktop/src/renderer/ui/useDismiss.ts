@@ -20,6 +20,15 @@ function holdMenuOpen(root: HTMLElement): () => void {
 // Open menus, newest last, so ⌘W closes the newest one as Escape would.
 const openMenuClosers: Array<() => void> = [];
 
+/** Lets ⌘W close an open menu; returns the release. */
+export function registerMenuCloser(close: () => void): () => void {
+  openMenuClosers.push(close);
+  return () => {
+    const at = openMenuClosers.indexOf(close);
+    if (at >= 0) openMenuClosers.splice(at, 1);
+  };
+}
+
 /** Closes the newest open menu. Returns whether one was open. */
 export function closeTopMenu(): boolean {
   const close = openMenuClosers.at(-1);
@@ -102,8 +111,7 @@ export function listenForDismiss(options: {
     onClose("escape");
   }
   const onBlur = () => onClose("blur");
-  const closeByCommand = () => onClose("escape");
-  openMenuClosers.push(closeByCommand);
+  const unregister = registerMenuCloser(() => onClose("escape"));
   const release = holdMenuOpen(ownerDocument.documentElement);
   // Taken on the way down, so a press the editor or a control stops still counts.
   ownerDocument.addEventListener("pointerdown", onPointerDown, true);
@@ -111,7 +119,7 @@ export function listenForDismiss(options: {
   menu.addEventListener("keydown", onKeyDown);
   ownerWindow?.addEventListener("blur", onBlur);
   return () => {
-    openMenuClosers.splice(openMenuClosers.indexOf(closeByCommand), 1);
+    unregister();
     release();
     ownerDocument.removeEventListener("pointerdown", onPointerDown, true);
     menu.removeEventListener("focusout", onFocusOut);
