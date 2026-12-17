@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
-import { mutationKey, useApp } from "dohc/app";
+import { mutationKey, useApp, type FileUploadInput } from "dohc/app";
 import {
   ArrowLeft,
   Banknote,
@@ -808,16 +808,15 @@ function InspectorHead({
   );
 }
 
+const restored = { done: "Receipt restored", failed: "Could not restore the receipt" };
+
 function ReceiptView({ entryId, fileId }: { entryId: string; fileId: string }) {
   const app = useApp();
   const { run, pending } = useAction();
   const toast = useToast();
-  const [state, setState] = useState<{
-    url?: string;
-    type?: string;
-    name?: string;
-    error?: unknown;
-  }>({});
+  const [state, setState] = useState<{ url?: string; receipt?: FileUploadInput; error?: unknown }>(
+    {},
+  );
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
@@ -828,7 +827,8 @@ function ReceiptView({ entryId, fileId }: { entryId: string; fileId: string }) {
       .then((reply) => {
         if (!alive) return;
         url = URL.createObjectURL(reply.blob());
-        setState({ url, type: reply.file.contentType, name: reply.file.name });
+        const { name, contentType } = reply.file;
+        setState({ url, receipt: { name, contentType, bytes: reply.bytes } });
       })
       .catch((error: unknown) => alive && setState({ error }));
     return () => {
@@ -844,23 +844,36 @@ function ReceiptView({ entryId, fileId }: { entryId: string; fileId: string }) {
         title="Could not load the receipt"
       />
     );
-  if (!state.url)
+  const { url, receipt } = state;
+  if (!url || !receipt)
     return <div className="b-receipt is-loading" aria-busy="true" aria-label="Loading receipt" />;
+  // An app attaches only files it uploaded itself, so Undo uploads the receipt again.
+  const restore = (key = mutationKey("receipt")): Promise<unknown> =>
+    app.upload(receipt, key).then(
+      ({ file }) => run("attachReceipt", { entryId, fileId: file.fileId }, restored),
+      (error: unknown) =>
+        toast({
+          tone: "error",
+          message: restored.failed,
+          detail: problem(error),
+          action: { label: "Try again", run: () => void restore(key) },
+        }),
+    );
   return (
     <figure className="b-receipt">
-      {state.type?.startsWith("image/") ? (
-        <img src={state.url} alt={`Receipt ${state.name ?? ""}`} />
+      {receipt.contentType.startsWith("image/") ? (
+        <img src={url} alt={`Receipt ${receipt.name}`} />
       ) : (
         <div className="b-receipt-file">
           <FileText size={28} aria-hidden />
-          <span>{state.name}</span>
+          <span>{receipt.name}</span>
           <span className="b-muted">PDF receipt</span>
         </div>
       )}
       <figcaption>
         <Paperclip size={12} aria-hidden />
-        <span className="b-truncate">{state.name}</span>
-        <a className="b-link" href={state.url} download={state.name}>
+        <span className="b-truncate">{receipt.name}</span>
+        <a className="b-link" href={url} download={receipt.name}>
           Download
         </a>
         <button
@@ -873,16 +886,7 @@ function ReceiptView({ entryId, fileId }: { entryId: string; fileId: string }) {
               { entryId, fileId },
               {
                 failed: "Could not remove the receipt",
-                after: () =>
-                  toast({
-                    message: "Receipt removed",
-                    undo: () =>
-                      void run(
-                        "attachReceipt",
-                        { entryId, fileId },
-                        { done: "Receipt restored", failed: "Could not restore the receipt" },
-                      ),
-                  }),
+                after: () => toast({ message: "Receipt removed", undo: () => void restore() }),
               },
             )
           }
