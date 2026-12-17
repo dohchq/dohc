@@ -9,6 +9,8 @@ import {
   settlementRecordDigest,
 } from "./hostedSettlement.js";
 import type { StorageContext } from "./context.js";
+import { writeAccountPlan } from "./accountPlans.js";
+import { SyncRelayQuotaExceededError } from "./errors.js";
 const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
 afterEach(() => logged.mockClear());
 afterEach(cleanupLiveDeliveryFixtures);
@@ -575,6 +577,171 @@ it("accepts an owner engine's own spelling of the proven state and continues fro
         .all()
         .map((row) => row.markdown_sha256),
     ).toEqual([first.markdownSha, next.markdownSha]);
+  } finally {
+    f.close();
+  }
+});
+
+it("refuses new live updates when the account is full, while letting already-admitted edits upload settlement blobs and settle", async () => {
+  const f = registered({ deployment: true });
+  try {
+    f.doc.gc = false;
+    const baselineBytes = new TextEncoder().encode(f.input.evidence.projectedMarkdown);
+    f.storage.putBlob({
+      workspaceId: "workspace",
+      sha256: hash(baselineBytes),
+      content: baselineBytes,
+      createdAtMs: 1,
+    });
+    // Admit one live edit while the account is unlimited.
+    const firstCaptured = f.capture(f.update("title", "before-cap"), "before-cap", {
+      kind: "owner",
+      userId: "owner",
+    });
+    const accepted = f.storage.commitLiveUpdateJournal({
+      ...firstCaptured,
+      trustedAccount: { accountId: "owner", name: "Owner" },
+    });
+    expect(accepted.result).toMatchObject({ kind: "accepted" });
+    const receipt = accepted.admitted!.metadata.accepted.receipt;
+    const stateBytes = encodeStateAsUpdate(f.doc);
+    const stateSha = hash(stateBytes);
+    const projected = normalize({
+      document: f.input.evidence.document,
+      currentPath: firstCaptured.metadata.binding.currentPath,
+      checkpoint: stateBytes,
+    });
+    if (projected.kind !== "accepted") throw new Error(JSON.stringify(projected));
+    const markdownBytes = new TextEncoder().encode(projected.evidence.projectedMarkdown);
+    const markdownSha = hash(markdownBytes);
+
+    // Downgrade the owner to a 1-byte storage cap before settlement blobs upload.
+    (f.storage as StorageContext).tx(() =>
+      writeAccountPlan(f.storage as StorageContext, "owner", {
+        planName: "Free",
+        storageQuotaBytes: 1,
+        maxWorkspaces: null,
+        maxPublications: null,
+        updatedAtMs: 10,
+      }),
+    );
+
+    // New live updates are now refused at admission against the account storage quota.
+    const secondCaptured = f.capture(f.update("title", "after-cap"), "after-cap", {
+      kind: "owner",
+      userId: "owner",
+    });
+    expect(() =>
+      f.storage.commitLiveUpdateJournal({
+        ...secondCaptured,
+        trustedAccount: { accountId: "owner", name: "Owner" },
+      }),
+    ).toThrow(SyncRelayQuotaExceededError);
+
+    // Arbitrary new blob uploads are also refused against the account storage quota.
+    const unrelated = new TextEncoder().encode("arbitrary-new-upload");
+    expect(() =>
+      f.storage.putBlob({
+        workspaceId: "workspace",
+        sha256: hash(unrelated),
+        content: unrelated,
+        createdAtMs: 2,
+      }),
+    ).toThrow(SyncRelayQuotaExceededError);
+
+    // Already-admitted unsettled edits can still upload their relay-verified settlement blobs and settle.
+    expect(
+      f.storage.putBlob({
+        workspaceId: "workspace",
+        sha256: stateSha,
+        content: stateBytes,
+        createdAtMs: 2,
+      }).alreadyHad,
+    ).toBe(false);
+    expect(
+      f.storage.putBlob({
+        workspaceId: "workspace",
+        sha256: markdownSha,
+        content: markdownBytes,
+        createdAtMs: 2,
+      }).alreadyHad,
+    ).toBe(false);
+
+    const row = f.raw
+      .prepare("SELECT * FROM sync_relay_live_update_journal WHERE journal_cursor=?")
+      .get(receipt.journalCursor)!;
+    const namespace = String(row.relay_database_namespace);
+    const document = f.input.evidence.document;
+    const acceptedEventCount = Number(row.accepted_event_count);
+    const record = {
+      settlementId: "",
+      relayDatabaseNamespace: namespace,
+      binding: firstCaptured.metadata.binding,
+      hostCoordinate: {
+        hostId: "host",
+        hostEpoch: 1,
+        instanceId: "instance",
+        connectionId: "connection",
+      },
+      previousCursor: 0,
+      terminalCursor: receipt.journalCursor,
+      previousYdocSequence: 0,
+      localYdocSequence: 1,
+      applicationCount: acceptedEventCount,
+      nativeIntervalDigest: hash("native-interval-before-cap"),
+      acceptedEventCount,
+      acceptedIntervalDigest: hash(
+        JSON.stringify([
+          "live-settlement-accepted-interval-v1",
+          [
+            namespace,
+            document.workspaceId,
+            document.mainVersionId,
+            document.objectId,
+            document.lineageClaimId,
+          ],
+          [0, 0, initialAcceptedHistoryDigest(namespace, document)],
+          [acceptedEventCount, receipt.journalCursor, row.accepted_evidence_digest],
+        ]),
+      ),
+      momentId: "before-cap",
+      markdownDigest: markdownSha,
+      sourceStateVectorDigest: hash("state-vector-before-cap"),
+      acceptedStateBlobSha256: stateSha,
+      recordedAtMs: 2,
+      restoreOperationId: null,
+    };
+    record.settlementId = nativeSettlementId(record);
+    const payload = {
+      momentId: "before-cap",
+      objectId: document.objectId,
+      versionId: "main",
+      path: firstCaptured.metadata.binding.currentPath,
+      operation: "write",
+      payloadBeforePath: firstCaptured.metadata.binding.currentPath,
+      payloadAfterPath: firstCaptured.metadata.binding.currentPath,
+      payloadBeforeContentKind: "text",
+      payloadBeforeBlobSha256: f.input.evidence.projectedMarkdownSha256,
+      payloadAfterBlobSha256: markdownSha,
+      payloadAfterByteLength: markdownBytes.length,
+      payloadAfterContentKind: "text",
+      recordedAtMs: 2,
+      settlementReference: {
+        formatVersion: 1,
+        recordDigest: settlementRecordDigest(record),
+        record,
+      },
+    };
+    const op = {
+      originSeq: 0,
+      opKind: "moment.append",
+      payloadJson: stableJsonStringify(payload),
+      recordedAtMs: 2,
+    };
+    await prepare(f, [op]);
+    expect(append(f, [op])).toMatchObject({ inserted: 1 });
+    expect(op).toMatchObject({ settlementAdmission: { status: "accepted" } });
+    expect(refusedChecks()).toEqual([]);
   } finally {
     f.close();
   }

@@ -1,7 +1,10 @@
 import { type StorageContext } from "./context";
 import { assertContentQuota } from "./accountPlans";
+import { SETTLEMENT_BINDINGS, SETTLEMENT_CUTS } from "./hostedSettlementSchema";
 import { reclaimableOwnerPublications, retirePublication } from "./publications";
+import { LIVE_JOURNAL_TABLE } from "./schema";
 import { type PutBlobResult, type CollectUnreferencedBlobsResult } from "./types";
+import { assertWorkspaceQuota } from "./workspaces";
 import {
   BLOB_LOG_TEXT_CHUNK,
   REFERENCES_BLOBS,
@@ -63,6 +66,36 @@ export function putBlob(storage: StorageContext, input: PutBlobInput): PutBlobRe
   return storage.tx(() => putBlobInTransaction(storage, input));
 }
 
+function isUnsettledSettlementBlob(
+  storage: StorageContext,
+  workspaceId: string,
+  sha256: string,
+  byteLength: number,
+): boolean {
+  return (
+    storage.db
+      .prepare(
+        `SELECT 1 FROM ${SETTLEMENT_CUTS} c
+           JOIN ${LIVE_JOURNAL_TABLE} j ON j.journal_cursor = c.journal_cursor
+          WHERE j.workspace_id = ?
+            AND (
+              (c.state_sha256 = ? AND c.state_byte_length = ?)
+              OR (c.markdown_sha256 = ? AND c.markdown_byte_length = ?)
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM ${SETTLEMENT_BINDINGS} b
+               WHERE b.workspace_id = j.workspace_id
+                 AND b.main_version_id = j.main_version_id
+                 AND b.object_id = j.object_id
+                 AND b.lineage_claim_id = j.lineage_claim_id
+                 AND b.terminal_cursor >= j.journal_cursor
+            )
+          LIMIT 1`,
+      )
+      .get(workspaceId, sha256, byteLength, sha256, byteLength) !== undefined
+  );
+}
+
 export function putBlobInTransaction(storage: StorageContext, input: PutBlobInput): PutBlobResult {
   const byteLength = input.content.byteLength;
   const createdAtMs = Math.trunc(input.createdAtMs);
@@ -77,7 +110,13 @@ export function putBlobInTransaction(storage: StorageContext, input: PutBlobInpu
   if (refreshed.changes > 0) {
     return { byteLength, alreadyHad: true };
   }
-  assertContentQuota(storage, input.workspaceId, byteLength);
+  // Already-accepted live edits must be able to upload their relay-verified settlement
+  // state and Markdown blobs even if the account later hits its storage cap or downgrades.
+  if (isUnsettledSettlementBlob(storage, input.workspaceId, input.sha256, byteLength)) {
+    assertWorkspaceQuota(storage, input.workspaceId, byteLength);
+  } else {
+    assertContentQuota(storage, input.workspaceId, byteLength);
+  }
   storage.db
     .prepare(
       `INSERT INTO sync_relay_blobs (workspace_id, sha256, byte_length, content, created_at_ms)

@@ -10,7 +10,7 @@ import * as Y from "yjs";
 import { documentParams, journalContentAccess, parseLiveRoomAuthority } from "./liveUpdateJournal";
 import type { LiveRoomAuthority, SqliteDb } from "./types";
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
-import { assertWorkspaceQuota } from "./workspaces";
+import { assertContentQuota } from "./accountPlans";
 
 // A live room's edits that are taken and not yet saved. A save deletes the rows it holds in its
 // own journal transaction, so this table only ever holds a few seconds of a note's edits.
@@ -183,7 +183,7 @@ export function appendLiveRoomEdit(
     }
     for (const clientId of bindings) {
       const storageBytes = Buffer.byteLength(JSON.stringify([...params, clientId, sender]));
-      assertWorkspaceQuota(storage, input.document.workspaceId, storageBytes);
+      assertContentQuota(storage, input.document.workspaceId, storageBytes);
       storage.db
         .prepare(
           `INSERT INTO ${LIVE_AUTHOR_CLIENTS}(workspace_id,main_version_id,object_id,lineage_claim_id,client_id,author_snapshot_json,storage_bytes) VALUES (?,?,?,?,?,?,?)`,
@@ -192,7 +192,7 @@ export function appendLiveRoomEdit(
     }
     const storageBytes =
       input.updateBytes.byteLength + Buffer.byteLength(sender) + Buffer.byteLength(authority) + 112;
-    assertWorkspaceQuota(storage, input.document.workspaceId, storageBytes);
+    assertContentQuota(storage, input.document.workspaceId, storageBytes);
     const position = highestPosition(storage) + 1;
     storage.db
       .prepare(
