@@ -2,15 +2,17 @@
 // focus. Creating and loading the note takes a moment, and without this the
 // first words went to the canvas, where a letter can be a shortcut.
 //
-// One hold at a time. It ends when the editor takes the text, on a press
-// anywhere, on a key in a field the person moved to, such as Search, or after
-// HOLD_MS, whichever comes first.
+// One hold at a time, owned by the note that asked for it: a newer note's
+// hold replaces it, and only the owner takes it. It ends when the editor takes
+// the text, on a press anywhere, on a key in a field the person moved to, such
+// as Search, or after HOLD_MS, whichever comes first.
 const HOLD_MS = 5_000;
 const FIELD = "input, textarea, select, [contenteditable]:not([contenteditable=false])";
 
-let held: { text: string; end: () => void } | null = null;
+export type TypeAheadHold = { text: string; end: () => void };
+let held: TypeAheadHold | null = null;
 
-export function holdTypeAhead(): void {
+export function holdTypeAhead(): TypeAheadHold {
   held?.end();
   const hold = { text: "", end };
   const timer = setTimeout(end, HOLD_MS);
@@ -33,11 +35,12 @@ export function holdTypeAhead(): void {
   window.addEventListener("keydown", onKey, true);
   window.addEventListener("pointerdown", end, true);
   held = hold;
+  return hold;
 }
 
-/** Ends the hold and returns what was typed during it. */
-export function takeTypeAhead(): string {
-  const hold = held;
-  hold?.end();
-  return hold?.text ?? "";
+/** Ends this hold and returns what was typed during it, if it is still held. */
+export function takeTypeAhead(hold: TypeAheadHold | undefined): string {
+  if (!hold || held !== hold) return "";
+  hold.end();
+  return hold.text;
 }

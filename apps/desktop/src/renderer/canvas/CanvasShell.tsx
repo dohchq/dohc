@@ -123,7 +123,7 @@ import {
   restoreCard,
 } from "./canvasPlacement";
 import { beside, viewport, world } from "./stageGeometry";
-import { takeTypeAhead } from "./typeAhead";
+import { takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
 type CanvasActivation = {
@@ -524,10 +524,11 @@ function Desk({
   const inFlight = useRef(false);
   const navigateOnCreate = useRef(false);
   const [focusFile, setFocusFile] = useState<string>();
+  const focusHold = useRef<TypeAheadHold>(undefined);
   const focusCreatedFile = useCallback((page: PageEditor | null) => {
     setFocusFile(undefined);
     // A note doesn't start with a space, which Markdown would have to escape.
-    const typed = takeTypeAhead().replace(/^ +/, "");
+    const typed = takeTypeAhead(focusHold.current).replace(/^ +/, "");
     if (!page) return;
     if (typed && page.editor.insertTypedText(typed, typed.length, "end"))
       return page.editor.focus();
@@ -1058,20 +1059,24 @@ function Desk({
   function context(record: CanvasRecord): CanvasContext {
     const { layout, channel } = record;
     const canvas = layout.id;
-    const open = async (input: Source | Source[], at?: Point, intent?: "reference" | "edit") => {
+    const open = async (
+      input: Source | Source[],
+      at?: Point,
+      intent?: "reference" | "edit",
+      hold?: TypeAheadHold,
+    ) => {
       // A new note that ends up with no editor to wait for lets go of typing.
-      let handedOn = false;
       try {
-        await place(input, at, intent, () => (handedOn = true));
+        await place(input, at, intent, hold);
       } finally {
-        if (intent === "edit" && !handedOn) takeTypeAhead();
+        if (focusHold.current !== hold) takeTypeAhead(hold);
       }
     };
     const place = async (
       input: Source | Source[],
       at: Point | undefined,
       intent: "reference" | "edit" | undefined,
-      handOn: () => void,
+      hold: TypeAheadHold | undefined,
     ) => {
       const pending = Array.isArray(input) ? input : [input];
       const camera = cameraFor(canvas);
@@ -1117,7 +1122,7 @@ function Desk({
             const target = document.activeElement;
             if (target instanceof HTMLElement && target.matches(".cv-add-button")) target.blur();
             setFocusFile(focus.id);
-            handOn();
+            focusHold.current = hold;
           }
           if (focus.reference === "room") setFocusRoom(canvas);
           setExpanded(null);

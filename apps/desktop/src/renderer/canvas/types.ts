@@ -5,6 +5,7 @@ import type {
 } from "../../ipc/bridgeContract";
 
 import type { CanvasView, Point, Source } from "../../canvasLayout";
+import type { TypeAheadHold } from "./typeAhead";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 export type { Placement } from "../../canvasPlacement";
 export type Camera = Point & { zoom: number };
@@ -20,7 +21,13 @@ export interface CanvasContext {
   title: string;
   settings: DesktopUserSettingsResult | null;
   revision: number;
-  open: (source: Source | Source[], at?: Point, intent?: "reference" | "edit") => void;
+  open: (
+    source: Source | Source[],
+    at?: Point,
+    intent?: "reference" | "edit",
+    // A new note's held typing, which its editor takes once ready.
+    hold?: TypeAheadHold,
+  ) => void;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
   refresh: () => void;

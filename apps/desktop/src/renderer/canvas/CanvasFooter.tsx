@@ -53,7 +53,7 @@ export function CanvasStyle({
 // The note opens ready to type. What is typed while it is created and loads
 // lands in it (focusCreatedFile in CanvasShell).
 export async function createMarkdown(ctx: CanvasContext) {
-  holdTypeAhead();
+  const hold = holdTypeAhead();
   const used = new Set(
     [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
   );
@@ -67,14 +67,14 @@ export async function createMarkdown(ctx: CanvasContext) {
         exclusive: true,
       });
       ctx.refresh();
-      ctx.open({ kind: "file", path: file.path }, undefined, "edit");
+      ctx.open({ kind: "file", path: file.path }, undefined, "edit", hold);
       return;
     } catch (cause) {
       if (isPathTaken(cause)) {
         used.add(path.toLowerCase());
         continue;
       }
-      takeTypeAhead();
+      takeTypeAhead(hold);
       ctx.refresh();
       ctx.report("Couldn’t create a Markdown file.", cause, () => void createMarkdown(ctx));
       return;

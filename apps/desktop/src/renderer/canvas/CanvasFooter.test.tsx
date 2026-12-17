@@ -2,11 +2,12 @@
 import { fireEvent } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMarkdown } from "./CanvasFooter";
-import { takeTypeAhead } from "./typeAhead";
+import { holdTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import type { CanvasContext } from "./types";
 
 afterEach(() => {
-  takeTypeAhead();
+  // A press ends any hold a test left.
+  fireEvent.pointerDown(document.body);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -46,11 +47,13 @@ it("keeps what is typed while a new note is created, away from the canvas", asyn
       { kind: "file", path: "canvas-1/Untitled.md" },
       undefined,
       "edit",
+      expect.anything(),
     );
+    const hold = ctx.open.mock.calls[0]![3] as TypeAheadHold;
     // The editor is still loading, so typing still waits for it.
     type(" prints");
     expect(canvas.mock.calls.map(([event]) => (event as KeyboardEvent).key)).toEqual(["k"]);
-    expect(takeTypeAhead()).toBe("Pick up prints");
+    expect(takeTypeAhead(hold)).toBe("Pick up prints");
     type("!");
     expect(canvas).toHaveBeenCalledTimes(2);
   } finally {
@@ -83,5 +86,18 @@ it("lets go of typing when creation fails, after a press elsewhere, in a field, 
   void createMarkdown(ctx);
   vi.advanceTimersByTime(5_000);
   expect(fireEvent.keyDown(document.body, { key: "c" })).toBe(true);
-  expect(takeTypeAhead()).toBe("");
+});
+
+it("lets no earlier note take or end a newer note's typing", async () => {
+  let fail!: (error: Error) => void;
+  const earlier = context(() => new Promise((_, reject) => (fail = reject)));
+  const creating = createMarkdown(earlier);
+  const older = holdTypeAhead();
+  const newer = holdTypeAhead();
+  type("Pi");
+  expect(takeTypeAhead(older)).toBe("");
+  fail(new Error("disk full"));
+  await creating;
+  type("ck");
+  expect(takeTypeAhead(newer)).toBe("Pick");
 });
