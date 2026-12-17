@@ -24,6 +24,25 @@ describe("Overlay", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves a table cell's edit to its own Escape, and closes on the next", () => {
+    const onClose = vi.fn();
+    render(
+      <Overlay onClose={onClose}>
+        <div role="grid" tabIndex={-1} aria-label="Records">
+          <div data-cell-editor="">
+            <input aria-label="Title" />
+          </div>
+        </div>
+      </Overlay>,
+    );
+
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Title" }), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("grid", { name: "Records" }), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("stays open on a press outside while a field holds what it can't save, and focuses it", () => {
     const onClose = vi.fn();
     render(
