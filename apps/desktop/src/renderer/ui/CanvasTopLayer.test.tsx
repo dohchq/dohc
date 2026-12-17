@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, expect, it } from "vitest";
 import { Overlay, PortalOverlays } from "../Overlay";
 import { CanvasTopLayer } from "./CanvasTopLayer";
@@ -68,7 +68,8 @@ it("hides its popovers under a dialog the editor is not in, and brings them back
   }
   try {
     render(<Canvas />);
-    const layer = () => screen.getByTestId("picker").parentElement!;
+    const box = screen.getByTestId("picker").parentElement!;
+    const layer = () => box;
     expect(shown.get(layer())).toBe(true);
     act(() => open(true));
     expect(shown.get(layer())).toBe(false);
@@ -79,5 +80,47 @@ it("hides its popovers under a dialog the editor is not in, and brings them back
   } finally {
     delete proto.togglePopover;
     delete proto.showPopover;
+  }
+});
+
+it("lets the first Escape close a dialog over a hidden picker", () => {
+  const proto = HTMLElement.prototype as { togglePopover?: (force?: boolean) => boolean };
+  proto.togglePopover = () => true;
+  // Like the link picker: it answers Escape for the whole window while it is open.
+  function Picker() {
+    useEffect(() => {
+      const key = (e: KeyboardEvent) => {
+        if (e.key === "Escape") e.stopPropagation();
+      };
+      window.addEventListener("keydown", key, true);
+      return () => window.removeEventListener("keydown", key, true);
+    }, []);
+    return <div data-testid="picker" />;
+  }
+  function Canvas() {
+    const [dialog, setDialog] = useState(true);
+    return (
+      <PortalOverlays.Provider value>
+        <CanvasTopLayer>
+          <Picker />
+        </CanvasTopLayer>
+        {dialog ? (
+          <Overlay onClose={() => setDialog(false)}>
+            <div data-testid="library" />
+          </Overlay>
+        ) : null}
+      </PortalOverlays.Provider>
+    );
+  }
+  try {
+    render(<Canvas />);
+    act(() => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(screen.queryByTestId("library")).toBeNull();
+    // The picker comes back where it was.
+    expect(screen.getByTestId("picker")).toBeTruthy();
+  } finally {
+    delete proto.togglePopover;
   }
 });

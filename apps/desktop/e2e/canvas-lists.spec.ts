@@ -432,6 +432,10 @@ test("canvas widget menus and popovers open beside their trigger after panning a
     await button(page, "Add").click();
     await expect(page.getByLabel("Search library")).toBeVisible();
     await expect(picker).toBeHidden();
+    // One Escape closes the dialog, and the picker comes back at the caret.
+    await page.keyboard.press("Escape");
+    await expect(page.getByLabel("Search library")).toBeHidden();
+    await expect(picker).toBeVisible();
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
