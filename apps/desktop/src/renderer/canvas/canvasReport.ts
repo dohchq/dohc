@@ -31,6 +31,13 @@ export const sourceName = (source: Source) =>
       ? (source.title ?? new URL(source.url).host)
       : (source.kind === "table" && source.name) || basenameOf(source.path);
 
+/**
+ * A widget's heading: the title it read, or what it is called until then. A list
+ * whose name isn't known yet shows none, not its dataset.json.
+ */
+export const widgetHeading = (source: Source, title: string | undefined) =>
+  title || (source.kind === "table" ? (source.name ?? "") : sourceName(source));
+
 /** Adding the same thing again, from Try again or the Library, replaces its failure. */
 export function addNoticeIdentity(canvas: string, source: Source): string {
   if (source.kind === "room" || source.kind === "browser")

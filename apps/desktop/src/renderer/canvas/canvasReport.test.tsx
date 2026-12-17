@@ -3,7 +3,7 @@ import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
-import { addNoticeIdentity, useCanvasReport } from "./canvasReport";
+import { addNoticeIdentity, useCanvasReport, widgetHeading } from "./canvasReport";
 
 function reported(cause: unknown, sentence = "dohc could not prepare this field change.") {
   const failure = vi.fn<ReportShellFailure>();
@@ -68,5 +68,20 @@ describe("canvas failure reports", () => {
       });
     expect(table("items")).not.toBe(table("orders"));
     expect(table("items")).toBe(table("items"));
+  });
+});
+
+describe("a widget's heading", () => {
+  const list = {
+    kind: "table",
+    path: "Tasks/dataset.json",
+    datasetId: "tasks",
+    tableId: "items",
+  } as const;
+
+  it("names a list once it reads its title, and never as its dataset.json before", () => {
+    expect(widgetHeading(list, undefined)).toBe("");
+    expect(widgetHeading({ ...list, name: "Tasks" }, undefined)).toBe("Tasks");
+    expect(widgetHeading(list, "Tasks")).toBe("Tasks");
   });
 });
