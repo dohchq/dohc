@@ -757,6 +757,17 @@ it("admits existing-page open before switching canvases, validates refs before f
   });
   await expect(f.automation.act({ ...target, kind: "click", ref: buyRef })).rejects.toThrow(hidden);
   expect(f.inputs(guest).map(([, params]) => params?.type)).toEqual(["mouseMoved"]);
+  // Navigation during a later visibility acknowledgement invalidates the ref before mousePressed.
+  guest.debugger.sendCommand.mockClear();
+  let navAsks = 0;
+  f.views.ask.mockImplementation(async () => {
+    if (++navAsks === 2) entry.control.bumpNavigation();
+    return "card";
+  });
+  await expect(f.automation.act({ ...target, kind: "click", ref: buyRef })).rejects.toThrow(STALE);
+  expect(f.inputs(guest)).toEqual([]);
+  const navFresh = await f.automation.snapshot(target);
+  const navBuyRef = navFresh.nodes[1]!.ref!;
   // Switching canvases between keyDown and keyUp aborts before dispatching keyUp.
   guest.debugger.sendCommand.mockClear();
   let keyAsks = 0;
@@ -765,7 +776,7 @@ it("admits existing-page open before switching canvases, validates refs before f
     return "card";
   });
   await expect(
-    f.automation.act({ ...target, kind: "press", key: "Enter", ref: buyRef }),
+    f.automation.act({ ...target, kind: "press", key: "Enter", ref: navBuyRef }),
   ).rejects.toThrow(hidden);
   expect(f.inputs(guest).map(([, params]) => params?.type)).toEqual(["keyDown"]);
   // Losing page availability during focus wait fails as closed rather than reporting focused.
@@ -773,7 +784,7 @@ it("admits existing-page open before switching canvases, validates refs before f
   guest.focused = false;
   setTimeout(() => (guest.url = `${DOHC}/files`), 10);
   await expect(
-    f.automation.act({ ...target, kind: "press", key: "Enter", ref: buyRef }),
+    f.automation.act({ ...target, kind: "press", key: "Enter", ref: navBuyRef }),
   ).rejects.toThrow(NOT_OPEN);
   // A refused redirect does not permanently hide a later unrelated failed load on the same card.
   const card2 = fakeGuest("https://example.com/");

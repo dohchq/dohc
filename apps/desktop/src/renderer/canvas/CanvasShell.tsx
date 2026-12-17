@@ -789,6 +789,18 @@ function Desk({
       );
       if (canvasId !== id || !view?.checkVisibility())
         return ack({ error: "Switch to this canvas before automating its browser." });
+      const box = view.getBoundingClientRect();
+      const area = view.closest(".cv-stage")?.getBoundingClientRect();
+      if (
+        !area ||
+        box.width <= 0 ||
+        box.height <= 0 ||
+        box.right <= area.left ||
+        box.left >= area.right ||
+        box.bottom <= area.top ||
+        box.top >= area.bottom
+      )
+        return ack({ error: "Bring this browser into view before automating it." });
       // Keys an agent sends reach the page, never a field in dohc the person was typing in.
       if (event.focus && document.activeElement !== view) view.focus();
       return ack({ placementId: event.placementId });

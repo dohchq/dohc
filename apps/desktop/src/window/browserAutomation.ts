@@ -448,6 +448,7 @@ export function createBrowserAutomation(deps: {
           resolveRef();
           const visible = async (keyboard = false) => {
             await reveal(entry, signal, false);
+            resolveRef();
             if (keyboard && !check(entry, true).isFocused()) throw Error(NO_KEYBOARD);
           };
           // The page counts each event it gets from here as no one's, and anything else as the person's.
