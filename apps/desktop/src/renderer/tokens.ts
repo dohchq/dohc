@@ -186,6 +186,16 @@ export const identityHues: Record<"light" | "dark", Record<IdentityHue, string>>
   },
 };
 
+// Stable document colors for canvas marks, including the light-paper image sent to Room.
+export const drawingPalette = {
+  inks: { Graphite: "#203b39", Pine: "#186752", Blue: "#326eac", Vermilion: "#bf4c34" },
+  fills: ["transparent", "#a5d8be", "#ffd27b"],
+  paper: "#f2f1ea",
+  outline: "#83887f",
+  label: "#505549",
+  ink: "#252722",
+} as const;
+
 export const fonts = {
   "--font-sans": '"Inter Variable", system-ui, "Segoe UI", sans-serif',
   "--font-mono":

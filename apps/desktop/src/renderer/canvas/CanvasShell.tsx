@@ -98,6 +98,7 @@ import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
 import { ReportsPrivacyContent } from "../settings/ReportsPrivacyDialog";
+import { inkPath } from "./canvasInk";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile } from "./CanvasFile";
@@ -516,6 +517,18 @@ function Desk({
     records.find((r) => r.layout.id === prefs.current && !prefs.settled.includes(r.layout.id)) ??
     records.find((r) => !prefs.settled.includes(r.layout.id));
   const id = current?.layout.id;
+  const [drawing, setDrawing] = useState<string>();
+  const [preparing, setPreparing] = useState(false);
+  const drawHere =
+    workspace.kind === "personal" &&
+    workspace.mode === "local-first" &&
+    !workspace.shareView &&
+    !workspace.sync &&
+    !runtime.workspaceStopped &&
+    current?.channel.fileLinks?.kind !== "shared";
+  useLayoutEffect(() => {
+    setDrawing(undefined);
+  }, [id]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   // A remounted overlay takes focus. Wait for sign-in or review to close before restoring Sync.
   if (!sheet && runtime.syncSettings && !runtime.syncSettings.covered) setSheet("settings");
@@ -1279,6 +1292,39 @@ function Desk({
     [allRecords],
   );
   const ctx = current && context(current);
+  const path = ctx && inkPath(ctx.folder);
+  const hasInk = !!path && files.some((f) => f.kind === "file" && f.path === path);
+  async function toggleDrawing() {
+    if (!ctx || !id || !path || !drawHere || preparing) return;
+    if (drawing === id) {
+      setDrawing(undefined);
+      return;
+    }
+    if (!hasInk) {
+      setPreparing(true);
+      try {
+        await bridge().createWorkspaceFile({
+          workspaceId,
+          relativePath: path,
+          // The live editor initializes an empty file on its first edit.
+          // A prefilled scene cannot open until history has captured it.
+          initialText: "",
+          exclusive: true,
+        });
+        if (!live.current) return;
+        ctx.refresh();
+      } catch (cause) {
+        if (live.current) {
+          ctx.refresh();
+          report("Couldn’t create the canvas drawing.", cause);
+        }
+        return;
+      } finally {
+        if (live.current) setPreparing(false);
+      }
+    }
+    if (selected.current === id) setDrawing(id);
+  }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
   function settingsTitle() {
@@ -1610,6 +1656,16 @@ function Desk({
             <CanvasStage
               ref={visible ? stage : null}
               placements={placements}
+              ink={
+                visible && drawHere && hasInk && !expanded
+                  ? {
+                      ctx: contextForCard,
+                      active: drawing === canvas,
+                      close: () => setDrawing(undefined),
+                      cards,
+                    }
+                  : undefined
+              }
               camera={cameraFor(canvas)}
               wheelZoom={prefs.wheelZoom}
               activeId={visible ? active : null}
@@ -1768,7 +1824,7 @@ function Desk({
                 );
               }}
             />
-            {!cards.length && (
+            {!cards.length && !(visible && drawHere && (drawing === canvas || hasInk)) && (
               <div className="cv-welcome">
                 <h2>{record.layout.title}</h2>
                 <p>
@@ -1941,6 +1997,18 @@ function Desk({
             setQuick(section);
           }}
         >
+          {drawHere && (
+            <button
+              className="cv-icon"
+              aria-label="Draw on canvas"
+              title="Draw on canvas"
+              aria-pressed={drawing === id}
+              disabled={preparing}
+              onClick={() => void toggleDrawing()}
+            >
+              <PenLine size={16} />
+            </button>
+          )}
           <button
             className="cv-icon"
             aria-label="Zoom out"

@@ -119,7 +119,21 @@ export function planDrawingEdit(
 class DrawingEditRefusal extends Error {}
 
 function planned(doc: Y.Doc, edit: DrawingEdit, now: number): PlannedDrawingEdit {
-  const scene = foldScene(doc).elements;
+  const written = drawingRevisions(foldScene(doc).elements, edit, now);
+  if (written.length === 0) return { update: null, written };
+  const scratch = new Y.Doc();
+  Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
+  const before = Y.encodeStateVector(scratch);
+  for (const element of written) insertElementRevision(scratch, element);
+  return { update: Y.encodeStateAsUpdate(scratch, before), written };
+}
+
+// Live editors already have the folded scene and publish revisions on the bound document.
+export function drawingRevisions(
+  scene: readonly ElementSnapshot[],
+  edit: DrawingEdit,
+  now: number,
+): ElementSnapshot[] {
   const current = new Map(scene.map((element) => [element.id, element]));
   const next = new Map<string, ElementSnapshot>();
   const existing = (id: string) => {
@@ -265,12 +279,7 @@ function planned(doc: Y.Doc, edit: DrawingEdit, now: number): PlannedDrawingEdit
     versionNonce: randomInteger(),
     updated: now,
   }));
-  if (written.length === 0) return { update: null, written };
-  const scratch = new Y.Doc();
-  Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
-  const before = Y.encodeStateVector(scratch);
-  for (const element of written) insertElementRevision(scratch, element);
-  return { update: Y.encodeStateAsUpdate(scratch, before), written };
+  return written;
 }
 
 function created(id: string, input: DrawingElementInput, index: string, now: number) {

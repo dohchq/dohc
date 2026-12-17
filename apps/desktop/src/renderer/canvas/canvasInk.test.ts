@@ -1,0 +1,90 @@
+import * as Y from "yjs";
+import { expect, it } from "vitest";
+import { exportPortableScene, insertElementRevision } from "@dohc/excalidraw-scene";
+import { drawingRevisions, planDrawingEdit } from "@dohc/excalidraw-scene/agent";
+import { createMark, inkScene, liveInk } from "./canvasInk";
+import type { Placement } from "./types";
+
+const folder = "canvas-test";
+const card: Placement = {
+  id: "widget",
+  bounds: { x: 10, y: 20, width: 300, height: 200 },
+  source: { kind: "file", path: "todo.md" },
+  z: 1,
+};
+const other = { ...card, id: "second", bounds: { ...card.bounds, x: 500 } };
+const cards = [card, other];
+const arrow = createMark(
+  "Arrow",
+  [
+    { x: 308, y: 120 },
+    { x: 504, y: 40 },
+  ],
+  "#203b39",
+  cards,
+  folder,
+  10,
+);
+function open() {
+  const doc = new Y.Doc();
+  const ink = liveInk(doc, folder);
+  ink.subscribe(() => {});
+  const marks = () => inkScene(ink.current(), cards, folder);
+  return { doc, ink, marks };
+}
+it("preserves distinct placements through export and never rebinds a missing endpoint by source", () => {
+  const { ink, doc } = open();
+  ink.add(arrow);
+  const saved = JSON.parse(exportPortableScene(doc)).elements;
+  const moved = { ...other, bounds: { ...other.bounds, x: 700, height: 400 } };
+  expect(inkScene(saved, [card, moved], folder)[0]?.points).toEqual([
+    { x: 310, y: 120 },
+    { x: 700, y: 60 },
+  ]);
+  expect(inkScene(saved, [moved], folder)[0]).toMatchObject({
+    detached: true,
+    points: [
+      { x: 310, y: 120 },
+      { x: 700, y: 60 },
+    ],
+  });
+  expect(inkScene(saved, [moved], "canvas-other")[0]?.points[1]?.x).toBe(500);
+});
+it("can erase, undo twice and redo twice after an independent agent reply", () => {
+  const { doc, ink, marks } = open();
+  ink.add(arrow);
+  const result = planDrawingEdit(
+    doc,
+    { add: [{ type: "text", x: 80, y: 60, text: "By ferry?" }] },
+    Date.now(),
+  );
+  if (!("update" in result) || !result.update) throw Error("No reply");
+  Y.applyUpdate(doc, result.update);
+  expect(marks()[1]).toMatchObject({ proposal: true, text: "By ferry?" });
+  ink.erase([marks()[0]!]);
+  expect(marks()).toHaveLength(1);
+  ink.reverse(ink.undo, ink.redo);
+  expect(marks()).toHaveLength(2);
+  ink.reverse(ink.undo, ink.redo);
+  expect(marks().map((m) => m.text)).toEqual(["By ferry?"]);
+  ink.reverse(ink.redo, ink.undo);
+  ink.reverse(ink.redo, ink.undo);
+  expect(marks().map((m) => m.text)).toEqual(["By ferry?"]);
+  ink.keep(marks(), cards);
+  expect(marks()[0]?.proposal).toBe(false);
+  ink.reverse(ink.undo, ink.redo);
+  expect(marks()[0]?.proposal).toBe(true);
+});
+it("leaves a concurrent edit alone when undo becomes stale", () => {
+  const { doc, ink, marks } = open();
+  ink.add(arrow);
+  const first = marks()[0]!;
+  const [change] = drawingRevisions(
+    ink.current(),
+    { update: [{ id: first.id, expectedVersion: first.version, strokeColor: "#326eac" }] },
+    Date.now(),
+  );
+  insertElementRevision(doc, change);
+  expect(() => ink.reverse(ink.undo, ink.redo)).toThrow("changed elsewhere");
+  expect(marks()[0]?.strokeColor).toBe("#326eac");
+});

@@ -102,6 +102,13 @@ function AgentSymbol({ agent }: { agent?: Agent }) {
 const roomScope = (workspaceId: string, channel: CanvasContext["channel"]) =>
   "dohc:room:" + JSON.stringify([workspaceId, channel.wireId ?? channel.id]);
 
+export function appendDrawingDraft(ctx: CanvasContext, body: string) {
+  const draft = roomDraft(roomScope(ctx.workspaceId, ctx.channel), ctx.report);
+  const existing = draft.get();
+  draft.set(existing ? existing + "\n\n" + body : body);
+  ctx.open({ kind: "room" });
+}
+
 // Only a newly created Room can await first setup. No key means no agent,
 // including Rooms that predate automatic selection.
 const awaitingSetup = ":setup";
