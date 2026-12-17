@@ -62,7 +62,7 @@ import {
 } from "./ipc/bridgeContract";
 import { stoppedWorkspaceCall } from "./ipc/stoppedWorkspaceCalls";
 import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLinks";
-import { makeFolderReference } from "./workspaces/folderReference";
+import { makeAfterCapture, makeFolderReference } from "./workspaces/folderReference";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
 import { recordHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
@@ -13155,10 +13155,8 @@ function registerIpcHandlers(): AgentDoors {
             return result.kind === "description" ? result.dataset : null;
           },
         });
-      let made = await make();
-      // Import can return before the watcher sees the new files. Share one scan
-      // across a drop and mint references only for files the engine captured.
-      if (!made && target.kind === "file") {
+      // One capture scan serves every item of a drop.
+      const made = await makeAfterCapture(target, make, async () => {
         const { workspace } = operation;
         let indexing = indexingImports.get(workspace.rootPath);
         if (!indexing) {
@@ -13170,8 +13168,7 @@ function registerIpcHandlers(): AgentDoors {
         }
         await indexing;
         operation.signal.throwIfAborted();
-        made = await make();
-      }
+      });
       if (!made) throw new Error("This item could not be found. Reopen it and try again.");
       return made.reference;
     },

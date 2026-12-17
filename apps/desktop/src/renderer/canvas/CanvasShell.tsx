@@ -1178,14 +1178,18 @@ function Desk({
         if (!live.current) return;
         for (const [j, result] of results.entries()) {
           const source = batch[j]!;
+          // Adding the same thing again, from Try again or the Library, replaces its failure.
+          const identity = `canvas-add:${canvas}:${source.kind === "room" ? "room" : `${source.kind}:${source.path}`}`;
           if (result.status === "rejected") {
             report(
               "Couldn’t add " + shortName(source) + " to " + layout.title + ".",
               result.reason,
               () => void open(source, at, intent),
+              identity,
             );
             continue;
           }
+          clearReport(identity);
           sources.current.set(result.value, source);
           items.push({ source, reference: result.value });
         }

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomBytes } from "node:crypto";
-import { readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Layout } from "../src/canvasLayout";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
@@ -77,6 +77,63 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await expect(restored).toHaveCSS("width", first.bounds.width + "px");
     await expect(restored.getByTestId("markdown-editor")).not.toBeFocused();
     await expect(desktop.page.getByText("Bring envelopes")).toBeVisible();
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-cutover an app added as soon as its folder appears lands, and clears its earlier failure", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    const folder = join(workspace.rootPath, "tally");
+    const appear = async () => {
+      await mkdir(folder);
+      await writeFile(join(folder, "index.html"), "<!doctype html><title>Tally</title><p>0</p>");
+    };
+    const listed = async () => {
+      await button("Add").click();
+      await page.getByLabel("Search library").fill("tally");
+      return page.getByRole("button", { name: /^Add .+, app, tally$/ });
+    };
+    // The Library lists the app, then its folder goes before it is added.
+    await appear();
+    const entry = await listed();
+    await expect(entry).toBeVisible();
+    await rm(folder, { recursive: true });
+    const workspaceId = await page.evaluate(
+      async () => (await window.dohcDesktop!.getWorkspaceRegistry()).workspaces[0]!.workspaceId,
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (id) =>
+            window
+              .dohcDesktop!.makeWorkReference({
+                workspaceId: id,
+                target: { kind: "app", path: "tally" },
+              })
+              .then(
+                () => "found",
+                () => "gone",
+              ),
+          workspaceId,
+        ),
+      )
+      .toBe("gone");
+    await entry.click();
+    const failure = page.getByRole("alert").filter({ hasText: "Couldn’t add tally" });
+    await expect(failure).toBeVisible();
+    // Back on disk and added at once, before the engine has captured it.
+    await appear();
+    await (await listed()).click();
+    await expect(page.locator('[data-cv-kind="app"]')).toHaveCount(1);
+    await expect(failure).toBeHidden();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
