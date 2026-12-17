@@ -45,14 +45,19 @@ export function ServerSketch() {
   const params = useLocalSearchParams<{
     path?: string | string[];
     workspace?: string | string[];
+    instance?: string;
+    objectId?: string;
   }>();
   const path = typeof params.path === "string" ? params.path : "";
   const workspace = typeof params.workspace === "string" ? params.workspace : undefined;
   const joinedOptions = useMemo(() => ({ title: sketchTitle(path) }), [path]);
-  if (workspace !== undefined && data?.workspaceId !== workspace) {
+  if (
+    (workspace !== undefined && data?.workspaceId !== workspace) ||
+    (params.instance !== undefined && params.instance !== String(data?.instance))
+  ) {
     return (
       <View style={[pageStyles.screen, { backgroundColor: theme.bg }]}>
-        <Stack.Screen options={joinedOptions} />
+        <Stack.Screen options={{ title: "", headerRight: undefined }} />
         <ScreenFailure text={documentWords.noLongerAvailable} />
       </View>
     );
@@ -71,10 +76,16 @@ export function ServerSketch() {
       </View>
     );
   }
-  return <SketchScreen key={`${data.instance}:${path}`} path={path} />;
+  return (
+    <SketchScreen
+      key={JSON.stringify([data.instance, path, params.objectId])}
+      path={path}
+      expectedObjectId={params.objectId}
+    />
+  );
 }
 
-function SketchScreen({ path }: { path: string }) {
+function SketchScreen({ path, expectedObjectId }: { path: string; expectedObjectId?: string }) {
   const theme = useTheme();
   const router = useRouter();
   const scheme = useColorScheme() === "dark" ? "dark" : "light";
@@ -87,7 +98,13 @@ function SketchScreen({ path }: { path: string }) {
   const web = useRef<ComponentRef<typeof WebView>>(null);
 
   const sketchView = useMemo(() => views.sketch(path), [path]);
-  const { state: viewState, retry: retryView } = useView(sketchView);
+  const { state: current, retry: retryView } = useView(sketchView);
+  const viewState: typeof current =
+    expectedObjectId !== undefined &&
+    current.value?.kind === "sketch" &&
+    current.value.objectId !== expectedObjectId
+      ? { ...current, value: current.loading ? null : { kind: "missing" } }
+      : current;
   const [uri, setUri] = useState<string | null>(() => cachedSketchHtmlUri());
   const [assetError, setAssetError] = useState<false | "failed" | "noSpace">(false);
   const [latchedScene, setLatchedScene] = useState<SketchScene | null>(() =>
@@ -556,7 +573,9 @@ function SketchScreen({ path }: { path: string }) {
     setMutating(false);
   };
   const onRenamed = (nextPath: string) =>
-    router.replace({ pathname: "/sketch", params: { path: nextPath } });
+    expectedObjectId
+      ? router.setParams({ path: encodeURIComponent(nextPath) })
+      : router.replace({ pathname: "/sketch", params: { path: nextPath } });
   const onDeleted = () => (router.canGoBack() ? router.back() : router.replace("/"));
   const startRename = () => {
     if (canEditFiles && objectId && !guardDirty())

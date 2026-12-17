@@ -19,6 +19,7 @@ import { fromBase64 } from "./liveBridge";
 // edits live against a relay in memory that keeps its edits until the app quits; the server refuses the others, as it
 // does a page no computer has opened live.
 
+export const OBJECT_ID = "sample-packing-list";
 export const LIVE_PAGE = "trip/packing-list.md";
 
 export const packing = `---
@@ -78,9 +79,9 @@ Walked from the flat down to the river, then up through Alfama for coffee. The t
 
 /** Each sample page's read, by its view ID. `itinerary/days.md` stands in for a file over the phone's limit. */
 export const samplePageReads: ReadonlyMap<string, PageRead> = new Map<string, PageRead>([
-  [`page:${LIVE_PAGE}`, { kind: "page", markdown: packing }],
-  ["page:trip/budget.md", { kind: "page", markdown: budget }],
-  ["page:trip/journal.md", { kind: "page", markdown: journal }],
+  [`page:${LIVE_PAGE}`, { kind: "page", markdown: packing, objectId: OBJECT_ID }],
+  ["page:trip/budget.md", { kind: "page", markdown: budget, objectId: "sample-budget" }],
+  ["page:trip/journal.md", { kind: "page", markdown: journal, objectId: "sample-journal" }],
   ["page:itinerary/days.md", { kind: "too-large" }],
 ]);
 
@@ -116,7 +117,6 @@ const LIMITS: NamedLiveBrowserLimits = {
   sendTimeoutMs: 10_000,
   drainPollMs: 50,
 };
-const OBJECT_ID = "sample-packing-list";
 const LINEAGE = "sample";
 
 /**

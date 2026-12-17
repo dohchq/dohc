@@ -214,17 +214,24 @@ export function createPhonePages(options: {
     activation: storage.createServiceActivationStore(options.history),
   });
 
-  function parsePath(args: unknown): string {
+  function parsePage(args: unknown) {
     if (
       !args ||
       typeof args !== "object" ||
       Array.isArray(args) ||
-      Object.keys(args).length !== 1 ||
-      typeof (args as { path?: unknown }).path !== "string" ||
-      (args as { path: string }).path.length > MAX_SHARE_PATH_CHARS
+      !("path" in args) ||
+      typeof args.path !== "string" ||
+      args.path.length > MAX_SHARE_PATH_CHARS ||
+      Object.keys(args).some((key) => key !== "path" && key !== "expectedObjectId")
     )
       throw badRequest("the arguments do not fit openPage");
-    return (args as { path: string }).path;
+    const expected = "expectedObjectId" in args ? args.expectedObjectId : undefined;
+    if (
+      expected !== undefined &&
+      (typeof expected !== "string" || !expected.length || expected.length > 256)
+    )
+      throw badRequest("the arguments do not fit openPage");
+    return { path: args.path, expected };
   }
 
   // The rich document at the path on main, or undefined for a path the phone can't reach.
@@ -292,9 +299,10 @@ export function createPhonePages(options: {
             !storage.workspaces.isOwnedBy(workspaceId, caller.userId)
       )
         throw notFound();
-      const path = parsePath(args);
+      const { path, expected } = parsePage(args);
       const objectId = pageAt(workspaceId, path, member);
-      if (objectId === undefined) return refused("missing");
+      if (objectId === undefined || (expected !== undefined && objectId !== expected))
+        return refused("missing");
       const deny = member
         ? memberRefusal(caller.userId, workspaceId, member, path, objectId)
         : null;

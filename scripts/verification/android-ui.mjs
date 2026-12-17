@@ -1,17 +1,18 @@
-// The Android sample check: installs the sample app, opens each tab and a few screens through dohc:// links in light,
+// The Android sample check: installs the sample app, opens the canvas and focused screens through dohc:// links in light,
 // then dark, and fails when the app dies, logs a crash or a JavaScript error, or a screen never shows its label.
-// In the chat, it also scrolls up and presses Jump to latest.
+// It checks system Back from a canvas page and Jump to latest in the chat.
 // Usage, from the repository root, with one emulator on adb: node scripts/verification/android-ui.mjs <apk> <out dir>
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 
 const app = "app.dohc.mobile";
-// Each screen's link and an attribute only that screen shows. The page's is a line of the sample note, so its editor ran.
+// Android can expose the visible item on its own or inside the full editor text.
+const packingItem = "Walking shoes, already broken in";
 const screens = [
-  ["chats", "dohc:///", 'content-desc="planning, unread, 2 new"'],
-  ["home", "dohc:///home", 'content-desc="Workspace: Lisbon trip. Switch workspace"'],
+  ["canvas", "dohc:///", 'content-desc="Room"'],
+  ["chats", "dohc:///chats", 'content-desc="planning, unread, 2 new"'],
   ["notices", "dohc:///notices", 'content-desc="Mark all read"'],
-  ["page", "dohc:///page?path=trip%2Fpacking-list.md", 'text="First-aid kit"'],
+  ["page", "dohc:///page?path=trip%2Fpacking-list.md", packingItem],
   ["chat", "dohc:///chat/g-planning?name=planning", 'text="#planning"'],
   ["settings", "dohc:///settings", 'text="Settings"'],
 ];
@@ -57,6 +58,28 @@ async function waitFor(label, ms = 30_000) {
   return `"${label}" never appeared`;
 }
 
+function tap(label) {
+  const node = screenText()
+    .split("<node ")
+    .find((part) => part.includes(label));
+  const bounds = node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u);
+  if (!bounds) throw new Error(`No bounds for ${label}`);
+  const [, left, top, right, bottom] = bounds.map(Number);
+  shell(`input tap ${(left + right) / 2} ${(top + bottom) / 2}`);
+}
+
+async function backToCanvas() {
+  const page = 'content-desc="packing-list"';
+  const missing = await waitFor(page);
+  if (missing) return missing;
+  tap(page);
+  const unopened = await waitFor(packingItem);
+  if (unopened) return unopened;
+  // Back can background the activity while its process stays alive.
+  shell("input keyevent KEYCODE_BACK");
+  return waitFor('content-desc="Switch canvas, Travel plans"', 10_000);
+}
+
 // The chat opens at its newest message. A swipe back through its history shows Jump to latest, and a press on it goes
 // back to the end, which hides it again. Returns what went wrong, or "".
 async function jumpToLatest(shot) {
@@ -69,10 +92,7 @@ async function jumpToLatest(shot) {
   const missing = await waitFor(jump, 10_000);
   shot();
   if (missing) return missing;
-  const [, left, top, right, bottom] = screenText()
-    .match(/content-desc="Jump to latest"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u)
-    .map(Number);
-  shell(`input tap ${(left + right) / 2} ${(top + bottom) / 2}`);
+  tap(jump);
   const until = Date.now() + 10_000;
   while (Date.now() < until) {
     try {
@@ -104,6 +124,7 @@ for (const mode of ["light", "dark"]) {
         execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
       );
     shot();
+    const back = name === "canvas" && !missing ? await backToCanvas().catch(String) : "";
     const jumped =
       name === "chat" && !missing
         ? await jumpToLatest(() => shot("-scrolled-up")).catch((error) => String(error))
@@ -114,6 +135,7 @@ for (const mode of ["light", "dark"]) {
     const running = alive();
     const verdict = [
       missing,
+      back,
       jumped,
       missing || running ? "" : "the app stopped",
       ...logged,

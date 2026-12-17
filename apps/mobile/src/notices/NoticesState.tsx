@@ -113,7 +113,7 @@ const noVersion = () => 0;
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
-// One list for the Notices tab and its badge, so marking read clears both: the account's Notices from the server, with
+// One list for Notices and the canvas menu, so marking read clears both: the account's Notices from the server, with
 // failures held on this phone on top.
 export function NoticesProvider({ children }: { children: ReactNode }) {
   const {
@@ -588,7 +588,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
 }
 
 /**
- * Reports a failing read or send of the account's Notices once, as a toast on the other tabs and a row here, both with
+ * Reports a failing read or send of the account's Notices once, as a toast on other screens and a row here, both with
  * Try again. Its next success takes both back. A failure of this phone's storage takes its own words, which say what
  * it means for the person's changes. A Sign out that hasn't finished gets no Try again, since trying again can't help.
  * A read that fails offline gives way to the offline band, as a workspace's background reads do (failureReports.ts).

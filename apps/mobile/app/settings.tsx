@@ -52,7 +52,7 @@ const LAUNCH_STEPS: readonly (readonly [LaunchStep, string])[] = [
   ["keychain", "Keychain read"],
   ["databases", "Databases open"],
   ["chosen", "Workspace chosen"],
-  ["chats", "Chats shown"],
+  ["canvas", "Canvas shown"],
 ];
 
 function SettingsScreen() {

@@ -93,6 +93,7 @@ export function createPageLive(options: {
   readonly client: ServerClient;
   readonly workspaceId: string;
   readonly path: string;
+  readonly expectedObjectId?: string;
   /** Delivers a message to the web view, in order. */
   readonly post: (message: ToPage) => void;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -194,10 +195,15 @@ export function createPageLive(options: {
           options.workspaceId,
           options.path,
           held.controller.signal,
+          options.expectedObjectId,
         );
         if (!current()) return;
         if (answer.status === "refused") return refuse(answer.reason);
-        if (answer.status === "ready") return connect(answer);
+        if (answer.status === "ready") {
+          const expected = options.expectedObjectId;
+          if (expected !== undefined && answer.objectId !== expected) return refuse("missing");
+          return connect(answer);
+        }
         await sleep(delay, held.controller.signal);
         if (!current()) return;
         delay = Math.min(LONGEST_RETRY_MS, delay * 2);

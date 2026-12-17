@@ -1,16 +1,8 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { appWords } from "@dohc/interface-words/apps";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
-import { workspaceWords } from "@dohc/interface-words/workspace";
-import {
-  DarkTheme,
-  DefaultTheme,
-  Stack,
-  ThemeProvider,
-  usePathname,
-  useRouter,
-  useSegments,
-} from "expo-router";
+import { canvasWords, workspaceWords } from "@dohc/interface-words/workspace";
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider, usePathname, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import {
   useCallback,
@@ -26,6 +18,11 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { AccountGate, AccountProvider, useAccount } from "../src/account/AccountProvider";
 import { demoMode } from "../src/demo";
+import { WorkspacesProvider } from "../src/chats/Workspaces";
+import { FeedNotice } from "../src/workspace/FeedNotice";
+import { AndroidHeader } from "../src/AndroidHeader";
+import { UploadProvider } from "../src/home/UploadProvider";
+import { CanvasSession } from "../src/canvas/CanvasSession";
 import { NoticesProvider, useOptionalNoticesActions } from "../src/notices/NoticesState";
 import {
   HideToast,
@@ -124,16 +121,8 @@ function SignedInToastEffects({ clearUndo }: { clearUndo(): void }) {
 // The toast on screen. It alone follows the route, so a navigation renders it again and not the Notices under it.
 function ShownToast({ message, onClose }: { message: ToastMessage | null; onClose(): void }) {
   const pathname = usePathname();
-  const segments = useSegments();
   if (!message || (pathname === "/notices" && !message.holdsUndo)) return null;
-  return (
-    <Toast
-      key={message.id ?? message.title}
-      message={message}
-      aboveTabs={segments[0] === "(tabs)"}
-      onClose={onClose}
-    />
-  );
+  return <Toast key={message.id ?? message.title} message={message} onClose={onClose} />;
 }
 
 function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
@@ -186,6 +175,8 @@ function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactN
   );
 }
 
+export const unstable_settings = { anchor: "index" };
+
 export default function RootLayout() {
   const router = useRouter();
   const dark = useColorScheme() === "dark";
@@ -217,12 +208,24 @@ export default function RootLayout() {
     openTestRoute?.(router);
   }, [router]);
 
+  const utility = {
+    headerShadowVisible: false,
+    headerLargeTitleShadowVisible: false,
+    ...(Platform.OS === "ios"
+      ? { headerLargeTitle: true, headerTransparent: true, headerTintColor: theme.ink }
+      : { header: AndroidHeader }),
+  };
   const app = (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ThemeProvider value={navigationTheme}>
         <StatusBar style="auto" />
         <Stack screenOptions={{ headerBackButtonDisplayMode: "minimal" }}>
-          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="index" options={{ headerShown: false, title: canvasWords.canvas }} />
+          <Stack.Screen name="room" options={{ title: canvasWords.room }} />
+          <Stack.Screen name="chats" options={{ headerShown: false }} />
+          <Stack.Screen name="notices" options={utility} />
+          <Stack.Screen name="home" options={utility} />
+          <Stack.Screen name="sharing" options={utility} />
           <Stack.Screen name="checks" options={{ title: "dohc checks" }} />
           <Stack.Screen name="chat/[id]" />
           {/* An agent's card: a sheet that fits its lines and closes by swiping down or tapping outside it. */}
@@ -285,8 +288,7 @@ export default function RootLayout() {
             }}
           />
         </Stack>
-        {/* Design review only: launch-plain-cold times a launch without the warm web view. */}
-        {demoMode === "launch-plain-cold" ? null : <WarmEditor />}
+        <WarmEditor />
       </ThemeProvider>
     </GestureHandlerRootView>
   );
@@ -296,13 +298,22 @@ export default function RootLayout() {
     <KeyboardProvider>
       {SampleAccount ? (
         <SampleAccount>
-          <ToastHost signedIn={false}>{app}</ToastHost>
+          <ToastHost signedIn={false}>
+            <WorkspacesProvider>
+              <CanvasSession>{app}</CanvasSession>
+            </WorkspacesProvider>
+          </ToastHost>
         </SampleAccount>
       ) : (
         <AccountProvider>
           <AccountGate>
             <ToastHost signedIn>
-              {app}
+              <WorkspacesProvider>
+                <UploadProvider>
+                  <CanvasSession>{app}</CanvasSession>
+                </UploadProvider>
+                <FeedNotice />
+              </WorkspacesProvider>
               <AlertTaps />
             </ToastHost>
           </AccountGate>

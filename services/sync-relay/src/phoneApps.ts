@@ -308,6 +308,32 @@ export function createPhoneApps(options: {
   return {
     end,
 
+    /** An owner phone can follow an app marker only to its already approved, runnable version. */
+    canvasApp(userId: string, workspaceId: string, appRoot: string) {
+      if (!options.launchable || !options.sessions) return null;
+      return context.readTx(() => {
+        const id = currentApprovedOwnerApp(storage, { userId, workspaceId, appRoot });
+        if (!id) return null;
+        try {
+          const row = publication(userId, workspaceId, id, true);
+          if (row.candidate.appRoot !== appRoot || publicationAudience(row.owner) !== "owner")
+            return null;
+          return {
+            kind: "app",
+            publicationId: id,
+            authorityRevision: row.authorityRevision,
+            appRoot,
+            sourceRevision: row.candidate.sourceRevision,
+            audience: "owner",
+            approved: true,
+          } as const;
+        } catch (error) {
+          if (error instanceof RelayError) return null;
+          throw error;
+        }
+      });
+    },
+
     /**
      * The names of the authors a read shows. Null when it shows none, so the route answers with no wait; otherwise
      * the route checks the sign-in again after this wait and before `run`.

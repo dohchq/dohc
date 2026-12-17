@@ -42,7 +42,7 @@ export function useFeed(): { readonly state: FeedState; retry(): void } {
 }
 
 /**
- * What a chat or page, outside the tabs, shows above the content it keeps: its own refresh that failed, or else a
+ * What a chat or page shows above the content it keeps: its own refresh that failed, or else a
  * feed that keeps failing, each with its Try again. Null while neither has.
  */
 export function useKeptContentProblem(
@@ -110,7 +110,7 @@ export function useFailureReport() {
 }
 
 /**
- * Reports each failure, of a view's read or of the feed, on a tab as a toast and as a row in Notices, both with Try
+ * Reports each failure, of a view's read or of the feed, as a toast and as a row in Notices, both with Try
  * again. A repeat replaces the row; a later success takes back both. The count is the open store's, so a new store's
  * first failure is reported, and the last store's report goes with it (failureReports.ts). Both go when the screen
  * does, with the workspace they're about: Try again would have nothing left to start. A `background` read's offline

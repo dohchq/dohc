@@ -56,6 +56,7 @@ import {
   recordRowKey,
   type RecordAction,
   type RecordChange,
+  type TableTarget,
   type WorkspaceCollections,
 } from "./collectionStore";
 import { NewRecordSheet } from "./NewRecordSheet";
@@ -68,16 +69,39 @@ import { NewRecordSheet } from "./NewRecordSheet";
 const nothing = () => () => undefined;
 
 export function CollectionScreen() {
-  // `table` is the table an app asked to show; Home opens a Collection at its first.
-  const { id, table } = useLocalSearchParams<{ id?: string; table?: string }>();
-  const { collections } = useAccountStores();
-  if (!collections || !id) return <ScreenFailure text={collectionWords.collectionFailed} />;
+  const { id, table, workspace, instance, search, field, direction } = useLocalSearchParams();
+  const { collections, data } = useAccountStores();
+  const target = useMemo<TableTarget | undefined>(() => {
+    if (typeof table !== "string" || !table) return;
+    return {
+      tableId: table,
+      search: typeof search === "string" ? search.trim().slice(0, 200) : "",
+      sort:
+        typeof field === "string" && (direction === "asc" || direction === "desc")
+          ? { fieldId: field, direction }
+          : null,
+    };
+  }, [table, search, field, direction]);
+  if (
+    !collections ||
+    typeof id !== "string" ||
+    !id ||
+    (table !== undefined && !target) ||
+    (workspace !== undefined &&
+      (workspace !== data?.workspaceId || instance !== String(data?.instance) || !target))
+  )
+    return (
+      <>
+        <Stack.Screen options={{ title: "", headerRight: undefined }} />
+        <ScreenFailure text={collectionWords.collectionFailed} />
+      </>
+    );
   return (
     <Records
-      key={`${collections.workspaceId}:${id}`}
+      key={JSON.stringify([data?.instance, id, target])}
       collections={collections}
       datasetId={id}
-      tableId={table}
+      target={target}
     />
   );
 }
@@ -89,11 +113,11 @@ const leadField = (table: CollectionTable) =>
 function Records({
   collections,
   datasetId,
-  tableId,
+  target,
 }: {
   collections: WorkspaceCollections;
   datasetId: string;
-  tableId?: string;
+  target?: TableTarget;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -102,20 +126,12 @@ function Records({
   const problemText = useProblemText();
   const state = useSyncExternalStore(collections.subscribe, collections.view);
   const actions = useSyncExternalStore(collections.subscribe, collections.actions);
-  const [searchInput, setSearchInput] = useState("");
+  const [searchInput, setSearchInput] = useState(target?.search ?? "");
   const [creating, setCreating] = useState(false);
   useEffect(() => {
-    let shown = true;
-    // The table an app asked for, once its Collection is the one on screen here.
-    void collections.open(datasetId).then(() => {
-      if (shown && tableId && collections.view()?.datasetId === datasetId)
-        void collections.chooseTable(tableId);
-    });
-    return () => {
-      shown = false;
-      collections.close(datasetId);
-    };
-  }, [collections, datasetId, tableId]);
+    void collections.open(datasetId, target);
+    return () => collections.close(datasetId);
+  }, [collections, datasetId, target]);
   useEffect(() => {
     let away = false;
     const subscription = AppState.addEventListener("change", (next) => {
@@ -129,7 +145,7 @@ function Records({
   }, [collections]);
   const reload = useCallback(() => void collections.reload(), [collections]);
   const more = useCallback(() => void collections.more(), [collections]);
-  const view = state?.datasetId === datasetId ? state : null;
+  const view = state?.datasetId === datasetId && state.target === target ? state : null;
   const description = view?.description;
   const table = description?.tables.find((table) => table.tableId === view?.tableId);
   const clearQuery = useCallback(() => {
@@ -137,7 +153,7 @@ function Records({
     void collections.setQuery({ search: "", sort: null });
   }, [collections]);
   useEffect(() => {
-    setSearchInput(view?.search ?? "");
+    if (view) setSearchInput(view.search);
     setCreating(false);
   }, [view?.tableId]);
   useEffect(() => {

@@ -3,7 +3,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import type { NoticeMark } from "@dohc/workspace-contracts/relay";
 import type { ToastMessage } from "./Toast";
 
-// Which toast the tabs show. One shows at a time. A toast holding the only Undo for a change stays until it's closed
+// Which toast the app shows. One shows at a time. A toast holding the only Undo for a change stays until it's closed
 // or another Undo replaces it: any other toast waits behind it and shows once it closes. Every other toast keeps its
 // row in Notices, so waiting loses nothing.
 

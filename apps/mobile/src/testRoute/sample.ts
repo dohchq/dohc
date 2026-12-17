@@ -14,7 +14,7 @@ export function openTestRoute(router: ReturnType<typeof useRouter>) {
   if (route === "chat-thread")
     router.push({ pathname: "/chat/[id]", params: { id: "thread-porto", thread: "1" } });
   if (route === "notices") router.navigate("/notices");
-  if (route === "home") router.navigate("/home");
+  if (route === "chats") router.push("/chats");
   if (route === "sharing") router.push("/sharing");
   const page = {
     page: "trip/packing-list.md",

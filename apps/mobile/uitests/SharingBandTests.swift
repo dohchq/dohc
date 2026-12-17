@@ -87,13 +87,14 @@ final class SharingBandTests: XCTestCase {
       let app = launch(demo: "band", ["-UIPreferredContentSizeCategoryName", size])
       XCTAssertTrue(band(app).waitForExistence(timeout: 45) && lane(app).waitForExistence(timeout: 15), "At \(name) Sharing should show the band")
       assertPlaced(app, "At \(name)")
-      // The band is capped at half the space between the bar's resting edge and the tab bar.
-      let half = (app.tabBars.firstMatch.frame.minY - barEdge(app)) / 2
+      // The band is capped at half the space between the bar's resting edge and the bottom safe area.
+      let safeBottom = app.safeAreaBottom()
+      let half = (safeBottom - barEdge(app)) / 2
       XCTAssertLessThanOrEqual(band(app).frame.height, half + 1,
                                "At \(name) the band should be at most half the space (band \(band(app).frame.height), half \(half))")
-      // So the first lane's heading shows above the tab bar.
-      XCTAssertLessThan(lane(app).frame.maxY, app.tabBars.firstMatch.frame.minY,
-                        "At \(name) the first lane's heading should show above the tab bar")
+      // So the first lane's heading shows above the bottom safe area.
+      XCTAssertLessThan(lane(app).frame.maxY, safeBottom,
+                        "At \(name) the first lane's heading should show above the bottom safe area")
       keep(app, "09-sharing-band-\(name)")
       app.terminate()
     }

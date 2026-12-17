@@ -260,7 +260,9 @@ export const views = {
   stream(groupId: string): View<GroupStream | MissingChat> {
     return {
       id: `stream:${groupId}`,
-      codec: StreamOrMissing,
+      codec: StreamOrMissing.refine(
+        (value) => value.kind === "missing" || value.groupId === groupId,
+      ),
       read: (client, workspaceId, signal) => readStream(client, workspaceId, groupId, signal),
       carry(previous, next) {
         if (next.kind === "missing") return previous?.kind === "missing" ? previous : next;

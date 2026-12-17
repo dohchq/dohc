@@ -4,7 +4,7 @@ import { Platform, View, type StyleProp, type ViewStyle } from "react-native";
 
 type BarBandProps = {
   coverHeight: number;
-  /** iOS only: the space between the bar's resting edge and the tab bar, sent when it changes, never while scrolling. */
+  /** iOS only: the space between the bar's resting edge and the bottom safe area, sent when it changes, never while scrolling. */
   onSpace?: (event: { nativeEvent: { height: number } }) => void;
   style?: StyleProp<ViewStyle>;
   children?: ReactNode;

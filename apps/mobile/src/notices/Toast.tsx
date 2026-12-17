@@ -1,7 +1,7 @@
 import { noticesWords } from "@dohc/interface-words/notices";
 import { CircleCheck, TriangleAlert } from "../icons";
 import { createContext, useContext, useEffect, useState } from "react";
-import { Platform, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, {
   FadeIn,
@@ -60,17 +60,9 @@ export const SetToastDock = createContext<(dock: ToastDock) => () => void>(() =>
 // the desktop.
 const FADING_TOAST_MS = 6000;
 
-// The desktop's toast on a phone: bottom, full width in 16pt gutters above the tab bar.
+// The desktop's toast on a phone: bottom, full width in 16pt gutters above the active dock.
 // Copy and × on the title line, worded actions on a row under the text. Closing it keeps its row in Notices.
-export function Toast({
-  message,
-  onClose,
-  aboveTabs = true,
-}: {
-  message: ToastMessage;
-  onClose(): void;
-  aboveTabs?: boolean;
-}) {
+export function Toast({ message, onClose }: { message: ToastMessage; onClose(): void }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const dock = useContext(ToastDockValue);
@@ -97,11 +89,9 @@ export function Toast({
         {
           bottom: toastBottomOffset({
             bottomInset: insets.bottom,
-            aboveTabs,
             dockHeight: dock.height,
             dockOpenedOffset: dock.openedOffset,
             keyboardHeight,
-            aboveTabsHeight: ABOVE_TABS,
           }),
           backgroundColor: theme.raised,
           borderColor: theme.raisedLine,
@@ -182,9 +172,6 @@ const RISE_IN = new Keyframe({
   .reduceMotion(ReduceMotion.Never);
 const FADE_IN = FadeIn.duration(ENTER_MS).reduceMotion(ReduceMotion.Never);
 const FADE_OUT = FadeOut.duration(QUICK_MS).reduceMotion(ReduceMotion.Never);
-
-// The tab bar's height, and a gap above it: iOS's bar is 49pt, Material's navigation bar 80dp.
-const ABOVE_TABS = Platform.OS === "android" ? 92 : 66;
 
 // The mark column is 30pt, as in a Notices row; text lines up after it and the 10pt gap.
 const TEXT_INSET = 40;

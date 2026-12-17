@@ -457,7 +457,9 @@ export function createAccountOperationRoute(options: {
       return jsonResponse({ ok: true, ...answer });
     }
     if (fileBytes) {
-      const rawPath = new URL(request.url).searchParams.get("path");
+      const params = new URL(request.url).searchParams;
+      const rawPath = params.get("path");
+      const expectedObjectId = params.get("expectedObjectId");
       if (!rawPath?.length || !meetsEnginePathBounds(rawPath))
         throw badRequest("A file path is required.");
       const validated = validateUserWritePath(rawPath);
@@ -473,6 +475,9 @@ export function createAccountOperationRoute(options: {
         });
         const found = current.files[0];
         if (found?.path !== rawPath) throw notFound();
+        const file = { workspaceId: route.workspaceId, versionId: "main", path: rawPath };
+        if (expectedObjectId !== null && storage.currentFileObjectId(file) !== expectedObjectId)
+          throw notFound();
         const byteLength = storage.currentFileBlobByteLength({
           workspaceId: route.workspaceId,
           versionId: "main",
@@ -583,6 +588,9 @@ export function createAccountOperationRoute(options: {
         result: await runPhoneWorkReferences(storage, {
           workspaceId: route.workspaceId,
           userId: caller.userId,
+          ownerPhone: caller.clientKind === "phone" && member === null,
+          apps: options.phoneApps,
+          collections: options.phoneCollections,
           member,
           args,
           authorize,

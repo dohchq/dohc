@@ -1,0 +1,123 @@
+import { documentWords } from "@dohc/interface-words/documents";
+import { canvasWords } from "@dohc/interface-words/workspace";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, useColorScheme } from "react-native";
+import { AppWindow, CircleAlert, File, FileText, MessageSquare, PenTool, Table2 } from "../icons";
+import { useTheme } from "../theme";
+import { pressOpacity, ripple, TOUCH } from "../touch";
+import type { useCanvasSources } from "./sources/useCanvasSources";
+
+type Source = ReturnType<ReturnType<typeof useCanvasSources>["source"]> | { kind: "room" };
+
+const icons = {
+  app: AppWindow,
+  file: File,
+  page: FileText,
+  sketch: PenTool,
+  list: Table2,
+  room: MessageSquare,
+  unavailable: CircleAlert,
+};
+const hues = {
+  app: "indigo",
+  file: "amber",
+  page: "blue",
+  sketch: "plum",
+  list: "teal",
+  room: "rust",
+} as const;
+
+// Nothing from a placement supplies its label, grant, or contents.
+export function Widget({
+  source,
+  sticky,
+  compact,
+  onPress,
+}: {
+  source: Source;
+  sticky?: boolean;
+  compact?: boolean;
+  onPress(): void;
+}) {
+  const theme = useTheme();
+  const dark = useColorScheme() === "dark";
+  const { kind } = source;
+  const Icon = kind === "loading" ? null : icons[kind];
+  const ink = kind === "unavailable" || kind === "loading" ? theme.muted : theme.hues[hues[kind]];
+  const name =
+    kind === "room"
+      ? canvasWords.room
+      : "name" in source
+        ? source.name
+        : kind === "loading"
+          ? documentWords.loading
+          : canvasWords.unavailable;
+  const note = sticky && kind === "page";
+  const type = "name" in source ? (note ? canvasWords.note : canvasWords[source.kind]) : null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={name}
+      accessibilityHint={kind === "unavailable" ? canvasWords.retryWidget : (type ?? undefined)}
+      disabled={kind === "loading"}
+      accessibilityState={{ busy: kind === "loading", disabled: kind === "loading" }}
+      onPress={onPress}
+      android_ripple={ripple(theme)}
+      style={({ pressed }) => [
+        compact ? styles.line : styles.widget,
+        {
+          borderColor: theme.line,
+          backgroundColor: compact
+            ? theme.bg
+            : note
+              ? dark
+                ? "#493528"
+                : "#fff2d7"
+              : dark
+                ? theme.panel
+                : "#fffefa",
+        },
+        pressOpacity(pressed, 0.7),
+      ]}
+    >
+      <View style={styles.heading}>
+        {Icon ? (
+          <Icon size={compact ? 22 : 24} strokeWidth={1.8} color={ink} />
+        ) : (
+          <ActivityIndicator color={theme.muted} />
+        )}
+        {!compact && type ? (
+          <Text style={[styles.kind, { color: theme.muted }]}>{type}</Text>
+        ) : null}
+      </View>
+      <Text style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}>
+        {name}
+      </Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  widget: {
+    flexGrow: 1,
+    justifyContent: "space-between",
+    minHeight: 112,
+    gap: 26,
+    padding: 16,
+    borderRadius: 19,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
+    boxShadow: "0 3px 9px rgba(35,29,20,0.07)",
+  },
+  line: {
+    minHeight: TOUCH + 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  heading: { flexDirection: "row", alignItems: "center", gap: 9 },
+  kind: { fontSize: 15, flexShrink: 1 },
+  name: { fontSize: 18, fontWeight: "600", flexShrink: 1 },
+});

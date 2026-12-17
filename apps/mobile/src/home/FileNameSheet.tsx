@@ -208,8 +208,9 @@ export function useFileLifecycle(workspaceName: string) {
         hideToast(noticeId);
         notices?.dismiss(noticeId);
         active.invalidate(views.files);
-        active.invalidate(views.page(target.path), true);
-        active.invalidate(views.page(result.path), true);
+        const view = fileExtension(target.path) === ".excalidraw" ? views.sketch : views.page;
+        active.invalidate(view(target.path), true);
+        active.invalidate(view(result.path), true);
         if (mountedRef.current) {
           setSheetState(null);
           if (focusedRef.current) target.onDone?.(result.path);

@@ -1,17 +1,10 @@
 import { noticesWords } from "@dohc/interface-words/notices";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef, OnViewableItemsChangedInfo } from "@legendapp/list/react-native";
-import { Stack, useIsFocused, useScrollToTop } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Stack, useIsFocused } from "expo-router";
 import { Check } from "../icons";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type RefObject,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { SettingsButton } from "../account/SettingsButton";
@@ -42,6 +35,7 @@ export function ServerNotices() {
     void refresh().finally(() => setPulling(false));
   }, [refresh]);
   const focused = useIsFocused();
+  const { bottom } = useSafeAreaInsets();
   const unreachable = useServerUnreachable() !== null;
   const onScreen = useRef<readonly string[]>([]);
   const isFocused = useRef(focused);
@@ -70,8 +64,6 @@ export function ServerNotices() {
   );
   // The list's keyboard view keeps the keyboard's room under the rows; this brings the open free answer's row above it.
   const list = useRef<LegendListRef>(null);
-  // Tapping Notices again scrolls back to the top, on Android as on iOS.
-  useScrollToTop(list as RefObject<LegendListRef>);
   const answering = freeAnswer(notices);
   const { onItemSizeChanged } = useAnswerReveal({
     list,
@@ -127,7 +119,7 @@ export function ServerNotices() {
         keyExtractor={noticeKey}
         estimatedItemSize={128}
         style={{ backgroundColor: theme.bg }}
-        contentContainerStyle={styles.list}
+        contentContainerStyle={{ paddingBottom: 24 + (Platform.OS === "android" ? bottom : 0) }}
         contentInsetAdjustmentBehavior="automatic"
         keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
         onScrollBeginDrag={dismissKeyboardOnDrag}
@@ -165,7 +157,6 @@ const OFFLINE_BAND = <OfflineBand />;
 
 // As the sample's empty Notices: iOS's empty-content proportions, a little under the middle of the screen.
 const styles = StyleSheet.create({
-  list: { paddingBottom: 24 },
   empty: { alignItems: "center", gap: 12, paddingTop: 200 },
   emptyText: { fontSize: 20, fontWeight: "600" },
   actions: { flexDirection: "row", alignItems: "center" },

@@ -74,6 +74,49 @@ describe("the bridge", () => {
 });
 
 describe("opening", () => {
+  it("keeps the widget identity when reconnecting a live editor", async () => {
+    const { client, sockets, latest, server } = liveServer(
+      ready(),
+      answer({
+        status: "ready",
+        objectId: "replacement",
+        lineageClaimId: "claim-2",
+        ticket: TICKET,
+        editorLimits: liveLimits(),
+      }),
+    );
+    const live = createPageLive({
+      client,
+      workspaceId: "ws-1",
+      path: "note.md",
+      expectedObjectId: "obj-1",
+      post: () => undefined,
+    });
+    live.start();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    latest().open();
+    latest().onclose?.();
+    live.retry();
+    await vi.waitFor(() => expect(live.state().phase).toBe("refused"));
+    expect(server.calls[1]?.body).toEqual({ path: "note.md", expectedObjectId: "obj-1" });
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("does not connect a widget to a replacement page at the same path", async () => {
+    const { client, server, sockets } = liveServer(ready());
+    const live = createPageLive({
+      client,
+      workspaceId: "ws-1",
+      path: "notes/plan.md",
+      expectedObjectId: "original",
+      post: () => undefined,
+    });
+    live.start();
+    await vi.waitFor(() => expect(live.state().phase).toBe("refused"));
+    expect(server.calls[0]?.body).toEqual({ path: "notes/plan.md", expectedObjectId: "original" });
+    expect(sockets).toHaveLength(0);
+  });
+
   it("asks again while the server prepares the page, then connects with the token and the ticket", async () => {
     const preparing = answer({ status: "preparing" });
     const t = setup(preparing, preparing, ready());

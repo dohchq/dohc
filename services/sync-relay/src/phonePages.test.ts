@@ -134,12 +134,12 @@ async function phone(options: { waitMs?: number } = {}) {
     },
   });
   /** The phone's openPage, as `user:session:kind`, answered with its status and body. */
-  async function open(path: string, as = "owner-1:phone-1:phone") {
+  async function open(path: string, as = "owner-1:phone-1:phone", expectedObjectId?: string) {
     const response = await route(
       new Request(`http://relay.test/sync/${scope.workspaceId}/ops/openPage`, {
         method: "POST",
         headers: { authorization: `Bearer session:${as}`, "content-type": "application/json" },
-        body: JSON.stringify({ path }),
+        body: JSON.stringify({ path, expectedObjectId }),
       }),
       { route: "account-operation", workspaceId: scope.workspaceId, operation: "openPage" },
     ).catch((error: unknown) => errorResponse(error));
@@ -179,6 +179,15 @@ const ready = answer({
   expiresAtMs: 2_020,
   // The phone's editor takes its bounds from the answer, so they never drift from the relay's.
   editorLimits,
+});
+
+it("checks a widget's original object before enrolling or minting a ticket", async () => {
+  const f = await phone();
+  f.ready();
+  expect(await f.open(binding.currentPath, undefined, "old-object")).toEqual(refused("missing"));
+  expect(f.read()).toBeNull();
+  expect(f.mint).not.toHaveBeenCalled();
+  expect(await f.open(binding.currentPath, undefined, binding.objectId)).toEqual(ready);
 });
 
 it("answers a secret file's page exactly as a missing page, and enrolls nothing", async () => {

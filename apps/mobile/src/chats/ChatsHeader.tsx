@@ -1,5 +1,7 @@
 import { useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
+import { workspaceWords } from "@dohc/interface-words/workspace";
+import { ArrowLeft } from "../icons";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Mark, SettingsButton } from "../account/SettingsButton";
@@ -17,8 +19,6 @@ import { WorkspaceMark } from "../WorkspaceMark";
 // oxfmt-ignore
 const sampleMe = __DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1" ? (require("./sample") as typeof import("./sample")).sampleMe : null;
 
-// Slack's Home header: the workspace on the left (tap for its menu, or the switcher once signed in); your mark on the
-// right, which opens Settings once signed in. Without a workspace on the phone, only your mark shows.
 export function ChatsHeader({
   workspace,
   scrolled,
@@ -42,6 +42,20 @@ export function ChatsHeader({
         },
       ]}
     >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={workspaceWords.back}
+        onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
+        android_ripple={ripple(theme, true)}
+        style={({ pressed }) => [styles.action, pressOpacity(pressed)]}
+      >
+        <SymbolView
+          name="chevron.left"
+          size={22}
+          tintColor={theme.ink}
+          fallback={<ArrowLeft size={24} color={theme.ink} />}
+        />
+      </Pressable>
       {workspace ? (
         <Pressable
           style={({ pressed }) => [styles.workspace, pressOpacity(pressed)]}
@@ -89,7 +103,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingLeft: 16,
+    paddingLeft: 4,
     paddingRight: 10,
     paddingBottom: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -98,7 +112,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 9,
-    flexShrink: 1,
+    flex: 1,
     minHeight: TOUCH,
     borderRadius: 8,
   },

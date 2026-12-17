@@ -74,7 +74,8 @@ export function WorkChip({
   useLayoutEffect(() => active?.need(reference), [active, reference]);
   const destination = links?.answer(reference);
   if (destination === undefined) return <Word word={chatWords.workLink} theme={theme} />;
-  if (destination === null) return <Word word={chatWords.workLinkUnavailable} theme={theme} />;
+  if (destination === null || destination.kind === "app")
+    return <Word word={chatWords.workLinkUnavailable} theme={theme} />;
   if (destination.kind === "file")
     return (
       <FileChip

@@ -134,6 +134,13 @@ const stream = (...messages: unknown[]) => ({
 });
 
 describe("a chat read's messages", () => {
+  it("never shows a Group picked by name in place of the requested engine id", async () => {
+    const other = stream(poll);
+    other.stream.group.name = "channel-2";
+    const read = await readStream(serve(other), "ws-a", "channel-2", new AbortController().signal);
+    expect(read.value).toEqual({ kind: "missing" });
+  });
+
   it("keep a thread's parents, authors' accounts, attachments, decisions and reactions", async () => {
     const read = await readThread(
       serve(thread(poll, answer)),

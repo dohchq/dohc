@@ -1,0 +1,293 @@
+import { parseQueryParams } from "expo-router/build/fork/getStateFromPath-forks";
+import { useLocalSearchParams } from "expo-router/build/hooks/useLocalSearchParams";
+import { resolveHref } from "expo-router/build/link/href";
+import { LocalRouteParamsContext } from "expo-router/build/Route";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it, vi } from "vitest";
+import { createAppRunner, createWorkspaceApps } from "../../apps/appStore";
+import { createScopedEnds } from "../../pages/pageLive";
+import { A, answerLaunch, appServer, signedIn, version } from "../../server/testApps";
+import { deferred, type Answer } from "../../server/testServer";
+import { createReadCache } from "../../server/workspaceData";
+import { canvasSources, type Canvas } from "./sources";
+
+const path = "/sync/ws-1/ops/workReferences";
+const ref = (n: number) => String(n).padStart(43, "r");
+const reply = (references: Record<string, unknown>): Answer => ({
+  status: 200,
+  body: { ok: true, result: { ok: true, references } },
+});
+const note = { kind: "file", path: "shop/Price.md", objectId: "original" };
+const list = { kind: "collection", name: "Stock", datasetId: "inventory", tableId: "items" };
+const scope = { workspace: "ws-1", instance: "4" };
+
+function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }]) {
+  const server = appServer();
+  const session = new AbortController();
+  const signIn = signedIn(server, () => !session.signal.aborted);
+  const runner = createAppRunner();
+  const workspaceId = "ws-1";
+  const apps = createWorkspaceApps({
+    signIn,
+    workspaceId,
+    runner,
+    fetch: server.fetch,
+    cache: createReadCache(),
+    ends: createScopedEnds(),
+  });
+  const data = { workspaceId, instance: 4, isOpen: () => true, joined: false, invalidate: vi.fn() };
+  const host = {
+    signIn,
+    data,
+    apps,
+    lists: true,
+    push: vi.fn(),
+    confirmFilters: vi.fn(async () => true),
+  };
+  const changed = vi.fn();
+  const actions = canvasSources({ workspaceId, instance: 4, cards }, host, changed);
+  const start = () => {
+    const stop = actions.start();
+    void actions.refresh();
+    return stop;
+  };
+  return { ...actions, start, changed, ...host, server, session, runner };
+}
+
+it("shows loading before the first lookup returns, including on return to the canvas", () => {
+  const s = setup();
+  const pending = deferred<Answer>();
+  s.server.on("POST", path, () => pending.promise);
+  for (let visit = 0; visit < 2; visit++) {
+    let shown = s.source("one");
+    s.changed.mockImplementation(() => {
+      shown = s.source("one");
+    });
+    const close = s.start();
+    expect(shown).toEqual({ kind: "loading" });
+    close();
+  }
+});
+
+it("reads unique work references by key, skipping Room and malformed cards across batches", async () => {
+  const cards = Array.from({ length: 65 }, (_, i) => ({ id: String(i), reference: ref(i) }));
+  const s = setup([
+    ...cards,
+    { id: "copy", reference: ref(0) },
+    { id: "room", reference: "room" },
+    { id: "broken", reference: "other" },
+  ]);
+  s.server.on("POST", path, reply({ [ref(1)]: list, [ref(0)]: note }), reply({ [ref(64)]: list }));
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("64")).toEqual({ kind: "list", name: "Stock" }));
+  expect(s.server.calls.map((c) => c.body)).toEqual([
+    { canvas: true, references: cards.slice(0, 64).map((c) => c.reference) },
+    { canvas: true, references: [ref(64)] },
+  ]);
+  expect(s.source("copy")).toEqual({ kind: "page", name: "Price" });
+  for (const id of ["2", "room", "broken"]) expect(s.source(id)).toEqual({ kind: "unavailable" });
+  close();
+  expect(s.source("copy")).toEqual({ kind: "unavailable" });
+});
+
+it("uses the original table for both placements, with their own query and filter confirmation", async () => {
+  const s = setup([
+    {
+      id: "one",
+      reference: ref(1),
+      view: { kind: "table", search: "shop", sort: { fieldId: "price", direction: "desc" } },
+    },
+    {
+      id: "two",
+      reference: ref(1),
+      view: { kind: "table", search: "fair", filters: [{ fieldId: "price", value: 12 }] },
+    },
+  ]);
+  s.server.on("POST", path, reply({ [ref(1)]: list }));
+  s.confirmFilters.mockResolvedValueOnce(false);
+  const close = s.start();
+  await s.open("two");
+  expect(s.push).not.toHaveBeenCalled();
+  await s.open("one");
+  await s.open("two");
+  const params = { ...scope, id: "inventory", table: "items" };
+  expect(s.push.mock.calls).toEqual([
+    [
+      {
+        pathname: "/collection",
+        params: { ...params, search: "shop", field: "price", direction: "desc" },
+      },
+    ],
+    [{ pathname: "/collection", params: { ...params, search: "fair" } }],
+  ]);
+  expect(s.confirmFilters).toHaveBeenCalledTimes(2);
+  close();
+});
+
+it.each([
+  ["new/Price.md", "/page"],
+  ["new/Price.excalidraw", "/sketch"],
+  ["new/Price.pdf", "/file"],
+])(
+  "resolves again on tap, carrying the current path %s and original identity",
+  async (moved, pathname) => {
+    const s = setup();
+    s.server.on(
+      "POST",
+      path,
+      reply({ [ref(1)]: note }),
+      reply({ [ref(1)]: { ...note, path: moved } }),
+      { status: 403 },
+    );
+    const close = s.start();
+    await vi.waitFor(() => expect(s.source("one").kind).toBe("page"));
+    await s.open("one");
+    expect(s.push).toHaveBeenCalledWith({
+      pathname,
+      params: { ...scope, path: moved, objectId: note.objectId },
+    });
+    await s.open("one");
+    expect(s.source("one")).toEqual({ kind: "unavailable" });
+    expect(s.push).toHaveBeenCalledTimes(1);
+    close();
+  },
+);
+
+it("keeps a failed retry on its widget and opens the recovered source on a later tap", async () => {
+  const s = setup();
+  const missing = reply({ [ref(1)]: null });
+  s.server.on("POST", path, missing, missing, reply({ [ref(1)]: note }));
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("one")).toEqual({ kind: "unavailable" }));
+  const retry = s.open("one");
+  expect(s.source("one")).toEqual({ kind: "loading" });
+  await retry;
+  expect(s.source("one")).toEqual({ kind: "unavailable" });
+  expect(s.confirmFilters).not.toHaveBeenCalled();
+  expect(s.push).not.toHaveBeenCalled();
+  await s.open("one");
+  expect(s.push).toHaveBeenCalledWith({
+    pathname: "/page",
+    params: { ...scope, path: note.path, objectId: note.objectId },
+  });
+  close();
+});
+
+it("a later tap wins over a slow lookup, even before the first batch finishes", async () => {
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "two", reference: ref(2) },
+  ]);
+  const slow = deferred<Answer>();
+  s.server.on(
+    "POST",
+    path,
+    () => slow.promise,
+    () => slow.promise,
+    reply({ [ref(2)]: null }),
+  );
+  const close = s.start();
+  const earlier = s.open("one");
+  await s.open("two");
+  slow.resolve(reply({ [ref(1)]: note, [ref(2)]: list }));
+  await earlier;
+  await vi.waitFor(() => expect(s.source("one").kind).toBe("page"));
+  expect(s.source("two")).toEqual({ kind: "unavailable" });
+  expect(s.push).not.toHaveBeenCalled();
+  close();
+});
+
+it.each(["sign out", "switch", "blur"])("discards results after %s", async (why) => {
+  const s = setup();
+  const slow = deferred<Answer>();
+  s.server.on("POST", path, () => slow.promise);
+  const close = s.start();
+  const opening = s.open("one");
+  if (why === "sign out") s.session.abort();
+  if (why === "switch") s.data.instance++;
+  if (why === "blur") close();
+  slow.resolve(reply({ [ref(1)]: note }));
+  await opening;
+  expect(s.source("one")).toEqual({ kind: "unavailable" });
+  expect(s.push).not.toHaveBeenCalled();
+  close();
+});
+
+it("launches through the existing runner, survives navigation and never starts an unapproved version", async () => {
+  const s = setup();
+  const app = { kind: "app", ...version(A, true, "events/signup", "owner") };
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: app }),
+    reply({ [ref(1)]: app }),
+    reply({ [ref(1)]: { ...app, approved: false } }),
+  );
+  answerLaunch(s.server);
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("one")).toEqual({ kind: "app", name: "signup" }));
+  expect(s.runner.state()).toBeNull();
+  await s.open("one");
+  expect(s.push).toHaveBeenCalledWith("/app-run");
+  close();
+  expect(s.runner.state()?.publicationId).toBe(A);
+  s.runner.end();
+  const back = s.start();
+  await s.open("one");
+  expect(s.runner.state()).toBeNull();
+  expect(s.source("one")).toEqual({ kind: "unavailable" });
+  expect(s.push).toHaveBeenCalledTimes(1);
+  back();
+});
+
+it("preserves literal percent sequences through Expo navigation to files and lists", async () => {
+  const file = "trip/Trip%20Plans%2F + #&東京.md";
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "two", reference: ref(2), view: { kind: "table", search: "%20" } },
+  ]);
+  s.server.on("POST", path, reply({ [ref(1)]: { ...note, path: file }, [ref(2)]: list }));
+  const stop = s.start();
+  await s.open("one");
+  await s.open("two");
+  const received: Record<string, unknown>[] = [];
+  function Destination() {
+    received.push(useLocalSearchParams());
+    return null;
+  }
+  for (const [route] of s.push.mock.calls) {
+    const value = parseQueryParams(resolveHref(route), { name: route.pathname });
+    renderToStaticMarkup(
+      createElement(LocalRouteParamsContext, { value }, createElement(Destination)),
+    );
+  }
+  expect(received).toMatchObject([{ path: file }, { search: "%20" }]);
+  stop();
+});
+
+it("keeps a pending filter choice and visible names during an unrelated refresh", async () => {
+  const s = setup([
+    {
+      id: "one",
+      reference: ref(1),
+      view: { kind: "table", filters: [{ fieldId: "price", value: 12 }] },
+    },
+  ]);
+  const choice = deferred<boolean>();
+  const batch = deferred<Answer>();
+  const stock = reply({ [ref(1)]: list });
+  s.server.on("POST", path, stock, stock, () => batch.promise);
+  s.confirmFilters.mockReturnValueOnce(choice.promise);
+  const stop = s.start();
+  const opening = s.open("one");
+  await vi.waitFor(() => expect(s.confirmFilters).toHaveBeenCalledOnce());
+  const refreshing = s.refresh();
+  expect.soft(s.source("one")).toEqual({ kind: "list", name: "Stock" });
+  batch.resolve(stock);
+  await refreshing;
+  choice.resolve(true);
+  await opening;
+  expect(s.push).toHaveBeenCalledOnce();
+  stop();
+});

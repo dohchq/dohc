@@ -7,7 +7,15 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { joinComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import { formatChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import { ArrowUp, Plus, SquarePen, X } from "../icons";
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useIsFocused } from "expo-router";
 import {
   AccessibilityInfo,
@@ -141,6 +149,8 @@ export function Composer({
   onLayoutHeight,
   docked = true,
   mentions = null,
+  refreshRoomMentions,
+  revalidating = false,
   files = null,
 }: {
   placeholder: string;
@@ -158,6 +168,8 @@ export function Composer({
   onLayoutHeight?(height: number): void;
   docked?: boolean;
   mentions?: readonly PhoneMentionCandidate[] | null;
+  refreshRoomMentions?(): void;
+  revalidating?: boolean;
   /** Where the chat takes files: what's added to the message, and Add files. */
   files?: ChatFiles | null;
 }) {
@@ -248,7 +260,12 @@ export function Composer({
 
   // The menu waits while the field owes an answer, so a second tap can't ask for another completion meanwhile.
   const candidates = useMemo(() => (mentions ? phoneMentions(mentions) : null), [mentions]);
-  const active = candidates && !replacePending(replacing) ? activeMention(field) : null;
+  const active = !replacePending(replacing) ? activeMention(field) : null;
+  // Runner changes don't advance the wake cursor. Ask once when @ opens, even after an empty read.
+  const start = active?.start;
+  useLayoutEffect(() => {
+    if (start !== undefined) refreshRoomMentions?.();
+  }, [start, refreshRoomMentions]);
   const matches = candidates && active ? mentionMatches(active, candidates) : null;
   const pick = (candidate: PhoneMention) => {
     if (field === null || active === null) return;
@@ -313,13 +330,25 @@ export function Composer({
           ) : null}
         </View>
       ) : null}
-      {matches ? <MentionMenu matches={matches} onPick={pick} /> : null}
+      {refreshRoomMentions && !replies ? (
+        <Text style={[styles.room, { color: theme.muted }]}>
+          {text || !mentions
+            ? chatWords.roomAudience
+            : mentions.some((each) => each.kind === "agent")
+              ? chatWords.roomPrompt
+              : chatWords.roomNoAgents}
+        </Text>
+      ) : null}
+      {matches ? (
+        <MentionMenu matches={matches} onPick={pick} room={!!refreshRoomMentions} />
+      ) : null}
       {files && added.length > 0 ? <ComposerFiles files={added} onRemove={files.remove} /> : null}
       <View style={styles.row}>
         {files ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={workspaceWords.addFiles}
+            disabled={revalidating}
             onPress={files.add}
             android_ripple={ripple(theme, true)}
             style={({ pressed }) => [styles.round, pressOpacity(pressed)]}
@@ -356,7 +385,7 @@ export function Composer({
           <ChatComposerField
             placeholder={placeholder}
             fieldLabel={fieldLabel}
-            editable
+            editable={!revalidating}
             textColor={theme.ink}
             placeholderColor={theme.subtle}
             clearIf={clear.request}
@@ -375,7 +404,7 @@ export function Composer({
               if (clearedBy(change, clear.request)) onCleared?.();
             }}
             onContentHeight={(event) => setHeight(event.nativeEvent.height)}
-            acceptsPictures={files !== null}
+            acceptsPictures={!revalidating && files !== null}
             onPasteStarted={() => files?.pasteStarted()}
             onPastePictures={(event) =>
               files?.paste(event.nativeEvent.uris, event.nativeEvent.failed)
@@ -509,6 +538,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   problem: { fontSize: 15, lineHeight: 20, paddingVertical: 8 },
+  room: { fontSize: 14, paddingHorizontal: 8, paddingVertical: 5 },
   postHead: { flexDirection: "row", alignItems: "center", gap: 8, paddingBottom: 6 },
   title: {
     flex: 1,

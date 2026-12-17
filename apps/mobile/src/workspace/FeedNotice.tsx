@@ -5,7 +5,7 @@ import { useWorkspaces } from "../chats/Workspaces";
 import { useCover, useReconnect } from "./serverUnreachable";
 import { useFailureNotice, useFeed } from "./useView";
 
-// A change feed that keeps failing, on the tabs: one toast and one Notices row for the open workspace, with Try again.
+// A failing change feed gets one toast and one Notices row for the open workspace, with Try again.
 // What's on screen stays, so it can't go out of date without a sign. When the open store answers after the offline
 // band, what the band covered reads again, once.
 export function FeedNotice() {

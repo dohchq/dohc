@@ -19,10 +19,11 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Platform, StyleSheet, Text, View } from "react-native";
+import { Dimensions, Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useAccountStores, useSignIn } from "../account/AccountProvider";
+import { roomLanes } from "../canvas/room/room";
 import { canWriteFiles } from "../server/fileWrites";
 import { serverName } from "../server/origin";
 import { useAccountName } from "../account/useAccountName";
@@ -45,6 +46,7 @@ import type { WakeRetry, WakeView } from "./chatWakeState";
 import {
   EmptyLine,
   HoldRow,
+  HoldScreen,
   NoWorkspace,
   ScreenFailure,
   useWorkspaceGap,
@@ -313,7 +315,7 @@ interface ScreenWrites {
  * sign-in, workspace store and chat or thread, so a slow enqueue can't clear another draft or paint its rows, and a
  * Discard confirmed after a change deletes nothing.
  */
-function useScreenWrites(target: string, threads: readonly string[] = []) {
+function useScreenWrites(target: string, threads: readonly string[] = [], paused = false) {
   const signIn = useSignIn();
   const { data, outbox } = useAccountStores();
   const state = useOutboxState(outbox);
@@ -323,15 +325,20 @@ function useScreenWrites(target: string, threads: readonly string[] = []) {
   const activation = useMemo(() => (data ? { store: data, target } : null), [data, target]);
   useLayoutEffect(() => (activation ? scope.show(activation) : undefined), [scope, activation]);
   const isCurrent = useCallback(
-    () => signIn.isCurrent() && activation !== null && scope.shows(activation),
+    () => signIn.isCurrent() && !!activation?.store.isOpen() && scope.shows(activation),
     [signIn, scope, activation],
   );
-  const writes = useConversationWrites(outbox, isCurrent);
-  const blocked = state ? blockedBy(state) : "loading";
+  const checking = useRef(paused);
+  useLayoutEffect(() => {
+    checking.current = paused;
+  }, [paused]);
+  const isPaused = useCallback(() => checking.current, []);
+  const writes = useConversationWrites(outbox, isCurrent, isPaused);
+  const blocked = state && !paused ? blockedBy(state) : "loading";
   // Read when called, for a step that runs after an alert or an answer: the outbox may have changed before a render.
   const writable = useCallback(
-    () => isCurrent() && blockedBy(outbox.state()) === null,
-    [isCurrent, outbox],
+    () => isCurrent() && !isPaused() && blockedBy(outbox.state()) === null,
+    [isCurrent, isPaused, outbox],
   );
   const actions = useLocalActions(writes, blocked !== null);
   const workspaceId = data?.workspaceId ?? null;
@@ -495,7 +502,24 @@ function useDraftLanes(target: string) {
   return lanes;
 }
 
-function OwnerWritableStream({ groupId, name }: { groupId: string; name: string }) {
+/** Reset the stack title as soon as the previous Room stops being shown. */
+export function RoomStatus({ loading, retry }: { loading?: boolean; retry?: () => void }) {
+  const text = retry ? workspaceWords.chatFailed : workspaceWords.chatMissing;
+  return (
+    <>
+      <Stack.Screen options={{ title: chatWords.room, headerTitle: chatWords.room }} />
+      {loading && !retry ? <HoldScreen /> : <ScreenFailure text={text} onRetry={retry} />}
+    </>
+  );
+}
+
+interface StreamProps {
+  groupId: string;
+  name: string;
+  room?: "ready" | "revalidating";
+}
+
+export function OwnerWritableStream({ groupId, name, room }: StreamProps) {
   const lanesView = useMemo(() => views.lanes(groupId), [groupId]);
   const { state: lanesState, retry: retryLanes } = useView(lanesView);
   const context = lanesState.value;
@@ -514,9 +538,12 @@ function OwnerWritableStream({ groupId, name }: { groupId: string; name: string 
         : null,
     [lanesState.problem, problemText, retryLanes],
   );
+  if (room && !context) return <RoomStatus loading retry={lanesProblem?.retry} />;
+  if (room && context && !roomLanes(context)) return <RoomStatus />;
   return (
     <WritableStream
       groupId={groupId}
+      room={room}
       postGroupId={groupId}
       name={name}
       lanes={lanes}
@@ -533,13 +560,12 @@ function WritableStream({
   groupId,
   postGroupId,
   name,
+  room,
   lanes,
   lanesProblem,
   joined,
-}: {
-  groupId: string;
+}: StreamProps & {
   postGroupId: string;
-  name: string;
   lanes: Lanes | null;
   lanesProblem: { readonly text: string; readonly retry: () => void } | null;
   joined: boolean;
@@ -560,7 +586,11 @@ function WritableStream({
     waiting,
     chooser,
     writable,
-  } = useScreenWrites(postGroupId, listed?.threadIds);
+  } = useScreenWrites(postGroupId, listed?.threadIds, room === "revalidating");
+  const { wakes } = useAccountStores();
+  const refreshMentions = useCallback(() => {
+    if (workspaceId !== null) wakes?.refresh(workspaceId);
+  }, [workspaceId, wakes]);
   const switched = laneSwitched(listed);
   const folder = useFileFolder(joined ? null : listed);
   const files = useChatFiles(folder);
@@ -721,6 +751,7 @@ function WritableStream({
       own.post || own.send ? (
         <Composer
           placeholder={chatWords.messageTo(title)}
+          {...(room ? { refreshRoomMentions: refreshMentions } : {})}
           lanes={own}
           blocked={blocked}
           problem={problem}
@@ -729,10 +760,11 @@ function WritableStream({
           {...drafts.composer(draft, shown && replyTo !== null, submit, cancelReply)}
           onLayoutHeight={onLayoutHeight}
           mentions={mentions}
+          revalidating={room === "revalidating"}
           files={ownFiles}
         />
       ) : null,
-    [blocked, problem, replyTo, cancelReply, submit, drafts],
+    [blocked, problem, replyTo, cancelReply, submit, drafts, room, refreshMentions],
   );
   const composer = useMemo(
     () =>
@@ -781,7 +813,7 @@ function WritableStream({
     }),
     [local, joined, message, react, answers, actions, reply, composer, writable, lane, chooseLane],
   );
-  return <Stream groupId={groupId} name={name} writes={streamWrites} />;
+  return <Stream groupId={groupId} name={name} room={room} writes={streamWrites} />;
 }
 
 // A thread this account can write to: every message in its composer is a reply. Reply on a message names it above the
@@ -1081,26 +1113,20 @@ function useFreshRead(view: object, wanted: boolean, retry: () => void) {
   }, [view, wanted, retry]);
 }
 
-function Stream({
-  groupId,
-  name,
-  writes,
-}: {
-  groupId: string;
-  name: string;
-  writes?: ScreenWrites;
-}) {
+function Stream({ groupId, name, room, writes }: StreamProps & { writes?: ScreenWrites }) {
   const view = useMemo(() => views.stream(groupId), [groupId]);
   const { state, retry } = useView(view);
   const stream = state.value?.kind === "stream" ? state.value : null;
   const { data } = useAccountStores();
-  const visible = useVisible();
+  const visible = useVisible() && room !== "revalidating";
   const chatsState = useView(views.chats).state;
   const chats = chatsState.value;
   // An agent's chat is named as the chat list names it, after the agent, never by its stored name.
   const listed = chats?.find((group) => group.id === groupId && group.kind === "agent");
   // A Group that only takes posts is a feed, as the desktop's posts lane is.
-  const group = groupForStream(chats, groupId);
+  const group = room
+    ? (chats?.find((each) => each.id === groupId) ?? null)
+    : groupForStream(chats, groupId);
   const [ownLane, setOwnLane] = useState<Lane>("posts");
   const lane = writes?.lane?.shown ?? ownLane;
   const chooseLane = writes?.lane?.choose ?? setOwnLane;
@@ -1280,10 +1306,14 @@ function Stream({
   );
   return (
     <Conversation
-      title={chatTitle(
-        kindOf(listed?.kind ?? stream?.groupKind ?? "group"),
-        listed?.name ?? stream?.name ?? name,
-      )}
+      title={
+        room
+          ? chatWords.roomTitle(chatTitle("group", name))
+          : chatTitle(
+              kindOf(listed?.kind ?? stream?.groupKind ?? "group"),
+              listed?.name ?? stream?.name ?? name,
+            )
+      }
       state={state}
       messages={messages}
       retry={retry}
@@ -1664,6 +1694,31 @@ const Conversation = memo(function Conversation({
       feed && item.type === "message" && item.message.post ? "post" : item.type,
     [feed],
   );
+  // iOS can measure the list at full window height before the navigation bar takes its space.
+  // Check the end once both the rows and the shorter viewport are ready, unless the reader moved.
+  const opening = useMemo(() => {
+    if (Platform.OS !== "ios" || feed || anchor !== null) return {};
+    let loaded = false;
+    let done = false;
+    const settle = () => {
+      const current = list.current;
+      if (!loaded || done || !current) return;
+      const { scroll, scrollLength, contentLength } = current.getState();
+      if (!scrollLength || scrollLength >= Dimensions.get("window").height) return;
+      done = true;
+      if (contentLength > scroll + scrollLength + 1) void current.scrollToEnd({ animated: false });
+    };
+    return {
+      onLayout: settle,
+      onLoad() {
+        loaded = true;
+        settle();
+      },
+      onScrollBeginDrag() {
+        done = true;
+      },
+    };
+  }, [feed, anchor]);
   // A chat opens at its end, or at the anchored message, and holds to its end. A feed opens at its top.
   const ends = feed
     ? {}
@@ -1672,6 +1727,7 @@ const Conversation = memo(function Conversation({
         initialScrollAtEnd: anchorIndex < 0,
         ...(anchorIndex < 0 ? {} : { initialScrollIndex: anchorIndex }),
         maintainScrollAtEnd: true,
+        ...opening,
       };
   const gap = useWorkspaceGap();
   const screenOptions = useMemo(
@@ -1783,10 +1839,10 @@ const Conversation = memo(function Conversation({
                         keyExtractor={keyOf}
                         getItemType={itemType}
                         estimatedItemSize={64}
+                        onScrollBeginDrag={dismissOnDrag}
                         {...ends}
                         keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
                         keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-                        onScrollBeginDrag={dismissOnDrag}
                         keyboardShouldPersistTaps="handled"
                         {...(onViewableItemsChanged
                           ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
@@ -1805,7 +1861,7 @@ const Conversation = memo(function Conversation({
                   ? composer(
                       setComposerHeight,
                       title,
-                      wakes && !wakes.failed ? wakes.mentions : null,
+                      wakes && !wakes.failed && !wakes.stale ? wakes.mentions : null,
                     )
                   : null}
               </WorkLinksProvider>

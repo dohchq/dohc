@@ -9,10 +9,13 @@ import type { StorageContext } from "./storage/context";
 import { activateOwnerPublication } from "./storage/publications";
 import { phoneAppApproval } from "./storage/phoneApps";
 import {
+  appendLog,
   claimWorkspace,
   closeTestStorages,
   createShare,
   jsonBody,
+  moment,
+  putBlob,
   request,
   resolveTestAccountSession,
   SHARE_WEB_ORIGIN,
@@ -438,6 +441,59 @@ it("lists, reviews and shows the source of the owner's published apps, and nothi
     ["appSource", { publicationId: r.publicationId, path: "docs/app/index.ts" }],
   ] as const)
     expect((await r.op("phone:ana", operation, args)).status, operation).toBe(404);
+});
+
+it("resolves a canvas app only to its approved phone version and stops on revoke", async () => {
+  const r = await relay();
+  const path = "docs/app/app.publish.json";
+  const reference = "W".repeat(43);
+  await putBlob(r.h, "ana", "trip", path);
+  await appendLog(r.h, "ana", "trip", [moment(path, path, { objectId: "marker", originSeq: 0 })], {
+    originId: "marker-device",
+  });
+  const target = { kind: "app", versionId: "main", objectId: "marker" };
+  const registered = await r.h(
+    request(
+      "ana",
+      "/sync/trip/log",
+      jsonBody({
+        originId: "reference-device",
+        ops: [],
+        workReferences: [{ reference, target, createdAtMs: 1 }],
+      }),
+    ),
+  );
+  expect(await registered.json()).toMatchObject({ registeredReferences: [reference] });
+  const resolve = async (who = "phone:ana", canvas = true) => {
+    const answer = await r.op(who, "workReferences", {
+      references: [reference],
+      ...(canvas ? { canvas } : {}),
+    });
+    expect(answer.status).toBe(200);
+    return PHONE_READS.workReferences.parse(answer.body.result).references[reference];
+  };
+  const id = await r.publishOwner("1".repeat(64));
+  r.activateOwner(id);
+  await r.approve(); // A link publication with the same root cannot substitute.
+  expect(await resolve()).toBeNull();
+  expect((await r.approve(1, id)).status).toBe(200);
+  expect(await resolve()).toMatchObject({
+    kind: "app",
+    appRoot: "docs/app",
+    publicationId: id,
+    approved: true,
+    authorityRevision: 1,
+    audience: "owner",
+  });
+  expect(await resolve("phone:ana", false)).toBeNull();
+  r.setLocal(true);
+  expect(await resolve()).toBeNull();
+  r.setLocal(false);
+  expect(await r.redeem(await r.grantFor(1, id), id)).toBeTruthy();
+  expect((await r.op("phone:ana", "appRevoke", { publicationId: id })).body.result).toEqual({
+    revoked: true,
+  });
+  expect(await resolve()).toBeNull();
 });
 
 it("keeps the approved private app running through rapid uploads, then retires it when its update is approved", async () => {

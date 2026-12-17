@@ -105,7 +105,7 @@ export function useSyncBandHost({
     showing.current = shownProblem !== null;
     lastGeometry.current = geometry;
   });
-  // On iOS the band is at most half the space between the bar's resting edge and the tab bar, which the host reports.
+  // On iOS the band is at most half the space between the bar's resting edge and the bottom safe area, which the host reports.
   // A taller band's words scroll in a region of whole lines, so the band is its fixed parts plus as many
   // whole lines as fit under the cap, and a row still shows at the largest text sizes.
   const half = nativeBarBand && space !== null ? space / 2 : undefined;

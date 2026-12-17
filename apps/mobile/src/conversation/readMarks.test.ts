@@ -93,6 +93,7 @@ describe("a thread opened at a message", () => {
 describe("a stream's chat lane", () => {
   const stream = (...messages: [threadId: string, at: number][]): GroupStream => ({
     kind: "stream",
+    groupId: "g-1",
     name: "Trip",
     groupKind: "group",
     items: messages.map(([threadId, at]) => ({

@@ -10,6 +10,7 @@ import {
   views,
 } from "../../server/workspaceData";
 import { FEED_HOLD_MS } from "../../server/workspaceReads";
+import { roomBinding } from "../overview";
 import { connectedCanvases } from "./model";
 
 const id = crypto.randomUUID();
@@ -208,6 +209,54 @@ it("drops a delayed answer after replacement or moving a marker out of its exact
 });
 
 const feedPath = (cursor: number) => prefix + `changes?since=0.${cursor}.0&hold=${FEED_HOLD_MS}`;
+
+it("pauses a mounted Room for an upload refresh, never for a reset or a stale Group", async () => {
+  const { open, server } = fixture();
+  const { data, model, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const pin = {
+    workspaceId: data.workspaceId,
+    instance: data.instance,
+    canvasId: id,
+    groupId: group.id,
+    roomId: group.channelWireId,
+    channelName: layout.channelName,
+  };
+  const listings = () => ({ files: data.state(views.files), chats: data.state(views.chats) });
+  const mounted = () => roomBinding(pin, model.snapshot(), listings());
+  const markerRead = deferred<Answer>();
+  server.on("POST", prefix + "readText", () => markerRead.promise, read(layout));
+  data.invalidate(views.canvas(id, "a"));
+  expect(mounted()).toEqual({ ...pin, revalidating: true });
+  expect(
+    roomBinding(pin, { ...model.snapshot(), instance: data.instance + 1 }, listings()),
+  ).toBeNull();
+  expect(roomBinding(pin, { ...model.snapshot(), workspaceId: "other" }, listings())).toBeNull();
+  markerRead.resolve(read(layout));
+  await expect.poll(mounted).toEqual(pin);
+  const held = deferred<Answer>();
+  server.on("POST", prefix + "listFiles", () => held.promise);
+  data.invalidate(views.files);
+  expect(roomBinding(pin, model.snapshot())).toBeNull();
+  expect(mounted()).toEqual({ ...pin, revalidating: true });
+  data.invalidate(views.chats);
+  expect(mounted()).toBeNull();
+  held.resolve(files());
+  await expect.poll(mounted).toEqual(pin);
+  const reset = deferred<Answer>();
+  server.on("POST", prefix + "listFiles", () => reset.promise);
+  server.on("GET", feedPath(1), {
+    status: 200,
+    body: { ok: true, cursor: "0.2.0", replace: true },
+  });
+  server.on("GET", feedPath(2), () => deferred<Answer>().promise);
+  data.resume();
+  await expect.poll(() => data.state(views.files).value).toBeNull();
+  expect(mounted()).toBeNull();
+  reset.resolve(files());
+  close();
+  data.stop();
+});
 const change = (cursor: number, changed: object): Answer => ({
   status: 200,
   body: { ok: true, cursor: `0.${cursor}.0`, changed },

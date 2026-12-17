@@ -724,6 +724,29 @@ it("opens a Collection's work links for its owner, and for a Member only once th
   };
   const people = { kind: "collection", datasetId: DATASET, tableId: PEOPLE };
   expect(await links()).toEqual({ [table]: people, [record]: people });
+  const widget = async () => {
+    const answer = await f.op("workReferences", { references: [record, table], canvas: true });
+    expect(answer.status).toBe(200);
+    const cards = PHONE_READS.workReferences.parse(answer.body.result).references;
+    expect(cards[record]).toBeNull();
+    return cards[table];
+  };
+  const shop = await widget();
+  expect(shop).toEqual({ ...people, name: "People" });
+  if (shop?.kind !== "collection") throw Error("Missing Shop list");
+  expect(await edit(f, { datasetId: shop.datasetId, tableId: shop.tableId })).toMatchObject(
+    ok({ saved: { version: 2 } }),
+  );
+  const fair = await widget();
+  if (fair?.kind !== "collection") throw Error("Missing Fair list");
+  const reopened = await f.op("collectionRecords", {
+    datasetId: fair.datasetId,
+    tableId: fair.tableId,
+    recordId: "r01",
+  });
+  expect(reopened.body.result).toMatchObject({
+    rows: [{ version: 2, values: { [NAME]: "Maya" } }],
+  });
   const ana = "ana:ana-phone:phone";
   expect(await links(ana)).toEqual({ [table]: null, [record]: null });
   const offered = new Set(
@@ -748,6 +771,7 @@ it("opens a Collection's work links for its owner, and for a Member only once th
   expect(await links(ana)).toEqual({ [table]: people, [record]: people });
   // A Collection whose file is gone opens for nobody.
   pushFile(f.storage, "dataset", collectionFile, null);
+  expect(await widget()).toBeNull();
   expect(await links()).toEqual({ [table]: null, [record]: null });
   expect(await links(ana)).toEqual({ [table]: null, [record]: null });
 });

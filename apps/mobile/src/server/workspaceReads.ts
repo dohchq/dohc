@@ -301,6 +301,7 @@ const missingChat = (result: unknown): MissingChat | null =>
 
 const GroupStream = z.object({
   kind: z.literal("stream"),
+  groupId: z.string(),
   name: z.string(),
   groupKind: ChatGroupKind,
   /** Oldest first. */
@@ -330,8 +331,11 @@ export function readStream(
       const answer = parse(PHONE_READS.chatStream, result);
       if (!answer?.ok) return answer?.refusal === "missing" ? { kind: "missing" } : null;
       const { group, items, readPosition } = answer.stream;
+      // The shared chat read also resolves names. Never put another Group above this one's composer.
+      if (group.id !== groupId) return { kind: "missing" };
       return {
         kind: "stream",
+        groupId: group.id,
         name: group.name,
         groupKind: group.kind,
         items: items.map(({ position, message, post }) => ({
@@ -674,6 +678,7 @@ export async function readWorkReferences(
   workspaceId: string,
   references: readonly string[],
   signal: AbortSignal,
+  purpose?: "canvas",
 ): Promise<Readonly<Record<string, WorkDestination>>> {
   return await client.send(
     "POST",
@@ -682,7 +687,7 @@ export async function readWorkReferences(
       const answer = okAnswer(body);
       return answer ? (parse(PHONE_READS.workReferences, answer.result)?.references ?? null) : null;
     },
-    { references },
+    { references, ...(purpose === "canvas" ? { canvas: true } : {}) },
     { signal },
   );
 }

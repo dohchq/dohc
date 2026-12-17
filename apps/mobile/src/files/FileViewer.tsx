@@ -48,6 +48,8 @@ export function FileViewerScreen() {
   const params = useLocalSearchParams<{
     path?: string | string[];
     workspace?: string | string[];
+    instance?: string;
+    objectId?: string;
     datasetId?: string;
     tableId?: string;
     recordId?: string;
@@ -64,7 +66,9 @@ export function FileViewerScreen() {
   const showToast = useShowToast();
   const workspaceId = data?.workspaceId ?? null;
   const expectedWorkspace = typeof params.workspace === "string" ? params.workspace : undefined;
-  const elsewhere = expectedWorkspace !== undefined && workspaceId !== expectedWorkspace;
+  const elsewhere =
+    (expectedWorkspace !== undefined && workspaceId !== expectedWorkspace) ||
+    (params.instance !== undefined && params.instance !== String(data?.instance));
   const attachment =
     params.datasetId && params.tableId && params.fieldId && params.fileId && params.recordId
       ? {
@@ -104,6 +108,7 @@ export function FileViewerScreen() {
             workspaceId,
             filePath,
             controller.signal,
+            params.objectId,
           );
           if (controller.signal.aborted || !signIn.isCurrent()) return;
           const cached = await writeCachedBinary(title, bytes);
@@ -145,6 +150,7 @@ export function FileViewerScreen() {
   }, [
     workspaceId,
     filePath,
+    params.objectId,
     attachment?.datasetId,
     attachment?.tableId,
     attachment?.recordId,
@@ -189,7 +195,7 @@ export function FileViewerScreen() {
   );
   const options = useMemo(
     () => ({
-      title,
+      title: elsewhere ? "" : title,
       headerTransparent: false,
       headerStyle: { backgroundColor: theme.bg },
       headerShadowVisible: false,
@@ -215,7 +221,7 @@ export function FileViewerScreen() {
             )
         : undefined,
     }),
-    [title, theme, loaded, actionLabel, openExternal],
+    [title, elsewhere, theme, loaded, actionLabel, openExternal],
   );
 
   if (elsewhere) {

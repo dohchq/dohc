@@ -1,8 +1,14 @@
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import type { WorkTarget } from "@dohc/workspace-engine-client/daemon";
-import { PHONE_WORK_REFERENCE_BATCH, phoneWire } from "@dohc/workspace-contracts/phone-reads";
+import {
+  PHONE_WORK_REFERENCE_BATCH,
+  phoneWire,
+  type WorkDestination,
+} from "@dohc/workspace-contracts/phone-reads";
 import { hiddenFile, threadShownByLog } from "./accountFeed";
 import { badRequest } from "./errors";
+import type { PhoneApps } from "./phoneApps";
+import type { PhoneCollections } from "./phoneCollections";
 import { hasDatasetAncestor } from "./phoneDocumentCollections";
 import { pathShown, type PhoneMember } from "./phoneMember";
 import type { SyncRelayStorage } from "./storage";
@@ -15,13 +21,18 @@ export const PHONE_WORK_REFERENCES = "workReferences";
 const REFERENCE = /^[A-Za-z0-9_-]{43}$/;
 const COLLECTION_FILE = "/collection.yaml";
 
-type Destination =
-  | { kind: "file" | "documentCollection"; path: string }
-  | { kind: "collection"; datasetId: string; tableId: string }
-  | { kind: "thread"; threadId: string; messageId?: string }
-  | { kind: "chat" };
+interface Reader {
+  workspaceId: string;
+  userId: string;
+  ownerPhone: boolean;
+  apps?: PhoneApps;
+  collections?: PhoneCollections;
+  member: PhoneMember | null;
+  args: unknown;
+  authorize(): Promise<void>;
+}
 
-function parseReferences(args: unknown): string[] {
+function parseReferences(args: unknown) {
   const fields = args !== null && typeof args === "object" && !Array.isArray(args) ? args : {};
   const references = (fields as { references?: unknown }).references;
   const count = Array.isArray(references) ? references.length : 0;
@@ -29,11 +40,12 @@ function parseReferences(args: unknown): string[] {
     throw badRequest(
       `Ask for 1 to ${PHONE_WORK_REFERENCE_BATCH} work references; this asked for ${count}.`,
     );
-  if (Object.keys(fields).length !== 1)
-    throw badRequest("A work references read takes only `references`.");
+  const canvas = "canvas" in fields && fields.canvas === true;
+  if (Object.keys(fields).length !== (canvas ? 2 : 1))
+    throw badRequest("A work references read takes only `references` and optional `canvas: true`.");
   if (!(references as unknown[]).every((each) => typeof each === "string" && REFERENCE.test(each)))
     throw badRequest("Each work reference is 43 letters, digits, `-` or `_`.");
-  return [...new Set(references as string[])];
+  return { references: [...new Set(references as string[])], canvas };
 }
 
 /** A path a phone read shows: never a secret, ignored or folder-marker file, and for a Member, only what they reach. */
@@ -41,20 +53,30 @@ const fileShown = (member: PhoneMember | null, path: string | null): path is str
   path !== null && !isFolderMarkerPath(path) && pathShown(member, path);
 
 /**
- * Where a reference the reader may read opens on the phone, or null where the phone can't open it for them: an app,
- * another version than main, a document Collection or chat for a Member, or anything their reach hides.
+ * Chat can link to a record's containing table. A canvas must resolve the placed source itself.
  */
 function destination(
   storage: StorageContext,
-  workspaceId: string,
-  member: PhoneMember | null,
+  input: Reader,
+  canvas: boolean,
   target: WorkTarget,
   path: string | null,
-): Destination | null {
+): WorkDestination {
+  const { workspaceId, member, userId } = input;
+  if (
+    canvas &&
+    (!input.ownerPhone || !["file", "app", "transactionalCollection"].includes(target.kind))
+  )
+    return null;
   switch (target.kind) {
     case "file":
     case "documentRecord":
-      return target.versionId === "main" && fileShown(member, path) ? { kind: "file", path } : null;
+      if (target.versionId !== "main" || !fileShown(member, path)) return null;
+      return {
+        kind: "file",
+        path,
+        ...(canvas && target.kind === "file" ? { objectId: target.objectId } : {}),
+      };
     case "documentCollection": {
       if (member !== null || target.versionId !== "main" || !fileShown(member, path)) return null;
       const folder = path.slice(0, -COLLECTION_FILE.length);
@@ -67,6 +89,11 @@ function destination(
     }
     case "transactionalCollection":
     case "transactionalRecord": {
+      if (canvas) {
+        const { datasetId, tableId } = target;
+        const name = input.collections?.canvasTable(userId, workspaceId, datasetId, tableId);
+        return name ? { kind: "collection", datasetId, tableId, name } : null;
+      }
       const paths = collectionFilePaths(storage, workspaceId, target.datasetId);
       return paths !== null &&
         paths.current !== null &&
@@ -87,8 +114,13 @@ function destination(
     // The phone opens no chat from a link yet, so a Member, whose reach hides some chats, learns nothing of one.
     case "chat":
       return member === null ? { kind: "chat" } : null;
-    case "app":
-      return null;
+    case "app": {
+      if (!canvas || target.versionId !== "main" || !fileShown(member, path)) return null;
+      const slash = path.lastIndexOf("/");
+      if (slash < 1 || !["app.publish.json", "index.html"].includes(path.slice(slash + 1)))
+        return null;
+      return input.apps?.canvasApp(userId, workspaceId, path.slice(0, slash)) ?? null;
+    }
   }
 }
 
@@ -97,17 +129,8 @@ function destination(
  * who joined it. The work-reference store authorizes each one as its other readers do, with a Member's own membership
  * grant only; then the phone's reach narrows it as every other phone read. Every refusal answers the same null.
  */
-export async function runPhoneWorkReferences(
-  storage: SyncRelayStorage,
-  input: {
-    workspaceId: string;
-    userId: string;
-    member: PhoneMember | null;
-    args: unknown;
-    authorize(): Promise<void>;
-  },
-) {
-  const references = parseReferences(input.args);
+export async function runPhoneWorkReferences(storage: SyncRelayStorage, input: Reader) {
+  const { references, canvas } = parseReferences(input.args);
   const context = storage as StorageContext;
   const found = await resolveWorkReferencesInWorkspace(context, {
     workspaceId: input.workspaceId,
@@ -121,10 +144,7 @@ export async function runPhoneWorkReferences(
   const answer = Object.fromEntries(
     references.map((reference) => {
       const read = found.get(reference);
-      return [
-        reference,
-        read ? destination(context, input.workspaceId, input.member, read.target, read.path) : null,
-      ];
+      return [reference, read ? destination(context, input, canvas, read.target, read.path) : null];
     }),
   );
   await input.authorize();
