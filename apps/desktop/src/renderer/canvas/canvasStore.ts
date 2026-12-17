@@ -44,11 +44,21 @@ export function newCanvas(title: string): Layout {
   });
 }
 
+// An agent placing widgets can replace the layout while dohc reads it, and the
+// new layout is there to read.
+const REPLACED_DURING_READ =
+  /changed while dohc was reading it|could not confirm this is the same file/;
+
 async function readLayout(workspaceId: string, id: string) {
-  const result = await bridge().readWorkspaceText({
-    workspaceId,
-    relativePath: marker(z.uuid().parse(id)),
-  });
+  const relativePath = marker(z.uuid().parse(id));
+  let result;
+  for (let attempt = 1; !result; attempt += 1) {
+    try {
+      result = await bridge().readWorkspaceText({ workspaceId, relativePath });
+    } catch (error) {
+      if (attempt === 3 || !REPLACED_DURING_READ.test(String(error))) throw error;
+    }
+  }
   try {
     if (result.truncated) throw Error("This canvas is too large to open.");
     const layout = Layout.parse(JSON.parse(result.text));
