@@ -56,10 +56,10 @@ it("applies settings beside one unknown key and names it in one file notice", as
   expect(settingsFileNotice(".dohc/local/settings.local.json", read)).toBe(
     "dohc ignored sites.futurePreview in .dohc/local/settings.local.json because dohc does not recognize that setting. The other settings apply.",
   );
-  await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: false } });
+  await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: true } });
   expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
     sites: raw.sites,
-    privacy: { confirmExternalLinks: false },
+    privacy: { confirmExternalLinks: true },
   });
 });
 // A seam on the one open each settings read makes: `stat` changes what that

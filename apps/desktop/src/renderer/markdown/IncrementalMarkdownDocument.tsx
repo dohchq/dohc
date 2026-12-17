@@ -203,6 +203,8 @@ const OpenWorkspaceLink = createContext<
   RefObject<((target: WorkspaceLinkTarget) => void) | undefined>
 >({ current: undefined });
 
+const ForceExternalLinkConfirm = createContext(false);
+
 const ReadOnlyImageContext = createContext<ImageSrcContext | null>(null);
 
 function resolveReadOnlyImageSrc(imageContext: ImageSrcContext, raw: string): string {
@@ -228,12 +230,19 @@ function ReadOnlyImage({ src, alt, title, ...rest }: React.ImgHTMLAttributes<HTM
 
 function ReadOnlyLink({ children, href }: { children?: ReactNode; href?: string }) {
   const openWorkspaceLink = useContext(OpenWorkspaceLink);
+  const forceConfirm = useContext(ForceExternalLinkConfirm);
   if (!href) {
     return <span className="text-accent underline">{children}</span>;
   }
   const activate = (
     event: React.MouseEvent<HTMLAnchorElement> | React.KeyboardEvent<HTMLAnchorElement>,
-  ) => activateLinkHref(href, event, (target) => openWorkspaceLink.current?.(target));
+  ) =>
+    activateLinkHref(
+      href,
+      event,
+      (target) => openWorkspaceLink.current?.(target),
+      forceConfirm ? { forceConfirm: true } : undefined,
+    );
   return (
     <a
       href={href}
@@ -300,6 +309,7 @@ export function IncrementalMarkdownDocument(props: {
   imageContext?: ImageSrcContext;
   workspaceId?: string;
   documentKey?: string;
+  receivedShare?: boolean;
 }) {
   const onOpenWorkspaceLinkRef = useRef(props.onOpenWorkspaceLink);
   onOpenWorkspaceLinkRef.current = props.onOpenWorkspaceLink;
@@ -350,15 +360,17 @@ export function IncrementalMarkdownDocument(props: {
 
   return (
     <ReadOnlyImageContext.Provider value={props.imageContext ?? null}>
-      <OpenWorkspaceLink.Provider value={onOpenWorkspaceLinkRef}>
-        <MarkdownVisualContext.Provider value={visualScope}>
-          {chunks.slice(0, visibleCount).map((chunk, i) => (
-            // Chunks are content-stable for a given body; index keys are correct
-            // because a body change rebuilds the whole list.
-            <MarkdownChunk key={i} source={chunk} components={props.components} />
-          ))}
-        </MarkdownVisualContext.Provider>
-      </OpenWorkspaceLink.Provider>
+      <ForceExternalLinkConfirm.Provider value={Boolean(props.receivedShare)}>
+        <OpenWorkspaceLink.Provider value={onOpenWorkspaceLinkRef}>
+          <MarkdownVisualContext.Provider value={visualScope}>
+            {chunks.slice(0, visibleCount).map((chunk, i) => (
+              // Chunks are content-stable for a given body; index keys are correct
+              // because a body change rebuilds the whole list.
+              <MarkdownChunk key={i} source={chunk} components={props.components} />
+            ))}
+          </MarkdownVisualContext.Provider>
+        </OpenWorkspaceLink.Provider>
+      </ForceExternalLinkConfirm.Provider>
     </ReadOnlyImageContext.Provider>
   );
 }
@@ -369,6 +381,7 @@ export type MarkdownReadViewProps = {
   imageContext?: ImageSrcContext;
   workspaceId?: string;
   documentKey?: string;
+  receivedShare?: boolean;
   onRendered?: () => void;
 };
 
@@ -387,6 +400,7 @@ export default function MarkdownReadView(props: MarkdownReadViewProps) {
       imageContext={props.imageContext}
       workspaceId={props.workspaceId}
       documentKey={props.documentKey}
+      receivedShare={props.receivedShare}
     />
   );
 }

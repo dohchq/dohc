@@ -1,5 +1,5 @@
 import { bridge } from "./bridge";
-import { confirmExternalOpen } from "./ExternalLinkConfirm";
+import { confirmExternalOpen, type ExternalLinkOpenOptions } from "./ExternalLinkConfirm";
 import { openWorkLinkInDohc } from "./workLinkOpener";
 
 const ALLOWED_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
@@ -48,10 +48,13 @@ export function normalizeLinkUrl(raw: string): string | null {
  *
  *  Every renderer surface that leaves dohc goes through here, so this is also
  *  where the workspace's privacy.confirmExternalLinks setting is honored. */
-export async function openLinkExternally(rawUrl: string): Promise<void> {
+export async function openLinkExternally(
+  rawUrl: string,
+  options?: ExternalLinkOpenOptions,
+): Promise<void> {
   const normalized = normalizeLinkUrl(rawUrl);
   if (!normalized) return;
-  if (!(await confirmExternalOpen(normalized))) return;
+  if (!(await confirmExternalOpen(normalized, options))) return;
   try {
     await bridge().openExternalUrl({ url: normalized });
   } catch (error) {
@@ -62,11 +65,11 @@ export async function openLinkExternally(rawUrl: string): Promise<void> {
 /** Opens a link from a chat or a document. A work link to a message in one
  *  of this computer's workspaces opens there; any other link leaves dohc
  *  through openLinkExternally. */
-export async function openLink(rawUrl: string): Promise<void> {
+export async function openLink(rawUrl: string, options?: ExternalLinkOpenOptions): Promise<void> {
   const normalized = normalizeLinkUrl(rawUrl);
   if (!normalized) return;
   if (await openWorkLinkInDohc(normalized)) return;
-  await openLinkExternally(normalized);
+  await openLinkExternally(normalized, options);
 }
 
 function percentByteAt(value: string, index: number): number | null {
@@ -196,11 +199,12 @@ export function activateLinkHref(
   href: string,
   event: LinkEvent,
   openWorkspaceLink?: (target: WorkspaceLinkTarget) => void,
+  options?: ExternalLinkOpenOptions,
 ): boolean {
   event.preventDefault();
   if (event.detail > 1 || event.repeat) return true;
   const target = parseLinkHref(href);
-  if (target.kind === "external") void openLink(target.href);
+  if (target.kind === "external") void openLink(target.href, options);
   if (target.kind === "workspace") openWorkspaceLink?.(target.target);
   return true;
 }

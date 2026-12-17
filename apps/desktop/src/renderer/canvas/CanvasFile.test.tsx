@@ -110,6 +110,57 @@ it("classifies standalone private HTML as known and app-folder HTML as inAppFold
   expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("known");
 });
 
+it("keeps app-folder HTML classified as inAppFolder while revalidating after a file revision bump", async () => {
+  let resolveSecond!: (value: { sites: Array<{ root: string; title: string }> }) => void;
+  const listSites = vi
+    .fn()
+    .mockResolvedValueOnce({ sites: [{ root: "apps/shop", title: "Shop" }] })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        }),
+    );
+  vi.stubGlobal("dohcDesktop", { listSites });
+  const ctx = context();
+  const view = render(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile ctx={ctx} path="apps/shop/index.html" revision={1} />
+    </WorkspaceSessionProvider>,
+  );
+  await waitFor(() => expect(screen.getByRole("button").getAttribute("data-in-app")).toBe("true"));
+  expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("known");
+
+  view.rerender(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile ctx={ctx} path="apps/shop/index.html" revision={2} />
+    </WorkspaceSessionProvider>,
+  );
+  // While the refreshed listSites call is in flight, previous classification stays intact.
+  await waitFor(() => expect(listSites).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("button").getAttribute("data-in-app")).toBe("true");
+  expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("known");
+
+  resolveSecond({ sites: [{ root: "apps/shop", title: "Shop" }] });
+  await waitFor(() => expect(screen.getByRole("button").getAttribute("data-in-app")).toBe("true"));
+});
+
+it("classifies workspace-root app HTML (site.root === '.') as inAppFolder", async () => {
+  vi.stubGlobal("dohcDesktop", {
+    listSites: vi.fn(async () => ({ sites: [{ root: ".", title: "Root App" }] })),
+  });
+  const ctx = context();
+  render(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile ctx={ctx} path="pages/detail.html" revision={1} />
+    </WorkspaceSessionProvider>,
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("known"),
+  );
+  expect(screen.getByRole("button").getAttribute("data-in-app")).toBe("true");
+});
+
 it("falls back to unknown appLookup when HTML site discovery fails", async () => {
   vi.stubGlobal("dohcDesktop", {
     listSites: vi.fn(async () => {

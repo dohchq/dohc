@@ -64,18 +64,31 @@ function WorkspaceLinksSettings({
     key: `workspace-settings:${workspaceId}`,
     load: () => bridge().getWorkspaceSettings({ workspaceId }),
   });
-  const [saved, setSaved] = useState<{ workspaceId: string; confirm: boolean } | null>(null);
+  const [pending, setPending] = useState<{ workspaceId: string; confirm: boolean } | null>(null);
+  const [confirmed, setConfirmed] = useState<{
+    workspaceId: string;
+    confirm: boolean;
+    queryValue: typeof query.value;
+  } | null>(null);
   const requests = useRequestSequence([workspaceId]);
   const fallback = WORKSPACE_SETTINGS_DEFAULTS.privacy.confirmExternalLinks;
-  const current =
-    saved?.workspaceId === workspaceId
-      ? saved.confirm
-      : (query.value?.settings.privacy.confirmExternalLinks ?? fallback);
+  const recovered = query.value?.source === "recovered";
+  const unreadable = recovered || query.error !== null;
+  const loaded = query.value?.settings.privacy.confirmExternalLinks;
+  const confirmedValue =
+    confirmed?.workspaceId === workspaceId && confirmed.queryValue === query.value
+      ? confirmed.confirm
+      : undefined;
+  const effective = unreadable
+    ? true
+    : pending?.workspaceId === workspaceId
+      ? pending.confirm
+      : (confirmedValue ?? loaded ?? fallback);
 
   const save = async (confirmExternalLinks: boolean) => {
     const token = requests.next();
-    const previous = current;
-    setSaved({ workspaceId, confirm: confirmExternalLinks });
+    const queryValue = query.value;
+    setPending({ workspaceId, confirm: confirmExternalLinks });
     try {
       const result = await bridge().setWorkspaceSettings({
         workspaceId,
@@ -83,29 +96,40 @@ function WorkspaceLinksSettings({
       });
       if (!requests.isCurrent(token)) return;
       if (result.refusal) {
-        setSaved({ workspaceId, confirm: previous });
+        setPending(null);
         return onError(result.refusal);
       }
-      setSaved({ workspaceId, confirm: result.settings.privacy.confirmExternalLinks });
+      setConfirmed({
+        workspaceId,
+        confirm: result.settings.privacy.confirmExternalLinks,
+        queryValue,
+      });
+      setPending(null);
+      void query.retry();
     } catch (error) {
       if (!requests.isCurrent(token)) return;
-      setSaved({ workspaceId, confirm: previous });
+      setPending(null);
       onError("dohc could not save your link setting.", error, () => save(confirmExternalLinks));
     }
   };
 
+  const description = unreadable
+    ? (query.value?.warning ??
+      "dohc could not read this workspace’s link setting, so links will ask before opening until the file can be read.")
+    : "Show a confirmation prompt before opening a web or email link outside dohc in this workspace.";
+
   return (
     <SettingRow
       title="Ask before opening external links"
-      description="Show a confirmation prompt before opening a web or email link outside dohc in this workspace."
-      modified={current !== fallback}
+      description={description}
+      modified={!unreadable && effective !== fallback}
       onReset={() => void save(fallback)}
       testId="settings-row-confirm-external-links"
     >
       <SwitchControl
         label="Ask before opening external links"
-        checked={current}
-        disabled={query.value === undefined && !query.error}
+        checked={effective}
+        disabled={query.value === undefined || unreadable}
         onChange={(checked) => void save(checked)}
       />
     </SettingRow>

@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { useEffect, useRef, type ComponentProps } from "react";
 import { bridge } from "../bridge";
 import { FileInspector } from "../FileInspector";
 import { isHtmlPath } from "../path";
@@ -12,13 +12,25 @@ type CanvasFileInspectorProps = Omit<
 
 function HtmlCanvasFileInspector({ siteRevision = 0, ...props }: CanvasFileInspectorProps) {
   const sites = useWorkspaceQuery(useWorkspaceSession(), {
-    key: `html-app-sites:${props.workspaceId}:${siteRevision}`,
+    key: `html-app-sites:${props.workspaceId}`,
     load: () => bridge().listSites({ workspaceId: props.workspaceId }),
   });
+  const lastRevision = useRef(siteRevision);
+  useEffect(() => {
+    if (lastRevision.current === siteRevision) return;
+    lastRevision.current = siteRevision;
+    // retry() revalidates without clearing sites.value, so an open app-folder
+    // HTML file never flashes from Source into an auto-running preview.
+    void sites.retry();
+  }, [siteRevision, sites.retry]);
   const appLookup = sites.value ? "known" : sites.error ? "unknown" : "pending";
   const inAppFolder = Boolean(
     sites.value?.sites.some(
-      (site) => props.path === site.root || props.path.startsWith(`${site.root}/`),
+      (site) =>
+        site.root === "." ||
+        site.root === "" ||
+        props.path === site.root ||
+        props.path.startsWith(`${site.root}/`),
     ),
   );
   return <FileInspector {...props} appLookup={appLookup} inAppFolder={inAppFolder} />;

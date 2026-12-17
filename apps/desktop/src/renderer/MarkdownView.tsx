@@ -907,11 +907,19 @@ export function MarkdownView(props: {
         body={markdownEditorBody(savedBody)}
         resetKey={`${props.workspaceId}:${props.path}:${props.reopenKey}`}
         imageContext={{ workspaceId: props.workspaceId, docPath: props.path }}
+        receivedShare={props.receivedShare}
         onOpenWorkspaceLink={(target) => openWorkspaceLinkRef.current(target)}
         onRendered={onMarkdownRendered}
       />
     ),
-    [onMarkdownRendered, props.path, props.reopenKey, props.workspaceId, savedBody],
+    [
+      onMarkdownRendered,
+      props.path,
+      props.receivedShare,
+      props.reopenKey,
+      props.workspaceId,
+      savedBody,
+    ],
   );
   const openThisNote = props.onOpenPath ? () => props.onOpenPath?.(props.path) : undefined;
   const onShareCurrentPath = props.onSharePath ? () => props.onSharePath?.(props.path) : undefined;

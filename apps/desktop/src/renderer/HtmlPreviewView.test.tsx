@@ -153,4 +153,23 @@ describe("an HTML file's Preview and Source", () => {
     await screen.findByTitle("detail.html");
     expect(openedHtml()).toEqual([PAGE]);
   });
+
+  it("never auto-runs when appLookup returns to pending after initial decision", async () => {
+    const view = render(
+      <FileInspector workspaceId="ws-1" path="demo/pages/detail.html" inAppFolder />,
+    );
+    await waitFor(() => expect(editorHost().querySelector(".cm-content")).not.toBeNull());
+    expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
+
+    view.rerender(
+      <FileInspector
+        workspaceId="ws-1"
+        path="demo/pages/detail.html"
+        appLookup="pending"
+        inAppFolder={false}
+      />,
+    );
+    await screen.findByRole("button", { name: "Run preview" });
+    expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
+  });
 });

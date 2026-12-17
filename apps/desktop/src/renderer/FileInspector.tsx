@@ -1197,6 +1197,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
           workspaceId={props.workspaceId}
           path={props.path}
           readOnly={readOnly}
+          receivedShare={receivedShare}
           autoFocus={props.autoFocus}
           truncated={truncated}
           reopenKey={engineVersionKey}

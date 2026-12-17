@@ -100,7 +100,7 @@ export function HtmlPreviewView(
               workspaceId={text.workspaceId}
               title={fileDisplayName(text.path)}
               mode="full"
-              autoRun={!receivedShare && appLookup !== "unknown"}
+              autoRun={!receivedShare && appLookup === "known"}
               onOpenExternally={onOpenExternally}
             />
           ) : null

@@ -29,6 +29,7 @@ import { useColorScheme } from "./useColorScheme";
 export type ExcalidrawCanvasProps = {
   document: ExcalidrawDocument;
   readOnly: boolean;
+  receivedShare?: boolean;
   autoFocus?: boolean;
   onChange?: (serialized: string) => void;
   sceneDoc?: Y.Doc;
@@ -283,7 +284,10 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
           // Excalidraw otherwise calls window.open, which the desktop shell
           // denies. Keep navigation inside dohc's audited URL bridge.
           event.preventDefault();
-          void openLinkExternally(element.link);
+          void openLinkExternally(
+            element.link,
+            props.receivedShare ? { forceConfirm: true } : undefined,
+          );
         }}
         UIOptions={{
           canvasActions: {

@@ -163,4 +163,51 @@ describe("ExternalLinkConfirm", () => {
 
     expect(openExternalUrl).not.toHaveBeenCalled();
   });
+
+  it("forceConfirm prompts even when workspace settings allow direct open and omits Settings hint", async () => {
+    const { openExternalUrl, getWorkspaceSettings } = mockBridge(false);
+    render(<ExternalLinkConfirm workspaceId="w1" />);
+
+    const opening = openLinkExternally("https://example.com/from-share", { forceConfirm: true });
+    await flush();
+
+    expect(getWorkspaceSettings).not.toHaveBeenCalled();
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    const dialog = screen.getByTestId("external-link-confirm");
+    expect(dialog.textContent).not.toContain("Settings");
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("external-link-confirm-cancel"));
+      await opening;
+    });
+    expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it("a late settings read resolving after unmount never opens the link or prompts", async () => {
+    let resolveSettings!: (value: {
+      source: "stored";
+      settings: { privacy: { confirmExternalLinks: boolean } };
+    }) => void;
+    const openExternalUrl = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(bridge).mockReturnValue({
+      getWorkspaceSettings: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveSettings = resolve;
+          }),
+      ),
+      openExternalUrl,
+    } as unknown as ReturnType<typeof bridge>);
+
+    const view = render(<ExternalLinkConfirm workspaceId="w1" />);
+    const opening = openLinkExternally("https://example.com/late");
+    view.unmount();
+
+    await act(async () => {
+      resolveSettings({ source: "stored", settings: { privacy: { confirmExternalLinks: false } } });
+      await opening;
+    });
+
+    expect(openExternalUrl).not.toHaveBeenCalled();
+  });
 });
