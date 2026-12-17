@@ -1,5 +1,6 @@
 import {
   canvasFolder,
+  createdRoomId,
   marker,
   type Layout,
   type KnownCard,
@@ -18,6 +19,7 @@ import {
 } from "../../server/workspaceData";
 import { FEED_HOLD_MS } from "../../server/workspaceReads";
 import { roomBinding } from "../overview";
+import { canvasCreation } from "./create";
 import { connectedCanvases, shownCards } from "./model";
 
 const id = crypto.randomUUID();
@@ -270,30 +272,43 @@ const change = (cursor: number, changed: object): Answer => ({
   body: { ok: true, cursor: `0.${cursor}.0`, changed },
 });
 
-it("recovers on retry without waiting for a change in an idle home", async () => {
-  const { open, server } = fixture();
-  let waits = 0;
-  const held = deferred<void>();
-  const { model, data, rows } = open("owner", async () => {
-    if (++waits === FEED_FAILURES_SHOWN) await held.promise;
-  });
-  await expect.poll(() => rows()[0]?.status).toBe("ready");
-  server.on("GET", feedPath(1), { status: 503 });
-  data.resume();
-  await expect.poll(() => model.snapshot().status).toBe("error");
-  server.on("GET", feedPath(1), () => deferred<Answer>().promise);
-  server.on("GET", prefix + "changes?since=0.1.0&hold=0", change(1, {}));
-  await model.refresh();
-  await expect.poll(() => rows()[0]?.status).toBe("ready");
-  expect(
-    server
-      .paths()
-      .filter((path) => path.startsWith("GET "))
-      .slice(-2),
-  ).toEqual(["GET " + prefix + "changes?since=0.1.0&hold=0", "GET " + feedPath(1)]);
-  data.stop();
-  held.resolve();
-});
+it.each(["refresh", "create"])(
+  "recovers on %s without waiting for a change in an idle home",
+  async (action) => {
+    const { open, server, signIn } = fixture();
+    let waits = 0;
+    const held = deferred<void>();
+    const { model, data, rows } = open("owner", async () => {
+      if (++waits === FEED_FAILURES_SHOWN) await held.promise;
+    });
+    await expect.poll(() => rows()[0]?.status).toBe("ready");
+    server.on("GET", feedPath(1), { status: 503 });
+    data.resume();
+    await expect.poll(() => model.snapshot().status).toBe("error");
+    server.on("GET", feedPath(1), () => deferred<Answer>().promise);
+    server.on("GET", prefix + "changes?since=0.1.0&hold=0", change(1, {}));
+    if (action === "create") {
+      const roomId = createdRoomId(id);
+      server.on("POST", prefix + "createCanvas", op({ ok: true, path, objectId: "a" }));
+      server.on("POST", prefix + "groupsFull", chats({ ...group, channelWireId: roomId }));
+      server.on("POST", prefix + "readText", read({ ...layout, roomId }));
+      expect(await canvasCreation(data, signIn, { requestId: id, title: layout.title })()).toBe(
+        "ready",
+      );
+    } else {
+      await model.refresh();
+    }
+    await expect.poll(() => rows()[0]?.status).toBe("ready");
+    expect(
+      server
+        .paths()
+        .filter((path) => path.startsWith("GET "))
+        .slice(-2),
+    ).toEqual(["GET " + prefix + "changes?since=0.1.0&hold=0", "GET " + feedPath(1)]);
+    data.stop();
+    held.resolve();
+  },
+);
 
 it("withholds a changing marker until the last feed read while a sibling Room stays usable", async () => {
   const { open, server } = fixture();
@@ -433,4 +448,52 @@ it("shows every known placement and leaves future cards opaque", async () => {
   await expect.poll(() => rows()[0]).toMatchObject({ status: "ready", layout: newer });
   const ready = rows()[0]!;
   expect(ready.status === "ready" && shownCards(ready.layout)).toEqual([...layout.cards, browser]);
+});
+
+it("retries the same intent after losing a reply, then only rereads until the exact marker and Room arrive", async () => {
+  const { server, open, signIn } = fixture();
+  const { data, close, rows } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const args = { title: "Fair", requestId: id };
+  const create = canvasCreation(data, signIn, args);
+  const route = prefix + "createCanvas";
+  server.on("POST", route, "offline", op({ ok: true, path, objectId: "b" }));
+  expect(await create()).toBe("failed");
+  expect(await create()).toBe("waiting");
+  server.on("POST", prefix + "listFiles", files("b"));
+  server.on(
+    "POST",
+    prefix + "groupsFull",
+    chats(),
+    chats(group),
+    chats({ ...group, channelWireId: createdRoomId(id) }),
+  );
+  expect(await create()).toBe("waiting");
+  expect(await create()).toBe("waiting");
+  server.on("POST", prefix + "readText", read({ ...layout, roomId: createdRoomId(id) }));
+  expect(await create()).toBe("ready");
+  expect(server.calls.filter((c) => c.path === route).map((c) => c.body)).toEqual([args, args]);
+  close();
+  data.stop();
+});
+
+it("does not create in a joined workspace or follow a reply into another home", async () => {
+  const { server, open, signIn, current } = fixture();
+  const member = open("member");
+  const args = { title: "Fair", requestId: id };
+  const route = prefix + "createCanvas";
+  expect(await canvasCreation(member.data, signIn, args)()).toBe("closed");
+  expect(server.calls.some((c) => c.path === route)).toBe(false);
+  member.close();
+  member.data.stop();
+  const { data, close } = open();
+  const reply = deferred<Answer>();
+  server.on("POST", route, () => reply.promise);
+  const creating = canvasCreation(data, signIn, args)();
+  await expect.poll(() => server.calls.some((c) => c.path === route)).toBe(true);
+  current.mockReturnValue(false);
+  reply.resolve(op({ ok: true, path, objectId: "a" }));
+  expect(await creating).toBe("closed");
+  close();
+  data.stop();
 });

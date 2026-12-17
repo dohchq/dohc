@@ -7,6 +7,7 @@ import {
   MAX_VERSIONED_BINARY_FILE_BYTES,
   OPERATION_ID_PREFIX,
 } from "@dohc/workspace-contracts/engine";
+import { CanvasFolder, CreateCanvas, marker } from "@dohc/workspace-contracts/canvas";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
   workspaceDestinationError,
@@ -26,6 +27,7 @@ import { badRequest, RelayError, relayError } from "./errors";
 import { liveEditors } from "./liveEditors";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { untilAborted } from "./namedLiveFrameHost";
+import { createPhoneCanvas } from "./phoneCanvases";
 import { observeRelayWrites } from "./relayWriteChanges";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
@@ -37,12 +39,14 @@ import {
 } from "./storage/serviceHostEnrollment";
 
 export type AccountFileWriteOperation =
+  | "createCanvas"
   | "createPage"
   | "uploadFile"
   | "renameFile"
   | "deleteFile"
   | "restoreDeletedFile";
 export const isAccountFileWriteOperation = (name: string): name is AccountFileWriteOperation =>
+  name === "createCanvas" ||
   name === "createPage" ||
   name === "uploadFile" ||
   name === "renameFile" ||
@@ -267,6 +271,7 @@ export function validateBinaryUploadPath(value: unknown): string {
     classifyEngineFilePath(path).kind !== "tracked" ||
     workspaceDestinationError(path, "win32") !== null ||
     /\.(md|markdown|excalidraw)$/i.test(base) ||
+    (base === "canvas.dohc.json" && CanvasFolder.safeParse(parentDir(path)).success) ||
     RESERVED_UPLOAD_BASENAMES.has(base)
   )
     throw badRequest("This path cannot be uploaded here.");
@@ -294,6 +299,11 @@ function parseUploadBytes(value: unknown): Uint8Array {
 }
 
 export function parseAccountFileWrite(operation: AccountFileWriteOperation, args: unknown) {
+  if (operation === "createCanvas") {
+    const result = CreateCanvas.safeParse(args);
+    if (!result.success) throw badRequest("A canvas needs a name and a creation ID.");
+    return { operation, ...result.data, path: marker(result.data.requestId) } as const;
+  }
   if (operation === "createPage") {
     const body = parseFields(args, ["path", "requestId"]);
     const { path } = validateAllowedFileWritePath(body.path, {
@@ -554,6 +564,21 @@ export async function runAccountFileWrite(
       await replica.sync(signal);
       await authorize();
       const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
+
+      if (parsed.operation === "createCanvas") {
+        await files.ensureMainVersion({ workspaceId });
+        await assertOutsideCollection(files, workspaceId, parsed.path);
+        const created = await createPhoneCanvas(
+          replica,
+          files,
+          deps.storage,
+          parsed,
+          authorize,
+          signal,
+        );
+        if (!created) return refuse("path-exists", "This folder is already in use.");
+        return await complete(created);
+      }
 
       if (parsed.operation === "createPage") {
         await files.ensureMainVersion({ workspaceId });

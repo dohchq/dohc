@@ -54,6 +54,34 @@ const postOp = (
   });
 
 describe("owner file write path allowlist & argument validation", () => {
+  it("only accepts a new canvas name and UUID, and reserves the layout against uploads", () => {
+    const requestId = "0715ae67-adaa-4454-bcbf-a1e7112d65b2";
+    const args = { title: "  Plan  ", requestId };
+    expect(parseAccountFileWrite("createCanvas", args)).toMatchObject({ title: "Plan", requestId });
+    const title = "a".repeat(62) + "🎨";
+    expect(parseAccountFileWrite("createCanvas", { requestId, title })).toMatchObject({ title });
+    for (const extra of [
+      { title: ("a".repeat(63) + "🎨").slice(0, 64) },
+      { title: "\udc00" },
+      { title: "" },
+      { title: "x".repeat(65) },
+      { title: "trip\nnotes" },
+      { requestId: "../trip" },
+      { roomId: "known" },
+      { path: "trip" },
+      { cards: [] },
+    ]) {
+      expect(() => parseAccountFileWrite("createCanvas", { ...args, ...extra })).toThrow();
+    }
+    expect(() =>
+      parseAccountFileWrite("uploadFile", {
+        path: `canvas-${requestId}/CANVAS.dohc.json`,
+        requestId,
+        bytesBase64: "e30=",
+      }),
+    ).toThrow();
+  });
+
   it("refuses system, collection, hidden, traversal, marker, non-page/sketch, cross-kind, and cross-folder paths", () => {
     const blocked = [
       "collection.yaml",
@@ -754,6 +782,17 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
             path: "docs/member.png",
             requestId: "req-mem",
             bytesBase64: Buffer.from(pngBytes).toString("base64"),
+          }),
+        )
+      ).status,
+    ).toBe(404);
+
+    expect(
+      (
+        await h(
+          postOp("trip", "createCanvas", "ben", {
+            requestId: crypto.randomUUID(),
+            title: "Plans",
           }),
         )
       ).status,

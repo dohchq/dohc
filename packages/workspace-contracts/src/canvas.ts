@@ -155,6 +155,33 @@ export const Layout = z.strictObject({
 });
 export type Layout = z.infer<typeof Layout>;
 
+export const print = (layout: Layout) => JSON.stringify(Layout.parse(layout), null, 2) + "\n";
+
+export function newCanvas(title: string, id: string = crypto.randomUUID()): Layout {
+  return Layout.parse({
+    version: 1,
+    id,
+    title,
+    roomId: null,
+    channelName: title.trim() + " " + id.slice(0, 12),
+    cards: [],
+  });
+}
+
+export const roomSize = [434, 610] as const;
+
+/** Only for a fresh phone creation. Read existing Room IDs from the layout. */
+export const createdRoomId = (requestId: string) => "channel-" + requestId;
+
+export const CreateCanvas = z.strictObject({
+  requestId: z.uuidv4().lowercase(),
+  title: Layout.shape.title
+    .normalize()
+    .max(64)
+    .refine((value) => !/[\p{Cc}\p{Cs}]/u.test(value)),
+});
+export type CreateCanvas = z.infer<typeof CreateCanvas>;
+
 export const CanvasFolder = z.string().regex(/^canvas-[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu);
 
 // What an owner's agent reads when listing canvases in a home.

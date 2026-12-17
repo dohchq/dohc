@@ -32,17 +32,7 @@ export function markerId(path: string) {
 }
 const identity = (channel: ChatChannelRecord) => channel.wireId ?? channel.id;
 
-export function newCanvas(title: string): Layout {
-  const id = crypto.randomUUID();
-  return Layout.parse({
-    version: 1,
-    id,
-    title,
-    roomId: null,
-    channelName: title.trim() + " " + id.slice(0, 12),
-    cards: [],
-  });
-}
+export { newCanvas } from "@dohc/workspace-contracts/canvas";
 
 // An agent placing widgets can replace the layout while dohc reads it, and the
 // new layout is there to read.
