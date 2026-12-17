@@ -228,6 +228,7 @@ export type ReportShellFailure = (failure: {
   action?: ShellError["action"];
   target?: NoticeTarget;
   identity?: string;
+  details?: ReadonlyArray<ErrorDetailField>;
 }) => void;
 export const ShellErrorReporter = createContext<ReportShellFailure | null>(null);
 // Takes back the row of one identity, once what it named has worked.

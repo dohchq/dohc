@@ -17,6 +17,9 @@ import {
   type TempWorkspace,
   openSettings,
   openChatsView,
+  openCanvasSettings,
+  closeSettingsIfOpen,
+  createCanvas,
 } from "./helpers/workspace";
 
 const REPORT = "done: checked the exports";
@@ -1040,8 +1043,10 @@ test("failed agent checks stay readable above Settings and remain in Notices", a
     desktop = await launchDesktopApp({ workspace: temp, env: await installFakeAgentTools(temp) });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
-    await openSettings(page);
-    await page.getByTestId(settingsNavPin("agents")).click();
+    // Agents live on a canvas.
+    await createCanvas(page);
+    await (await openCanvasSettings(page)).getByRole("button", { name: "Agents" }).click();
+    const settings = page.getByRole("dialog", { name: "Agents", exact: true });
     await page.getByTestId("agent-row").click();
     await page.getByTestId("agent-check").click();
     await expect(page.getByTestId("agent-check-state")).toContainText("Did not reply");
@@ -1049,7 +1054,6 @@ test("failed agent checks stay readable above Settings and remain in Notices", a
     const reason = "The agent exited before replying to the test.";
     const toast = page.getByTestId("workspace-shell-error");
     await expect(toast).toContainText(message);
-    const settings = page.getByTestId(desktopPins.settingsDialog);
     for (const theme of ["light", "dark"]) {
       await page.evaluate(
         (value) => document.documentElement.setAttribute("data-theme", value),
@@ -1086,8 +1090,10 @@ test("failed agent checks stay readable above Settings and remain in Notices", a
     await page.getByRole("button", { name: "Dismiss workspace error" }).click();
     await expect(toast).toHaveCount(0);
     await expect(settings).toBeVisible();
-    await page.getByRole("button", { name: "Close settings" }).click();
+    // Close on the Agents page goes back to Settings, which closes in turn.
+    await settings.getByRole("button", { name: "Close", exact: true }).click();
     await expect(settings).toHaveCount(0);
+    await closeSettingsIfOpen(page);
     await page.getByTestId("notice-center-toggle").click();
     await expect(page.getByTestId("notice-center")).toContainText(message);
   } finally {

@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { bridge } from "../bridge";
+import type { ErrorDetailField } from "../shell/copyDetails";
 import { AgentsMcpSettings } from "../settings/AgentsMcpSettings";
 import type { CanvasContext } from "./types";
 
@@ -16,9 +17,16 @@ export function CanvasAgents({
     () => onCancelAdd && { add: true as const, onCancelFromRoom: onCancelAdd },
   );
   const { workspaceId, settings, report, notice } = ctx;
+  // A failed check names its cause and log in the details; they say why.
   const onError = useCallback(
-    (message: string, cause?: unknown, retry?: () => Promise<void>) => {
-      report(message, cause, retry);
+    (
+      message: string,
+      cause?: unknown,
+      retry?: () => Promise<void>,
+      details?: ReadonlyArray<ErrorDetailField>,
+      identity?: string,
+    ) => {
+      report(message, cause, retry, identity, details);
     },
     [report],
   );

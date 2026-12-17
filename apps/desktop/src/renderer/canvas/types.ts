@@ -5,16 +5,19 @@ import type {
 } from "../../ipc/bridgeContract";
 
 import type { CanvasView, Point, Source } from "../../canvasLayout";
+import type { ErrorDetailField } from "../shell/copyDetails";
 import type { TypeAheadHold } from "./typeAhead";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 export type { Placement } from "../../canvasPlacement";
 export type Camera = Point & { zoom: number };
 // `identity` names a lasting problem, so its row can be taken back once it's fixed.
+// `details` go into Copy details, such as the cause a check reported and its log.
 export type Report = (
   message: string,
   cause?: unknown,
   retry?: (() => void) | null,
   identity?: string,
+  details?: ReadonlyArray<ErrorDetailField>,
 ) => void;
 export interface CanvasContext {
   changeView?(id: string, view: CanvasView): void;
