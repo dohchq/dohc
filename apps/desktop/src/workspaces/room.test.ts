@@ -247,6 +247,7 @@ describe("what a Room run is told", () => {
   it("names the MCP tools to a tool profile's run and the CLI to a person's command", () => {
     const mcp = roomRunInstructions("mcp", false);
     expect(mcp).toContain("dohc_read_canvas");
+    expect(mcp).toContain("dohc_edit_drawing");
     expect(mcp).toContain("dohc_place_widget");
     expect(mcp).not.toContain("dohc canvas place");
     const cli = roomRunInstructions("argument", false);
