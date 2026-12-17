@@ -304,6 +304,49 @@ it("zooms with a plain wheel at the pointer and leaves scrolling inside widgets 
   expect(camera.current.x).toBeCloseTo(initial.x - 12);
 });
 
+// Chromium reports a notch of a mouse wheel as 120 wheelDelta units, and a
+// trackpad swipe in pixels, as three times its deltaY.
+function wheel(target: Element, init: WheelEventInit, wheelDeltaY: number) {
+  const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init });
+  Object.defineProperty(event, "wheelDeltaY", { value: wheelDeltaY });
+  fireEvent(target, event);
+}
+
+it("pans for a whole trackpad swipe, zooms for a pinch, and zooms for mouse wheel notches", () => {
+  vi.useFakeTimers();
+  const { stage, camera } = setup();
+  // A near-vertical two-finger swipe, as macOS reports it.
+  for (const deltaX of [0, 1, 0, 2, 0, -1]) {
+    wheel(stage, { ...press, deltaX, deltaY: 8 }, -24);
+    vi.advanceTimersByTime(16);
+  }
+  expect(camera.current.zoom).toBe(initial.zoom);
+  expect(camera.current.y).toBe(initial.y - 48);
+  expect(camera.current.x).toBe(initial.x - 2);
+
+  vi.advanceTimersByTime(500);
+  const before = camera.current;
+  wheel(stage, { ...press, ctrlKey: true, deltaY: -10 }, 30);
+  expect(camera.current.zoom).toBeGreaterThan(before.zoom);
+
+  vi.advanceTimersByTime(500);
+  const pinched = camera.current;
+  wheel(stage, { ...press, deltaY: 4.000244140625 }, -120);
+  vi.advanceTimersByTime(40);
+  wheel(stage, { ...press, deltaY: 4.000244140625 }, -120);
+  expect(camera.current.zoom).toBeLessThan(pinched.zoom);
+  expect(camera.current.x).not.toBe(pinched.x);
+
+  // A purely vertical swipe pans too.
+  vi.advanceTimersByTime(500);
+  const zoomed = camera.current;
+  for (let i = 0; i < 3; i += 1) {
+    wheel(stage, { ...press, deltaY: 6 }, -18);
+    vi.advanceTimersByTime(16);
+  }
+  expect(camera.current).toEqual({ ...zoomed, y: zoomed.y - 18 });
+});
+
 it("pans with Space over a widget, releases on blur and leaves text and buttons alone", () => {
   const { stage, input, grip, camera, move } = setup();
   const space = { key: " ", code: "Space" };
