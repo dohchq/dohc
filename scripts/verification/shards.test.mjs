@@ -180,7 +180,7 @@ test("execution groups preserve files, projects, native prerequisites, and comma
   const files = Array.from({ length: 30 }, (_, index) => ({
     id: `file-${index}`,
     kind: "vitest",
-    package: index % 2 ? "@dohc/workspace-api" : "desktop",
+    package: index % 2 ? "@dohc/workspace-api" : index === 0 ? "@dohc/sync-relay" : "desktop",
     project: index % 3 ? "node" : "dom",
     native: index % 4 === 0,
     weight: index + 1,
@@ -192,7 +192,10 @@ test("execution groups preserve files, projects, native prerequisites, and comma
     assert.equal(new Set(group.tasks.map((task) => task.project)).size, 1);
     assert.equal(new Set(group.tasks.map((task) => task.native)).size, 1);
     assert.equal(group.native, group.tasks[0].native);
-    assert.equal(group.resource === "postgres", group.pkg === "@dohc/workspace-api");
+    assert.equal(
+      group.resource === "postgres",
+      group.pkg === "@dohc/workspace-api" || group.pkg === "@dohc/sync-relay",
+    );
   }
   assert.deepEqual(javascriptGroups(tasks.toReversed()), groups);
   assertTaskCoverage(
