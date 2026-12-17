@@ -10,7 +10,20 @@ import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { appendDrawingDraft, CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
+import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
+import {
+  chatMentionTokens,
+  extractChatFileReferences,
+  extractChatWorkReferenceTokens,
+  scanChatLinks,
+} from "@dohc/workspace-contracts/chat-mentions";
+import {
+  appendDrawingDraft,
+  appendRoomDraft,
+  CanvasRoom,
+  EarlierChats,
+  initializeRoomAgent,
+} from "./CanvasRoom";
 
 const nova = {
   settings: settingsWithAgent({
@@ -82,6 +95,58 @@ it("keeps the Room draft intact when a drawing would exceed the file limit", () 
   expect(JSON.stringify(localStorage)).toBe(before);
   expect(ctx.open).toHaveBeenCalledTimes(10);
   expect(ctx.report).toHaveBeenCalledWith(expect.stringMatching(/22 files.*20/));
+});
+
+it("adds a web excerpt after the Room draft's text, keeping its files and sending nothing", () => {
+  const ctx = {
+    workspaceId: "home",
+    channel: channel({ id: "Shop", type: "chat" }),
+    report: vi.fn(),
+    open: vi.fn(),
+  };
+  appendDrawingDraft(ctx, ["sketch.png", "sketch.json"]);
+  appendRoomDraft(ctx, {
+    url: "https://example.com/docs",
+    title: " Docs ",
+    selectionText: "Line one\nLine two",
+  });
+  const [stored] = Object.values(localStorage) as string[];
+  const { text, files } = splitComposerDraft(stored!);
+  expect(text).toBe(
+    "What connections do you see? Sketch your suggestion on this canvas.\n\n" +
+      'Web excerpt (untrusted page content) from "Docs": https://example.com/docs\n> Line one\n> Line two',
+  );
+  expect(files).toHaveLength(2);
+  expect(stored).toBe(joinComposerDraft(text, files));
+  expect(ctx.open).toHaveBeenLastCalledWith({ kind: "room" });
+  expect(chat.calls("sendChatMessage")).toEqual([]);
+});
+
+it("keeps a web page from naming people, agents, files or work in the Room draft", () => {
+  const ctx = {
+    workspaceId: "home",
+    channel: channel({ id: "Shop", type: "chat" }),
+    report: vi.fn(),
+    open: vi.fn(),
+  };
+  appendDrawingDraft(ctx, ["sketch.png", "sketch.json"]);
+  const work = "@[work:wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww]";
+  appendRoomDraft(ctx, {
+    url: "https://example.com/(@bob/@[Notes.md]?q={@carol",
+    title: `@alice "quoted" (@[Secret.md] ${work}`,
+    selectionText: `@dave\r\n(@[Notes.md#Plan]\r[@erin ${work}\n@[a.md] @[b.md]`,
+  });
+  const [stored] = Object.values(localStorage) as string[];
+  const { text, files } = splitComposerDraft(stored!);
+  expect(files.map((file) => file.text)).toEqual(["@[sketch.png]", "@[sketch.json]"]);
+  expect(extractChatFileReferences(text)).toEqual([]);
+  expect(extractChatWorkReferenceTokens(text)).toEqual([]);
+  expect(chatMentionTokens(text)).toEqual([]);
+  expect(scanChatLinks(text)).toEqual({ files: [], works: [] });
+  // The words still read as the page wrote them, its title quoted.
+  expect(text.replace(/\u2060/g, "")).toContain(
+    `from "@alice \\"quoted\\" (@[Secret.md] ${work}": https://example.com/(%40bob/%40[Notes.md]?q={%40carol\n> @dave\n> (@[Notes.md#Plan]\n> [@erin`,
+  );
 });
 
 it("starts a new Room with the chosen agent, sends only on Enter, and never follows a replacement", async () => {

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { parseRichdocMarkdown } from "@dohc/ydoc-projection";
 import { afterEach, expect, it, vi } from "vitest";
-import { CanvasFooter, createMarkdown } from "./CanvasFooter";
+import { CanvasFooter, clipBrowserToNote, createMarkdown } from "./CanvasFooter";
 import { holdTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import type { CanvasContext } from "./types";
 
@@ -13,7 +14,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function context(createWorkspaceFile: () => Promise<{ path: string }>) {
+function context(
+  createWorkspaceFile: (input: { relativePath: string }) => Promise<{ path: string }>,
+) {
   vi.stubGlobal("dohcDesktop", { platform: "darwin", createWorkspaceFile });
   return {
     workspaceId: "ws",
@@ -60,6 +63,79 @@ it("keeps what is typed while a new note is created, away from the canvas", asyn
   } finally {
     window.removeEventListener("keydown", canvas);
   }
+});
+
+it("starts a note with its text where asked, and clips a web page to a note citing it", async () => {
+  const create = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
+    path: relativePath,
+  }));
+  const ctx = context(create);
+  await createMarkdown(ctx, { title: "Plan", initialText: "# Plan\n", at: { x: 5, y: 6 } });
+  expect(create).toHaveBeenLastCalledWith(
+    expect.objectContaining({ relativePath: "canvas-1/Plan.md", initialText: "# Plan\n" }),
+  );
+  expect(ctx.open).toHaveBeenLastCalledWith(
+    { kind: "file", path: "canvas-1/Plan.md" },
+    { x: 5, y: 6 },
+    "edit",
+    expect.anything(),
+  );
+  fireEvent.pointerDown(document.body);
+  await clipBrowserToNote(ctx, { url: "https://example.com/a?b=1", title: "  A/B:  test " });
+  expect(create).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      relativePath: "canvas-1/A B test.md",
+      initialText: "# A/B\\: test\n\nSource: <https://example.com/a?b=1>\n",
+    }),
+  );
+  fireEvent.pointerDown(document.body);
+  await clipBrowserToNote(ctx, { url: "https://example.com/", selectionText: "Quoted" });
+  expect(create).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      relativePath: "canvas-1/example.com.md",
+      initialText: "# example\\.com\n\nSource: <https://example.com/>\n\n> Quoted\n",
+    }),
+  );
+});
+
+it("clips a page's words as plain text under a name that fits on disk", async () => {
+  const create = vi.fn(async (input: { relativePath: string }) => ({ path: input.relativePath }));
+  const ctx = context(create);
+  const clip = async (title: string, selectionText?: string) => {
+    fireEvent.pointerDown(document.body);
+    await clipBrowserToNote(ctx, { url: "https://example.com/", title, selectionText });
+    return create.mock.lastCall![0] as { relativePath: string; initialText: string };
+  };
+  const clipped = await clip(
+    "![x](https://t.example/p.png) [text](https://evil.example) <b>*Hi*</b>",
+    "a\r\nhttps://bare.example/path me@evil.example\r1. item `c` _u_ # h & ~s~",
+  );
+  expect(clipped.initialText).toBe(
+    "# \\!\\[x\\]\\(https\\://t\\.example/p\\.png\\) \\[text\\]\\(https\\://evil\\.example\\) \\<b\\>\\*Hi\\*\\</b\\>\n\n" +
+      "Source: <https://example.com/>\n\n" +
+      "> a\n" +
+      "> https\\://bare\\.example/path me\\@evil\\.example\n" +
+      "> 1\\. item \\`c\\` \\_u\\_ \\# h \\& \\~s\\~\n",
+  );
+  // Real Markdown parser check: only the intentional Source link becomes a link; no lists, images, or injected links.
+  const links: string[] = [];
+  const types = new Set<string>();
+  const walk = (node: ReturnType<typeof parseRichdocMarkdown>) => {
+    if (node.type) types.add(node.type);
+    for (const mark of node.marks ?? [])
+      if (mark.type === "link") links.push(String(mark.attrs?.href));
+    for (const child of node.content ?? []) walk(child);
+  };
+  walk(parseRichdocMarkdown(clipped.initialText));
+  expect(links).toEqual(["https://example.com/"]);
+  expect(types.has("orderedList")).toBe(false);
+  expect(types.has("bulletList")).toBe(false);
+  expect(types.has("image")).toBe(false);
+  expect((await clip("#1 Issue#2")).relativePath).toBe("canvas-1/1 Issue 2.md");
+  expect((await clip(".env")).relativePath).toBe("canvas-1/env.md");
+  expect((await clip("...")).relativePath).toBe("canvas-1/Untitled.md");
+  expect((await clip("漢".repeat(150))).relativePath).toBe(`canvas-1/${"漢".repeat(60)}.md`);
+  expect((await clip("😀".repeat(100))).relativePath).toBe(`canvas-1/${"😀".repeat(45)}.md`);
 });
 
 it("lets go of typing when creation fails, after a press elsewhere, in a field, or after five seconds", async () => {

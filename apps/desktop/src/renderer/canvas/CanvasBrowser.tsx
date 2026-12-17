@@ -4,7 +4,9 @@ import {
   ArrowUpRight,
   Bug,
   Copy,
+  FileText,
   Globe,
+  MessageCircle,
   Pause,
   RotateCw,
   Save,
@@ -23,6 +25,8 @@ import { ipcErrorMessage } from "../ipcError";
 import { openLinkExternally } from "../linkActivation";
 import type { MenuItem } from "../ui/Menu";
 import { cleanStartPageUrl, normalizeBrowserUrl, safeBrowserTitle } from "./browserUrl";
+import { clipBrowserToNote } from "./CanvasFooter";
+import { appendRoomDraft } from "./CanvasRoom";
 import { WidgetActions } from "./WidgetSettings";
 import type { CanvasContext, Placement, Source } from "./types";
 
@@ -47,7 +51,19 @@ const NAV_FAILED = "dohc could not navigate this page.";
 const hostOf = (url: string) => URL.parse(url)?.host || url;
 const blank = (url: string | undefined) => !url || url === "about:blank";
 
-type Page = { url: string; title?: string };
+// What the … menu and the page's own right-click menu hand to a note or the Room.
+function handoff(props: Props, kind: "clip-to-note" | "add-to-room-draft", page: Page) {
+  const { ctx, placement } = props;
+  const url = cleanStartPageUrl(page.url);
+  if (!url) return ctx.report("dohc can’t hand on this address. It keeps up to 2048 characters.");
+  const { x, y, width } = placement.bounds;
+  const title = safeBrowserTitle(page.title, page.url);
+  const excerpt = { url, title, selectionText: page.selection };
+  if (kind === "clip-to-note")
+    void clipBrowserToNote(ctx, { ...excerpt, at: { x: x + width + 20, y } });
+  else appendRoomDraft(ctx, excerpt);
+}
+type Page = { url: string; title?: string; selection?: string };
 type Live = { act: (a: Action) => void; saved: string; ready: boolean };
 const item = (id: string, label: string, Icon: LucideIcon, onSelect: () => void): MenuItem => ({
   id,
@@ -72,6 +88,10 @@ function menu(props: Props, page: Page, live?: Live) {
       item("start", "Save current URL as start page", Save, () =>
         props.onSaveStart(page.url, safeBrowserTitle(page.title, page.url)),
       ),
+    item("clip", "Clip to Note", FileText, () => handoff(props, "clip-to-note", page)),
+    item("room", "Add to Room draft", MessageCircle, () =>
+      handoff(props, "add-to-room-draft", page),
+    ),
     live?.ready && item("devtools", "Toggle DevTools", Bug, () => live.act("toggleDevTools")),
     live && item("pause", "Pause page", Pause, props.onPause),
   ];
@@ -191,7 +211,12 @@ function LiveBrowser(props: Props) {
           const at = { x: x + width + 20, y };
           const beside = { kind: "browser", url: next.url, profile: initial.profile } as const;
           ctx.open(beside, at, event.background ? "background" : undefined);
-        } else if (event.kind === "shortcut") {
+        } else if (event.kind === "context-action")
+          handoff(latest.current, event.action, {
+            ...here.current,
+            selection: event.selectionText,
+          });
+        else if (event.kind === "shortcut") {
           const primary = event.ctrlKey || event.metaKey;
           const key = event.key.toLowerCase();
           if (event.key === "F5" || (primary && !event.shiftKey && key === "r")) {

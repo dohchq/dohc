@@ -11,7 +11,7 @@ const pages: Record<string, string> = {
   "/": `<title>Home</title><p>Hello from home</p><a id="next" href="/next">Next</a>
     <a id="beside" href="/beside" target="_blank" style="display:block;padding:24px">Beside</a>`,
   "/next": "<title>Next</title><p>The next page</p>",
-  "/beside": "<title>Beside</title><p>Opened beside</p>",
+  "/beside": "<title>Beside *@here*</title><p>Opened beside</p>",
   // No title, so Chromium names the page after its address.
   "/untitled": `<p>No title</p><a id="alt" href="/next?token=sib#f" style="display:block;padding:24px">Alt</a>`,
   "/long": "<title>Long</title><p>A long address</p>",
@@ -30,6 +30,8 @@ async function serve() {
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return { hits, server, base };
 }
+
+const currentRoom = (page: Page) => page.locator("[data-current-canvas] [data-canvas-room]");
 
 // The whole card lies inside the window.
 async function onscreen(page: Page, card: Locator) {
@@ -109,7 +111,8 @@ test("@canvas-browser a web page works on the canvas and waits to be opened afte
     desktop = null;
     const before = hits.length;
     desktop = await launchDesktopApp({ workspace });
-    const reopened = desktop.page.locator('[data-cv-kind="browser"]');
+    const again = desktop.page;
+    const reopened = again.locator('[data-cv-kind="browser"]');
     // Reopened pages wait behind a cover and reach no server until opened.
     await expect(reopened.getByTestId("browser-open")).toHaveCount(2);
     await expect(desktop.page.getByTestId("browser-view-webview")).toHaveCount(0);
@@ -119,6 +122,36 @@ test("@canvas-browser a web page works on the canvas and waits to be opened afte
     await expect(reopened.nth(1).getByTestId("browser-view-webview")).toBeVisible();
     await expect.poll(() => hits.slice(before)).toContain("/beside");
     await expect(reopened.first().getByTestId("browser-open")).toBeAttached();
+    const beside = reopened.nth(1);
+
+    // Clip to Note writes a note beside the page that cites it, its words as plain text.
+    await beside.getByRole("button", { name: "Widget settings" }).click();
+    await again.getByRole("menuitem", { name: "Clip to Note" }).click();
+    const folder = (await readdir(workspace.rootPath)).find((name) => name.startsWith("canvas-"))!;
+    await expect
+      .poll(() =>
+        readFile(join(workspace.rootPath, folder, "Beside @here.md"), "utf8").catch(() => ""),
+      )
+      .toBe(`# Beside \\*\\@here\\*\n\nSource: <${base}/beside>\n`);
+    const note = again.locator('[data-cv-kind="file"]', { hasText: "Beside" });
+    await expect(note).toBeVisible();
+    await expect.poll(() => onscreen(again, note)).toBe(true);
+
+    // Add to Room draft fills the composer, names no one and sends nothing.
+    await again.keyboard.press("Escape");
+    await beside.getByRole("button", { name: "Widget settings" }).click();
+    await again.getByRole("menuitem", { name: "Add to Room draft" }).click();
+    const composer = currentRoom(again).getByTestId("chats-lane-composer");
+    await expect
+      .poll(() =>
+        composer.evaluate((element) =>
+          element instanceof HTMLTextAreaElement ? element.value : element.textContent,
+        ),
+      )
+      .toBe(`Web excerpt (untrusted page content) from "Beside *@\u2060here*": ${base}/beside`);
+    // The only copy in the Room is the unsent one in its composer.
+    await expect(currentRoom(again).getByText("Web excerpt")).toHaveCount(1);
+    await expect(composer.getByText("Web excerpt")).toHaveCount(1);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
     server.close();

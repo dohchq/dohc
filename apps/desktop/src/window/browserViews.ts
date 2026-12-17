@@ -116,21 +116,25 @@ export function browserPermissionAllowed(permission: string, requestingUrl: stri
 
 type MenuParams = Pick<
   Electron.ContextMenuParams,
-  "linkURL" | "selectionText" | "isEditable" | "editFlags"
+  "linkURL" | "selectionText" | "isEditable" | "editFlags" | "formControlType"
 >;
+type Handoff = Extract<BrowserViewEvent, { kind: "context-action" }>["action"];
 export interface BrowserMenuActions {
   link(use: "beside" | "external" | "copy", url: string): void;
   edit(command: "cut" | "copy" | "paste" | "selectAll"): void;
   history(command: "back" | "forward" | "reload"): void;
+  handoff(action: Handoff, selectionText: string | undefined): void;
   inspect(): void;
 }
-/** A web page's right-click menu, built from what Chromium reported. */
+/** A web page's right-click menu. It hands on only what Chromium reported, and never a password field's text. */
 export function browserContextMenuTemplate(
   params: MenuParams,
   history: { canGoBack: boolean; canGoForward: boolean },
   actions: BrowserMenuActions,
 ): Electron.MenuItemConstructorOptions[] {
   const flags = params.editFlags;
+  const password = params.formControlType === "input-password";
+  const selection = password ? "" : params.selectionText.trim().slice(0, 8000);
   const link = params.linkURL && browserViewNavigable(params.linkURL) ? params.linkURL : "";
   const item = (label: string, click: () => void, enabled = true) => ({ label, click, enabled });
   const edit = (label: string, command: Parameters<BrowserMenuActions["edit"]>[0], on: boolean) =>
@@ -157,6 +161,10 @@ export function browserContextMenuTemplate(
       item("Back", () => actions.history("back"), history.canGoBack),
       item("Forward", () => actions.history("forward"), history.canGoForward),
       item("Reload", () => actions.history("reload")),
+    ],
+    [
+      item("Clip to Note", () => actions.handoff("clip-to-note", selection || undefined)),
+      item("Add to Room draft", () => actions.handoff("add-to-room-draft", selection || undefined)),
     ],
     [item("Inspect element", actions.inspect)],
   ];
@@ -574,6 +582,13 @@ export function registerBrowserViews(
             (command === "reload"
               ? guest.reload()
               : guest.navigationHistory[command === "back" ? "goBack" : "goForward"]()),
+          handoff: (action, selectionText) =>
+            emit(entry, {
+              kind: "context-action",
+              viewId,
+              action,
+              ...(selectionText && { selectionText }),
+            }),
           inspect: () => alive() && guest.inspectElement(params.x, params.y),
         },
       );

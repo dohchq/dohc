@@ -14,14 +14,15 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isPathTaken } from "../../ipc/errorWords";
-import { nextPagePath } from "../workbench/new-file-name";
+import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
 import { holdTypeAhead, takeTypeAhead } from "./typeAhead";
-import type { CanvasContext } from "./types";
+import { pageTitle, quoteExcerpt } from "./browserUrl";
+import type { CanvasContext, Point } from "./types";
 
 export const palette = ["Paper", "Mint", "Dusk", "Lakeside"] as const;
 type Style = (typeof palette)[number];
@@ -79,22 +80,25 @@ function scrollTabsWithWheel(nav: HTMLElement | null) {
 
 // The note opens ready to type. What is typed while it is created and loads
 // lands in it (focusCreatedFile in CanvasShell).
-export async function createMarkdown(ctx: CanvasContext) {
+export async function createMarkdown(
+  ctx: CanvasContext,
+  options: { title?: string; initialText?: string; at?: Point } = {},
+) {
   const hold = holdTypeAhead();
   const used = new Set(
     [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
   );
   for (;;) {
-    const path = nextPagePath(ctx.folder, "Untitled", used, bridge().platform);
+    const path = nextPagePath(ctx.folder, options.title ?? "Untitled", used, bridge().platform);
     try {
       const file = await bridge().createWorkspaceFile({
         workspaceId: ctx.workspaceId,
         relativePath: path,
-        initialText: "",
+        initialText: options.initialText ?? "",
         exclusive: true,
       });
       ctx.refresh();
-      ctx.open({ kind: "file", path: file.path }, undefined, "edit", hold);
+      ctx.open({ kind: "file", path: file.path }, options.at, "edit", hold);
       return;
     } catch (cause) {
       if (isPathTaken(cause)) {
@@ -103,10 +107,40 @@ export async function createMarkdown(ctx: CanvasContext) {
       }
       takeTypeAhead(hold);
       ctx.refresh();
-      ctx.report("Couldn’t create a Markdown file.", cause, () => void createMarkdown(ctx));
+      ctx.report(
+        "Couldn’t create a Markdown file.",
+        cause,
+        () => void createMarkdown(ctx, options),
+      );
       return;
     }
   }
+}
+
+// A page's words show as written, never as links, images, lists or HTML.
+const literal = (text: string) => text.replace(/[\\`*_{}[\]()<>#+!|~&.:@-]/g, "\\$&");
+
+/** A note beside a web page with its title, address and what was selected on it. */
+export function clipBrowserToNote(
+  ctx: CanvasContext,
+  clip: { url: string; title?: string; selectionText?: string; at?: Point },
+) {
+  const title = pageTitle(clip.title) || new URL(clip.url).host;
+  const quote = quoteExcerpt(clip.selectionText).replace(
+    /^> (.*)$/gm,
+    (_, line: string) => `> ${literal(line)}`,
+  );
+  // At most 180 bytes, whole characters, so the folder still fits in a path.
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  const name = Array.from(title.replace(/#/g, " "))
+    .filter((char) => (bytes += encoder.encode(char).length) <= 180)
+    .join("");
+  return createMarkdown(ctx, {
+    title: pageFileStem(name, bridge().platform),
+    initialText: `# ${literal(title)}\n\nSource: <${clip.url}>\n` + (quote ? `\n${quote}\n` : ""),
+    at: clip.at,
+  });
 }
 
 export function CanvasFooter({
