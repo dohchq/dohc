@@ -25,6 +25,8 @@
     "desktop:publish-intake",
     "desktop:app-view",
     "desktop:app-view-event",
+    "desktop:browser-view",
+    "desktop:browser-view-event",
     "desktop:set-app-work-summary",
     "desktop:append-relay-share-discussion",
     "desktop:apply-database-edit",

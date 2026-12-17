@@ -257,6 +257,7 @@ export function staticPackageSmoke() {
     "dist/main/main.js",
     "dist/main/app.js",
     "dist/preload/preload.cjs",
+    "dist/preload/browser-view-preload.cjs",
     "dist/renderer/index.html",
   ]) {
     check(existsSync(join(desktopDir, output)), `build output exists: ${output}`);

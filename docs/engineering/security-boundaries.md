@@ -375,6 +375,63 @@ get the header. The admission is the default session's only
 `onBeforeSendHeaders` listener. A second registration would replace it, and the
 window's own images and audio would stop loading.
 
+## Web pages on the canvas
+
+A web page on a canvas runs in a `<webview>` like a Chrome tab with less reach
+(`apps/desktop/src/window/browserViews.ts`).
+
+- **Admission.** Main answers an open with a one-use `dohc-launch:<token>`
+  partition, bound to the window, workspace and view. One gate
+  (`webviewGate.ts`) takes every `<webview>`: a launch partition goes to the page
+  host, any other to the app host. Main replaces the renderer's preferences and
+  partition, drops `src`, and closes a guest it didn't admit, one in another
+  window or session, and one whose page closed first. The guest starts blank and
+  main loads the address. Apps and pages share the window's guests: eight, or
+  two or four on a computer with little memory. One view's opens and closes run
+  in order, so a close that arrives mid-open leaves no guest behind.
+- **Profiles.** Default pages share `persist:dohc-browser:default`, so sign-ins
+  last. Incognito pages use the window's own in-memory partition. When its last
+  Incognito page closes, main closes its connections and clears its cookies,
+  storage, HTTP cache and sign-in cache. The next Incognito page waits for that;
+  if cleanup fails, main allocates a fresh partition instead of reusing it.
+- **Network.** Every page session goes through one SOCKS5 guard in browser mode.
+  A page reaches the internet, and this computer only as `localhost`,
+  `127.0.0.1` or `[::1]` on a port no dohc listener holds. Each listener
+  registers its port for as long as it listens (`internalLoopbackPorts.ts`): the
+  dev server, the network guards, app launch servers, visual previews and the T3
+  Code sign-in redirect. As for apps, a name that resolves to loopback or a
+  local network, `0.0.0.0`, `::`, `127.0.0.2`, a mapped address, `.local` and
+  single-label names are refused. WebRTC sends no UDP outside the proxy. See the
+  [guard tests](../../apps/desktop/src/security/appNetworkGuard.test.ts). The
+  guard can't tell which page asked, so the session also cancels any request to
+  loopback other than a top-level load unless its initiator is itself on
+  loopback. A public page can't reach `localhost` from a fetch, image, frame or
+  WebSocket, while a local dev page still reaches its own servers.
+- **Permissions.** A page may write sanitized text to the clipboard, go
+  fullscreen and lock the pointer. `loopback-network` goes only to a page that is
+  itself on loopback. Everything else is denied. Downloads are cancelled and
+  reported.
+- **Navigation.** A page loads only http and https at the top. A `mailto:` link
+  leaves dohc after a real press; other schemes do nothing. A window or tab
+  needs a press in the last 5 seconds. A sign-in window opens sandboxed in the
+  same session, loads only http and https and opens nothing further. Its
+  downloads are cancelled and reported on its page. A link opened as a tab is
+  offered beside the page instead. An address with a user name or password is
+  refused.
+- **Identity.** Pages, their workers and sign-in windows send Chrome's reduced
+  user agent and low-entropy `sec-ch-ua` hints with no Electron or dohc brand.
+  `prepare` pins `session.defaultSession` to dohc's native user agent before
+  setting `app.userAgentFallback` to Chrome's reduced string so workers and
+  sign-in popups' first load inherit Chrome's user agent (both HTTP headers and
+  `navigator.userAgent`) while dohc's own default session keeps its native
+  identity. Electron adds client hints only to subresources, so the session's
+  one `onBeforeSendHeaders` listener adds them to trustworthy frame loads.
+- **Input.** dohc attaches no debugger to a page. Middle-drag panning, Escape and
+  dohc's shortcuts reach the canvas from `before-*-event`. Ctrl or Cmd+wheel zoom
+  comes from a sandboxed preload in every frame (`browserViewPreload.ts`) that
+  sends only a screen point and a delta. A press or key lets the page open one
+  window, tab or mail link within 5 seconds, until the page navigates.
+
 ## A phone runs an app in a locked web view
 
 The phone posts a one-use handoff to the app's bootstrap on a random host under

@@ -53,6 +53,7 @@ import {
 import { actOnTypingCopy, type TypingCopyResult } from "./workspaces/typingRecoveryActions";
 import {
   appViewOperations,
+  browserViewOperations,
   appPreviewOperations,
   visualPreviewOperations,
   liveDraftRecoveryOperations,
@@ -264,6 +265,7 @@ import {
 } from "./workspaces/personalApps";
 import { createSharedAppVerifier } from "./workspaces/sharedAppVerifier";
 import { appFileInside, LIVE_RELOAD_UNAVAILABLE, registerAppViews } from "./window/appViews";
+import { registerBrowserViews } from "./window/browserViews";
 import { appNetworkTestSeam } from "./security/appNetworkGuard";
 import { prepareLocalAppPublication } from "./workspaces/ownerAppPublication";
 import type { LocalAppPrepared } from "./workspaces/localAppStore";
@@ -3064,6 +3066,7 @@ function relayCloseTargetsForPhysicalWorkspace(
 let appViews:
   | ReturnType<typeof registerAppViews<DesktopRendererWorkspaceOperation["workspace"]>>
   | undefined;
+let browserViews: ReturnType<typeof registerBrowserViews> | undefined;
 const workspaceAuthorities = createWorkspaceAuthorityOwner({
   findWorkspace,
   canonicalizeRoot: (rootPath) => realpathSync.native(rootPath),
@@ -3076,6 +3079,7 @@ const workspaceAuthorities = createWorkspaceAuthorityOwner({
   disposeState: async (state, binding, workspaceAtDisposal) => {
     await backgroundLiveStart.drop(binding.workspaceId);
     await appViews?.closeWorkspace(binding.workspaceId);
+    browserViews?.closeWorkspace(binding.workspaceId);
     forgetWorkspacePresentation(binding.workspaceId);
     phoneAppSender?.close(binding.workspaceId);
     const physicalWorkspace = {
@@ -9569,6 +9573,7 @@ const rendererWorkspaceSessions: RendererWorkspaceSessionOwner<WebContents> =
       ...rendererWorkspaceRetirement,
       retireSender: (session) => {
         const closingApps = appViews?.closeOwner(session.sender.id) ?? Promise.resolve();
+        browserViews?.closeOwner(session.sender.id);
         visualPreviewHost.revokeSender(session.senderId);
         shareDirectWriteDelivery.retireSender(session.sender);
         const retiring = rendererWorkspaceRetirement.retireSender(session);
@@ -12189,6 +12194,10 @@ function registerIpcHandlers(): AgentDoors {
         appRoot,
         on,
       ),
+  });
+  browserViews = registerBrowserViews(appNetwork ? { network: appNetwork } : {});
+  registerOperations(operationBoundary, browserViewOperations, {
+    browserView: browserViews.browserView,
   });
   registerOperations(
     operationBoundary,

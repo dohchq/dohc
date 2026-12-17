@@ -261,8 +261,14 @@ export default defineConfig(({ mode }) => {
         minify,
         sourcemap,
         outDir: "dist/preload",
-        // Sandboxed preloads must be CommonJS.
-        lib: { entry: "src/preload.ts", formats: ["cjs"] },
+        // Sandboxed preloads must be CommonJS, one file each: the browser view's imports only electron.
+        lib: {
+          entry: {
+            preload: "src/preload.ts",
+            "browser-view-preload": "src/window/browserViewPreload.ts",
+          },
+          formats: ["cjs"],
+        },
       },
     },
     renderer: {
