@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createElement } from "react";
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
+import { act, cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
@@ -131,6 +131,40 @@ describe("WikilinkPicker — dismiss leaves the literal text intact", () => {
     expect(editor.getText()).toBe("@road");
     cleanup();
     expect(closeTopMenu()).toBe(false);
+    editor.destroy();
+  });
+});
+
+describe("WikilinkPicker — a scroll around the caret", () => {
+  it("follows the caret a scroll keeps on screen, and closes when a scroll hides it", () => {
+    const editor = makeEditor("@road");
+    const view = editor.view;
+    const at = (top: number) => ({ left: 40, right: 40, top, bottom: top + 16 });
+    let caret = at(300);
+    vi.spyOn(view, "coordsAtPos").mockImplementation(() => caret);
+    const onDismiss = vi.fn();
+    render(
+      createElement(WikilinkPicker, {
+        state: { open: true, from: 1, query: "road" },
+        files,
+        view,
+        insertMode: "node",
+        onDismiss,
+      }),
+    );
+    const picker = () => screen.getByRole("listbox", { name: "Page links" });
+    const before = picker().getAttribute("style");
+
+    // The note's card scrolls to bring the caret into view after the menu opened.
+    caret = at(200);
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(picker().getAttribute("style")).not.toBe(before);
+
+    // A scroll that takes the caret off screen leaves nothing to point at.
+    caret = at(-100);
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
     editor.destroy();
   });
 });

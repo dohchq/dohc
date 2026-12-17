@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
@@ -24,6 +25,7 @@ import {
   dismissSlashCommand,
   makeSlashCommandPlugin,
   runSlashCommand,
+  SlashCommandMenu,
   type SlashCommandId,
   type SlashCommandState,
 } from "./slashCommands";
@@ -203,3 +205,59 @@ function makeSequenceSlashEditor(markdown: string) {
   };
   return { editor, ydoc, stateRef, peerText, editLead, run, press, destroy };
 }
+
+describe("SlashCommandMenu — a scroll around the caret", () => {
+  it("moves with the caret when the note scrolls it into view after the menu opened", () => {
+    const stateRef = { current: CLOSED_SLASH_COMMAND_STATE as SlashCommandState };
+    const shown: { set?: (state: SlashCommandState) => void } = {};
+    const editor = new Editor({
+      element: document.createElement("div"),
+      extensions: [
+        StarterKit,
+        Extension.create({
+          name: "dohcTestSlash",
+          addProseMirrorPlugins: () => [
+            makeSlashCommandPlugin({
+              stateRef,
+              setState: (next) => {
+                stateRef.current = typeof next === "function" ? next(stateRef.current) : next;
+                shown.set?.(stateRef.current);
+              },
+              runCommandRef: { current: () => {} },
+            }),
+          ],
+        }),
+      ],
+      content: "<p>Notes</p>",
+    });
+    const at = (top: number) => ({ left: 40, right: 40, top, bottom: top + 16 });
+    let caret = at(300);
+    vi.spyOn(editor.view, "coordsAtPos").mockImplementation(() => caret);
+    const onDismiss = vi.fn();
+    function Menu() {
+      const [state, setState] = useState(stateRef.current);
+      useLayoutEffect(() => {
+        shown.set = setState;
+      }, []);
+      return (
+        <SlashCommandMenu
+          state={state}
+          view={editor.view}
+          onSelect={() => {}}
+          onHover={() => {}}
+          onDismiss={onDismiss}
+        />
+      );
+    }
+    render(<Menu />);
+    act(() => void editor.commands.insertContent(" /"));
+    const menu = () => screen.getByRole("listbox", { name: "Slash commands" });
+    const before = menu().style.top;
+
+    caret = at(200);
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(menu().style.top).not.toBe(before);
+    editor.destroy();
+  });
+});

@@ -731,8 +731,13 @@ export function SlashCommandMenu({
     return () => window.removeEventListener("mousedown", onPointerDown, true);
   }, [state.open, onDismiss]);
 
-  useCloseOnScrollAway(listRef, view, state.open && onDismiss ? state.from : null, () =>
-    onDismiss?.(),
+  useCloseOnScrollAway(
+    listRef,
+    view,
+    state.open && onDismiss ? state.from : null,
+    () => onDismiss?.(),
+    // The plugin measures where the menu goes on each transaction.
+    () => view?.dispatch(view.state.tr),
   );
 
   if (!state.open) return null;
