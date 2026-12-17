@@ -35,6 +35,7 @@ const METHODS: Readonly<Record<string, readonly string[]>> = {
   "/api/live/member-ready": ["POST"],
   "/api/live/owner-open": ["POST"],
   "/api/named/collections": ["POST"],
+  "/api/named/apps": ["POST"],
   "/api/apps": ["GET"],
   "/api/apps/launch": ["POST"],
   "/api/apps/sign-in": ["POST"],

@@ -24,6 +24,7 @@ import { createOwnerAppPublicationRoutes } from "./ownerAppPublicationRoutes";
 import { createMemberAppRoutes } from "./memberAppRoutes";
 import { createPhoneApps } from "./phoneApps";
 import { createPhoneCollections } from "./phoneCollections";
+import { createNamedAppsRoute, NAMED_APPS_PATH } from "./namedAppsRoute";
 import { createNamedCollectionsRoute, NAMED_COLLECTIONS_PATH } from "./namedCollectionsRoute";
 import type { PhoneAppLaunchScope } from "./storage/phoneApps";
 import { readOwnerAppResponses } from "./ownerAppResponseRoutes";
@@ -961,11 +962,24 @@ export function createSyncRelayHandler({
       : undefined;
   const phoneCollections = createPhoneCollections({ storage, host: datasetHost });
   const namedCollections =
-    resolveAccountSession && shareWebOrigin && relayExchangeKeyHash
+    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
       ? createNamedCollectionsRoute({
           storage,
           collections: phoneCollections,
-          resolveAccountSession,
+          resolveAccountSession: accountUsageSessions,
+          publicOrigin: shareWebOrigin,
+          hasExchangeKey: hasValidRelayExchangeKey,
+          limiter: accountOperationRateLimiter,
+          nowMs,
+        })
+      : undefined;
+  const namedApps =
+    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
+      ? createNamedAppsRoute({
+          storage,
+          datasetHost,
+          resolveAccountSession: accountUsageSessions,
+          lookupUserDisplayName,
           publicOrigin: shareWebOrigin,
           hasExchangeKey: hasValidRelayExchangeKey,
           limiter: accountOperationRateLimiter,
@@ -2173,6 +2187,9 @@ export function createSyncRelayHandler({
       }
       if (pathname === NAMED_COLLECTIONS_PATH) {
         return namedCollections ? await namedCollections(request) : errorResponse(notFound());
+      }
+      if (pathname === NAMED_APPS_PATH) {
+        return namedApps ? await namedApps(request) : errorResponse(notFound());
       }
       if (pathname === "/sync/live/named-documents") {
         return namedDocuments ? await namedDocuments(request) : errorResponse(notFound());

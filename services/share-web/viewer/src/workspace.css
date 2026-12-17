@@ -6,9 +6,10 @@
 .workspace-title .bar-mark { width: 32px; }
 .workspace-name { min-width: 0; margin: 0; overflow: hidden; font-family: inherit; font-size: 14px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-title .workspace-all { flex: none; margin-left: auto; }
-.workspace-page > nav .tree { flex: 1 0 auto; padding-bottom: 8px; }
+.workspace-page > nav .tree { flex: 0 1 auto; padding-bottom: 8px; }
+.workspace-page > nav .section-label { margin: 12px 0 4px; padding-inline: 8px; }
 .workspace-empty { margin: 0; padding: 4px 8px; color: var(--viewer-muted); }
-.workspace-account { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 -4px; border-top: 1px solid var(--viewer-line); padding: 8px 12px; background: var(--viewer-panel); }
+.workspace-account { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: auto -4px 0; border-top: 1px solid var(--viewer-line); padding: 8px 12px; background: var(--viewer-panel); }
 .workspace-account > span { min-width: 0; flex: 1; overflow: hidden; color: var(--viewer-muted); text-overflow: ellipsis; white-space: nowrap; }
 .link-page .workspace-account .handoff-button { height: 28px; padding: 0 8px; font-size: 12px; }
 .workspace-account p { width: 100%; margin: 0; color: var(--viewer-danger); font-size: 12px; }

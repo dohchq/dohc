@@ -12,6 +12,13 @@ import type { Ended } from "./ChatChannel";
 import { createPortal } from "react-dom";
 import { DohcMark, Icon } from "./icons";
 import { MemberChats, MemberComments, useMemberListing, LISTING_FAILED } from "./MemberChats";
+import { NamedAppsList } from "./NamedAppsList";
+import {
+  CollectionList,
+  CollectionTable,
+  type Collection,
+  type CollectionTarget,
+} from "./NamedCollections";
 import { Toast } from "./Toast";
 import { UnsentEditsRow } from "./UnsentEdits";
 import { LaunchFailure } from "./OpenSharedApp";
@@ -54,6 +61,9 @@ import "./workspace.css";
 
 // The live editor loads only once a page opens for editing.
 const MemberLivePage = lazy(() => import("./MemberLivePage"));
+const DiscardDraft = lazy(() =>
+  import("./DiscardDraft").then((module) => ({ default: module.DiscardDraft })),
+);
 
 type Account = { id: string; name: string };
 type Files = {
@@ -295,17 +305,24 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
     );
   const shown = unsent.filter((item) => item.accountId === signedIn);
   useEffect(() => writeUnsent(unsent), [unsent]);
-  // Closing the tab loses the kept text, so the browser asks first while any remains.
-  const holding = unsent.some((item) => !item.discarded);
+  // Closing the tab loses the kept text or unsaved Collection edits, so the browser asks first while any remains.
+  const [collectionDirty, setCollectionDirty] = useState(false);
+  const collectionDirtyRef = useRef(false);
+  const updateCollectionDirty = useCallback((dirty: boolean) => {
+    collectionDirtyRef.current = dirty;
+    setCollectionDirty(dirty);
+  }, []);
+  const holding = unsent.some((item) => !item.discarded) || collectionDirty;
   useEffect(() => {
     if (!holding) return;
     const warn = (event: BeforeUnloadEvent) => {
+      if (!collectionDirtyRef.current && !unsent.some((item) => !item.discarded)) return;
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [holding]);
+  }, [holding, unsent]);
   const kept = shown.length ? (
     <UnsentEdits
       unsent={shown}
@@ -319,6 +336,7 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
       <MemberEntry
         target={target}
         onUnsent={keep}
+        onCollectionDirty={updateCollectionDirty}
         onAccount={setSignedIn}
         toastSlot={toastSlot}
         kept={kept}
@@ -336,6 +354,7 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
 function MemberEntry({
   target,
   onUnsent,
+  onCollectionDirty,
   onAccount,
   toastSlot,
   kept,
@@ -343,6 +362,7 @@ function MemberEntry({
 }: {
   target: WorkspaceTarget | null;
   onUnsent(accountId: string, path: string, text: string, discarded?: boolean): void;
+  onCollectionDirty(dirty: boolean): void;
   onAccount(id: string | null): void;
   toastSlot: HTMLElement | null;
   kept: ReactNode;
@@ -506,6 +526,7 @@ function MemberEntry({
       onSignOut={signOut}
       onSessionEnded={sessionEnded}
       onUnsent={(path, text, discarded) => onUnsent(account.id, path, text, discarded)}
+      onCollectionDirty={onCollectionDirty}
       toastSlot={toastSlot}
       kept={kept}
       nameFor={nameFor}
@@ -725,6 +746,7 @@ function MemberWorkspace({
   onSignOut,
   onSessionEnded,
   onUnsent,
+  onCollectionDirty,
   toastSlot,
   kept,
   nameFor,
@@ -736,6 +758,7 @@ function MemberWorkspace({
   onSignOut(): void;
   onSessionEnded(): void;
   onUnsent(path: string, text: string, discarded?: boolean): void;
+  onCollectionDirty(dirty: boolean): void;
   toastSlot: HTMLElement | null;
   kept: ReactNode;
   // The open page's row is named as the kept rows name theirs, so two of the same name read apart.
@@ -745,6 +768,9 @@ function MemberWorkspace({
   // The owner's page reads, posts and edits as a member's does. The owner edits every page.
   const owner = target.kind === "owner",
     grantId = target.kind === "member" ? target.grantId : null;
+  const collectionTarget: CollectionTarget = owner
+    ? { workspaceId: target.workspaceId }
+    : { grantId: grantId! };
   const place = String(
     new URLSearchParams(owner ? { workspaceId: target.workspaceId } : { grantId: grantId ?? "" }),
   );
@@ -761,6 +787,10 @@ function MemberWorkspace({
     if (failures === 0) setBehindDismissed(false);
   }, [failures]);
   const [selectedPath, setSelectedPath] = useState("");
+  const [selectedCollection, setSelectedCollection] = useState<Collection | null>(null);
+  const [tableReset, setTableReset] = useState(0);
+  const [leavingCollection, setLeavingCollection] = useState<(() => void) | null>(null);
+  const tableDirty = useRef(false);
   const [tab, setTab] = useState<Tab>("page"),
     [side, setSide] = useState<Side>("chats"),
     [unread, setUnread] = useState(0);
@@ -823,7 +853,14 @@ function MemberWorkspace({
   useEffect(() => {
     if (listing.found === "failed") setListingDismissed(false);
   }, [listing.found]);
-  const signOut = () => (leave.current ?? ((action) => action()))(onSignOut);
+  const guardLeave = (action: () => void) => {
+    if (selectedCollection && tableDirty.current) {
+      setLeavingCollection(() => action);
+      return;
+    }
+    (leave.current ?? ((run) => run()))(action);
+  };
+  const signOut = () => guardLeave(onSignOut);
   // A file whose text is gone has changed. The follow brings its new text; this says whether to wait for it.
   const refreshStale = useCallback(
     async (path: string, blobSha256: string) => {
@@ -965,11 +1002,20 @@ function MemberWorkspace({
     isMarkdown(selected.path);
   const choose = (path: string) => {
     const go = () => {
+      setSelectedCollection(null);
       setSelectedPath(path);
       if (narrow) setTab("page");
     };
-    if (path === selected?.path) go();
-    else (leave.current ?? ((action) => action()))(go);
+    if (!selectedCollection && path === selected?.path) go();
+    else guardLeave(go);
+  };
+  const openCollection = (collection: Collection) => {
+    const go = () => {
+      setSelectedCollection(collection);
+      if (narrow) setTab("page");
+    };
+    if (selectedCollection?.datasetId === collection.datasetId) go();
+    else guardLeave(go);
   };
   const readView = selected ? (
     <FileView
@@ -1044,6 +1090,18 @@ function MemberWorkspace({
             href={WORKSPACES_PATH}
             aria-label="All workspaces"
             title="All workspaces"
+            onClick={(event) => {
+              if (
+                event.button === 0 &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.shiftKey &&
+                !event.altKey
+              ) {
+                event.preventDefault();
+                guardLeave(() => window.location.assign(WORKSPACES_PATH));
+              }
+            }}
           >
             <Icon name="grid" size={16} />
           </a>
@@ -1052,12 +1110,23 @@ function MemberWorkspace({
           <FileTree
             tree={tree}
             label="Workspace files"
-            selected={selected?.path ?? ""}
+            selected={selectedCollection ? "" : (selected?.path ?? "")}
             onSelect={(file) => choose(file.path)}
           />
         ) : (
           <p className="workspace-empty">No files in this workspace yet.</p>
         )}
+        <CollectionList
+          target={collectionTarget}
+          selected={selectedCollection?.datasetId ?? null}
+          disabled={signingOut}
+          onOpen={openCollection}
+        />
+        <NamedAppsList
+          target={collectionTarget}
+          disabled={signingOut}
+          onOpen={(url) => guardLeave(() => window.location.assign(url))}
+        />
         <div className="workspace-account">
           <span title={account.name}>{account.name}</span>
           <button
@@ -1077,13 +1146,19 @@ function MemberWorkspace({
             <span className="bar-mark narrow-mark">
               <DohcMark />
             </span>
-            {selected && (
+            {selectedCollection ? (
               <div className="crumbs">
-                {segments.slice(0, -1).map((folder, index) => (
-                  <span key={index}>{folder}</span>
-                ))}
-                <b>{segments.at(-1)}</b>
+                <b>{selectedCollection.name}</b>
               </div>
+            ) : (
+              selected && (
+                <div className="crumbs">
+                  {segments.slice(0, -1).map((folder, index) => (
+                    <span key={index}>{folder}</span>
+                  ))}
+                  <b>{segments.at(-1)}</b>
+                </div>
+              )
             )}
           </div>
           <div className="header-actions">
@@ -1094,7 +1169,7 @@ function MemberWorkspace({
                 {DATED}
               </span>
             )}
-            <span className="badge">{owner ? "Owner" : BADGE[level]}</span>
+            {!selectedCollection && <span className="badge">{owner ? "Owner" : BADGE[level]}</span>}
           </div>
         </header>
         <div className="page-band" ref={setBandSlot} />
@@ -1103,7 +1178,17 @@ function MemberWorkspace({
         <div className="layout">
           <div className="scroller">
             <div className="column">
-              {selected ? (
+              {selectedCollection ? (
+                <CollectionTable
+                  key={`${selectedCollection.datasetId}:${tableReset}`}
+                  target={collectionTarget}
+                  collection={selectedCollection}
+                  onDirty={(dirty) => {
+                    tableDirty.current = dirty;
+                    onCollectionDirty(dirty);
+                  }}
+                />
+              ) : selected ? (
                 <>
                   <h1 className="page-title">{fileTitle(selected.path)}</h1>
                   <main className="content">
@@ -1176,7 +1261,9 @@ function MemberWorkspace({
         <div className="side-stack">
           <div id="workspace-comments" {...sidePanel("comments")}>
             {showing === "comments" &&
-              (selected ? (
+              (selectedCollection ? (
+                <p className="chat-state">Choose a file to read or add comments.</p>
+              ) : selected ? (
                 <MemberComments
                   key={commentsRead}
                   found={listing.found}
@@ -1268,6 +1355,21 @@ function MemberWorkspace({
           />,
           toastSlot,
         )}
+      {leavingCollection && (
+        <Suspense fallback={null}>
+          <DiscardDraft
+            cancel={() => setLeavingCollection(null)}
+            confirm={() => {
+              const action = leavingCollection;
+              tableDirty.current = false;
+              onCollectionDirty(false);
+              setTableReset((n) => n + 1);
+              setLeavingCollection(null);
+              action();
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

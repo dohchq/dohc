@@ -327,11 +327,72 @@ it("lets a person invited by name read the table and change one field, and nothi
       values: { [KEY]: hotel.id, [ITEM]: "Hotel", [AMOUNT]: 1010 },
     },
   ]);
-  for (const operation of ["collectionCreate", "collectionDelete", "invoke", "changes"])
+  for (const operation of ["invoke", "changes", "collectionAction", "collectionAttachmentUpload"])
     expect(
       await f.call(operation, { datasetId: DATASET, tableId: TABLE }),
       operation,
     ).toMatchObject(notFound);
+});
+
+it("lets a workspace owner list, create, edit, and delete Collection records via workspaceId, while refusing non-owners and fenced owners", async () => {
+  const f = await trip();
+  const ownerCall = (operation: string, args: unknown, as = "owner:s-owner:browser") =>
+    f.call(operation, args, {
+      as,
+      body: { workspaceId: scope.workspaceId, operation, args },
+    });
+
+  // Owner can list collections, create a new record, and delete it.
+  expect((await ownerCall("collections", {})).body).toEqual({
+    ok: true,
+    result: { collections: [{ datasetId: DATASET, name: "Trip budget" }], nextCursor: null },
+  });
+  const created = await ownerCall("collectionCreate", {
+    datasetId: DATASET,
+    tableId: TABLE,
+    values: { [ITEM]: "Train", [AMOUNT]: 120 },
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    idempotencyKey: id(120),
+  });
+  expect(created.status).toBe(200);
+  const saved = (created.body.result as { saved?: { id: string; version: number } }).saved;
+  expect(saved?.id).toBeTypeOf("string");
+
+  const deleted = await ownerCall("collectionDelete", {
+    datasetId: DATASET,
+    tableId: TABLE,
+    recordId: saved!.id,
+    expectedVersion: saved!.version,
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    idempotencyKey: id(121),
+  });
+  expect(deleted.status).toBe(200);
+  expect(deleted.body.result).toEqual({ saved: {} });
+  expect((await f.rows()).some((row) => row.id === saved!.id)).toBe(false);
+
+  // Non-owner and combined grantId+workspaceId payloads are refused with 404.
+  expect(await ownerCall("collections", {}, "ben:s1:browser")).toMatchObject(notFound);
+  expect(
+    await f.call(
+      "collections",
+      {},
+      {
+        as: "owner:s-owner:browser",
+        body: {
+          workspaceId: scope.workspaceId,
+          grantId: "ben-grant",
+          operation: "collections",
+          args: {},
+        },
+      },
+    ),
+  ).toMatchObject(notFound);
+
+  // Fenced owner loses browser Collection access immediately.
+  fenceAccount(f.storage, "k".repeat(32), "owner", "owner@dohc.test");
+  expect(await ownerCall("collections", {})).toMatchObject(notFound);
 });
 
 it("answers only share-web's browser sign-in for the person's own invitation by name", async () => {
@@ -398,6 +459,197 @@ it("answers only share-web's browser sign-in for the person's own invitation by 
   revoked.clear();
   fenceAccount(f.storage, "k".repeat(32), "ben", "ben@dohc.test");
   expect(await f.call("collections", {})).toMatchObject(notFound);
+});
+
+it("excludes bulk read operations from relation lookups and relation label resolution even for owners", async () => {
+  const f = await trip();
+  const REL_DS = id(20),
+    BULK_TABLE = id(21),
+    BULK_KEY = id(22),
+    BULK_NAME = id(23),
+    BULK_READ = id(24),
+    BULK_CREATE = id(25),
+    REL_TABLE = id(27),
+    REL_KEY = id(28),
+    REL_LINK = id(29),
+    REL_READ = id(30),
+    REL_CREATE = id(31),
+    REL_EDIT = id(32);
+
+  const relDef: DatasetDefinition = {
+    formatVersion: 1,
+    datasetId: REL_DS,
+    name: "Bulk relation",
+    schemaPath: "rel/schema.sql",
+    operationsPath: "rel/operations.js",
+    tables: [
+      {
+        tableId: BULK_TABLE,
+        name: "Bulk target",
+        sqlName: "targets",
+        primaryKey: "id",
+        fields: [
+          {
+            fieldId: BULK_KEY,
+            name: "ID",
+            sqlColumn: "id",
+            type: "text",
+            required: true,
+            unique: true,
+            generated: "record-id",
+          },
+          {
+            fieldId: BULK_NAME,
+            name: "Name",
+            sqlColumn: "name",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+        ],
+      },
+      {
+        tableId: REL_TABLE,
+        name: "Source",
+        sqlName: "sources",
+        primaryKey: "id",
+        fields: [
+          {
+            fieldId: REL_KEY,
+            name: "ID",
+            sqlColumn: "id",
+            type: "text",
+            required: true,
+            unique: true,
+            generated: "record-id",
+          },
+          {
+            fieldId: REL_LINK,
+            name: "Target",
+            sqlColumn: "target_id",
+            type: "relation",
+            required: false,
+            unique: false,
+            relation: { datasetId: REL_DS, tableId: BULK_TABLE, fieldId: BULK_KEY, many: false },
+          },
+        ],
+      },
+    ],
+    operations: [
+      {
+        operationId: BULK_READ,
+        name: "targets.bulkList",
+        label: "Bulk list",
+        tableId: BULK_TABLE,
+        kind: "read",
+        access: "owner",
+        profile: "bulk",
+        readOnly: true,
+        fieldIds: [BULK_KEY, BULK_NAME],
+      },
+      {
+        operationId: BULK_CREATE,
+        name: "targets.create",
+        label: "Create target",
+        tableId: BULK_TABLE,
+        kind: "create",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [BULK_NAME],
+      },
+      {
+        operationId: REL_READ,
+        name: "sources.list",
+        label: "List sources",
+        tableId: REL_TABLE,
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [REL_KEY, REL_LINK],
+      },
+      {
+        operationId: REL_CREATE,
+        name: "sources.create",
+        label: "Create source",
+        tableId: REL_TABLE,
+        kind: "create",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [REL_LINK],
+      },
+      {
+        operationId: REL_EDIT,
+        name: "sources.update",
+        label: "Edit source",
+        tableId: REL_TABLE,
+        kind: "edit",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [REL_LINK],
+      },
+    ],
+  };
+  const relSql = [
+    `CREATE TABLE targets(id TEXT PRIMARY KEY NOT NULL,name TEXT,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`,
+    `CREATE TABLE sources(id TEXT PRIMARY KEY NOT NULL,target_id TEXT,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`,
+  ].join("\n");
+  const relSource = generateDatasetOperations(relDef);
+  const relRev = describeDatasetRevision({
+    definition: relDef,
+    revision: 1,
+    schemaSql: relSql,
+    operationSource: relSource,
+  });
+  await f.host.activate(owner, {
+    workspaceId: scope.workspaceId,
+    revision: relRev,
+    schemaSql: relSql,
+    operationSource: relSource,
+    capacityBytes: 1 << 20,
+  });
+  pushFile(f.storage, "rel-dataset", null, {
+    path: "rel/dataset.json",
+    text: JSON.stringify({ datasetId: REL_DS }),
+  });
+  const createdTarget = await f.host.invoke(owner, {
+    workspaceId: scope.workspaceId,
+    datasetId: REL_DS,
+    revision: 1,
+    revisionSha256: relRev.revisionSha256,
+    operationId: BULK_CREATE,
+    input: { values: { [BULK_NAME]: "Secret bulk label" } },
+    idempotencyKey: id(130),
+  });
+  const targetId = String((createdTarget.result as { id: string }).id);
+  await f.host.invoke(owner, {
+    workspaceId: scope.workspaceId,
+    datasetId: REL_DS,
+    revision: 1,
+    revisionSha256: relRev.revisionSha256,
+    operationId: REL_CREATE,
+    input: { values: { [REL_LINK]: targetId } },
+    idempotencyKey: id(131),
+  });
+
+  const ownerCall = (operation: string, args: unknown) =>
+    f.call(operation, args, {
+      as: "owner:s-owner:browser",
+      body: { workspaceId: scope.workspaceId, operation, args },
+    });
+
+  // Direct relation options lookup is refused when the target only has a bulk read.
+  expect(
+    await ownerCall("collectionRelationOptions", {
+      datasetId: REL_DS,
+      tableId: REL_TABLE,
+      fieldId: REL_LINK,
+    }),
+  ).toMatchObject(notFound);
+
+  // Reading source records succeeds without invoking the bulk target to resolve labels.
+  const recs = await ownerCall("collectionRecords", { datasetId: REL_DS, tableId: REL_TABLE });
+  expect(recs.status).toBe(200);
+  expect((recs.body.result as { relations?: Record<string, unknown> }).relations).toEqual({});
 });
 
 it("stops answering once the owner removes the invitation or its Collection access", async () => {

@@ -199,6 +199,14 @@ function server(
     shareId?: string;
     // Each wake read's answer, in turn. The last one repeats.
     wakes?: unknown[][];
+    collections?: Array<{ datasetId: string; name: string }>;
+    apps?: Array<{
+      publicationId: string;
+      name: string;
+      kind: "workspace" | "member";
+      authorName: string | null;
+      url: string;
+    }>;
   } = {},
 ) {
   let signedIn = options.signedIn ?? true,
@@ -442,6 +450,68 @@ function server(
         messages:
           options.history?.[wire] ??
           (wire === "wire-plans" ? [chat(3, "Plans start here")] : [chat(5, "Bring snacks")]),
+      });
+    }
+    if (url.pathname === "/api/named/collections") {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+        operation?: string;
+        args?: Record<string, unknown>;
+      };
+      if (parsed.operation === "collections") {
+        return jsonResponse({
+          ok: true,
+          result: { collections: options.collections ?? [], nextCursor: null },
+        });
+      }
+      if (parsed.operation === "collection") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            datasetId: parsed.args?.datasetId ?? "ds-1",
+            name: "Tasks",
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            tables: [
+              {
+                tableId: "t1",
+                name: "Tasks",
+                primaryFieldId: "f1",
+                canCreate: true,
+                canDelete: false,
+                createFields: [{ fieldId: "f1", name: "Title", type: "text", required: true }],
+                fields: [
+                  {
+                    fieldId: "f1",
+                    name: "Title",
+                    type: "text",
+                    editable: false,
+                    reversible: false,
+                  },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      if (parsed.operation === "collectionRecords") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            status: "ready",
+            rows: [{ id: "row-1", version: 1, values: { f1: "Ship browser Collections" } }],
+            nextCursor: null,
+            files: {},
+            relations: {},
+          },
+        });
+      }
+      return jsonResponse({ ok: false, error: "not found" }, 404);
+    }
+    if (url.pathname === "/api/named/apps") {
+      return jsonResponse({
+        ok: true,
+        workspaceId: "ws-1",
+        apps: options.apps ?? [],
       });
     }
     throw Error(`Unexpected request ${url.pathname}`);
@@ -1525,5 +1595,123 @@ describe("the list of workspaces", () => {
     expect(text()).toContain("Signed in as Sam Rivera");
     await click("Sign out");
     await settle(() => text().includes("Sign in to see your workspaces"));
+  });
+});
+
+describe("workspace Collections and Apps", () => {
+  it("lists and opens Collections and links reachable Apps in the sidebar for both members and owners", async () => {
+    const fetch = server({
+      level: "edit",
+      session: "owner.ws-1",
+      collections: [{ datasetId: "ds-tasks", name: "Tasks" }],
+      apps: [
+        {
+          publicationId: "a".repeat(64),
+          name: "Tracker",
+          kind: "workspace",
+          authorName: null,
+          url: `/s/apps/ws-1/${"a".repeat(64)}`,
+        },
+        {
+          publicationId: "b".repeat(64),
+          name: "Calc",
+          kind: "member",
+          authorName: "Ben",
+          url: `/s/apps/ws-1/${"b".repeat(64)}`,
+        },
+      ],
+    });
+    await render({ kind: "owner", workspaceId: "ws-1" });
+    await settle(() => text().includes("Tasks") && text().includes("Calc · by Ben"));
+
+    // Owner requests pass workspaceId.
+    const appCall = fetch.mock.calls.find(
+      ([input]) => new URL(String(input), "https://share.test").pathname === "/api/named/apps",
+    );
+    expect(JSON.parse(String(appCall?.[1]?.body))).toEqual({ workspaceId: "ws-1" });
+
+    // App links point to /s/apps/<workspaceId>/<publicationId>.
+    const links = [...container.querySelectorAll<HTMLAnchorElement>("#workspace-files a")];
+    expect(links.map((a) => a.getAttribute("href"))).toContain(`/s/apps/ws-1/${"b".repeat(64)}`);
+
+    // Clicking a Collection opens CollectionTable in the main panel, suppresses the file badge and unrelated file comments.
+    await click("Tasks");
+    await settle(() => text().includes("Ship browser Collections"));
+    expect(container.querySelector(".badge")).toBeNull();
+    await click("Comments");
+    await settle(() => text().includes("Choose a file to read or add comments."));
+
+    // Dirty Collection draft guards Sign out and App navigation with DiscardDraft.
+    await click("New record");
+    await settle(() => container.querySelector("form.named-create-form") !== null);
+    await click("Sign out");
+    await settle(() => container.querySelector("dialog") !== null);
+    await click("Keep reviewing");
+    const appLink = container.querySelector<HTMLAnchorElement>(
+      `a[href="/s/apps/ws-1/${"b".repeat(64)}"]`,
+    )!;
+    act(() => appLink.click());
+    await settle(() => container.querySelector("dialog") !== null);
+    await click("Keep reviewing");
+  });
+
+  it("re-arms draft protection after a failed sign-out discards a Collection draft", async () => {
+    const fetch = server({
+      level: "edit",
+      session: "owner.ws-1",
+      collections: [{ datasetId: "ds-tasks", name: "Tasks" }],
+    });
+    const baseFetch = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => {
+      if (new URL(String(input), "https://share.test").pathname === "/api/account/sign-out") {
+        return new Response(null, { status: 500 });
+      }
+      return baseFetch(input, init);
+    });
+    await render({ kind: "owner", workspaceId: "ws-1" });
+    await settle(() => text().includes("Tasks"));
+    await click("Tasks");
+    await settle(() => text().includes("Ship browser Collections"));
+    await click("New record");
+    await settle(() => container.querySelector("form.named-create-form") !== null);
+
+    // Confirm discarding draft on Sign out, then Sign out fails.
+    await click("Sign out");
+    await settle(() => container.querySelector("dialog") !== null);
+    await click("Discard draft and continue");
+    await settle(() => text().includes("dohc could not sign you out"));
+    expect(container.querySelector("form.named-create-form")).toBeNull();
+
+    // Starting a new draft again re-arms BOTH beforeunload and Sign out confirmation.
+    await click("New record");
+    await settle(() => container.querySelector("form.named-create-form") !== null);
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    await click("Sign out");
+    await settle(() => container.querySelector("dialog") !== null);
+    await click("Keep reviewing");
+  });
+
+  it("lists Collections and reachable Apps for a joined workspace member using grantId", async () => {
+    const fetch = server({
+      level: "edit",
+      collections: [{ datasetId: "ds-tasks", name: "Tasks" }],
+      apps: [
+        {
+          publicationId: "a".repeat(64),
+          name: "Tracker",
+          kind: "workspace",
+          authorName: null,
+          url: `/s/apps/ws-1/${"a".repeat(64)}`,
+        },
+      ],
+    });
+    await render({ kind: "member", grantId: "grant-1" });
+    await settle(() => text().includes("Tasks") && text().includes("Tracker"));
+    const appCall = fetch.mock.calls.find(
+      ([input]) => new URL(String(input), "https://share.test").pathname === "/api/named/apps",
+    );
+    expect(JSON.parse(String(appCall?.[1]?.body))).toEqual({ grantId: "grant-1" });
   });
 });

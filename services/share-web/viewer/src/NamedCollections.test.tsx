@@ -69,7 +69,7 @@ async function open(reversible = false) {
   act(() =>
     root.render(
       <CollectionTable
-        grantId="grant"
+        target={{ grantId: "grant" }}
         collection={{ datasetId: "trip", name: "Trip budget" }}
         onDirty={() => {}}
       />,
@@ -176,4 +176,419 @@ it("checks a change against the row as it was when editing began, even after Ref
   await settle(() => host.textContent!.includes("This row changed since it loaded."));
   expect(edits.map(({ value, expectedVersion }) => [value, expectedVersion])).toEqual([[1010, 4]]);
   expect(control().value).toBe("1010");
+});
+
+it("supports creating and deleting records, editing multi-select and relation fields, and showing attachment filenames", async () => {
+  const TAGS = "tags-field",
+    OWNER = "owner-field",
+    RECEIPT = "receipt-field";
+  const calls: Array<{ operation: string; args: Record<string, unknown> }> = [];
+  let currentRows: Row[] = [
+    {
+      id: "r1",
+      version: 2,
+      values: {
+        [ITEM]: "Flight",
+        [TAGS]: ["Work"],
+        [OWNER]: "p-1",
+        [RECEIPT]: "file_abcdef1234567890",
+      },
+    },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { operation, args } = JSON.parse(String(init?.body));
+      calls.push({ operation, args });
+      if (operation === "collection") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            datasetId: "trip",
+            name: "Trip budget",
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            tables: [
+              {
+                tableId: "records",
+                name: "Expenses",
+                primaryFieldId: ITEM,
+                canCreate: true,
+                canDelete: true,
+                fields: [
+                  { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
+                  {
+                    fieldId: TAGS,
+                    name: "Tags",
+                    type: "multi-select",
+                    options: ["Work", "Urgent"],
+                    editable: true,
+                    reversible: false,
+                  },
+                  {
+                    fieldId: OWNER,
+                    name: "Person",
+                    type: "relation",
+                    relation: { many: false },
+                    editable: true,
+                    reversible: false,
+                  },
+                  {
+                    fieldId: RECEIPT,
+                    name: "Receipt",
+                    type: "attachment",
+                    editable: false,
+                    reversible: false,
+                  },
+                ],
+                createFields: [
+                  { fieldId: ITEM, name: "Item", type: "text", required: true },
+                  {
+                    fieldId: TAGS,
+                    name: "Tags",
+                    type: "multi-select",
+                    options: ["Work", "Urgent"],
+                  },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      if (operation === "collectionRecords") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            status: "ready",
+            rows: currentRows,
+            nextCursor: null,
+            files: { file_abcdef1234567890: "invoice.pdf" },
+            relations: { [OWNER]: { '"p-1"': "Ana", '"p-2"': "Ben" } },
+          },
+        });
+      }
+      if (operation === "collectionRelationOptions") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            options: [
+              { value: "p-1", label: "Ana" },
+              { value: "p-2", label: "Ben" },
+            ],
+            nextCursor: null,
+          },
+        });
+      }
+      if (operation === "collectionCreate") {
+        currentRows = [
+          ...currentRows,
+          { id: "r2", version: 1, values: args.values as Record<string, unknown> },
+        ];
+        return jsonResponse({ ok: true, result: { saved: { id: "r2", version: 1 } } });
+      }
+      if (operation === "collectionEdit") {
+        currentRows = currentRows.map((row) =>
+          row.id === args.recordId
+            ? {
+                ...row,
+                version: row.version + 1,
+                values: { ...row.values, [String(args.fieldId)]: args.value },
+              }
+            : row,
+        );
+        return jsonResponse({ ok: true, result: { saved: { version: 3 } } });
+      }
+      if (operation === "collectionDelete") {
+        currentRows = currentRows.filter((row) => row.id !== args.recordId);
+        return jsonResponse({ ok: true, result: { saved: {} } });
+      }
+      throw new Error(`Unexpected op ${operation}`);
+    }),
+  );
+
+  act(() =>
+    root.render(
+      <CollectionTable
+        target={{ workspaceId: "ws-1" }}
+        collection={{ datasetId: "trip", name: "Trip budget" }}
+        onDirty={() => {}}
+      />,
+    ),
+  );
+  await settle(() => host.querySelector("table") !== null);
+  // Attachment shows filename and relation shows resolved label.
+  expect(host.textContent).toContain("invoice.pdf");
+  expect(host.textContent).toContain("Ana");
+
+  // Edit multi-select field.
+  act(() => button("Edit Tags: Work")!.click());
+  const urgentBox = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
+    (box) => box.nextSibling?.textContent === "Urgent",
+  )!;
+  act(() => urgentBox.click());
+  act(() => host.querySelector("form")!.requestSubmit());
+  await settle(() => calls.some((c) => c.operation === "collectionEdit"));
+  expect(calls.find((c) => c.operation === "collectionEdit")?.args.value).toEqual([
+    "Work",
+    "Urgent",
+  ]);
+
+  // Edit relation field via picker.
+  act(() => button("Edit Person: Ana")!.click());
+  await settle(() => host.textContent!.includes("Ben"));
+  const benRadio = [...host.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(
+    (radio) => radio.nextSibling?.textContent === "Ben",
+  )!;
+  act(() => benRadio.click());
+  act(() => host.querySelector("form")!.requestSubmit());
+  await settle(
+    () =>
+      host.textContent!.includes("Edit Person: Ben") || button("Edit Person: Ben") !== undefined,
+  );
+
+  // Create new record.
+  act(() => button("New record")!.click());
+  const createInput = host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!;
+  setControlValue(createInput, "Dinner");
+  act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
+  await settle(() => host.textContent!.includes("Dinner"));
+
+  // Delete record with inline confirm (warns deletion cannot be undone).
+  act(() => button("Delete")!.click());
+  expect(host.textContent).toContain("This cannot be undone.");
+  act(() => button("Confirm delete")!.click());
+  await settle(() => calls.some((c) => c.operation === "collectionDelete"));
+  expect(calls.find((c) => c.operation === "collectionDelete")?.args.recordId).toBe("r1");
+});
+
+it("recovers relation picker when search is unsupported, blocks Enter submission in search, hides unsupported attachment inputs on create, and clears stale deletes", async () => {
+  const OWNER = "owner-field",
+    FILE = "file-field";
+  const calls: Array<{ operation: string; args: Record<string, unknown> }> = [];
+  let rowVersion = 1;
+  let requiredFile = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { operation, args } = JSON.parse(String(init?.body));
+      calls.push({ operation, args });
+      if (operation === "collection") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            datasetId: "trip",
+            name: "Trip budget",
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            tables: [
+              {
+                tableId: "records",
+                name: "Expenses",
+                primaryFieldId: ITEM,
+                canCreate: true,
+                canDelete: true,
+                fields: [
+                  { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
+                  {
+                    fieldId: OWNER,
+                    name: "Person",
+                    type: "relation",
+                    relation: { many: false },
+                    editable: true,
+                    reversible: false,
+                  },
+                ],
+                createFields: [
+                  { fieldId: ITEM, name: "Item", type: "text", required: true },
+                  { fieldId: FILE, name: "Receipt", type: "attachment", required: requiredFile },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      if (operation === "collectionRecords") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            status: "ready",
+            rows: [{ id: "r1", version: rowVersion, values: { [ITEM]: "Flight", [OWNER]: "p-1" } }],
+            nextCursor: null,
+            files: {},
+            relations: { [OWNER]: { '"p-1"': "Ana" } },
+          },
+        });
+      }
+      if (operation === "collectionRelationOptions") {
+        if (args.search) {
+          return jsonResponse({
+            ok: true,
+            result: { options: [], nextCursor: null, searchUnsupported: true },
+          });
+        }
+        return jsonResponse({
+          ok: true,
+          result: {
+            options: [
+              { value: "p-1", label: "Ana" },
+              { value: "p-2", label: "Ben" },
+            ],
+            nextCursor: null,
+          },
+        });
+      }
+      if (operation === "collectionDelete") {
+        if (args.expectedVersion === 1) {
+          rowVersion = 2;
+          return jsonResponse({
+            ok: true,
+            result: { refused: { code: "stale_record", message: "Changed" } },
+          });
+        }
+        return jsonResponse({ ok: true, result: { saved: {} } });
+      }
+      throw new Error(`Unexpected op ${operation}`);
+    }),
+  );
+
+  act(() =>
+    root.render(
+      <CollectionTable
+        target={{ workspaceId: "ws-1" }}
+        collection={{ datasetId: "trip", name: "Trip budget" }}
+        onDirty={() => {}}
+      />,
+    ),
+  );
+  await settle(() => host.querySelector("table") !== null);
+
+  // Create form omits optional attachment field (no <input type="attachment">).
+  act(() => button("New record")!.click());
+  expect(host.querySelector('input[type="attachment"]')).toBeNull();
+  expect(host.textContent).not.toContain("Receipt");
+  act(() => button("Cancel")!.click());
+
+  // RelationPicker: searchUnsupported resets search and reloads unfiltered options; Enter does not submit.
+  act(() => button("Edit Person: Ana")!.click());
+  await settle(() => host.querySelector('input[type="search"]') !== null);
+  const searchInput = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  act(() => {
+    searchInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  });
+  expect(calls.some((c) => c.operation === "collectionEdit")).toBe(false);
+  setControlValue(searchInput, "Be");
+  await settle(() => host.querySelector('input[type="search"]') === null);
+  await settle(() => host.textContent!.includes("Ben"));
+  expect(button("Clear")).toBeDefined();
+  act(() => button("Cancel")!.click());
+
+  // Stale delete clears pending confirmation, shows notice, reloads version 2, and next Delete sends version 2.
+  act(() => button("Delete")!.click());
+  act(() => button("Confirm delete")!.click());
+  await settle(() => host.textContent!.includes("This row changed since it loaded."));
+  expect(button("Confirm delete")).toBeUndefined();
+  act(() => button("Delete")!.click());
+  act(() => button("Confirm delete")!.click());
+  await settle(() => calls.filter((c) => c.operation === "collectionDelete").length === 2);
+  const deleteCalls = calls.filter((c) => c.operation === "collectionDelete");
+  expect(deleteCalls.map((c) => c.args.expectedVersion)).toEqual([1, 2]);
+  expect(deleteCalls[0]!.args.idempotencyKey).not.toBe(deleteCalls[1]!.args.idempotencyKey);
+
+  // When an attachment field is required, New record is disabled with a clear note.
+  requiredFile = true;
+  act(() => button("Refresh")!.click());
+  await settle(() => host.textContent!.includes("requires a field type"));
+  expect(button("New record")!.disabled).toBe(true);
+});
+
+it("locks uncertain create drafts so retries reuse the exact attempt and warns on rulesChanged", async () => {
+  const creates: Array<Record<string, unknown>> = [];
+  let mode: "fail" | "refuse" | "rulesChanged" | "succeed" = "fail";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { operation, args } = JSON.parse(String(init?.body));
+      if (operation === "collection") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            datasetId: "trip",
+            name: "Trip budget",
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            tables: [
+              {
+                tableId: "records",
+                name: "Expenses",
+                primaryFieldId: ITEM,
+                canCreate: true,
+                canDelete: false,
+                fields: [
+                  { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
+                ],
+                createFields: [{ fieldId: ITEM, name: "Item", type: "text", required: true }],
+              },
+            ],
+          },
+        });
+      }
+      if (operation === "collectionRecords") {
+        return jsonResponse({
+          ok: true,
+          result: { status: "ready", rows: [], nextCursor: null, files: {}, relations: {} },
+        });
+      }
+      if (operation === "collectionCreate") {
+        creates.push(args);
+        if (mode === "fail") throw new Error("network down");
+        if (mode === "refuse") {
+          return jsonResponse({
+            ok: true,
+            result: { refused: { code: "forbidden", message: "Temporarily paused." } },
+          });
+        }
+        if (mode === "rulesChanged")
+          return jsonResponse({ ok: true, result: { rulesChanged: true } });
+        return jsonResponse({ ok: true, result: { saved: { id: "r2", version: 1 } } });
+      }
+      throw new Error(`Unexpected op ${operation}`);
+    }),
+  );
+
+  act(() =>
+    root.render(
+      <CollectionTable
+        target={{ workspaceId: "ws-1" }}
+        collection={{ datasetId: "trip", name: "Trip budget" }}
+        onDirty={() => {}}
+      />,
+    ),
+  );
+  await settle(() => button("New record") !== undefined);
+  act(() => button("New record")!.click());
+  const input = host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!;
+  setControlValue(input, "Lunch");
+  act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
+  await settle(() => host.textContent!.includes("dohc could not confirm the save."));
+  // Draft input is locked while uncertain so the user can only retry the exact same attempt or cancel.
+  expect(host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!.disabled).toBe(
+    true,
+  );
+  expect(button("Try again")).toBeDefined();
+  // A refusal during an uncertain retry preserves the frozen attempt & locked input so regaining access reuses the same key.
+  mode = "refuse";
+  act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
+  await settle(() => host.textContent!.includes("Temporarily paused."));
+  expect(host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!.disabled).toBe(
+    true,
+  );
+  mode = "rulesChanged";
+  act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
+  await settle(() => host.textContent!.includes("while retrying an unconfirmed save"));
+  expect(creates).toHaveLength(3);
+  expect(creates[0]!.idempotencyKey).toBe(creates[1]!.idempotencyKey);
+  expect(creates[1]!.idempotencyKey).toBe(creates[2]!.idempotencyKey);
+  expect(creates[0]!.revisionSha256).toBe(creates[2]!.revisionSha256);
 });

@@ -4,19 +4,30 @@ import { APP_BACKEND_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { notFound, RelayError } from "./errors";
 import type { PhoneCollections } from "./phoneCollections";
+import { parseWorkspaceId } from "./requestInputs";
 import { authorizeShareGrantAction } from "./shareAuthorization";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
 
 export const NAMED_COLLECTIONS_PATH = "/sync/live/named-collections";
 
-const OPERATIONS = new Set(["collections", "collection", "collectionRecords", "collectionEdit"]);
+const OPERATIONS = new Set([
+  "collections",
+  "collection",
+  "collectionRecords",
+  "collectionEdit",
+  "collectionCreate",
+  "collectionDelete",
+  "collectionRelationOptions",
+]);
 
 /**
- * A signed-in browser's transactional Collections through one invitation it holds: share-web forwards the account
- * cookie with its Origin and exchange key. The invitation must be the caller's own, by name, not a redeemed link. The
- * dataset host gives the Collection authority the owner set for that invitation: its data grant and the workspace's
- * defaults. The browser reads a table and changes one field at a time, as the phone does, and nothing else.
+ * A signed-in browser's transactional Collections through one invitation it holds, or through a
+ * workspace it owns: share-web forwards the account cookie with its Origin and exchange key.
+ * For an invitation (`grantId`), the grant must be the caller's own, by name, not a redeemed link.
+ * For an owner (`workspaceId`), ownership and fence standing are verified on entry and rechecked on
+ * every read and commit. Only standard record CRUD and relation lookups are exposed (never custom
+ * actions, bulk operations, webhooks, or raw SQL).
  */
 export function createNamedCollectionsRoute(options: {
   storage: SyncRelayStorage;
@@ -63,51 +74,80 @@ export function createNamedCollectionsRoute(options: {
     } catch {
       throw notFound();
     }
-    if (
-      !body ||
-      typeof body !== "object" ||
-      Array.isArray(body) ||
-      Object.keys(body).sort().join() !== "args,grantId,operation"
-    )
-      throw notFound();
-    const { grantId: rawGrantId, operation, args } = body as Record<string, unknown>;
-    if (typeof operation !== "string" || !OPERATIONS.has(operation)) throw notFound();
-    let grantId: string;
-    try {
-      grantId = parseLiveUpdateIdentifier(rawGrantId);
-    } catch {
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw notFound();
+    const keyShape = Object.keys(body).sort().join();
+    if (keyShape !== "args,grantId,operation" && keyShape !== "args,operation,workspaceId") {
       throw notFound();
     }
-    const invitation = () => {
-      const result = authorizeShareGrantAction({
-        storage,
-        grantId,
-        action: "read",
-        principal: { kind: "user", userId: caller.userId },
-      });
-      if (
-        !result.ok ||
-        result.grant.principalKind !== "user" ||
-        result.grant.principalUserId !== caller.userId ||
-        result.grant.parentGrantId !== null
-      )
+    const {
+      grantId: rawGrantId,
+      workspaceId: rawWorkspaceId,
+      operation,
+      args,
+    } = body as Record<string, unknown>;
+    if (typeof operation !== "string" || !OPERATIONS.has(operation)) throw notFound();
+
+    let workspaceId: string;
+    let member: { grantId: string } | null;
+    let holds: () => void;
+
+    if (keyShape === "args,operation,workspaceId") {
+      try {
+        workspaceId = parseWorkspaceId(typeof rawWorkspaceId === "string" ? rawWorkspaceId : "");
+      } catch {
         throw notFound();
-      return result;
-    };
-    const first = invitation();
-    const workspaceId = first.share.workspaceId;
-    const holds = () => {
-      const current = invitation();
-      if (
-        accountIsFenced(storage, caller.userId) ||
-        current.share.workspaceId !== workspaceId ||
-        current.grant.generation !== first.grant.generation
-      )
+      }
+      const checkOwner = () => {
+        if (
+          accountIsFenced(storage, caller.userId) ||
+          !storage.workspaces.isOwnedBy(workspaceId, caller.userId)
+        ) {
+          throw notFound();
+        }
+      };
+      checkOwner();
+      member = null;
+      holds = checkOwner;
+    } else {
+      let grantId: string;
+      try {
+        grantId = parseLiveUpdateIdentifier(rawGrantId);
+      } catch {
         throw notFound();
-    };
+      }
+      const invitation = () => {
+        const result = authorizeShareGrantAction({
+          storage,
+          grantId,
+          action: "read",
+          principal: { kind: "user", userId: caller.userId },
+        });
+        if (
+          !result.ok ||
+          result.grant.principalKind !== "user" ||
+          result.grant.principalUserId !== caller.userId ||
+          result.grant.parentGrantId !== null
+        )
+          throw notFound();
+        return result;
+      };
+      const first = invitation();
+      workspaceId = first.share.workspaceId;
+      member = { grantId };
+      holds = () => {
+        const current = invitation();
+        if (
+          accountIsFenced(storage, caller.userId) ||
+          current.share.workspaceId !== workspaceId ||
+          current.grant.generation !== first.grant.generation
+        )
+          throw notFound();
+      };
+    }
+
     return options.collections.respond({
       caller,
-      member: { grantId },
+      member,
       holds,
       workspaceId,
       operation,

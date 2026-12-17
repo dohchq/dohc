@@ -238,7 +238,10 @@ export function createPhoneCollections(options: {
   const readOperation = (description: DatasetDescription, tableId: string) =>
     description.operations.find(
       (operation) =>
-        operation.tableId === tableId && operation.kind === "read" && operation.readOnly,
+        operation.tableId === tableId &&
+        operation.kind === "read" &&
+        operation.readOnly &&
+        operation.profile !== "bulk",
     );
   function relationTarget(
     host: NonNullable<typeof options.host>,
@@ -277,6 +280,7 @@ export function createPhoneCollections(options: {
       (op) =>
         op.tableId === relation.tableId &&
         op.kind === "read" &&
+        op.profile !== "bulk" &&
         op.readOnly &&
         op.fieldIds.includes(relation.fieldId),
     );
@@ -329,6 +333,7 @@ export function createPhoneCollections(options: {
             operation.tableId === tableId &&
             operation.kind === "edit" &&
             !operation.readOnly &&
+            operation.profile !== "bulk" &&
             operation.fieldIds.includes(field.fieldId),
         )
       : undefined;
@@ -340,7 +345,10 @@ export function createPhoneCollections(options: {
     readOperation(description, tableId)
       ? description.operations.find(
           (operation) =>
-            operation.tableId === tableId && operation.kind === kind && !operation.readOnly,
+            operation.tableId === tableId &&
+            operation.kind === kind &&
+            !operation.readOnly &&
+            operation.profile !== "bulk",
         )
       : undefined;
   function createSpec(
