@@ -28,7 +28,6 @@ export type Source =
       datasetId: string;
       tableId: string;
       view?: CanvasView;
-      /** The list's name when the caller knows it, until the widget reads its own. */
       name?: string;
     }
   | { kind: "file"; path: string }
