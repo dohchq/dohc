@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { launchDesktopApp, desktopRoot } from "./helpers/desktopApp";
@@ -74,7 +75,7 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     await tool("Select").click();
     await drag(34, 155, 395, 272);
     await tool("Ask in Room").click();
-    await expect(composer).toHaveValue(/^Check the next step[\s\S]*Selection[\s\S]*Drawing-/i);
+    await expect(composer).toHaveValue(/^Check the next step[\s\S]*Selection-[\s\S]*\.json\]/i);
     await expect(tools).toBeHidden();
     const drawing = (await readdir(dir)).find((p) => p.endsWith(".excalidraw"))!;
     await expect.poll(() => readFile(join(dir, drawing), "utf8")).toContain("Sketch");
@@ -125,6 +126,28 @@ test("@canvas-ink-room a private Room agent reads the selected image and suggest
     const composer = page.getByTestId("chats-lane-composer");
     await expect(composer).toBeFocused();
     await expect(button("Room agent, Nova")).toBeVisible();
+    await page.evaluate(async () => {
+      const api = (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop;
+      const { workspaces } = await api.getWorkspaceRegistry();
+      await api.createWorkspaceFile({
+        workspaceId: workspaces[0]!.workspaceId,
+        relativePath: "Garden.md",
+        initialText: "# Garden plan\n\nBring seedlings on Saturday.",
+        exclusive: true,
+      });
+    });
+    await button("Add").click();
+    await page.getByLabel("Search library").fill("Garden.md");
+    await page.getByRole("button", { name: /^Add Garden\.md, file/ }).click();
+    const widget = page.locator('[data-cv-kind="file"]');
+    await expect(widget).toContainText("Bring seedlings");
+    for (let i = 0; i < 3; i++) await button("Zoom out").click();
+    const frame = (await widget.boundingBox())!;
+    const x = frame.x + frame.width,
+      y = frame.y + frame.height / 2;
+    expect(x + 208).toBeLessThan(
+      page.viewportSize()?.width ?? (await page.evaluate(() => window.innerWidth)),
+    );
     await button("Draw on canvas").click();
     const tools = page.getByRole("group", { name: "Drawing tools" });
     const tool = (name: string) => tools.getByRole("button", { name, exact: true });
@@ -135,16 +158,16 @@ test("@canvas-ink-room a private Room agent reads the selected image and suggest
       await page.mouse.move(ex, ey, { steps: 10 });
       await page.mouse.up();
     };
-    await drag(60, 510, 260, 530);
+    await drag(60, 610, 260, 630);
     await tool("Rectangle").click();
     await tool("No fill").click();
-    await drag(64, 180, 247, 265);
+    await drag(x + 74, y - 105, x + 190, y - 40);
     await tool("Text").click();
-    await page.mouse.click(90, 212);
+    await page.mouse.click(x + 98, y - 75);
     await page.getByLabel("Drawing text").fill("Sketch");
     await page.keyboard.press("Enter");
     await tool("Select").click();
-    await drag(40, 156, 290, 295);
+    await drag(x - 18, y - 125, x + 208, y + 8);
     await tool("Ask in Room").click();
     await expect(composer).toHaveValue(/selection-.*\.png/i);
     await expect(composer).not.toHaveValue(/"widgets"/);
@@ -163,10 +186,11 @@ test("@canvas-ink-room a private Room agent reads the selected image and suggest
       .attach("Room suggestion", { body: await page.screenshot(), contentType: "image/png" });
     await tool("Dismiss").click();
     await expect(marks).toHaveCount(3);
-    await button("Draw on canvas").click();
-    await tool("Undo drawing").click();
+    await page.getByTestId("workspace-shell-notice").getByRole("button", { name: "Undo" }).click();
     await expect(marks).toHaveCount(5);
+    await button("Draw on canvas").click();
     await tool("Keep").click();
+    await expect(marks.locator("circle")).toHaveCount(1);
     await expect(tool("Dismiss")).toHaveCount(0);
     await tool("Undo drawing").click();
     await expect(tool("Dismiss")).toBeVisible();
@@ -177,6 +201,7 @@ test("@canvas-ink-room a private Room agent reads the selected image and suggest
     desktop = null;
     desktop = await launchDesktopApp({ workspace });
     await expect(desktop.page.locator(".cv-ink-surface [data-mark]")).toHaveCount(5);
+    await expect(desktop.page.locator(".cv-ink-surface [data-mark] circle")).toHaveCount(1);
     await expect(desktop.page.getByText("Try this?", { exact: true })).toBeVisible();
     await expect(desktop.page.getByRole("button", { name: "Dismiss", exact: true })).toHaveCount(0);
     expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);

@@ -189,7 +189,9 @@ export function CanvasInk(props: Props) {
     [scene, placements, folder, initial],
   );
   const writable =
-    !creating && (!exists || (engine.engineMayEdit && !!session && engine.available));
+    !creating &&
+    !engine.changedOutside &&
+    (!exists || (engine.engineMayEdit && !!session && engine.available));
   const unavailable = exists && !engine.opening && !engine.available && !engine.readOnlyReason;
   useLayoutEffect(() => {
     if (!initial || !unavailable || retryKey >= 4) return;
@@ -266,6 +268,22 @@ export function CanvasInk(props: Props) {
     : [];
   const batch = marks.find((m) => m.proposal)?.proposal;
   const proposals = batch ? marks.filter((m) => m.proposal === batch) : [];
+  const reviewToken = useRequestSequence([session, writable]);
+  function review(keep: boolean) {
+    if (!session || !writable) return;
+    attempt(() => {
+      session.review(proposals, placements, keep);
+      const step = session.undo.at(-1);
+      const token = reviewToken.next();
+      ctx.notice(keep ? "Kept the suggested marks." : "Dismissed the suggested marks.", () => {
+        if (!reviewToken.isCurrent(token) || step !== session.undo.at(-1)) {
+          ctx.report("The drawing changed. Open Draw to review its undo history.");
+          return;
+        }
+        undo();
+      });
+    });
+  }
   const zoom = () => Math.abs(group.current?.getScreenCTM()?.a ?? 1);
   function attempt(action: () => void) {
     try {
@@ -430,7 +448,7 @@ export function CanvasInk(props: Props) {
         from: m.bind?.start?.id,
         to: m.bind?.end?.id,
       }));
-      const details = folder + "/Selection-" + crypto.randomUUID() + ".json";
+      const details = folder + "/Selection-" + crypto.randomUUID().slice(0, 12) + ".json";
       await bridge().createWorkspaceFile({
         workspaceId,
         relativePath: details,
@@ -443,8 +461,9 @@ export function CanvasInk(props: Props) {
       appendDrawingDraft(
         ctx,
         [
-          "What connections do you see? " + file(relativePath),
-          "Use " + file(details) + " to suggest marks on " + file(path) + ".",
+          "What connections do you see? Sketch your suggestion on this canvas.",
+          file(relativePath),
+          file(details),
         ].join("\n"),
       );
       close();
@@ -492,9 +511,11 @@ export function CanvasInk(props: Props) {
           strokeLinecap="round"
           strokeLinejoin="round"
         >
-          {marks.map((m) => (
-            <Shape key={m.id} m={m} />
-          ))}
+          {marks
+            .filter((m) => !m.proposal || m.proposal === batch)
+            .map((m) => (
+              <Shape key={m.id} m={m} />
+            ))}
           {near &&
             placements
               .filter((p) => p.id === near.id)
@@ -661,16 +682,10 @@ export function CanvasInk(props: Props) {
           {writable && session && proposals.length > 0 && (
             <>
               <span>Suggested marks · {proposals.length}</span>
-              <button
-                className="cv-btn"
-                onClick={() => attempt(() => session.review(proposals, placements, true))}
-              >
+              <button className="cv-btn" onClick={() => review(true)}>
                 Keep
               </button>
-              <button
-                className="cv-btn"
-                onClick={() => attempt(() => session.review(proposals, placements, false))}
-              >
+              <button className="cv-btn" onClick={() => review(false)}>
                 Dismiss
               </button>
             </>

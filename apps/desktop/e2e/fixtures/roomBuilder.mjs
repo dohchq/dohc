@@ -150,7 +150,7 @@ async function form(canvas) {
 }
 
 async function sketch(canvas) {
-  const path = prompt.match(/canvas-[\w-]+\/Drawing-[\w-]+\.excalidraw/i)?.[0];
+  const path = canvas.drawing;
   assert.ok(path?.endsWith(".excalidraw"));
   const image = prompt.match(/canvas-[\w-]+\/selection-[\w-]+\.png/i)?.[0];
   const context = prompt.match(/canvas-[\w-]+\/selection-[\w-]+\.json/i)?.[0];
@@ -162,6 +162,12 @@ async function sketch(canvas) {
   assert.equal(png.subarray(1, 4).toString(), "PNG");
   const snapshot = JSON.parse((await tool("dohc_read_file", { path: context })).content);
   assert.equal(snapshot.drawing, path);
+  assert.equal(canvas.widgets.length, 1);
+  const [{ id, bounds, reference }] = canvas.widgets;
+  assert.deepEqual(snapshot.widgets, [{ number: 1, id, bounds, reference }]);
+  assert.ok(!JSON.stringify(snapshot).includes("Bring seedlings"));
+  const x = bounds.x + bounds.width,
+    y = bounds.y + bounds.height / 2;
   const scene = await tool("dohc_read_drawing", { path, points: true });
   assert.ok(scene.live);
   const label = scene.elements.find((e) => e.text === "Sketch");
@@ -174,14 +180,14 @@ async function sketch(canvas) {
       {
         id: "next-arrow",
         type: "arrow",
-        x: label.x + 16,
-        y: label.y + 65,
+        x,
+        y,
         points: [
           [0, 0],
-          [85, 40],
+          [label.x + 24 - x, label.y + 66 - y],
         ],
       },
-      { id: "next-label", type: "text", text: "Try this?", x: label.x + 55, y: label.y + 118 },
+      { id: "next-label", type: "text", text: "Try this?", x: label.x - 49, y: label.y + 119 },
     ],
   };
   const answer = await tool("dohc_edit_drawing", input);

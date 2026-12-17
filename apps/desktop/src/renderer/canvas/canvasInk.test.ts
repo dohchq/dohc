@@ -76,6 +76,42 @@ it("can erase, undo twice and redo twice after an independent agent reply", () =
   ink.reverse(ink.undo, ink.redo);
   expect(marks()[0]?.proposal).toBe("reply");
 });
+it("reviews an attached label with its whole suggestion and follows the kept widget", () => {
+  const { doc, ink, marks } = open();
+  const plan = planDrawingEdit(
+    doc,
+    {
+      add: [
+        {
+          id: "route",
+          type: "arrow",
+          x: 310,
+          y: 120,
+          points: [
+            [0, 0],
+            [190, -80],
+          ],
+        },
+        { type: "text", text: "By ferry?", containerId: "route", x: 400, y: 80 },
+      ],
+    },
+    Date.now(),
+    { folder, suggestion: "reply" },
+  );
+  if (!("update" in plan) || !plan.update) throw Error("Missing edit");
+  Y.applyUpdate(doc, plan.update);
+  expect(marks()).toHaveLength(2);
+  expect(() => ink.review(marks().slice(1), cards, true)).toThrow("Review it again");
+  ink.review(marks(), cards, true);
+  expect(marks().every((m) => !m.proposal)).toBe(true);
+  expect(marks()[0]?.canvas).toMatchObject({ start: { id: card.id }, end: { id: other.id } });
+  ink.reverse(ink.undo, ink.redo);
+  ink.review(marks(), cards, false);
+  expect(marks()).toHaveLength(0);
+  ink.reverse(ink.undo, ink.redo);
+  expect(marks()).toHaveLength(2);
+});
+
 it("leaves a concurrent edit alone when undo becomes stale", () => {
   const { doc, ink, marks } = open();
   ink.add(arrow);
