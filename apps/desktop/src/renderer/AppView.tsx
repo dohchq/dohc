@@ -1,6 +1,6 @@
 import { AppWindow, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AppViewVisitor } from "../ipc/bridgeContract";
+import { APP_VIEW_LIMIT, type AppViewVisitor } from "../ipc/bridgeContract";
 import { KEEPABLE_COLLECTIONS_REFUSALS, readCollectionsRefusal } from "../ipc/errorWords";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
@@ -35,7 +35,7 @@ export type AppViewNotices = {
 
 export const APP_OPEN_FAILED = "dohc could not open this app.";
 export const APP_CRASHED = "This app stopped working.";
-export const APP_LIMIT = "Close another app before opening this one.";
+export const APP_LIMIT = APP_VIEW_LIMIT;
 export const APP_SESSION_ENDED = "This app lost its connection to dohc.";
 export const APP_DOWNLOAD_BLOCKED =
   "Apps in dohc cannot save files. Download it from your browser.";
@@ -235,7 +235,8 @@ export function useAppView(options: {
         setState({ status: "failed", message: refusal.words, canKeep: true });
         return;
       }
-      fail(ipcErrorMessage(error, "").includes(APP_LIMIT) ? APP_LIMIT : APP_OPEN_FAILED, error);
+      const detail = ipcErrorMessage(error, "");
+      fail(detail.includes(APP_LIMIT) ? detail : APP_OPEN_FAILED, error);
     }
   }, [fail, failureId, sessionId, viewId]);
   const launchRef = useRef(launch);

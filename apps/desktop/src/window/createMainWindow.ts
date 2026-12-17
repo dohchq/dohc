@@ -12,13 +12,14 @@ import {
   type NavigationPolicy,
 } from "../security/electronSecurity";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
+import { registerInternalLoopbackPort } from "../security/internalLoopbackPorts";
 import { visualPreviewHost, type VisualPreviewHost } from "../security/visualPreviewHost";
 import { resolveDesktopIconDirectory, resolveSystemThemeIconPath } from "../systemThemeIcon";
 import { stateDir } from "../workspaces/WorkspaceRegistry";
 import { installRendererCrashRecovery } from "./rendererCrashRecovery";
 import { installTextContextMenu } from "./textContextMenu";
-import { installAppViewEmbedder } from "./appViews";
 import { machineProfileFor, machineProfilePreloadArguments } from "./machineProfile";
+import { installWebviewGate } from "./webviewGate";
 import {
   createDebouncedSaver,
   DEFAULT_WINDOW_SIZE,
@@ -123,6 +124,8 @@ export function titleBarOverlayOptions(theme: "light" | "dark"): {
   };
 }
 
+// Each dev server origin counts as dohc's own port once, for as long as dohc runs.
+const devServerOrigins = new Set<string>();
 function devServerUrl(): string | null {
   return validateDevServerUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged);
 }
@@ -285,6 +288,12 @@ export function createMainWindow(options?: {
   chromeTheme ??= placement.theme;
   const theme = chromeTheme;
   const icon = appIcon(theme);
+  const machineProfile = machineProfileFor({
+    requestedTier: process.env.DOHC_RENDER_TIER,
+    gpuCompositing: reportedGpuCompositing(),
+    cpuCount: cpus().length,
+    totalMemoryBytes: totalmem(),
+  });
   const window = new BrowserWindow({
     show: false,
     ...(placement.bounds ?? (role === "manager" ? MANAGER_WINDOW_SIZE : DEFAULT_WINDOW_SIZE)),
@@ -307,19 +316,12 @@ export function createMainWindow(options?: {
     webPreferences: {
       ...createMainWindowWebPreferences(preloadPath, [
         ...(options?.preloadArguments ?? []),
-        ...machineProfilePreloadArguments(
-          machineProfileFor({
-            requestedTier: process.env.DOHC_RENDER_TIER,
-            gpuCompositing: reportedGpuCompositing(),
-            cpuCount: cpus().length,
-            totalMemoryBytes: totalmem(),
-          }),
-        ),
+        ...machineProfilePreloadArguments(machineProfile),
       ]),
       webviewTag: role === "workspace",
     },
   });
-  installAppViewEmbedder(window.webContents);
+  installWebviewGate(window.webContents, machineProfile.keptAppViews);
 
   // CDP input bypasses OS hit testing. Keep the real pointer out of e2e
   // windows without forwarding mousemove events or changing keyboard focus.
@@ -427,6 +429,11 @@ export function createMainWindow(options?: {
   const query = role === "manager" ? { view: "manager" } : undefined;
   if (devServer) {
     const url = new URL(devServer);
+    // The dev server runs as long as dohc does. A web page on the canvas never reaches it.
+    if (!devServerOrigins.has(url.origin)) {
+      devServerOrigins.add(url.origin);
+      registerInternalLoopbackPort(Number(url.port || (url.protocol === "https:" ? 443 : 80)));
+    }
     if (query) url.searchParams.set("view", query.view);
     void window.loadURL(url.toString());
   } else {

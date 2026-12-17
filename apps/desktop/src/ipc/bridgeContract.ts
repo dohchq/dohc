@@ -3978,6 +3978,12 @@ export const AppViewId = z
   .regex(/^[A-Za-z0-9_-]+$/);
 const AppViewTarget = { workspaceId: WORKSPACE_ID, viewId: AppViewId };
 export const APP_VIEWS_PER_WINDOW = 8;
+/** Why a window opens no more apps or web pages until one closes. */
+export const APP_VIEW_LIMIT = "Close another app or web page before opening this one.";
+/** Reports the window's open-guest limit, unit and current usage on rejection. */
+export function appViewLimitError(used: number, limit: number): string {
+  return `This window can keep ${limit} open apps or web pages (${used} open). ${APP_VIEW_LIMIT}`;
+}
 /** The share-link visitors the owner can preview an app as, which never leave this computer. */
 export const APP_PREVIEW_VISITORS = {
   a: { appUserId: "preview-a", email: "visitor-a@example.com" },

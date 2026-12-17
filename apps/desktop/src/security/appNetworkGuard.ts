@@ -1,6 +1,7 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { connect, createServer, isIP, type Socket } from "node:net";
 import { isAllowedPublicHostname, isPublicInternetAddress } from "@dohc/service-http";
+import { trackInternalLoopbackServer } from "./internalLoopbackPorts";
 
 export interface AppNetworkAddress {
   address: string;
@@ -12,13 +13,22 @@ export type AppNetworkConnect = (
   port: number,
   host: string,
 ) => Socket;
-export interface AppNetworkGuardOptions {
-  /** Whether a 127.0.0.1 port is the app's own launch server, the one place on this computer it reaches. */
-  ownPort(port: number): boolean;
+export type AppNetworkGuardOptions = (
+  | {
+      mode?: "app";
+      /** Whether a 127.0.0.1 port is the app's own launch server, the one place on this computer it reaches. */
+      ownPort(port: number): boolean;
+    }
+  | {
+      /** A web page on the canvas also reaches this computer's servers on an explicit loopback name, except dohc's own. */
+      mode: "browser";
+      isInternalPort(port: number): boolean;
+    }
+) & {
   lookup?: AppNetworkLookup;
   /** Opens the connection to addresses the guard already checked. */
   connect?: AppNetworkConnect;
-}
+};
 export interface AppNetworkGuard {
   /** The proxy settings that send every connection of an app's session through this guard. */
   proxy: Electron.ProxyConfig;
@@ -43,22 +53,36 @@ const connectChecked: AppNetworkConnect = (addresses, port, host) =>
     },
   });
 
+// The only spellings of this computer a web page on the canvas reaches. 127.0.0.2, 0.0.0.0, ::, a mapped address and
+// a name that resolves to loopback stay refused.
+const V4: AppNetworkAddress = { address: "127.0.0.1", family: 4 };
+const V6: AppNetworkAddress = { address: "::1", family: 6 };
+const BROWSER_LOOPBACK = new Map([
+  ["localhost", [V4, V6]],
+  ["127.0.0.1", [V4]],
+  ["::1", [V6]],
+]);
+
 /**
  * The addresses an app may connect to for this host and port, or null. An app reaches the public internet and its
  * own launch server, never another service on this computer or a private or local network. A name counts by every
- * address it resolves to, so one that resolves to a local address anywhere in its answer is refused.
+ * address it resolves to, so one that resolves to a local address anywhere in its answer is refused. A web page on
+ * the canvas also reaches this computer by an explicit loopback name, on any port dohc doesn't listen on.
  */
 export async function appNetworkDestination(
   rawHost: string,
   port: number,
-  options: Pick<AppNetworkGuardOptions, "ownPort" | "lookup">,
+  options: AppNetworkGuardOptions,
 ): Promise<readonly AppNetworkAddress[] | null> {
-  const host = rawHost.toLowerCase().replace(/^\[|\]$/gu, "");
+  let host = rawHost.toLowerCase().replace(/^\[|\]$/gu, "");
   const family = isIP(host);
-  if (family !== 0) {
-    if (host === "127.0.0.1" && options.ownPort(port)) return [{ address: host, family }];
-    return isPublicInternetAddress(host) ? [{ address: host, family }] : null;
-  }
+  if (options.mode === "browser") {
+    // One spelling per address: 0:0:0:0:0:0:0:1 is ::1, and ::ffff:127.0.0.1 is not.
+    if (family === 6) host = new URL(`http://[${host}]`).hostname.slice(1, -1);
+    const loopback = BROWSER_LOOPBACK.get(host);
+    if (loopback) return options.isInternalPort(port) ? null : loopback;
+  } else if (host === "127.0.0.1" && options.ownPort(port)) return [{ address: host, family }];
+  if (family !== 0) return isPublicInternetAddress(host) ? [{ address: host, family }] : null;
   if (!isAllowedPublicHostname(host)) return null;
   const addresses = await (options.lookup ?? systemLookup)(host).catch(() => []);
   return addresses.length > 0 &&
@@ -84,6 +108,7 @@ export async function startAppNetworkGuard(
     client.setTimeout(HANDSHAKE_MS, () => client.destroy());
     void serve(client, options, track).catch(() => client.destroy());
   });
+  trackInternalLoopbackServer(server);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {

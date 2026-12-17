@@ -15,7 +15,8 @@ import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import {
   APP_PREVIEW_VISITORS,
-  APP_VIEWS_PER_WINDOW,
+  APP_VIEW_LIMIT,
+  appViewLimitError,
   type AppViewEvent,
   type AppViewRequest,
   type AppViewResult,
@@ -35,6 +36,7 @@ import {
 } from "../workspaces/localAppLaunch";
 import type { AppAskAgentAnswer } from "../workspaces/appAskAgent";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
+import { registerWebviewKind, webviewCount, webviewLimit } from "./webviewGate";
 
 type ColorScheme = "light" | "dark";
 export const LIVE_RELOAD_UNAVAILABLE =
@@ -189,6 +191,7 @@ export function appViewShortcut(
   const reload = input.key.toLowerCase() === "r" && !input.shift && primary;
   const inspector = input.key.toLowerCase() === "i" && input.shift && primary;
   const history =
+    platform !== "darwin" &&
     ["ArrowLeft", "ArrowRight"].includes(input.key) &&
     input.alt &&
     !input.control &&
@@ -244,9 +247,6 @@ interface Entry {
   removeLifetime(): void;
 }
 const issuedByOwner = new Map<number, Map<string, Entry>>();
-// The entry will-attach-webview admitted. Electron creates its guest in the same tick, before anything else runs.
-let admitted: Entry | undefined;
-const installedOwners = new WeakSet<WebContents>();
 
 // Electron's native mouse hook omits the wheel delta. Keep this listener and
 // its binding in an isolated world, out of the app's JavaScript environment.
@@ -309,36 +309,43 @@ export function appViewGuestPreferences(
   };
 }
 
-// This gate is present before the workspace renderer can create any guest.
-export function installAppViewEmbedder(owner: WebContents): void {
-  if (installedOwners.has(owner)) return;
-  installedOwners.add(owner);
-  owner.on("will-attach-webview", (event, preferences, params) => {
-    admitted = undefined;
-    const entry = [...(issuedByOwner.get(owner.id)?.values() ?? [])].find(
-      (candidate) =>
-        !candidate.closed &&
-        !candidate.attached &&
-        candidate.launch?.url === params.src &&
-        candidate.launch.isAlive(),
-    );
-    if (!entry) {
-      event.preventDefault();
-      return;
-    }
-    // Replace the entire renderer-supplied preference set, including preload and preloadURL.
-    for (const key of Object.keys(preferences)) Reflect.deleteProperty(preferences, key);
-    Object.assign(preferences, appViewGuestPreferences(entry.partition, app.isPackaged));
-    for (const key of ["preload", "preloadURL", "webpreferences", "httpreferrer", "useragent"])
-      Reflect.deleteProperty(params, key);
-    params.partition = entry.partition;
-    entry.attached = true;
-    admitted = entry;
-    // Electron creates the guest before this task ends. An admission it didn't use doesn't outlast the task.
-    queueMicrotask(() => {
-      if (admitted === entry) admitted = undefined;
-    });
+type HistoryShortcut = Omit<Extract<AppViewEvent, { kind: "shortcut" }>, "kind" | "viewId">;
+/** The mouse's back and forward buttons over a focused guest reach the canvas as Alt+Left and Alt+Right. */
+export function forwardHistoryButtons(
+  window: BrowserWindow | null,
+  send: (shortcut: HistoryShortcut) => boolean,
+): void {
+  window?.on("app-command", (event, command) => {
+    if (command !== "browser-backward" && command !== "browser-forward") return;
+    const key = command === "browser-backward" ? "ArrowLeft" : "ArrowRight";
+    const shortcut = {
+      key,
+      code: key,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: true,
+      metaKey: false,
+    };
+    if (send(shortcut)) event.preventDefault();
   });
+}
+
+/** Where a canvas gesture over a guest lands in its window's canvas, or null while the window isn't focused. */
+export function canvasInputPoint(
+  owner: WebContents,
+  mouse?: Pick<Electron.MouseInputEvent, "globalX" | "globalY">,
+): { x: number; y: number } | null {
+  const host = BrowserWindow.fromWebContents(owner);
+  if (!host?.isFocused()) return null;
+  // The guest may be in a child frame, transformed by the camera. Use the host's
+  // coordinate system so crossing a guest edge during a pan doesn't jump.
+  const point =
+    mouse?.globalX !== undefined && mouse.globalY !== undefined
+      ? { x: mouse.globalX, y: mouse.globalY }
+      : screen.getCursorScreenPoint();
+  const origin = host.getContentBounds();
+  const scale = owner.getZoomFactor();
+  return { x: (point.x - origin.x) / scale, y: (point.y - origin.y) / scale };
 }
 
 export function registerAppViews<Workspace extends { workspaceId: string }>(dependencies: {
@@ -405,7 +412,6 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     entry.live = undefined;
     if (issuedByOwner.get(entry.owner.id)?.get(entry.viewId) === entry)
       issuedByOwner.get(entry.owner.id)?.delete(entry.viewId);
-    if (admitted === entry) admitted = undefined;
     if (entry.guest) partitions.get(entry.partition)?.delete(entry.guest.id);
     entry.removeLifetime();
     entry.closing = Promise.resolve().then(async () => {
@@ -438,24 +444,12 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       });
       const window = BrowserWindow.fromWebContents(owner);
       window?.once("closed", retire);
-      window?.on("app-command", (event, command) => {
-        if (command !== "browser-backward" && command !== "browser-forward") return;
+      forwardHistoryButtons(window, (shortcut) => {
         const entry = [...ownerViews.values()].find(
           (candidate) => !candidate.closed && candidate.guest?.isFocused(),
         );
-        if (!entry) return;
-        event.preventDefault();
-        const key = command === "browser-backward" ? "ArrowLeft" : "ArrowRight";
-        emit(entry, {
-          kind: "shortcut",
-          viewId: entry.viewId,
-          key,
-          code: key,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: true,
-          metaKey: false,
-        });
+        if (entry) emit(entry, { kind: "shortcut", viewId: entry.viewId, ...shortcut });
+        return !!entry;
       });
     }
     return entries;
@@ -559,21 +553,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     });
     return entry.themeUpdate;
   };
-  // Electron creates the guest before loading src, but emits did-attach-webview after loadURL. createGuest emits
-  // will-attach-webview and then creates the guest, which emits this, with nothing in between.
-  app.on("web-contents-created", (_event, guest) => {
-    if (guest.getType() !== "webview") return;
-    const entry = admitted;
-    admitted = undefined;
-    if (
-      !entry ||
-      entry.closed ||
-      guest.hostWebContents !== entry.owner ||
-      guest.session !== session.fromPartition(entry.partition)
-    ) {
-      guest.close({ waitForBeforeUnload: false });
-      return;
-    }
+  // The gate checks the guest's owner and session.
+  const attach = (entry: Entry, guest: WebContents) => {
     entry.guest = guest;
     // WebRTC sends UDP past any proxy. With this it uses only TCP, which goes through the network guard.
     guest.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
@@ -610,25 +591,16 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       mouse?: Pick<Electron.MouseInputEvent, "globalX" | "globalY">,
     ) => {
       if (!placementId || entry.closed || !entry.launch?.isAlive()) return;
-      const host = BrowserWindow.fromWebContents(entry.owner);
-      if (!host?.isFocused()) return;
-      // The app may be in a child frame, transformed by the camera. Use the host's
-      // coordinate system so crossing a guest edge during a pan doesn't jump.
-      const point =
-        mouse?.globalX !== undefined && mouse.globalY !== undefined
-          ? { x: mouse.globalX, y: mouse.globalY }
-          : screen.getCursorScreenPoint();
-      const origin = host.getContentBounds();
-      const scale = entry.owner.getZoomFactor();
-      emit(entry, {
-        kind: "canvas-input",
-        placementId,
-        viewId: entry.viewId,
-        phase,
-        delta,
-        x: (point.x - origin.x) / scale,
-        y: (point.y - origin.y) / scale,
-      });
+      const point = canvasInputPoint(entry.owner, mouse);
+      if (point)
+        emit(entry, {
+          kind: "canvas-input",
+          placementId,
+          viewId: entry.viewId,
+          phase,
+          delta,
+          ...point,
+        });
     };
     guest.on("before-mouse-event", (event, mouse) => {
       if (placementId && mouse.button === "middle") {
@@ -717,7 +689,27 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     );
     guest.debugger.on("detach", () => entry.frames.clear());
     void theme(entry);
-  });
+  };
+  registerWebviewKind(
+    "app",
+    (owner, params) => {
+      const entry = [...(issuedByOwner.get(owner.id)?.values() ?? [])].find(
+        (candidate) =>
+          !candidate.closed &&
+          !candidate.attached &&
+          candidate.launch?.url === params.src &&
+          candidate.launch.isAlive(),
+      );
+      if (!entry) return undefined;
+      entry.attached = true;
+      return {
+        partition: entry.partition,
+        preferences: appViewGuestPreferences(entry.partition, app.isPackaged),
+        attach: (guest) => !entry.closed && (attach(entry, guest), true),
+      };
+    },
+    (ownerId) => issuedByOwner.get(ownerId)?.size ?? 0,
+  );
   // The owner's Main tab in the editor, in a workspace no one else edits.
   const liveReloadable = (entry: Entry, workspace: Workspace) =>
     entry.editorTab && !!dependencies.liveLaunch && !!dependencies.liveReloadAllowed?.(workspace);
@@ -863,7 +855,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         throw Error("Choose an app in your workspace.");
       if (pendingByView.get(key) !== pending)
         throw Error("This app tab closed. Open the app again.");
-      if (entries.size >= APP_VIEWS_PER_WINDOW) {
+      if (webviewCount(event.sender.id) >= webviewLimit(event.sender.id)) {
         const closing = pendingClosesByOwner.get(event.sender.id);
         const otherCloses = closing
           ? [...closing].filter((item) => item.viewId !== input.viewId).map((item) => item.promise)
@@ -875,8 +867,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
             throw Error("This app tab closed. Open the app again.");
         }
       }
-      if (entries.size >= APP_VIEWS_PER_WINDOW)
-        throw Error("Close another app before opening this one.");
+      const used = webviewCount(event.sender.id);
+      const limit = webviewLimit(event.sender.id);
+      if (used >= limit) throw Error(appViewLimitError(used, limit));
       const entry: Entry = {
         owner: event.sender,
         workspaceId: input.workspaceId,
@@ -1038,11 +1031,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         if (error instanceof LocalAppNeedsApprovalError)
           return { kind: "unapproved", viewId: input.viewId };
         if (error instanceof CollectionsRefusalError) throw error;
-        if (
-          error instanceof Error &&
-          error.message === "Close another app before opening this one."
-        )
-          throw error;
+        if (error instanceof Error && error.message.includes(APP_VIEW_LIMIT)) throw error;
         throw Error("dohc could not open this app. Review its approval and try again.", {
           cause: error,
         });
