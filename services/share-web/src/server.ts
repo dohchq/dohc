@@ -14,6 +14,11 @@ import { createAppDiscovery } from "./appDiscovery";
 import type { AppLaunchConfig } from "./appLaunchConfig";
 import { parsePublicEditRelease, type PublicEditRelease } from "@dohc/security-contract";
 import { createNamedAppsClient, NAMED_APPS_API } from "./namedApps";
+import {
+  createNamedCollectionAttachmentsClient,
+  NAMED_COLLECTION_ATTACHMENT_READ_API,
+  NAMED_COLLECTION_ATTACHMENT_UPLOAD_API,
+} from "./namedCollectionAttachments";
 import { createNamedCollectionsClient, NAMED_COLLECTIONS_API } from "./namedCollections";
 import { createNamedRecipientChatClient } from "./namedRecipientChat";
 import { createPushClient } from "./pushClient";
@@ -1396,6 +1401,15 @@ export function createShareWebApplication({
         fetchRelay,
       })
     : undefined;
+  const namedCollectionAttachments = namedBrowserSessionLimits
+    ? createNamedCollectionAttachmentsClient({
+        relayUrl,
+        publicOrigin: accountAuth!.publicOrigin,
+        exchangeKey: relayExchangeKey!,
+        limits: namedBrowserSessionLimits,
+        fetchRelay,
+      })
+    : undefined;
   const namedApps = namedBrowserSessionLimits
     ? createNamedAppsClient({
         relayUrl,
@@ -2750,6 +2764,26 @@ export function createShareWebApplication({
       return response(result.body, { status: result.status, headers: result.headers });
     }
 
+    if (pathname === NAMED_COLLECTION_ATTACHMENT_UPLOAD_API) {
+      mark(pathname);
+      if (!namedCollectionAttachments) return refused();
+      const result = await namedCollectionAttachments.upload(request);
+      return response(result.body, { status: result.status, headers: result.headers });
+    }
+
+    if (pathname === NAMED_COLLECTION_ATTACHMENT_READ_API) {
+      mark(pathname);
+      if (!namedCollectionAttachments) return refused();
+      const result = await namedCollectionAttachments.read(request);
+      return response(result.body, {
+        status: result.status,
+        headers: result.headers,
+        ...(result.status === 200
+          ? { page: { contentSecurityPolicy: "sandbox", referrerPolicy: "no-referrer" } }
+          : {}),
+      });
+    }
+
     if (pathname === NAMED_APPS_API) {
       mark(pathname);
       if (!namedApps) return refused();
@@ -3332,6 +3366,7 @@ export function streamsRequestBody(url: URL, method: string): boolean {
     url.pathname.startsWith(MCP_PATH_PREFIX) ||
     url.pathname.startsWith(PERSONAL_MCP_PATH_PREFIX) ||
     url.pathname === COLLECTION_WRITES_PATH ||
+    (url.pathname === NAMED_COLLECTION_ATTACHMENT_UPLOAD_API && method === "POST") ||
     ((url.pathname === "/backend" || url.pathname === "/file") && method === "POST")
   );
 }

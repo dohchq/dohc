@@ -10,8 +10,16 @@ import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-a
 import { createRelayDatasetHost } from "./datasetHost";
 import { fixture as baseFixture, limits, owner, pushFile } from "./datasetTestFixture";
 import { errorResponse } from "./errors";
-import { createNamedCollectionsRoute, NAMED_COLLECTIONS_PATH } from "./namedCollectionsRoute";
+import {
+  createNamedCollectionAttachmentsRoute,
+  createNamedCollectionsRoute,
+  NAMED_COLLECTION_ATTACHMENT_READ_PATH,
+  NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH,
+  NAMED_COLLECTIONS_PATH,
+  NAMED_COLLECTION_TARGET_HEADER,
+} from "./namedCollectionsRoute";
 import { createPhoneCollections } from "./phoneCollections";
+import { streamsRequestBody } from "./relayRoutes";
 import { insertShareGrant } from "./storage/shares";
 import type { StorageContext } from "./storage/context";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
@@ -667,4 +675,246 @@ it("stops answering once the owner removes the invitation or its Collection acce
       .run(),
   );
   expect(await f.call("collections", {})).toMatchObject(notFound);
+});
+
+it("streams Collection attachment upload and download for owners and rejects revoked sessions", async () => {
+  expect(
+    streamsRequestBody(
+      new URL(`http://relay.test${NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH}`),
+      "POST",
+    ),
+  ).toBe(true);
+
+  const f = await trip();
+  const ATT_DS = id(40),
+    ATT_TABLE = id(41),
+    ATT_KEY = id(42),
+    ATT_FILE = id(43),
+    ATT_READ = id(44),
+    ATT_CREATE = id(45),
+    ATT_EDIT = id(46);
+
+  const attDef: DatasetDefinition = {
+    formatVersion: 1,
+    datasetId: ATT_DS,
+    name: "Receipts",
+    schemaPath: "receipts/schema.sql",
+    operationsPath: "receipts/operations.js",
+    tables: [
+      {
+        tableId: ATT_TABLE,
+        name: "Receipts",
+        sqlName: "receipts",
+        primaryKey: "id",
+        fields: [
+          {
+            fieldId: ATT_KEY,
+            name: "ID",
+            sqlColumn: "id",
+            type: "text",
+            required: true,
+            unique: true,
+            generated: "record-id",
+          },
+          {
+            fieldId: ATT_FILE,
+            name: "Receipt",
+            sqlColumn: "receipt",
+            type: "attachment",
+            required: false,
+            unique: false,
+          },
+        ],
+      },
+    ],
+    operations: [
+      {
+        operationId: ATT_READ,
+        name: "receipts.list",
+        label: "List receipts",
+        tableId: ATT_TABLE,
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [ATT_KEY, ATT_FILE],
+      },
+      {
+        operationId: ATT_CREATE,
+        name: "receipts.create",
+        label: "Create receipt",
+        tableId: ATT_TABLE,
+        kind: "create",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [ATT_FILE],
+      },
+      {
+        operationId: ATT_EDIT,
+        name: "receipts.edit",
+        label: "Edit receipt",
+        tableId: ATT_TABLE,
+        kind: "edit",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [ATT_FILE],
+      },
+    ],
+  };
+  const attSql = `CREATE TABLE receipts(id TEXT PRIMARY KEY NOT NULL,receipt TEXT,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`;
+  const attSource = generateDatasetOperations(attDef);
+  const attRev = describeDatasetRevision({
+    definition: attDef,
+    revision: 1,
+    schemaSql: attSql,
+    operationSource: attSource,
+  });
+  await f.host.activate(owner, {
+    workspaceId: scope.workspaceId,
+    revision: attRev,
+    schemaSql: attSql,
+    operationSource: attSource,
+    capacityBytes: 1 << 20,
+  });
+  pushFile(f.storage, "att-dataset", null, {
+    path: "receipts/dataset.json",
+    text: JSON.stringify({ datasetId: ATT_DS }),
+  });
+
+  const attachments = createNamedCollectionAttachmentsRoute({
+    storage: f.storage,
+    collections: createPhoneCollections({ storage: f.storage, host: f.host }),
+    resolveAccountSession,
+    publicOrigin: VIEWER,
+    hasExchangeKey: (req) => req.headers.get("x-dohc-relay-exchange-key") === EXCHANGE,
+    limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
+    nowMs: () => 2_000,
+  });
+
+  // Upload a >64 KiB file stream as owner.
+  const bytes = new Uint8Array(70 * 1024);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = (i * 31) & 0xff;
+  const meta = encodeURIComponent(
+    JSON.stringify({
+      datasetId: ATT_DS,
+      tableId: ATT_TABLE,
+      fieldId: ATT_FILE,
+      revision: 1,
+      revisionSha256: attRev.revisionSha256,
+      idempotencyKey: id(140),
+      name: "ticket.bin",
+      contentType: "application/octet-stream",
+      byteLength: bytes.byteLength,
+    }),
+  );
+  const uploadRes = await attachments
+    .upload(
+      new Request(`http://relay.test${NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH}`, {
+        method: "POST",
+        headers: {
+          cookie: "session=owner:s-att:browser",
+          origin: VIEWER,
+          "x-dohc-relay-exchange-key": EXCHANGE,
+          [NAMED_COLLECTION_TARGET_HEADER]: JSON.stringify({ workspaceId: scope.workspaceId }),
+          "x-dohc-app-meta": meta,
+          "content-type": "application/octet-stream",
+        },
+        body: bytes,
+      }),
+    )
+    .catch((err) => errorResponse(err));
+  expect(uploadRes.status).toBe(200);
+  const uploaded = (await uploadRes.json()) as {
+    ok: boolean;
+    result: { file: { fileId: string; name: string }; replayed: boolean };
+  };
+  expect(uploaded.ok).toBe(true);
+  const fileId = uploaded.result.file.fileId;
+
+  // Create a record attaching the uploaded fileId.
+  const created = await f.call(
+    "collectionCreate",
+    {
+      datasetId: ATT_DS,
+      tableId: ATT_TABLE,
+      values: { [ATT_FILE]: fileId },
+      revision: 1,
+      revisionSha256: attRev.revisionSha256,
+      idempotencyKey: id(141),
+    },
+    {
+      as: "owner:s-att:browser",
+      body: {
+        workspaceId: scope.workspaceId,
+        operation: "collectionCreate",
+        args: {
+          datasetId: ATT_DS,
+          tableId: ATT_TABLE,
+          values: { [ATT_FILE]: fileId },
+          revision: 1,
+          revisionSha256: attRev.revisionSha256,
+          idempotencyKey: id(141),
+        },
+      },
+    },
+  );
+  expect(created.status).toBe(200);
+  const recordId = String((created.body.result as { saved: { id: string } }).saved.id);
+
+  // Stream the attachment back via read.
+  const readRes = await attachments
+    .read(
+      new Request(`http://relay.test${NAMED_COLLECTION_ATTACHMENT_READ_PATH}`, {
+        method: "POST",
+        headers: {
+          cookie: "session=owner:s-att:browser",
+          origin: VIEWER,
+          "x-dohc-relay-exchange-key": EXCHANGE,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          workspaceId: scope.workspaceId,
+          args: {
+            datasetId: ATT_DS,
+            tableId: ATT_TABLE,
+            recordId,
+            fieldId: ATT_FILE,
+            fileId,
+          },
+        }),
+      }),
+    )
+    .catch((err) => errorResponse(err));
+  expect(readRes.status).toBe(200);
+  const downloaded = new Uint8Array(await readRes.arrayBuffer());
+  expect(downloaded.byteLength).toBe(bytes.byteLength);
+  expect(downloaded[0]).toBe(bytes[0]);
+  expect(downloaded[downloaded.length - 1]).toBe(bytes[bytes.length - 1]);
+
+  // Revoked session is refused.
+  revoked.add("s-att");
+  const refusedRead = await attachments
+    .read(
+      new Request(`http://relay.test${NAMED_COLLECTION_ATTACHMENT_READ_PATH}`, {
+        method: "POST",
+        headers: {
+          cookie: "session=owner:s-att:browser",
+          origin: VIEWER,
+          "x-dohc-relay-exchange-key": EXCHANGE,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          workspaceId: scope.workspaceId,
+          args: {
+            datasetId: ATT_DS,
+            tableId: ATT_TABLE,
+            recordId,
+            fieldId: ATT_FILE,
+            fileId,
+          },
+        }),
+      }),
+    )
+    .catch((err) => errorResponse(err));
+  expect(refusedRead.status).toBe(404);
+  revoked.clear();
 });

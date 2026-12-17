@@ -153,7 +153,7 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     if (
       parts.length === 6 &&
       parts[4] === "sign-in" &&
-      ["code", "verify", "session", "sign-out"].includes(parts[5]!)
+      ["code", "verify", "session", "sign-out", "account"].includes(parts[5]!)
     )
       return {
         route: "link-app-sign-in",

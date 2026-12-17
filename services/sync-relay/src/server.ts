@@ -25,7 +25,13 @@ import { createMemberAppRoutes } from "./memberAppRoutes";
 import { createPhoneApps } from "./phoneApps";
 import { createPhoneCollections } from "./phoneCollections";
 import { createNamedAppsRoute, NAMED_APPS_PATH } from "./namedAppsRoute";
-import { createNamedCollectionsRoute, NAMED_COLLECTIONS_PATH } from "./namedCollectionsRoute";
+import {
+  createNamedCollectionAttachmentsRoute,
+  createNamedCollectionsRoute,
+  NAMED_COLLECTION_ATTACHMENT_READ_PATH,
+  NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH,
+  NAMED_COLLECTIONS_PATH,
+} from "./namedCollectionsRoute";
 import type { PhoneAppLaunchScope } from "./storage/phoneApps";
 import { readOwnerAppResponses } from "./ownerAppResponseRoutes";
 import { createLinkAppPublicationRoutes } from "./linkAppPublicationRoutes";
@@ -646,6 +652,13 @@ export function createSyncRelayHandler({
     !!relayExchangeKeyHash &&
     request.headers.get("origin") === shareWebOrigin &&
     hasValidRelayExchangeKey(request);
+  // Narrow cookie exception confined strictly to `/sync/link/app-publications/:id/sign-in/account`.
+  const fromShareWebForAccountSignIn = (request: Request) =>
+    request.headers.has("cookie") &&
+    !!shareWebOrigin &&
+    !!relayExchangeKeyHash &&
+    request.headers.get("origin") === shareWebOrigin &&
+    hasValidRelayExchangeKey(request);
 
   const {
     chatResolverFor,
@@ -964,6 +977,18 @@ export function createSyncRelayHandler({
   const namedCollections =
     accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
       ? createNamedCollectionsRoute({
+          storage,
+          collections: phoneCollections,
+          resolveAccountSession: accountUsageSessions,
+          publicOrigin: shareWebOrigin,
+          hasExchangeKey: hasValidRelayExchangeKey,
+          limiter: accountOperationRateLimiter,
+          nowMs,
+        })
+      : undefined;
+  const namedCollectionAttachments =
+    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
+      ? createNamedCollectionAttachmentsRoute({
           storage,
           collections: phoneCollections,
           resolveAccountSession: accountUsageSessions,
@@ -1566,6 +1591,9 @@ export function createSyncRelayHandler({
     publicEditRelease,
     nowMs,
     fromShareWeb: fromShareWebForLink,
+    fromShareWebForAccount: fromShareWebForAccountSignIn,
+    resolveAccountSession: resolvePhoneCapableAccountSession ?? resolveAccountSession,
+    lookupVerifiedUserEmail,
     requireLinkRead,
     capabilityLimiter: linkReadRateLimiter,
     grantLimiter: linkGrantReadRateLimiter,
@@ -2187,6 +2215,16 @@ export function createSyncRelayHandler({
       }
       if (pathname === NAMED_COLLECTIONS_PATH) {
         return namedCollections ? await namedCollections(request) : errorResponse(notFound());
+      }
+      if (pathname === NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH) {
+        return namedCollectionAttachments
+          ? await namedCollectionAttachments.upload(request)
+          : errorResponse(notFound());
+      }
+      if (pathname === NAMED_COLLECTION_ATTACHMENT_READ_PATH) {
+        return namedCollectionAttachments
+          ? await namedCollectionAttachments.read(request)
+          : errorResponse(notFound());
       }
       if (pathname === NAMED_APPS_PATH) {
         return namedApps ? await namedApps(request) : errorResponse(notFound());

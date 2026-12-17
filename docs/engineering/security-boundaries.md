@@ -77,7 +77,21 @@ Collections, describing one, reading records, changing one field of one record,
 creating a record, deleting a record, and listing relation options. It reads
 and changes records only through the non-bulk operations the Collection's rules
 declare. Custom actions, webhooks, bulk operations, and raw SQL stay off this
-route.
+route. Streaming attachment upload and download use dedicated routes
+(`/api/named/collection-attachment/{upload,read}` ->
+`/sync/live/named-collection-attachment/{upload,read}`) under the same browser
+session, ownership/invitation, and fence checks; downloads stream with
+`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and
+`Content-Security-Policy: sandbox` so attachments cannot execute on the viewer
+origin.
+
+For link-app sign-in, `/sync/link/app-publications/:id/sign-in/account` is the
+single narrow link route that accepts the browser account cookie (forwarded by
+share-web with `Origin`, relay exchange key, and explicit `expectedUserId`).
+The relay verifies the browser session from a cookie-only synthetic request,
+requires `caller.userId === expectedUserId` (returning 409 on account switch),
+looks up the verified email server-side, re-checks the session and live
+publication, and issues the same scoped `appUserId` as emailed codes.
 
 ## Agents act with their link's access
 

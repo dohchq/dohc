@@ -87,6 +87,11 @@
 .named-delete-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .named-delete-confirm > p { flex-basis: 100%; margin: 0; color: var(--viewer-muted); font-size: 12px; }
 
+.named-attachment-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.named-attachment-input { display: flex; flex-direction: column; gap: 6px; }
+.named-attachment-current { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--viewer-muted); }
+.named-attachment-input [role="alert"] { margin: 0; color: var(--viewer-danger); font-size: 12px; }
+
 @media (max-width: 720px), (pointer: coarse) and (max-height: 500px) {
   :is(.named-recipient, .workspace-page) .named-collection {
     padding: 14px max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));

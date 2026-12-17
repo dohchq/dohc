@@ -16,6 +16,7 @@ import { MAX_INCOMING_WEBHOOK_ADMIN_BODY_BYTES } from "./incomingWebhookRoutes";
 import { LINK_EXCHANGE_MAX_BODY_BYTES } from "./linkCredentialRoutes";
 import { isLinkEndpointPath } from "./linkEndpointPath";
 import { MEMBER_APP_UPLOAD_BYTES } from "./memberAppRoutes";
+import { NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH } from "./namedCollectionsRoute";
 import {
   MAX_HTTP_APPROVAL_BODY_BYTES,
   MAX_OUTBOUND_DISPATCH_BODY_BYTES,
@@ -515,6 +516,7 @@ export function maxRequestBodyBytes(url: URL, budgets: LiveBodyBudgets = {}): nu
 
 /** Whether a request's body streams to its handler. Classified by the same parse as dispatch, so every spelling of the path streams. */
 export function streamsRequestBody(url: URL, method: string): boolean {
+  if (url.pathname === NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH && method === "POST") return true;
   const route = parsed(url);
   const streams = route && relayRouteDeclaration(route).streams;
   return streams === true || (typeof streams === "function" && streams(route!, method));

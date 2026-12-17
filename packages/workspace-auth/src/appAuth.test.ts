@@ -147,6 +147,28 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     expect(stored.rows[0].token_hash).not.toContain(signedIn.sessionToken);
   });
 
+  it("issues a session directly for a verified email with the same appUserId as email code sign-in", async () => {
+    const viaCode = await signIn("  Alice@Example.TEST ");
+    const viaAccount = await auth.issueSessionForEmail({
+      workspaceId: WORKSPACE,
+      appScopeId: APP,
+      email: "alice@example.test",
+      clientAddress: IP,
+    });
+    expect(viaAccount.ok).toBe(true);
+    if (!viaAccount.ok) throw new Error(viaAccount.message);
+    expect(viaAccount.appUserId).toBe(viaCode.appUserId);
+    expect(viaAccount.email).toBe("alice@example.test");
+    expect(viaAccount.sessionToken).not.toBe(viaCode.sessionToken);
+    await expect(
+      auth.resolveSession({
+        workspaceId: WORKSPACE,
+        appScopeId: APP,
+        token: viaAccount.sessionToken,
+      }),
+    ).resolves.toEqual({ appUserId: viaCode.appUserId, email: "alice@example.test" });
+  });
+
   it("signs out a session only within its app", async () => {
     const signedIn = await signIn("di@example.test");
     const token = signedIn.sessionToken;

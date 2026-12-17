@@ -231,6 +231,44 @@ export function createAppAuth(options: {
       });
     },
 
+    /**
+     * Signs in directly for an already verified dohc account email. Produces the
+     * exact same appUserId as verifying an emailed code for that email and share.
+     */
+    async issueSessionForEmail(
+      input: AppScope & { email: string; clientAddress: string },
+    ): Promise<AppSignedIn | AppSignInLimited> {
+      const scope = checkedScope(input);
+      const email = checkedEmail(input.email);
+      const refused = await limited({ verifyFromNetwork: networkOf(input.clientAddress) });
+      if (refused) return refused;
+      return inTransaction<AppSignedIn>(pool, async (client) => {
+        const user = await client.query<{ id: string }>(
+          `insert into app_auth_users (id, workspace_id, app_scope_id, email) values ($1, $2, $3, $4)
+           on conflict (workspace_id, app_scope_id, email) do update set email = excluded.email
+           returning id`,
+          [randomUUID(), scope.workspaceId, scope.appScopeId, email],
+        );
+        const sessionToken = randomBytes(32).toString("base64url");
+        const session = await client.query<{ expires_at_ms: string }>(
+          `insert into app_auth_sessions (token_hash, user_id, expires_at)
+           values ($1, $2, now() + make_interval(days => $3))
+           returning floor(extract(epoch from expires_at) * 1000)::bigint as expires_at_ms`,
+          [tokenHash(sessionToken), user.rows[0]!.id, APP_SESSION_DAYS],
+        );
+        return {
+          keep: true,
+          result: {
+            ok: true,
+            appUserId: user.rows[0]!.id,
+            email,
+            sessionToken,
+            expiresAtMs: Number(session.rows[0]!.expires_at_ms),
+          },
+        };
+      });
+    },
+
     /** The app user a session token belongs to, only within the app it was issued for. */
     async resolveSession(input: AppScope & { token: string }): Promise<AppUser | null> {
       if (typeof input.token !== "string" || input.token.length === 0 || input.token.length > 128)

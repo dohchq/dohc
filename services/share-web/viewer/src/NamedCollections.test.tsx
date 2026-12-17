@@ -400,7 +400,7 @@ it("recovers relation picker when search is unsupported, blocks Enter submission
                 ],
                 createFields: [
                   { fieldId: ITEM, name: "Item", type: "text", required: true },
-                  { fieldId: FILE, name: "Receipt", type: "attachment", required: requiredFile },
+                  { fieldId: FILE, name: "Formula", type: "formula", required: requiredFile },
                 ],
               },
             ],
@@ -462,10 +462,10 @@ it("recovers relation picker when search is unsupported, blocks Enter submission
   );
   await settle(() => host.querySelector("table") !== null);
 
-  // Create form omits optional attachment field (no <input type="attachment">).
+  // Create form omits unsupported field types (no <input type="formula">).
   act(() => button("New record")!.click());
-  expect(host.querySelector('input[type="attachment"]')).toBeNull();
-  expect(host.textContent).not.toContain("Receipt");
+  expect(host.querySelector('input[type="formula"]')).toBeNull();
+  expect(host.textContent).not.toContain("Formula");
   act(() => button("Cancel")!.click());
 
   // RelationPicker: searchUnsupported resets search and reloads unfiltered options; Enter does not submit.
@@ -496,11 +496,152 @@ it("recovers relation picker when search is unsupported, blocks Enter submission
   expect(deleteCalls.map((c) => c.args.expectedVersion)).toEqual([1, 2]);
   expect(deleteCalls[0]!.args.idempotencyKey).not.toBe(deleteCalls[1]!.args.idempotencyKey);
 
-  // When an attachment field is required, New record is disabled with a clear note.
+  // When an unsupported field type is required, New record is disabled with a clear note.
   requiredFile = true;
   act(() => button("Refresh")!.click());
   await settle(() => host.textContent!.includes("requires a field type"));
   expect(button("New record")!.disabled).toBe(true);
+});
+
+it("uploads attachment files on create and downloads attached files from table cells", async () => {
+  const RECEIPT = "receipt-field";
+  const uploads: Array<{ headers: Headers }> = [];
+  const downloads: Array<Record<string, unknown>> = [];
+  const creates: Array<Record<string, unknown>> = [];
+  const origCreateUrl = URL.createObjectURL;
+  const origRevokeUrl = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn(() => "blob:download-1");
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/named/collection-attachment/upload") {
+        uploads.push({ headers: new Headers(init?.headers) });
+        return jsonResponse({
+          ok: true,
+          result: {
+            file: { fileId: "file_9999999999999999", name: "receipt.pdf" },
+            replayed: false,
+          },
+        });
+      }
+      if (url === "/api/named/collection-attachment/read") {
+        downloads.push(JSON.parse(String(init?.body)));
+        return new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-disposition": 'attachment; filename="invoice.pdf"',
+          },
+        });
+      }
+      const { operation, args } = JSON.parse(String(init?.body));
+      if (operation === "collection") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            datasetId: "trip",
+            name: "Trip budget",
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            tables: [
+              {
+                tableId: "records",
+                name: "Expenses",
+                primaryFieldId: ITEM,
+                canCreate: true,
+                canDelete: false,
+                fields: [
+                  { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
+                  {
+                    fieldId: RECEIPT,
+                    name: "Receipt",
+                    type: "attachment",
+                    editable: true,
+                    reversible: false,
+                  },
+                ],
+                createFields: [
+                  { fieldId: ITEM, name: "Item", type: "text", required: true },
+                  { fieldId: RECEIPT, name: "Receipt", type: "attachment", required: true },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      if (operation === "collectionRecords") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            status: "ready",
+            rows: [
+              {
+                id: "r1",
+                version: 1,
+                values: { [ITEM]: "Flight", [RECEIPT]: "file_abcdef1234567890" },
+              },
+            ],
+            nextCursor: null,
+            files: { file_abcdef1234567890: "invoice.pdf" },
+            relations: {},
+          },
+        });
+      }
+      if (operation === "collectionCreate") {
+        creates.push(args);
+        return jsonResponse({ ok: true, result: { saved: { id: "r2", version: 1 } } });
+      }
+      throw new Error(`Unexpected op ${operation}`);
+    }),
+  );
+
+  try {
+    act(() =>
+      root.render(
+        <CollectionTable
+          target={{ workspaceId: "ws-1" }}
+          collection={{ datasetId: "trip", name: "Trip budget" }}
+          onDirty={() => {}}
+        />,
+      ),
+    );
+    await settle(() => host.querySelector("table") !== null);
+
+    // Download existing attachment from table cell.
+    act(() => button("Download")!.click());
+    await settle(() => downloads.length === 1);
+    expect(downloads[0]).toEqual({
+      workspaceId: "ws-1",
+      datasetId: "trip",
+      tableId: "records",
+      recordId: "r1",
+      fieldId: RECEIPT,
+      fileId: "file_abcdef1234567890",
+    });
+
+    // Create record with required attachment file upload.
+    act(() => button("New record")!.click());
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(fileInput).not.toBeNull();
+    const file = new File(["pdf-bytes"], "receipt.pdf", { type: "application/pdf" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    act(() => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
+    await settle(() => host.textContent!.includes("receipt.pdf"));
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]!.headers.get("x-dohc-collection-target")).toBe('{"workspaceId":"ws-1"}');
+
+    const textInput = host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!;
+    setControlValue(textInput, "Train");
+    act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
+    await settle(() => creates.length === 1);
+    expect(creates[0]!.values).toEqual({ [ITEM]: "Train", [RECEIPT]: "file_9999999999999999" });
+  } finally {
+    URL.createObjectURL = origCreateUrl;
+    URL.revokeObjectURL = origRevokeUrl;
+  }
 });
 
 it("locks uncertain create drafts so retries reuse the exact attempt and warns on rulesChanged", async () => {

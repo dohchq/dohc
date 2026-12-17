@@ -35,6 +35,8 @@ export const SHARE_WEB_REQUEST_LOG = createRequestLog("share-web", [
   "/api/live/owner-open",
   "/api/named-chat/*",
   "/api/named/collections",
+  "/api/named/collection-attachment/upload",
+  "/api/named/collection-attachment/read",
   "/api/named/apps",
   "/api/push/*",
   "/api/account/*",
