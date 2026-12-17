@@ -485,6 +485,14 @@ export class EngineWorkspaceSessions {
   }
 
   /**
+   * Calls `handler` when the daemon client is retired or a relaunched one is
+   * published. `hasAvailableClient` tells the two apart.
+   */
+  onClientChanged(handler: () => void): () => void {
+    return this.source.onClientChanged?.(handler) ?? (() => undefined);
+  }
+
+  /**
    * The current open of a workspace at `rootPath` that prepared its
    * `.dohc/local`, once each open of one already under way settles, or null,
    * for a caller that knows only the root. The engine binds one workspace to
