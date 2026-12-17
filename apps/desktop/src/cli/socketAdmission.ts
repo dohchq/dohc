@@ -499,6 +499,10 @@ async function openForCaller(
   const slot = options.agentRunSlot(workspace.workspaceId);
   // An agent you run is never part of a run, even one whose secret it holds.
   const run = connected ? undefined : provenRun(slot, runSecret);
+  const chainedRun =
+    run !== undefined
+      ? run.depth > 0
+      : (activeRunForSecret(options, runSecret)?.run.depth ?? 0) > 0;
   if ("runId" in request.args && request.args.runId) {
     const runWorkspaceId = options.agentRunWorkspace(request.args.runId);
     // A run id is only a claim unless the request proves it is that run.
@@ -528,6 +532,7 @@ async function openForCaller(
     writer,
     ...(connected && { connected }),
     inRoomRun: !!slot?.run.room,
+    ...(chainedRun && { chainedRun: true }),
   };
   return run === undefined ? context : { ...context, run };
 }
@@ -540,7 +545,20 @@ function provenRun(slot: AgentRunSlot, runSecret: string | undefined): CliRunCal
   return {
     agentId: slot.run.agentId,
     runId: slot.run.dispatch === "run" ? slot.run.agentRunId : null,
+    depth: slot.run.depth,
   };
+}
+
+function activeRunForSecret(
+  options: CliServerOptions,
+  runSecret: string | undefined,
+): AgentRunSlot {
+  if (runSecret === undefined) return null;
+  for (const workspace of options.listWorkspaces()) {
+    const slot = options.agentRunSlot(workspace.workspaceId);
+    if (slot && slot.secret !== null && tokenMatches(slot.secret, runSecret)) return slot;
+  }
+  return null;
 }
 
 export function cliPathRejected(reason: string, path: string) {
@@ -1017,27 +1035,38 @@ export async function withCallerPaths(
   }
 }
 
-// What a running agent may not do, side by side. The rules differ for now, and
-// making them one is a product call: owner setup refuses a run proven here or
-// any run on this computer; updates refuse a request that carries a run
-// secret, or any run on this computer; applying or undoing a run refuses a run proven here,
-// or one still writing in this workspace.
+// What a running agent may not do, side by side:
+// - ownerSetup and non-restarting update (check/download) allow owner Room
+//   agents (depth 0) and external agents in owned workspaces even while runs
+//   are active elsewhere, refusing only automation-chained runs (depth > 0,
+//   which also run read-only without shell).
+// - updateRestart quits dohc, so it stays blocked from inside any run or while
+//   any agent run is active on this computer.
+// - applyRun and undoRun mutate workspace files under single-workspace capture
+//   attribution, so they stay blocked while a run holds this workspace's slot.
 export const AGENT_RUN_REFUSED = {
   ownerSetup:
-    "Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first.",
-  update: "Agent runs can't update dohc. Finish the active agent run first.",
+    "Automation-chained agent runs can't set up incoming webhooks or the automation host.",
+  update: "Automation-chained agent runs can't check for or download dohc updates.",
+  updateRestart: "Agent runs can't restart dohc to update. Finish the active agent run first.",
   applyRun: "Finish the active agent run before applying a run's changes.",
   undoRun: "Finish the active agent run before undoing an agent run.",
 } as const;
 
 export function agentRunActive(
   rule: keyof typeof AGENT_RUN_REFUSED,
-  caller: { run?: CliRunCaller; workspaceId?: string; runSecret?: string },
+  caller: { run?: CliRunCaller; workspaceId?: string; runSecret?: string; chainedRun?: boolean },
   options: CliServerOptions,
 ): boolean {
-  const { run, workspaceId, runSecret } = caller;
-  if (rule === "ownerSetup") return run !== undefined || options.anyAgentRun();
-  if (rule === "update") return runSecret !== undefined || options.anyAgentRun();
+  const { run, workspaceId, runSecret, chainedRun } = caller;
+  if (rule === "ownerSetup" || rule === "update") {
+    if (chainedRun || (run !== undefined && run.depth > 0)) return true;
+    const matched = activeRunForSecret(options, runSecret);
+    if (matched && matched.run.depth > 0) return true;
+    const slot = workspaceId === undefined ? null : options.agentRunSlot(workspaceId);
+    return slot !== null && slot.run.depth > 0;
+  }
+  if (rule === "updateRestart") return runSecret !== undefined || options.anyAgentRun();
   if (run !== undefined) return true;
   // Any run in the slot but the runner's self-test outside a chain.
   const slot = workspaceId === undefined ? null : options.agentRunSlot(workspaceId);

@@ -347,13 +347,13 @@ describe("CLI socket server", () => {
 
   // The run dohc dispatched holds the fixture workspace's slot, and the test
   // caller is its process. A null id is the runner's self-test.
-  function holdRun(runId: string | null, agentId = "default"): void {
+  function holdRun(runId: string | null, agentId = "default", depth = 0): void {
     agentRunSlot = {
       run: {
         agentId,
         onBehalfOf: "person-local",
         agentRunId: runId ?? "self-test",
-        depth: 0,
+        depth,
         dispatch: runId === null ? "self-test" : "run",
       },
       secret: RUN_SECRET,
@@ -2387,7 +2387,7 @@ describe("CLI socket server", () => {
     const remove = () => send("webhookDelete", { webhookId });
     const refused = (reason: string) => ({ ok: true, result: { ok: false, reason } });
     const RUN_REFUSAL =
-      "Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first.";
+      "Automation-chained agent runs can't set up incoming webhooks or the automation host.";
 
     it("returns the new address once, without the token or the other webhooks", async () => {
       const reply = await create();
@@ -2426,14 +2426,40 @@ describe("CLI socket server", () => {
       });
     });
 
-    it("refuses every dohc agent run, a shared view, and a received share", async () => {
+    it("allows depth-0 owner runs and concurrent runs elsewhere, while refusing chained runs, shared views, and received shares", async () => {
       const writes = [useServer, create, pause, rotate, remove];
       const reads = () => [send("automationHost"), send("webhookList")];
+      const clearCalls = () => {
+        for (const call of Object.values(agentSetup)) call.mockClear();
+      };
       const unreached = () => {
         for (const call of Object.values(agentSetup)) expect(call).not.toHaveBeenCalled();
       };
 
-      holdRun("active-run", "default");
+      // A depth-0 Room run in this workspace is allowed to set up webhooks and automation host.
+      holdRun("active-run", "default", 0);
+      for (const write of writes)
+        expect(await write()).toMatchObject({ ok: true, result: { ok: true } });
+      for (const reply of await Promise.all(reads())) expect(reply).toMatchObject({ ok: true });
+      agentRunSlot = null;
+
+      // An active run in another workspace no longer locks out owner setup or external agents.
+      anyAgentRun = true;
+      for (const write of writes)
+        expect(await write()).toMatchObject({ ok: true, result: { ok: true } });
+      for (const reply of await Promise.all(reads())) expect(reply).toMatchObject({ ok: true });
+      expect(
+        await send("webhookCreate", {
+          agentId: "terminal",
+          name: "Waitlist",
+          collection: "waitlist",
+        }),
+      ).toMatchObject({ ok: true, result: { ok: true } });
+      anyAgentRun = false;
+      clearCalls();
+
+      // An automation-chained run (depth > 0) is still refused.
+      holdRun("chained-run", "default", 1);
       for (const write of writes) expect(await write()).toMatchObject(refused(RUN_REFUSAL));
       for (const reply of await Promise.all(reads()))
         expect(reply).toEqual({
@@ -2442,19 +2468,6 @@ describe("CLI socket server", () => {
           error: `dohc: ${RUN_REFUSAL}`,
         });
       agentRunSlot = null;
-
-      anyAgentRun = true;
-      for (const write of writes) expect(await write()).toMatchObject(refused(RUN_REFUSAL));
-      for (const reply of await Promise.all(reads()))
-        expect(reply).toMatchObject({ ok: false, error: `dohc: ${RUN_REFUSAL}` });
-      expect(
-        await send("webhookCreate", {
-          agentId: "terminal",
-          name: "Waitlist",
-          collection: "waitlist",
-        }),
-      ).toMatchObject(refused(RUN_REFUSAL));
-      anyAgentRun = false;
       unreached();
 
       context.readOnly = true;
@@ -3082,22 +3095,49 @@ describe("CLI socket server", () => {
       expect(updates.install).not.toHaveBeenCalled();
     };
 
-    it("refuses a dohc agent run, a shared view, and a received share before any action", async () => {
-      const RUN = "Agent runs can't update dohc. Finish the active agent run first.";
+    it("allows check/download for depth-0 runs and concurrent runs elsewhere, while refusing restart during runs, chained runs, shared views, and received shares", async () => {
+      const CHAINED = "Automation-chained agent runs can't check for or download dohc updates.";
+      const RESTART = "Agent runs can't restart dohc to update. Finish the active agent run first.";
+
+      // Depth-0 run: check and download succeed, restart is refused.
+      holdRun("active-run", "default", 0);
       callerRunSecret = RUN_SECRET;
-      for (const verb of verbs)
-        expect(await send(verb), verb).toMatchObject({
-          ok: true,
-          result: { ok: false, reason: RUN },
-        });
+      for (const verb of ["updateCheck", "updateDownload"] as const)
+        expect(await send(verb), verb).toMatchObject({ ok: true, result: { ok: true } });
+      expect(await send("updateRestart")).toMatchObject({
+        ok: true,
+        result: { ok: false, reason: RESTART },
+      });
       callerRunSecret = undefined;
+      agentRunSlot = null;
+
+      // Active run in another workspace: check and download succeed, restart is refused.
       anyAgentRun = true;
-      for (const verb of verbs)
+      for (const verb of ["updateCheck", "updateDownload"] as const)
+        expect(await send(verb), verb).toMatchObject({ ok: true, result: { ok: true } });
+      expect(await send("updateRestart")).toMatchObject({
+        ok: true,
+        result: { ok: false, reason: RESTART },
+      });
+      anyAgentRun = false;
+      updates.check.mockClear();
+      updates.download.mockClear();
+      updates.install.mockClear();
+
+      // Automation-chained run (depth > 0): all update verbs refused.
+      holdRun("chained-run", "default", 1);
+      callerRunSecret = RUN_SECRET;
+      for (const verb of ["updateCheck", "updateDownload"] as const)
         expect(await send(verb), verb).toMatchObject({
           ok: true,
-          result: { ok: false, reason: RUN },
+          result: { ok: false, reason: CHAINED },
         });
-      anyAgentRun = false;
+      expect(await send("updateRestart")).toMatchObject({
+        ok: true,
+        result: { ok: false, reason: RESTART },
+      });
+      callerRunSecret = undefined;
+      agentRunSlot = null;
 
       registryWorkspace = { ...registryWorkspace, readOnly: true };
       for (const verb of verbs)

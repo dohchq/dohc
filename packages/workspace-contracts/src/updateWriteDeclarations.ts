@@ -12,7 +12,9 @@ const ipc = {
   none: "The title bar's update button keeps its own device row, because a declared row runs in a workspace.",
 };
 const REASON =
-  "Only the device owner's own agents update dohc, so shared profiles omit it. The socket refuses a shared view, a received share's folder, a request from a dohc agent run, and any request while an agent run is active.";
+  "Only the device owner's own agents update dohc, so shared profiles omit it. The socket refuses a shared view, a received share's folder, and automation-chained agent runs.";
+const RESTART_REASON =
+  "Only the device owner's own agents restart dohc into an update, so shared profiles omit it. The socket refuses a shared view, a received share's folder, a request from a dohc agent run, and any request while an agent run is active.";
 const NOT_SHARED = "Updates the dohc app on this computer. Shared profiles do not offer this tool.";
 const refused = z
   .object({ ok: z.literal(false), reason: z.string().min(1), state: UpdateStateEvent.optional() })
@@ -118,7 +120,7 @@ export const UPDATE_WRITE_DECLARATIONS = {
       hints: "change",
       group: "app-updates",
       notShared: NOT_SHARED,
-      reason: REASON,
+      reason: RESTART_REASON,
     },
   },
 } as const satisfies WriteFamily;

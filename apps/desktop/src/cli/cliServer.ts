@@ -573,10 +573,11 @@ export interface CliConnectedAgent {
 // A workspace as the socket opens it, before admission names the writer.
 export type CliOpenedWorkspace = Omit<CliWorkspaceContext, "writer">;
 
-// A run dohc dispatched: its agent, and its engine id (null for a self-test).
+// A run dohc dispatched: its agent, its engine id (null for a self-test), and its chain depth.
 export interface CliRunCaller {
   agentId: string;
   runId: string | null;
+  depth: number;
 }
 
 export interface CliWorkspaceContext extends CliRegistryWorkspace {
@@ -591,6 +592,8 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   run?: CliRunCaller;
   // Like writer.agent.depth, a restriction even if a caller omits the run secret.
   inRoomRun?: boolean;
+  // Proven automation-chained run (depth > 0), even when targeting another workspace.
+  chainedRun?: boolean;
   stopSync?(
     author?: import("@dohc/workspace-contracts/change-author").ChangeAuthor,
   ): Promise<CliResultByVerb["stopSync"]>;
@@ -2284,8 +2287,9 @@ async function dispatchUpdate(
 ): Promise<unknown> {
   const updates = options.updates;
   if (!updates) return { ok: false as const, reason: "Updating dohc is unavailable here." };
-  if (agentRunActive("update", { runSecret }, options))
-    return { ok: false as const, reason: AGENT_RUN_REFUSED.update };
+  const updateRule = request.verb === "updateRestart" ? "updateRestart" : "update";
+  if (agentRunActive(updateRule, { workspaceId: workspace?.workspaceId, runSecret }, options))
+    return { ok: false as const, reason: AGENT_RUN_REFUSED[updateRule] };
   if (workspace?.readOnly)
     return {
       ok: false as const,
