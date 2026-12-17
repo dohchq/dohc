@@ -1,25 +1,27 @@
-import { useCallback, useState } from "react";
+import { useCallback, useContext, useState } from "react";
 import { bridge } from "../bridge";
 import type { ErrorDetailField } from "../shell/copyDetails";
+import { ShellNoticeClear } from "../shell/useShellError";
 import { AgentsMcpSettings } from "../settings/AgentsMcpSettings";
 import type { CanvasContext } from "./types";
 
 export function CanvasAgents({
   ctx,
   name,
-  onCancelAdd,
+  onBackToRoom,
   openAgent,
 }: {
   ctx: CanvasContext;
   name: string;
-  onCancelAdd: (() => void) | undefined;
+  // Set when the Room asked to add an agent; called with whether one was added.
+  onBackToRoom: ((added: boolean) => void) | undefined;
   openAgent?: { agentId: string } | undefined;
 }) {
-  const [addRequest] = useState(
-    () => onCancelAdd && { add: true as const, onCancelFromRoom: onCancelAdd },
-  );
+  const [addRequest] = useState(() => onBackToRoom && { add: true as const, onBackToRoom });
   const request = addRequest ?? openAgent;
   const { workspaceId, settings, report, notice } = ctx;
+  // A passing check takes back the notice of its earlier failure.
+  const clearNotice = useContext(ShellNoticeClear);
   // A failed check names its cause and log in the details; they say why.
   const onError = useCallback(
     (
@@ -66,6 +68,7 @@ export function CanvasAgents({
         }
       }}
       onError={onError}
+      {...(clearNotice && { onClearError: clearNotice })}
       onNotice={notice}
       onOpenSettingsFile={openFile}
     />

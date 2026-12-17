@@ -2599,7 +2599,14 @@ function Desk({
                   key={sheet === "add-agent" ? "add" : "agents"}
                   ctx={ctx}
                   name={workspaceName(workspace)}
-                  onCancelAdd={sheet === "add-agent" ? close : undefined}
+                  onBackToRoom={
+                    sheet === "add-agent"
+                      ? (added) => {
+                          close();
+                          if (added && id) setFocusRoom(id);
+                        }
+                      : undefined
+                  }
                   openAgent={agentFocus ?? undefined}
                 />
               )}

@@ -154,10 +154,14 @@ function position(
   const left = cx - ((span - 1) * (width + 20)) / 2;
   const top =
     cy - Math.min(Math.max(0, (size.height - height) / 2), Math.floor((batch - 1) / span) * 24);
+  // Keep new widgets off the Room's body so its conversation stays readable.
+  const room =
+    source.kind === "room" ? undefined : cards.find((c) => c.reference === "room")?.bounds;
   const offsets = Array.from({ length: span }, (_, i) => left + i * (width + 20));
   if (span === 1) {
     const space = Math.max(0, (size.width - width) / 2);
     offsets.push(cx + space, cx - space);
+    if (room) offsets.push(room.x + room.width + 20);
   }
   const ordered = cards.map((c) => c.bounds).sort((a, b) => a.y - b.y);
   const candidates = offsets.map((x) => {
@@ -175,7 +179,15 @@ function position(
       height: remaining >= 360 ? Math.min(height, remaining) : height,
     };
   });
-  return candidates.reduce((best, b) => (b.y < best.y ? b : best));
+  const clear = candidates.filter(
+    (b) =>
+      !room ||
+      b.x >= room.x + room.width + 16 ||
+      b.x + b.width + 16 <= room.x ||
+      b.y >= room.y + room.height + 16 ||
+      b.y + b.height + 16 <= room.y,
+  );
+  return (clear.length ? clear : candidates).reduce((best, b) => (b.y < best.y ? b : best));
 }
 
 export function placeCards(

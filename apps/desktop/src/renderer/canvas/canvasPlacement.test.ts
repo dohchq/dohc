@@ -82,6 +82,40 @@ it("fits a form made from a list into the view so the camera stays put", () => {
   expect(form.y + form.height).toBeLessThanOrEqual(area.center.y + area.height / 2);
 });
 
+it("keeps a list placed after a note clear of the Room's body", () => {
+  const room = {
+    id: crypto.randomUUID(),
+    reference: "room",
+    bounds: { x: -217, y: -305, width: 434, height: 610 },
+    z: 1,
+  };
+  const note = {
+    id: crypto.randomUUID(),
+    reference: "n".repeat(43),
+    bounds: { x: 237, y: -122, width: 336, height: 244 },
+    z: 2,
+  };
+  const before = Layout.parse({ ...newCanvas("Notes"), cards: [room, note] });
+  const source = {
+    kind: "table",
+    path: "stock/dataset.json",
+    datasetId: "stock",
+    tableId: "items",
+  } as const;
+  const area = viewport({ width: 1440, height: 880 });
+  const { layout } = placeCards(
+    before,
+    [{ source, reference: "t".repeat(43) }],
+    { x: 0, y: 0 },
+    area,
+  );
+  const table = layout.cards[2]!.bounds;
+  const r = room.bounds;
+  expect(
+    table.x >= r.x + r.width || table.y >= r.y + r.height || table.x + table.width <= r.x,
+  ).toBe(true);
+});
+
 it("keeps placing files beyond the first screen without reusing coordinates", () => {
   const batch = Array.from({ length: 40 }, (_, i) => ({
     source: items[0]!.source,
