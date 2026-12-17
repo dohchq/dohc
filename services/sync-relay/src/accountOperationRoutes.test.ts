@@ -724,8 +724,6 @@ describe("an account's change feed", () => {
       ["GET", "/sync/trip/live-pauses"],
       ["GET", "/sync/trip/live-host/kept-edits"],
       ["GET", "/sync/trip/live-host/journal"],
-      ["GET", "/sync/direct/conversations"],
-      ["GET", "/sync/direct/conversations/conv1/messages"],
       ["GET", "/sync/trip/datasets"],
       ["POST", "/sync/trip/datasets/00000000-0000-4000-8000-000000000001/invoke"],
       ["GET", "/sync/trip/proposals"],
@@ -800,6 +798,9 @@ describe("an account's change feed", () => {
       ["POST", "/sync/trip/ops/documentRead", {}],
       ["POST", "/sync/trip/log", bearer],
       ["GET", "/sync/direct/conversations/c1/attachments/a1", bearer],
+      // Direct messages were removed: their old reads answer 404, never compressed.
+      ["GET", "/sync/direct/conversations", bearer],
+      ["GET", "/sync/direct/conversations/conv1/messages", bearer],
     ] as const) {
       expect(req(method, path, hdrs), `DENY ${method} ${path}`).toBe(false);
     }

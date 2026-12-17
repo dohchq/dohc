@@ -29,7 +29,7 @@ The new directory receives relay.sqlite, manifest.json and dataset-blobs for che
 It contains unencrypted workspace data. Protect it like the relay volume.
 
 usage --database PATH [--top N]
-Report stored bytes per workspace owner and for direct messages, file contents and the database file.
+Report stored bytes per workspace owner, file contents and the database file.
 Reads the running relay read-only and needs no snapshot key. --top N lists the N largest owners' account ids.
 
 All paths must be absolute. DOHC_SNAPSHOT_KEY must hold the key that sealed the snapshot.`;

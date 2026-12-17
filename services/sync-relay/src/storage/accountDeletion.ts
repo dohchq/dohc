@@ -12,7 +12,6 @@ import { revokeShareInTransaction } from "./shares";
 import { findChannelCreateKind } from "./objectIndex";
 import { isOldDirectMessageShare } from "../shareAuthorization";
 import { dropEndedWorkspaceInvitesInTransaction } from "./workspaceMembers";
-import { dropUnheldDirectConversations } from "./directMessages";
 import {
   ACCESS_ENDED,
   SERVICE_HOST_ENROLLMENTS,
@@ -251,11 +250,6 @@ export function fenceAccount(
       .prepare("DELETE FROM sync_relay_push_deliveries WHERE account_user_id=?")
       .run(userId);
     storage.db
-      .prepare(
-        "DELETE FROM sync_relay_direct_push_deliveries WHERE account_user_id=? OR sender_key='user:'||?",
-      )
-      .run(userId, userId);
-    storage.db
       .prepare("DELETE FROM sync_relay_push_sender_rate WHERE sender_key='user:'||?")
       .run(userId);
     storage.db
@@ -297,7 +291,7 @@ export const RETAINED_ACCOUNT_HISTORY = new Set([
   "sync_relay_live_update_struct_provenance",
   "sync_relay_live_author_clients",
   "sync_relay_share_discussion_messages",
-  // What a deleted account said stays with the people it said it to.
+  // What a deleted account said in a Direct message stays with the people it said it to (deleteLeftoverDirectMessages).
   "sync_relay_direct_messages",
   "sync_relay_direct_attachments",
 ]);
@@ -453,14 +447,6 @@ export function purgeAccountRows(
               .run(Number(row.storage_bytes), String(row.workspace_id));
           }
         }
-      if (table === "sync_relay_direct_attachments") {
-        // Staged uploads never attached to a message belong only to the deleted account.
-        storage.db
-          .prepare(
-            "DELETE FROM sync_relay_direct_attachments WHERE uploader_user_id=? AND conversation_id IS NULL",
-          )
-          .run(userId);
-      }
       if (RETAINED_ACCOUNT_HISTORY.has(table)) continue;
       // A folder or Group rule outlives whoever changed it last.
       if (table === "sync_relay_folder_rules" || table === "sync_relay_group_rules") {
@@ -492,7 +478,7 @@ export function purgeAccountRows(
           .prepare("DELETE FROM " + identifier(table) + " WHERE lower(principal_email)=?")
           .run(normalizeEmail(email));
     }
-    dropUnheldDirectConversations(storage);
+    deleteLeftoverDirectMessages(storage, userId);
     return [
       ...new Set([
         ...manifest.workspaces.map((row) => row.workspaceId),
@@ -500,4 +486,30 @@ export function purgeAccountRows(
       ]),
     ];
   });
+}
+
+// Direct messages were removed, and a relay that ran them keeps their tables; a fresh relay has none. Deleting an
+// account there still removes its alerts, its staged uploads never sent, and every conversation no account holds any
+// more, with its messages and attachments. The sweep above removed its other rows.
+function deleteLeftoverDirectMessages(storage: StorageContext, userId: string): void {
+  const has = (table: string) =>
+    storage.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
+  if (has("sync_relay_direct_push_deliveries"))
+    storage.db
+      .prepare(
+        "DELETE FROM sync_relay_direct_push_deliveries WHERE account_user_id=? OR sender_key='user:'||?",
+      )
+      .run(userId, userId);
+  if (has("sync_relay_direct_attachments"))
+    storage.db
+      .prepare(
+        "DELETE FROM sync_relay_direct_attachments WHERE uploader_user_id=? AND conversation_id IS NULL",
+      )
+      .run(userId);
+  if (has("sync_relay_direct_conversations"))
+    storage.db
+      .prepare(
+        "DELETE FROM sync_relay_direct_conversations WHERE NOT EXISTS (SELECT 1 FROM sync_relay_direct_people p WHERE p.conversation_id=sync_relay_direct_conversations.conversation_id)",
+      )
+      .run();
 }

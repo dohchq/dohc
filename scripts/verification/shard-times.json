@@ -1669,7 +1669,6 @@
   "services/sync-relay/src/deviceLiveHostConfig.test.ts": 0.873,
   "services/sync-relay/src/deviceNativeTransport.test.ts": 0.94,
   "services/sync-relay/src/deviceOwnerWake.test.ts": 1.196,
-  "services/sync-relay/src/directMessages.test.ts": 3.582,
   "services/sync-relay/src/discussionActivity.test.ts": 0.105,
   "services/sync-relay/src/dmShares.test.ts": 3.054,
   "services/sync-relay/src/duplicateRecoveries.test.ts": 2.987,

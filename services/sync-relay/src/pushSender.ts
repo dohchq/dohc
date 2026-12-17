@@ -35,10 +35,8 @@ import { readLivePushDevice, removeUnregisteredPushDevice } from "./storage/push
 import {
   phoneAlertAllowed,
   phoneAlertCategory,
-  phoneDirectAlertAllowed,
   readPushNotificationPreferences,
 } from "./storage/pushPreferences";
-import { readDirectPushMessage } from "./storage/directMessages";
 import { noticeIsListed } from "./storage/notices";
 import {
   readPushSubscription,
@@ -303,32 +301,6 @@ export function createPushSender(options: {
     )
       return null;
     const preferences = readPushNotificationPreferences(storage, delivery.userId, nowMs);
-    if (delivery.direct) {
-      if (!phoneDirectAlertAllowed(preferences, nowMs)) return null;
-      const dm = readDirectPushMessage(
-        storage,
-        delivery.direct.conversationId,
-        delivery.direct.seq,
-        delivery.userId,
-      );
-      if (!dm) return null;
-      return {
-        binding,
-        preferences,
-        authorUserId: dm.authorUserId,
-        threadKeyParts: [binding.generation, "direct", dm.conversationId],
-        title: (name: string | null) =>
-          `${apnsText(pushPlainText(name, "Someone"))} sent you a message`,
-        body: apnsText(dm.body),
-        privateBody: privateAlertBody("dm"),
-        data: {
-          generation: binding.generation,
-          directConversationId: dm.conversationId,
-          messageId: dm.messageId,
-          deliveryId: delivery.deliveryId,
-        },
-      };
-    }
     const message = readPushMessage(storage, delivery.relaySeq);
     if (!message || !phoneCanShow(storage, delivery.userId, message.workspaceId, message.threadId))
       return null;

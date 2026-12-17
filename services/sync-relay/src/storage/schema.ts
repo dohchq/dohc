@@ -50,11 +50,7 @@ import {
   initializePushRevokedSessionSchema,
   initializePushSchema,
 } from "./pushSchema";
-import {
-  initializeDirectPushDeliveries,
-  initializeNativePushDeliveries,
-  initializePushDeliveries,
-} from "./pushDeliveries";
+import { initializeNativePushDeliveries, initializePushDeliveries } from "./pushDeliveries";
 import { initializePushPreferencesSchema } from "./pushPreferences";
 import {
   LINK_DISCUSSION_NAME_CODE_POINT_LIMIT,
@@ -79,7 +75,6 @@ import {
   initializeWorkspaceMemberSchema,
 } from "./workspaceMembers";
 import { initializeAccountNames } from "./accountNames";
-import { initializeDirectMessageSchema } from "./directMessages";
 import { initializeGroupRuleSchema } from "./groupRules";
 import { initializeDeletedMessageSchema } from "./messageDeletes";
 import { initializeWorkspaceSecretSchema } from "./workspaceSecrets";
@@ -1751,8 +1746,8 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeOwnerAppPublications(db);
   initializeOwnerAppRollback(db);
   initializeLinkPublicationMoves(db);
-  initializeDirectMessageSchema(db);
-  initializeDirectPushDeliveries(db);
+  // Direct messages were removed. A relay that ran them keeps their tables, rows and markers
+  // (direct-messages-v1, direct-messages-v2, push-direct-deliveries-v1); a fresh one never creates them.
   initializeGroupRuleSchema(db);
   initializeDeletedMessageSchema(db);
   initializeWorkspaceSecretSchema(db);

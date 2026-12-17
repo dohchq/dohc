@@ -10,7 +10,6 @@ import * as workReferenceStorage from "./storage/workReferences";
 import * as workspaceMembersStorage from "./storage/workspaceMembers";
 import * as messageDeletesStorage from "./storage/messageDeletes";
 import * as folderRulesStorage from "./storage/folderRules";
-import * as directMessagesStorage from "./storage/directMessages";
 import { prepareLiveApplications } from "./storage/liveApplicationAuthorship";
 import { prepareHostedSettlements, prepareSettlementAudits } from "./storage/hostedSettlement";
 import * as serviceActivationPublication from "./storage/serviceActivationPublication";
@@ -452,7 +451,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   readonly newDiscussionId: () => string;
   readonly workspaces: workspacesStorage.Workspaces;
   readonly members: workspaceMembersStorage.WorkspaceMembers;
-  readonly directMessages: directMessagesStorage.DirectMessages;
   readonly incomingWebhooks: incomingWebhookStorage.IncomingWebhooks;
   private readingLiveAuthority = false;
   private readonly liveHostObservers = new Set<RelayWriteObserver>();
@@ -470,7 +468,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       workspace: (workspaceId) => workspaceIsDeleted(this, workspaceId),
     });
     this.members = workspaceMembersStorage.createWorkspaceMembers(this);
-    this.directMessages = directMessagesStorage.createDirectMessages(this);
     this.incomingWebhooks = incomingWebhookStorage.createIncomingWebhooks(this);
   }
 

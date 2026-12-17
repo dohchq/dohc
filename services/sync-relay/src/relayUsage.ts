@@ -8,11 +8,6 @@ type RelayUsage = Awaited<ReturnType<typeof readRelayUsage>>;
 const accountQueries = {
   owners:
     "SELECT w.owner_user_id AS id, u.usage_bytes AS bytes FROM sync_relay_workspace_usage u JOIN sync_relay_workspaces w USING(workspace_id)",
-  messages: "SELECT user_id AS id, stored_bytes AS bytes FROM sync_relay_direct_usage",
-  attachments:
-    "SELECT user_id AS id, stored_bytes AS bytes FROM sync_relay_direct_attachment_usage",
-  staged:
-    "SELECT uploader_user_id AS id, byte_length AS bytes FROM sync_relay_direct_attachments WHERE conversation_id IS NULL",
 };
 
 /** Every figure comes from one read transaction, so they describe the same moment. */
@@ -41,7 +36,6 @@ export async function readRelayUsage(relayPath: string) {
           (SELECT count(*) FROM sync_relay_workspaces) AS workspaces,
           (SELECT coalesce(sum(byte_length), 0) FROM sync_relay_blobs) AS blobs,
           ${datasets ? "(SELECT coalesce(sum(json_extract(metadata, '$.byteLength')), 0) FROM sync_relay_dataset_files)" : 0} AS datasetFiles,
-          (SELECT coalesce(sum(byte_length), 0) FROM sync_relay_direct_attachments) AS directAttachments,
           page_size AS pageSize, page_count AS pages, freelist_count AS freePages
         FROM pragma_page_size(), pragma_page_count(), pragma_freelist_count()`,
       )
@@ -63,21 +57,14 @@ export function formatRelayUsage({ accounts, totals: t, file, wal }: RelayUsage,
   const sizes = accounts.owners.map((owner) => owner.bytes).reverse();
   // Nearest rank: the smallest size with at least that fraction of owners at or below it.
   const rank = (fraction: number) => bytes(sizes[Math.ceil(fraction * sizes.length) - 1] ?? 0);
-  const spread = (label: string, list: AccountBytes[]) =>
-    `  ${label}: total ${bytes(sum(list))}, largest ${bytes(list[0]?.bytes ?? 0)}, accounts ${list.length}`;
-  const counted = sum(accounts.owners) + sum(accounts.messages) + sum(accounts.attachments);
+  const counted = sum(accounts.owners);
   return [
     `Workspace owners: ${t.ownerCount}, with ${t.workspaces} workspaces. ${sizes.length} owners have stored bytes.`,
     `Stored bytes per owner with any, percentiles by nearest rank: total ${bytes(sum(accounts.owners))}, median ${rank(0.5)}, 90th percentile ${rank(0.9)}, largest ${rank(1)}`,
-    "Direct messages, which belong to no workspace:",
-    spread("message text", accounts.messages),
-    spread("sent attachments", accounts.attachments),
-    spread("staged attachments, not yet sent or counted", accounts.staged),
     "File contents:",
     `  workspace files ${bytes(t.blobs)}`,
     `  dataset files ${bytes(t.datasetFiles)}`,
-    `  direct message attachments, sent and staged, ${bytes(t.directAttachments)}`,
-    `  total ${bytes(t.blobs + t.datasetFiles + t.directAttachments)}, beside ${bytes(counted)} counted toward storage limits`,
+    `  total ${bytes(t.blobs + t.datasetFiles)}, beside ${bytes(counted)} counted toward storage limits`,
     `Database: file ${bytes(file)}, write-ahead log ${bytes(wal)}, ${t.pages} pages of ${t.pageSize} bytes, ${t.freePages} free`,
     ...(top > 0 ? [`Largest ${Math.min(top, sizes.length)} owners by stored bytes:`] : []),
     ...accounts.owners.slice(0, top).map((owner) => `  ${owner.userId} ${bytes(owner.bytes)}`),

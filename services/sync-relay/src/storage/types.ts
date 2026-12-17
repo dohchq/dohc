@@ -7,7 +7,6 @@ import type { ServiceActivationStore } from "./serviceActivation";
 import type { LiveCommittedDeliveryStore } from "./liveCommittedDelivery";
 import type { LiveJournalHistoryAuthority } from "./liveJournalHistory";
 import type { Workspaces } from "./workspaces";
-import type { DirectMessages } from "./directMessages";
 import type { IncomingWebhooks } from "./incomingWebhooks";
 import type { WorkspaceMembers } from "./workspaceMembers";
 import type {
@@ -1969,8 +1968,6 @@ export interface SyncRelayStorage {
   changeFolderRule: FolderRulesMethod<"changeFolderRule">;
   removeFolderMarkers: FolderRulesMethod<"removeFolderMarkers">;
   readFolderRules: FolderRulesMethod<"readFolderRules">;
-  // Direct messages (storage/directMessages.ts).
-  readonly directMessages: DirectMessages;
   shareHasActiveGrants(shareId: string): boolean;
   getShareLabels(
     shareId: string,
