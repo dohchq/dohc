@@ -10,6 +10,7 @@ import { basenameOf, extensionOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
 import { chatFileLook } from "../workbench/chatFileLook";
+import { canvasPages } from "./canvasPages";
 import { DocumentPreview } from "./DocumentPreview";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import type { CanvasContext } from "./types";
@@ -36,6 +37,10 @@ function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly Workspa
   }
 }
 
+// Folder names keep `[[` links unambiguous, so a note reads them, but not a fresh array of the same names.
+const sameFolders = (a: readonly string[], b: readonly string[]) =>
+  a === b || (a.length === b.length && a.every((folder, index) => folder === b[index]));
+
 // Re-render only for what a file reads, not for every desk revision, title or settings change.
 const sameFile = (a: Props, b: Props) =>
   a.path === b.path &&
@@ -53,7 +58,9 @@ const sameFile = (a: Props, b: Props) =>
       "openToEditFor",
     ] as const
   ).every((key) => a.ctx[key] === b.ctx[key]) &&
-  (sameMarkdownFiles(a.ctx.files, b.ctx.files) ||
+  ((sameMarkdownFiles(a.ctx.files, b.ctx.files) &&
+    sameFolders(a.ctx.folders, b.ctx.folders) &&
+    a.ctx.canvasTitles === b.ctx.canvasTitles) ||
     fileKindForPath(b.path).displayKind !== "markdown");
 
 export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEditorReady }: Props) {
@@ -67,12 +74,10 @@ export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEdit
   );
   const onOpenToEdit = useMemo(() => openToEditFor?.(path), [openToEditFor, path]);
   const onOpenPath = useCallback((next: string) => open({ kind: "file", path: next }), [open]);
+  const { folders, canvasTitles } = ctx;
   const pages = useMemo(
-    () =>
-      kind === "markdown"
-        ? files.filter((file) => fileKindForPath(file.path).displayKind === "markdown")
-        : undefined,
-    [files, kind],
+    () => (kind === "markdown" ? canvasPages(files, folders, path, canvasTitles) : undefined),
+    [files, folders, path, canvasTitles, kind],
   );
   if (/\.(docx?|xlsx?|pdf)$/i.test(path))
     return <DocumentPreview workspaceId={workspaceId} path={path} revision={revision} />;

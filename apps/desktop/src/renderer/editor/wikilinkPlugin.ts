@@ -17,6 +17,12 @@ export type WikilinkFile = {
   /** Rename-proof fileId from frontmatter. Consumers use it to
    *  keep references stable when the file path changes. */
   fileId?: string | null;
+  /** What to write between `[[` and `]]` to link this file from the open
+   *  note, when it is shorter than the path (see wikilinkTarget.ts). */
+  link?: string;
+  /** The folder to show beside the name, in words, such as a canvas's
+   *  title in place of its folder. */
+  where?: string;
 };
 
 type WikilinkRange = {

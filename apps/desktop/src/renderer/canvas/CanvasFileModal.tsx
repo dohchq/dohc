@@ -20,6 +20,7 @@ import { PreloadableFallback } from "../preloadableLazy";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
+import { canvasFolderLabel, canvasPages } from "./canvasPages";
 import type { Report } from "./types";
 
 const NOOP = () => undefined;
@@ -29,6 +30,8 @@ export function CanvasFileModal(props: {
   path: string;
   files: readonly WorkspaceFileEntry[];
   folders?: readonly string[];
+  // Canvas folder → canvas title, to name a canvas folder in words.
+  canvasTitles?: ReadonlyMap<string, string>;
   revision: number;
   versionEpoch: number;
   mountContentEpoch: number;
@@ -63,13 +66,12 @@ export function CanvasFileModal(props: {
     }),
     [versionEpoch, revision, mountContentEpoch],
   );
+  const { canvasTitles } = props;
   const pages = useMemo(
-    () =>
-      kind === "markdown"
-        ? files.filter((file) => fileKindForPath(file.path).displayKind === "markdown")
-        : undefined,
-    [files, kind],
+    () => (kind === "markdown" ? canvasPages(files, folders, path, canvasTitles) : undefined),
+    [files, folders, path, canvasTitles, kind],
   );
+  const where = canvasFolderLabel(dirnameOf(path), canvasTitles);
   const reportCollectionError = useCallback(
     (fallback: string, error: unknown, retry?: (() => void) | null) =>
       props.report(fallback, error, retry ?? undefined),
@@ -105,7 +107,9 @@ export function CanvasFileModal(props: {
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-2.5">
         <div className="flex min-w-0 items-baseline gap-2">
           <h2 className="m-0 truncate text-sm font-semibold text-ink">{title}</h2>
-          <span className="truncate text-[12px] text-subtle">{path}</span>
+          <span className="truncate text-[12px] text-subtle">
+            {where !== undefined ? [where, basenameOf(path)].filter(Boolean).join("/") : path}
+          </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {list && showSchema ? (

@@ -746,6 +746,8 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           map.set(stem, file);
         }
       }
+      // The link the picker writes names its file, over any other file's path.
+      for (const file of knownFiles) if (file.link) map.set(file.link, file);
       return map;
     }, [knownFiles]);
     const knownFilesRef = useRef<ReadonlyMap<string, WikilinkFile>>(knownFilesMap);

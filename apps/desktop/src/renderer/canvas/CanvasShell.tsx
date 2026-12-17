@@ -1497,6 +1497,7 @@ function Desk({
     registerDesk({
       files,
       folders,
+      canvasTitles,
       hasActiveCanvas: Boolean(current),
       refreshFiles: () => deskCallbackRef.current.refresh(),
       openCanvasSettings: () => deskCallbackRef.current.show("settings"),
@@ -1518,7 +1519,7 @@ function Desk({
       openChat: (target) => deskCallbackRef.current.openChatTarget(target),
     });
     return () => registerDesk(null);
-  }, [registerDesk, openHomeFiles, files, folders, current]);
+  }, [registerDesk, openHomeFiles, files, folders, canvasTitles, current]);
 
   useEffect(() => {
     if (runtime.workspaceStopped || !activation || handledActivationRef.current === activation.id)
