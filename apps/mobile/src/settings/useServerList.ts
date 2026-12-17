@@ -8,7 +8,11 @@ export type ServerLoad<T> =
   | { readonly status: "ready"; readonly value: T; readonly problem: ServerProblemKind | null }
   | { readonly status: "failed"; readonly problem: ServerProblemKind };
 
-export function useServerList<T>(signIn: SignIn, read: (client: ServerClient) => Promise<T>) {
+export function useServerList<T>(
+  signIn: SignIn,
+  read: (client: ServerClient) => Promise<T>,
+  merge?: (incoming: T, previous: T) => T,
+) {
   const [load, setLoad] = useState<ServerLoad<T>>({ status: "loading" });
   const requests = useRef(requestGenerations());
   const reload = useCallback(() => {
@@ -16,7 +20,11 @@ export function useServerList<T>(signIn: SignIn, read: (client: ServerClient) =>
     read(signIn.client).then(
       (value) => {
         if (signIn.isCurrent() && requests.current.isLatest(request))
-          setLoad({ status: "ready", value, problem: null });
+          setLoad((previous) => ({
+            status: "ready",
+            value: previous.status === "ready" && merge ? merge(value, previous.value) : value,
+            problem: null,
+          }));
       },
       (error: unknown) => {
         const problem = shownProblem(error);
@@ -26,7 +34,7 @@ export function useServerList<T>(signIn: SignIn, read: (client: ServerClient) =>
         );
       },
     );
-  }, [signIn, read]);
+  }, [signIn, read, merge]);
   useEffect(reload, [reload]);
   // A change's answer supersedes any read already in flight; nothing reads again so removed agents keep Restore.
   const update = useCallback(

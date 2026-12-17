@@ -619,6 +619,7 @@ it("drains in-flight direct MCP calls before rotating capability on refresh, and
   let holdChatPost = false;
   let holdReads = false;
   const readHolders: Array<() => void> = [];
+  let onFourReadsHeld: (() => void) | null = null;
 
   const s = await stack({
     nowMs: () => clock,
@@ -630,7 +631,10 @@ it("drains in-flight direct MCP calls before rotating capability on refresh, and
         await postHeld;
       }
       if (holdReads && path === "/sync/link/share") {
-        await new Promise<void>((resolve) => readHolders.push(resolve));
+        await new Promise<void>((resolve) => {
+          readHolders.push(resolve);
+          if (readHolders.length === 4) onFourReadsHeld?.();
+        });
       }
     },
   });
@@ -684,20 +688,14 @@ it("drains in-flight direct MCP calls before rotating capability on refresh, and
 
   // 5 parallel calls on the same direct session: 5th hits mcpLimiter (cap 4) and returns retryable 503, not 404.
   holdReads = true;
-  let allFourHeld!: () => void;
   const waitAllFourHeld = new Promise<void>((resolve) => {
-    allFourHeld = resolve;
+    onFourReadsHeld = resolve;
   });
   const parallel = [1, 2, 3, 4].map((n) =>
     mcpCall({ jsonrpc: "2.0", id: 10 + n, method: "tools/list" }, sid),
   );
-  const poll = setInterval(() => {
-    if (readHolders.length >= 4) {
-      clearInterval(poll);
-      allFourHeld();
-    }
-  }, 5);
   await waitAllFourHeld;
+  onFourReadsHeld = null;
   const fifth = await mcpCall({ jsonrpc: "2.0", id: 15, method: "tools/list" }, sid);
   expect(fifth.status).toBe(503);
   holdReads = false;

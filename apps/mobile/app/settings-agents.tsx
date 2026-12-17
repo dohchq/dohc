@@ -15,6 +15,7 @@ import {
   type PersonalRoster,
 } from "../src/server/api";
 import { AgentEditor } from "../src/settings/AgentEditor";
+import { mergeRosterPreservingRemoved } from "../src/settings/agentChanges";
 import { serverName } from "../src/server/origin";
 import {
   SettingsGroup,
@@ -46,7 +47,7 @@ function AgentsScreen() {
   const insets = useSafeAreaInsets();
   const signIn = useSignIn();
   const server = serverName(signIn.origin);
-  const agents = useServerList(signIn, listAgents);
+  const agents = useServerList(signIn, listAgents, mergeRosterPreservingRemoved);
   const { pending, act } = useRowPending(signIn);
   const [editing, setEditing] = useState<string | null>(null);
 

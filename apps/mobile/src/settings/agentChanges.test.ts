@@ -1,7 +1,7 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { describe, expect, it } from "vitest";
 import type { PersonalAgent, PersonalRoster } from "../server/api";
-import { agentForm, startDraft, withLevel } from "./agentChanges";
+import { agentForm, mergeRosterPreservingRemoved, startDraft, withLevel } from "./agentChanges";
 
 const agent = (fields: Partial<PersonalAgent> = {}): PersonalAgent => ({
   agentId: "p-1",
@@ -127,5 +127,26 @@ describe("the agent editor's Save", () => {
     expect(named("x".repeat(41))).toEqual({ problem: accountWords.agentNameTooLong(40) });
     expect(named("helper")).toEqual({ problem: accountWords.agentNameTaken });
     expect(named("Old Friend")).toEqual({ changes: [{ kind: "name", name: "Old Friend" }] });
+  });
+
+  it("keeps locally removed agents for Restore across a roster reload unless restored elsewhere", () => {
+    const removedHere = agent({ agentId: "p-a", name: "Alice", status: "removed" });
+    const removedElsewhere = agent({ agentId: "p-b", name: "Bob", status: "active" });
+    const kept = agent({ agentId: "p-c", name: "Carol", status: "active" });
+    const previous = roster([removedHere, removedElsewhere, kept], 4);
+    // Reload after Bob returned 404 (removed on another session): server omits both Alice and Bob.
+    const reloaded = mergeRosterPreservingRemoved(roster([kept], 5), previous);
+    expect(reloaded.agents.map((entry) => [entry.agentId, entry.status])).toEqual([
+      ["p-c", "active"],
+      ["p-a", "removed"],
+    ]);
+
+    // If Alice was restored on another device, the server's active/signed_out entry replaces the removed one.
+    const aliceRestored = agent({ agentId: "p-a", name: "Alice", status: "signed_out" });
+    const afterRestore = mergeRosterPreservingRemoved(roster([kept, aliceRestored], 6), reloaded);
+    expect(afterRestore.agents.map((entry) => [entry.agentId, entry.status])).toEqual([
+      ["p-c", "active"],
+      ["p-a", "signed_out"],
+    ]);
   });
 });
