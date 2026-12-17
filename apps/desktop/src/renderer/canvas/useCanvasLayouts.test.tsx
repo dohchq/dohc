@@ -351,6 +351,13 @@ it("reports a canvas unreadable at launch once, again on Try again, and takes it
   expect(clear).toHaveBeenCalledWith(identity);
 });
 
+it("takes back an unreadable canvas's notice from an earlier desk once the canvas reads", async () => {
+  const { layout, id, open, clear } = fixture();
+  const { result } = open();
+  await waitFor(() => expect(result.current.records[0]?.layout).toEqual(layout));
+  expect(clear).toHaveBeenCalledWith("canvas-unreadable:" + id);
+});
+
 it("takes back Couldn't refresh the canvases once a refresh works", async () => {
   const { desk, open, report, clear } = fixture();
   const list = vi.spyOn(desk, "listChatChannels").mockRejectedValueOnce(Error("engine stopped"));

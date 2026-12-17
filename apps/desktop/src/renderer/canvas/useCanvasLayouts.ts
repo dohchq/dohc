@@ -97,7 +97,7 @@ export function useCanvasLayouts(
   initialUnavailable: string[] = [],
   running: readonly { key: string }[] = [],
   // Takes back a reported row once what it named works again.
-  clear: (identity: string) => void = () => undefined,
+  clear: (identity: string) => void,
 ) {
   const [records, setRecords] = useState(initial);
   const [unavailable, setUnavailable] = useState(initialUnavailable);
@@ -230,6 +230,11 @@ export function useCanvasLayouts(
   // Each problem is reported once until it is fixed or someone tries again,
   // and its row goes away once a read works.
   const unreadable = useRef(new Set<string>());
+  // A restore reloads the home and mounts a new desk; what it read takes back
+  // the rows the earlier desk filed.
+  useEffect(() => {
+    for (const record of initial) clear(unreadableIdentity(record.layout.id));
+  }, []);
   useEffect(() => {
     if (!query.error) return;
     for (const id of pending.current.keys()) pending.current.set(id, {});
@@ -263,7 +268,8 @@ export function useCanvasLayouts(
         }
         continue;
       }
-      if (unreadable.current.delete(id)) clear(unreadableIdentity(id));
+      unreadable.current.delete(id);
+      clear(unreadableIdentity(id));
       if (!before) {
         insert(disk);
         setRecoveries((all) => [
