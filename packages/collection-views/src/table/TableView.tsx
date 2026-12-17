@@ -1224,6 +1224,13 @@ export function TableView({
     carriedSelections(JSON.stringify([cell.recordId, cell.field]));
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Another page opens at its first row; the same page, read again, keeps its place.
+  const shownOffset = useRef(rowOffset);
+  useLayoutEffect(() => {
+    if (shownOffset.current === rowOffset) return;
+    shownOffset.current = rowOffset;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [rowOffset]);
   // Where the right edge fades while columns lie past it: the scrollbar's width, or null when none do.
   const [clippedAt, setClippedAt] = useState<number | null>(null);
   const measureEdge = useCallback(() => {

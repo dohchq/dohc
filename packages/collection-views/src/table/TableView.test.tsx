@@ -58,6 +58,24 @@ describe("TableView paging", () => {
 
     expect(onNearEnd).toHaveBeenCalled();
   });
+
+  it("opens another page at its first row", () => {
+    const table = (offset: number) => (
+      <TableView schema={makeSchema()} records={makeRecords(50)} rowOffset={offset} />
+    );
+    const view = render(table(0));
+    const element = scroller(view.container);
+    element.scrollTop = 1563;
+    fireEvent.scroll(element);
+    view.rerender(table(50));
+    expect(element.scrollTop).toBe(0);
+    element.scrollTop = 900;
+    view.rerender(table(50));
+    // The same page, re-read, keeps its place.
+    expect(element.scrollTop).toBe(900);
+    view.rerender(table(0));
+    expect(element.scrollTop).toBe(0);
+  });
 });
 
 describe("paused table editing", () => {
