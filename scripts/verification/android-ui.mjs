@@ -50,7 +50,7 @@ async function waitFor(label, ms = 30_000) {
     if (!alive()) return "the app is not running";
     try {
       const text = screenText();
-      if (typeof label === "string" ? text.includes(label) : label.test(text)) return "";
+      if (typeof label === "string" ? text.includes(label) : text.match(label)) return "";
     } catch {
       // uiautomator fails while the screen changes; read it again.
     }
@@ -154,9 +154,10 @@ async function wikilink() {
   shell(
     `am start -W -a android.intent.action.VIEW -d 'dohc:///page?path=trip%2Fbudget.md' ${app} > /dev/null`,
   );
-  // A web view's node carries its words as text or as a description, alone or with the rest of its line.
+  // A web view's node carries its words as text or as a description, alone or with the rest of its line, and the
+  // nodes that hold it hold the link's too: the smallest is the link's.
   const link =
-    /(?:text|content-desc)="[^"]*The packing list[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u;
+    /(?:text|content-desc)="[^"]*The packing list[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/gu;
   const shot = (name) =>
     writeFileSync(
       `${out}/${name}.png`,
@@ -164,13 +165,17 @@ async function wikilink() {
     );
   const missing = await waitFor(link);
   shot("wikilink");
-  if (missing) {
-    writeFileSync(`${out}/wikilink-ui.xml`, screenText());
-    return missing;
-  }
-  const [, left, top, , bottom] = screenText().match(link).map(Number);
+  const ui = screenText();
+  writeFileSync(`${out}/wikilink-ui.xml`, ui);
+  if (missing) return missing;
+  const [, left, top, right, bottom] = [...ui.matchAll(link)]
+    .map((found) => found.map(Number))
+    .sort((a, b) => (a[3] - a[1]) * (a[4] - a[2]) - (b[3] - b[1]) * (b[4] - b[2]))[0];
   // Near the text's start, as a paragraph's node can be wider than its words.
-  shell(`input tap ${left + 24} ${(top + bottom) / 2}`);
+  const x = Math.min(left + 24, (left + right) / 2);
+  const y = (top + bottom) / 2;
+  console.log(`  tapping ${x},${y} in [${left},${top}][${right},${bottom}]`);
+  shell(`input tap ${x} ${y}`);
   const opened = await waitFor('text="First-aid kit"');
   shot("wikilink-opened");
   return opened && `after a tap on the wikilink, ${opened}`;
