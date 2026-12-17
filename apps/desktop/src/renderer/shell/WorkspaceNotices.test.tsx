@@ -546,9 +546,10 @@ describe("WorkspaceNotices", () => {
     ).toBeTruthy();
   });
 
-  it("waits to save again until a folder dohc couldn't read is back, not when it goes missing", () => {
+  it("retries when the folder returns but keeps manual retry blocked behind the missing cover", async () => {
+    const user = userEvent.setup();
     const saveListeners = new Set<(event: EngineYDocSaveStateEvent) => void>();
-    const retryEngineYDocSave = vi.fn(async () => "settled" as const);
+    const retryEngineYDocSave = vi.fn(async () => "closed" as const);
     Object.assign(window.dohcDesktop!, {
       retryEngineYDocSave,
       onEngineYDocSaveState: (listener: (event: EngineYDocSaveStateEvent) => void) => {
@@ -557,7 +558,7 @@ describe("WorkspaceNotices", () => {
       },
     });
     const { rerender } = render(
-      <Owner syncStatus={{ ...SYNCED, workspaceFolderUnreadable: true }} />,
+      <Owner workspaceStopped syncStatus={{ ...SYNCED, workspaceFolderUnreadable: true }} />,
     );
     act(() => {
       for (const listener of saveListeners) {
@@ -571,19 +572,32 @@ describe("WorkspaceNotices", () => {
             issueId: null,
           },
           saveFailure: { reason: "read-only" },
+          closing: true,
           seq: 1,
         });
       }
     });
 
-    rerender(<Owner syncStatus={{ ...SYNCED, workspaceFolderMissing: true }} />);
+    rerender(<Owner workspaceStopped syncStatus={{ ...SYNCED, workspaceFolderMissing: true }} />);
     expect(retryEngineYDocSave).not.toHaveBeenCalled();
+    const center = await openNotices(user);
+    const retry = () => {
+      const row = within(center).getByText("Could not save notes/a.md").closest("li")!;
+      return within(row).getByRole("button", { name: "Try again" });
+    };
+    expect(retry().hasAttribute("disabled")).toBe(true);
 
-    rerender(<Owner syncStatus={SYNCED} />);
+    // The cover remains until its own Try again reloads the window.
+    rerender(<Owner workspaceStopped syncStatus={SYNCED} />);
     expect(retryEngineYDocSave).toHaveBeenCalledWith({
       workspaceId: HOME_A.workspaceId,
       path: "notes/a.md",
     });
+    expect(retry().hasAttribute("disabled")).toBe(true);
+    await user.click(retry());
+    expect(retryEngineYDocSave).toHaveBeenCalledOnce();
+    rerender(<Owner syncStatus={SYNCED} />);
+    expect(retry().hasAttribute("disabled")).toBe(false);
   });
 
   it("routes paused-agent notices with channel and focusThreadId on both title click and Open, and handles Pause sync", async () => {

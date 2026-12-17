@@ -23,6 +23,7 @@ import { NoticeCenter } from "../workbench/NoticeCenter";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { ConnectionNotices } from "./connectionNotices";
 import { errorDetails } from "./copyDetails";
+import { noticeRows } from "./noticeRows";
 import {
   REPLACED_DOCUMENT_SAVED,
   REPLACED_DOCUMENT_UNSAVED,
@@ -71,16 +72,7 @@ function Shell(props: { workspaceId?: string; folderLocked?: boolean; children?:
     <>
       <WorkspaceSyncStatus syncStatus={SYNCED} failedSaves={failedSaves} />
       <ConnectionNotices
-        notices={shell.shellErrors.map((error) => ({
-          id: error.id,
-          ...(error.title ? { title: error.title } : {}),
-          ...(error.tone ? { tone: error.tone } : {}),
-          message: error.message,
-          copy: { report: errorDetails(error.details ?? []) },
-          atMs: error.atMs,
-          canRetry: error.retry !== null,
-          seen: error.seen,
-        }))}
+        notices={noticeRows(shell.shellErrors, { kind: "none" }, "win32")}
         reportFailure={shell.reportShellFailure}
         onRetry={shell.retryShellError}
         onHide={shell.hideShellError}
@@ -249,6 +241,38 @@ describe("document save notices", () => {
     expect(open).not.toHaveBeenCalled();
     expect(await rows(user)).toHaveLength(1);
   });
+
+  it.each(["closed", "settled"] as const)(
+    "keeps a failed note in Notices and the title bar until its save arrives after a %s retry",
+    async (outcome) => {
+      const user = userEvent.setup();
+      const retry = deferred<RetryEngineYDocSaveResult>();
+      retryEngineYDocSave.mockReturnValueOnce(retry.promise);
+      render(<Shell />);
+      emit(outcome === "closed" ? { ...failed(), closing: true } : failed());
+      await user.click(screen.getByTestId("notice-center-toggle"));
+      const row = screen.getByRole("dialog", { name: "Notices" });
+      await user.click(within(row).getByRole("button", { name: "Try again" }));
+      expect(retryEngineYDocSave).toHaveBeenCalledOnce();
+      expect(
+        within(row).getByRole("button", { name: "Trying again…" }).hasAttribute("disabled"),
+      ).toBe(true);
+      await user.keyboard("{Escape}");
+      expect(await rows(user)).toHaveLength(1);
+
+      await act(async () => retry.resolve(outcome));
+      expect(open).toHaveBeenCalledTimes(outcome === "closed" ? 1 : 0);
+      expect(titleBar().textContent).toBe("Could not save 1 file");
+      expect(await rows(user)).toHaveLength(1);
+
+      const sessionId = outcome === "closed" ? "reopened" : "session-1";
+      emit({ sessionId, state: { kind: "saving" } });
+      expect(await rows(user)).toHaveLength(1);
+      emit({ sessionId, state: { kind: "saved-here" } });
+      expect(titleBar().textContent).toBe("Saved on this computer");
+      expect(screen.queryByTestId("connection-notices")).toBeNull();
+    },
+  );
 
   it("files one toast and one row with Try again and the cause in Copy, keeps one row, and clears it on a save", async () => {
     const user = userEvent.setup();

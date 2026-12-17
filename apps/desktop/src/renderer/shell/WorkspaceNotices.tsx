@@ -956,10 +956,11 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
           workspace: workspaceName(workspace),
           folder: workspace.rootPath,
           dohc: appVersion,
+          stopped: props.workspaceStopped === true,
         },
         bridge().platform,
       ),
-    [shellErrors, workspace, appVersion],
+    [shellErrors, workspace, appVersion, props.workspaceStopped],
   );
 
   const openTarget = useCallback(
