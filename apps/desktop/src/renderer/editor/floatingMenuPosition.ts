@@ -197,11 +197,14 @@ export function useCloseOnScrollAway(
       closed = true;
       latest.current.onClose();
     };
-    const unregister = registerMenuCloser(() => {
-      close();
-      // As Escape does, the keys go back to the note.
+    // As Escape does, the keys go back to the note.
+    const refocus = () => {
       const editor = latest.current.view;
       if (editor && !editor.isDestroyed) editor.focus();
+    };
+    const unregister = registerMenuCloser(() => {
+      close();
+      refocus();
     });
     const stop = onScrollOutside(menu, () => {
       const { view: editor, from: pos } = latest.current;
@@ -223,7 +226,11 @@ export function useCloseOnScrollAway(
           return;
         }
       }
+      // Typing in the menu, such as a link's address, leaves focus on the page
+      // when the menu goes, and the next click in the note would be lost.
+      const typing = menu.contains(menu.ownerDocument.activeElement);
       close();
+      if (typing) refocus();
     });
     return () => {
       unregister();
