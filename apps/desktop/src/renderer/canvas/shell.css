@@ -166,6 +166,8 @@
     }
   }
   & .cv-focus-toggle {background:transparent;color:var(--cv-ink)}
+  /* A long title shortens so the current tab always fits. */
+  & .cv-tabs .cv-btn {max-width:100%}
   /* Too narrow for a tab beside the tools, so the tabs get their own row. */
   @media (max-width:660px) {
     & .cv-footer {grid-template-columns:minmax(0,1fr)}
