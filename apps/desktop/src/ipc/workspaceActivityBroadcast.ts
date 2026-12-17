@@ -57,11 +57,12 @@ export function coalesceWorkspaceActivity(
       } else if (affectsFiles && entry.chatOnly) {
         entry.chatOnly = false;
         entry.pathSetChanged = scope.pathSetChanged;
-      } else if (affectsFiles && entry.pathSetChanged !== undefined) {
-        entry.pathSetChanged =
-          scope.pathSetChanged === undefined
-            ? undefined
-            : entry.pathSetChanged || scope.pathSetChanged;
+      } else if (affectsFiles) {
+        if (entry.pathSetChanged === true || scope.pathSetChanged === true) {
+          entry.pathSetChanged = true;
+        } else if (entry.pathSetChanged === undefined || scope.pathSetChanged === undefined) {
+          entry.pathSetChanged = undefined;
+        }
       }
       if (scope.summaryChanged) entry.summaryChanged = true;
       if (scope.chatChanged) entry.chatChanged = true;

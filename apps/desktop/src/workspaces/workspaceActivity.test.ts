@@ -840,4 +840,26 @@ describe("workspaceActivity cloud sync nudge", () => {
     });
     await activity.close(workspace(), state);
   });
+
+  it("reports placeholder handle unhealthy while captureFor is still in flight", async () => {
+    let releaseCapture!: () => void;
+    const captureGate = new Promise<void>((resolve) => {
+      releaseCapture = resolve;
+    });
+    let healthyDuringCapture: boolean | undefined;
+    const state = new WorkspaceActivityState();
+    const activity = createPhysicalWorkspaceActivity(() => {}, {
+      observationFor: idleObservation,
+      captureFor: async () => {
+        healthyDuringCapture = state.entry?.handle.isHealthy?.();
+        await captureGate;
+        return { shareView: false, capture: null };
+      },
+    });
+    const opening = activity.open(workspace(), state);
+    await vi.waitFor(() => expect(healthyDuringCapture).toBe(false));
+    releaseCapture();
+    await opening;
+    await activity.close(workspace(), state);
+  });
 });

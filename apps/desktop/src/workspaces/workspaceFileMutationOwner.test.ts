@@ -944,4 +944,14 @@ it("signals onPathSetChanged immediately after creating a file or folder and aft
     toPath: "sub-renamed",
   });
   expect(h.onPathSetChanged).toHaveBeenNthCalledWith(3, h.workspace.workspaceId);
+
+  h.workspace.shareView = { access: "edit" };
+  h.change.mockResolvedValueOnce({
+    status: "committed",
+    kind: "create",
+    projection: "current",
+    value: "shared-page.md",
+  });
+  await h.owner.createShareViewPage(h.workspace, "shared-page.md", "# Shared");
+  expect(h.onPathSetChanged).toHaveBeenNthCalledWith(4, h.workspace.workspaceId);
 });

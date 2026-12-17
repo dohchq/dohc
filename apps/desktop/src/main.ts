@@ -1582,7 +1582,7 @@ function canUseCachedFileListing(workspaceId: string, attachmentId: symbol): boo
         lease.binding.attachmentId === attachmentId &&
         entry !== null &&
         entry.fileObservationFailure === null &&
-        (entry.handle.isHealthy?.() ?? true)
+        entry.handle.isHealthy?.() === true
       );
     }) ?? false
   );

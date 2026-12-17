@@ -278,13 +278,14 @@ export function createWorkspaceFilesIpc<
       const listing =
         input.filePath !== undefined
           ? await lookupOwnedWorkspaceFilesFor(workspace, [input.filePath])
-          : await workspaceFileListings.list({
-              workspaceId: workspace.workspaceId,
-              attachmentId: workspace.attachmentId,
-              allowCached:
-                input.allowCached === true && (canUseCachedFileListing?.(workspace) ?? true),
-              load: async () => await listOwnedWorkspaceFilesFor(workspace),
-            });
+          : canUseCachedFileListing && !canUseCachedFileListing(workspace)
+            ? await listOwnedWorkspaceFilesFor(workspace)
+            : await workspaceFileListings.list({
+                workspaceId: workspace.workspaceId,
+                attachmentId: workspace.attachmentId,
+                allowCached: input.allowCached === true,
+                load: async () => await listOwnedWorkspaceFilesFor(workspace),
+              });
       const visibility = await readWorkspaceListingVisibility(workspace);
       return ListWorkspaceFilesResult.parse({ ...listing, visibility });
     },

@@ -654,8 +654,10 @@ describe("registered native menu handlers", () => {
     expect(cached.cached).toBe(true);
     expect(h.listing).toHaveBeenCalledTimes(1);
 
-    // Degraded observation forces a fresh listing even when allowCached is requested.
+    // Degraded observation forces a fresh listing even when allowCached is requested,
+    // and never publishes that unwatched walk into WorkspaceFileListingCache.
     h.setAllowCachedListings(false);
+    h.listings.invalidate({ workspaceId: "workspace" });
     h.listing.mockResolvedValueOnce({
       files: [
         { path: "first.md", kind: "file" },
@@ -670,5 +672,27 @@ describe("registered native menu handlers", () => {
     expect(refreshed.cached).toBeUndefined();
     expect(refreshed.files.map((file) => file.path)).toEqual(["first.md", "external.md"]);
     expect(h.listing).toHaveBeenCalledTimes(2);
+
+    // Once observation recovers, the unwatched listing must not survive as a cached hit.
+    h.setAllowCachedListings(true);
+    h.listing.mockResolvedValueOnce({
+      files: [
+        { path: "first.md", kind: "file" },
+        { path: "external.md", kind: "file" },
+        { path: "recovered.md", kind: "file" },
+      ],
+      folders: [],
+    });
+    const afterRecovery = (await h.invoke(workspaceFileOperations.listWorkspaceFiles.channel, {
+      workspaceId: "workspace",
+      allowCached: true,
+    })) as { files: Array<{ path: string }>; cached?: boolean };
+    expect(afterRecovery.cached).toBeUndefined();
+    expect(afterRecovery.files.map((file) => file.path)).toEqual([
+      "first.md",
+      "external.md",
+      "recovered.md",
+    ]);
+    expect(h.listing).toHaveBeenCalledTimes(3);
   });
 });

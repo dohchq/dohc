@@ -430,6 +430,7 @@ export function createWorkspaceActivity(
           pullStarting: () => {},
           pullFinished: () => {},
           retry: async () => {},
+          isHealthy: () => false,
         },
         engine: null,
         capture: null,
