@@ -181,7 +181,9 @@ function CanvasApp({
     load: () => bridge().getSitePackage({ workspaceId, path: appRoot }),
   });
   const title = site.value?.root === appRoot ? site.value.title : basenameOf(appRoot);
-  useEffect(() => onTitle?.(title), [onTitle, title]);
+  // Name the heading once the app answers, so it never shows the folder first.
+  const known = site.value !== undefined || site.error !== null;
+  useEffect(() => void (known && onTitle?.(title)), [known, onTitle, title]);
   useEffect(
     () =>
       bridge().onLocalAppsChanged((event) => {

@@ -122,6 +122,45 @@ it("does not offer to take over a joined workspace's tables", async () => {
   expect(screen.queryByRole("button", { name: "Use this computer" })).toBeNull();
 });
 
+it("names a placed app by its title, and by its folder only when it has none", async () => {
+  const ctx = {
+    workspaceId: "home",
+    report: vi.fn(),
+    refresh: vi.fn(),
+  } as unknown as CanvasContext;
+  const names = async (site: { root: string; title: string } | null) => {
+    const onTitle = vi.fn();
+    vi.stubGlobal("dohcDesktop", {
+      appView: () => new Promise(() => {}),
+      onAppViewEvent: () => () => {},
+      getSitePackage: async () => site,
+      onLocalAppsChanged: () => () => {},
+    });
+    render(
+      <WorkspaceSessionProvider workspaceId="home">
+        <CanvasLive
+          expanded={false}
+          ctx={ctx}
+          placement={{
+            id: "slot",
+            source: { kind: "app", path: "orders" },
+            bounds: { x: 0, y: 0, width: 500, height: 400 },
+            z: 1,
+          }}
+          focused
+          visible
+          onTitle={onTitle}
+        />
+      </WorkspaceSessionProvider>,
+    );
+    await vi.waitFor(() => expect(onTitle).toHaveBeenCalled());
+    cleanup();
+    return onTitle.mock.calls.map(([title]) => title);
+  };
+  expect(await names({ root: "orders", title: "Order form" })).toEqual(["Order form"]);
+  expect(await names(null)).toEqual(["orders"]);
+});
+
 it("keeps an unapproved app stopped, then runs its own view without editor actions", async () => {
   const open = vi.fn();
   const ctx = {

@@ -33,10 +33,11 @@ export const sourceName = (source: Source) =>
 
 /**
  * A widget's heading: the title it read, or what it is called until then. A list
- * whose name isn't known yet shows none, not its dataset.json.
+ * or app whose name isn't known yet shows none, not its dataset.json or folder.
  */
 export const widgetHeading = (source: Source, title: string | undefined) =>
-  title || (source.kind === "table" ? (source.name ?? "") : sourceName(source));
+  title ||
+  (source.kind === "table" ? (source.name ?? "") : source.kind === "app" ? "" : sourceName(source));
 
 /** Adding the same thing again, from Try again or the Library, replaces its failure. */
 export function addNoticeIdentity(canvas: string, source: Source): string {
