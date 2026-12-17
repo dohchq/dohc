@@ -412,6 +412,32 @@ it("opens widget settings from the header and restores its size without replacin
   expect(app.querySelector("webview")).toBe(guest);
 });
 
+it("opens App access from an app widget's menu", () => {
+  const onAppAccess = vi.fn();
+  render(
+    <CanvasStage
+      placements={[
+        { id: "app-card", source: { kind: "app", path: "orders" }, z: 1, bounds: stock },
+      ]}
+      camera={initial}
+      activeId={null}
+      expandedId={null}
+      onCamera={vi.fn()}
+      onFocus={vi.fn()}
+      onMove={vi.fn()}
+      onExpand={vi.fn()}
+      onRemove={vi.fn()}
+      onAppAccess={onAppAccess}
+      onDropFiles={vi.fn()}
+      renderTitle={() => "Orders"}
+      renderBody={() => <div />}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "App access", hidden: true }));
+  expect(onAppAccess).toHaveBeenCalledExactlyOnceWith("orders");
+});
+
 it("offers no Reset size for a widget whose source can't be opened", () => {
   const remove = vi.fn();
   render(

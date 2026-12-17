@@ -1051,7 +1051,7 @@ sends it without the key, so the phone's copy is approved on the phone as one th
 read the summary. Only an app open on Main in an editor tab or on a canvas can read it. A
 version preview, a side panel, the external browser, and share-web answer that it's off.
 
-Work starts counting when the owner turns on the switch. The first day includes only page
+Work starts counting when the owner approves the app on Main (or turns the switch back on). The first day includes only page
 growth and approvals recorded after that time. History records a page edit when the page
 saves, usually within two seconds, so an edit still saving at the switch counts with that
 save. The desktop counts finished local days when
@@ -1088,7 +1088,7 @@ the phone's app web view offers no agent, so the phone's copy can't message one.
 
 Main offers the call only to an app open on Main in an editor tab or on a canvas, and admits it only on a
 pointer press or an Enter or Space key in the focused app within five seconds. Arrow keys
-and other keys don't count. One press allows one call. Each tab sends one message at a time
+and other keys don't count. One press allows one call. Each tab or canvas placement sends one message at a time
 and one per 10 seconds. The text is at most 2,000 characters with no control characters
 other than line breaks.
 

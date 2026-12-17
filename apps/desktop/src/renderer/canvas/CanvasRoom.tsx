@@ -181,19 +181,9 @@ function resolveChoiceAgentId(
   settings: CanvasContext["settings"],
 ): string | undefined {
   if (!choice || choice === awaitingSetup || !settings) return undefined;
-  const agents = listAgents(settings.settings);
-  const exact = agents.find((agent) => agentChoice(agent) === choice || agent.id === choice);
-  if (exact) return exact.id;
-  try {
-    const parsed = JSON.parse(choice) as unknown;
-    if (Array.isArray(parsed) && typeof parsed[0] === "string") {
-      const id = parsed[0];
-      if (Object.hasOwn(settings.settings.agents, id)) return id;
-    }
-  } catch {
-    // Ignore malformed legacy localStorage entries.
-  }
-  return undefined;
+  return listAgents(settings.settings).find(
+    (agent) => agentChoice(agent) === choice || agent.id === choice,
+  )?.id;
 }
 
 /** Selected local agent id for this canvas's private Room, or undefined when none is chosen or shared. */

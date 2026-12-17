@@ -414,6 +414,8 @@ function AccessRows({ access }: { access: Access }) {
 
 const kilobytes = (bytes: number) => `${Math.round(bytes / 1024)} KB`;
 
+export type ExternalRunHost = boolean | "checking" | "failed";
+
 function ExternalRows({
   operation,
   approved,
@@ -421,7 +423,7 @@ function ExternalRows({
 }: {
   operation: AppExternalOperation;
   approved: readonly AppExternalOperation[] | null;
-  shared?: boolean;
+  shared?: ExternalRunHost;
 }) {
   const before = approved?.find((value) => value.name === operation.name);
   const mark =
@@ -517,7 +519,15 @@ function ExternalRows({
           <Monitor size={12} aria-hidden />
           Runs on
         </dt>
-        <dd className="m-0 min-w-0 text-ink">{shared ? "Your dohc server" : "This computer"}</dd>
+        <dd className="m-0 min-w-0 text-ink">
+          {shared === true
+            ? "Your dohc server"
+            : shared === "checking"
+              ? "Checking where this workspace runs…"
+              : shared === "failed"
+                ? "Could not check where this workspace runs"
+                : "This computer"}
+        </dd>
       </dl>
       {operation.method !== "GET" ? (
         <p className="col-start-2 m-0 mt-1 flex items-start gap-2 text-[12px] text-warning">
@@ -564,7 +574,7 @@ export function AppAccessSummary({
   approved: readonly AppCapability[] | null;
   external?: readonly AppExternalOperation[] | null;
   approvedExternal?: readonly AppExternalOperation[] | null;
-  onServer?: boolean;
+  onServer?: ExternalRunHost;
   /** The app asks for the daily work summary. */
   workSummary?: boolean;
   /** Whether the approval it is compared with asked for it, or null with nothing to compare. */

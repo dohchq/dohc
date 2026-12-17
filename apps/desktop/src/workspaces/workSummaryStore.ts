@@ -43,6 +43,27 @@ export function ensureWorkSummarySchema(db: JournalDb) {
   addColumn("local_work_marks", "approved_at_ms", "INTEGER NOT NULL DEFAULT 0");
 }
 
+function nextArrivalId(db: JournalDb, appRoot: string) {
+  return Number(
+    (
+      db.prepare("SELECT next_id FROM local_app_tide_ids WHERE app_root=?").get(appRoot) as
+        | { next_id: number }
+        | undefined
+    )?.next_id ?? 1,
+  );
+}
+
+function insertWorkSummarySwitch(
+  db: JournalDb,
+  appRoot: string,
+  rootRevision: number,
+  enabledAt: number,
+) {
+  db.prepare(
+    "INSERT INTO local_app_work_summary(app_root,root_revision,next_day,acked_id,seen_pairs,enabled_at_ms) VALUES(?,?,?,?,0,?)",
+  ).run(appRoot, rootRevision, dayKey(enabledAt), nextArrivalId(db, appRoot) - 1, enabledAt);
+}
+
 /** Keeps the switch through a new approval that still asks for the summary. Runs in that approval's commit. */
 export function carryWorkSummary(db: JournalDb, appRoot: string, from: number, to: number) {
   db.prepare(
@@ -57,18 +78,9 @@ export function enableWorkSummary(
   rootRevision: number,
   enabledAt: number,
 ) {
-  const nextId = Number(
-    (
-      db.prepare("SELECT next_id FROM local_app_tide_ids WHERE app_root=?").get(appRoot) as
-        | { next_id: number }
-        | undefined
-    )?.next_id ?? 1,
-  );
   db.prepare("DELETE FROM local_app_work_summary WHERE app_root=?").run(appRoot);
   db.prepare("DELETE FROM local_app_tide WHERE app_root=?").run(appRoot);
-  db.prepare(
-    "INSERT INTO local_app_work_summary(app_root,root_revision,next_day,acked_id,seen_pairs,enabled_at_ms) VALUES(?,?,?,?,0,?)",
-  ).run(appRoot, rootRevision, dayKey(enabledAt), nextId - 1, enabledAt);
+  insertWorkSummarySwitch(db, appRoot, rootRevision, enabledAt);
 }
 
 type PendingSwitch = {
@@ -80,14 +92,7 @@ type PendingSwitch = {
 type SwitchRow = PendingSwitch & { acked_id: number; seen_pairs: number };
 
 export function createWorkSummaryStore(db: JournalDb, transaction: <T>(work: () => T) => T) {
-  const nextId = (appRoot: string) =>
-    Number(
-      (
-        db.prepare("SELECT next_id FROM local_app_tide_ids WHERE app_root=?").get(appRoot) as
-          | { next_id: number }
-          | undefined
-      )?.next_id ?? 1,
-    );
+  const nextId = (appRoot: string) => nextArrivalId(db, appRoot);
   // A switch whose root moved on was revoked: drop it and its arrivals.
   const live = (appRoot: string): SwitchRow | null => {
     const row = db
@@ -116,10 +121,7 @@ export function createWorkSummaryStore(db: JournalDb, transaction: <T>(work: () 
         if (on && live(appRoot)) return;
         db.prepare("DELETE FROM local_app_work_summary WHERE app_root=?").run(appRoot);
         db.prepare("DELETE FROM local_app_tide WHERE app_root=?").run(appRoot);
-        if (on)
-          db.prepare(
-            "INSERT INTO local_app_work_summary(app_root,root_revision,next_day,acked_id,seen_pairs,enabled_at_ms) VALUES(?,?,?,?,0,?)",
-          ).run(appRoot, rootRevision, dayKey(enabledAt), nextId(appRoot) - 1, enabledAt);
+        if (on) insertWorkSummarySwitch(db, appRoot, rootRevision, enabledAt);
       });
     },
     /** Arrivals after `after`, which also marks everything up to it seen. Null while the switch is off. */

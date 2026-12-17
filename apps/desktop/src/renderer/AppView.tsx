@@ -137,6 +137,7 @@ export function useAppView(options: {
   const sessionEnded = useRef(false);
   const relaunchWhenShown = useRef(false);
   const wantsFocus = useRef(false);
+  const sentAgent = useRef<string | undefined>(options.agentId);
 
   const tryFocus = useCallback(() => {
     const { holdFocus, focused, visible } = latest.current;
@@ -229,6 +230,17 @@ export function useAppView(options: {
         liveReload: result.liveReload,
         visitors: result.visitors,
       });
+      if (latest.current.agentId !== openAgentId) {
+        sentAgent.current = latest.current.agentId;
+        void bridge()
+          .appView({
+            action: "agent",
+            workspaceId,
+            viewId,
+            agentId: latest.current.agentId ?? null,
+          })
+          .catch(() => undefined);
+      }
     } catch (error) {
       if (!current()) return;
       const refusal = latest.current.canvasPlacementId && readCollectionsRefusal(error);
@@ -455,7 +467,6 @@ export function useAppView(options: {
       .catch(() => undefined);
   }, [enabled, theme, workspaceId]);
 
-  const sentAgent = useRef<string | undefined>(options.agentId);
   useEffect(() => {
     if (!enabled || state.status !== "open") return;
     if (sentAgent.current === options.agentId) return;

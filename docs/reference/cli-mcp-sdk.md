@@ -3202,7 +3202,7 @@ review is unapproved, approved, changed once the source differs from the approva
 - `versionId`: `string`
 - `sourceIfApproved`: `boolean`
 
-Returns `{ kind: "localChecked", appRoot, review, approval: { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true } | null, ended: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[], source?: { sourceRevision, sourcePaths }, sourceError?, staged?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
+Returns `{ kind: "localChecked", appRoot, review, approval: { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true } | null, ended: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[], source?: { sourceRevision, sourcePaths }, sourceError?, staged?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
 
 #### `dohc app prepareLocal`
 
@@ -3214,7 +3214,7 @@ Review the source and any Collection access it asks for, then approve. The app f
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }` or `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }` or `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
 
 #### `dohc app stage`
 
@@ -3227,7 +3227,7 @@ Reads app.publish.json and each bound Collection without writing workspace files
 - `migrations`: `{ [key: string]: string }`
 - `agentLabel`: `string`
 
-Returns `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
+Returns `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
 
 #### `dohc app listStaged`
 
@@ -3238,7 +3238,7 @@ Pass optional appRoot to filter to one app folder.
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
 
-Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true }[] }`.
+Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true }[] }`.
 
 #### `dohc app approveStaged`
 
@@ -3273,7 +3273,7 @@ Pass check true to read the state only: none (no approved island), current, or a
 - `workspaceId`: `string`. Required.
 - `check`: `boolean`
 
-Returns `{ kind: "islandUpdate", state, finish?, notes?, changed?, refusal?, stage?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
+Returns `{ kind: "islandUpdate", state, finish?, notes?, changed?, refusal?, stage?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
 
 #### `dohc app launchLocal`
 

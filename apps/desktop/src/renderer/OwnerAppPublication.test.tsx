@@ -1358,8 +1358,19 @@ it.each([
   },
 );
 
-it("shows declared external calls on a staged review card", async () => {
-  vi.stubGlobal("dohcDesktop", api);
+it("shows declared external calls on a staged review card and waits for verified run host before allowing approval", async () => {
+  let resolveStatus!: (value: { workspaceSynced: boolean }) => void;
+  let rejectStatus!: (error: Error) => void;
+  let call = 0;
+  const cloudStatus = vi.fn(
+    () =>
+      new Promise<{ workspaceSynced: boolean }>((resolve, reject) => {
+        call += 1;
+        resolveStatus = resolve;
+        rejectStatus = reject;
+      }),
+  );
+  vi.stubGlobal("dohcDesktop", { ...api, cloudStatus });
   api.publishOwnerApp.mockImplementation(async (request) => {
     if (request.action === "checkLocal")
       return {
@@ -1403,8 +1414,27 @@ it("shows declared external calls on a staged review card", async () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Review app" }));
     const card = await screen.findByTestId("staged-app-review-card");
+    const approve = screen.getByTestId("staged-app-approve") as HTMLButtonElement;
     expect(card.textContent).toContain("api.example.com");
     expect(card.textContent).toContain("FX_API_KEY");
+    // While cloudStatus is pending, never misrepresent "This computer" or allow approving external calls.
+    expect(card.textContent).toContain("Checking where this workspace runs…");
+    expect(card.textContent).not.toContain("This computer");
+    expect(approve.disabled).toBe(true);
+
+    // A failed cloudStatus check surfaces explicitly with Retry and keeps approval disabled.
+    rejectStatus(new Error("offline"));
+    await waitFor(() =>
+      expect(card.textContent).toContain("Could not check where this workspace runs"),
+    );
+    expect(approve.disabled).toBe(true);
+
+    // Retrying and resolving as synced reveals "Your dohc server" and enables approval.
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(call).toBeGreaterThanOrEqual(2);
+    resolveStatus({ workspaceSynced: true });
+    await waitFor(() => expect(card.textContent).toContain("Your dohc server"));
+    expect(approve.disabled).toBe(false);
   } finally {
     cleanup();
     vi.unstubAllGlobals();

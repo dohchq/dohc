@@ -1,4 +1,4 @@
-import { Bot, FilePlus2, Globe, RotateCcw, Scan, Table2, X } from "lucide-react";
+import { Bot, FilePlus2, Globe, RotateCcw, Scan, ShieldCheck, Table2, X } from "lucide-react";
 import {
   memo,
   type Ref,
@@ -46,6 +46,7 @@ interface Props {
   onExitFocus?(): void;
   wheelZoom?: boolean;
   onShowRecords?(id: string): void;
+  onAppAccess?(appRoot: string): void;
   onPublish?(appRoot: string): void;
   onRoomSettings?(): void;
   placements: readonly Placement[];
@@ -657,6 +658,15 @@ export function CanvasStage(props: Props) {
           const expanded = expandedId === p.id;
           const b = p.bounds;
           const actions: MenuEntry[] = [];
+          if (p.source?.kind === "app" && props.onAppAccess) {
+            const appRoot = p.source.path;
+            actions.push({
+              id: "access",
+              label: "App access",
+              icon: <ShieldCheck size={15} />,
+              onSelect: () => props.onAppAccess?.(appRoot),
+            });
+          }
           if (p.source?.kind === "app" && props.onPublish) {
             const appRoot = p.source.path;
             actions.push({
