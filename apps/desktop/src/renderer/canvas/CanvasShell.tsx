@@ -123,6 +123,7 @@ import {
   restoreCard,
 } from "./canvasPlacement";
 import { beside, viewport, world } from "./stageGeometry";
+import { takeTypeAhead } from "./typeAhead";
 import "./shell.css";
 
 type CanvasActivation = {
@@ -525,7 +526,11 @@ function Desk({
   const [focusFile, setFocusFile] = useState<string>();
   const focusCreatedFile = useCallback((page: PageEditor | null) => {
     setFocusFile(undefined);
+    // A note doesn't start with a space, which Markdown would have to escape.
+    const typed = takeTypeAhead().replace(/^ +/, "");
     if (!page) return;
+    if (typed && page.editor.insertTypedText(typed, typed.length, "end"))
+      return page.editor.focus();
     const target = document.activeElement;
     if (!target || target === document.body) page.editor.focus("start");
   }, []);

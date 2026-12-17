@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import { fireEvent } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { createMarkdown } from "./CanvasFooter";
+import { takeTypeAhead } from "./typeAhead";
+import type { CanvasContext } from "./types";
+
+afterEach(() => {
+  takeTypeAhead();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function context(createWorkspaceFile: () => Promise<{ path: string }>) {
+  vi.stubGlobal("dohcDesktop", { platform: "darwin", createWorkspaceFile });
+  return {
+    workspaceId: "ws",
+    folder: "canvas-1",
+    files: [],
+    folders: [],
+    open: vi.fn(),
+    refresh: vi.fn(),
+    report: vi.fn(),
+  } as unknown as CanvasContext & { open: ReturnType<typeof vi.fn> };
+}
+
+function type(text: string) {
+  for (const key of text) fireEvent.keyDown(document.body, { key });
+}
+
+it("keeps what is typed while a new note is created, away from the canvas", async () => {
+  let created!: (file: { path: string }) => void;
+  const ctx = context(() => new Promise((resolve) => (created = resolve)));
+  const canvas = vi.fn();
+  window.addEventListener("keydown", canvas);
+  try {
+    const creating = createMarkdown(ctx);
+    type("Pick");
+    fireEvent.keyDown(document.body, { key: "x" });
+    fireEvent.keyDown(document.body, { key: "Backspace" });
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    type(" up");
+    created({ path: "canvas-1/Untitled.md" });
+    await creating;
+    expect(ctx.open).toHaveBeenCalledWith(
+      { kind: "file", path: "canvas-1/Untitled.md" },
+      undefined,
+      "edit",
+    );
+    // The editor is still loading, so typing still waits for it.
+    type(" prints");
+    expect(canvas.mock.calls.map(([event]) => (event as KeyboardEvent).key)).toEqual(["k"]);
+    expect(takeTypeAhead()).toBe("Pick up prints");
+    type("!");
+    expect(canvas).toHaveBeenCalledTimes(2);
+  } finally {
+    window.removeEventListener("keydown", canvas);
+  }
+});
+
+it("lets go of typing when creation fails, after a press elsewhere, or after five seconds", async () => {
+  vi.useFakeTimers();
+  const failing = context(async () => {
+    throw new Error("disk full");
+  });
+  await createMarkdown(failing);
+  expect(failing.report).toHaveBeenCalledOnce();
+  expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(true);
+
+  const ctx = context(() => new Promise(() => undefined));
+  void createMarkdown(ctx);
+  expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(false);
+  fireEvent.pointerDown(document.body);
+  expect(fireEvent.keyDown(document.body, { key: "b" })).toBe(true);
+
+  void createMarkdown(ctx);
+  vi.advanceTimersByTime(5_000);
+  expect(fireEvent.keyDown(document.body, { key: "c" })).toBe(true);
+  expect(takeTypeAhead()).toBe("");
+});

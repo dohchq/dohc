@@ -37,10 +37,12 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await expect(page.getByTestId("chats-lane-composer")).toBeFocused();
     await button("Add").hover();
     await button("Markdown").click();
+    // Typing at once, before the note exists, keeps every key.
+    await page.keyboard.type("Pick up the prints", { delay: 30 });
     const card = page.locator('[data-cv-kind="file"]');
     const editor = card.getByTestId("markdown-editor");
     await expect(editor).toBeFocused();
-    await page.keyboard.type("Pick up the prints on Friday");
+    await page.keyboard.type(" on Friday");
     const line = editor.getByText("Pick up the prints on Friday");
     await line.hover();
     await line.dblclick({ position: { x: 8, y: 10 } });
