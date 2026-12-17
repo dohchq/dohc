@@ -157,6 +157,15 @@ export async function nameRoomCanvas(
 }
 
 type CanvasResult = CliResultByVerb["canvasRead" | "canvasPlace"];
+export function roomCanvas(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+): Promise<CliResultByVerb["canvasRead"]>;
+export function roomCanvas(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  reference: string,
+): Promise<CliResultByVerb["canvasPlace"]>;
 export async function roomCanvas(
   context: CliWorkspaceContext,
   options: CliServerOptions,

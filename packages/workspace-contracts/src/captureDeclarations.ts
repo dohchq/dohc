@@ -4,6 +4,7 @@ import type { OperationFamily } from "./operationDeclaration";
 export const CAPTURE_DECLARATIONS = {
   outsideChanges: {
     access: "read",
+    admission: { receivedShare: "owner", readOnlyWorkspace: "handler-decides" },
     capabilityId: "capture.outside.read",
     input: OutsideChangesInput,
     result: OutsideChangesResult,

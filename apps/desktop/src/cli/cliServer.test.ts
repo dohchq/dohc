@@ -1,4 +1,4 @@
-import { makeLink as mcpMakeLink, readCanvas, placeWidget } from "@dohc/mcp/tools";
+import { makeLink as mcpMakeLink, placeWidget, requestDeclaredTool } from "@dohc/mcp/tools";
 import { stageDeleteRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
 import { finishMoveRecovery } from "../workspaces/workspaceMoveRecovery";
@@ -979,7 +979,7 @@ describe("CLI socket server", () => {
     slot.run.depth = 0;
     const deleted = JSON.stringify({ ...layout, deleted: true });
     await writeFile(target, deleted);
-    await expect(readCanvas(mcp)).resolves.toMatchObject({
+    await expect(requestDeclaredTool(mcp, "dohc_read_canvas", {})).resolves.toMatchObject({
       ok: false,
       reason: expect.stringMatching(/deleted/i),
     });
@@ -989,7 +989,11 @@ describe("CLI socket server", () => {
     });
     expect(await readFile(target, "utf8")).toBe(deleted);
     await writeFile(target, JSON.stringify(layout));
-    await expect(readCanvas(mcp)).resolves.toEqual({ title: "Requests", folder, references: [] });
+    await expect(requestDeclaredTool(mcp, "dohc_read_canvas", {})).resolves.toEqual({
+      title: "Requests",
+      folder,
+      references: [],
+    });
     await expect(
       invokeAny("canvasPlace", { ...reader, reference: "B".repeat(43) }),
     ).rejects.toThrow(/available app or list/);
@@ -1070,7 +1074,9 @@ describe("CLI socket server", () => {
     await writeFile(target, JSON.stringify({ ...automatic, autoTitle: undefined }));
     expect(await suggest("New Name")).toMatchObject({ ok: true });
     expect(written).toHaveLength(3);
-    expect(await readCanvas(mcp)).toMatchObject({ title: "Canvas" });
+    expect(await requestDeclaredTool(mcp, "dohc_read_canvas", {})).toMatchObject({
+      title: "Canvas",
+    });
     const writeAuthoredFile = vi.fn(async (): Promise<never> => {
       throw Error("Unexpected marker write");
     });

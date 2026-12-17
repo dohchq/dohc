@@ -843,7 +843,6 @@ ${rotated.endpointUrl}`;
           ? `dohc still keeps the edits for ${lineSafe(stopped.path)}. Run kept-edits to check them.`
           : `Stopped live editing for ${lineSafe(stopped.path)}`;
     }
-    case "canvasRead":
     case "canvasPlace":
       return JSON.stringify(result, null, 2);
     case "link":

@@ -56,7 +56,8 @@ export type OperationTable = Readonly<Record<string, OperationDefinition>>;
 type InWorkspace<Input> = (Input extends Record<string, never> ? unknown : Input) & {
   workspaceId: string;
 };
-type DeclaredRow<Declaration extends OperationDeclaration> = {
+type ReadInApp = { readonly ipc: { readonly channel: `desktop:${string}` } };
+type DeclaredRow<Declaration extends OperationDeclaration & ReadInApp> = {
   readonly capabilityId: CapabilityId;
   readonly channel: Declaration["ipc"]["channel"];
   readonly reads: true;
@@ -73,10 +74,11 @@ type DeclaredRow<Declaration extends OperationDeclaration> = {
 };
 
 type Families = typeof DECLARATION_FAMILIES;
+// The rows of a family's reads the window offers.
 export type DeclaredRows<Family> = {
-  readonly [Name in keyof Family]: Family[Name] extends OperationDeclaration
-    ? DeclaredRow<Family[Name]>
-    : never;
+  readonly [
+    Name in keyof Family as Family[Name] extends ReadInApp ? Name : never
+  ]: Family[Name] extends OperationDeclaration & ReadInApp ? DeclaredRow<Family[Name]> : never;
 };
 
 // The rows of one listed family, named by its key in DECLARATION_FAMILIES, so
@@ -88,21 +90,21 @@ export function declaredRows<Key extends keyof Families>(
 ): DeclaredRows<Families[Key]> {
   if (!Object.hasOwn(DECLARATION_FAMILIES, key)) throw new Error(`${key} is not a listed family.`);
   const family: OperationFamily = DECLARATION_FAMILIES[key];
-  const rows: Record<string, unknown> = Object.fromEntries(
-    Object.entries(family).map(([name, declaration]) => [
-      name,
-      {
-        capabilityId: declaration.capabilityId,
-        channel: declaration.ipc.channel,
-        reads: true,
-        scope: "workspace",
-        guard: "active-workspace",
-        inactiveMessage: declaration.ipc.inactiveMessage,
-        payload: declaration.input.extend({ workspaceId }),
-        result: declaration.ipc.result ?? declaration.result,
-      },
-    ]),
-  );
+  const rows: Record<string, unknown> = {};
+  for (const [name, declaration] of Object.entries(family)) {
+    const { ipc } = declaration;
+    if ("none" in ipc) continue;
+    rows[name] = {
+      capabilityId: declaration.capabilityId,
+      channel: ipc.channel,
+      reads: true,
+      scope: "workspace",
+      guard: "active-workspace",
+      inactiveMessage: ipc.inactiveMessage,
+      payload: declaration.input.extend({ workspaceId }),
+      result: ipc.result ?? declaration.result,
+    };
+  }
   return rows as DeclaredRows<Families[Key]>;
 }
 

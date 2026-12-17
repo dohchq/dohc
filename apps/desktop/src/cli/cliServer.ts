@@ -118,9 +118,11 @@ import {
   type CliResultByVerb,
   DECLARED_VERBS,
   isDeclaredWriteVerb,
+  isWindowReadVerb,
   type DeclaredWriteOf,
   type DeclaredWriteVerb,
-  type DeclaredVerb,
+  type SocketReadVerb,
+  type WindowReadVerb,
   type VersionResolution,
 } from "@dohc/cli/protocol";
 import { versionNameRefusal } from "../ipc/errorWords";
@@ -764,8 +766,9 @@ export interface CliRunMessageLink {
   messageId: string;
 }
 
+// The app's reader of each declared read the window offers.
 export type DeclaredReaders<Workspace> = {
-  [Verb in DeclaredVerb]: (
+  [Verb in WindowReadVerb]: (
     workspace: Workspace,
     input: z.output<(typeof DECLARED_VERBS)[Verb]["input"]>,
   ) => Promise<z.output<(typeof DECLARED_VERBS)[Verb]["result"]>>;
@@ -3070,8 +3073,6 @@ async function dispatchWorkspace(
   }
   const chats = chatsHost(context, options);
   switch (request.verb) {
-    case "canvasRead":
-      return roomCanvas(context, options);
     case "canvasPlace":
       return roomCanvas(context, options, request.args.reference);
     case "link":
@@ -4931,15 +4932,41 @@ async function dispatchWorkspace(
   }
 }
 
+// The socket's reader of each declared read the window does not offer. It
+// reads as the caller the socket admitted, after the read's own rules.
+const SOCKET_READERS: {
+  readonly [Verb in SocketReadVerb]: (
+    request: Extract<CliRequest, { verb: Verb }>,
+    context: CliWorkspaceContext,
+    options: CliServerOptions,
+  ) => Promise<z.input<(typeof DECLARED_VERBS)[Verb]["result"]>>;
+} = {
+  canvasRead: (_request, context, options) => roomCanvas(context, options),
+};
+
 // Reads one declared verb in the request's workspace.
 async function dispatchDeclaredRead(
   { request, workspace, open }: Extract<AdmittedCall, { at: "registry" }>,
   options: CliServerOptions,
 ): Promise<unknown> {
-  const read = options.reads?.[request.verb] as
+  const { verb } = request;
+  if (!isWindowReadVerb(verb)) {
+    // open() applies the read-only rule after the caller's checks.
+    const context = await open();
+    const read = SOCKET_READERS[verb] as (
+      request: CliRequest,
+      context: CliWorkspaceContext,
+      options: CliServerOptions,
+    ) => Promise<unknown>;
+    return withCallerPaths(request, context, (rebased) => read(rebased, context, options));
+  }
+  const read = options.reads?.[verb] as
     | ((workspace: CliRegistryWorkspace, input: object) => Promise<unknown>)
     | undefined;
-  if (!read) throw new CliCommandError(DECLARED_VERBS[request.verb].cli.unavailable);
+  const { cli, admission } = DECLARED_VERBS[verb];
+  if (!read) throw new CliCommandError(cli.unavailable);
+  // open() refuses a read-only workspace by the read's rule, after the caller's checks.
+  if (workspace.readOnly && admission.readOnlyWorkspace !== "handler-decides") await open();
   if (request.verb === "chatLinks" && "group" in request.args) {
     // `dohc chat links` names a Group, read as the caller's chat. A Group
     // without a wire id has no links to read.

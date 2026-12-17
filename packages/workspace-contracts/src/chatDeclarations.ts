@@ -8,6 +8,7 @@ const inactiveMessage = "Chats stopped because this window changed workspaces.";
 export const CHAT_DECLARATIONS = {
   chatLinks: {
     access: "read",
+    admission: { receivedShare: "anywhere", readOnlyWorkspace: "handler-decides" },
     capabilityId: "chat.read",
     input: ChatLinksInput,
     result: ChatLinksPage,
@@ -31,6 +32,7 @@ export const CHAT_DECLARATIONS = {
   },
   chatFileMentionsPage: {
     access: "read",
+    admission: { receivedShare: "anywhere", readOnlyWorkspace: "handler-decides" },
     capabilityId: "chat.read",
     input: ChatFileMentionsInput,
     result: ChatFileMentionsPage,

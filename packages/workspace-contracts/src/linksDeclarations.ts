@@ -17,6 +17,7 @@ const unavailable = "Workspace links are unavailable.";
 export const LINKS_DECLARATIONS = {
   linksEdges: {
     access: "read",
+    admission: { receivedShare: "anywhere", readOnlyWorkspace: "handler-decides" },
     capabilityId: "links.edges",
     input: LinksEdgesInput,
     result: LinksEdgesResult,
@@ -43,6 +44,7 @@ export const LINKS_DECLARATIONS = {
   },
   linksConnections: {
     access: "read",
+    admission: { receivedShare: "own-answer", readOnlyWorkspace: "handler-decides" },
     capabilityId: "links.connections",
     input: LinksConnectionsInput,
     result: LinksConnectionsResult,
@@ -68,6 +70,7 @@ export const LINKS_DECLARATIONS = {
   },
   linksIn: {
     access: "read",
+    admission: { receivedShare: "anywhere", readOnlyWorkspace: "handler-decides" },
     capabilityId: "links.in",
     input: LinksInInput,
     result: LinksInResult,
@@ -94,6 +97,7 @@ export const LINKS_DECLARATIONS = {
   },
   linksResolve: {
     access: "read",
+    admission: { receivedShare: "anywhere", readOnlyWorkspace: "handler-decides" },
     capabilityId: "links.resolve",
     input: LinksResolveInput,
     result: LinksResolveResult,
@@ -119,6 +123,7 @@ export const LINKS_DECLARATIONS = {
   },
   describeWorkReferences: {
     access: "read",
+    admission: { receivedShare: "owner", readOnlyWorkspace: "handler-decides" },
     capabilityId: "work.reference.describe",
     input: LinksWorkInput,
     result: LinksWorkResult,

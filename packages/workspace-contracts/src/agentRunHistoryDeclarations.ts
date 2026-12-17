@@ -4,6 +4,7 @@ import type { OperationFamily } from "./operationDeclaration";
 export const AGENT_RUN_HISTORY_DECLARATIONS = {
   planUndoAgentRun: {
     access: "read",
+    admission: { receivedShare: "owner", readOnlyWorkspace: "handler-decides" },
     capabilityId: "history.agent.run.plan",
     input: PlanUndoAgentRunInput,
     result: PlanUndoAgentRunResult,
