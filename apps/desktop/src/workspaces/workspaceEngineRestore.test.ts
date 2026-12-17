@@ -215,6 +215,41 @@ describe("engine restore", () => {
     }
   });
 
+  it("brings a removed binary file back with its original identity, so widgets find it", async () => {
+    const root = await createTestScratch("dohc-engine-undo-");
+    const bytes = Buffer.from("%PDF-1.7 flyer");
+    await writeFile(join(root, "flyer.pdf"), bytes);
+    const requests: Request[] = [];
+    const engine = capture(root, new VersionedLoopbackEngine(), requests);
+    engine.start();
+    try {
+      await engine.flush();
+      const created = (await engine.listMoments()).moments[0]!;
+      const removed = restoredOf(
+        await engine.tryRestoreFileToBeforeMoment(created.id, RESTORER, keyed(created.id)),
+      );
+      expect(existsSync(join(root, "flyer.pdf"))).toBe(false);
+      const undone = restoredOf(
+        await engine.tryRestoreFileToBeforeMoment(
+          removed.restoredMomentId,
+          RESTORER,
+          keyed(removed.restoredMomentId),
+        ),
+      );
+      expect(await readFile(join(root, "flyer.pdf"))).toEqual(bytes);
+      expect((await engine.listMoments()).moments[0]).toMatchObject({
+        id: undone.restoredMomentId,
+        objectId: created.objectId,
+      });
+      expect(
+        requests.filter((request) => request.method === VERSIONED_METHOD.binaryWrite).at(-1)
+          ?.params,
+      ).toMatchObject({ restoreBeforeMomentId: removed.restoredMomentId });
+    } finally {
+      await engine.stop();
+    }
+  });
+
   it("guarded Undo recreates a removed record with its original identity and History", async () => {
     const root = await createTestScratch("dohc-engine-undo-");
     await write(root, "new.md", "recipient text\n");

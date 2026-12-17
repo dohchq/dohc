@@ -92,6 +92,7 @@ async fn publish_binary(
             input,
             root.into(),
             conditions,
+            None,
             Arc::new(()),
             faults,
             CancellationToken::new(),
@@ -471,6 +472,7 @@ async fn inactive_publication_refuses_before_recording_and_can_retry_after_activ
                     bytes.clone(),
                     scratch.path().into(),
                     create(),
+                    None,
                     Arc::new(()),
                     Arc::new(NoFaults),
                     CancellationToken::new()
@@ -514,6 +516,7 @@ async fn inactive_publication_refuses_before_recording_and_can_retry_after_activ
                 bytes,
                 scratch.path().into(),
                 create(),
+                None,
                 Arc::new(()),
                 Arc::new(NoFaults),
                 CancellationToken::new()

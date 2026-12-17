@@ -132,6 +132,7 @@ type VersionedBinaryWriteParams = MutationMetadata & {
   path: string;
   bytes?: number[];
   bytesBase64?: string;
+  restoreBeforeMomentId?: string;
   momentId?: string;
 };
 
@@ -146,6 +147,7 @@ type VersionedBinaryWriteBlobParams = MutationMetadata & {
   path: string;
   sha256: string;
   bytesBase64?: string;
+  restoreBeforeMomentId?: string;
   momentId?: string;
 };
 

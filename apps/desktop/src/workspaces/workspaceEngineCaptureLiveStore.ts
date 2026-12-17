@@ -1082,6 +1082,7 @@ export function createCaptureLiveStores(
       expectedPathClearHeadMomentId?: string;
       bytes: Uint8Array;
       createOnly?: boolean;
+      restoreBeforeMomentId?: string;
       metadata: ActorNeutralWriteMetadata;
       author?: MomentWriteAuthor;
       momentId?: string;

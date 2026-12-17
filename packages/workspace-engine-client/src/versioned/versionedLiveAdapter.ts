@@ -542,6 +542,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     expectedPathClearObjectId?: string;
     expectedPathClearHeadMomentId?: string;
     requestId?: string;
+    restoreBeforeMomentId?: string;
     metadata: AdapterWriteMetadata;
     author?: WriteAuthor | null;
     momentId?: string;
@@ -557,6 +558,9 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
         : {}),
       ...(input.expectedPathClearHeadMomentId !== undefined
         ? { expectedPathClearHeadMomentId: input.expectedPathClearHeadMomentId }
+        : {}),
+      ...(input.restoreBeforeMomentId !== undefined
+        ? { restoreBeforeMomentId: input.restoreBeforeMomentId }
         : {}),
     };
     if (input.bytes.byteLength > INBAND_BINARY_COLLECTION_CAP_BYTES) {

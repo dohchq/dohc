@@ -219,14 +219,14 @@ const VERSIONED_PARAM_SHAPES = {
   },
   [VERSIONED_METHOD.binaryWrite]: {
     requiredStrings: ["versionId", "path"],
-    optionalStrings: [...WRITE_OPTIONAL_STRINGS, "bytesBase64"],
+    optionalStrings: [...WRITE_OPTIONAL_STRINGS, "bytesBase64", "restoreBeforeMomentId"],
     optionalI64: ["nowMs", "expectedPathClearSinceOrder"],
     optionalBytes: ["bytes"],
     optionalJson: ["author", "createOnly"],
   },
   [VERSIONED_METHOD.binaryWriteBlob]: {
     requiredStrings: ["versionId", "path", "sha256"],
-    optionalStrings: [...WRITE_OPTIONAL_STRINGS, "bytesBase64"],
+    optionalStrings: [...WRITE_OPTIONAL_STRINGS, "bytesBase64", "restoreBeforeMomentId"],
     optionalI64: ["nowMs", "expectedPathClearSinceOrder"],
     optionalJson: ["author", "createOnly"],
   },
@@ -1743,7 +1743,26 @@ export class VersionedLoopbackEngine implements EngineTransport {
     if (versionId !== (state.activeVersionId ?? "main")) throw new Error("invalid-version");
     const version = this.mutationVersion(state, workspace, versionId);
     const requestId = parsed.requestId;
+    // Daemon parity: a restore puts back the preimage of its moment, and a
+    // file restored to a free path keeps that moment's object identity.
+    const restoreBeforeMomentId = serdeOptionalParamString(params, "restoreBeforeMomentId");
+    const historySource =
+      restoreBeforeMomentId === undefined ? undefined : state.moments.get(restoreBeforeMomentId);
+    if (
+      restoreBeforeMomentId !== undefined &&
+      (!historySource ||
+        origin !== "restore" ||
+        historySource.wire.versionId !== versionId ||
+        historySource.wire.path !== path ||
+        historySource.wire.operation === "rename" ||
+        historySource.wire.syncRecordOnly ||
+        historySource.before?.contentKind !== "binary" ||
+        historySource.before.binarySha !== sha256(bytes))
+    ) {
+      throw new Error("invalid-input");
+    }
     const objectId =
+      historySource?.wire.objectId ??
       parsed.objectId ??
       (requestId !== undefined
         ? this.generatedWriteId("object", requestId, parsed.path)
@@ -3416,6 +3435,9 @@ export class VersionedLoopbackEngine implements EngineTransport {
       versionId: params.versionId,
       path: params.path,
       sha256: sha256(bytes),
+      ...(params.restoreBeforeMomentId !== undefined
+        ? { restoreBeforeMomentId: params.restoreBeforeMomentId }
+        : {}),
       momentId,
       objectId,
       metadataOrigin: origin,

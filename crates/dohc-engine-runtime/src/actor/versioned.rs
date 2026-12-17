@@ -338,11 +338,13 @@ impl ActorHandle {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn versioned_binary_write_with_conditions(
         &self,
         input: WriteBinary,
         root: PathBuf,
         conditions: WriteConditions,
+        restore_before_moment_id: Option<String>,
         self_writes: Arc<dyn SelfWriteRecorder>,
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
@@ -354,6 +356,7 @@ impl ActorHandle {
                     &input,
                     &root,
                     Some(&conditions),
+                    restore_before_moment_id.as_deref(),
                     self_writes.as_ref(),
                     faults.as_ref(),
                     &token,
@@ -998,17 +1001,20 @@ fn versioned_binary_write_on_store(
         input,
         root_dir,
         None,
+        None,
         self_writes,
         faults,
         token,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn versioned_binary_write_conditioned_on_store(
     store: &mut EngineStore,
     input: &WriteBinary,
     root_dir: &std::path::Path,
     conditions: Option<&WriteConditions>,
+    restore_before_moment_id: Option<&str>,
     self_writes: &dyn SelfWriteRecorder,
     faults: &dyn FaultInjector,
     token: &CancellationToken,
@@ -1059,9 +1065,13 @@ fn versioned_binary_write_conditioned_on_store(
                 expected,
             )?;
         }
-        let result =
-            dohc_engine_domain::write_published_binary_in_tx(tx, input, fingerprint.as_deref())
-                .map_err(RuntimeError::from)?;
+        let result = dohc_engine_domain::write_published_binary_in_tx(
+            tx,
+            input,
+            fingerprint.as_deref(),
+            restore_before_moment_id,
+        )
+        .map_err(RuntimeError::from)?;
         if !replayed
             && conditions.is_some_and(|conditions| {
                 conditions.create_only || conditions.expected_sha256.is_some()

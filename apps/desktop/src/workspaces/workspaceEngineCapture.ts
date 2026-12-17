@@ -5760,7 +5760,11 @@ export function createWorkspaceEngineCapture(
         if (target.contentKind === "binary") {
           const bytes = await engine.readBinaryBlob({ workspaceId, sha256: target.sha256 ?? "" });
           if (!bytes) throw new Error(`Binary content for ${path} is no longer available.`);
-          result = await engine.writeBinaryFile({ ...written, bytes });
+          result = await engine.writeBinaryFile({
+            ...written,
+            bytes,
+            restoreBeforeMomentId: momentId,
+          });
         } else {
           result = await engine.writeTextFile({
             ...written,
