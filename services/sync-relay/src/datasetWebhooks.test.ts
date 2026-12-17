@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { recordDatasetApprover } from "@dohc/app-backend-runtime/journal";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { accountDeletionIdentity } from "@dohc/workspace-auth/accountDeletion";
@@ -795,4 +796,102 @@ it("never offers a webhook action to members or as a folder default", async () =
       },
     }),
   ).toThrow("Choose actions this Collection offers to members.");
+});
+
+it("keeps a Collection action webhook alive when the owner evolves the schema, and pauses on Admin changes until confirmed", async () => {
+  const f = await setup();
+  const { token, webhook } = await f.created();
+  const evolvedSchema =
+    "CREATE TABLE orders(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL, note TEXT);";
+  const evolvedSource = `globalThis.operations={
+  hook(ctx,input){if(typeof input.name!=='string')ctx.refuse('no_name','Send a name.');ctx.db.execute('INSERT INTO orders(id,name,note) VALUES(?,?,?)',[ctx.requestId,input.name,input.note??null]);return {caller:ctx.caller};},
+  read(ctx){return ctx.db.query('SELECT name FROM orders ORDER BY name');},
+  edit(ctx,input){ctx.db.execute('UPDATE orders SET name=? WHERE id=?',[input.name,input.id]);return true;}
+};`;
+  const evolvedDef = definitionFor("webhook", "Orders/revision-2");
+  evolvedDef.tables[0]!.fields.push({
+    fieldId: id(9),
+    name: "Note",
+    sqlColumn: "note",
+    type: "text",
+    required: false,
+    unique: false,
+  });
+  const rev2 = describeDatasetRevision({
+    definition: evolvedDef,
+    revision: 2,
+    schemaSql: evolvedSchema,
+    operationSource: evolvedSource,
+  });
+  const preview = await f.host.prepareMigration(owner, {
+    workspaceId: "w",
+    revision: rev2,
+    schemaSql: evolvedSchema,
+    operationSource: evolvedSource,
+    expected: f.host.approvedArtifacts(owner, scope).cursor,
+    migrationSql: "ALTER TABLE orders ADD COLUMN note TEXT;",
+  });
+  await f.host.approveMigration(owner, {
+    ...scope,
+    candidateId: preview.candidateId,
+    checkpointSha256: preview.checkpointSha256,
+  });
+
+  // Owner-approved evolution keeps the existing webhook URL live and delivering.
+  expect(f.webhookRow(webhook.webhookId).paused).toBe(0);
+  expect((await f.post(token, JSON.stringify({ name: "After column", note: "ok" }))).status).toBe(
+    202,
+  );
+  expect(await f.drain()).toEqual({ settled: 1, progressed: true });
+  expect(await f.names()).toEqual(["After column"]);
+
+  // Simulate an Admin-approved rules change: webhook must pause until the Owner confirms and resumes.
+  const rev3Def = definitionFor("webhook", "Orders/revision-3");
+  rev3Def.tables[0]!.fields.push({
+    fieldId: id(9),
+    name: "Note",
+    sqlColumn: "note",
+    type: "text",
+    required: false,
+    unique: false,
+  });
+  const rev3Source = evolvedSource.replace("Send a name.", "Name required.");
+  const rev3 = describeDatasetRevision({
+    definition: rev3Def,
+    revision: 3,
+    schemaSql: evolvedSchema,
+    operationSource: rev3Source,
+  });
+  const preview3 = await f.host.prepareMigration(owner, {
+    workspaceId: "w",
+    revision: rev3,
+    schemaSql: evolvedSchema,
+    operationSource: rev3Source,
+    expected: f.host.approvedArtifacts(owner, scope).cursor,
+    migrationSql: "SELECT 1;",
+  });
+  await f.host.approveMigration(owner, {
+    ...scope,
+    candidateId: preview3.candidateId,
+    checkpointSha256: preview3.checkpointSha256,
+  });
+  recordDatasetApprover(f.storage.db, scope, rev3.revisionSha256, {
+    userId: "admin-1",
+    role: "admin",
+    approvedAtMs: Date.now(),
+  });
+
+  expect((await f.post(token, JSON.stringify({ name: "Blocked admin" }))).status).toBe(404);
+  expect(f.webhookRow(webhook.webhookId)).toMatchObject({
+    paused: 1,
+    pause_reason: expect.stringContaining("An Admin changed this Collection's rules"),
+  });
+  // Resuming before owner confirmation is refused.
+  expect((await f.patch(webhook.webhookId, { paused: false })).status).toBe(409);
+  // Once the owner confirms the Collection's rules, resuming keeps the exact same webhook URL!
+  f.host.confirmApproval(owner, { ...scope, revisionSha256: rev3.revisionSha256 });
+  expect((await f.patch(webhook.webhookId, { paused: false })).status).toBe(200);
+  expect((await f.post(token, JSON.stringify({ name: "After confirm" }))).status).toBe(202);
+  expect(await f.drain()).toEqual({ settled: 1, progressed: true });
+  expect(await f.names()).toEqual(["After column", "After confirm"]);
 });

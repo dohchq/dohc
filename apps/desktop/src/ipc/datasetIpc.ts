@@ -43,6 +43,7 @@ import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { datasetOwnerOnlyError } from "./errorWords";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import type { OwnerDatasetData, RemoteDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import {
@@ -793,7 +794,9 @@ export function createDatasetHandler<
             datasetId: string,
             targetRevision: DatasetRevision | (() => Promise<DatasetRevision>),
             extra: {
+              targetSources?: { schemaSql: string; operationSource: string };
               previousRevision?: DatasetRevision;
+              previousSources?: { schemaSql: string; operationSource: string };
               initialPermissionsPage?: DatasetPermissionsPage;
             } = {},
           ) => {
@@ -828,21 +831,43 @@ export function createDatasetHandler<
               ...(found.boundAppsIncomplete ? { boundAppsIncomplete: true as const } : {}),
             };
           };
-          const preparedWithBoundApps = async (prepared: LocalDatasetMigrationPreparation) => ({
-            kind: "migration-prepared" as const,
-            ...DatasetMigrationPreparation.parse({
-              ...prepared,
-              expected: { ...prepared.expected, workspaceId: input.workspaceId },
-              candidate: {
-                ...prepared.candidate,
-                expected: { ...prepared.candidate.expected, workspaceId: input.workspaceId },
-              },
-              ...(await discoverBoundApps(prepared.revision.datasetId, prepared.revision, {
-                previousRevision: prepared.previousRevision,
-              })),
-              ...tablesWithoutReadWarnings(prepared.revision.definition),
-            }),
-          });
+          const preparedWithBoundApps = async (prepared: LocalDatasetMigrationPreparation) => {
+            const approved = await Promise.resolve()
+              .then(() => data.approvedArtifacts(prepared.revision.datasetId))
+              .catch(() => null);
+            current();
+            const previousSources =
+              approved &&
+              approved.revision.revisionSha256 === prepared.previousRevision.revisionSha256
+                ? { schemaSql: approved.schemaSql, operationSource: approved.operationSource }
+                : undefined;
+            const targetSources = {
+              schemaSql: prepared.schemaSql,
+              operationSource: prepared.operationSource,
+            };
+            const preservesAccess = datasetRevisionsCompatibleWithSources(
+              { revision: prepared.previousRevision, ...previousSources },
+              { revision: prepared.revision, ...targetSources },
+            );
+            return {
+              kind: "migration-prepared" as const,
+              ...DatasetMigrationPreparation.parse({
+                ...prepared,
+                preservesAccess,
+                expected: { ...prepared.expected, workspaceId: input.workspaceId },
+                candidate: {
+                  ...prepared.candidate,
+                  expected: { ...prepared.candidate.expected, workspaceId: input.workspaceId },
+                },
+                ...(await discoverBoundApps(prepared.revision.datasetId, prepared.revision, {
+                  targetSources,
+                  previousRevision: prepared.previousRevision,
+                  previousSources,
+                })),
+                ...tablesWithoutReadWarnings(prepared.revision.definition),
+              }),
+            };
+          };
           const textsAt = async (paths: string[]) => {
             const files = await withSourceAdapter(async (adapter) =>
               adapter.hydrateCapturedSources(
@@ -1530,7 +1555,12 @@ export function createDatasetHandler<
             });
             // Avoid writing draft revision files for a change that would stop pending deliveries.
             // The local host checks again at approval in case a link opens during review.
-            if (!shared && !datasetRevisionsPreserveAccess(approved.revision, expected)) {
+            if (
+              !shared &&
+              (approved.revision.schemaSha256 !== expected.schemaSha256 ||
+                approved.revision.operationsSha256 !== expected.operationsSha256 ||
+                !datasetRevisionsPreserveAccess(approved.revision, expected))
+            ) {
               const place = await dependencies.collectionPlace?.(
                 operation.workspace,
                 input.datasetId,

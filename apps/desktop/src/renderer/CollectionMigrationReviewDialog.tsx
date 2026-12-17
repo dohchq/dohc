@@ -286,7 +286,8 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
     !!preparation && matchingCandidate(preparation, props.workspaceId, props.datasetId);
   const preservesAccess =
     !!preparation &&
-    datasetRevisionsPreserveAccess(preparation.previousRevision, preparation.revision);
+    (preparation.preservesAccess ??
+      datasetRevisionsPreserveAccess(preparation.previousRevision, preparation.revision));
   const noRecordChanges =
     candidateMatches &&
     preparation!.candidate.preview.tables.every(

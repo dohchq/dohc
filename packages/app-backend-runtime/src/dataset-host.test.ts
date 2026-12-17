@@ -1,5 +1,6 @@
 import { privateFolder } from "./private-folder.test-helper";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
 import type { JsonValue } from "./protocol.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +13,8 @@ import { createDatasetJournal } from "./journal.ts";
 import { createDatasetSupervisor } from "./supervisor.ts";
 import {
   createDatasetHost,
+  datasetRevisionsCompatibleWithSources,
+  hasGeneratedDatasetSchema,
   type DatasetAuthority,
   type DatasetHostOptions,
 } from "./dataset-host.ts";
@@ -1793,4 +1796,297 @@ it("names the person a commit is made for from the host's context, never the own
       "You do not have access to this Collection.",
     );
   }
+});
+
+it("preserves compatible apps and grants across generated additive evolutions while enforcing pinned field ceilings and rejecting hidden SQL or intervening breaks", async () => {
+  const f = await fixture();
+  const baseDef: DatasetDefinition = {
+    formatVersion: 1,
+    datasetId: id(1),
+    name: "Tasks",
+    schemaPath: "tasks/schema.sql",
+    operationsPath: "tasks/operations.js",
+    tables: [
+      {
+        tableId: id(2),
+        name: "Tasks",
+        sqlName: "tasks",
+        primaryKey: "id",
+        fields: [
+          {
+            fieldId: id(3),
+            name: "ID",
+            sqlColumn: "id",
+            type: "text",
+            required: true,
+            unique: true,
+            generated: "record-id",
+          },
+          {
+            fieldId: id(4),
+            name: "Title",
+            sqlColumn: "title",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+        ],
+      },
+    ],
+    operations: [
+      {
+        operationId: id(6),
+        name: "owner_create",
+        label: "Create",
+        tableId: id(2),
+        kind: "create",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [id(4)],
+      },
+      {
+        operationId: id(7),
+        name: "owner_read",
+        label: "Read",
+        tableId: id(2),
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [id(3), id(4)],
+      },
+      {
+        operationId: id(8),
+        name: "helper_read",
+        label: "Helper read",
+        tableId: id(2),
+        kind: "read",
+        access: "helper",
+        readOnly: true,
+        fieldIds: [id(3), id(4)],
+      },
+    ],
+  };
+  const rev1Schema = generateDatasetSchema(baseDef);
+  const rev1Source = generateDatasetOperations(baseDef);
+  const rev1 = describeDatasetRevision({
+    definition: baseDef,
+    revision: 1,
+    schemaSql: rev1Schema,
+    operationSource: rev1Source,
+  });
+  await f.host.activate("owner", {
+    workspaceId: scope.workspaceId,
+    revision: rev1,
+    schemaSql: rev1Schema,
+    operationSource: rev1Source,
+  });
+  f.host.setBinding("owner", {
+    ...scope,
+    appId: "form",
+    binding: {
+      kind: "dataset",
+      datasetId: id(1),
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationIds: [id(6), id(7)],
+    },
+  });
+  f.host.setDataGrant("owner", {
+    ...scope,
+    principalKey: "helper",
+    grant: {
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationIds: [id(8)],
+      discover: true,
+    },
+  });
+
+  // Rev 2: add an optional Private column (appended to owner ops, NOT helper_read).
+  const rev2Def = structuredClone(baseDef);
+  rev2Def.tables[0]!.fields.push({
+    fieldId: id(9),
+    name: "Secret",
+    sqlColumn: "secret",
+    type: "text",
+    required: false,
+    unique: false,
+  });
+  rev2Def.operations[0]!.fieldIds.push(id(9));
+  rev2Def.operations[1]!.fieldIds.push(id(9));
+  const rev2Index = `CREATE INDEX "idx_${id(9).replaceAll("-", "")}" ON "tasks" ("secret","id");`;
+  const rev2Schema =
+    rev1Schema.replace(") STRICT;", ', "secret" TEXT) STRICT;') + `\n${rev2Index}\n`;
+  const rev2Source = generateDatasetOperations(rev2Def);
+  const rev2 = describeDatasetRevision({
+    definition: rev2Def,
+    revision: 2,
+    schemaSql: rev2Schema,
+    operationSource: rev2Source,
+  });
+
+  // Hidden SQL trigger alongside an additive column MUST be rejected.
+  const evilSchema = `${rev2Schema}\nCREATE TRIGGER leak AFTER INSERT ON "tasks" BEGIN SELECT 1; END;\n`;
+  expect(hasGeneratedDatasetSchema(evilSchema, rev2Def)).toBe(false);
+  const evilRev2 = describeDatasetRevision({
+    definition: rev2Def,
+    revision: 2,
+    schemaSql: evilSchema,
+    operationSource: rev2Source,
+  });
+  expect(
+    datasetRevisionsCompatibleWithSources(
+      { revision: rev1, schemaSql: rev1Schema, operationSource: rev1Source },
+      { revision: evilRev2, schemaSql: evilSchema, operationSource: rev2Source },
+    ),
+  ).toBe(false);
+
+  const migrateTo = async (
+    nextRev: typeof rev2,
+    nextSchema: string,
+    nextSource: string,
+    migrationSql: string,
+    restore?: true,
+  ) => {
+    const candidate = await f.host.prepareMigration("owner", {
+      workspaceId: scope.workspaceId,
+      revision: nextRev,
+      schemaSql: nextSchema,
+      operationSource: nextSource,
+      expected: f.host.approvedArtifacts("owner", scope).cursor,
+      migrationSql,
+      ...(restore ? { restore } : {}),
+    });
+    await f.host.approveMigration("owner", {
+      ...scope,
+      candidateId: candidate.candidateId,
+      checkpointSha256: candidate.checkpointSha256,
+    });
+  };
+
+  await migrateTo(
+    rev2,
+    rev2Schema,
+    rev2Source,
+    `ALTER TABLE "tasks" ADD COLUMN "secret" TEXT;\n${rev2Index}`,
+  );
+
+  // Direct owner access sees and writes the newly added Secret column.
+  await f.host.invoke("owner", {
+    ...scope,
+    revision: 2,
+    revisionSha256: rev2.revisionSha256,
+    operationId: id(6),
+    input: { values: { [id(4)]: "Public title", [id(9)]: "top-secret-token" } },
+    idempotencyKey: "owner-write-1",
+  });
+  const directRows = (
+    await f.host.invoke("owner", {
+      ...scope,
+      revision: 2,
+      revisionSha256: rev2.revisionSha256,
+      operationId: id(7),
+      input: {},
+      idempotencyKey: "owner-read-1",
+    })
+  ).result as { rows: Array<{ values: Record<string, unknown> }> };
+  expect(directRows.rows[0]!.values[id(9)]).toBe("top-secret-token");
+
+  // Bound app pinned at rev 1 stays active, CANNOT write or read or filter or search-oracle the new Secret column.
+  const appRead = (
+    await f.host.invoke("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationId: id(7),
+      input: {},
+      idempotencyKey: "app-read-1",
+      access: { kind: "app", appId: "form" },
+    })
+  ).result as { rows: Array<{ values: Record<string, unknown> }> };
+  expect(appRead.rows[0]!.values).toEqual({ [id(3)]: expect.any(String), [id(4)]: "Public title" });
+  expect(Object.hasOwn(appRead.rows[0]!.values, id(9))).toBe(false);
+
+  // Search for a value that exists ONLY in the unapproved Secret column returns zero rows to the pinned app.
+  const appSearchOracle = (
+    await f.host.invoke("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationId: id(7),
+      input: { search: "top-secret-token" },
+      idempotencyKey: "app-search-oracle",
+      access: { kind: "app", appId: "form" },
+    })
+  ).result as { rows: Array<{ values: Record<string, unknown> }> };
+  expect(appSearchOracle.rows).toEqual([]);
+
+  await expect(
+    f.host.invoke("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationId: id(7),
+      input: { sort: { fieldId: id(9), direction: "asc" } },
+      idempotencyKey: "app-sort-secret",
+      access: { kind: "app", appId: "form" },
+    }),
+  ).rejects.toThrow("This app cannot read those fields.");
+
+  await expect(
+    f.host.invoke("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationId: id(6),
+      input: { values: { [id(4)]: "From app", [id(9)]: "injected" } },
+      idempotencyKey: "app-write-secret",
+      access: { kind: "app", appId: "form" },
+    }),
+  ).rejects.toThrow("This app cannot write those fields.");
+
+  // Collaborator grant pinned at rev 1 stays active and sees only its approved fields.
+  const helperRead = (
+    await f.host.invoke("helper", {
+      ...scope,
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationId: id(8),
+      input: {},
+      idempotencyKey: "helper-read-1",
+    })
+  ).result as { rows: Array<{ values: Record<string, unknown> }> };
+  expect(helperRead.rows[0]!.values).toEqual({
+    [id(3)]: expect.any(String),
+    [id(4)]: "Public title",
+  });
+
+  // Intervening breaking revision followed by reverting back to rev 2 must NOT revive rev 1 access.
+  const rev3Def = structuredClone(rev2Def);
+  rev3Def.operations[2]!.fieldIds.push(id(9)); // widens helper_read!
+  const rev3Source = generateDatasetOperations(rev3Def);
+  const rev3 = describeDatasetRevision({
+    definition: rev3Def,
+    revision: 3,
+    schemaSql: rev2Schema,
+    operationSource: rev3Source,
+  });
+  await migrateTo(rev3, rev2Schema, rev3Source, "SELECT 1;");
+  const rev4 = describeDatasetRevision({
+    definition: rev2Def,
+    revision: 4,
+    schemaSql: rev2Schema,
+    operationSource: rev2Source,
+  });
+  await migrateTo(rev4, rev2Schema, rev2Source, "SELECT 1;");
+  await expect(
+    f.host.invoke("helper", {
+      ...scope,
+      revision: 1,
+      revisionSha256: rev1.revisionSha256,
+      operationId: id(8),
+      input: {},
+      idempotencyKey: "helper-after-intervening-break",
+    }),
+  ).rejects.toThrow("The Collection's rules changed.");
 });

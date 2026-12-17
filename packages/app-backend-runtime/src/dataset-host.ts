@@ -29,6 +29,16 @@ import {
   hasGeneratedDatasetRevision,
 } from "@dohc/security-contract/dataset-authorization";
 export type { DatasetDescription } from "@dohc/security-contract/dataset";
+import {
+  datasetRevisionsCompatibleWithSources,
+  hasGeneratedDatasetSchema,
+  hasGeneratedDatasetSources,
+} from "./dataset-sources.js";
+export {
+  datasetRevisionsCompatibleWithSources,
+  hasGeneratedDatasetSchema,
+  hasGeneratedDatasetSources,
+};
 import { validateDatasetReadResult } from "./dataset-read-result.js";
 import {
   describeDatasetRevision,
@@ -106,6 +116,21 @@ export const DATASET_CHANGE_EDITED =
   "This change differs from the one you were asked to apply. Review the change to apply it.";
 
 export type DatasetAccess = { kind: "data" } | { kind: "app"; appId: string };
+function parseStoredArtifacts(raw: unknown): { schemaSql?: string; operationSource?: string } {
+  if (typeof raw !== "string") return {};
+  try {
+    const value = JSON.parse(raw) as { schemaSql?: unknown; operationSource?: unknown } | null;
+    return {
+      ...(typeof value?.schemaSql === "string" ? { schemaSql: value.schemaSql } : {}),
+      ...(typeof value?.operationSource === "string"
+        ? { operationSource: value.operationSource }
+        : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 /** Resolve only immutable revisions already approved at this host; callers cannot supply compatibility. */
 export function resolveCompatibleDatasetRevision(
   db: JournalDb,
@@ -113,14 +138,13 @@ export function resolveCompatibleDatasetRevision(
   reference: { revision: number; revisionSha256: string },
   current?: DatasetRevision,
 ): DatasetRevision {
-  const row = current
-    ? undefined
-    : db
-        .prepare(
-          "SELECT revision_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",
-        )
-        .get(key.workspaceId, key.datasetId);
-  const approved = current ?? (row ? storedRevision(String(row.revision_json)) : undefined);
+  const catalogRow = db
+    .prepare(
+      "SELECT revision_json, artifacts_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",
+    )
+    .get(key.workspaceId, key.datasetId);
+  const catalogRevision = catalogRow ? storedRevision(String(catalogRow.revision_json)) : undefined;
+  const approved = current ?? catalogRevision;
   if (!approved)
     throw new DatasetHostError("not_authorized", "You do not have access to this Collection.");
   if (
@@ -130,18 +154,21 @@ export function resolveCompatibleDatasetRevision(
     return approved;
   const saved = db
     .prepare(
-      "SELECT revision_json FROM dohc_dataset_catalog_history WHERE workspace_id=? AND dataset_id=? AND revision>=? ORDER BY revision",
+      "SELECT revision_json, artifacts_json FROM dohc_dataset_catalog_history WHERE workspace_id=? AND dataset_id=? AND revision>=? ORDER BY revision",
     )
     .all(key.workspaceId, key.datasetId, reference.revision);
-  const history = saved.map((row) => storedRevision(String(row.revision_json)));
+  const history = saved.map((row) => ({
+    revision: storedRevision(String(row.revision_json)),
+    ...parseStoredArtifacts(row.artifacts_json),
+  }));
   const previous = history[0];
   const executable = db
     .prepare("SELECT source FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?")
     .get(key.workspaceId, key.datasetId);
   if (
     !previous ||
-    previous.revision !== reference.revision ||
-    previous.revisionSha256 !== reference.revisionSha256 ||
+    previous.revision.revision !== reference.revision ||
+    previous.revision.revisionSha256 !== reference.revisionSha256 ||
     history.length !== approved.revision - reference.revision ||
     !executable
   )
@@ -149,24 +176,151 @@ export function resolveCompatibleDatasetRevision(
       "conflict",
       "The Collection's rules changed. Its owner must approve this access again.",
     );
-  for (const [index, revision] of history.entries()) {
-    const checkpoint = db
+  const checkpointSource = (revisionSha256: string) =>
+    db
       .prepare(
         "SELECT source FROM dohc_dataset_checkpoint_history WHERE workspace_id=? AND dataset_id=? AND json_extract(cursor_json,'$.approvedRevisionHash')=? LIMIT 1",
       )
-      .get(key.workspaceId, key.datasetId, revision.revisionSha256);
+      .get(key.workspaceId, key.datasetId, revisionSha256);
+  const previousCheckpoint = checkpointSource(previous.revision.revisionSha256);
+  if (!previousCheckpoint)
+    throw new DatasetHostError(
+      "conflict",
+      "The Collection's rules changed. Its owner must approve this access again.",
+    );
+  const approvedArtifacts =
+    catalogRevision?.revisionSha256 === approved.revisionSha256
+      ? parseStoredArtifacts(catalogRow?.artifacts_json)
+      : {};
+  const stepCompatible = (
+    target: { revision: DatasetRevision; schemaSql?: string; operationSource?: string },
+    targetSource: unknown,
+  ) => {
+    const sameSources =
+      previous.revision.schemaSha256 === target.revision.schemaSha256 &&
+      previous.revision.operationsSha256 === target.revision.operationsSha256;
+    if (sameSources) {
+      return (
+        datasetRevisionsPreserveAccess(previous.revision, target.revision) &&
+        previousCheckpoint.source === targetSource
+      );
+    }
+    return datasetRevisionsCompatibleWithSources(previous, target);
+  };
+  for (const [index, entry] of history.entries()) {
+    const checkpoint =
+      index === 0 ? previousCheckpoint : checkpointSource(entry.revision.revisionSha256);
     if (
-      revision.revision !== reference.revision + index ||
-      !datasetRevisionsPreserveAccess(revision, approved) ||
+      entry.revision.revision !== reference.revision + index ||
       !checkpoint ||
-      checkpoint.source !== executable.source
+      (index > 0 && !stepCompatible(entry, checkpoint.source))
     )
       throw new DatasetHostError(
         "conflict",
         "The Collection's rules changed. Its owner must approve this access again.",
       );
   }
-  return previous;
+  if (!stepCompatible({ revision: approved, ...approvedArtifacts }, executable.source))
+    throw new DatasetHostError(
+      "conflict",
+      "The Collection's rules changed. Its owner must approve this access again.",
+    );
+  return previous.revision;
+}
+
+function enforcePinnedOperationInput(operation: DatasetOperation, input: JsonValue): void {
+  const allowed = new Set(operation.fieldIds);
+  const record =
+    input !== null && typeof input === "object" && !Array.isArray(input)
+      ? (input as Record<string, JsonValue>)
+      : null;
+  if (!record) return;
+  if (operation.kind === "create" || operation.kind === "edit") {
+    const values = record.values;
+    if (
+      values !== null &&
+      typeof values === "object" &&
+      !Array.isArray(values) &&
+      Object.keys(values).some((fieldId) => !allowed.has(fieldId))
+    )
+      throw new DatasetHostError("not_authorized", "This app cannot write those fields.");
+    return;
+  }
+  if (operation.kind !== "read") return;
+  const checkField = (value: unknown) => {
+    if (typeof value === "string" && !allowed.has(value))
+      throw new DatasetHostError("not_authorized", "This app cannot read those fields.");
+  };
+  if (record.sort && typeof record.sort === "object" && !Array.isArray(record.sort))
+    checkField((record.sort as Record<string, unknown>).fieldId);
+  if (Array.isArray(record.filters))
+    for (const filter of record.filters)
+      if (filter && typeof filter === "object" && !Array.isArray(filter))
+        checkField((filter as Record<string, unknown>).fieldId);
+  if (record.group && typeof record.group === "object" && !Array.isArray(record.group))
+    checkField((record.group as Record<string, unknown>).fieldId);
+  if (record.range && typeof record.range === "object" && !Array.isArray(record.range))
+    checkField((record.range as Record<string, unknown>).fieldId);
+  if (typeof record.groupBy === "string") checkField(record.groupBy);
+}
+
+function projectPinnedReadResult(
+  operation: DatasetOperation,
+  table: DatasetRevision["definition"]["tables"][number],
+  input: JsonValue,
+  result: JsonValue,
+): JsonValue {
+  if (result === null || typeof result !== "object" || Array.isArray(result)) return result;
+  const record = result as Record<string, JsonValue>;
+  if (!Array.isArray(record.rows)) return result;
+  const allowed = new Set(operation.fieldIds);
+  const search =
+    input !== null &&
+    typeof input === "object" &&
+    !Array.isArray(input) &&
+    typeof (input as Record<string, unknown>).search === "string"
+      ? ((input as Record<string, unknown>).search as string)
+      : undefined;
+  const searchable =
+    search !== undefined && search.length > 0
+      ? table.fields
+          .filter(
+            (field) =>
+              allowed.has(field.fieldId) &&
+              (field.type === "text" || field.type === "url" || field.type === "select"),
+          )
+          .map((field) => field.fieldId)
+      : null;
+  const needle = search?.toLowerCase();
+  const projectedRows: JsonValue[] = [];
+  for (const row of record.rows) {
+    if (row === null || typeof row !== "object" || Array.isArray(row)) {
+      projectedRows.push(row);
+      continue;
+    }
+    const rowObj = row as Record<string, JsonValue>;
+    const rawValues =
+      rowObj.values !== null && typeof rowObj.values === "object" && !Array.isArray(rowObj.values)
+        ? (rowObj.values as Record<string, JsonValue>)
+        : null;
+    if (!rawValues) {
+      projectedRows.push(row);
+      continue;
+    }
+    const values: Record<string, JsonValue> = {};
+    for (const [fieldId, val] of Object.entries(rawValues)) {
+      if (allowed.has(fieldId)) values[fieldId] = val;
+    }
+    if (searchable !== null && needle !== undefined) {
+      const matched = searchable.some((fieldId) => {
+        const val = values[fieldId];
+        return typeof val === "string" && val.toLowerCase().includes(needle);
+      });
+      if (!matched) continue;
+    }
+    projectedRows.push({ ...rowObj, values });
+  }
+  return { ...record, rows: projectedRows };
 }
 export interface DatasetAuthority {
   /** Trusted automation ceiling, checked at admission and inside each commit transaction. */
@@ -2465,6 +2619,14 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           throw new DatasetHostError("not_authorized", "This form cannot submit those fields.");
         }
       }
+      const approvedOperation = permitted.revision.definition.operations.find(
+        (candidate) => candidate.operationId === operationId,
+      );
+      const pinnedFieldCeiling =
+        through.kind === "app" &&
+        approvedOperation !== undefined &&
+        approvedOperation.fieldIds.some((fieldId) => !operation.fieldIds.includes(fieldId));
+      if (pinnedFieldCeiling) enforcePinnedOperationInput(operation, input);
       const callerKey = hash(JSON.stringify([permitted.authority.principalKey, through]));
       const authorize = () => {
         const current = permissions(context, key, through);
@@ -2553,6 +2715,11 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               permitted.revision.definition,
               operation,
             ),
+          };
+        else if (pinnedFieldCeiling && operation.kind === "read")
+          response = {
+            ...response,
+            result: projectPinnedReadResult(operation, table, input, response.result),
           };
       } catch (error) {
         recordTrace(traceFailure(operation.name, permitted.authority.caller.kind, started, error));

@@ -6,8 +6,9 @@ import {
   type createDatasetHost,
   type DatasetAuthority,
 } from "@dohc/app-backend-runtime/dataset-host";
+import { readDatasetApprover } from "@dohc/app-backend-runtime/journal";
 import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
+import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import { badRequest, notFound, relayError } from "./errors";
 import { namedCollection } from "./storage/collectionFilePresence";
@@ -54,6 +55,7 @@ export function createDatasetWebhooks(input: {
   type Held = {
     delivery: ClaimedIncomingWebhookDelivery;
     lease: IncomingWebhookLease & { ownerUserId: string };
+    approvedRevisionSha256: string;
     signal: AbortSignal;
     stop?: IncomingWebhookAuthorityFailure;
   };
@@ -78,24 +80,61 @@ export function createDatasetWebhooks(input: {
     approved.definition.operations.find(
       (operation) => operation.name === name && operation.access === "webhook",
     );
-  /** Why the webhook can't run its action now, or null. */
-  function problem({ workspaceId, ownerUserId, dataset: target }: DatasetWebhook): string | null {
+  /** Resolves the current approved revision if the webhook can run its action, or explains why not. */
+  function resolveTarget({
+    workspaceId,
+    ownerUserId,
+    dataset: target,
+  }: DatasetWebhook): { ok: true; approved: DatasetRevision } | { ok: false; reason: string } {
     const owner = { kind: "named" as const, workspaceId, userId: ownerUserId };
     const approved = approvedOf(owner, workspaceId, target.datasetId);
     if (!approved || input.fileMissing(workspaceId, target.datasetId))
-      return "Its Collection was deleted.";
+      return { ok: false, reason: "Its Collection was deleted." };
     if (archived(workspaceId, target.datasetId))
-      return "Its Collection is archived. Restore the Collection, then resume this webhook.";
+      return {
+        ok: false,
+        reason: "Its Collection is archived. Restore the Collection, then resume this webhook.",
+      };
     const operation = webhookAction(approved, target.action);
-    if (!operation) return `Its Collection no longer offers "${target.action}" to webhooks.`;
+    if (!operation)
+      return {
+        ok: false,
+        reason: `Its Collection no longer offers "${target.action}" to webhooks.`,
+      };
+    if (operation.operationId !== target.operationId)
+      return {
+        ok: false,
+        reason:
+          "Its Collection's rules changed. Create the webhook again to run the action under the new rules.",
+      };
+    const scope = { workspaceId, datasetId: target.datasetId };
     try {
-      const scope = { workspaceId, datasetId: target.datasetId };
       resolveCompatibleDatasetRevision(storage.db, scope, target, approved);
-      if (operation.operationId === target.operationId) return null;
+      return { ok: true, approved };
     } catch (error) {
       if (!(error instanceof DatasetHostError)) throw error;
     }
-    return "Its Collection's rules changed. Create the webhook again to run the action under the new rules.";
+    // A Collection action webhook belongs to the workspace owner and returns nothing to callers.
+    // When the owner themselves approved the current rules keeping this webhook action, keep the URL alive.
+    const approver = readDatasetApprover(storage.db, scope, approved.revisionSha256);
+    if (approver?.role === "owner" && approver.userId === ownerUserId)
+      return { ok: true, approved };
+    if (approver?.role === "admin")
+      return {
+        ok: false,
+        reason:
+          "An Admin changed this Collection's rules. Confirm the Collection's rules as the owner, then resume this webhook.",
+      };
+    return {
+      ok: false,
+      reason:
+        "Its Collection's rules changed. Create the webhook again to run the action under the new rules.",
+    };
+  }
+  /** Why the webhook can't run its action now, or null. */
+  function problem(webhook: DatasetWebhook): string | null {
+    const resolved = resolveTarget(webhook);
+    return resolved.ok ? null : resolved.reason;
   }
   return {
     problem,
@@ -156,7 +195,7 @@ export function createDatasetWebhooks(input: {
         caller: { kind: "webhook", webhookId: delivery.webhookId },
         chainDepth: delivery.chainDepth,
         principalKey: hash(["dohc-dataset-webhook-v1", workspaceId, delivery.webhookId]),
-        authorityToken: hash([delivery.webhookId, target.revisionSha256]),
+        authorityToken: hash([delivery.webhookId, held.approvedRevisionSha256]),
         operationCeiling: { operationIds: [target.operationId] },
       };
     },
@@ -185,9 +224,17 @@ export function createDatasetWebhooks(input: {
       signal: AbortSignal,
     ): Promise<DatasetWebhookOutcome> {
       const target = delivery.dataset!;
+      const earlyCheck = verifyIncomingWebhookPublicationAuthority(storage, {
+        ...lease,
+        ownerUserId: delivery.ownerUserId,
+      });
+      if (!earlyCheck.ok) return { stop: earlyCheck.reason };
+      const initial = resolveTarget({ ...delivery, dataset: target });
+      if (!initial.ok) return { paused: initial.reason };
       const held: Held = {
         delivery,
         lease: { ...lease, ownerUserId: delivery.ownerUserId },
+        approvedRevisionSha256: initial.approved.revisionSha256,
         signal: AbortSignal.any([storage.unavailable, signal]),
       };
       const unable = (): DatasetWebhookOutcome | null => {
@@ -196,8 +243,6 @@ export function createDatasetWebhooks(input: {
         const paused = problem({ ...delivery, dataset: target });
         return paused ? { paused } : null;
       };
-      const early = unable();
-      if (early) return early;
       let body: JsonValue;
       try {
         body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(delivery.payloadBytes));
@@ -214,8 +259,8 @@ export function createDatasetWebhooks(input: {
         const result = await host.invoke(caller, {
           workspaceId: delivery.workspaceId,
           datasetId: target.datasetId,
-          revision: target.revision,
-          revisionSha256: target.revisionSha256,
+          revision: initial.approved.revision,
+          revisionSha256: initial.approved.revisionSha256,
           operationId: target.operationId,
           input: body,
           idempotencyKey: `whd:${delivery.deliveryId}`,

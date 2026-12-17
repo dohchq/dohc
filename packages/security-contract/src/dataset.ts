@@ -1772,30 +1772,124 @@ export function datasetRevisionDigestContent(value: DatasetRevision): string {
   });
 }
 
-/** Compare host-approved revisions without widening any executable or access contract. */
+/**
+ * Compare host-approved revisions without widening any executable or access contract.
+ * Pass `{ generatedSources: true }` only after the host verifies both revisions' saved
+ * schema.sql and operation source are dohc-generated.
+ */
 export function datasetRevisionsPreserveAccess(
   previous: DatasetRevision,
   current: DatasetRevision,
+  options?: { generatedSources?: boolean },
 ): boolean {
-  if (
-    previous.datasetId !== current.datasetId ||
-    previous.schemaSha256 !== current.schemaSha256 ||
-    previous.operationsSha256 !== current.operationsSha256
-  )
-    return false;
-  const contract = (revision: DatasetRevision) => {
-    const definition = parseDatasetDefinition(revision.definition);
-    definition.name = "Display name";
-    definition.schemaPath = "schema.sql";
-    definition.operationsPath = "operations.js";
-    for (const table of definition.tables) {
-      table.name = table.tableId;
-      // No operation reads or writes a button, so buttons do not change access.
-      table.fields = datasetColumnFields(table);
-      for (const field of table.fields) field.name = field.fieldId;
+  if (previous.datasetId !== current.datasetId) return false;
+  const sameSources =
+    previous.schemaSha256 === current.schemaSha256 &&
+    previous.operationsSha256 === current.operationsSha256;
+  if (!sameSources && !options?.generatedSources) return false;
+  if (sameSources) {
+    const contract = (revision: DatasetRevision) => {
+      const definition = parseDatasetDefinition(revision.definition);
+      definition.name = "Display name";
+      definition.schemaPath = "schema.sql";
+      definition.operationsPath = "operations.js";
+      for (const table of definition.tables) {
+        table.name = table.tableId;
+        // No operation reads or writes a button, so buttons do not change access.
+        table.fields = datasetColumnFields(table);
+        for (const field of table.fields) field.name = field.fieldId;
+      }
+      for (const operation of definition.operations) delete operation.contract;
+      return datasetDefinitionDigestContent(definition);
+    };
+    return contract(previous) === contract(current);
+  }
+  const prevDef = parseDatasetDefinition(previous.definition);
+  const nextDef = parseDatasetDefinition(current.definition);
+  const nextTables = new Map(nextDef.tables.map((table) => [table.tableId, table]));
+  const addedColumnIdsByTable = new Map<string, Set<string>>();
+  for (const prevTable of prevDef.tables) {
+    const nextTable = nextTables.get(prevTable.tableId);
+    if (
+      !nextTable ||
+      nextTable.sqlName !== prevTable.sqlName ||
+      nextTable.primaryKey !== prevTable.primaryKey
+    )
+      return false;
+    const prevColumns = datasetColumnFields(prevTable);
+    const nextColumns = datasetColumnFields(nextTable);
+    const nextById = new Map(nextColumns.map((field) => [field.fieldId, field]));
+    const prevIds = new Set(prevColumns.map((field) => field.fieldId));
+    for (const prevField of prevColumns) {
+      const nextField = nextById.get(prevField.fieldId);
+      if (
+        !nextField ||
+        nextField.sqlColumn !== prevField.sqlColumn ||
+        nextField.type !== prevField.type ||
+        nextField.generated !== prevField.generated ||
+        nextField.dimensions !== prevField.dimensions ||
+        JSON.stringify(nextField.relation ?? null) !== JSON.stringify(prevField.relation ?? null)
+      )
+        return false;
+      if (!prevField.required && nextField.required) return false;
+      if (!prevField.unique && nextField.unique) return false;
+      if (
+        nextField.required &&
+        Object.hasOwn(prevField, "default") &&
+        prevField.default !== null &&
+        (!Object.hasOwn(nextField, "default") || nextField.default === null)
+      )
+        return false;
+      if (
+        (prevField.type === "select" || prevField.type === "multi-select") &&
+        (prevField.options ?? []).some((opt) => !(nextField.options ?? []).includes(opt))
+      )
+        return false;
     }
-    for (const operation of definition.operations) delete operation.contract;
-    return datasetDefinitionDigestContent(definition);
-  };
-  return contract(previous) === contract(current);
+    const added = new Set<string>();
+    for (const nextField of nextColumns) {
+      if (prevIds.has(nextField.fieldId)) continue;
+      if (
+        nextField.required &&
+        (!Object.hasOwn(nextField, "default") || nextField.default === null)
+      )
+        return false;
+      added.add(nextField.fieldId);
+    }
+    addedColumnIdsByTable.set(prevTable.tableId, added);
+  }
+  const nextOps = new Map(nextDef.operations.map((op) => [op.operationId, op]));
+  for (const prevOp of prevDef.operations) {
+    const nextOp = nextOps.get(prevOp.operationId);
+    if (
+      !nextOp ||
+      nextOp.name !== prevOp.name ||
+      nextOp.tableId !== prevOp.tableId ||
+      nextOp.kind !== prevOp.kind ||
+      nextOp.access !== prevOp.access ||
+      nextOp.readOnly !== prevOp.readOnly ||
+      nextOp.profile !== prevOp.profile ||
+      nextOp.reversible !== prevOp.reversible ||
+      nextOp.reversedBy !== prevOp.reversedBy ||
+      JSON.stringify(nextOp.rowFilter ?? null) !== JSON.stringify(prevOp.rowFilter ?? null) ||
+      JSON.stringify(nextOp.rowStamp ?? null) !== JSON.stringify(prevOp.rowStamp ?? null)
+    )
+      return false;
+    const prevFieldSet = new Set(prevOp.fieldIds);
+    if (prevOp.access !== "owner") {
+      if (
+        nextOp.fieldIds.length !== prevOp.fieldIds.length ||
+        nextOp.fieldIds.some((id) => !prevFieldSet.has(id))
+      )
+        return false;
+    } else {
+      const addedColumns = addedColumnIdsByTable.get(prevOp.tableId) ?? new Set<string>();
+      if (
+        prevOp.fieldIds.some((id) => !nextOp.fieldIds.includes(id)) ||
+        nextOp.fieldIds.some((id) => !prevFieldSet.has(id) && !addedColumns.has(id))
+      )
+        return false;
+    }
+  }
+  return true;
 }

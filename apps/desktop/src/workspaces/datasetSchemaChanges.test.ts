@@ -273,9 +273,12 @@ it("adds a required defaulted field through captured approval and keeps row IDs,
   expect(f.files.get("people/operations.js")).toBe(
     generateDatasetSources(definition).files[definition.operationsPath],
   );
-  await expect(f.host.query(call(f.revision, id(5)))).rejects.toThrow(
-    "The Collection's rules changed. Its owner must approve this access again.",
-  );
+  expect(review.preservesAccess).toBe(true);
+  // Additive field changes preserve compatible access for earlier revisions.
+  const rev1Rows = (await f.host.query(call(f.revision, id(5)))).result as {
+    rows: Array<{ id: string; version: number; values: Record<string, unknown> }>;
+  };
+  expect(rev1Rows.rows).toHaveLength(1);
 });
 
 it("refuses a button from a shared view before writing any source", async () => {

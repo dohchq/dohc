@@ -628,8 +628,7 @@ export function createServerDatasetApps(options: {
         options.server.describe(cap.datasetId, signal),
       );
       current(publicationId, authorityRevision);
-      // This computer can't tell which rule changes keep an app's access, so it opens nothing after any change.
-      return approved.revisionSha256 === cap.revisionSha256 &&
+      return approved.revision >= cap.revision &&
         approved.operations.some(
           ({ tableId, operationId }) =>
             tableId === input.table && cap.operations.some((op) => op.operationId === operationId),

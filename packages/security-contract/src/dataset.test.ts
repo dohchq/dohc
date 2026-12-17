@@ -1012,6 +1012,121 @@ describe("dataset buttons", () => {
     changedSource.operationsSha256 = "e".repeat(64);
     expect(datasetRevisionsPreserveAccess(before, changedSource)).toBe(false);
   });
+
+  it("supports directional additive evolution only when generatedSources is verified", () => {
+    const base = revision();
+    const table = base.definition.tables[0]!;
+    table.fields.push({
+      fieldId: id(30),
+      name: "Stage",
+      sqlColumn: "stage",
+      type: "select",
+      required: true,
+      unique: false,
+      default: "Open",
+      options: ["Open", "Closed"],
+    });
+    const ownerRead = {
+      operationId: id(31),
+      name: "owner_read",
+      label: "Owner read",
+      tableId: table.tableId,
+      kind: "read" as const,
+      access: "owner" as const,
+      readOnly: true,
+      fieldIds: [id(3), id(4), id(30)],
+    };
+    base.definition.operations.push(ownerRead);
+
+    const added = structuredClone(base);
+    added.revision = 2;
+    added.schemaSha256 = "1".repeat(64);
+    added.operationsSha256 = "2".repeat(64);
+    const addedField = {
+      fieldId: id(32),
+      name: "Notes",
+      sqlColumn: "notes",
+      type: "text" as const,
+      required: false,
+      unique: false,
+    };
+    added.definition.tables[0]!.fields.push(addedField);
+    added.definition.operations.find((op) => op.operationId === id(31))!.fieldIds.push(id(32));
+    // Without host-verified generatedSources, schema/operations changes remain strict.
+    expect(datasetRevisionsPreserveAccess(base, added)).toBe(false);
+    // With verified generatedSources, adding an optional column is directional: forward true, reverse false.
+    expect(datasetRevisionsPreserveAccess(base, added, { generatedSources: true })).toBe(true);
+    expect(datasetRevisionsPreserveAccess(added, base, { generatedSources: true })).toBe(false);
+
+    // Adding a required column with default, relaxing required, and adding select options preserve access.
+    const relaxed = structuredClone(added);
+    relaxed.definition.tables[0]!.fields.push({
+      fieldId: id(33),
+      name: "Priority",
+      sqlColumn: "priority",
+      type: "text",
+      required: true,
+      unique: false,
+      default: "Normal",
+    });
+    const stageField = datasetColumnFields(relaxed.definition.tables[0]!).find(
+      (field) => field.fieldId === id(30),
+    )!;
+    stageField.required = false;
+    stageField.options = ["Open", "Pending", "Closed"];
+    expect(datasetRevisionsPreserveAccess(base, relaxed, { generatedSources: true })).toBe(true);
+
+    // Rejects adding a required column without default.
+    const requiredNoDefault = structuredClone(added);
+    requiredNoDefault.definition.tables[0]!.fields.push({
+      fieldId: id(34),
+      name: "Code",
+      sqlColumn: "code",
+      type: "text",
+      required: true,
+      unique: false,
+    });
+    expect(
+      datasetRevisionsPreserveAccess(base, requiredNoDefault, { generatedSources: true }),
+    ).toBe(false);
+
+    // Rejects removing a select option.
+    const removedOption = structuredClone(added);
+    datasetColumnFields(removedOption.definition.tables[0]!).find(
+      (field) => field.fieldId === id(30),
+    )!.options = ["Open"];
+    expect(datasetRevisionsPreserveAccess(base, removedOption, { generatedSources: true })).toBe(
+      false,
+    );
+
+    // Rejects tightening required false -> true.
+    const optionalBase = structuredClone(base);
+    optionalBase.definition.tables[0]!.fields.push({
+      fieldId: id(35),
+      name: "Subtitle",
+      sqlColumn: "subtitle",
+      type: "text",
+      required: false,
+      unique: false,
+    });
+    const tightened = structuredClone(optionalBase);
+    tightened.revision = 2;
+    tightened.schemaSha256 = "1".repeat(64);
+    tightened.operationsSha256 = "2".repeat(64);
+    datasetColumnFields(tightened.definition.tables[0]!).find(
+      (field) => field.fieldId === id(35),
+    )!.required = true;
+    expect(
+      datasetRevisionsPreserveAccess(optionalBase, tightened, { generatedSources: true }),
+    ).toBe(false);
+
+    // Rejects widening non-owner (link/helper) operation fieldIds.
+    const widenedLink = structuredClone(added);
+    widenedLink.definition.operations.find((op) => op.operationId === id(5))!.fieldIds.push(id(32));
+    expect(datasetRevisionsPreserveAccess(base, widenedLink, { generatedSources: true })).toBe(
+      false,
+    );
+  });
 });
 
 describe("approved dataset consumer bindings", () => {

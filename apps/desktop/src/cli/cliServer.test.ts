@@ -3653,6 +3653,148 @@ describe("CLI socket server", () => {
     ).resolves.toMatchObject({ groups: expect.any(Array) });
   });
 
+  it("allows Room agents in the owner's private home to approve Collection evolutions while still refusing cross-person grants and defaults", async () => {
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const sha = "a".repeat(64);
+    const rev = {
+      datasetId: id(10),
+      revision: 1,
+      revisionSha256: sha,
+      definitionSha256: sha,
+      schemaSha256: sha,
+      operationsSha256: sha,
+      definition: {
+        formatVersion: 1,
+        datasetId: id(10),
+        name: "Items",
+        schemaPath: "items/schema.sql",
+        operationsPath: "items/operations.js",
+        tables: [
+          {
+            tableId: id(11),
+            name: "Items",
+            sqlName: "items",
+            primaryKey: "id",
+            fields: [
+              {
+                fieldId: id(12),
+                name: "ID",
+                sqlColumn: "id",
+                type: "text",
+                required: true,
+                unique: true,
+              },
+            ],
+          },
+        ],
+        operations: [
+          {
+            operationId: id(13),
+            name: "read",
+            label: "Read",
+            tableId: id(11),
+            kind: "read",
+            access: "owner",
+            readOnly: true,
+            fieldIds: [id(12)],
+          },
+        ],
+      },
+    };
+    const dataset = vi.fn(async (req: { action: string }) =>
+      req.action === "approveMigration"
+        ? {
+            kind: "migrated" as const,
+            revision: rev,
+            cursor: {
+              workspaceId: WORKSPACE_ID,
+              datasetId: id(10),
+              hostEpoch: "epoch",
+              approvedRevisionHash: sha,
+              revision: 1,
+              digest: sha,
+            },
+          }
+        : { kind: "approved" as const, revision: rev },
+    );
+    context = { ...context, dataset: dataset as unknown as CliWorkspaceContext["dataset"] };
+    agentRunSlot = {
+      run: {
+        agentId: "default",
+        onBehalfOf: "person-local",
+        agentRunId: "room-run-1",
+        depth: 0,
+        dispatch: "run",
+        room: { folder: "canvas-home", wireId: "room-1" },
+      },
+      secret: RUN_SECRET,
+    };
+    await expect(
+      invoke("dataset", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        request: {
+          action: "approve",
+          workspaceId: WORKSPACE_ID,
+          preparationId: id(1),
+          revisionSha256: sha,
+        },
+      }),
+    ).resolves.toMatchObject({ kind: "approved" });
+    await expect(
+      invoke("dataset", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        request: {
+          action: "approveMigration",
+          workspaceId: WORKSPACE_ID,
+          preparationId: id(2),
+          revisionSha256: sha,
+          approvalDigest: sha,
+        },
+      }),
+    ).resolves.toMatchObject({ kind: "migrated" });
+    expect(dataset).toHaveBeenCalledTimes(2);
+    await expect(
+      invoke("dataset", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        request: {
+          action: "setGrant",
+          workspaceId: WORKSPACE_ID,
+          datasetPath: "items/dataset.json",
+          grantId: "grant-1",
+          grant: {
+            revision: 1,
+            revisionSha256: sha,
+            operationIds: [id(3)],
+            discover: true,
+          },
+        },
+      }),
+    ).rejects.toThrow("A Room agent is working in this home.");
+    await expect(
+      invoke("dataset", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        request: {
+          action: "setDefaults",
+          workspaceId: WORKSPACE_ID,
+          datasetPath: "items/dataset.json",
+          defaults: {
+            view: [],
+            comment: [],
+            edit: [],
+            revision: 1,
+            revisionSha256: sha,
+          },
+        },
+      }),
+    ).rejects.toThrow("A Room agent is working in this home.");
+    expect(dataset).toHaveBeenCalledTimes(2);
+    agentRunSlot = null;
+  });
+
   it("secures the CLI state directory, token, and socket", async (ctx) => {
     // Windows mode bits do not represent its inherited ACL or named-pipe DACL.
     if (process.platform === "win32") ctx.skip();

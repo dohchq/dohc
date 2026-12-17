@@ -1,9 +1,6 @@
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
-import {
-  datasetRevisionsPreserveAccess,
-  type AppDatasetCapability,
-  type DatasetRevision,
-} from "@dohc/security-contract/dataset";
+import { type AppDatasetCapability, type DatasetRevision } from "@dohc/security-contract/dataset";
+import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import { assessAppDatasetDrift } from "@dohc/security-contract/dataset-authorization";
 import type { DatasetBoundApp, DatasetPermissionsPage } from "@dohc/cli/dataset";
 import type { LocalAppRow } from "./localAppStore";
@@ -78,10 +75,14 @@ const capFor = (capabilities: readonly unknown[], datasetId: string) =>
 export async function discoverDatasetBoundApps(input: {
   datasetId: string;
   targetRevision: DatasetRevision | (() => Promise<DatasetRevision>);
+  targetSources?: { schemaSql: string; operationSource: string };
   previousRevision?: DatasetRevision;
+  previousSources?: { schemaSql: string; operationSource: string };
   initialPermissionsPage?: DatasetPermissionsPage;
   permissionsPage?(): Promise<DatasetPermissionsPage>;
-  historyRevision?(sha: string): Promise<{ revision: DatasetRevision }>;
+  historyRevision?(
+    sha: string,
+  ): Promise<{ revision: DatasetRevision; schemaSql?: string; operationSource?: string }>;
   lookupLocalApps?(ids: readonly string[]): Promise<ReadonlyMap<string, LocalAppRow> | null>;
   readShareLinkPublication?(id: string, signal: AbortSignal): Promise<ShareLinkPublication | null>;
   signal: AbortSignal;
@@ -140,13 +141,17 @@ export async function discoverDatasetBoundApps(input: {
     : new Map<string, LocalAppRow>();
   if (localRows === null) incomplete = true;
 
-  const preservesAccess =
-    input.previousRevision === undefined ||
-    datasetRevisionsPreserveAccess(input.previousRevision, target);
-  const history = new Map<string, DatasetRevision | undefined>([
-    [target.revisionSha256, target],
+  type SavedEntry = { revision: DatasetRevision; schemaSql?: string; operationSource?: string };
+  const targetEntry: SavedEntry = { revision: target, ...input.targetSources };
+  const history = new Map<string, SavedEntry | undefined>([
+    [target.revisionSha256, targetEntry],
     ...(input.previousRevision
-      ? [[input.previousRevision.revisionSha256, input.previousRevision] as const]
+      ? [
+          [
+            input.previousRevision.revisionSha256,
+            { revision: input.previousRevision, ...input.previousSources },
+          ] as const,
+        ]
       : []),
   ]);
   const add = async (
@@ -157,20 +162,26 @@ export async function discoverDatasetBoundApps(input: {
     cap: AppDatasetCapability,
     bindingCurrent: boolean,
   ) => {
-    let pinnedRevision: DatasetRevision | undefined;
+    let pinnedEntry: SavedEntry | undefined;
     const sha = cap.revisionSha256;
-    if (history.has(sha)) pinnedRevision = history.get(sha);
+    if (history.has(sha)) pinnedEntry = history.get(sha);
     else if (input.historyRevision && !bounded.aborted) {
       const saved = await safe(() => input.historyRevision!(sha), undefined);
-      pinnedRevision =
+      pinnedEntry =
         saved?.revision.datasetId === input.datasetId && saved.revision.revisionSha256 === sha
-          ? saved.revision
+          ? saved
           : undefined;
-      if (!pinnedRevision) incomplete = true;
-      history.set(sha, pinnedRevision);
+      if (!pinnedEntry) incomplete = true;
+      history.set(sha, pinnedEntry);
     } else if (bounded.aborted) {
       incomplete = true;
     }
+    const pinnedRevision = pinnedEntry?.revision;
+    const preservesAccess =
+      input.previousRevision === undefined
+        ? true
+        : pinnedEntry !== undefined &&
+          datasetRevisionsCompatibleWithSources(pinnedEntry, targetEntry);
     const drift = assessAppDatasetDrift(cap, target, {
       scope: meta.scope,
       bindingCurrent,

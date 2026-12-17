@@ -708,6 +708,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           const current = resolveCompatibleDatasetRevision(db, input.expected, record.local);
           const next = parseDatasetRevision(JSON.parse(input.definitionJson));
           if (
+            current.schemaSha256 !== next.schemaSha256 ||
+            current.operationsSha256 !== next.operationsSha256 ||
             !datasetRevisionsPreserveAccess(current, next) ||
             rawJournal.head(input.expected, input.authorize).source !== input.source
           )
