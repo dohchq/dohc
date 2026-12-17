@@ -2636,4 +2636,159 @@ describe("signed incoming webhooks", () => {
     expect(afterFallback.storage_bytes).toBe(0);
     expect(afterFallback.settled_at_ms).not.toBeNull();
   });
+
+  it("rechecks webhook admission within the same batch after a .dohc-access marker mutation exposes a Collection", async () => {
+    const { storage, handler } = await setup();
+    const putText = (text: string) => {
+      const bytes = new TextEncoder().encode(text);
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 1_000 });
+      return { sha, byteLength: bytes.byteLength };
+    };
+    const schemaBlob = putText("id: col_leads\nname: Leads\n");
+    const markerBlob = putText("members: none\n");
+    storage.appendLogBatch({
+      workspaceId: "ws-1",
+      originId: "owner-origin",
+      ops: [
+        {
+          originSeq: 0,
+          opKind: "moment.append",
+          payloadJson: JSON.stringify({
+            versionId: "main",
+            objectId: "obj_leads_schema",
+            momentId: "mom_leads_schema",
+            operation: "write",
+            path: "Leads/collection.yaml",
+            payloadAfterPath: "Leads/collection.yaml",
+            payloadAfterBlobSha256: schemaBlob.sha,
+            payloadAfterContentKind: "text",
+            payloadAfterByteLength: schemaBlob.byteLength,
+            recordedAtMs: 1_000,
+          }),
+          recordedAtMs: 1_000,
+        },
+        {
+          originSeq: 1,
+          opKind: "moment.append",
+          payloadJson: JSON.stringify({
+            versionId: "main",
+            objectId: "obj_leads_marker",
+            momentId: "mom_leads_marker_hide",
+            operation: "write",
+            path: "Leads/.dohc-access",
+            payloadAfterPath: "Leads/.dohc-access",
+            payloadAfterBlobSha256: markerBlob.sha,
+            payloadAfterContentKind: "text",
+            payloadAfterByteLength: markerBlob.byteLength,
+            recordedAtMs: 1_100,
+          }),
+          recordedAtMs: 1_100,
+        },
+      ],
+    });
+
+    // Add an active workspace member; Leads is hidden by Leads/.dohc-access.
+    const invited = storage.members.invite({
+      workspaceId: "ws-1",
+      actorUserId: "owner",
+      email: "member@dohc.test",
+      recipientUserId: "member-1",
+      workspaceName: "Home",
+      newShareId: () => "shr_members",
+      newMemberId: () => "mem_1",
+      newGrantId: () => "grt_1",
+      nowMs: 1_200,
+    });
+    expect(invited.ok).toBe(true);
+
+    const created = await handler(
+      request("owner", "/sync/ws-1/webhooks", {
+        ...jsonBody({ name: "Leads Hook", collectionPath: "Leads" }),
+        method: "POST",
+      }),
+    );
+    expect(created.status).toBe(201);
+    const { webhook } = (await created.json()) as { webhook: { webhookId: string } };
+
+    // One replicated batch first deletes Leads/.dohc-access (exposing Leads to member-1)
+    // and then appends a webhook-authored record in Leads. The webhook op MUST be marked
+    // departed and kept out of current_files and object_moments.
+    const recordBlob = putText("# Secret lead\n");
+    storage.appendLogBatch({
+      workspaceId: "ws-1",
+      originId: "owner-origin",
+      ops: [
+        {
+          originSeq: 2,
+          opKind: "moment.append",
+          payloadJson: JSON.stringify({
+            versionId: "main",
+            objectId: "obj_leads_marker",
+            momentId: "mom_leads_marker_delete",
+            operation: "delete",
+            path: "Leads/.dohc-access",
+            payloadBeforePath: "Leads/.dohc-access",
+            payloadBeforeBlobSha256: markerBlob.sha,
+            payloadAfterPath: null,
+            payloadAfterBlobSha256: null,
+            payloadAfterContentKind: null,
+            payloadAfterByteLength: null,
+            recordedAtMs: 2_000,
+          }),
+          recordedAtMs: 2_000,
+        },
+        {
+          originSeq: 3,
+          opKind: "moment.append",
+          payloadJson: JSON.stringify({
+            versionId: "main",
+            objectId: "obj_webhook_record",
+            momentId: "mom_webhook_record",
+            operation: "write",
+            path: "Leads/records/in-batch.md",
+            payloadAfterPath: "Leads/records/in-batch.md",
+            payloadAfterBlobSha256: recordBlob.sha,
+            payloadAfterContentKind: "text",
+            payloadAfterByteLength: recordBlob.byteLength,
+            recordedAtMs: 2_001,
+            authors: [
+              {
+                kind: "automation",
+                automationId: `webhook:${webhook.webhookId}`,
+                onBehalfOf: "owner",
+                depth: 0,
+              },
+            ],
+          }),
+          recordedAtMs: 2_001,
+        },
+      ],
+    });
+
+    const state = inspect(storagePath(storage), (db) => ({
+      hook: db
+        .prepare("SELECT paused FROM sync_relay_incoming_webhooks WHERE webhook_id = ?")
+        .get(webhook.webhookId) as { paused: number },
+      logRow: db
+        .prepare(
+          "SELECT relay_admission FROM sync_relay_log WHERE workspace_id = 'ws-1' AND origin_id = 'owner-origin' AND origin_seq = 3",
+        )
+        .get() as { relay_admission: string | null },
+      currentFile: db
+        .prepare(
+          "SELECT 1 FROM sync_relay_current_files WHERE workspace_id = 'ws-1' AND path = 'Leads/records/in-batch.md'",
+        )
+        .get(),
+      momentRow: db
+        .prepare(
+          "SELECT 1 FROM sync_relay_object_moments WHERE workspace_id = 'ws-1' AND object_id = 'obj_webhook_record'",
+        )
+        .get(),
+    }));
+    expect(state.hook.paused).toBe(1);
+    expect(state.logRow.relay_admission).toBe("departed");
+    expect(state.currentFile).toBeUndefined();
+    expect(state.momentRow).toBeUndefined();
+  });
 });

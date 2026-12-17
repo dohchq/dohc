@@ -460,6 +460,9 @@ export function appendLogBatchInTransaction(
     [];
   let accessRulesChanged = false;
   for (const op of newOps) {
+    if (accessRulesChanged && op.relayAdmission === undefined) {
+      admitIncomingWebhookOpsInTransaction(storage, input.workspaceId, [op], closedAtMs);
+    }
     const result = insertStmt.run(
       input.workspaceId,
       input.originId,
@@ -589,10 +592,8 @@ export function appendLogBatchInTransaction(
       )
     ) {
       accessRulesChanged = true;
+      pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, closedAtMs);
     }
-  }
-  if (accessRulesChanged) {
-    pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, closedAtMs);
   }
   // Applying a folder marker charges its folder's rule span, which the check above
   // couldn't count. A batch that took the workspace over rolls back.
