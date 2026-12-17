@@ -10,6 +10,7 @@ import {
   hasWriteQueueForTests,
   NOT_CONFIRMED,
   resetWriteQueuesForTests,
+  seedOfflineWriteSessionKey,
   tableChangesAtRisk,
   writeQueueFor,
   type WriteQueueHost,
@@ -1065,19 +1066,58 @@ describe("owner offline write queue", () => {
     // Unpersisted delete/edit stays atRisk.
     expect(queue.atRisk().length).toBeGreaterThan(0);
 
-    // Signing out preserves unpersisted writes in memory and in tableChangesAtRisk; switching to another account clears them.
-    handleOfflineWriteSessionChange("account-a");
+    // Signing out preserves unpersisted writes in memory and in tableChangesAtRisk; same-account sign-in after startup seed keeps them, while switching to another account clears them.
+    seedOfflineWriteSessionKey("account-a");
     page.sync({ ...rules, offline: true, signedOut: false });
     queue.hydrateOfflineWrites([]);
     queue.enqueue(edit(row(3, 1), name, "KeepAcrossSignOut"));
     await vi.waitFor(() => expect(queue.atRisk().length).toBeGreaterThan(0));
     handleOfflineWriteSessionChange(null);
-    expect(queue.size).toBe(1);
+    expect(queue.size).toBe(3);
     expect(tableChangesAtRisk().length).toBeGreaterThan(0);
+
+    // Same account signs back in: unpersisted write is still preserved!
+    handleOfflineWriteSessionChange("account-a");
+    expect(queue.size).toBe(3);
 
     handleOfflineWriteSessionChange("account-b");
     expect(queue.size).toBe(0);
     expect(tableChangesAtRisk()).toEqual([]);
+
+    // Mid-request offline refusal transitions ALL later unsent writes together (calling queuedOffline and persisting them).
+    const persistedBoth: string[][] = [];
+    const queuedOffline = vi.fn();
+    const multiRules = {
+      ...host({
+        offline: false,
+        allowOfflineQueue: true,
+        persistOfflineWrites: (entries) => {
+          persistedBoth.push(entries.map((entry) => entry.key));
+        },
+      }),
+      queuedOffline,
+    };
+    const multiQueue = writeQueueFor("multi-scope");
+    const multiPage = multiQueue.page();
+    multiPage.sync(multiRules);
+    multiPage.open();
+    multiQueue.hydrateOfflineWrites([]);
+    const editId = multiQueue.enqueue(edit(row(1, 2), name, "MoveFirst"));
+    const createId = multiQueue.enqueue({
+      kind: "create",
+      record: null,
+      operationId: "create",
+      values: { name: { value: "QueuedBehind", under: name } },
+      label: "Created a record",
+    });
+    const offlineErr = Object.assign(new Error("Offline"), {
+      code: "operation_refused",
+      refusal: { code: "offline", message: "Offline" },
+    });
+    multiRules.calls[0]!.answer.reject(offlineErr);
+    await vi.waitFor(() => expect(queuedOffline).toHaveBeenCalledTimes(2));
+    expect(queuedOffline.mock.calls.map(([w]) => w.id)).toEqual([editId, createId]);
+    expect(persistedBoth.at(-1)).toHaveLength(2);
 
     // Closing the page during the final discard keeps the queue in tableChangesAtRisk until persistence settles.
     const flush = deferred<void>();

@@ -16,11 +16,8 @@ import {
 import { Overlay } from "./Overlay";
 import { atRiskOrphanedDraftIds, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { RecoveryList } from "./RecoveryList";
-import {
-  handleOfflineWriteSessionChange,
-  subscribeToTableChanges,
-  tableChangesAtRisk,
-} from "./transactionalWriteQueue";
+import { subscribeToTableChanges, tableChangesAtRisk } from "./transactionalWriteQueue";
+import { startOfflineWriteSessionSync } from "./offlineCollectionReplay";
 import {
   pausePendingSends,
   pendingSendsAtRisk,
@@ -480,13 +477,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   const liveDrafts = useMemo(() => allDrafts.filter((row) => !row.persisted), [allDrafts]);
   const warningOpen = closeWarning !== null;
   const [, refresh] = useReducer((count: number) => count + 1, 0);
-  useEffect(
-    () =>
-      bridge().onCloudSessionChanged?.((event) =>
-        handleOfflineWriteSessionChange(event.sessionKey),
-      ) ?? undefined,
-    [],
-  );
+  useEffect(() => startOfflineWriteSessionSync(), []);
   useEffect(() => {
     if (!warningOpen) return;
     appListeners.add(refresh);

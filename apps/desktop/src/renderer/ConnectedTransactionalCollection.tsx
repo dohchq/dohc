@@ -571,7 +571,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     [owner, datasetId, copy !== undefined, workspaceId, tableId],
   );
   const replayAbort = useRef<AbortController | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const controller = new AbortController();
     replayAbort.current = controller;
     return () => {

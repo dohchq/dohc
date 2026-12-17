@@ -1439,6 +1439,16 @@ export class WriteQueue {
     this.pump();
   }
 
+  private holdAllUnsentOffline(): void {
+    this.offlineHeld = true;
+    this.epochVerified = false;
+    for (const candidate of this.writes) {
+      if (candidate.state !== "queued" || candidate.request) continue;
+      candidate.offlineQueued = true;
+      for (const page of this.pages) page.host?.queuedOffline?.(candidate);
+    }
+    for (const page of this.pages) page.host?.describe();
+  }
   private fail(flight: Flight, write: QueuedWrite, cause: unknown): void {
     if (this.flight !== flight) return;
     this.flight = null;
@@ -1455,17 +1465,11 @@ export class WriteQueue {
     const offline = refused && isOfflineRefusal(cause);
     if (offline && !write.doubted) {
       if (rules.allowOfflineQueue) {
-        // The connection never opened, so the server ran nothing. Keep this write and later ones queued until reconnect.
+        // The connection never opened, so the server ran nothing. Keep this write and all later unsent ones queued until reconnect.
         write.request = undefined;
         write.sent = undefined;
         write.state = "queued";
-        write.offlineQueued = true;
-        this.offlineHeld = true;
-        this.epochVerified = false;
-        for (const page of this.pages) {
-          page.host?.queuedOffline?.(write);
-          page.host?.describe();
-        }
+        this.holdAllUnsentOffline();
       } else {
         // This computer refused the change, as the Collection's server is out of reach: nothing ran, and the changes after it would meet the same.
         this.outcome();
@@ -1510,9 +1514,7 @@ export class WriteQueue {
       // A try of this change before the refused one may have run, so it keeps its Try again; the changes after it wait or are refused.
       if (offline) {
         if (rules.allowOfflineQueue) {
-          this.offlineHeld = true;
-          this.epochVerified = false;
-          for (const page of this.pages) page.host?.describe();
+          this.holdAllUnsentOffline();
         } else {
           this.refuseUnsent(
             cause instanceof Error && cause.message ? cause.message : OFFLINE,
@@ -1802,6 +1804,15 @@ export function tableChangesAtRisk() {
 // sign-out / token rotation preserves unpersisted in-memory offline writes, while
 // signing in as another account (or signing in after starting signed out) clears them.
 let lastSignedInSessionKey: string | null = null;
+let sessionChangeObserved = false;
+/**
+ * Seeds the initial signed-in session key from cloudStatus at startup. Ignored
+ * once any live cloud session broadcast has arrived.
+ */
+export function seedOfflineWriteSessionKey(sessionKey: string | null): void {
+  if (sessionChangeObserved || lastSignedInSessionKey !== null || sessionKey === null) return;
+  lastSignedInSessionKey = sessionKey;
+}
 /**
  * Updates offline queue session isolation on cloud session broadcasts.
  * Signing out (`sessionKey === null`) keeps in-memory offline writes (including
@@ -1809,6 +1820,7 @@ let lastSignedInSessionKey: string | null = null;
  * loses them; signing in under a different session key clears all offline queues.
  */
 export function handleOfflineWriteSessionChange(sessionKey: string | null): void {
+  sessionChangeObserved = true;
   if (sessionKey === null) return;
   if (lastSignedInSessionKey === sessionKey) return;
   lastSignedInSessionKey = sessionKey;
@@ -1830,5 +1842,6 @@ onCollectionChangesResumed((workspaceId) => {
 export function resetWriteQueuesForTests(): void {
   queues.clear();
   lastSignedInSessionKey = null;
+  sessionChangeObserved = false;
   closeCollectionChangeShellsForTests();
 }
