@@ -25,6 +25,11 @@ import {
   Zap,
 } from "lucide-react";
 import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
+import {
+  DOCUMENT_SEARCH_MAX_LENGTH,
+  documentSearchText,
+  documentViewShape,
+} from "@dohc/workspace-contracts/document-views";
 import { onEditHistory } from "./editHistory";
 import { MoveInboxDialog } from "./MoveInboxDialog";
 import {
@@ -532,6 +537,8 @@ export function CollectionPage({
   const views = details?.schema.views ?? [];
   const activeView: ViewDefinition | null =
     views.find((view) => view.name === activeViewName) ?? views[0] ?? null;
+  // A Board without its grouping field shows as a table, as on the phone.
+  const viewShape = activeView ? documentViewShape(activeView, details?.schema.fields ?? []) : null;
 
   // One query per (schema arrival, view change). The first takes the records
   // read alongside the schema when its view asks for the same ones.
@@ -543,23 +550,18 @@ export function CollectionPage({
     () => (details ? filterFields(deriveColumns(details.schema, activeView?.visibleFields)) : []),
     [details, activeView],
   );
-  const searchField = searchable.find((field) => field.type === "text")?.name;
   const tools = useColumnTools(
     JSON.stringify([workspaceId, collectionPath, details?.objectId, activeViewKey]),
     searchable,
     false,
   );
   const criteria = state.query.filter;
-  const quickSearch = criteria?.field === searchField && criteria?.operator === "contains";
+  const searched = state.query.search;
   function filter(next?: CollectionQueryParams["filter"]) {
-    setSearch(
-      next && next.field === searchField && next.operator === "contains" ? String(next.value) : "",
-    );
     void store.setQuery({ filter: next });
   }
   useEffect(() => {
     if (criteria && !searchable.some((f) => f.name === criteria.field)) filter();
-    else if (criteria && !quickSearch) setSearch("");
   }, [searchable, criteria]);
   const detailsLoaded = details !== null;
   const activeViewRef = useRef(activeView);
@@ -570,6 +572,7 @@ export function CollectionPage({
     setSearch("");
     void store.setQuery({
       filter: undefined,
+      search: undefined,
       groupBy: view?.kind === "board" && view.groupBy ? view.groupBy : undefined,
       sort: view && view.sort.length > 0 ? view.sort : undefined,
       resolveRelations: true,
@@ -723,7 +726,8 @@ export function CollectionPage({
   // store ignores overlapping loadMore calls. The drain stops at
   // DRAIN_RECORD_LIMIT so a huge collection does not issue every page; the
   // capped view says how many records it shows.
-  const drainAllPages = activeView?.kind === "board" || activeView?.kind === "calendar";
+  const drainAllPages =
+    viewShape?.kind === "board" || (viewShape?.kind === "calendar" && viewShape.field !== null);
   useEffect(() => {
     if (
       !drainAllPages ||
@@ -1677,14 +1681,11 @@ export function CollectionPage({
       />
     ) : null;
 
-  const kind = activeView?.kind ?? "table";
+  const kind = viewShape?.kind ?? "table";
   const heldNote = kind === "table" ? undefined : cells.held();
-  const boardReady = kind === "board" && activeView?.groupBy && state.groups !== null;
+  const boardReady = kind === "board" && state.groups !== null;
   // A calendar uses its date field, or the first one when that is gone, no longer a date, or was never named, so adding a date field shows it.
-  const dateFields = schema.fields.filter((field) => field.type === "date");
-  const calendarReady =
-    kind === "calendar" &&
-    (dateFields.find((field) => field.name === activeView?.dateField) ?? dateFields[0])?.name;
+  const calendarReady = viewShape?.kind === "calendar" ? viewShape.field?.name : undefined;
 
   const newRecordOnDay = (day: string) => makeRecord(calendarReady || undefined, day);
   const recordDay =
@@ -1725,7 +1726,9 @@ export function CollectionPage({
           id: field.name,
           name: field.name,
         })),
-        dateFields: dateFields.map((field) => ({ id: field.name, name: field.name })),
+        dateFields: schema.fields.flatMap((field) =>
+          field.type === "date" ? [{ id: field.name, name: field.name }] : [],
+        ),
         onAddDateField: () => setFieldsOpen("date"),
         create: createView,
         rename: renameOpenView,
@@ -1738,7 +1741,7 @@ export function CollectionPage({
   const activeSorts = state.query.sort ?? [];
   const activeQuery = {
     items: [
-      ...(criteria && !quickSearch
+      ...(criteria
         ? [
             {
               id: "filter",
@@ -1759,7 +1762,7 @@ export function CollectionPage({
     ],
     onClearAll: () => {
       setSearch("");
-      void store.setQuery({ sort: [], filter: undefined });
+      void store.setQuery({ sort: [], filter: undefined, search: undefined });
     },
   };
 
@@ -2073,20 +2076,14 @@ export function CollectionPage({
       }}
       views={frameViews}
       activeQuery={activeQuery}
-      search={
-        searchField && (!criteria || quickSearch)
-          ? {
-              label: `Search ${searchField}`,
-              hint: `Search ${searchField} with matching capitalization`,
-              value: search,
-              onChange: setSearch,
-              onSubmit: (text = search) =>
-                filter(
-                  text ? { field: searchField, operator: "contains", value: text } : undefined,
-                ),
-            }
-          : undefined
-      }
+      search={{
+        label: "Search records",
+        hint: "Search names and text, link and option fields. Capitalization does not matter.",
+        value: search,
+        onChange: (text) => setSearch(text.slice(0, DOCUMENT_SEARCH_MAX_LENGTH)),
+        onSubmit: (text = search) =>
+          void store.setQuery({ search: documentSearchText(text) ? text.trim() : undefined }),
+      }}
       actions={[
         ...tools.actions,
         ...(undo && !readOnly
@@ -2306,12 +2303,12 @@ export function CollectionPage({
             changeMarks={tableChangeMarks}
             emptyText={
               unreadBody ??
-              (criteria
+              (criteria || searched
                 ? state.status === "loading"
                   ? "Looking for records…"
-                  : quickSearch
-                    ? "No matches. Check the capitalization or clear your search."
-                    : "No matching records. Change or remove the filter."
+                  : criteria
+                    ? "No matching records. Change or remove the filter."
+                    : "No records match your search."
                 : undefined)
             }
             acknowledgedWriteId={acknowledgedWriteId}

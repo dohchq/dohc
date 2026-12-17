@@ -12,6 +12,7 @@ use dohc_engine_domain::DEFAULT_COLLECTION_QUERY_LIMIT;
 use dohc_engine_domain::MAX_COLLECTION_FIELD_VALUE_DEPTH;
 use dohc_engine_domain::MAX_COLLECTION_HISTORY_LIMIT;
 use dohc_engine_domain::MAX_COLLECTION_QUERY_LIMIT;
+use dohc_engine_domain::MAX_COLLECTION_QUERY_SEARCH_CHARS;
 use dohc_engine_domain::MAX_COLLECTION_QUERY_SORTS;
 use dohc_engine_domain::collection_value_exceeds_depth;
 use dohc_engine_protocol::error::ErrorCode;
@@ -393,6 +394,8 @@ struct CollectionsQueryParams {
     #[serde(default)]
     group_by: Option<String>,
     #[serde(default)]
+    search: Option<String>,
+    #[serde(default)]
     resolve_relations: bool,
     #[serde(default = "default_collection_query_limit")]
     limit: usize,
@@ -568,6 +571,19 @@ impl EngineService {
                 "collection-query-sort-limit-exceeded",
             ));
         }
+        if let Some(chars) = params
+            .search
+            .as_ref()
+            .map(|search| search.chars().count())
+            .filter(|chars| *chars > MAX_COLLECTION_QUERY_SEARCH_CHARS)
+        {
+            return Err(WireError::new(
+                ErrorCode::InvalidParams,
+                format!(
+                    "collection-query-search-too-long: {chars} characters, limit {MAX_COLLECTION_QUERY_SEARCH_CHARS} characters"
+                ),
+            ));
+        }
         decode_collection_query_wire_numbers(&mut params)?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
@@ -581,6 +597,7 @@ impl EngineService {
                     filter: params.filter,
                     sort: params.sort,
                     group_by: params.group_by,
+                    search: params.search,
                     resolve_relations: params.resolve_relations,
                     limit: params.limit,
                     cursor: params.cursor,
