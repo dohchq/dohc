@@ -939,6 +939,7 @@ test("Postgres startup rejection cleans its created container and preserves star
     });
     assert.match(ownedName, /^dohc-verify-[a-f0-9-]+$/);
     assert.equal(calls.length, 2);
+    assert.equal(calls[0].args.at(-1), "public.ecr.aws/docker/library/postgres:17-alpine");
     assert.equal(calls[1].options.timeoutMs, 30_000);
     assert.match(calls[1].options.log, /postgres-stop\.log$/);
     assert.equal(containers.has(ownedName), cleanupFails);

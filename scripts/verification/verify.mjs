@@ -370,7 +370,8 @@ export async function postgres(
         "90s",
         "--health-start-interval",
         "1s",
-        "postgres:17-alpine",
+        // Pull the Docker Official Image from ECR so parallel workers don't share Docker Hub limits.
+        "public.ecr.aws/docker/library/postgres:17-alpine",
       ],
       { log: join(output, "postgres-start.log"), timeoutMs: 300_000 },
     );
