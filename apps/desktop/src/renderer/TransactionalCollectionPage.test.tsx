@@ -1808,7 +1808,7 @@ describe("what a change that did not save leaves for the person", () => {
     );
   });
 
-  it("lets owners edit, create, and delete offline, keeps custom actions disabled, and syncs on reconnect", async () => {
+  it("lets owners edit, create, delete, and discard offline, keeps custom actions disabled, and syncs on reconnect", async () => {
     const saved = vi.fn();
     const invoke = vi.fn(async (req: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
       if (req.operationId === read) return { result: twoRecords() };
@@ -1823,36 +1823,50 @@ describe("what a change that did not save leaves for the person", () => {
       onCustomAction,
       confirmDelete: async () => true,
       copy: { offline: true, savedAtMs: 1_700_000_000_000, host: "sync.example.test" },
-      offlineWrites: { writes: [], hostEpochMismatch: false },
+      offlineWrites: { writes: [], hostEpochMismatch: false, serverOnline: false },
       onSaveOfflineWrites: saved,
     });
     await screen.findByText("Alice");
     expect(screen.getByRole("status").textContent).toContain(
       "Offline — changes sync when sync.example.test is reachable",
     );
+    // Custom actions stay hidden offline.
+    expect(screen.queryByRole("button", { name: "Send reminder" })).toBeNull();
 
-    // Owner can edit a cell offline; nothing is sent yet.
+    // Owner can edit a cell offline; nothing is sent yet, and Discard is available on the queued edit.
     type("Name", "Alicia");
     expect(sent(invoke, edit)).toHaveLength(0);
     expect(mark("Name")).toBe("waiting");
     expect(screen.getByRole("status").textContent).toContain(
       "Offline — 1 change queued for sync.example.test",
     );
+    expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
     expect(saved).toHaveBeenCalled();
 
-    // Reconnect automatically drains the queued edit.
+    // Owner can queue a deletion offline from the record panel.
+    const record = openPanel();
+    fireEvent.click(within(record).getByRole("button", { name: "Record actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete record…" }));
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain(
+        "Offline — 2 changes queued for sync.example.test",
+      ),
+    );
+    // Discard the queued edit; the queued deletion remains.
+    fireEvent.click(screen.getAllByRole("button", { name: "Discard" })[0]!);
+    expect(screen.getByRole("status").textContent).toContain(
+      "Offline — 1 change queued for sync.example.test",
+    );
+
+    // Reconnect automatically drains the remaining queued deletion (and not the discarded edit).
     rerender(
       <TransactionalCollectionPage
         {...props}
         copy={{ offline: false, savedAtMs: 1_700_000_001_000, host: "sync.example.test" }}
       />,
     );
-    await waitFor(() => expect(sent(invoke, edit)).toHaveLength(1));
-    expect(sent(invoke, edit)[0]!.input).toEqual({
-      id: 1,
-      expectedVersion: 2,
-      values: { [name]: "Alicia" },
-    });
+    await waitFor(() => expect(sent(invoke, remove)).toHaveLength(1));
+    expect(sent(invoke, edit)).toHaveLength(0);
   });
 
   it("keeps signed-out and update-failed owner copies strictly read-only", async () => {

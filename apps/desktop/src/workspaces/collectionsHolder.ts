@@ -99,7 +99,7 @@ function collectionsRefusalMessage(refusal: CollectionsRefusal): string {
         sameName: refusal.sameName,
       });
     case "joined":
-      return "Turn sync back on in Settings › Sync to use this workspace's Collections, or open this workspace on the computer that keeps them.";
+      return "Turn sync back on in Settings › Sync and sharing to use this workspace's Collections, or open this workspace on the computer that keeps them.";
     case "unreadable":
       return refusal.words;
     case "missing":
@@ -458,6 +458,8 @@ export async function keepCollectionsHere(
   if (seen.kind === "holder" && elsewhere === null && seen.holder.storeId !== null) return true;
   const refuseElsewhere = (holder: CollectionsHolder) =>
     refused(elsewhereOf(holder.computer, here));
+  const missingElsewhereCopy = (holder: CollectionsHolder) =>
+    new Error(`This computer does not have ${holder.computer.label}'s copy of the Collections.`);
   let question: KeepQuestion | null = null;
   const joined = seen.kind === "absent" && (await joinedThroughServer(rootPath));
   if (joined && !(await collectionsStorePresent(rootPath))) throw refused({ kind: "joined" });
@@ -465,9 +467,7 @@ export async function keepCollectionsHere(
     if (elsewhere.storeId === null && (await collectionsStorePresent(rootPath)))
       throw refuseElsewhere(elsewhere);
     if (elsewhere.storeId !== null && (await steps.storeIdHere()) !== elsewhere.storeId)
-      throw new Error(
-        `This computer does not have ${elsewhere.computer.label}'s copy of the Collections.`,
-      );
+      throw missingElsewhereCopy(elsewhere);
     question = { kind: "earlier-installation", computer: elsewhere.computer };
   } else {
     const madeBy = await steps.madeBy();
@@ -484,10 +484,7 @@ export async function keepCollectionsHere(
         await replaceRecord(rootPath, workspaceId, seen, { computer: here, storeId: null });
         return true;
       }
-      if ((await steps.storeIdHere()) !== elsewhere.storeId)
-        throw new Error(
-          `This computer does not have ${elsewhere.computer.label}'s copy of the Collections.`,
-        );
+      if ((await steps.storeIdHere()) !== elsewhere.storeId) throw missingElsewhereCopy(elsewhere);
       await replaceRecord(rootPath, workspaceId, seen, {
         computer: here,
         storeId: elsewhere.storeId,

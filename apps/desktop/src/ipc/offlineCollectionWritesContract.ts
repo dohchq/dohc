@@ -62,7 +62,7 @@ export const PersistedOfflineWriteSchema = z
       })
       .strict()
       .nullable(),
-    name: z.string().max(500).optional(),
+    name: z.string().max(1050).optional(),
     operationId: z.string().min(1).max(200),
     values: z.record(
       z.string().min(1).max(200),
@@ -85,6 +85,7 @@ export const OfflineCollectionWritesReadResult = z
   .object({
     writes: z.array(PersistedOfflineWriteSchema).max(MAX_OFFLINE_WRITES_PER_TABLE),
     hostEpochMismatch: z.boolean(),
+    serverOnline: z.boolean(),
   })
   .strict();
 

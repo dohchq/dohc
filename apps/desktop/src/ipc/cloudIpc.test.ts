@@ -282,6 +282,7 @@ async function harness() {
     steps.push("open");
     await options.afterActivityOpen();
   });
+  const confirmAccountSwitch = vi.fn(async () => true);
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   registerCloudIpcHandlers<string, Event, Operation>({
     registerHandler: (channel, handler) => {
@@ -351,6 +352,7 @@ async function harness() {
     sendCollectionsUp: sendUp,
     sendCollectionsUpLater: sendUpLater,
     usableRoot: roots.usableRoot,
+    confirmAccountSwitch,
     confirmNewWorkspaceFolder: confirmFolder,
     readdir,
     mkdir,
@@ -389,6 +391,7 @@ async function harness() {
     stopOperation,
     preparePause,
     openActivity,
+    confirmAccountSwitch,
     downloadKeyEnvelope,
     uploadKeyEnvelope,
     joinPayload,
@@ -715,4 +718,15 @@ it("keeps resume pinned to the original paused owner", async () => {
     "account that synced",
   );
   expect(h.claim).not.toHaveBeenCalled();
+});
+
+it("cancels account sign-in and logs out when the user declines discarding queued offline Collection changes", async () => {
+  const h = await harness();
+  h.login.poll.mockResolvedValue({ status: "complete" });
+  h.confirmAccountSwitch.mockResolvedValueOnce(false);
+  await expect(h.invoke(CHANNELS.cloudLoginPoll)).rejects.toThrow(
+    "queued offline Collection changes were kept",
+  );
+  expect(h.login.logout).toHaveBeenCalledOnce();
+  expect(h.stop).not.toHaveBeenCalled();
 });

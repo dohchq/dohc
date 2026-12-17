@@ -6,6 +6,7 @@ import type { TransactionalField } from "./transactionalCollectionModel";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import {
+  clearOfflineWriteQueues,
   hasWriteQueueForTests,
   NOT_CONFIRMED,
   resetWriteQueuesForTests,
@@ -70,8 +71,10 @@ type Rules = Partial<
     | "offline"
     | "allowOfflineQueue"
     | "signedOut"
+    | "updateFailed"
     | "offlineHost"
     | "persistOfflineWrites"
+    | "verifyOfflineReplay"
   >
 >;
 function host(overrides: Rules = {}) {
@@ -955,5 +958,115 @@ describe("owner offline write queue", () => {
     queue.discardQueued(id);
     expect(queue.size).toBe(0);
     expect(page.statuses.get("1", "name")).toBeUndefined();
+  });
+
+  it("keeps offline writes persisted while sending, skips persistence on ordinary online edits, and verifies hostEpoch before live reconnect replay", async () => {
+    const saved: string[][] = [];
+    const onlineRules = host({
+      offline: false,
+      allowOfflineQueue: true,
+      persistOfflineWrites: (entries) => {
+        saved.push(entries.map((entry) => entry.key));
+      },
+    });
+    const { queue, page } = open(onlineRules);
+    queue.hydrateOfflineWrites([]);
+
+    // Ordinary online edit triggers zero offline persistence writes.
+    queue.enqueue(edit(row(1, 2), name, "Online"));
+    onlineRules.calls[0]!.answer.resolve({ result: { id: 1, version: 3 } });
+    await vi.waitFor(() => expect(queue.size).toBe(0));
+    expect(saved).toHaveLength(0);
+
+    // Go offline and enqueue a write; it persists immediately and stays persisted while sending on reconnect.
+    let mismatch = false;
+    const verifyOfflineReplay = vi.fn(async () => ({
+      hostEpochMismatch: mismatch,
+      serverOnline: true,
+    }));
+    page.sync({ ...onlineRules, offline: true, verifyOfflineReplay });
+    queue.enqueue(edit(row(1, 3), name, "Offline1"));
+    expect(saved.at(-1)).toHaveLength(1);
+
+    page.sync({ ...onlineRules, offline: false, verifyOfflineReplay });
+    await vi.waitFor(() => expect(onlineRules.calls).toHaveLength(2));
+    // Still persisted while in flight (state === "sending")!
+    expect(saved.at(-1)).toHaveLength(1);
+    onlineRules.calls[1]!.answer.resolve({ result: { id: 1, version: 4 } });
+    await vi.waitFor(() => expect(queue.size).toBe(0));
+    expect(saved.at(-1)).toEqual([]);
+
+    // Live reconnect with hostEpochMismatch refuses replay without sending to reset server.
+    mismatch = true;
+    page.sync({ ...onlineRules, offline: true, verifyOfflineReplay });
+    queue.enqueue(edit(row(1, 4), name, "OfflineReset"));
+    page.sync({ ...onlineRules, offline: false, verifyOfflineReplay });
+    await vi.waitFor(() => expect(queue.size).toBe(0));
+    expect(onlineRules.calls).toHaveLength(2);
+    expect(page.statuses.get("1", "name")).toMatchObject({
+      state: "refused",
+      value: "OfflineReset",
+      reason:
+        "The Collection's server copy was reset while you were offline. Check the records before saving again.",
+    });
+  });
+
+  it("holds writes on updateFailed, persists signed-out partial discards, reports save errors, and clears on session switch", async () => {
+    const saved: string[][] = [];
+    let failSave = false;
+    const rules = host({
+      offline: true,
+      allowOfflineQueue: true,
+      offlineHost: "relay.test",
+      persistOfflineWrites: async (entries) => {
+        if (failSave) throw new Error("Disk full");
+        saved.push(entries.map((entry) => entry.key));
+      },
+    });
+    const { queue, page } = open(rules);
+    queue.hydrateOfflineWrites([]);
+
+    const first = queue.enqueue({
+      kind: "delete",
+      record: row(1, 2),
+      operationId: "delete",
+      label: "Deleted the record",
+    });
+    queue.enqueue({
+      kind: "delete",
+      record: row(2, 4),
+      operationId: "delete",
+      label: "Deleted the record",
+    });
+    await vi.waitFor(() => expect(saved.at(-1)).toHaveLength(2));
+
+    // updateFailed holds existing queued writes without dropping them.
+    page.sync({ ...rules, offline: true, updateFailed: true });
+    expect(queue.size).toBe(2);
+
+    // Partial discard while signed out persists the remaining entry.
+    page.sync({ ...rules, offline: true, signedOut: true, updateFailed: false });
+    queue.discardQueued(first);
+    await vi.waitFor(() => expect(saved.at(-1)).toHaveLength(1));
+
+    // Save failure is reported via onError instead of swallowed.
+    failSave = true;
+    page.sync({ ...rules, offline: true, signedOut: false });
+    queue.enqueue(edit(row(3, 1), name, "FailSave"));
+    await vi.waitFor(() =>
+      expect(rules.onError).toHaveBeenCalledWith(
+        "Disk full",
+        expect.any(Error),
+        null,
+        expect.any(String),
+      ),
+    );
+    // Unpersisted delete/edit stays atRisk.
+    expect(queue.atRisk().length).toBeGreaterThan(0);
+
+    // Cloud session switch clears all in-memory offline writes.
+    clearOfflineWriteQueues();
+    expect(queue.size).toBe(0);
+    expect(queue.atRisk()).toEqual([]);
   });
 });

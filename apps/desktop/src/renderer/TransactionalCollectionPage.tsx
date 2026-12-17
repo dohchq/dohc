@@ -207,6 +207,10 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   offlineWrites?: OfflineCollectionWritesRead;
   /** Saves unsent offline changes to the owner's copy folder. */
   onSaveOfflineWrites?(writes: readonly PersistedOfflineWrite[]): Promise<void> | void;
+  /** Verifies server reachability and hostEpoch before replaying offline-queued writes. */
+  onVerifyOfflineReplay?(): Promise<
+    Pick<OfflineCollectionWritesRead, "hostEpochMismatch" | "serverOnline">
+  >;
   /** Who approved the rules the Collection runs, beside the copy's status. */
   rulesStatus?: ReactNode;
   /** What the Owner can do about those rules, above the records. */
@@ -658,9 +662,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const offline = props.copy?.offline ?? false;
   const savedPages =
     props.copy !== undefined && "coverage" in props.copy && props.copy.coverage === "saved-pages";
-  const allowOfflineQueue =
-    props.owner === true && props.copy !== undefined && !props.copy.updateFailed && !savedPages;
-  const canQueueOffline = offline && allowOfflineQueue && !props.copy?.signedOut;
+  const allowOfflineQueue = props.owner === true && props.copy !== undefined && !savedPages;
+  const canQueueOffline =
+    offline && allowOfflineQueue && !props.copy?.signedOut && !props.copy?.updateFailed;
   const readOnlyOffline = offline && !canQueueOffline;
   const table = dataset.tables.find((table) => table.tableId === tableId);
   const operations = dataset.operations.filter(
@@ -976,8 +980,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       offline,
       allowOfflineQueue,
       signedOut: props.copy?.signedOut ?? false,
+      updateFailed: props.copy?.updateFailed ?? false,
       offlineHost: props.copy?.host,
       persistOfflineWrites: props.onSaveOfflineWrites,
+      verifyOfflineReplay: props.onVerifyOfflineReplay,
       invoke,
       onError,
       onSettled: props.onSettled,
@@ -2732,7 +2738,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     .attention()
     .filter((item) =>
       item.kind === "unconfirmed" || item.kind === "waiting"
-        ? item.write.id !== awaiting && !cellShows(item.write, item.kind)
+        ? item.write.id !== awaiting &&
+          ((item.kind === "waiting" && item.discardable) || !cellShows(item.write, item.kind))
         : item.kind !== "held" ||
           !(inCell(item.recordKey, item.fieldId) && editableIds.includes(item.fieldId)),
     );

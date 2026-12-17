@@ -266,7 +266,7 @@ describe("keeping the Collections on this computer", () => {
     expect(refused.refusal).toEqual({ kind: "joined" });
     expect(refused.code).toBe("collections-joined");
     expect(refused.message).toBe(
-      "Turn sync back on in Settings › Sync to use this workspace's Collections, or open this workspace on the computer that keeps them.",
+      "Turn sync back on in Settings › Sync and sharing to use this workspace's Collections, or open this workspace on the computer that keeps them.",
     );
     expect(kept.confirm).not.toHaveBeenCalled();
     expect(await exists(recordPath()), "nothing kept").toBe(false);

@@ -44,6 +44,7 @@ export const datasetOperations = {
     payload: WorkspaceIdPayload.extend({
       datasetId: z.string().uuid(),
       tableId: z.string().min(1).max(200),
+      verifyServer: z.boolean().optional(),
     }).strict(),
     result: OfflineCollectionWritesReadResult,
     guard: "active-workspace",

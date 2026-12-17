@@ -64,6 +64,7 @@ import {
 import type { MigrationDataPreviewProps } from "./CollectionMigrationDataPreview";
 import { DatasetTransferDialog } from "./DatasetTransferDialog";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
+import { clearOfflineWriteQueues } from "./transactionalWriteQueue";
 import { pastedRecords, type CsvTable } from "./datasetCsv";
 import { CollectionHistoryPanel } from "./CollectionHistoryPanel";
 import { useCollectionHistoryUndo } from "./useCollectionHistoryUndo";
@@ -518,15 +519,39 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     void rereadApproval();
   }, [dataset, rereadApproval]);
   const approvalRead = approval.value;
+  const [sessionGen, setSessionGen] = useState(0);
+  const offlineWritesIdentity = `collection-offline-read:${datasetPath}:${tableId}`;
   const offlineWrites = useWorkspaceQuery(useWorkspaceSession(), {
-    key: `${datasetId}\0${tableId}\0${owner && copy !== undefined ? "owner" : "none"}`,
+    key: `${datasetId}\0${tableId}\0${owner && copy !== undefined ? "owner" : "none"}\0${sessionGen}`,
     load: async (): Promise<OfflineCollectionWritesRead | null> => {
       if (!owner || !datasetId || copy === undefined) return null;
       const read = bridge().readOfflineCollectionWrites;
       if (!read) return null;
-      return read({ workspaceId, datasetId, tableId }).catch(() => null);
+      return read({ workspaceId, datasetId, tableId });
     },
   });
+  const retryOfflineWrites = offlineWrites.retry;
+  useEffect(() => {
+    if (offlineWrites.error) {
+      onError(
+        "dohc could not read queued offline Collection changes.",
+        offlineWrites.error,
+        () => {
+          void retryOfflineWrites();
+        },
+        offlineWritesIdentity,
+      );
+    } else if (offlineWrites.value !== undefined) {
+      onSettled?.(offlineWritesIdentity);
+    }
+  }, [
+    offlineWrites.error,
+    offlineWrites.value,
+    onError,
+    onSettled,
+    offlineWritesIdentity,
+    retryOfflineWrites,
+  ]);
   const saveOfflineWrites = useMemo(
     () =>
       owner && datasetId && copy !== undefined
@@ -543,6 +568,64 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             })
         : undefined,
     [owner, datasetId, copy !== undefined, workspaceId, tableId],
+  );
+  const verifyWaiters = useRef<
+    Array<(result: Pick<OfflineCollectionWritesRead, "hostEpochMismatch" | "serverOnline">) => void>
+  >([]);
+  const offlineVerify = useWorkspaceQuery(useWorkspaceSession(), {
+    key: `${datasetId}\0${tableId}\0verify\0${sessionGen}`,
+    manual: true,
+    load: async (): Promise<
+      Pick<OfflineCollectionWritesRead, "hostEpochMismatch" | "serverOnline">
+    > => {
+      const read = bridge().readOfflineCollectionWrites;
+      if (!read) return { hostEpochMismatch: false, serverOnline: true };
+      return read({ workspaceId, datasetId, tableId, verifyServer: true });
+    },
+  });
+  useEffect(() => {
+    if (offlineVerify.pending || verifyWaiters.current.length === 0) return;
+    const waiters = verifyWaiters.current.splice(0);
+    const result = offlineVerify.value ?? { hostEpochMismatch: false, serverOnline: false };
+    for (const resolve of waiters) resolve(result);
+  }, [offlineVerify.pending, offlineVerify.value, offlineVerify.error]);
+  useEffect(
+    () => () => {
+      for (const resolve of verifyWaiters.current.splice(0))
+        resolve({ hostEpochMismatch: false, serverOnline: false });
+    },
+    [datasetId, tableId, sessionGen],
+  );
+  const retryOfflineVerify = offlineVerify.retry;
+  const verifyOfflineReplay = useMemo(
+    () =>
+      owner && datasetId && copy !== undefined
+        ? () =>
+            new Promise<Pick<OfflineCollectionWritesRead, "hostEpochMismatch" | "serverOnline">>(
+              (resolve) => {
+                let settled = false;
+                const finish = (
+                  result: Pick<OfflineCollectionWritesRead, "hostEpochMismatch" | "serverOnline">,
+                ) => {
+                  if (settled) return;
+                  settled = true;
+                  resolve(result);
+                };
+                verifyWaiters.current.push(finish);
+                void retryOfflineVerify().finally(() => {
+                  // If retry returned early (e.g. retired/aborted) without publishing, never hang.
+                  queueMicrotask(() => {
+                    const idx = verifyWaiters.current.indexOf(finish);
+                    if (idx >= 0) {
+                      verifyWaiters.current.splice(idx, 1);
+                      finish({ hostEpochMismatch: false, serverOnline: false });
+                    }
+                  });
+                });
+              },
+            )
+        : undefined,
+    [owner, datasetId, copy !== undefined, retryOfflineVerify],
   );
   useEffect(() => {
     if (approvalRead && !approvalRead.needsOwnerConfirmation) onSettled?.(approvalIdentity);
@@ -603,6 +686,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   signedOutCopy.current = copy?.signedOut === true;
   useEffect(() => {
     const stop = bridge().onCloudSessionChanged(({ phase }) => {
+      clearOfflineWriteQueues();
+      setSessionGen((value) => value + 1);
       request.current++;
       sessionChanging.current = phase === "changing";
       if (sessionChanging.current) setTransferringCsv(false);
@@ -1079,6 +1164,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           copy={copy}
           offlineWrites={offlineWrites.value ?? undefined}
           onSaveOfflineWrites={saveOfflineWrites}
+          onVerifyOfflineReplay={verifyOfflineReplay}
           rulesStatus={
             shownApproval?.approvedBy?.role === "admin" ? (
               <CollectionApprovedBy approvedBy={shownApproval.approvedBy} />

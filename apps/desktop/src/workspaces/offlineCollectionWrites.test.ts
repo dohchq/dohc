@@ -7,7 +7,10 @@ import {
   MAX_OFFLINE_WRITES_PER_TABLE,
   type PersistedOfflineWrite,
 } from "../ipc/offlineCollectionWritesContract";
-import { createOfflineCollectionWriteStore } from "./offlineCollectionWrites";
+import {
+  countPendingOfflineWritesInFolder,
+  createOfflineCollectionWriteStore,
+} from "./offlineCollectionWrites";
 
 const field = {
   fieldId: "name",
@@ -149,5 +152,26 @@ describe("offlineCollectionWrites", () => {
     await expect(store.save("table-1", [huge], signal)).rejects.toThrow(
       `maximum ${MAX_OFFLINE_WRITES_BYTES} bytes`,
     );
+  });
+
+  it("supports signed-out subset-only discards and counts pending writes in a folder", async () => {
+    const store = createOfflineCollectionWriteStore({
+      directory: dir,
+      binding: "owner-binding-1",
+      hostEpoch: () => "epoch-1",
+      authorize: () => {},
+    });
+    const first = write("55555555-5555-4555-8555-555555555555", "One");
+    const second = write("66666666-6666-4666-8666-666666666666", "Two");
+    await store.save("table-1", [first, second], signal);
+    expect(await countPendingOfflineWritesInFolder(dir)).toBe(2);
+
+    await store.save("table-1", [second], signal, { allowSubsetOnly: true });
+    expect(await countPendingOfflineWritesInFolder(dir)).toBe(1);
+
+    const extra = write("77777777-7777-4777-8777-777777777777", "Three");
+    await expect(
+      store.save("table-1", [second, extra], signal, { allowSubsetOnly: true }),
+    ).rejects.toThrow("Sign in to your server before adding offline Collection changes.");
   });
 });

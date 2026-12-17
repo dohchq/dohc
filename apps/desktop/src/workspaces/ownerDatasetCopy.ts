@@ -659,13 +659,37 @@ export async function createOwnerDatasetCopy(
     isReady(input: { revision: number; revisionSha256: string; signal: AbortSignal }) {
       return ready(input, 0) !== null;
     },
-    readOfflineWrites: (tableId: string, signal: AbortSignal) =>
-      offlineWrites.read(tableId, signal),
+    async readOfflineWrites(
+      tableId: string,
+      signal: AbortSignal,
+      readOptions?: { verifyServer?: boolean },
+    ) {
+      authorize(signal);
+      let serverOnline = reachable === true && !signedOut && !notUpdated();
+      if (readOptions?.verifyServer && !signedOut && !notUpdated()) {
+        const wait = updating ?? (reachable !== true ? update() : null);
+        if (wait) {
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => reject(signal.reason);
+            signal.addEventListener("abort", onAbort, { once: true });
+            void wait.finally(() => {
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            });
+          });
+        }
+        authorize(signal);
+        serverOnline = reachable === true && !signedOut && !notUpdated();
+      }
+      const stored = await offlineWrites.read(tableId, signal);
+      return { ...stored, serverOnline };
+    },
     saveOfflineWrites: (
       tableId: string,
       entries: readonly PersistedOfflineWrite[],
       signal: AbortSignal,
-    ) => offlineWrites.save(tableId, entries, signal),
+      saveOptions?: { allowSubsetOnly?: boolean },
+    ) => offlineWrites.save(tableId, entries, signal, saveOptions),
     close: async () => {
       closing = true;
       clearTimeout(retry);

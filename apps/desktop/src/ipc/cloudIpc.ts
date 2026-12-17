@@ -134,6 +134,7 @@ export function registerCloudIpcHandlers<
   /** Sends, in the background, the Collections this computer still keeps once the workspace syncs. */
   sendCollectionsUpLater(workspace: RegistryEntry): void;
   usableRoot(rootPath: string): string;
+  confirmAccountSwitch?(credentials: CloudCredentials, event: Event): Promise<boolean>;
   confirmNewWorkspaceFolder?(rootPath: string, event: Event): Promise<boolean>;
   readdir(rootPath: string): Promise<string[]>;
   mkdir(rootPath: string, options: { recursive: true }): Promise<unknown>;
@@ -183,6 +184,7 @@ export function registerCloudIpcHandlers<
     sendCollectionsUp,
     sendCollectionsUpLater,
     usableRoot,
+    confirmAccountSwitch,
     confirmNewWorkspaceFolder,
     readdir,
     mkdir,
@@ -210,7 +212,17 @@ export function registerCloudIpcHandlers<
       // cleared: the immediate broadcast says where the session is going, so
       // a same-account rotation carries the same key and mounted views keep
       // their rows instead of reading a signed-out interim as a switch.
-      const incomingKey = chatShareSessionKey(await cloudLogin().credentials());
+      const incomingCredentials = await cloudLogin().credentials();
+      if (incomingCredentials && confirmAccountSwitch) {
+        const proceed = await confirmAccountSwitch(incomingCredentials, event);
+        if (!proceed) {
+          await cloudLogin().logout();
+          throw new Error(
+            "Sign-in cancelled so your queued offline Collection changes were kept. Sign back in with the previous account to sync them.",
+          );
+        }
+      }
+      const incomingKey = chatShareSessionKey(incomingCredentials);
       // A completed login can rotate the bearer token without changing the
       // server or user id. Rebuild every relay-bound engine from the new
       // credential snapshot instead of letting an existing engine keep the

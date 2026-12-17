@@ -7,7 +7,6 @@ import {
   MAX_OFFLINE_WRITES_BYTES,
   MAX_OFFLINE_WRITES_PER_TABLE,
   PersistedOfflineWriteSchema,
-  type OfflineCollectionWritesRead,
   type PersistedOfflineWrite,
 } from "../ipc/offlineCollectionWritesContract";
 
@@ -30,6 +29,25 @@ const StoredFileSchema = z
 
 type StoredFile = z.infer<typeof StoredFileSchema>;
 
+async function parseOfflineWritesFile(filePath: string): Promise<StoredFile | null> {
+  const read = await readOwnedFile(filePath, MAX_OFFLINE_WRITES_BYTES);
+  if (read.status !== "read") return null;
+  try {
+    return StoredFileSchema.parse(JSON.parse(read.content));
+  } catch {
+    return null;
+  }
+}
+
+/** Counts valid queued offline Collection writes stored inside one copy directory. */
+export async function countPendingOfflineWritesInFolder(directory: string): Promise<number> {
+  const stored = await parseOfflineWritesFile(join(directory, OFFLINE_WRITES_FILE));
+  if (!stored) return 0;
+  let total = 0;
+  for (const table of Object.values(stored.tables)) total += table.writes.length;
+  return total;
+}
+
 /**
  * Owner-bound durable store for unsent offline Collection writes, stored inside
  * the owner's dataset copy folder so different-account sign-in and copy
@@ -50,18 +68,15 @@ export function createOfflineCollectionWriteStore(options: {
   };
 
   async function readStored(): Promise<StoredFile | null> {
-    const read = await readOwnedFile(filePath, MAX_OFFLINE_WRITES_BYTES);
-    if (read.status !== "read") return null;
-    try {
-      const parsed = StoredFileSchema.parse(JSON.parse(read.content));
-      return parsed.binding === options.binding ? parsed : null;
-    } catch {
-      return null;
-    }
+    const parsed = await parseOfflineWritesFile(filePath);
+    return parsed?.binding === options.binding ? parsed : null;
   }
 
   return {
-    read(tableId: string, signal: AbortSignal): Promise<OfflineCollectionWritesRead> {
+    read(
+      tableId: string,
+      signal: AbortSignal,
+    ): Promise<{ writes: PersistedOfflineWrite[]; hostEpochMismatch: boolean }> {
       return enqueue(async () => {
         options.authorize(signal);
         const stored = await readStored();
@@ -83,6 +98,7 @@ export function createOfflineCollectionWriteStore(options: {
       tableId: string,
       writes: readonly PersistedOfflineWrite[],
       signal: AbortSignal,
+      saveOptions?: { allowSubsetOnly?: boolean },
     ): Promise<void> {
       return enqueue(async () => {
         options.authorize(signal);
@@ -92,6 +108,18 @@ export function createOfflineCollectionWriteStore(options: {
           );
         }
         const existing = await readStored();
+        options.authorize(signal);
+        if (saveOptions?.allowSubsetOnly) {
+          const prior = new Map(
+            (existing?.tables[tableId]?.writes ?? []).map((entry) => [
+              entry.key,
+              JSON.stringify(entry),
+            ]),
+          );
+          if (writes.some((entry) => prior.get(entry.key) !== JSON.stringify(entry))) {
+            throw new Error("Sign in to your server before adding offline Collection changes.");
+          }
+        }
         const tables: Record<string, z.infer<typeof StoredTableSchema>> = {
           ...existing?.tables,
         };
@@ -102,6 +130,7 @@ export function createOfflineCollectionWriteStore(options: {
             writes: [...writes],
           };
         if (Object.keys(tables).length === 0) {
+          options.authorize(signal);
           await rm(filePath, { force: true });
           return;
         }
@@ -117,30 +146,25 @@ export function createOfflineCollectionWriteStore(options: {
             `Offline queue storage limit exceeded: maximum ${MAX_OFFLINE_WRITES_BYTES} bytes (got ${bytes} bytes).`,
           );
         }
-        let temporary: string | undefined;
-        try {
-          await atomicReplaceFile(
-            filePath,
-            async (path) => {
-              temporary = path;
-              const file = await open(path, "wx", 0o600);
-              try {
-                await file.writeFile(serialized, "utf8");
-                await file.sync();
-              } finally {
-                await file.close();
-              }
+        await atomicReplaceFile(
+          filePath,
+          async (path) => {
+            const file = await open(path, "wx", 0o600);
+            try {
+              await file.writeFile(serialized, "utf8");
+              await file.sync();
+            } finally {
+              await file.close();
+            }
+          },
+          {
+            syncDirectory: true,
+            rename: async (source, target) => {
+              options.authorize(signal);
+              await rename(source, target);
             },
-            {
-              rename: async (source, target) => {
-                options.authorize(signal);
-                await rename(source, target);
-              },
-            },
-          );
-        } finally {
-          if (temporary) await rm(temporary, { force: true });
-        }
+          },
+        );
       });
     },
 

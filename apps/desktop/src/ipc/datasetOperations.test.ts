@@ -25,7 +25,11 @@ function fixture() {
     }),
   } satisfies OperationBoundary<{ sender: string }, never>;
   const keep = vi.fn(async () => ({ kept: true }));
-  const readOfflineCollectionWrites = vi.fn(async () => ({ writes: [], hostEpochMismatch: false }));
+  const readOfflineCollectionWrites = vi.fn(async () => ({
+    writes: [],
+    hostEpochMismatch: false,
+    serverOnline: false,
+  }));
   const saveOfflineCollectionWrites = vi.fn(async () => undefined);
   registerOperations(boundary, datasetOperations, {
     dataset: handler,
