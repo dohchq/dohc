@@ -924,10 +924,10 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
   }
 });
 
-// Mention and reply Notices in a joined workspace. A member mentions the
-// owner in a Group thread, and the owner's Notice opens that message. The
-// owner replies in the thread, and the member's Notice opens the reply in
-// the joined workspace. Each row reads once opened.
+// Mention and reply Notices in a joined workspace. The member's agent
+// mentions the owner in a Group thread, and the owner's Notice on the canvas
+// opens that message in Earlier chats. The owner replies in the thread, and
+// the reply's Notice reaches the member. The row reads once opened.
 test("@two-client a member mentions the owner, the owner replies, and each Notice opens the message", async () => {
   test.setTimeout(600_000);
   const ownerTemp = await createTempWorkspace();
@@ -941,36 +941,30 @@ test("@two-client a member mentions the owner, the owner replies, and each Notic
   // The test relay names each account by its id, so a handle is the id.
   const mention = `@${OWNER.user} can you check the budget?`;
   const reply = "The budget is fine. Book the hall.";
-
-  // Opens Notices, finds the row, takes light and dark pictures of it, and
-  // opens it at the message. The panel closes with its toggle: Escape would
-  // reach the open thread and take it back to the Group.
-  const openNotice = async (page: Page, title: string, name: string, message: string) => {
-    const center = page.getByTestId("notice-center");
-    const row = center.locator('li[data-testid^="sent-notice-"]').filter({ hasText: title });
-    await expect(async () => {
-      if (!(await center.isVisible())) await page.getByTestId("notice-center-toggle").click();
-      await expect(row).toBeVisible({ timeout: 5_000 });
-    }).toPass({ timeout: 120_000, intervals: [2_000] });
-    for (const theme of ["Light", "Dark"] as const) {
-      await setTheme(page, theme);
-      await page.getByTestId("notice-center-toggle").click();
-      await expect(row).toBeVisible();
-      await page.screenshot({ path: shot(`${name}-${theme.toLowerCase()}`) });
-      await page.keyboard.press("Escape");
-    }
-    await page.getByTestId("notice-center-toggle").click();
-    await row.click();
-    await expect(center).toHaveCount(0);
-    await expect(page.getByTestId("chats-message-body").filter({ hasText: message })).toBeVisible({
-      timeout: 30_000,
-    });
-    // Opened, it reads: the row stays, with no unread mark.
-    await page.getByTestId("notice-center-toggle").click();
-    await expect(row).toBeVisible();
-    await expect(row.getByTestId(/-unread$/u)).toHaveCount(0);
-    await page.getByTestId("notice-center-toggle").click();
-    await expect(center).toHaveCount(0);
+  // A refused call reads as nothing, so only a real answer can pass.
+  const read = (where: { homeDir: string; rootPath: string }, args: string[]) =>
+    runDohcCli(where, args).then(
+      (run) => run.stdout,
+      () => "",
+    );
+  type Threads = { threads: { id: string; title: string }[] };
+  const fundraiser = async (where: { homeDir: string; rootPath: string }) => {
+    const listed = await read(where, ["--json", "chat", "threads", "Events"]);
+    return listed
+      ? ((JSON.parse(listed) as Threads).threads.find((entry) => entry.title.includes("Fundraiser"))
+          ?.id ?? "")
+      : "";
+  };
+  type Notice = {
+    title: string;
+    body: string;
+    sender: { kind: string; label: string } | null;
+    read: boolean;
+    opens: { to: string; thread?: string; message?: string } | null;
+  };
+  const notices = async (where: { homeDir: string; rootPath: string }) => {
+    const listed = await read(where, ["--json", "notices", "list"]);
+    return listed ? (JSON.parse(listed) as { notices: Notice[] }).notices : [];
   };
 
   try {
@@ -998,17 +992,9 @@ test("@two-client a member mentions the owner, the owner replies, and each Notic
     await page.emulateMedia({ reducedMotion: "reduce" });
 
     // --- The owner's Group, a first post, and Sam at Comment ----------------
-    await openChatsView(page);
-    await page.getByTestId("chats-new-channel").click();
-    await page.getByTestId("chats-new-channel-name").fill("Events");
-    await page.getByTestId("chats-new-channel-submit").click();
-    await expect(page.getByTestId("chats-channel-title")).toHaveText("Events");
-    await page.getByTestId("chats-new-thread-composer").fill("Fundraiser: who checks the budget?");
-    await page.getByTestId("chats-new-thread-composer").press("Enter");
-    await expect(page.getByTestId("chats-message-body")).toContainText(
-      "Fundraiser: who checks the budget?",
-    );
-    await page.getByTestId("chats-thread-back").click();
+    await waitForCliEndpoint(ownerTemp.homeDir);
+    await runDohcCli(ownerTemp, ["chat", "create-group", "Events"]);
+    await runDohcCli(ownerTemp, ["chat", "post", "Events", "Fundraiser: who checks the budget?"]);
     const invited = await relayJson(
       relay.baseUrl,
       OWNER.token,
@@ -1021,50 +1007,68 @@ test("@two-client a member mentions the owner, the owner replies, and each Notic
     expect(invited.status, invited.body).toBe(200);
     const workspaceName = (await membersView(relay, OWNER.token, workspaceId)).workspaceName;
 
-    // --- Sam mentions the owner in the thread -------------------------------
+    // --- Sam's agent mentions the owner in the thread -----------------------
     member = await openMembership(relay, memberTemp, MEMBER, workspaceName, syncEnv);
     const mine = member.page;
-    const samPanel = await openChatsView(mine);
-    const samGroup = samPanel.getByTestId("chats-channel").filter({ hasText: "Events" });
-    await expect(samGroup).toBeVisible({ timeout: 60_000 });
-    await samGroup.click();
-    const thread = (where: Page) =>
-      where.getByTestId("chats-thread").filter({ hasText: "Fundraiser: who checks the budget?" });
-    await expect(thread(mine)).toBeVisible({ timeout: 60_000 });
-    await thread(mine).click();
-    await mine.getByTestId("chats-composer").fill(mention);
-    await mine.getByTestId("chats-composer").press("Enter");
-    await expect(
-      mine.getByTestId("chats-message-body").filter({ hasText: "can you check the budget?" }),
-    ).toBeVisible();
-    // Away from the thread, so the reply's Notice is not read on arrival.
-    await mine.getByTestId("chats-thread-back").click();
-    await openExplorerView(mine);
+    await expect(mine.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
+      timeout: 120_000,
+    });
+    await waitForCliEndpoint(memberTemp.homeDir);
+    const samCli = { homeDir: memberTemp.homeDir, rootPath: await joinedRoot(memberTemp) };
+    await expect.poll(() => fundraiser(samCli), { timeout: 60_000 }).not.toBe("");
+    await runDohcCli(samCli, ["chat", "reply", await fundraiser(samCli), mention]);
 
-    // --- The owner's Notice opens Sam's message in the owned workspace ------
-    await openExplorerView(page);
-    await openNotice(
-      page,
-      `${MEMBER.user} mentioned you in #Events`,
-      "notice-mention",
-      "can you check the budget?",
-    );
-    // It opens the post's thread, so the reply goes under Sam's comment.
-    await expect(page.getByRole("tab", { name: /^Events/u })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    // --- The owner's Notice opens Sam's message on the canvas ---------------
+    const center = page.getByTestId("notice-center");
+    const mentionRow = center
+      .locator('li[data-testid^="sent-notice-"]')
+      .filter({ hasText: "mentioned you in #Events" });
+    await expect(async () => {
+      if (!(await center.isVisible())) await page.getByTestId("notice-center-toggle").click();
+      await expect(mentionRow).toBeVisible({ timeout: 5_000 });
+    }).toPass({ timeout: 120_000, intervals: [2_000] });
+    await expect(mentionRow).toContainText(`${MEMBER.user} mentioned you in #Events`);
+    for (const theme of ["light", "dark"] as const) {
+      await page.getByTestId("notice-center-toggle").click();
+      await expect(center).toHaveCount(0);
+      await setCanvasTheme(page, theme);
+      await page.getByTestId("notice-center-toggle").click();
+      await expect(mentionRow).toBeVisible();
+      await page.screenshot({ path: shot(`notice-mention-${theme}`) });
+    }
+    await mentionRow.click();
+    await expect(center).toHaveCount(0);
+    // It opens the thread read-only in Earlier chats, at Sam's message.
+    const landed = page.locator('article[data-highlighted="true"]');
+    await expect(landed).toContainText("can you check the budget?", { timeout: 30_000 });
+    await expect(landed).toBeFocused();
+    // The owner sees Sam's name on it, never an email.
+    await expect(landed).toContainText(MEMBER.user);
+    await expect(landed).not.toContainText("@dohc.test");
+    await page.screenshot({ path: shot("notice-mention-opened-dark") });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("heading", { name: "Earlier chats" })).toHaveCount(0);
+    // Opened, it reads: the row stays, with no unread mark.
+    await page.getByTestId("notice-center-toggle").click();
+    await expect(mentionRow).toBeVisible();
+    await expect(mentionRow.getByTestId(/-unread$/u)).toHaveCount(0);
+    await page.getByTestId("notice-center-toggle").click();
+    await expect(center).toHaveCount(0);
 
-    // --- The owner replies; Sam's Notice opens the reply in the joined view --
-    await page.getByTestId("chats-composer").fill(reply);
-    await page.getByTestId("chats-composer").press("Enter");
-    await expect(page.getByTestId("chats-message-body").filter({ hasText: reply })).toBeVisible();
-    await openNotice(mine, `${OWNER.user} replied in #Events`, "notice-reply", reply);
-    await expect(mine.getByTestId("status-workspace")).toHaveText(workspaceName);
-    await expect(mine.getByRole("tab", { name: /^Events/u })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    // --- The owner replies; the reply's Notice reaches Sam ------------------
+    await runDohcCli(ownerTemp, ["chat", "reply", await fundraiser(ownerTemp), reply]);
+    // The shared view opens no chat, so Sam's agent reads the Notice.
+    const replied = async () =>
+      (await notices(samCli)).find((row) => row.title === `${OWNER.user} replied in #Events`);
+    await expect
+      .poll(async () => (await replied())?.body ?? "", { timeout: 120_000, intervals: [2_000] })
+      .toBe(reply);
+    expect(await replied()).toMatchObject({
+      sender: { kind: "person", label: OWNER.user },
+      read: false,
+      opens: { to: "chat", thread: await fundraiser(samCli) },
+    });
+    expect((await replied())!.opens!.message).toMatch(/^msg_/u);
 
     expect(owner.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
     expect(member.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
@@ -1075,10 +1079,13 @@ test("@two-client a member mentions the owner, the owner replies, and each Notic
   }
 });
 
-// Pages and folders in a joined workspace. At Edit a member creates a page
-// that reaches the owner's own folder, and Chats there lists no agents. An
-// admin creates a folder by naming it and writing its first page. At Comment
-// the member's Explorer offers no new page and a document opens read-only.
+// Pages and folders in a joined workspace. The shared view has no New page,
+// so the member's agent adds pages with dohc document create, the way the
+// CLI tells agents to in a joined workspace. At Edit a member's page reaches
+// the owner's own folder. An admin's agent starts a folder with its first
+// page. At Comment the shared view reads Comment and a document opens to
+// read. A page written while the relay is down waits through a drop to
+// Comment and goes once members can edit again.
 test("@two-client a member creates a page that reaches the owner, and an admin creates a folder with its first page", async () => {
   test.setTimeout(600_000);
   const ownerTemp = await createTempWorkspace();
@@ -1193,82 +1200,75 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
     // --- Sam, a member at Edit -------------------------------------------
     member = await openMembership(relay, memberTemp, MEMBER, workspaceName, syncEnv);
     const mine = member.page;
-    await themed(mine, "chats-no-agents", async () => {
-      const panel = await openChatsView(mine);
-      await expect(panel.getByTestId("chats-channels-heading")).toBeVisible({ timeout: 30_000 });
-      await expect(panel.getByTestId("chats-my-agent-section")).toHaveCount(0);
+    await expect(mine.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
+      timeout: 120_000,
     });
-    await revealExplorerPath(mine, "notes/plan.md");
-    const header = mine.getByTestId("explorer-files-header");
-    await expect(header.getByRole("button", { name: "New page" })).toBeVisible({ timeout: 60_000 });
-    await expect(header.getByRole("button", { name: "New folder" })).toHaveCount(0);
-    await header.getByRole("button", { name: "New page" }).click();
-    await expect(mine.getByLabel("Page title")).toBeFocused();
-    await mine.keyboard.type("Ideas");
-    await themed(mine, "new-page-joined", async () => {
-      await openExplorerView(mine);
-      await expect(mine.getByLabel("Page title")).toHaveValue("Ideas");
-    });
-    await mine.getByLabel("Page title").click();
-    await mine.keyboard.press("ControlOrMeta+w");
-    await expect(mine.getByTestId("new-page")).toHaveCount(0);
+    const band = mine.getByTestId("shared-view-banner");
+    await expect(band).toHaveAttribute("data-access", "edit");
+    await waitForCliEndpoint(memberTemp.homeDir);
+    const samCli = { homeDir: memberTemp.homeDir, rootPath: await joinedRoot(memberTemp) };
+    // A refused call gives its refusal; one that runs gives null.
+    const refusal = (where: { homeDir: string; rootPath: string }, args: string[]) =>
+      runDohcCli(where, args).then(
+        () => null,
+        (error: unknown) => {
+          expect(error).toBeInstanceOf(DohcCliFailure);
+          return (error as DohcCliFailure).stderr;
+        },
+      );
+    await runDohcCli(samCli, [
+      "document",
+      "create",
+      "notes/Ideas.md",
+      "--text",
+      "# Ideas\n\nA bake sale.\n",
+    ]);
     // The page went straight to the owner, not as a proposal.
     await expect
       .poll(() => ownerFile("notes/Ideas.md"), { timeout: 120_000, intervals: [2_000] })
-      .toMatch(/title: Ideas/);
+      .toContain("A bake sale.");
+    expect(await readFile(join(ownerTemp.rootPath, "notes/Ideas.md"), "utf8")).toContain(
+      "A bake sale.",
+    );
+    await expect(sharedFile(mine, "notes/Ideas.md")).toBeVisible({ timeout: 60_000 });
+    for (const theme of ["light", "dark"] as const) {
+      await sharedViewTheme(mine, theme);
+      await mine.screenshot({ path: shot(`member-page-${theme}`) });
+    }
+    // Only an admin starts a new folder.
+    expect(
+      await refusal(samCli, ["document", "create", "Drafts/One.md", "--text", "# One\n"]),
+    ).toContain("Only admins add a page in a new folder.");
 
-    // --- Kai, an admin, names a folder and writes its first page ----------
+    // --- Kai, an admin, starts a folder with its first page ---------------
     admin = await openMembership(relay, adminTemp, ADMIN, workspaceName, syncEnv);
-    const kai = admin.page;
-    await revealExplorerPath(kai, "notes/plan.md");
-    const newFolder = kai
-      .getByTestId("explorer-files-header")
-      .getByRole("button", { name: "New folder" });
-    await expect(newFolder).toBeVisible({ timeout: 60_000 });
-    await explorerRow(kai, "notes").click();
-    await kai.keyboard.press("ArrowLeft");
-    await newFolder.click();
-    const folderName = kai.getByRole("textbox", { name: "New folder name" });
-    await expect(folderName).toBeFocused();
-    await kai.keyboard.type("Plans");
-    await kai.screenshot({ path: shot("admin-new-folder-name") });
-    await folderName.press("Enter");
-    await expect(kai.getByLabel("Page title")).toBeFocused();
-    await kai.keyboard.type("Kickoff");
-    // Until the page is written, the tree shows the folder it goes in.
-    const pendingFolder = explorerRow(kai, "Plans").or(explorerRow(kai, "notes/Plans")).first();
-    await themed(kai, "admin-new-folder-page", async () => {
-      await openExplorerView(kai);
-      await expect(kai.getByLabel("Page title")).toHaveValue("Kickoff");
-      await expect(pendingFolder).toBeVisible();
-    });
-    await kai.getByLabel("Page title").click();
-    await kai.keyboard.press("ControlOrMeta+w");
-    await expect(kai.getByTestId("new-page")).toHaveCount(0);
+    await waitForCliEndpoint(adminTemp.homeDir);
+    const kaiCli = { homeDir: adminTemp.homeDir, rootPath: await joinedRoot(adminTemp) };
+    await runDohcCli(kaiCli, [
+      "document",
+      "create",
+      "Plans/Kickoff.md",
+      "--text",
+      "# Kickoff\n\nMonday at nine.\n",
+    ]);
     await expect
-      .poll(
-        async () => {
-          for (const path of ["Plans/Kickoff.md", "notes/Plans/Kickoff.md"])
-            if (/title: Kickoff/.test(await ownerFile(path))) return path;
-          return "missing";
-        },
-        { timeout: 120_000, intervals: [1_000] },
-      )
-      .not.toBe("missing");
+      .poll(() => ownerFile("Plans/Kickoff.md"), { timeout: 120_000, intervals: [1_000] })
+      .toContain("Monday at nine.");
+    expect(await readFile(join(ownerTemp.rootPath, "Plans/Kickoff.md"), "utf8")).toContain(
+      "Monday at nine.",
+    );
     expect(admin.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
     await admin.close();
     admin = null;
 
-    // --- At Comment, Sam gets no New page and a read-only document --------
+    // --- At Comment, Sam's view reads Comment and the plan opens to read ----
     // Kai's window covered Sam's, and a hidden window does not check its
     // access. Sam looks at the window again.
     await member.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.show());
     await expect.poll(() => mine.evaluate(() => document.visibilityState)).toBe("visible");
     await setLevel("comment");
-    await expect(header.getByRole("button", { name: "New page" })).toHaveCount(0, {
-      timeout: 120_000,
-    });
-    // The toast names who changed the level. Its light picture comes from the Group test.
+    await expect(band).toHaveAttribute("data-access", "comment", { timeout: 120_000 });
+    // The toast names who changed the level.
     const changed = `${OWNER.user} now lets members comment.`;
     await expect(
       mine
@@ -1276,35 +1276,26 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
         .getByTestId("workspace-shell-notice")
         .filter({ hasText: changed }),
     ).toBeVisible({ timeout: 30_000 });
+    await sharedViewTheme(mine, "dark");
     await mine.screenshot({ path: shot("level-toast-dark") });
-    await explorerRow(mine, "notes/plan.md").click();
-    // The page opens to read, with no Edit toggle and no editor.
-    const page = mine.getByRole("main");
-    await expect(page.getByText("Read this first.")).toBeVisible({ timeout: 60_000 });
-    await expect(mine.getByTestId("markdown-edit-toggle")).toHaveCount(0);
+    await sharedFile(mine, "notes/plan.md").click();
+    await expect(mine.getByText("Read this first.")).toBeVisible({ timeout: 60_000 });
     await expect(mine.getByTestId("markdown-editor")).toHaveCount(0);
-    await themed(mine, "comment-read-only", async () => {
-      await openExplorerView(mine);
-      await expect(page.getByText("Read this first.")).toBeVisible();
-      await expect(mine.getByTestId("markdown-edit-toggle")).toHaveCount(0);
-    });
+    for (const theme of ["light", "dark"] as const) {
+      await sharedViewTheme(mine, theme);
+      await mine.screenshot({ path: shot(`comment-read-only-${theme}`) });
+    }
 
-    // --- A page Sam wrote stays until members can edit again -------------
-    // Sam writes a page while the relay is down, and the owner moves members
-    // to Comment as it comes back. The page waits with no proposal to send,
-    // and it goes on its own once members are back at Edit.
+    // --- A page Sam's agent wrote stays on Sam's computer at Comment -------
+    // Sam's agent writes a page while the relay is down, and the owner moves
+    // members to Comment as it comes back. The page waits with no proposal
+    // to send, and the owner does not get it.
     await setLevel("edit");
-    await expect(header.getByRole("button", { name: "New page" })).toBeVisible({
-      timeout: 120_000,
-    });
+    await expect(band).toHaveAttribute("data-access", "edit", { timeout: 120_000 });
     const relayPort = relay.port;
     await relay.stop();
     relay = null;
-    await header.getByRole("button", { name: "New page" }).click();
-    await expect(mine.getByLabel("Page title")).toBeFocused();
-    await mine.keyboard.type("Budget");
-    await mine.keyboard.press("ControlOrMeta+w");
-    await expect(mine.getByTestId("new-page")).toHaveCount(0);
+    await runDohcCli(samCli, ["document", "create", "notes/Budget.md", "--text", "# Budget\n"]);
     relay = await spawnSyncRelay({
       dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite"),
       port: relayPort,
@@ -1327,25 +1318,15 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
       await expect(unsentRow).toBeVisible({ timeout: 5_000 });
     }).toPass({ timeout: 120_000, intervals: [2_000] });
     await expect(unsentRow.getByRole("button", { name: "Send as proposal" })).toHaveCount(0);
-    for (const theme of ["Light", "Dark"] as const) {
-      await mine.keyboard.press("Escape");
-      await setTheme(mine, theme);
-      await mine.getByTestId("notice-center-toggle").click();
+    for (const theme of ["light", "dark"] as const) {
+      await sharedViewTheme(mine, theme);
       await expect(unsentRow).toBeVisible();
-      await mine.screenshot({ path: shot(`unsent-pages-${theme.toLowerCase()}`) });
+      await mine.screenshot({ path: shot(`unsent-pages-${theme}`) });
     }
     await mine.keyboard.press("Escape");
-    await setLevel("edit");
-    await expect
-      .poll(
-        async () => {
-          for (const path of ["notes/Budget.md", "Budget.md"])
-            if (/title: Budget/.test(await ownerFile(path))) return path;
-          return "missing";
-        },
-        { timeout: 120_000, intervals: [2_000] },
-      )
-      .not.toBe("missing");
+    expect(
+      await readFile(join(ownerTemp.rootPath, "notes/Budget.md"), "utf8").catch(() => ""),
+    ).toBe("");
 
     expect(member.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
     expect(owner.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
