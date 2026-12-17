@@ -1005,6 +1005,30 @@ export async function createEverydayDesktop(
       const table = nextDefinition.tables.find((t) => t.tableId === change.tableId);
       if (!table) throw new Error(`Unknown tableId: ${change.tableId}.`);
       table.fields.push({ fieldId: randomUUID(), name: change.name, type: "button" });
+    } else if (change.kind === "removeField") {
+      const table = nextDefinition.tables.find((t) => t.tableId === change.tableId);
+      if (!table) throw new Error(`Unknown tableId: ${change.tableId}.`);
+      const index = table.fields.findIndex((f) => f.fieldId === change.fieldId);
+      if (index < 0) throw new Error(`Unknown fieldId: ${change.fieldId}.`);
+      const field = table.fields[index]!;
+      table.fields.splice(index, 1);
+      if (field.type !== "button") {
+        for (const op of nextDefinition.operations) {
+          if (op.tableId === table.tableId)
+            op.fieldIds = op.fieldIds.filter((id) => id !== field.fieldId);
+        }
+        const cols = [...datasetColumnFields(table).map((f) => f.sqlColumn), "_record_version"];
+        const tmp = `migration_${randomUUID().replaceAll("-", "")}`;
+        const colList = cols.map(sqlIdent).join(", ");
+        const newTableDdl = generateSchemaSql({ ...nextDefinition, tables: [table] });
+        migrationSql = [
+          `CREATE TABLE ${sqlIdent(tmp)} AS SELECT ${colList} FROM ${sqlIdent(table.sqlName)};`,
+          `DROP TABLE ${sqlIdent(table.sqlName)};`,
+          newTableDdl,
+          `INSERT INTO ${sqlIdent(table.sqlName)} (${colList}) SELECT ${colList} FROM ${sqlIdent(tmp)};`,
+          `DROP TABLE ${sqlIdent(tmp)};`,
+        ].join("\n");
+      }
     } else {
       throw new Error(`Unsupported schema change kind in eval: ${change.kind}.`);
     }

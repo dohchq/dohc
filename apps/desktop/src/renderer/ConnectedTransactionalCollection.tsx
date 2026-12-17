@@ -237,6 +237,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const [viewingPending, setViewingPending] = useState(false);
   // True, or the type of the new field the dialog opens on.
   const [editingFields, setEditingFields] = useState<boolean | "date">(false);
+  const [refreshingFields, setRefreshingFields] = useState(false);
   // A failed field change that Try again prepares once the page read the Collection again.
   const [fieldRetry, setFieldRetry] = useState<{ change: DatasetSchemaChange } | null>(null);
   const [customizing, setCustomizing] = useState(false);
@@ -1156,8 +1157,16 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onTransferCsv={mayTransfer ? () => setTransferringCsv(true) : undefined}
           onPasteRows={mayTransfer ? pasteRows : undefined}
           onPendingResponses={owner && !copy?.offline ? () => setViewingPending(true) : undefined}
-          onReviewSchema={governs && !copy?.offline ? () => setEditingFields(true) : undefined}
-          onAddDateField={governs && !copy?.offline ? () => setEditingFields("date") : undefined}
+          onReviewSchema={
+            governs && !copy?.offline && !refreshingFields
+              ? () => setEditingFields(true)
+              : undefined
+          }
+          onAddDateField={
+            governs && !copy?.offline && !refreshingFields
+              ? () => setEditingFields("date")
+              : undefined
+          }
           onCustomize={automations.collectionPath !== null ? () => setCustomizing(true) : undefined}
           onManageAccess={owner && !copy?.offline ? () => setManagingAccess(true) : undefined}
           onExportRecovery={owner && !copy?.offline ? () => setExportingRecovery(true) : undefined}
@@ -1394,13 +1403,14 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onClose={() => setCustomizing(false)}
         />
       )}
-      {editingFields && (
+      {editingFields && !refreshingFields && (
         <CollectionFieldsDialog
           canvas={!!props.placementView}
           workspaceId={workspaceId}
           dataset={dataset}
           tableId={tableId}
           onError={onError}
+          onNotice={(message) => onNotice?.(message)}
           addType={editingFields === "date" ? "date" : undefined}
           reviewer={reviewer}
           buttonStates={buttonStates}
@@ -1432,12 +1442,32 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
               revisionSha256: dataset.revisionSha256,
               change,
             });
-            signal.throwIfAborted();
+            if (signal.aborted) {
+              if (result.kind === "migration-prepared") {
+                void discardChange(
+                  { workspaceId, preparationId: result.preparationId },
+                  new AbortController().signal,
+                ).catch(() => undefined);
+              }
+              signal.throwIfAborted();
+            }
             if (result.kind !== "migration-prepared")
               throw Error("dohc could not prepare this field change.");
             return result;
           }}
-          onApprove={approveChange()}
+          onApprove={async (input, signal) => {
+            let refreshing = false;
+            try {
+              await approveChange(undefined, () => {
+                refreshing = true;
+                setRefreshingFields(true);
+                setEditingFields(false);
+                setFieldRetry(null);
+              })(input, signal);
+            } finally {
+              if (refreshing && pageOpen.current) setRefreshingFields(false);
+            }
+          }}
           onDiscard={discardChange}
         />
       )}

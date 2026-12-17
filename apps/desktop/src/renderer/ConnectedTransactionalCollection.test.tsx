@@ -9,7 +9,8 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import type { DatasetDescription, DatasetRevision } from "@dohc/security-contract/dataset";
+import type { DatasetMigrationPreparation } from "@dohc/cli/dataset";
 import { deferred } from "../testing/deferred";
 import { type ReactElement, type ReactNode } from "react";
 import type { AutomationRunSettledEvent, FindDatasetCollectionResult } from "../ipc/bridgeContract";
@@ -1659,5 +1660,257 @@ describe("who approved a Collection's rules", () => {
         revisionSha256: dataset.revisionSha256,
       }),
     );
+  });
+});
+
+describe("direct-applying safe field changes", () => {
+  const revision1Hash = dataset.revisionSha256;
+  const revision2Hash = "b".repeat(64);
+  const previousRevision: DatasetRevision = {
+    datasetId: dataset.datasetId,
+    revision: 1,
+    revisionSha256: revision1Hash,
+    definitionSha256: "c".repeat(64),
+    schemaSha256: "d".repeat(64),
+    operationsSha256: "e".repeat(64),
+    definition: {
+      formatVersion: 1,
+      datasetId: dataset.datasetId,
+      name: dataset.name,
+      schemaPath: "data/schema.sql",
+      operationsPath: "data/operations.js",
+      tables: [
+        {
+          tableId: id(2),
+          name: "Registrations",
+          sqlName: "registrations",
+          primaryKey: "name",
+          fields: [
+            {
+              fieldId: id(3),
+              name: "Name",
+              sqlColumn: "name",
+              type: "text",
+              required: true,
+              unique: true,
+            },
+          ],
+        },
+      ],
+      operations: [
+        {
+          operationId: id(4),
+          tableId: id(2),
+          name: "create",
+          label: "Create",
+          kind: "create",
+          access: "owner",
+          readOnly: false,
+          fieldIds: [id(3)],
+        },
+      ],
+    },
+  };
+  const nextRevision: DatasetRevision = structuredClone(previousRevision);
+  nextRevision.revision = 2;
+  nextRevision.revisionSha256 = revision2Hash;
+  nextRevision.definitionSha256 = "f".repeat(64);
+  nextRevision.schemaSha256 = "1".repeat(64);
+  nextRevision.operationsSha256 = "2".repeat(64);
+  nextRevision.definition.tables[0]!.fields.push({
+    fieldId: id(9),
+    name: "Note",
+    sqlColumn: "note",
+    type: "text",
+    required: false,
+    unique: false,
+  });
+  nextRevision.definition.operations[0]!.fieldIds.push(id(9));
+  const expected = {
+    workspaceId: "workspace-a",
+    datasetId: dataset.datasetId,
+    hostEpoch: "epoch",
+    revision: 1,
+    digest: "3".repeat(64),
+    approvedRevisionHash: revision1Hash,
+  };
+  const safePreparation: DatasetMigrationPreparation & { kind: "migration-prepared" } = {
+    kind: "migration-prepared",
+    preparationId: "prep-safe-add",
+    previousRevision,
+    revision: nextRevision,
+    expected,
+    sourceDigest: "4".repeat(64),
+    approvalDigest: "5".repeat(64),
+    schemaSql: "CREATE TABLE registrations (name TEXT PRIMARY KEY, note TEXT);",
+    operationSource: "export const operations = {};",
+    migrationSql: "ALTER TABLE registrations ADD COLUMN note TEXT;",
+    preservesAccess: true,
+    expiresAtMs: Date.now() + 600_000,
+    boundApps: [],
+    warnings: [],
+    candidate: {
+      candidateId: id(10),
+      expected,
+      approvedRevisionHash: revision2Hash,
+      checkpointSha256: "6".repeat(64),
+      changeSha256: "7".repeat(64),
+      expiresAtMs: Date.now() + 600_000,
+      preview: {
+        tables: [
+          {
+            table: "registrations",
+            beforeRows: 2,
+            afterRows: 2,
+            changedRows: 0,
+            deletedRows: 0,
+            beforeValues: {},
+            afterValues: {},
+            clearedValues: {},
+          },
+        ],
+        firstPage: { changes: [], nextCursor: null },
+      },
+    },
+  };
+  const datasetRevision2: DatasetDescription = {
+    ...dataset,
+    revision: 2,
+    revisionSha256: revision2Hash,
+    tables: [
+      {
+        ...dataset.tables[0]!,
+        fields: [
+          ...dataset.tables[0]!.fields,
+          { fieldId: id(9), name: "Note", type: "text", required: false, unique: false },
+        ],
+      },
+    ],
+  };
+
+  it("keeps the dialog and draft open and calls onError when delayed direct approval fails", async () => {
+    const approve = deferred<unknown>();
+    const onError = vi.fn();
+    const onNotice = vi.fn();
+    backend.dataset.mockImplementation(async (input: { action: string }) => {
+      if (input.action === "describe") return { kind: "description", dataset };
+      if (input.action === "approval") return ownerApproval;
+      if (input.action === "prepareSchemaChange") return safePreparation;
+      if (input.action === "approveMigration") return approve.promise;
+      if (input.action === "discardMigration") return { kind: "migration-discarded" };
+      throw Error(`unexpected action ${input.action}`);
+    });
+
+    render(
+      <ConnectedTransactionalCollection
+        role="owner"
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={onError}
+        onNotice={onNotice}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Fields and names" }));
+    const dialog = await screen.findByRole("dialog", { name: "Fields and names" });
+    const nameInput = within(dialog).getByLabelText("Name") as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "Note" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add field" }));
+
+    await waitFor(() =>
+      expect(backend.dataset).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "approveMigration",
+          preparationId: "prep-safe-add",
+        }),
+      ),
+    );
+    // Dialog stays mounted while approval is in flight.
+    expect(screen.getByRole("dialog", { name: "Fields and names" })).toBeTruthy();
+
+    await act(async () => {
+      approve.reject(new Error("disk busy"));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(onError.mock.calls[0]?.[0]).toBe("dohc could not apply this field change.");
+    const openDialog = screen.getByRole("dialog", { name: "Fields and names" });
+    expect((within(openDialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Note");
+    expect(backend.dataset).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "discardMigration",
+        preparationId: "prep-safe-add",
+      }),
+    );
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it("closes once after approval and blocks reopening Fields until the refresh settles", async () => {
+    const refreshDescribe = deferred<{ kind: "description"; dataset: DatasetDescription }>();
+    const onError = vi.fn();
+    const onNotice = vi.fn();
+    let describeCalls = 0;
+    backend.dataset.mockImplementation(async (input: { action: string }) => {
+      if (input.action === "describe") {
+        describeCalls += 1;
+        return describeCalls === 1 ? { kind: "description", dataset } : refreshDescribe.promise;
+      }
+      if (input.action === "approval") return ownerApproval;
+      if (input.action === "prepareSchemaChange") return safePreparation;
+      if (input.action === "approveMigration") {
+        return {
+          kind: "migrated",
+          datasetId: dataset.datasetId,
+          revision: 2,
+          revisionSha256: revision2Hash,
+        };
+      }
+      throw Error(`unexpected action ${input.action}`);
+    });
+
+    render(
+      <ConnectedTransactionalCollection
+        role="owner"
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={onError}
+        onNotice={onNotice}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Fields and names" }));
+    const dialog = await screen.findByRole("dialog", { name: "Fields and names" });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Note" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add field" }));
+
+    // Once approval finishes, the dialog closes and Fields cannot be reopened against the stale revision while refresh is pending.
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Fields and names" })).toBeNull(),
+    );
+    expect(screen.queryByRole("button", { name: "Fields and names" })).toBeNull();
+
+    await act(async () => {
+      refreshDescribe.resolve({ kind: "description", dataset: datasetRevision2 });
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Fields and names" })).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledWith(
+        "Added Note. Undo from History until a record is saved.",
+      ),
+    );
+    expect(onError).not.toHaveBeenCalled();
   });
 });

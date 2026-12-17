@@ -132,3 +132,86 @@ it("applies nothing when records changed after it loaded so that it deletes more
   expect(place.actions().slice(-2)).toEqual(["prepareMigration", "discardMigration"]);
   expect(place.head().revisionSha256).toBe(base.revisionSha256);
 });
+
+it("still applies an unchanged proposal when the Collection moved to an equivalent revision number, reconciles lost confirmation, and rejects a mutated base", async () => {
+  const place = world();
+  ask(place);
+  const change = (await load(place))!;
+  // Mutated base (different operationSource at rev 5) must be rejected so intervening edits are never overwritten.
+  const mutatedBase = describeDatasetRevision({
+    definition: base.definition,
+    revision: 5,
+    schemaSql,
+    operationSource: `${operationSource}\n// security fix`,
+  });
+  place.setHead(mutatedBase);
+  await expect(applyCollectionChange(place.api, "w", change)).resolves.toEqual({ kind: "edited" });
+
+  // Equivalent base at rev 5 (e.g. edit + undo) succeeds; if confirmation is lost, retry reconciles without re-approving.
+  const baseAt5 = describeDatasetRevision({
+    definition: base.definition,
+    revision: 5,
+    schemaSql,
+    operationSource,
+  });
+  place.setHead(baseAt5);
+  place.control.unconfirmed = true;
+  await expect(applyCollectionChange(place.api, "w", change)).rejects.toThrow(
+    "The server did not confirm this Collection change.",
+  );
+  const beforeRetry = place.actions().length;
+  const reconciled = await applyCollectionChange(place.api, "w", change);
+  expect(reconciled.kind).toBe("applied");
+  if (reconciled.kind === "applied") {
+    expect(reconciled.proposal.base.revision).toBe(5);
+    expect(place.head().revisionSha256).toBe(reconciled.proposal.revisionSha256);
+  }
+  expect(place.actions().slice(beforeRetry)).toEqual(["describe"]);
+});
+
+it("refuses to auto-rebase a data-only SQL migration when the Collection revision moved", async () => {
+  const place = world();
+  place.files["volunteers/dataset.json"] = JSON.stringify(base.definition, null, 2);
+  const dataNext = describeDatasetRevision({
+    definition: base.definition,
+    revision: 4,
+    schemaSql,
+    operationSource,
+  });
+  const dataChangeSha = datasetChangeDigest({
+    revisionSha256: dataNext.revisionSha256,
+    migrationSql,
+  });
+  const dataProposal = {
+    kind: "dohc-collection-change" as const,
+    version: 1 as const,
+    datasetId: base.datasetId,
+    name: base.definition.name,
+    datasetPath: "volunteers/dataset.json",
+    migrationPath: "volunteers/migrate.sql",
+    base: { revision: base.revision, revisionSha256: base.revisionSha256 },
+    revisionSha256: dataNext.revisionSha256,
+    changeSha256: dataChangeSha,
+    files: ["volunteers/migrate.sql"],
+    rows: [
+      {
+        key: "migration",
+        kind: "migration" as const,
+        file: "volunteers/migrate.sql",
+        records: 12,
+      },
+    ],
+    note: null,
+  };
+  const baseAt5 = describeDatasetRevision({
+    definition: base.definition,
+    revision: 5,
+    schemaSql,
+    operationSource,
+  });
+  place.setHead(baseAt5);
+  await expect(
+    applyCollectionChange(place.api, "w", { proposal: dataProposal, rows: dataProposal.rows }),
+  ).resolves.toEqual({ kind: "edited" });
+  expect(place.actions()).not.toContain("approveMigration");
+});

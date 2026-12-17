@@ -38,11 +38,8 @@ test("a new list gets a second field, reviews a paste, then opens a record and c
     await action("Add field").click();
     const fields = page.getByRole("dialog", { name: "Fields and names" });
     await fields.getByRole("textbox", { name: "Name", exact: true }).fill("Role");
-    await fields.getByRole("button", { name: "Review change", exact: true }).click();
-    const review = page.getByRole("dialog", { name: "Review Collection change" });
-    await review.getByLabel("I reviewed this change and its effect on existing data").check();
-    await review.getByRole("button", { name: "Approve change", exact: true }).click();
-    await expect(review).toBeHidden();
+    await fields.getByRole("button", { name: "Add field", exact: true }).click();
+    await expect(fields).toBeHidden();
     const roles = await fieldCells(list, "Role");
     await action("Add record").click();
     const input = list.locator("[data-cell-editor] input");

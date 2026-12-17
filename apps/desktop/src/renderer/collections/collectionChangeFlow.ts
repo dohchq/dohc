@@ -4,7 +4,7 @@ import {
   parseDatasetDefinition,
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
-import type { DatasetRequest } from "@dohc/cli/dataset";
+import type { DatasetMigrationPreparation, DatasetRequest } from "@dohc/cli/dataset";
 import type { DohcDesktopBridge, EngineMomentRecord } from "../../ipc/bridgeContract";
 import {
   attributeCollectionChangeRows,
@@ -358,6 +358,47 @@ export async function discardCollectionChange(
  * A change can land without its confirmation arriving. Try again then finds
  * it already applied and returns it, since preparing it a second time can fail.
  */
+// Tracks rebased target proposals whose approval was submitted without confirmation yet,
+// so Try again recognizes the committed rebased revision instead of re-running migration SQL.
+const pendingRebasedTargets = new Map<string, CollectionChangeProposal>();
+const pendingTargetKey = (workspaceId: string, proposal: CollectionChangeProposal) =>
+  `${workspaceId}\n${proposal.datasetId}\n${proposal.changeSha256}`;
+
+/**
+ * Whether a freshly prepared migration has the exact same base and target file
+ * contents as the original proposal, even if the Collection's revision number
+ * moved (for example after an edit and undo back to an equivalent base).
+ * Data-only migrations (identical definition/schema/operations) require review
+ * on a moved revision so a retry after restart cannot execute SQL twice.
+ */
+async function sameProposalContent(
+  prepared: DatasetMigrationPreparation,
+  proposal: CollectionChangeProposal,
+): Promise<boolean> {
+  if (prepared.candidate.changeSha256 === proposal.changeSha256) return true;
+  if (prepared.previousRevision.revision === proposal.base.revision) return false;
+  const dataOnly =
+    prepared.previousRevision.definitionSha256 === prepared.revision.definitionSha256 &&
+    prepared.previousRevision.schemaSha256 === prepared.revision.schemaSha256 &&
+    prepared.previousRevision.operationsSha256 === prepared.revision.operationsSha256;
+  if (dataOnly) return false;
+  const baseAtOriginalRevision = await sha256(
+    datasetRevisionDigestContent({
+      ...prepared.previousRevision,
+      revision: proposal.base.revision,
+    }),
+  );
+  if (baseAtOriginalRevision !== proposal.base.revisionSha256) return false;
+  const originalChangeSha256 = await collectionChangeDigest({
+    definition: prepared.revision.definition,
+    revision: proposal.base.revision + 1,
+    schemaSql: prepared.schemaSql,
+    operationSource: prepared.operationSource,
+    migrationSql: prepared.migrationSql,
+  });
+  return originalChangeSha256 === proposal.changeSha256;
+}
+
 export async function applyCollectionChange(
   api: Pick<Api, "dataset">,
   workspaceId: string,
@@ -373,12 +414,19 @@ export async function applyCollectionChange(
     datasetPath: proposal.datasetPath,
     expectedDatasetId: proposal.datasetId,
   };
+  const pendingKey = pendingTargetKey(workspaceId, proposal);
   const described = await api.dataset({ ...selection, action: "describe" });
-  if (
-    described.kind === "description" &&
-    described.dataset.revisionSha256 === proposal.revisionSha256
-  )
-    return { kind: "applied", proposal };
+  if (described.kind === "description") {
+    if (described.dataset.revisionSha256 === proposal.revisionSha256) {
+      pendingRebasedTargets.delete(pendingKey);
+      return { kind: "applied", proposal };
+    }
+    const pending = pendingRebasedTargets.get(pendingKey);
+    if (pending && described.dataset.revisionSha256 === pending.revisionSha256) {
+      pendingRebasedTargets.delete(pendingKey);
+      return { kind: "applied", proposal: pending };
+    }
+  }
   const prepared = await api.dataset({
     ...selection,
     action: "prepareMigration",
@@ -400,7 +448,7 @@ export async function applyCollectionChange(
     }
     if (
       !fresh ||
-      fresh.changeSha256 !== proposal.changeSha256 ||
+      !(await sameProposalContent(prepared, proposal)) ||
       !sameCollectionChange(shown.rows, fresh.rows, { counts: false })
     )
       return { kind: "edited" };
@@ -409,13 +457,21 @@ export async function applyCollectionChange(
     if (now.records > was.records || now.values > was.values)
       return { kind: "deletes-more", was, now };
     approving = true;
+    if (fresh.revisionSha256 !== proposal.revisionSha256) {
+      pendingRebasedTargets.set(pendingKey, fresh);
+      if (pendingRebasedTargets.size > 200) {
+        const oldest = pendingRebasedTargets.keys().next().value;
+        if (oldest !== undefined) pendingRebasedTargets.delete(oldest);
+      }
+    }
     await approveCollectionChange(api, {
       workspaceId,
       preparationId: prepared.preparationId,
       revisionSha256: prepared.revision.revisionSha256,
       approvalDigest: prepared.approvalDigest,
-      changeSha256: proposal.changeSha256,
+      changeSha256: fresh.changeSha256,
     });
+    pendingRebasedTargets.delete(pendingKey);
     return { kind: "applied", proposal: fresh };
   } finally {
     if (!approving)

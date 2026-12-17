@@ -1595,7 +1595,7 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
       await fields.getByLabel("Change", { exact: true }).selectOption("renameField");
       await fields.getByLabel("Field", { exact: true }).selectOption({ label: from });
       await fields.getByLabel("Name", { exact: true }).fill(to);
-      await fields.getByRole("button", { name: "Review change", exact: true }).click();
+      await fields.getByRole("button", { name: "Rename", exact: true }).click();
       const review = kai.getByRole("dialog", { name: "Review Collection change" });
       await expect(review.getByRole("region", { name: "Field changes" })).toContainText(to, {
         timeout: 60_000,

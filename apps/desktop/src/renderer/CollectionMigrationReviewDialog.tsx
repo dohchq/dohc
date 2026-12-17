@@ -254,6 +254,62 @@ function changes(before: DatasetRevision, after: DatasetRevision): Change[] {
   return output;
 }
 
+/**
+ * Whether a prepared generated schema change is safe for the owner to apply directly
+ * without opening the second review modal: host-verified access preservation, no removed
+ * structure (including buttons, which may trigger automations), no data loss, no affected
+ * or unchecked bound apps, no warnings, and no hidden canvas field.
+ */
+export function isSafeDirectSchemaChange(input: {
+  preparation: DatasetMigrationPreparation;
+  workspaceId: string;
+  datasetId: string;
+  reviewer?: CollectionMigrationReviewDialogProps["reviewer"];
+  canvasTableId?: string;
+}): boolean {
+  const { preparation } = input;
+  if ((input.reviewer ?? "owner") !== "owner") return false;
+  if (!matchingCandidate(preparation, input.workspaceId, input.datasetId)) return false;
+  if (preparation.preservesAccess !== true) return false;
+  if (preparation.boundAppsIncomplete) return false;
+  if ((preparation.boundApps ?? []).some((app) => app.status !== "compatible")) return false;
+  if (preparation.warnings?.length) return false;
+  const diff = changes(preparation.previousRevision, preparation.revision);
+  if (diff.some((change) => change.kind === "removed")) return false;
+  const totals = summarizeMigrationPreview(
+    preparation.candidate.preview.tables,
+    preparation.previousRevision,
+    preparation.revision,
+  );
+  if (
+    totals.deletedRows > 0 ||
+    totals.clearedValues > 0 ||
+    totals.replacedValues > 0 ||
+    totals.unmatchedTables.length > 0 ||
+    totals.renamedColumnValues > 0
+  )
+    return false;
+  if (input.canvasTableId) {
+    const read = tableRead(preparation.revision.definition.operations, input.canvasTableId);
+    const prior = preparation.previousRevision.definition.tables.find(
+      (table) => table.tableId === input.canvasTableId,
+    );
+    const nextTable = preparation.revision.definition.tables.find(
+      (table) => table.tableId === input.canvasTableId,
+    );
+    const hiddenField =
+      prior &&
+      nextTable?.fields.find(
+        (field) =>
+          field.type !== "button" &&
+          !prior.fields.some((old) => old.fieldId === field.fieldId) &&
+          !read?.fieldIds.includes(field.fieldId),
+      );
+    if (hiddenField) return false;
+  }
+  return true;
+}
+
 export function CollectionMigrationReviewDialog(props: CollectionMigrationReviewDialogProps) {
   return (
     <ScopedMigrationReview key={JSON.stringify([props.workspaceId, props.datasetId])} {...props} />
@@ -396,6 +452,13 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
   // Undoing the latest change restores the records saved just before it instead of running
   // SQL, so it loses nothing and its summary replaces the loss warning.
   const undo = !!preparation?.candidate.restore;
+  const requiresConfirm =
+    !undo &&
+    (hasDangerConfirm ||
+      !preservesAccess ||
+      hasAffectedBoundApps ||
+      Boolean(preparation?.boundAppsIncomplete) ||
+      Boolean(preparation?.warnings?.length));
   const ApproveButton = hasDangerConfirm && !undo ? DangerButton : PrimaryButton;
   const owner = (props.reviewer ?? "owner") === "owner";
   async function run(kind: "prepare" | "approve"): Promise<void> {
@@ -412,7 +475,10 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
         return;
       }
     }
-    if (kind === "approve" && (!preparation || (!confirmed && !namesOnly) || !candidateMatches))
+    if (
+      kind === "approve" &&
+      (!preparation || (requiresConfirm && !confirmed) || !candidateMatches)
+    )
       return;
     if (
       kind === "approve" &&
@@ -705,18 +771,16 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 </div>
               </details>
             ) : null}
-            {!namesOnly && (
+            {!namesOnly && !undo && (
               <>
-                {undo ? null : (
-                  <details>
-                    <summary className="cursor-pointer text-[12px] text-muted">
-                      Show migration SQL
-                    </summary>
-                    <pre className="max-h-48 overflow-auto rounded-lg border border-line bg-bg p-3 font-mono text-[11px] text-ink">
-                      {preparation.migrationSql}
-                    </pre>
-                  </details>
-                )}
+                <details>
+                  <summary className="cursor-pointer text-[12px] text-muted">
+                    Show migration SQL
+                  </summary>
+                  <pre className="max-h-48 overflow-auto rounded-lg border border-line bg-bg p-3 font-mono text-[11px] text-ink">
+                    {preparation.migrationSql}
+                  </pre>
+                </details>
                 <details>
                   <summary className="cursor-pointer text-[12px] text-muted">
                     Show new schema
@@ -852,7 +916,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                     : " Collection History can undo this change only until a record is saved after it."
                 : ""}
             </p>
-            {!namesOnly && (
+            {requiresConfirm && (
               <label className="flex items-center gap-2 text-[12px] text-ink">
                 <input
                   type="checkbox"
@@ -879,7 +943,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
               </SecondaryButton>
               {props.reviewer === "former-admin" ? null : (
                 <ApproveButton
-                  disabled={busy || (!confirmed && !namesOnly) || !candidateMatches}
+                  disabled={busy || (requiresConfirm && !confirmed) || !candidateMatches}
                   onClick={() => void run("approve")}
                 >
                   {busy ? "Applying…" : undo ? "Undo change" : "Approve change"}

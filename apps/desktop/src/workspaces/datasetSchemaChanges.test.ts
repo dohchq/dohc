@@ -752,3 +752,207 @@ it("names the storage limit and what is in use when storage stops a field change
     /^Collection storage is full: this change needs \d+\.\d MB, and \d+\.\d MB of the 1\.5 MB limit is in use\./,
   );
 });
+
+it("removes a column field and a button natively, while refusing primary key removal", async () => {
+  const f = await fixture();
+  const addedRow = await f.host.action(
+    call(f.revision, id(6), { values: { [id(4)]: "Camera" } }, "row-1"),
+  );
+  // Add an optional field and a button, then remove both.
+  const addFieldReview = await f.prepare({
+    kind: "addField",
+    tableId: id(2),
+    field: { name: "Notes", type: "text", required: false, unique: false },
+  });
+  const rev2 = (await approve(f, addFieldReview)).revision;
+  const noteFieldId = rev2.definition.tables[0]!.fields.at(-1)!.fieldId;
+  const addBtnReview = await f.prepare(
+    { kind: "addButton", tableId: id(2), name: "Archive" },
+    rev2,
+  );
+  const rev3 = (await approve(f, addBtnReview)).revision;
+  const buttonFieldId = rev3.definition.tables[0]!.fields.at(-1)!.fieldId;
+
+  // Removing a button runs SELECT 1; and keeps operation source intact.
+  const removeBtnReview = await f.prepare(
+    { kind: "removeField", tableId: id(2), fieldId: buttonFieldId },
+    rev3,
+  );
+  expect(removeBtnReview.migrationSql.trim()).toBe("SELECT 1;");
+  const rev4 = (await approve(f, removeBtnReview)).revision;
+  expect(rev4.definition.tables[0]!.fields.some((field) => field.fieldId === buttonFieldId)).toBe(
+    false,
+  );
+
+  // Removing a column field rebuilds the table, preserves existing row IDs/values, and drops it from operations.
+  const removeColReview = await f.prepare(
+    { kind: "removeField", tableId: id(2), fieldId: noteFieldId },
+    rev4,
+  );
+  const rev5 = (await approve(f, removeColReview)).revision;
+  expect(rev5.definition.tables[0]!.fields.some((field) => field.fieldId === noteFieldId)).toBe(
+    false,
+  );
+  expect(rev5.definition.operations.some((op) => op.fieldIds.includes(noteFieldId))).toBe(false);
+  const rows = (await f.host.query(call(rev5, id(5)))).result as {
+    rows: Array<{ id: string; values: Record<string, unknown> }>;
+  };
+  expect(rows.rows).toHaveLength(1);
+  expect(rows.rows[0]!.id).toBe((addedRow.result as { id: string }).id);
+  expect(rows.rows[0]!.values[id(4)]).toBe("Camera");
+
+  // Removing the primary key is refused.
+  await expect(
+    f.prepare({ kind: "removeField", tableId: id(2), fieldId: id(3) }, rev5),
+  ).rejects.toThrow("The record ID cannot be removed.");
+});
+
+it("edits select and multi-select options natively and refuses removing in-use options", async () => {
+  const f = await fixture();
+  const addSelect = await f.prepare({
+    kind: "addField",
+    tableId: id(2),
+    field: {
+      name: "Stage",
+      type: "select",
+      required: false,
+      unique: false,
+      options: ["Open", "Closed"],
+    },
+  });
+  const rev2 = (await approve(f, addSelect)).revision;
+  const stageFieldId = rev2.definition.tables[0]!.fields.at(-1)!.fieldId;
+  const addTags = await f.prepare(
+    {
+      kind: "addField",
+      tableId: id(2),
+      field: {
+        name: "Tags",
+        type: "multi-select",
+        required: false,
+        unique: false,
+        options: ["Alpha", "Beta"],
+      },
+    },
+    rev2,
+  );
+  const rev3 = (await approve(f, addTags)).revision;
+  const tagsFieldId = rev3.definition.tables[0]!.fields.at(-1)!.fieldId;
+
+  await f.host.action(
+    call(
+      rev3,
+      id(6),
+      { values: { [id(4)]: "Item 1", [stageFieldId]: "Open", [tagsFieldId]: ["Alpha"] } },
+      "row-opt-1",
+    ),
+  );
+
+  // Adding a select option containing a comma succeeds and preserves access.
+  const addChoice = await f.prepare(
+    {
+      kind: "changeField",
+      tableId: id(2),
+      fieldId: stageFieldId,
+      type: "select",
+      required: false,
+      options: ["Open", "In, review", "Closed"],
+    },
+    rev3,
+  );
+  expect(addChoice.preservesAccess).toBe(true);
+  const rev4 = (await approve(f, addChoice)).revision;
+
+  // Removing an unused select option ("Closed") succeeds.
+  const removeUnused = await f.prepare(
+    {
+      kind: "changeField",
+      tableId: id(2),
+      fieldId: stageFieldId,
+      type: "select",
+      required: false,
+      options: ["Open", "In, review"],
+    },
+    rev4,
+  );
+  expect(removeUnused.preservesAccess).toBe(false);
+  const rev5 = (await approve(f, removeUnused)).revision;
+
+  // Removing an in-use select option ("Open") is refused with FieldChangeRefusalError.
+  await expect(
+    f.prepare(
+      {
+        kind: "changeField",
+        tableId: id(2),
+        fieldId: stageFieldId,
+        type: "select",
+        required: false,
+        options: ["In, review"],
+      },
+      rev5,
+    ),
+  ).rejects.toThrow(
+    /Cannot remove options from Stage: 1 record uses a removed option, such as "Open"/,
+  );
+
+  // Removing an in-use multi-select option ("Alpha") is refused via recursive CTE guard.
+  await expect(
+    f.prepare(
+      {
+        kind: "changeField",
+        tableId: id(2),
+        fieldId: tagsFieldId,
+        type: "multi-select",
+        required: false,
+        options: ["Beta"],
+      },
+      rev5,
+    ),
+  ).rejects.toThrow(/Cannot remove options from Tags: 1 record uses a removed option/);
+
+  // Removing an unused multi-select option ("Beta") succeeds with both non-empty and empty [] rows.
+  await f.host.action(
+    call(rev5, id(6), { values: { [id(4)]: "Item 2", [tagsFieldId]: [] } }, "row-opt-empty"),
+  );
+  const removeUnusedMulti = await f.prepare(
+    {
+      kind: "changeField",
+      tableId: id(2),
+      fieldId: tagsFieldId,
+      type: "multi-select",
+      required: false,
+      options: ["Alpha"],
+    },
+    rev5,
+  );
+  await approve(f, removeUnusedMulti);
+
+  // A multi-select column literally named "n" must not be shadowed by positions(n) in the recursive CTE.
+  const nDef = structuredClone(definition);
+  nDef.tables[0]!.fields.push({
+    fieldId: id(40),
+    name: "N",
+    sqlColumn: "n",
+    type: "multi-select",
+    required: false,
+    unique: false,
+    options: ["A", "B"],
+  });
+  for (const op of nDef.operations) {
+    if (op.access === "owner" && op.tableId === id(2)) op.fieldIds.push(id(40));
+  }
+  const fn = await fixture(nDef);
+  await fn.host.action(
+    call(fn.revision, id(6), { values: { [id(4)]: "Shadow", [id(40)]: ["A"] } }, "row-n"),
+  );
+  await expect(
+    fn.prepare({
+      kind: "changeField",
+      tableId: id(2),
+      fieldId: id(40),
+      type: "multi-select",
+      required: false,
+      options: ["B"],
+    }),
+  ).rejects.toThrow(/Cannot remove options from N: 1 record uses a removed option/);
+});

@@ -382,7 +382,7 @@ window.addEventListener("message",event=>{
       await widget("table").getByRole("button", { name: "Add field", exact: true }).click();
       const fields = page.getByRole("dialog", { name: "Fields and names" });
       await fields.getByRole("textbox", { name: "Name", exact: true }).fill("Status");
-      await fields.getByRole("button", { name: "Review change", exact: true }).click();
+      await fields.getByRole("button", { name: "Add field", exact: true }).click();
       await expect(fields.getByRole("alert")).toContainText(
         /end the link.*Published apps.*submissions/i,
       );

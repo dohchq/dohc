@@ -48,11 +48,8 @@ async function attachAndDownload(page: Page, shot: string): Promise<number> {
   const fields = page.getByRole("dialog", { name: "Fields and names" });
   await fields.getByLabel("Name", { exact: true }).fill("Scan");
   await fields.getByLabel("Type", { exact: true }).selectOption({ label: "File" });
-  await fields.getByRole("button", { name: "Review change", exact: true }).click();
-  const review = page.getByRole("dialog", { name: "Review Collection change" });
-  await review.getByLabel("I reviewed this change and its effect on existing data").check();
-  await review.getByRole("button", { name: "Approve change", exact: true }).click();
-  await expect(review).toBeHidden({ timeout: 60_000 });
+  await fields.getByRole("button", { name: "Add field", exact: true }).click();
+  await expect(fields).toBeHidden({ timeout: 60_000 });
   await expect(scans.getByRole("columnheader").filter({ hasText: "Scan" })).toBeVisible();
 
   await createRecord(scans, "Receipt");

@@ -196,13 +196,46 @@ describe("CollectionMigrationReviewDialog", () => {
       "Records go back to how they were just before this change.",
     );
     expect(screen.queryByText("Show migration SQL")).toBeNull();
+    expect(screen.queryByText("Show new schema")).toBeNull();
+    expect(screen.queryByText("Show new operation source")).toBeNull();
     expect(screen.queryByTestId("migration-destructive-warning")).toBeNull();
     expect(screen.queryByText(/Review changed values/)).toBeNull();
-    fireEvent.click(screen.getByRole("checkbox", { name: /reviewed this change/i }));
+    expect(screen.queryByRole("checkbox", { name: /reviewed this change/i })).toBeNull();
     expect(screen.getByRole("button", { name: "Undo change" }).className).not.toContain(
       "bg-danger-fill",
     );
     fireEvent.click(screen.getByRole("button", { name: "Undo change" }));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledOnce());
+  });
+  it("skips the review checkbox for safe access-preserving changes without data loss", async () => {
+    const safe = { ...prep(), preservesAccess: true };
+    const { onApprove } = setup({ initialPreparation: safe });
+    expect(screen.queryByRole("checkbox", { name: /reviewed this change/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Approve change" }));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledOnce());
+  });
+  it("still requires the review checkbox when a generated safe change carries warnings or unchecked apps", async () => {
+    const warned = {
+      ...prep(),
+      preservesAccess: true,
+      warnings: ["No read operation uses this table."],
+    };
+    warned.candidate.preview.tables[0] = {
+      table: "registrations",
+      beforeRows: 0,
+      afterRows: 0,
+      changedRows: 0,
+      deletedRows: 0,
+      beforeValues: {},
+      afterValues: {},
+      clearedValues: {},
+    };
+    const { onApprove } = setup({ initialPreparation: warned, generatedChange: true });
+    expect(
+      (screen.getByRole("button", { name: "Approve change" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: /reviewed this change/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve change" }));
     await waitFor(() => expect(onApprove).toHaveBeenCalledOnce());
   });
   it("aborts stale preparation after the workspace changes", async () => {
