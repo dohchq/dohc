@@ -36,7 +36,7 @@ export function CanvasFileModal(props: {
   revision: number;
   versionEpoch: number;
   mountContentEpoch: number;
-  // Who else is in a note or drawing, over the home's relay. Null when signed out.
+  // Who else is in a note or drawing, over the home's relay. Null when signed out or without a relay.
   presence?: ExcalidrawPresenceFactory | null;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
@@ -209,7 +209,7 @@ export function CanvasFileModal(props: {
             onButtonNotice={props.notice}
             knownMarkdownFiles={pages}
             refreshCauses={causes}
-            drawingCollaboration={props.presence ?? null}
+            drawingCollaboration={props.presence}
             onOpenPath={props.onOpenPath}
             {...(props.onSharePath ? { onSharePath: props.onSharePath } : {})}
             {...(props.onOpenToEdit ? { onOpenToEdit: props.onOpenToEdit } : {})}
