@@ -539,3 +539,44 @@ test("canvas widget menus and popovers open beside their trigger after panning a
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
+
+test("Connections includes a reused app even when its new widget is paused", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launch>> | null = null;
+  try {
+    const apps = Array.from({ length: 8 }, (_, i) => "tally" + i);
+    await writeWorkspaceFiles(
+      workspace,
+      apps.flatMap((name) => [
+        { path: name + "/main.ts", contents: 'document.body.textContent = "0";' },
+        {
+          path: name + "/app.publish.json",
+          contents: JSON.stringify({ entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} }),
+        },
+      ]),
+    );
+    desktop = await launch(workspace);
+    const { page } = desktop;
+    await button(page, "Open an existing folder").click();
+    const shop = await createCanvas(page);
+    const limit = await page.evaluate(() => window.dohcDesktop!.keptAppViews);
+    const placeApp = async (name: string) => {
+      await button(page, "Add").click();
+      await page.getByLabel("Search library").fill(name);
+      await page.getByRole("button", { name: new RegExp(`^Add .+, app, ${name}$`) }).click();
+    };
+    for (const app of apps.slice(0, limit)) await placeApp(app);
+    await expect(page.locator('[data-cv-kind="app"]')).toHaveCount(limit);
+    await createCanvas(page);
+    await placeApp("tally0");
+    await expect(page.getByText("App paused")).toBeVisible();
+    await button(page, "Show connections").click();
+    const panel = page.getByRole("dialog", { name: "Connections" });
+    await expect(panel.getByText("Also on")).toHaveCount(1);
+    await expect(panel.getByText(shop, { exact: true })).toBeVisible();
+    await expect(panel).toContainText(/tally0/i);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});

@@ -1278,10 +1278,13 @@ function Desk({
     for (const card of layout.cards) {
       const source = sourceFor(card);
       if (!source || source.kind === "room" || source.kind === "browser") continue;
+      const key = appKey(layout.id, card.id);
+      // A paused app hasn't mounted to report its title. Its folder still identifies it.
+      const paused = source.kind === "app" && !running.some((view) => view.key === key);
       const name =
         source.kind === "file"
           ? fileDisplayName(source.path)
-          : widgetHeading(source, names[appKey(layout.id, card.id)]);
+          : widgetHeading(source, names[key]) || (paused ? sourceName(source) : "");
       if (name) alsoOn.set(card.reference, { name, canvases: [] });
     }
     if (!alsoOn.size) return [];
