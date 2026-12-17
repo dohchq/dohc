@@ -344,15 +344,33 @@ function onRelay(
         throw new Error(
           "A published link keeps its list. End the link and publish again to switch lists.",
         );
+      const latestRecord = () =>
+        host.intakes.list().find((entry) => entry.deploymentId === deploymentId) ?? record;
+      const mergedDelivery = (baseRecord: IntakeRecord): IntakeRecord => {
+        const latestLocal =
+          baseRecord.local.revision > nextRecord.local.revision
+            ? baseRecord.local
+            : nextRecord.local;
+        return {
+          ...baseRecord,
+          remote: nextRecord.remote,
+          fields: nextRecord.fields,
+          local: latestLocal,
+          listName: nextRecord.listName,
+          action: nextRecord.action,
+          files: nextRecord.files,
+        };
+      };
       const currentArtifacts = await data.approvedArtifacts(deploymentId);
       if (
         currentArtifacts.revision.revisionSha256 !== prepared.projection.revision.revisionSha256
       ) {
         if (prepared.projection.revision.revision !== currentArtifacts.revision.revision + 1) {
+          const latest = latestRecord();
           host.intakes.save({
-            ...record,
+            ...latest,
             remote: {
-              ...record.remote,
+              ...latest.remote,
               revision: currentArtifacts.revision.revision,
               revisionSha256: currentArtifacts.revision.revisionSha256,
             },
@@ -395,10 +413,10 @@ function onRelay(
               checkpointSha256: candidate.checkpointSha256,
               signal,
             });
-            // Persist the advanced relay revision immediately while keeping the prior
-            // activated digest/publicationId so End link drains the new revision and
-            // an interrupted activation still offers Update.
-            host.intakes.save({ ...record, remote: nextRecord.remote });
+            // Persist the advanced relay revision and delivery fields immediately while keeping
+            // the prior activated digest/publicationId so End link drains new-field submissions
+            // even if activation's HTTP response is lost, and Update stays offered until confirmed.
+            host.intakes.save(mergedDelivery(latestRecord()));
             break;
           } catch (error) {
             if (candidateId && data.discardMigrationCandidate) {
@@ -463,6 +481,7 @@ function onRelay(
         activePubId = reactivated.publicationId;
         activeAuthorityRevision = reactivated.authorityRevision;
       }
+      host.intakes.save(mergedDelivery(latestRecord()));
       z.object({
         publicationId: z.literal(activePubId),
         authorityRevision: z.literal(activeAuthorityRevision),
@@ -473,7 +492,8 @@ function onRelay(
         }),
       );
       const saved: IntakeRecord = {
-        ...nextRecord,
+        ...mergedDelivery(latestRecord()),
+        digest: nextRecord.digest,
         registered: true,
         grant: record.grant,
         publicationId: activePubId,
@@ -832,6 +852,7 @@ export function createIntakePublication(deps: Dependencies) {
       }
       if (!previous) host.intakes.save(record);
       await relay(previous ?? record).publish(prepared);
+      problems.delete(deploymentId);
       return result();
     });
   };

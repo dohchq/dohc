@@ -178,7 +178,7 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
     return text ? JSON.parse(text) : null;
   };
   let injectBeforeFirstPrepareMigration: (() => Promise<void>) | null = null;
-  let failNextBackendActivate = false;
+  let dropNextBackendActivateResponse = false;
   let prepareMigrationCalls = 0;
   const relayJson = async (
     creds: CloudCredentials,
@@ -198,14 +198,6 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
         await hook();
       }
     }
-    if (
-      failNextBackendActivate &&
-      (init?.method ?? (init?.body === undefined ? "GET" : "POST")) === "POST" &&
-      path.endsWith("/backend/activate")
-    ) {
-      failNextBackendActivate = false;
-      throw new Error("Simulated crash before backend/activate.");
-    }
     const req = new Request(`https://relay.test${path}`, {
       method: init?.method ?? (init?.body === undefined ? "GET" : "POST"),
       headers: {
@@ -224,6 +216,14 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
         if (parsed.message) msg = parsed.message;
       } catch {}
       throw new Error(msg || `HTTP ${res.status}`);
+    }
+    if (
+      dropNextBackendActivateResponse &&
+      (init?.method ?? (init?.body === undefined ? "GET" : "POST")) === "POST" &&
+      path.endsWith("/backend/activate")
+    ) {
+      dropNextBackendActivateResponse = false;
+      throw new Error("Simulated lost HTTP response after backend/activate.");
     }
     return text ? JSON.parse(text) : null;
   };
@@ -487,9 +487,11 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
 
   // 4. Schema in-place update (adding Date field) with:
   //    (a) a queued submission AND a mid-flight submission arriving right before prepare-migration, AND
-  //    (b) a simulated crash right before backend/activate (after approve-migration succeeded),
-  //    verifying local remote.revision persisted (so End link works) while digest stayed at the old
-  //    activated digest (so Update stays offered), followed by a clean crash-recovery retry!
+  //    (b) a simulated lost HTTP response AFTER backend/activate SUCCEEDED on the relay!
+  //    Verifies: (i) digest stayed at prior activated digest (Update stays offered),
+  //    (ii) local record already has rev 2 + Date field so a visitor submitting Date right now
+  //    delivers cleanly via receive() (and would also drain cleanly on End link!), AND
+  //    (iii) retrying review+publish finishes cleanly with ZERO extra migrations!
   await submitViaOriginalUrl("sub-before-schema-update", { [NAME]: "Grace", [QTY]: 4 });
   writeForm([NAME, QTY, SIZE, DATE], "v3-schema");
   const digestBeforeV3 = localHost.intakes.list()[0]!.digest;
@@ -498,17 +500,34 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
   injectBeforeFirstPrepareMigration = async () => {
     await submitViaOriginalUrl("sub-midflight-migration", { [NAME]: "Hedy", [QTY]: 5 });
   };
-  failNextBackendActivate = true;
+  dropNextBackendActivateResponse = true;
   await expect(
     publishIntake({ workspaceId, action: "publish", digest: rev3.review!.digest }, operation(), 1),
-  ).rejects.toThrow(/Simulated crash before backend\/activate/);
-  // First attempt hit stale cursor, re-drained Hedy, migrated relay to rev 2 and saved remote.revision=2,
-  // then crashed before backend/activate so digest stayed at the previous activated digest!
+  ).rejects.toThrow(/Simulated lost HTTP response after backend\/activate/);
   expect(prepareMigrationCalls).toBe(2);
   expect(localHost.intakes.list()[0]!.remote.revision).toBe(2);
   expect(localHost.intakes.list()[0]!.digest).toBe(digestBeforeV3);
+  // Even BEFORE the owner retries Update, backend/activate already succeeded on the relay:
+  // a visitor submits the new Date field, and receive() delivers it cleanly without failing!
+  await submitViaOriginalUrl("sub-after-lost-activate-response", {
+    [NAME]: "Linus",
+    [QTY]: 3,
+    [SIZE]: "L",
+    [DATE]: "2026-12-25",
+  });
+  const receiveBeforeRetry = await publishIntake(
+    { workspaceId, action: "receive" },
+    operation(),
+    1,
+  );
+  expect(receiveBeforeRetry.items[0]!.problem).toBeUndefined();
+  expect(await localRows()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ [NAME]: "Linus", [QTY]: 3, [SIZE]: "L", [DATE]: "2026-12-25" }),
+    ]),
+  );
 
-  // Crash recovery: re-review & re-publish completes backend/activate with ZERO extra migrations!
+  // Crash recovery: re-review & re-publish confirms activation with ZERO extra migrations!
   prepareMigrationCalls = 0;
   const rev3Recover = await publishIntake(
     { workspaceId, action: "review", appRoot },
@@ -533,20 +552,6 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
   const link3 = (await publishIntake({ workspaceId, action: "link", deploymentId }, operation(), 1))
     .link!;
   expect(link3.publicationId).toBe(originalLinkPubId);
-
-  // Visitor opening the ORIGINAL URL now reaches rev 2 and submits the new Date field!
-  await submitViaOriginalUrl("sub-with-date", {
-    [NAME]: "Linus",
-    [QTY]: 3,
-    [SIZE]: "L",
-    [DATE]: "2026-12-25",
-  });
-  await publishIntake({ workspaceId, action: "receive" }, operation(), 1);
-  expect(await localRows()).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ [NAME]: "Linus", [QTY]: 3, [SIZE]: "L", [DATE]: "2026-12-25" }),
-    ]),
-  );
 
   // 5. A -> B -> A frontend revert on rev 2 exercises reactivate while keeping the exact same URL!
   const v3PubId = (await openOriginalUrl()).publicationId;

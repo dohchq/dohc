@@ -33,14 +33,13 @@ export function useIntakeDelivery({
   const { value, error, pending, retry } = query;
   useEffect(() => {
     if (!enabled || pending) return;
-    if (sync === "on" && !error && !value?.items.length) return;
     if (!error && !value?.items.length) return;
     const timer = setTimeout(
       retry,
       error || value?.items.some((item) => item.problem) ? 30_000 : 3_000,
     );
     return () => clearTimeout(timer);
-  }, [enabled, sync, value, error, pending, retry]);
+  }, [enabled, value, error, pending, retry]);
   const refreshOnSession =
     enabled && (sync !== "on" || Boolean(error) || Boolean(value?.items.length));
   useSessionRefresh(refreshOnSession ? retry : undefined);
@@ -346,7 +345,7 @@ export function CanvasPublish({
                       <ArrowRight size={15} />
                     </button>
                   )}
-                  {(review.error || failure) && (
+                  {!syncedHome && (review.error || failure) && (
                     <>
                       {onOpenSync && review.error && needsSyncGuidance(reason(review.error)) && (
                         <button className="cv-btn" onClick={onOpenSync}>
@@ -500,14 +499,23 @@ export function CanvasSyncedPublishedApps({
   if (preSyncRoot) {
     return (
       <>
-        <button className="cv-btn" onClick={() => setPreSyncRoot(undefined)}>
+        <button
+          className="cv-btn"
+          onClick={() => {
+            setPreSyncRoot(undefined);
+            void preSync.retry();
+          }}
+        >
           Back to published apps
         </button>
         <CanvasPublish
           workspaceId={workspaceId}
           appRoot={preSyncRoot}
           syncedHome
-          receive={receive ?? (async () => {})}
+          receive={async () => {
+            await receive?.();
+            await preSync.retry();
+          }}
         />
       </>
     );

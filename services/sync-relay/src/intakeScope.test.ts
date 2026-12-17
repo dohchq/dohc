@@ -864,5 +864,48 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
   // Original v1 publication URL resolves cleanly to the currently active reactivated publication!
   const opened = await r.http(`link/app-publications/${pubV1.publicationId}`, undefined, visitor);
   expect(opened.status).toBe(200);
-  expect((await opened.json()).publicationId).toBe(pubV2a.publicationId);
+  const activePub = (await opened.json()) as { publicationId: string; authorityRevision: number };
+  expect(activePub.publicationId).toBe(pubV2a.publicationId);
+
+  // Visitor who committed on pubV1 (before migration/update) still recovers their receipt through
+  // successor pubV2a's resume call, and can clear it cleanly to submit another response!
+  const resumed = (await (
+    await r.http(
+      `link/app-publications/${activePub.publicationId}/backend/attempt`,
+      {
+        action: "resume",
+        authorityRevision: activePub.authorityRevision,
+        operation: "orders.create",
+      },
+      visitor,
+    )
+  ).json()) as { attempt: unknown; committedToken?: string };
+  expect(resumed.attempt).toBeNull();
+  expect(resumed.committedToken).toBeTypeOf("string");
+  expect(
+    (
+      await r.http(
+        `link/app-publications/${activePub.publicationId}/backend/attempt`,
+        {
+          action: "clear",
+          authorityRevision: activePub.authorityRevision,
+          operation: "orders.create",
+          token: resumed.committedToken,
+        },
+        visitor,
+      )
+    ).status,
+  ).toBe(200);
+  const afterClear = (await (
+    await r.http(
+      `link/app-publications/${activePub.publicationId}/backend/attempt`,
+      {
+        action: "resume",
+        authorityRevision: activePub.authorityRevision,
+        operation: "orders.create",
+      },
+      visitor,
+    )
+  ).json()) as { attempt: unknown; committedToken?: string };
+  expect(afterClear).toEqual({ attempt: null });
 });

@@ -2100,6 +2100,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             )
               throw notFound();
           },
+          { includePriorCommitted: Boolean(storage.workspaces.intake(workspaceId)) },
         );
       },
       /**

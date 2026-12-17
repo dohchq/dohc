@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { IntakeRequest, IntakeResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { useCallback, useRef, useState } from "react";
@@ -396,4 +404,41 @@ it("offers Review again instead of Update published app after a failed in-place 
   const reviewAgain = screen.getByRole("button", { name: "Review again" });
   fireEvent.click(reviewAgain);
   expect(await screen.findByRole("button", { name: "Update published app" })).toBeTruthy();
+});
+
+it("refreshes pre-sync links on Back and hides Review again on syncedHome failures", async () => {
+  let activeItems = [scoped];
+  const publishIntake = vi.fn(async (input: { action: string }) => {
+    if (input.action === "list") return { account, items: activeItems };
+    if (input.action === "end") throw new Error("Couldn't reach server.");
+    return { account, items: activeItems };
+  });
+  const publishOwnerApp = vi.fn(async () => ({
+    kind: "listed" as const,
+    publications: [],
+    nextCursor: null,
+  }));
+  vi.stubGlobal("dohcDesktop", {
+    publishIntake,
+    publishOwnerApp,
+    onCloudSessionChanged: () => () => {},
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasSyncedPublishedApps workspaceId="home" onSelect={vi.fn()} receive={async () => {}} />
+    </WorkspaceSessionProvider>,
+  );
+  const row = await screen.findByRole("button", { name: new RegExp(form.appRoot) });
+  fireEvent.click(row);
+  fireEvent.click(await screen.findByRole("button", { name: "End link" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Confirm end" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Couldn't reach server/);
+  // Review again must NOT appear on syncedHome!
+  expect(screen.queryByRole("button", { name: "Review again" })).toBeNull();
+  // Returning to the list refreshes pre-sync items so ended links disappear immediately!
+  activeItems = [];
+  fireEvent.click(screen.getByRole("button", { name: "Back to published apps" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: new RegExp(form.appRoot) })).toBeNull(),
+  );
 });

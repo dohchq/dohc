@@ -299,7 +299,12 @@ export function createDatasetAttempts(options: {
   const tx = <T>(run: () => T) => sync(() => options.transaction(() => sync(run)));
   tx(() => initializeDatasetAttempts(options.db));
   return {
-    request(scope: DatasetAttemptScope, raw: unknown, authorize: () => void): DatasetAttemptResult {
+    request(
+      scope: DatasetAttemptScope,
+      raw: unknown,
+      authorize: () => void,
+      requestOptions?: { includePriorCommitted?: boolean },
+    ): DatasetAttemptResult {
       const request = parseDatasetAttemptRequest(raw);
       if (
         [
@@ -325,6 +330,27 @@ export function createDatasetAttempts(options: {
         scope.principalKey,
         scope.operationId,
       ];
+      const findPriorCommitted = () => {
+        if (!requestOptions?.includePriorCommitted) return undefined;
+        const priors = options.db
+          .prepare(
+            "SELECT rowid,* FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=? AND principal_key=? AND operation_id=? AND app_id<>? ORDER BY rowid DESC LIMIT 16",
+          )
+          .all(
+            scope.workspaceId,
+            scope.datasetId,
+            scope.principalKey,
+            scope.operationId,
+            scope.appId,
+          );
+        for (const prior of priors) {
+          if (committedAttempt(options.db, scope, prior)) {
+            const parsed = parseDatasetAttemptResult(JSON.parse(String(prior.attempt_json)));
+            if (parsed.attempt) return { row: prior, attempt: parsed.attempt };
+          }
+        }
+        return undefined;
+      };
       return tx(() => {
         sync(authorize);
         if (request.action === "save")
@@ -352,6 +378,13 @@ export function createDatasetAttempts(options: {
           ? parseDatasetAttemptResult(JSON.parse(String(row.attempt_json)))
           : { attempt: null };
         if (request.action === "get" || request.action === "resume") {
+          if (!row && request.action === "resume") {
+            const prior = findPriorCommitted();
+            if (prior) {
+              sync(authorize);
+              return { attempt: null, committedToken: prior.attempt.token };
+            }
+          }
           sync(authorize);
           return committed && existing.attempt
             ? { attempt: null, committedToken: existing.attempt.token }
@@ -367,6 +400,14 @@ export function createDatasetAttempts(options: {
               )
               .run(...parameters);
             sync(() => options.account(scope, -Number(row.storage_bytes)));
+          } else if (requestOptions?.includePriorCommitted) {
+            const prior = findPriorCommitted();
+            if (prior && prior.attempt.token === request.token) {
+              options.db
+                .prepare("DELETE FROM dohc_dataset_attempts WHERE rowid=?")
+                .run(prior.row.rowid);
+              sync(() => options.account(scope, -Number(prior.row.storage_bytes)));
+            }
           }
           sync(authorize);
           return { attempt: null };
