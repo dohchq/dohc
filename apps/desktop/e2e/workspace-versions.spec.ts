@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -9,13 +9,15 @@ import {
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   writeWorkspaceFiles,
+  type TempWorkspace,
 } from "./helpers/workspace";
 
-// THE WEDGE DEMO AS A TEST. A user creates a named version, edits
-// in it, switches between versions (disk content swaps), compares, and merges
-// back into Main — all through the product UI, zero git vocabulary. Engine
-// assertions read the persisted engine.db directly (WAL mode makes a
-// read-only cross-process connection safe while the app holds the database).
+// THE WEDGE DEMO AS A TEST. A person, through their agent, creates a named
+// version, edits in it, switches between versions (disk content swaps),
+// compares, and merges back into Main. On the canvas desktop the agent does
+// this with `dohc version`, which the open app answers. Engine assertions read
+// the persisted engine.db directly (WAL mode makes a read-only cross-process
+// connection safe while the app holds the database).
 
 const requireModule = createRequire(import.meta.url);
 const { DatabaseSync } = requireModule("node:sqlite") as {
@@ -104,32 +106,55 @@ async function readWorkspaceBytes(rootPath: string, path: string): Promise<Buffe
   }
 }
 
-async function openVersionMenu(page: Page): Promise<void> {
-  const button = page.getByTestId("version-menu-button");
-  await expect(button).toBeEnabled();
-  await button.click();
-  await expect(page.getByTestId("version-menu")).toBeVisible();
+type Version = { id: string; name: string };
+type Conflict = {
+  conflictId: string;
+  path: string;
+  contentKind: "text" | "binary";
+  currentText: string | null;
+  incomingText: string | null;
+};
+type Merged = {
+  ok: true;
+  version: Version;
+  mergedFileCount: number;
+  conflictCount: number;
+  conflicts: Conflict[];
+};
+
+// `dohc version <args> --json`, as an agent runs it beside the open app.
+async function version<T>(temp: TempWorkspace, ...args: string[]): Promise<T> {
+  const { stdout } = await runDohcCli(temp, ["version", ...args, "--json"]);
+  const result = JSON.parse(stdout) as T & { ok?: boolean };
+  expect(result, `dohc version ${args.join(" ")}`).toMatchObject({ ok: true });
+  return result;
 }
 
-async function expectActiveVersion(page: Page, name: string): Promise<void> {
-  await expect(page.getByTestId("version-menu-active")).toHaveText(name, {
-    timeout: 20_000,
-  });
-  await expect(page.getByTestId("version-menu-button")).toBeEnabled();
+async function activeVersion(temp: TempWorkspace): Promise<string | undefined> {
+  const listed = await version<{ versions: Version[]; activeVersionId: string }>(temp, "list");
+  return listed.versions.find((entry) => entry.id === listed.activeVersionId)?.name;
 }
 
-async function createVersionViaMenu(page: Page, name: string): Promise<void> {
-  await openVersionMenu(page);
-  await page.getByTestId("version-new").click();
-  await page.getByTestId("version-new-input").fill(name);
-  await page.getByTestId("version-new-input").press("Enter");
-  await expectActiveVersion(page, name);
+async function createVersion(temp: TempWorkspace, name: string): Promise<string> {
+  const created = await version<{ version: Version }>(temp, "create", name);
+  expect(created.version.name).toBe(name);
+  return created.version.id;
 }
 
-async function switchVersionViaMenu(page: Page, name: string): Promise<void> {
-  await openVersionMenu(page);
-  await page.locator(`[data-testid="version-item"][data-version-name="${name}"]`).click();
-  await expectActiveVersion(page, name);
+async function switchVersion(temp: TempWorkspace, name: string): Promise<void> {
+  const switched = await version<{ version: Version }>(temp, "switch", name);
+  expect(switched.version.name).toBe(name);
+}
+
+async function merge(temp: TempWorkspace, name: string): Promise<Merged> {
+  return version<Merged>(temp, "merge", name);
+}
+
+async function openDesktop(temp: TempWorkspace) {
+  const desktop = await launchDesktopApp({ workspace: temp });
+  await openWorkspaceFromFirstRun(desktop.page, temp);
+  await waitForCliEndpoint(temp.homeDir);
+  return desktop;
 }
 
 test("the wedge: create a version, edit in it, switch, and merge back to Main", async () => {
@@ -138,92 +163,69 @@ test("the wedge: create a version, edit in it, switch, and merge back to Main", 
 
   try {
     await writeWorkspaceFiles(temp, [{ path: "plan.md", contents: "v1 text\n" }]);
+    desktop = await openDesktop(temp);
+    expect(await activeVersion(temp)).toBe("Main");
 
-    desktop = await launchDesktopApp({ workspace: temp });
-    const page = desktop.page;
-    await openWorkspaceFromFirstRun(page, temp);
-
-    await expectActiveVersion(page, "Main");
-
-    await createVersionViaMenu(page, "Draft");
-    const draftId = engineVersionIdByName(temp.rootPath, "Draft");
-    expect(draftId).not.toBeNull();
+    const draftId = await createVersion(temp, "Draft");
+    expect(await activeVersion(temp)).toBe("Draft");
+    expect(engineVersionIdByName(temp.rootPath, "Draft")).toBe(draftId);
 
     await writeWorkspaceFiles(temp, [{ path: "plan.md", contents: "draft text\n" }]);
     await expect
-      .poll(() => engineSnapshotText(temp.rootPath, draftId ?? "", "plan.md"), { timeout: 30_000 })
+      .poll(() => engineSnapshotText(temp.rootPath, draftId, "plan.md"), { timeout: 30_000 })
       .toBe("draft text\n");
     expect(engineSnapshotText(temp.rootPath, "main", "plan.md")).toBe("v1 text\n");
 
-    await switchVersionViaMenu(page, "Main");
+    await switchVersion(temp, "Main");
     await expect
       .poll(() => readWorkspaceText(temp.rootPath, "plan.md"), { timeout: 20_000 })
       .toBe("v1 text\n");
 
-    await switchVersionViaMenu(page, "Draft");
+    await switchVersion(temp, "Draft");
     await expect
       .poll(() => readWorkspaceText(temp.rootPath, "plan.md"), { timeout: 20_000 })
       .toBe("draft text\n");
 
-    await openVersionMenu(page);
-    await page.getByTestId("version-compare").click();
-    await expect(page.getByTestId("version-compare-page")).toBeVisible();
-    await expect(
-      page.locator('[data-testid="version-compare-file"][data-compare-path="plan.md"]'),
-    ).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByTestId("version-compare-scope")).toContainText("Agent link");
-    await expect(page.getByTestId("version-compare-back-to-main")).toBeVisible();
+    // Compare names the changed file with both sides' text.
+    const compared = await version<{ files: unknown[] }>(temp, "compare", "Draft");
+    expect(compared.files).toEqual([
+      expect.objectContaining({
+        path: "plan.md",
+        status: "modified",
+        currentText: "v1 text\n",
+        incomingText: "draft text\n",
+      }),
+    ]);
 
-    await page.getByTestId("version-compare-keep-in-main").click();
-    await expect(page.getByTestId("version-merge-dialog")).toBeVisible();
-    await page.getByTestId("version-merge-confirm").click();
-    await expect(page.getByTestId("version-merge-status")).toHaveText(/Merged 1 file into Main/, {
-      timeout: 30_000,
-    });
-    await page.getByTestId("version-merge-done").click();
+    const merged = await merge(temp, "Draft");
+    expect(merged).toMatchObject({ mergedFileCount: 1, conflictCount: 0, conflicts: [] });
     expect(engineSnapshotText(temp.rootPath, "main", "plan.md")).toBe("draft text\n");
+    expect((await version<{ files: unknown[] }>(temp, "compare", "Draft")).files).toEqual([]);
 
-    await expect(page.getByTestId("version-compare-empty")).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByTestId("version-compare-keep-in-main")).toHaveCount(0);
-    await page.getByTestId("version-compare-back-to-main").click();
-    await expectActiveVersion(page, "Main");
-    await expect(page.getByTestId("version-compare-page")).toBeVisible();
-    await expect(page.getByTestId("version-compare-back-to-main")).toHaveCount(0);
+    await switchVersion(temp, "Main");
+    expect(await activeVersion(temp)).toBe("Main");
     await expect
       .poll(() => readWorkspaceText(temp.rootPath, "plan.md"), { timeout: 20_000 })
       .toBe("draft text\n");
 
-    // An agent changes versions through the CLI, and the open window follows.
-    await waitForCliEndpoint(temp.homeDir);
-    const agent = async (...args: string[]) =>
-      JSON.parse((await runDohcCli(temp, ["version", ...args, "--json"])).stdout) as unknown;
-    expect(await agent("create", "Agent draft")).toMatchObject({
-      version: { name: "Agent draft" },
-    });
-    await expectActiveVersion(page, "Agent draft");
-    expect(await agent("switch", "Main")).toMatchObject({ version: { name: "Main" } });
-    await expectActiveVersion(page, "Main");
-    expect(await agent("archive", "Agent draft")).toMatchObject({ archived: true });
-    // An open version menu keeps its list until its own next change, so read
-    // the list as the agent does.
-    const listed = (await agent("list")) as { versions: { name: string }[] };
-    expect(listed.versions.map((version) => version.name)).not.toContain("Agent draft");
+    // An archived version leaves the list.
+    await createVersion(temp, "Agent draft");
+    await switchVersion(temp, "Main");
+    expect(await version(temp, "archive", "Agent draft")).toMatchObject({ archived: true });
+    const listed = await version<{ versions: Version[] }>(temp, "list");
+    expect(listed.versions.map((entry) => entry.name)).not.toContain("Agent draft");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
 
-test("conflicting edits surface a calm conflict panel and keep-this-side resolves it", async () => {
+test("conflicting edits surface a calm conflict and keep-this-side resolves it", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
   try {
     await writeWorkspaceFiles(temp, [{ path: "notes.md", contents: "base line\n" }]);
-
-    desktop = await launchDesktopApp({ workspace: temp });
-    const page = desktop.page;
-    await openWorkspaceFromFirstRun(page, temp);
-    await expectActiveVersion(page, "Main");
+    desktop = await openDesktop(temp);
 
     // Make sure the base content is captured into Main before forking so the
     // fork point (and later three-way merge base) is "base line".
@@ -233,17 +235,18 @@ test("conflicting edits surface a calm conflict panel and keep-this-side resolve
       })
       .toBe("base line\n");
 
-    await createVersionViaMenu(page, "Feature");
+    const featureId = await createVersion(temp, "Feature");
     await writeWorkspaceFiles(temp, [{ path: "notes.md", contents: "feature side\n" }]);
-    const featureId = engineVersionIdByName(temp.rootPath, "Feature");
-    expect(featureId).not.toBeNull();
     await expect
-      .poll(() => engineSnapshotText(temp.rootPath, featureId ?? "", "notes.md"), {
+      .poll(() => engineSnapshotText(temp.rootPath, featureId, "notes.md"), {
         timeout: 30_000,
       })
       .toBe("feature side\n");
 
-    await switchVersionViaMenu(page, "Main");
+    await switchVersion(temp, "Main");
+    await expect
+      .poll(() => readWorkspaceText(temp.rootPath, "notes.md"), { timeout: 20_000 })
+      .toBe("base line\n");
     await writeWorkspaceFiles(temp, [{ path: "notes.md", contents: "main side\n" }]);
     await expect
       .poll(() => engineSnapshotText(temp.rootPath, "main", "notes.md"), {
@@ -251,27 +254,30 @@ test("conflicting edits surface a calm conflict panel and keep-this-side resolve
       })
       .toBe("main side\n");
 
-    await switchVersionViaMenu(page, "Feature");
-    await openVersionMenu(page);
-    await page.getByTestId("version-merge").click();
-    await page.getByTestId("version-merge-confirm").click();
-    const conflict = page.locator(
-      '[data-testid="version-conflict"][data-conflict-path="notes.md"]',
+    await switchVersion(temp, "Feature");
+    const merged = await merge(temp, "Feature");
+    expect(merged.conflictCount).toBe(1);
+    // Each side is that side's own text, with no conflict markers.
+    expect(merged.conflicts).toEqual([
+      expect.objectContaining({
+        path: "notes.md",
+        contentKind: "text",
+        currentText: "main side\n",
+        incomingText: "feature side\n",
+      }),
+    ]);
+
+    const [conflict] = merged.conflicts;
+    const resolved = await version<{ conflicts: Conflict[] }>(
+      temp,
+      "resolve",
+      conflict!.conflictId,
+      "--keep",
+      "incoming",
     );
-    await expect(conflict).toBeVisible({ timeout: 30_000 });
-    await expect(conflict).toContainText("main side");
-    await expect(conflict).toContainText("feature side");
-    const dialogText = await page.getByTestId("version-merge-dialog").textContent();
-    expect(dialogText ?? "").not.toContain("<<<<<<<");
-
-    await conflict.getByTestId("version-conflict-keep-incoming").click();
-    await expect(page.getByTestId("version-merge-status")).toHaveText(/^Merged .+ into Main$/, {
-      timeout: 30_000,
-    });
-    await page.getByTestId("version-merge-done").click();
-
+    expect(resolved.conflicts).toEqual([]);
     expect(engineSnapshotText(temp.rootPath, "main", "notes.md")).toBe("feature side\n");
-    await switchVersionViaMenu(page, "Main");
+    await switchVersion(temp, "Main");
     await expect
       .poll(() => readWorkspaceText(temp.rootPath, "notes.md"), { timeout: 20_000 })
       .toBe("feature side\n");
@@ -291,24 +297,22 @@ test("binary assets switch byte-exactly and binary conflicts resolve by side", a
     const draftConflictBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xbb]);
     await writeWorkspaceFiles(temp, [{ path: "logo.png", contents: mainBytes }]);
 
-    desktop = await launchDesktopApp({ workspace: temp });
-    const page = desktop.page;
-    await openWorkspaceFromFirstRun(page, temp);
-    await expectActiveVersion(page, "Main");
+    desktop = await openDesktop(temp);
     await expect
-      .poll(() => readWorkspaceBytes(temp.rootPath, "logo.png"), { timeout: 30_000 })
+      .poll(() => engineSnapshotBytes(temp.rootPath, "main", "logo.png"), { timeout: 30_000 })
       .toEqual(mainBytes);
 
-    await createVersionViaMenu(page, "Binary Draft");
+    const draftId = await createVersion(temp, "Binary Draft");
     await writeWorkspaceFiles(temp, [{ path: "logo.png", contents: draftBytes }]);
-    const draftId = engineVersionIdByName(temp.rootPath, "Binary Draft");
-    expect(draftId).not.toBeNull();
+    await expect
+      .poll(() => engineSnapshotBytes(temp.rootPath, draftId, "logo.png"), { timeout: 30_000 })
+      .toEqual(draftBytes);
 
-    await switchVersionViaMenu(page, "Main");
+    await switchVersion(temp, "Main");
     await expect
       .poll(() => readWorkspaceBytes(temp.rootPath, "logo.png"), { timeout: 20_000 })
       .toEqual(mainBytes);
-    await switchVersionViaMenu(page, "Binary Draft");
+    await switchVersion(temp, "Binary Draft");
     await expect
       .poll(() => readWorkspaceBytes(temp.rootPath, "logo.png"), { timeout: 20_000 })
       .toEqual(draftBytes);
@@ -317,79 +321,67 @@ test("binary assets switch byte-exactly and binary conflicts resolve by side", a
     // materializes the version being entered, so an edit racing it is lost
     // under the bytes the switch is mirroring, and the merge reads HEADS, so an
     // edit the watcher has not captured yet merges the previous bytes.
-    await switchVersionViaMenu(page, "Main");
-    await expect
-      .poll(() => readWorkspaceBytes(temp.rootPath, "logo.png"), { timeout: 20_000 })
-      .toEqual(mainBytes);
-    await writeWorkspaceFiles(temp, [{ path: "logo.png", contents: mainConflictBytes }]);
-    await expect
-      .poll(() => engineSnapshotBytes(temp.rootPath, "main", "logo.png"), { timeout: 30_000 })
-      .toEqual(mainConflictBytes);
-    await switchVersionViaMenu(page, "Binary Draft");
-    await expect
-      .poll(() => readWorkspaceBytes(temp.rootPath, "logo.png"), { timeout: 20_000 })
-      .toEqual(draftBytes);
-    await writeWorkspaceFiles(temp, [{ path: "logo.png", contents: draftConflictBytes }]);
-    await expect
-      .poll(() => engineSnapshotBytes(temp.rootPath, draftId ?? "", "logo.png"), {
-        timeout: 30_000,
-      })
-      .toEqual(draftConflictBytes);
+    const diverge = async (
+      sides: Record<"mainBefore" | "mainSide" | "draftBefore" | "draftSide", Buffer>,
+    ) => {
+      const { mainBefore, mainSide, draftBefore, draftSide } = sides;
+      await switchVersion(temp, "Main");
+      await expect
+        .poll(() => readWorkspaceBytes(temp.rootPath, "logo.png"), { timeout: 20_000 })
+        .toEqual(mainBefore);
+      await writeWorkspaceFiles(temp, [{ path: "logo.png", contents: mainSide }]);
+      await expect
+        .poll(() => engineSnapshotBytes(temp.rootPath, "main", "logo.png"), { timeout: 30_000 })
+        .toEqual(mainSide);
+      await switchVersion(temp, "Binary Draft");
+      await expect
+        .poll(() => readWorkspaceBytes(temp.rootPath, "logo.png"), { timeout: 20_000 })
+        .toEqual(draftBefore);
+      await writeWorkspaceFiles(temp, [{ path: "logo.png", contents: draftSide }]);
+      await expect
+        .poll(() => engineSnapshotBytes(temp.rootPath, draftId, "logo.png"), {
+          timeout: 30_000,
+        })
+        .toEqual(draftSide);
+    };
+    const binaryConflict = async (): Promise<Conflict> => {
+      const merged = await merge(temp, "Binary Draft");
+      expect(merged.conflicts).toEqual([
+        expect.objectContaining({ path: "logo.png", contentKind: "binary" }),
+      ]);
+      return merged.conflicts[0]!;
+    };
 
-    await openVersionMenu(page);
-    await page.getByTestId("version-merge").click();
-    await page.getByTestId("version-merge-confirm").click();
-    const conflict = page.locator(
-      '[data-testid="version-conflict"][data-conflict-path="logo.png"]',
-    );
-    await expect(conflict.getByTestId("version-conflict-binary")).toBeVisible({
-      timeout: 30_000,
+    await diverge({
+      mainBefore: mainBytes,
+      mainSide: mainConflictBytes,
+      draftBefore: draftBytes,
+      draftSide: draftConflictBytes,
     });
-    await expect(conflict.getByTestId("version-conflict-combine")).toHaveCount(0);
-    await conflict.getByTestId("version-conflict-keep-incoming").click();
-    await expect(page.getByTestId("version-merge-status")).toHaveText(/^Merged .+ into Main$/, {
-      timeout: 30_000,
-    });
-    await page.getByTestId("version-merge-done").click();
-    await switchVersionViaMenu(page, "Main");
+    const incoming = await binaryConflict();
+    // Bytes cannot be combined as text: only a side can be kept.
+    await expect(
+      runDohcCli(temp, ["version", "resolve", incoming.conflictId, "--text", "both", "--json"]),
+    ).rejects.toThrow();
+    await version(temp, "resolve", incoming.conflictId, "--keep", "incoming");
+    await switchVersion(temp, "Main");
     await expect
       .poll(() => readWorkspaceBytes(temp.rootPath, "logo.png"), { timeout: 20_000 })
       .toEqual(draftConflictBytes);
 
     const mainKeepBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xcc, 0x01]);
     const draftKeepBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xdd, 0x02]);
-    await writeWorkspaceFiles(temp, [{ path: "logo.png", contents: mainKeepBytes }]);
-    await expect
-      .poll(() => engineSnapshotBytes(temp.rootPath, "main", "logo.png"), { timeout: 30_000 })
-      .toEqual(mainKeepBytes);
-    await switchVersionViaMenu(page, "Binary Draft");
-    await expect
-      .poll(() => readWorkspaceBytes(temp.rootPath, "logo.png"), { timeout: 20_000 })
-      .toEqual(draftConflictBytes);
-    await writeWorkspaceFiles(temp, [{ path: "logo.png", contents: draftKeepBytes }]);
-    await expect
-      .poll(() => engineSnapshotBytes(temp.rootPath, draftId ?? "", "logo.png"), {
-        timeout: 30_000,
-      })
-      .toEqual(draftKeepBytes);
-
-    await openVersionMenu(page);
-    await page.getByTestId("version-merge").click();
-    await page.getByTestId("version-merge-confirm").click();
-    const keepMineConflict = page.locator(
-      '[data-testid="version-conflict"][data-conflict-path="logo.png"]',
-    );
-    await expect(keepMineConflict.getByTestId("version-conflict-binary")).toBeVisible({
-      timeout: 30_000,
+    await diverge({
+      mainBefore: draftConflictBytes,
+      mainSide: mainKeepBytes,
+      draftBefore: draftConflictBytes,
+      draftSide: draftKeepBytes,
     });
-    await keepMineConflict.getByTestId("version-conflict-keep-current").click();
-    await expect(page.getByTestId("version-merge-status")).toHaveText(/^Merged .+ into Main$/, {
-      timeout: 30_000,
-    });
-    await page.getByTestId("version-merge-done").click();
+    const current = await binaryConflict();
+    await version(temp, "resolve", current.conflictId, "--keep", "current");
 
     expect(engineSnapshotBytes(temp.rootPath, "main", "logo.png")).toEqual(mainKeepBytes);
-    await switchVersionViaMenu(page, "Main");
+    await switchVersion(temp, "Main");
     await expect
       .poll(() => readWorkspaceBytes(temp.rootPath, "logo.png"), { timeout: 20_000 })
       .toEqual(mainKeepBytes);
@@ -405,39 +397,31 @@ test("a version merges cleanly a second time after it changes the same lines aga
 
   try {
     await writeWorkspaceFiles(temp, [{ path: "plan.md", contents: "first\n" }]);
-    desktop = await launchDesktopApp({ workspace: temp });
-    const page = desktop.page;
-    await openWorkspaceFromFirstRun(page, temp);
-    await expectActiveVersion(page, "Main");
+    desktop = await openDesktop(temp);
     await expect
       .poll(() => engineSnapshotText(temp.rootPath, "main", "plan.md"), { timeout: 30_000 })
       .toBe("first\n");
-    await createVersionViaMenu(page, "Draft");
-    const draftId = engineVersionIdByName(temp.rootPath, "Draft");
-    if (draftId === null) throw new Error("the engine has no version named Draft");
+    const draftId = await createVersion(temp, "Draft");
 
     const editAndMerge = async (contents: string) => {
       await writeWorkspaceFiles(temp, [{ path: "plan.md", contents }]);
       await expect
         .poll(() => engineSnapshotText(temp.rootPath, draftId, "plan.md"), { timeout: 30_000 })
         .toBe(contents);
-      await openVersionMenu(page);
-      await page.getByTestId("version-merge").click();
-      await page.getByTestId("version-merge-confirm").click();
-      await expect(page.getByTestId("version-merge-status")).toBeVisible({ timeout: 30_000 });
+      return merge(temp, "Draft");
     };
 
-    await editAndMerge("second\n");
-    await expect(page.getByTestId("version-merge-status")).toHaveText(/^Merged 1 file into Main$/);
-    await page.getByTestId("version-merge-done").click();
+    expect(await editAndMerge("second\n")).toMatchObject({
+      mergedFileCount: 1,
+      conflictCount: 0,
+    });
     expect(engineSnapshotText(temp.rootPath, "main", "plan.md")).toBe("second\n");
 
-    await editAndMerge("third\n");
-    await expect(page.getByTestId("version-conflict")).toHaveCount(0, { timeout: 5_000 });
-    await expect(page.getByTestId("version-merge-status")).toHaveText(/^Merged 1 file into Main$/, {
-      timeout: 5_000,
+    expect(await editAndMerge("third\n")).toMatchObject({
+      mergedFileCount: 1,
+      conflictCount: 0,
+      conflicts: [],
     });
-    await page.getByTestId("version-merge-done").click();
     expect(engineSnapshotText(temp.rootPath, "main", "plan.md")).toBe("third\n");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
