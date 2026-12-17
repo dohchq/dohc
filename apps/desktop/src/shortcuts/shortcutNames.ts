@@ -3,7 +3,7 @@ import {
   isStaticCommandId,
   type StaticCommandId,
 } from "../renderer/commands/commandRows";
-import { SHORTCUTS, type ShortcutId } from "./shortcutRegistry";
+import type { ShortcutId } from "./shortcutRegistry";
 
 // A shortcut that runs a command row takes the row's label; these name the
 // rest. Shortcuts under one heading in Settings > Keyboard that share a name
@@ -64,17 +64,4 @@ const NAMES = {
 
 export function shortcutName(id: ShortcutId): string {
   return isStaticCommandId(id) ? COMMAND_ROWS[id].label : NAMES[id];
-}
-
-// Whether Settings > Keyboard lists the shortcut: only on its platforms.
-function shortcutShown(id: ShortcutId, platform: string | undefined): boolean {
-  const shortcut: { readonly accelerators: readonly string[]; platforms?: readonly string[] } =
-    SHORTCUTS[id];
-  return !shortcut.platforms || shortcut.platforms.includes(platform ?? "");
-}
-
-// The names Settings > Keyboard lists, once each, for Settings search.
-export function shownShortcutNames(platform: string | undefined): string[] {
-  const ids = (Object.keys(SHORTCUTS) as ShortcutId[]).filter((id) => shortcutShown(id, platform));
-  return [...new Set(ids.map(shortcutName))];
 }

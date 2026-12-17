@@ -309,8 +309,6 @@ import {
   type IncomingWebhookUpdateInput,
   type IncomingWebhooksState,
 } from "@dohc/workspace-contracts/incoming-webhooks";
-import { incomingWebhooksHandlers } from "./ipc/incomingWebhooksIpc";
-import { incomingWebhooksOperations } from "./ipc/incomingWebhooksOperations";
 import { prepareMoveWorkspacePathAs } from "./workspaces/workspaceFileMoves";
 import { listInboxItems, type WorkspaceInboxHost } from "./workspaces/workspaceInbox";
 import { createShareProposalsIpc } from "./ipc/shareProposalsIpc";
@@ -486,11 +484,7 @@ import { createShowOnPhone } from "./workspaces/showOnPhone";
 import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
-import {
-  createLocalChangeAuthor,
-  isReservedPath,
-  stripWindowsAliasSuffix,
-} from "@dohc/workspace-core";
+import { createLocalChangeAuthor, stripWindowsAliasSuffix } from "@dohc/workspace-core";
 import { CreateCollectionRecordPayload } from "./ipc/bridgeContract";
 import {
   collectionRecordWrites,
@@ -600,7 +594,7 @@ import {
   createWorkspaceFolderWithFreshness,
   type CreatedWorkspace,
 } from "./workspaces/createWorkspaceFolder";
-import { createFolder, listFilePaths } from "./workspaces/workspaceFiles";
+import { createFolder } from "./workspaces/workspaceFiles";
 import {
   completePendingEngineStoreMove,
   EngineStoreRecoveryFailedError,
@@ -10892,7 +10886,6 @@ function registerIpcHandlers(): AgentDoors {
     BrowserWindow,
     rememberChromeTheme,
     titleBarOverlayOptions,
-    stepWindowZoom: (step) => settingsIpc.stepWindowZoom(step),
     exitRounds,
     versionRounds,
     quitGuard,
@@ -11239,11 +11232,9 @@ function registerIpcHandlers(): AgentDoors {
         workspaceActivity.recordHeldFiles(current, lease.state.activity, files);
       }),
     // A shared view keeps no runs: its automations run on the owner's computer.
-    signedInAccount: () => cachedCredentials?.userId ?? null,
     automationRunOnThisComputer: async (workspaceId, automationId, claimId) =>
       !sharedViewOf(workspaceId) &&
       ((await collectionAutomationsOf(workspaceId)?.hasRun(automationId, claimId)) ?? false),
-    serverRuns,
     assertWritableWorkspace,
     syncStatusWithOwnedProjection,
     activity,
@@ -13561,11 +13552,6 @@ function registerIpcHandlers(): AgentDoors {
     workspaceVersionHandlers({
       requireEngineCapture,
       activity,
-      // Share mounts and dohc's own files are no file of the person's.
-      listDiskFiles: async (workspaceId) =>
-        (await listFilePaths(requireWorkspace(workspaceId).rootPath)).filter(
-          (path) => !isReservedPath(path),
-        ),
       // A change here can change which notes wait for the server.
       notifyRenderer: (target) => {
         notifyRenderer(target);
@@ -13600,8 +13586,6 @@ function registerIpcHandlers(): AgentDoors {
     }),
   );
   const inboxHandlers = createInboxIpcHandlers({
-    exactRendererWorkspaceReferences,
-    withRendererWorkspaceOperation,
     localPerson,
     hostFor: inboxHostForOperation,
   });
@@ -13808,21 +13792,6 @@ function registerIpcHandlers(): AgentDoors {
         changeWorkspaceSecrets(workspaceId, { kind: "delete", name }),
       clearLocalWorkspaceSecrets: (workspaceId) =>
         changeWorkspaceSecrets(workspaceId, { kind: "clear-local" }),
-    }),
-  );
-
-  registerOperations(
-    operationBoundary,
-    incomingWebhooksOperations,
-    incomingWebhooksHandlers<WebContents, IpcMainInvokeEvent>({
-      currentRendererSession: (sender) => rendererWorkspaceSessions.current(sender),
-      listIncomingWebhooks: (workspaceId) => listIncomingWebhooksState(workspaceId),
-      createIncomingWebhook: (workspaceId, input) => createIncomingWebhookState(workspaceId, input),
-      updateIncomingWebhook: (workspaceId, input) => updateIncomingWebhookState(workspaceId, input),
-      rotateIncomingWebhook: (workspaceId, webhookId) =>
-        rotateIncomingWebhookState(workspaceId, webhookId),
-      deleteIncomingWebhook: async (workspaceId, webhookId) =>
-        (await deleteIncomingWebhookState(workspaceId, webhookId)).state,
     }),
   );
 

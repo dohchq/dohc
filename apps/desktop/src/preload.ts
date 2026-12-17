@@ -34,7 +34,6 @@ import { directMessageOperations } from "./ipc/directMessageOperations";
 import { settingsOperations } from "./ipc/settingsOperations";
 import { workspaceFileOperations } from "./ipc/workspaceFileOperations";
 import { workspaceSecretsOperations } from "./ipc/workspaceSecretsOperations";
-import { incomingWebhooksOperations } from "./ipc/incomingWebhooksOperations";
 import { explorerMenuOperations } from "./ipc/explorerMenuOperations";
 import { insecureLoopbackServersForTests } from "./workspaces/cloudConfiguration";
 import {
@@ -239,7 +238,6 @@ const bridge: DohcDesktopBridge = {
   createCollectionRecord: (payload) => ipcRenderer.invoke(CHANNELS.createCollectionRecord, payload),
   getCollectionRecordHistory: (payload) =>
     ipcRenderer.invoke(CHANNELS.getCollectionRecordHistory, payload),
-  locateRecordHistoryRun: (payload) => ipcRenderer.invoke(CHANNELS.locateRecordHistoryRun, payload),
   // OS drag-in: sandboxed renderers lost File.path in Electron 32+;
   // webUtils.getPathForFile in the preload is the sanctioned resolver.
   // TRUST DELTA flagged in the contract: these paths are renderer-supplied
@@ -300,8 +298,6 @@ const bridge: DohcDesktopBridge = {
     ipcRenderer.invoke(CHANNELS.listCollectionAutomations, payload),
   switchCollectionAutomation: (payload) =>
     ipcRenderer.invoke(CHANNELS.switchCollectionAutomation, payload),
-  resolveAutomationControls: (payload) =>
-    ipcRenderer.invoke(CHANNELS.resolveAutomationControls, payload),
   listCollectionAutomationRuns: (payload) =>
     ipcRenderer.invoke(CHANNELS.listCollectionAutomationRuns, payload),
   getCollectionAutomationRun: (payload) =>
@@ -339,8 +335,6 @@ const bridge: DohcDesktopBridge = {
   listCollectionFieldMarks: (payload) =>
     ipcRenderer.invoke(CHANNELS.listCollectionFieldMarks, payload),
   findDatasetCollection: (payload) => ipcRenderer.invoke(CHANNELS.findDatasetCollection, payload),
-  findAutomationCollection: (payload) =>
-    ipcRenderer.invoke(CHANNELS.findAutomationCollection, payload),
   onHistoryNamesChanged: (listener) =>
     onEvent(CHANNELS.historyNamesChanged, WorkspaceIdPayload, listener),
   ...operationBridge(crashReportOperations, invoke),
@@ -453,7 +447,6 @@ const bridge: DohcDesktopBridge = {
     onEvent(CHANNELS.agentColorChanged, AgentColorChangedEvent, listener),
   onUserSettingsChanged: (listener) =>
     onEvent(CHANNELS.userSettingsChanged, DesktopUserSettingsResult, listener),
-  stepWindowZoom: (payload) => ipcRenderer.invoke(CHANNELS.stepWindowZoom, payload),
   onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
     // Degrades to the payload-free global ping on a malformed payload; an
     // activity notification is never dropped (see the parser's contract).
@@ -501,7 +494,6 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(noticeOperations, invoke),
   ...operationBridge(scheduleHostOperations, invoke),
   ...operationBridge(workspaceSecretsOperations, invoke),
-  ...operationBridge(incomingWebhooksOperations, invoke),
   ...operationBridge(chatDispatchNoticeOperations, invoke),
   ...operationBridge(phoneAppOperations, invoke),
   onSetAsideDraftChanged: (listener) =>

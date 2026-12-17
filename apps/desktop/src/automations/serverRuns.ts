@@ -218,26 +218,6 @@ export function createServerRuns(
         z.object({ runs: z.array(Run), next: z.string().nullable() }),
       );
     },
-    /**
-     * Whether the server shows this computer's sign-in a run, and who asked,
-     * for a yes or a no alike. Null when this computer cannot ask as the owner.
-     */
-    async shownTo(
-      workspaceId: string,
-      automationId: string,
-      claimId: string,
-    ): Promise<{ shown: boolean; asker: ServerAsker } | null> {
-      const answer = await send(workspaceId, {
-        method: "GET",
-        action: "runs",
-        query: { automationId, claimId },
-      });
-      if (answer === null) return null;
-      return {
-        shown: Boolean(read(answer, z.object({ run: Run.nullable() }))?.run),
-        asker: answer.asker,
-      };
-    },
     async get(
       workspaceId: string,
       automationId: string,

@@ -12,27 +12,14 @@ import {
 import type { WriteAuthor } from "@dohc/workspace-engine-client";
 import type { OperationHandlers } from "./operationTable";
 import type { VersionOperation, WorkspaceVersionActions } from "./workspaceVersionActions";
-import type {
-  WorkspaceEngineCapture,
-  WorkspaceVersionMergeResult,
-} from "../workspaces/workspaceEngineCapture";
-
-// Each engine page can carry up to about 8 MiB, so the Versions page's count
-// stops here and shows "N+" past it.
-const CONFLICT_COUNT_PAGES_MAX = 5;
+import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 
 type VersionOperations = Pick<
   WorkspaceEngineCapture,
   | "listVersions"
   | "createVersion"
   | "switchVersion"
-  | "compareVersions"
-  | "compareVersionsChangedCount"
-  | "mergeVersionIntoMain"
-  | "updateVersionFromMain"
-  | "setVersionArchived"
   | "listOpenConflictsPage"
-  | "countOpenMergeConflicts"
   | "resolveConflict"
   | "listKeptCopies"
   | "saveKeptCopy"
@@ -41,7 +28,6 @@ type VersionOperations = Pick<
   | "heldNoteChange"
   | "listRetainedCopies"
   | "deleteRetainedCopies"
-  | "notVersioned"
 >;
 
 // A version as the versions menu and the CLI show it.
@@ -86,8 +72,6 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
     workspaceId: string,
     feature: "Versions",
   ): Promise<{ capture: VersionOperations }>;
-  // Every file on the workspace's disk, by workspace-relative path.
-  listDiskFiles(workspaceId: string): Promise<string[]>;
   notifyRenderer(target: { workspaceId: string }): void;
   activity: { queueCloudSync(workspaceId: string): void };
   /** The version changes, shared with agents. */
@@ -98,28 +82,6 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
   async function requireVersionOperations(workspaceId: string) {
     const { capture } = await requireEngineCapture(workspaceId, "Versions");
     return capture;
-  }
-
-  async function mergeResultForIpc(
-    workspaceId: string,
-    pair: { sourceVersionId: string; targetVersionId: string },
-    result: WorkspaceVersionMergeResult,
-  ) {
-    // The merge reports a count; the rows are open conflicts in the engine,
-    // read back one page at a time like every other conflict reader.
-    const page =
-      result.conflictCount > 0
-        ? await (await requireVersionOperations(workspaceId)).listOpenConflictsPage(undefined, pair)
-        : { conflicts: [], nextAfterConflictId: null };
-    return {
-      mergedFileCount: result.mergedFileCount,
-      unchangedFileCount: result.unchangedFileCount,
-      conflictCount: result.conflictCount,
-      replacedProtectedPaths: result.replacedProtectedPaths,
-      skippedProtectedPaths: result.skippedProtectedPaths,
-      conflicts: page.conflicts.map(versionConflictForIpc),
-      nextAfterConflictId: page.nextAfterConflictId,
-    };
   }
 
   return {
@@ -158,13 +120,6 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
       };
     },
 
-    async listNotVersionedFiles(input) {
-      const capture = await requireVersionOperations(input.workspaceId);
-      return {
-        paths: await capture.notVersioned(() => dependencies.listDiskFiles(input.workspaceId)),
-      };
-    },
-
     async createWorkspaceVersion(input, { operation }) {
       const snapshot = await versions.create(operation, input, "window");
       return {
@@ -174,36 +129,6 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
     },
 
     switchWorkspaceVersion: (input, { operation }) => versions.switch(operation, input, "window"),
-
-    async compareWorkspaceVersions(input) {
-      const capture = await requireVersionOperations(input.workspaceId);
-      return await capture.compareVersions(input.versionId, {
-        ...(input.afterPath !== undefined ? { afterPath: input.afterPath } : {}),
-      });
-    },
-
-    async countWorkspaceVersionChanges(input) {
-      const capture = await requireVersionOperations(input.workspaceId);
-      return { count: await capture.compareVersionsChangedCount(input.versionId) };
-    },
-
-    async mergeWorkspaceVersion(input, { operation }) {
-      return await mergeResultForIpc(
-        input.workspaceId,
-        { sourceVersionId: input.versionId, targetVersionId: "main" },
-        await versions.merge(operation, input, "window"),
-      );
-    },
-
-    async updateWorkspaceVersion(input, { operation }) {
-      return await mergeResultForIpc(
-        input.workspaceId,
-        { sourceVersionId: "main", targetVersionId: input.versionId },
-        await versions.update(operation, input, "window"),
-      );
-    },
-
-    archiveWorkspaceVersion: (input, { operation }) => versions.archive(operation, input, "window"),
 
     async listKeptCopies(input) {
       const capture = await requireVersionOperations(input.workspaceId);
@@ -239,11 +164,6 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
         conflicts: page.conflicts.map(versionConflictForIpc),
         nextAfterConflictId: page.nextAfterConflictId,
       };
-    },
-
-    async countWorkspaceVersionConflicts(input) {
-      const capture = await requireVersionOperations(input.workspaceId);
-      return await capture.countOpenMergeConflicts(CONFLICT_COUNT_PAGES_MAX);
     },
 
     async resolveWorkspaceVersionConflict(input, { operation }) {

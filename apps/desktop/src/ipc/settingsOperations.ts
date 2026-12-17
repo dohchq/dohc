@@ -7,9 +7,7 @@ import {
   SetChatArchivedPayload,
   SetUserSettingsPayload,
   WorkspaceSettingsPayload,
-  SetWorkspaceSettingsPayload,
   WorkspaceSettingsResult,
-  OpenWorkspacePolicyFilePayload,
 } from "./bridgeContract";
 import type { OperationTable } from "./operationTable";
 
@@ -72,22 +70,6 @@ export const settingsOperations = {
     inactiveMessage: "Agent color save stopped because this window changed workspaces.",
     payload: SetAgentColorPayload,
   },
-  resetUserSettings: {
-    capabilityId: "settings.user.reset",
-    channel: "desktop:reset-user-settings",
-    scope: "device",
-    guard: "trusted-sender",
-    payload: z.void(),
-    result: DesktopUserSettingsResult,
-  },
-  getUserSettingsFilePath: {
-    capabilityId: "settings.user.path.read",
-    channel: "desktop:get-user-settings-file-path",
-    scope: "device",
-    guard: "trusted-sender",
-    payload: z.void(),
-    result: z.string(),
-  },
   openUserSettingsFile: {
     capabilityId: "settings.user.file.open",
     channel: "desktop:open-user-settings-file",
@@ -107,18 +89,6 @@ export const settingsOperations = {
     },
     payload: WorkspaceSettingsPayload,
   },
-  openWorkspacePolicyFile: {
-    capabilityId: "history.rules.file.open",
-    channel: "desktop:open-workspace-policy-file",
-    scope: "workspace",
-    guard: "trusted-sender",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation",
-      reason:
-        "Only path resolution holds the workspace operation; the system editor opens after it ends.",
-    },
-    payload: OpenWorkspacePolicyFilePayload,
-  },
   getWorkspaceSettings: {
     capabilityId: "settings.workspace.read",
     channel: "desktop:get-workspace-settings",
@@ -126,24 +96,6 @@ export const settingsOperations = {
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Workspace settings read stopped because this window changed workspaces.",
-    payload: WorkspaceSettingsPayload,
-    result: WorkspaceSettingsResult,
-  },
-  setWorkspaceSettings: {
-    capabilityId: "settings.workspace.write",
-    channel: "desktop:set-workspace-settings",
-    scope: "workspace",
-    guard: "active-workspace",
-    inactiveMessage: "Workspace settings save stopped because this window changed workspaces.",
-    payload: SetWorkspaceSettingsPayload,
-    result: WorkspaceSettingsResult,
-  },
-  resetWorkspaceSettings: {
-    capabilityId: "settings.workspace.reset",
-    channel: "desktop:reset-workspace-settings",
-    scope: "workspace",
-    guard: "active-workspace",
-    inactiveMessage: "Workspace settings reset stopped because this window changed workspaces.",
     payload: WorkspaceSettingsPayload,
     result: WorkspaceSettingsResult,
   },

@@ -50,9 +50,6 @@ import type { RegistryEntry } from "../workspaces/registryStore";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 import type { SyncHistory } from "../workspaces/syncHistory";
 import { deferred } from "../testing/deferred";
-import { createServerRuns, type ServerAnswer, type ServerRequest } from "../automations/serverRuns";
-
-type ServerReply = Omit<NonNullable<ServerAnswer>, "asker"> | null;
 
 class Sender implements EngineYDocIpcSender {
   constructor(readonly id: number) {}
@@ -392,29 +389,6 @@ async function harness(
     async (_workspaceId: string, _automationId: string, claimId: string) =>
       claimId === "claim-here",
   );
-  // The relay's owner-only routes. It answers 404 to anyone but the owner.
-  const relay = vi.fn(
-    async (_workspaceId: string, _request: ServerRequest): Promise<ServerReply> => ({
-      status: 404,
-      body: { ok: false },
-    }),
-  );
-  const session: { account: string | null; generation: number; loaded: Promise<void> } = {
-    account: "person-local",
-    generation: 1,
-    loaded: Promise.resolve(),
-  };
-  const sent = vi.fn();
-  const serverRuns = createServerRuns(async (workspaceId, request): Promise<ServerAnswer> => {
-    sent();
-    await session.loaded;
-    const { account, generation } = session;
-    if (account === null) return null;
-    const reply = await relay(workspaceId, request);
-    return (
-      reply && { ...reply, asker: { account, current: () => session.generation === generation } }
-    );
-  });
   const readPolicy = vi.fn<(rootPath: string) => Promise<WorkspaceEnginePolicySnapshot>>(
     async () => ({ filesPolicy: null, visibilityPolicy: null, errors: [], unreadable: [] }),
   );
@@ -451,7 +425,7 @@ async function harness(
     stateDir: () => stateDirectory,
     warmCredentialCache,
     currentCredentials: () => identity.credentials,
-    localPerson: async () => ({ kind: "human", humanId: session.account ?? "install-local" }),
+    localPerson: async () => ({ kind: "human", humanId: "person-local" }),
     registerHandler: (channel, handler) => {
       handlers.set(channel, handler);
     },
@@ -468,8 +442,6 @@ async function harness(
     agentName: displayName,
     automationAuthor: (_workspaceId, automationId) => ({ name: automationId, collection: "Tasks" }),
     automationRunOnThisComputer,
-    serverRuns,
-    signedInAccount: () => session.account,
     notifyRenderer: notify,
     recordHeldFiles,
     namedAuthorLabels: () => ({ prepare: prepareNamed, named: () => "Someone you shared with" }),
@@ -543,7 +515,6 @@ async function harness(
     retryCloudSync,
     retryFileObservation,
     automationRunOnThisComputer,
-    relay,
     setMissingAdapter: () => {
       missingAdapter = true;
     },
@@ -557,25 +528,9 @@ async function harness(
     replaceEntry: (next: RegistryEntry | null) => {
       registry.entry = next;
     },
-    sent,
     recordHistoryPersonName,
     prepareRecordHistoryPeople,
     recordHeldFiles,
-    signIn: (account: string | null) => {
-      session.account = account;
-      session.generation += 1;
-    },
-    /** A credential load begins: no account is known until it reads the store. Resolves the load with its account. */
-    loading: () => {
-      const load = deferred<void>();
-      session.account = null;
-      session.generation += 1;
-      session.loaded = load.promise;
-      return (account: string) => {
-        session.account = account;
-        load.resolve();
-      };
-    },
   };
 }
 
@@ -584,9 +539,7 @@ const channels = [
   CHANNELS.getCollection,
   CHANNELS.queryCollectionRecords,
   CHANNELS.getCollectionRecordHistory,
-  CHANNELS.locateRecordHistoryRun,
   historyOperations.listHistory.channel,
-  historyOperations.listVersionLastChanges.channel,
   CHANNELS.listEngineMoments,
   CHANNELS.readEngineMoment,
   CHANNELS.restoreEngineMomentFile,
@@ -742,19 +695,6 @@ describe("workspace engine IPC registrations", () => {
       Array.from({ length: 3 }, () => expect.objectContaining({ shareMount: true })),
     );
     expect(h.requireEngineCapture).not.toHaveBeenCalled();
-  });
-
-  it("places no run for a workspace this renderer does not show", async () => {
-    const h = await harness();
-    await expect(
-      h.invoke(CHANNELS.locateRecordHistoryRun, {
-        workspaceId: "other",
-        automationId: "collection:tasks-id#stamp",
-        claimId: "claim-server",
-      }),
-    ).rejects.toThrow("window changed workspaces");
-    expect(h.automationRunOnThisComputer).not.toHaveBeenCalled();
-    expect(h.relay).not.toHaveBeenCalled();
   });
 
   it("rejects a collection result after the renderer changes attachment", async () => {

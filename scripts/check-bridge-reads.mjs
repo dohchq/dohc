@@ -12,7 +12,7 @@ const repoRoot = resolve(import.meta.dirname, "..");
 const inventoryPath = "scripts/bridge-reads.json";
 // The number of reads scripts/bridge-reads.json lists. Lower it when a read moves to useWorkspaceQuery.
 // Raise it only with a new entry for a read that cannot use the query: see `unowned` below.
-const ceiling = 154;
+const ceiling = 149;
 const queryModule = "apps/desktop/src/renderer/workspace/useWorkspaceQuery";
 const { parse } = createRequire(join(repoRoot, "package.json"))("@babel/parser");
 const fix =
@@ -47,7 +47,6 @@ const notReads = new Set(["searchWorkspace", "syncDms", "checkForUpdates"]);
 const namedReads = new Set([
   "resolveWorkLink",
   "linksConnections",
-  "resolveAutomationControls",
   "automationShareImpact",
   "chatDispatchStateForThread",
   "chatFileMentionsPage",
@@ -56,7 +55,6 @@ const namedReads = new Set([
   "cloudStatus",
   "linksEdges",
   "linksIn",
-  "locateRecordHistoryRun",
   "pendingStopAndRestores",
   "pollRelayShareDiscussionActivity",
 ]);

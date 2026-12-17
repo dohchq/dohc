@@ -15,7 +15,6 @@ const READ_CHANNELS: ReadonlySet<string> = new Set([
   CHANNELS.chatDispatchStateForThread,
   CHANNELS.chatRunRecordsForThread,
   CHANNELS.cloudStatus,
-  CHANNELS.findAutomationCollection,
   CHANNELS.findDatasetCollection,
   CHANNELS.getAgentRunStatus,
   CHANNELS.getCollection,

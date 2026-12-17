@@ -1,6 +1,5 @@
 import type { BrowserWindow as ElectronWindow } from "electron";
 import {
-  DesktopUserSettingsResult,
   DesktopMarksResult,
   EditHistoryCommand,
   ExitRoundAnswerPayload,
@@ -8,15 +7,10 @@ import {
   OpenExternalUrlPayload,
   ReloadRendererRequestPayload,
   SetTitlebarThemePayload,
-  StepWindowZoomPayload,
   VersionRoundAnswerPayload,
 } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 import { isSafeExternalUrl } from "../security/electronSecurity";
-import type {
-  DesktopUserSettingsResult as UserSettingsResult,
-  ZoomStep,
-} from "../settings/userSettings";
 import type { createExitRounds, createQuitGuard } from "../quitGuard";
 import type { createVersionRounds } from "../versionRounds";
 import type {
@@ -51,7 +45,6 @@ export function createWindowIpc<
   };
   rememberChromeTheme: typeof RememberChromeTheme;
   titleBarOverlayOptions: typeof TitleBarOverlayOptions;
-  stepWindowZoom(step: ZoomStep): Promise<UserSettingsResult>;
   exitRounds: Pick<ReturnType<typeof createExitRounds<unknown>>, "answer">;
   versionRounds: Pick<ReturnType<typeof createVersionRounds<unknown>>, "answer">;
   quitGuard: Pick<ReturnType<typeof createQuitGuard>, "hold" | "resume">;
@@ -76,7 +69,6 @@ export function createWindowIpc<
     BrowserWindow,
     rememberChromeTheme,
     titleBarOverlayOptions,
-    stepWindowZoom,
     exitRounds,
     versionRounds,
     quitGuard,
@@ -131,15 +123,6 @@ export function createWindowIpc<
       } catch {
         // Platform without a title bar overlay: nothing to re-tint.
       }
-    });
-
-    // The palette and the Settings stepper share the menu accelerators' zoom
-    // mutation; the answer is the settings now on disk, so the caller paints
-    // the level actually in effect.
-    registerHandler(CHANNELS.stepWindowZoom, async (event, payload) => {
-      assertTrustedSender(event);
-      const input = StepWindowZoomPayload.parse(payload);
-      return DesktopUserSettingsResult.parse(await stepWindowZoom(input.step));
     });
 
     // Edit > Undo or Redo that no surface in the page took: Chromium's own,

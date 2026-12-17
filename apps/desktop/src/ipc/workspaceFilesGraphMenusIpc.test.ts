@@ -303,48 +303,14 @@ describe("registered workspace file handlers", () => {
     await expect(read()).rejects.toThrow("Share revoked");
   });
 
-  it.each(["share view", "untrusted sender"])(
-    "refuses an operation read from a %s before calling the engine",
-    async (caller) => {
-      const readHistoryPage = vi.fn<OperationHistory["readHistoryPage"]>();
-      const unexpected = async (): Promise<never> => {
-        throw new Error("unexpected engine call");
-      };
-      const h = await harness({
-        readHistoryPage,
-        resolveFiles: unexpected,
-        readHistoryOperation: unexpected,
-        undoHistoryOperation: unexpected,
-      });
-      if (caller === "share view") h.workspace.shareView = {} as Workspace["shareView"];
-      const reading = h.invoke(
-        workspaceFileOperations.readHistoryOperation.channel,
-        {
-          workspaceId: "workspace",
-          operationId: "dohc-operation:11111111-1111-4111-8111-111111111111",
-        },
-        caller !== "untrusted sender",
-      );
-      if (caller === "share view")
-        await expect(reading).resolves.toEqual({
-          ok: false,
-          reason: "History operations require the owning workspace. Open it to continue.",
-        });
-      else await expect(reading).rejects.toThrow("untrusted");
-      expect(readHistoryPage).not.toHaveBeenCalled();
-    },
-  );
-
   it("registers all file, heading, and menu channels with their trust and parser order", async () => {
     const h = await harness();
     expect([...h.handlers.keys()]).toEqual([
       workspaceFileOperations.listWorkspaceFiles.channel,
       workspaceFileOperations.createWorkspaceFile.channel,
       workspaceFileOperations.createWorkspaceFolder.channel,
-      workspaceFileOperations.duplicateWorkspaceFile.channel,
       workspaceFileOperations.moveWorkspacePath.channel,
       workspaceFileOperations.deleteWorkspacePath.channel,
-      workspaceFileOperations.readHistoryOperation.channel,
       workspaceFileOperations.undoHistoryOperation.channel,
       workspaceFileOperations.exportWorkspaceZip.channel,
       workspaceFileOperations.exportDocumentFile.channel,

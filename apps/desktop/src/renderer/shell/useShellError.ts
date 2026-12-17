@@ -29,7 +29,6 @@ import {
   SETTLEMENT_BINDING_CHANGED,
   SHARE_CHAT_REFUSED,
 } from "../../notices/settlementRefusal";
-import { MAX_OPEN_TABS } from "../workbench/workbenchState";
 import { TextNotSavedError, type ErrorDetailField } from "./copyDetails";
 import { reportsNoticeText } from "./useReportsNotice";
 import type { DirectWriteNotice, DirectWriteNoticeKind } from "./useShareDirectWrites";
@@ -91,13 +90,11 @@ export type ShellErrorKind =
   | "chat-wake-runners-refused"
   | "chat-wake-runners-unreadable"
   | "chat-forward-stuck"
-  | "tab-limit"
   | "workspace-search"
   | "cloud-sync"
   | "collections-waiting"
   | "collection-copies-left"
   | "sync-refusal"
-  | "import-files"
   | "share-refresh"
   | "share-capture"
   | "share-collision-record"
@@ -542,21 +539,6 @@ export function useShellError(
     [workspaceId, clearKind, push],
   );
 
-  const showTabLimitError = useCallback(
-    (
-      openTabCount: number,
-      nextAction: "open this file" | "open another tab" | "create an editor group",
-    ) => {
-      push({
-        message: `This workspace has ${openTabCount} open tabs; the limit is ${MAX_OPEN_TABS}. Close a tab to ${nextAction}.`,
-        retry: null,
-        kind: "tab-limit",
-      });
-    },
-    [push],
-  );
-  const clearTabLimitError = useCallback(() => clearKind("tab-limit"), [clearKind]);
-
   // Only a switch clears: a part that files a notice as it mounts runs its
   // effect before this one, and a first mount has nothing to clear.
   const clearedFor = useRef(workspaceId);
@@ -818,26 +800,6 @@ export function useShellError(
     [push],
   );
   const clearSyncFailure = useCallback(() => clearKind("cloud-sync"), [clearKind]);
-  const reportAppNotice = useCallback(
-    (notice: {
-      identity: string;
-      title: string;
-      message: string;
-      detail?: string;
-      retry: () => void;
-    }) =>
-      push(
-        {
-          title: notice.title,
-          message: notice.message,
-          ...(notice.detail ? { details: [["Detail", notice.detail]] as const } : {}),
-          retry: notice.retry,
-          identity: notice.identity,
-        },
-        "keep",
-      ),
-    [push],
-  );
   // One row while Collection updates wait for an unfinished pull. A newer
   // report replaces it, keeping its toast unless the report toasts. The wait
   // itself is a warning; a reopen that failed is a failure.
@@ -1068,26 +1030,6 @@ export function useShellError(
     },
     [clearIdentity, push, workspaceId],
   );
-  // An import that skipped sources: a title, then a line for each one. dohc
-  // wrote every line, so the lines are shown as they are.
-  const reportImportSkips = useCallback(
-    (notice: {
-      title: string;
-      lines: readonly string[];
-      lastLine?: string;
-      details: ReadonlyArray<ErrorDetailField>;
-    }) => {
-      push({
-        title: notice.title,
-        message: notice.lines.join("\n"),
-        ...(notice.lastLine ? { lastLine: notice.lastLine } : {}),
-        details: notice.details,
-        retry: null,
-        kind: "import-files",
-      });
-    },
-    [push],
-  );
   // Old file copies on a drive that cannot tell dohc whether a program
   // still uses them: one warning per workspace, updated where it stands.
   // `toast` files it with a toast, once each time the copies pass the size;
@@ -1120,25 +1062,6 @@ export function useShellError(
       );
     },
     [clearKind, push],
-  );
-  // Snapshot lanes share one surface. Keep the lane in the message so the
-  // user can tell which value went stale, then show the cause and a retry.
-  //
-  // The retry matters most on the first load. A sibling that fails while the
-  // page succeeds renders the timeline, which hides History's own Try again —
-  // so without this the lane had no way back at all, and its value could sit
-  // stale until unrelated workspace activity happened to refresh it.
-  const reportLaneFailure = useCallback(
-    (lane: string, error: unknown, retry: () => void) => {
-      if (isStoppedWorkspaceRead(error)) return;
-      const { cause } = readError(error);
-      push({
-        message: withErrorWords(lane, error),
-        ...(cause ? { details: [["Cause", cause]] } : {}),
-        retry: isStoppedWorkspaceCall(error) ? null : retry,
-      });
-    },
-    [push],
   );
 
   // One row per settings file: a newer read replaces it, and a read with
@@ -1702,29 +1625,23 @@ export function useShellError(
     clearKind,
     clearIdentity,
     noticeOwner,
-    reportOtherAccount,
     reportShellError,
     reportButtonError,
     reportShellFailure,
     reportOpenFolderFailure,
     reportShareCapture,
-    reportLaneFailure,
     reportSearchError,
     clearSearchError,
     reportSyncFailure,
     showSyncRefusals,
     clearSyncFailure,
-    reportAppNotice,
     reportCollectionsWaiting,
     clearCollectionsWaiting,
-    reportImportSkips,
     showRetainedCopies,
     reportRecoveryUnavailable,
     reportSecretKeyUnavailable,
     reportProtectedFiles,
     showHistoryPaused,
-    showTabLimitError,
-    clearTabLimitError,
     showSettingsFileNotice,
     showDirectWriteNotice,
     showSuccessNotice,

@@ -40,7 +40,6 @@ describe("schedule host IPC", () => {
           { sender: value },
           {
             workspaceId,
-            ...(name === "chooseScheduleHost" ? { installId: "computer" } : {}),
             ...(name === "readScheduleHost" ? {} : { generation: 1 }),
           },
         );

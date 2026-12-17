@@ -31,6 +31,13 @@ export const RETIRED_CAPABILITY_IDS: readonly string[] = [
   "workspace.last.seen.write",
   "app.recognition.read",
   "agent.run.state.read",
+  "settings.user.reset",
+  "settings.user.path.read",
+  "history.rules.file.open",
+  "settings.workspace.write",
+  "settings.workspace.reset",
+  "version.unversioned.list",
+  "inbox.capture.files",
 ];
 
 export interface CapabilityMetadata {
@@ -97,9 +104,6 @@ const LISTED_CAPABILITIES = {
   "inbox.move.undo": capability(
     "Undo a workspace Inbox move after checking old paths and preserving later note edits.",
   ),
-  "inbox.capture.files": capability(
-    "Capture dropped files, picked files, or pasted images into the workspace Inbox Collection.",
-  ),
   "workspace.search": capability(
     "Search pages, Collections, records, and chats in the owning workspace.",
   ),
@@ -132,20 +136,13 @@ const LISTED_CAPABILITIES = {
   "settings.agents.order": capability(
     "Change the order of the agents in this computer's user settings.",
   ),
-  "settings.user.reset": capability("Reset this computer's user settings."),
-  "settings.user.path.read": capability("Read the path of this computer's user settings file."),
   "settings.user.file.open": capability(
     "Open this computer's user settings file in the system editor.",
   ),
   "settings.workspace.file.open": capability(
     "Open the admitted workspace's settings file in the system editor.",
   ),
-  "history.rules.file.open": capability(
-    "Open one of the admitted workspace's History rules files in the system editor.",
-  ),
   "settings.workspace.read": capability("Read the admitted workspace's settings."),
-  "settings.workspace.write": capability("Save a patch to the admitted workspace's settings."),
-  "settings.workspace.reset": capability("Reset the admitted workspace's settings."),
   "file.create": capability("Create a workspace file, optionally refusing an existing path."),
   "file.zip.export": capability("Export workspace files to a user-selected zip archive."),
   "document.file.export": capability("Export supplied document content to a user-selected file."),
@@ -393,9 +390,6 @@ const LISTED_CAPABILITIES = {
   "version.list": capability("List workspace versions.", {
     mcp: { owner: ["dohc_list_versions"] },
   }),
-  "version.unversioned.list": capability(
-    "List the files the active version does not track, which have one copy for every version.",
-  ),
   "version.create": capability("Create a workspace version.", {
     mcp: { owner: ["dohc_create_version"] },
   }),
