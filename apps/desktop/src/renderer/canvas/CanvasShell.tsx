@@ -1311,26 +1311,38 @@ function Desk({
     }
     if (!live.current) return;
     sources.current.set(reference, chosen);
-    let before: z.infer<typeof Layout>["cards"][number] | undefined;
+    type Card = z.infer<typeof Layout>["cards"][number];
+    // The source and view a widget shows. Its place and size stay as they are.
+    const pointed = (card: Card, shown: Pick<Card, "reference" | "view">): Card => {
+      const { view: _view, ...rest } = card;
+      return { ...rest, reference: shown.reference, ...(shown.view ? { view: shown.view } : {}) };
+    };
+    let before: Card | undefined;
     edit(target.canvas, (now) => ({
       ...now,
       cards: now.cards.map((card) => {
         if (card.id !== target.card) return card;
         before = card;
-        const { view: _view, ...rest } = card;
-        const view = chosen.kind === "table" ? (chosen.view ?? card.view) : undefined;
-        return { ...rest, reference, ...(view ? { view } : {}) };
+        return pointed(card, {
+          reference,
+          view: chosen.kind === "table" ? chosen.view : undefined,
+        });
       }),
     }));
     if (!before) return;
     const previous = before;
-    notice("Changed the widget to " + shortName(chosen) + ".", () =>
+    const undo = () =>
       edit(target.canvas, (now) => ({
         ...now,
         cards: now.cards.map((card) =>
-          card.id === previous.id && card.reference === reference ? previous : card,
+          card.id === previous.id && card.reference === reference ? pointed(card, previous) : card,
         ),
-      })),
+      }));
+    // Undo would close an app the person may have started using, without
+    // the warning Remove gives, so an app keeps its place.
+    notice(
+      "Changed the widget to " + shortName(chosen) + ".",
+      chosen.kind === "app" ? undefined : undo,
     );
   }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;

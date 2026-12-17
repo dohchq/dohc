@@ -77,7 +77,7 @@ const desk = vi.hoisted(() => {
     async listChatChannels() {
       return { channels };
     },
-    async describeWorkReferences() {
+    async describeWorkReferences(_input: unknown) {
       return { links: [] };
     },
   };
@@ -251,3 +251,24 @@ it.each(["browser", "map"])(
     expect(mergeLayout(base, mine, { ...base, cards: [other] }).cards).toEqual([docs, other]);
   },
 );
+
+it("keeps the widgets a lookup answered when another batch of them fails", async () => {
+  const references = Array.from({ length: 65 }, (_, i) => String(i).padStart(43, "r"));
+  const describe = vi
+    .spyOn(desk, "describeWorkReferences")
+    .mockImplementation(async (input: unknown) => {
+      const asked = (input as { references: string[] }).references;
+      if (asked.length === 1) throw new Error("engine could not read this object");
+      return {
+        links: asked.map((reference) => ({
+          reference,
+          kind: "file",
+          label: "flyer.pdf",
+          open: { to: "file", path: "flyer.pdf" },
+        })),
+      } as never;
+    });
+  expect((await resolveCards(home, references)).size).toBe(64);
+  await expect(resolveCards(home, references.slice(64))).rejects.toThrow("could not read");
+  describe.mockRestore();
+});
