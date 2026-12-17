@@ -393,7 +393,7 @@ export async function openReceivedMembership(page: Page, workspaceName: string):
 export async function expectJoinedWorkspace(page: Page, workspaceName: string): Promise<void> {
   const banner = page.getByTestId("shared-view-banner");
   await expect(banner.getByRole("img", { name: "Joined workspace" })).toBeVisible();
-  await expect(banner).toContainText(workspaceName);
+  await expect(banner.getByText(workspaceName, { exact: true })).toBeVisible();
 }
 
 export async function openHomeFilesModal(page: Page): Promise<Locator> {
