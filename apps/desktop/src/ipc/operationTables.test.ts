@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { LINKS_DECLARATIONS } from "@dohc/workspace-contracts/links-declarations";
+import type { OperationDefinition, OperationTable } from "./operationTable";
 
 afterEach(() => {
   vi.doUnmock("@dohc/workspace-contracts/links-declarations");
@@ -215,4 +216,71 @@ it("makes IPC rows only for a listed write family, and none for a write the app 
   expect(Object.keys(declaredWriteRows("stoppedRun", z.string()))).toEqual(["retryStoppedRun"]);
   // @ts-expect-error notes is not a key of WRITE_DECLARATION_FAMILIES.
   expect(() => declaredWriteRows("notes", z.string())).toThrow("notes is not a listed family.");
+});
+
+// The channels main would handle after registering each given table, as main
+// does through its one boundary.
+async function handledAfterRegistering(tables: readonly OperationTable[]): Promise<Set<string>> {
+  const { registerOperations } = await import("./operationTable");
+  const handled = new Set<string>();
+  const handlers = new Proxy({}, { get: () => () => undefined });
+  for (const table of tables)
+    registerOperations(
+      {
+        handle: (channel) => void handled.add(channel),
+        assertTrustedSender: () => undefined,
+        withActiveWorkspace: (_event, _workspaceId, _message, work) => work(undefined),
+      },
+      table,
+      handlers,
+    );
+  return handled;
+}
+
+it("starts once every listed row has a handler", async () => {
+  const { OPERATION_TABLES, assertRegistrationComplete } = await import("./operationTables");
+  const { CHANNELS } = await import("./channels");
+  const handled = await handledAfterRegistering(OPERATION_TABLES);
+  for (const channel of Object.values(CHANNELS)) handled.add(channel);
+  expect(() => assertRegistrationComplete(handled)).not.toThrow();
+});
+
+it("refuses to start when main registers no handler for a listed table", async () => {
+  const { OPERATION_TABLES, assertRegistrationComplete } = await import("./operationTables");
+  const { linksOperations } = await import("./linksOperations");
+  const handled = await handledAfterRegistering(
+    OPERATION_TABLES.filter((table) => table !== linksOperations),
+  );
+  expect(() => assertRegistrationComplete(handled)).toThrow(
+    `${Object.keys(linksOperations)[0]} has no handler in main.`,
+  );
+});
+
+it("refuses to start when main handles a table that is not listed", async () => {
+  const { OPERATION_TABLES, assertRegistrationComplete } = await import("./operationTables");
+  const unlisted = {
+    forgetRun: {
+      capabilityId: "notice.mark",
+      scope: "device",
+      channel: "desktop:forget-run",
+      payload: z.object({}),
+      guard: "trusted-sender",
+    },
+  } satisfies OperationTable;
+  const handled = await handledAfterRegistering([...OPERATION_TABLES, unlisted]);
+  expect(() => assertRegistrationComplete(handled)).toThrow(
+    "desktop:forget-run has a handler but is on no table in OPERATION_TABLES.",
+  );
+});
+
+it("gives the bridge one member per listed row, each invoking its own channel", async () => {
+  const { OPERATION_TABLES, operationTablesBridge } = await import("./operationTables");
+  const invoked: string[] = [];
+  const bridge: Record<string, unknown> = operationTablesBridge(
+    async (channel) => void invoked.push(channel),
+  );
+  const rows = OPERATION_TABLES.flatMap((table) => Object.entries<OperationDefinition>(table));
+  expect(Object.keys(bridge).sort()).toEqual(rows.map(([name]) => name).sort());
+  for (const [name] of rows) await (bridge[name] as (payload: unknown) => Promise<unknown>)({});
+  expect(invoked).toEqual(rows.map(([, row]) => row.channel));
 });

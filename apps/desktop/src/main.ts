@@ -531,7 +531,7 @@ import {
 import { registerOperations, type OperationBoundary } from "./ipc/operationTable";
 import { windowEventEmitter } from "./ipc/windowEventTable";
 // Refuses a repeated channel or operation name before any window opens.
-import "./ipc/operationTables";
+import { assertRegistrationComplete } from "./ipc/operationTables";
 import { createUsageStore, USAGE_SNAPSHOT_NAME } from "./usage/usageStore";
 import { createRendererUsage } from "./usage/rendererUsage";
 import { DESKTOP_USAGE_COVERAGE } from "./usage/cliUsage";
@@ -10380,10 +10380,14 @@ function isTrustedFrame(frameUrl: string): boolean {
   return decideNavigation(frameUrl, policy()).action === "allow";
 }
 
+const handledChannels = new Set<string>();
+
 // Every invoke handler registers here. Electron sends a rejected handler's
 // error to the renderer as one string, so this keeps its code in that string.
 // A handler that answers finished its action, which a usage report may count.
+// Registration ends in registerIpcHandlers, which checks handledChannels.
 function handleIpc(channel: string, listener: Parameters<typeof ipcMain.handle>[1]): void {
+  handledChannels.add(channel);
   ipcMain.handle(channel, async (event, ...args) => {
     try {
       const result: unknown = await listener(event, ...args);
@@ -14085,6 +14089,7 @@ function registerIpcHandlers(): AgentDoors {
   });
 
   windowIpc.registerQuitAndMarks();
+  assertRegistrationComplete(handledChannels);
 
   desktopChatBookmarks.start();
   return {

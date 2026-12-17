@@ -13,9 +13,11 @@ const { typescriptLanguage } = createRequire(join(repoRoot, "apps/desktop/packag
   "@codemirror/lang-javascript",
 );
 const fix =
-  "Declare a row in an OperationTable in apps/desktop/src/ipc/bridgeContract.ts; operationBridge and registerOperations derive the preload method and the main handler.";
+  "Declare a row in an OperationTable listed in OPERATION_TABLES (apps/desktop/src/ipc/operationTables.ts); operationBridge and registerOperations derive the preload method and the main handler.";
 const collectionFix =
   "Keep the row list in the loop, or declare the operation in an OperationTable in apps/desktop/src/ipc/bridgeContract.ts; operationBridge and registerOperations derive the preload method and the main handler.";
+// The derived bridges, and which argument is the invoke helper they forward through.
+const bridgeInvokeArgument = { operationBridge: 1, operationTablesBridge: 0 };
 const isFunction = (node) =>
   /^(?:FunctionDeclaration|FunctionExpression|ArrowFunction)$/u.test(node?.name);
 const isScope = (node) =>
@@ -376,8 +378,8 @@ export function extractIpcSites(path, source) {
       const owner = ancestor(call, isFunction);
       if (owner) helpers.add(owner.from);
     }
-    if (callee === "operationBridge") {
-      const helper = resolved(argumentsOf(call)[1]);
+    if (Object.hasOwn(bridgeInvokeArgument, callee)) {
+      const helper = resolved(argumentsOf(call)[bridgeInvokeArgument[callee]]);
       if (isFunction(helper)) tableHelpers.add(helper.from);
     }
   }
@@ -457,8 +459,9 @@ export function extractIpcSites(path, source) {
     if (
       kind === "helper" &&
       parent?.name === "ArgList" &&
-      callees.get(parent.parent.from + ":" + parent.parent.to) === "operationBridge" &&
-      argumentsOf(parent.parent)[1]?.from === expression.from
+      argumentsOf(parent.parent)[
+        bridgeInvokeArgument[callees.get(parent.parent.from + ":" + parent.parent.to)]
+      ]?.from === expression.from
     )
       continue;
     addSite(
