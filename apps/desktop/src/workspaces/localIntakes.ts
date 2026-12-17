@@ -253,12 +253,13 @@ export function intakeLocalCompatibilityRefusal(
   record: IntakeRecord,
   next: DatasetRevision,
   nextSchemaSql: string,
+  nextOperationSource?: string,
 ): string | null {
   const hint =
     record.phase === "draining"
       ? `Wait for submissions from ${record.appRoot} to arrive.`
       : `End the link for ${record.appRoot} in Settings → Published apps and wait for all submissions to arrive.`;
-  if (!hasGeneratedDatasetSources(next, nextSchemaSql))
+  if (!hasGeneratedDatasetSources(next, nextSchemaSql, nextOperationSource))
     return `Cannot switch to custom rules while ${record.appRoot} is published. ${hint}`;
   const operationId = intakeOperationId(record);
   const operation = next.definition.operations.find((op) => op.operationId === operationId);

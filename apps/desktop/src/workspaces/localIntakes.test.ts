@@ -566,3 +566,61 @@ it("delivers typed fields and preserves explicit null for optional fields with d
     }),
   );
 });
+
+it("replays receipts across default-changing migrations and accounts binding bytes across digit boundaries", async () => {
+  const f = await fixture();
+  f.host.intakes.save(f.record({ registered: true, phase: "live" }));
+  // 1. Deliver a row with null for optional Note (no default at rev 1 -> Note omitted in body).
+  await deliver(f.host, "row-before-default", { [id(4)]: "Ada", [id(5)]: null });
+  expect(await f.rows()).toHaveLength(1);
+
+  const migrateTo = async (mutate: (def: DatasetDefinition) => void) => {
+    const previous = f.host.approvedArtifacts(id(1));
+    const next = structuredClone(previous.revision.definition);
+    mutate(next);
+    const files = new Map(Object.entries(generateDatasetSources(next).files));
+    const { migrationSql } = generateFieldMigration({
+      previous: previous.revision.definition,
+      next,
+      schemaSql: previous.schemaSql,
+      tableId: id(2),
+      field: text(5, "Note"),
+      numberMarks: { group: ",", decimal: "." },
+    });
+    files.set("data/migration.sql", migrationSql);
+    const review = await f.host.prepareMigration({
+      datasetId: id(1),
+      descriptorPath: "data/dataset.json",
+      migrationPath: "data/migration.sql",
+      adapter: sourceCaptureAdapter(files),
+    });
+    await f.host.approveMigration({
+      preparationId: review.preparationId,
+      revisionSha256: review.revision.revisionSha256,
+      approvalDigest: review.approvalDigest,
+    });
+  };
+
+  // 2. Migrate rev 1 -> rev 2 adding a default on Note (hasDefault changes false -> true!).
+  await migrateTo((def) => {
+    Object.assign(def.tables[0]!.fields[2]!, { default: "fallback" });
+  });
+  expect(f.host.intakes.list()[0]!.local.revision).toBe(2);
+
+  // Replaying the EXACT same rowId (simulating lost relay ack across the default-adding migration)
+  // must match the rev-1 receipt idempotently without duplicating or wedging!
+  await deliver(f.host, "row-before-default", { [id(4)]: "Ada", [id(5)]: null });
+  expect(await f.rows()).toHaveLength(1);
+
+  // 3. Advance through revision 10 (crossing the 9 -> 10 digit boundary where binding_json grows by 1 byte),
+  // then drain and remove the intake — binding byte accounting must stay exact without underflow!
+  for (let rev = 3; rev <= 10; rev++) {
+    await migrateTo((def) => {
+      def.tables[0]!.fields[1]!.name = `Name ${rev}`;
+    });
+  }
+  expect(f.host.intakes.list()[0]!.local.revision).toBe(10);
+  f.host.intakes.save(f.record({ registered: true, phase: "draining" }));
+  f.host.intakes.remove(id(50));
+  expect(f.host.intakes.list()).toEqual([]);
+});

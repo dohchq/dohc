@@ -190,11 +190,9 @@ window.addEventListener("message",event=>{
 
     /** How many of the owner's records hold `text`, read through the list's own read action. */
     const ownerCount = async (text: string) => {
-      const current = await cli<{ revision: number; revisionSha256: string }>(
-        "dataset",
-        "describe",
-        { datasetPath: seeded.pinned.datasetPath },
-      );
+      const { dataset: current } = await cli<{
+        dataset: { revision: number; revisionSha256: string };
+      }>("dataset", "describe", { datasetPath: seeded.pinned.datasetPath });
       const listed = await cli("dataset", "invoke", {
         datasetPath: seeded.pinned.datasetPath,
         revision: current.revision,

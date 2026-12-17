@@ -98,6 +98,7 @@ import {
   assertDatasetAttemptsCommitted,
   assertDatasetAttemptNotCancelled,
   hasUncommittedDatasetAttempts,
+  pruneUncommittedDatasetAttempts,
 } from "./dataset-attempts.js";
 import {
   createDatasetAutomationClaims,
@@ -323,6 +324,8 @@ export interface DatasetHostOptions<Context> {
   persistentRuntime?: PersistentRuntimeOptions;
   /** Compile the captured operations artifact to the runtime's supported JavaScript. */
   compileOperations?(source: string, path: string): string | Promise<string>;
+  /** Synchronous. True only for relay-pinned intake datasets whose uncommitted drafts prune on commit. */
+  isIntakeScope?(scope: DatasetScope): boolean;
   /** Runs in the journal transaction and includes retained catalog artifact bytes. */
   accountCreation?(
     context: Context,
@@ -1206,7 +1209,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         raw.signal?.throwIfAborted();
         live(key);
         if (governance(context, key) !== authorityKey) denied();
-        assertDatasetAttemptsCommitted(db, key);
+        if (!options.isIntakeScope?.(key)) assertDatasetAttemptsCommitted(db, key);
       };
       authorize();
       const restoreThrough = restore ? restorePoint(key, approved, raw, authorize) : undefined;
@@ -1285,7 +1288,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         raw.signal?.throwIfAborted();
         live(key);
         if (governance(context, key) !== saved.authorityKey) denied();
-        assertDatasetAttemptsCommitted(db, key);
+        if (!options.isIntakeScope?.(key)) assertDatasetAttemptsCommitted(db, key);
       };
       authorize();
       if (raw.changeSha256 !== undefined && raw.changeSha256 !== saved.candidate.changeSha256)
@@ -1324,12 +1327,15 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               schemaSql: saved.schemaSql,
               operationSource: saved.source,
             }),
-            delta = Buffer.byteLength(revisionJson) + Buffer.byteLength(artifactsJson) + 256;
+            delta = Buffer.byteLength(revisionJson) + Buffer.byteLength(artifactsJson) + 256,
+            freedAttempts = options.isIntakeScope?.(key)
+              ? pruneUncommittedDatasetAttempts(db, key)
+              : 0;
           if (options.accountMigration)
             synchronous(() =>
               options.accountMigration!(context, {
                 ...key,
-                bytes: allocation.bytes - allocation.stagedCreditBytes + delta,
+                bytes: allocation.bytes - allocation.stagedCreditBytes + delta - freedAttempts,
                 capacityBytes: allocation.capacityBytes,
                 capacityDeltaBytes: allocation.capacityDeltaBytes,
               }),
@@ -2094,8 +2100,13 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               "DELETE FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
             ).run(key.workspaceId, key.datasetId, appId);
           } else {
-            if (!existing && hasUncommittedDatasetAttempts(db, key, appId)) {
-              throw new DatasetBindingPendingAttemptError();
+            let freedAttempts = 0;
+            if (!existing) {
+              if (options.isIntakeScope?.(key)) {
+                freedAttempts = pruneUncommittedDatasetAttempts(db, key, appId);
+              } else if (hasUncommittedDatasetAttempts(db, key, appId)) {
+                throw new DatasetBindingPendingAttemptError();
+              }
             }
             const binding = parseDatasetBinding(rawBinding, approved, generatedRevision);
             const json = JSON.stringify(binding);
@@ -2103,7 +2114,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               synchronous(() =>
                 options.accountMetadata!(context, {
                   ...key,
-                  bytes: Buffer.byteLength(json) + Buffer.byteLength(appId) + 256 - previousBytes,
+                  bytes:
+                    Buffer.byteLength(json) +
+                    Buffer.byteLength(appId) +
+                    256 -
+                    previousBytes -
+                    freedAttempts,
                 }),
               );
             db.prepare(

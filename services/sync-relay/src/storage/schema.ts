@@ -1380,17 +1380,19 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
           ON DELETE CASCADE
       ) STRICT;
 
-      -- A workspace that only hosts one published app's intake. The pin is
-      -- written with the workspace row and never changes.
+      -- A workspace that only hosts one published app's intake. Its workspace and
+      -- dataset identity never change; revision_sha256 advances only atomically
+      -- when the owner approves an intake migration.
       CREATE TABLE IF NOT EXISTS sync_relay_intake_scopes (
         workspace_id TEXT PRIMARY KEY
           REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
         dataset_id TEXT NOT NULL,
         revision_sha256 TEXT NOT NULL
       ) STRICT;
-      CREATE TRIGGER IF NOT EXISTS trg_sync_relay_intake_scopes_immutable
+      CREATE TRIGGER IF NOT EXISTS trg_sync_relay_intake_scopes_identity_immutable
       BEFORE UPDATE ON sync_relay_intake_scopes
-      BEGIN SELECT RAISE(ABORT, 'intake scope is immutable'); END;
+      WHEN NEW.workspace_id <> OLD.workspace_id OR NEW.dataset_id <> OLD.dataset_id
+      BEGIN SELECT RAISE(ABORT, 'intake scope identity is immutable'); END;
 
       -- Every epoch that stops being active remains durable here. This makes
       -- stale pre-reset credentials permanently identifiable after rotation.

@@ -15,6 +15,7 @@ import type { RegistryEntry } from "../workspaces/registryStore";
 import type { PhysicalWorkspace } from "../workspaces/workspaceAuthorityOwner";
 import type { LocalDatasetHost } from "../workspaces/localDatasetHost";
 import {
+  advanceIntakeLocalBinding,
   intakeColumns,
   intakeInput,
   intakeOperationId,
@@ -138,6 +139,28 @@ function onRelay(
     if (!link) throw new Error("The server could not confirm this app link.");
     return link;
   };
+  const listAppPublications = async () => {
+    const publications: Array<
+      Extract<z.infer<typeof OwnerAppPublicationResult>, { kind: "listed" }>["publications"][number]
+    > = [];
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    for (let pageNumber = 0; pageNumber < 40; pageNumber++) {
+      signal.throwIfAborted();
+      const query = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
+      const page = OwnerAppPublicationResult.parse({
+        ...z.looseObject({}).parse(await request(`${base}/app-publications?appRoot=app${query}`)),
+        kind: "listed",
+      });
+      if (page.kind !== "listed") return [];
+      publications.push(...page.publications);
+      cursor = page.nextCursor ?? undefined;
+      if (!cursor) break;
+      if (seen.has(cursor)) throw new Error("The publication list changed. Try again.");
+      seen.add(cursor);
+    }
+    return publications;
+  };
   const deliverRow = async (row: z.infer<typeof pendingRow>): Promise<boolean> => {
     const { datasetId } = record.local;
     if (host.transferInFlight(datasetId)) return false;
@@ -145,8 +168,11 @@ function onRelay(
     if (transfer?.state === "ready") return false;
     if (transfer?.state === "imported") {
       const currentWorkspace = deps.findWorkspace(workspaceId);
-      if (!currentWorkspace?.remote)
-        throw new Error("Resume syncing this workspace to deliver submissions.");
+      if (!currentWorkspace?.remote) {
+        if (currentWorkspace?.pausedRemote)
+          throw new Error("Resume syncing this workspace to deliver submissions.");
+        return false;
+      }
       if (
         credentials.serverUrl !== currentWorkspace.remote.serverUrl ||
         credentials.userId !== currentWorkspace.remote.ownerUserId
@@ -171,12 +197,13 @@ function onRelay(
         },
         record.fields,
       );
+      const deliveryRecord = advanceIntakeLocalBinding(record, targetArtifacts.revision);
       await remoteTarget.invoke({
         datasetId,
         revision: targetArtifacts.revision.revision,
         revisionSha256: targetArtifacts.revision.revisionSha256,
         operationId: intakeOperationId(record),
-        input: intakeInput(record, row.values),
+        input: intakeInput(deliveryRecord, row.values),
         idempotencyKey: intakeRetryKey(record.deploymentId, row.id),
         signal,
       });
@@ -368,6 +395,10 @@ function onRelay(
               checkpointSha256: candidate.checkpointSha256,
               signal,
             });
+            // Persist the advanced relay revision immediately while keeping the prior
+            // activated digest/publicationId so End link drains the new revision and
+            // an interrupted activation still offers Update.
+            host.intakes.save({ ...record, remote: nextRecord.remote });
             break;
           } catch (error) {
             if (candidateId && data.discardMigrationCandidate) {
@@ -395,15 +426,10 @@ function onRelay(
         await session.run(() =>
           deps.upload!(credentials, deploymentId, file.sha256, file.bytes, signal),
         );
-      const page = OwnerAppPublicationResult.parse({
-        ...z.looseObject({}).parse(await request(base + "/app-publications?appRoot=app")),
-        kind: "listed",
-      });
-      const currentLive =
-        page.kind === "listed"
-          ? page.publications.find((p) => p.active && !p.manifestUnavailable && p.appRoot === "app")
-              ?.publicationId
-          : undefined;
+      const publications = await listAppPublications();
+      const currentLive = publications
+        .filter((p) => p.active && !p.manifestUnavailable && p.appRoot === "app")
+        .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0))[0]?.publicationId;
       const expectedCurrentPublicationId = currentLive ?? record.publicationId ?? null;
       const published = publishedAppRow.parse(
         await request(base + "/app-publications", {
@@ -437,15 +463,6 @@ function onRelay(
         activePubId = reactivated.publicationId;
         activeAuthorityRevision = reactivated.authorityRevision;
       }
-      const saved: IntakeRecord = {
-        ...nextRecord,
-        registered: true,
-        grant: record.grant,
-        publicationId: activePubId,
-        linkPublicationId: record.linkPublicationId ?? record.publicationId ?? activePubId,
-        phase: "live",
-      };
-      host.intakes.save(saved);
       z.object({
         publicationId: z.literal(activePubId),
         authorityRevision: z.literal(activeAuthorityRevision),
@@ -455,13 +472,19 @@ function onRelay(
           authorityRevision: activeAuthorityRevision,
         }),
       );
+      const saved: IntakeRecord = {
+        ...nextRecord,
+        registered: true,
+        grant: record.grant,
+        publicationId: activePubId,
+        linkPublicationId: record.linkPublicationId ?? record.publicationId ?? activePubId,
+        phase: "live",
+      };
+      host.intakes.save(saved);
     },
     async link() {
       const link = await links();
-      const page = OwnerAppPublicationResult.parse({
-        ...z.looseObject({}).parse(await request(base + "/app-publications?appRoot=app")),
-        kind: "listed",
-      });
+      const publications = await listAppPublications();
       if (
         !link.url ||
         link.status !== "active" ||
@@ -471,8 +494,7 @@ function onRelay(
         link.selector.versionId !== null ||
         JSON.stringify(link.selector.paths) !== '["app"]' ||
         !record.publicationId ||
-        page.kind !== "listed" ||
-        !page.publications.some(
+        !publications.some(
           (p) =>
             p.publicationId === record.publicationId &&
             p.shareId === link.shareId &&
@@ -532,7 +554,9 @@ export async function drainLocalIntakesBeforeSync(input: {
 }): Promise<void> {
   const { workspace, credentials, credentialGeneration, signal, deps } = input;
   const host = await deps.hostForWorkspace(workspace, signal);
-  const items = host.intakes.list();
+  const items = host.intakes
+    .list()
+    .filter((record) => !host.transferStatus(record.local.datasetId));
   if (!items.length) return;
   for (const record of items) {
     if (!intakeMatchesCredentials(record, credentials)) {
@@ -655,35 +679,35 @@ export function createIntakePublication(deps: Dependencies) {
     const relayUrl = credentials.relayUrl;
     const relay = (r: IntakeRecord) =>
       onRelay(workspaceId, deps, host, r, credentials, signal, session, generation);
-    if (input.action === "receive") {
-      for (const record of host.intakes.list()) {
-        const id = record.deploymentId;
-        if (
-          !record.publicationId ||
-          !intakeMatchesCredentials(record, credentials) ||
-          receiving.has(id)
-        )
-          continue;
-        receiving.add(id);
-        try {
-          await relay(record).receive();
-          problems.delete(id);
-        } catch (error) {
-          session.assertCurrent();
-          problems.set(
-            id,
-            error instanceof Error
-              ? error.message
-              : "Couldn’t receive submissions. Check your connection.",
-          );
-        } finally {
-          receiving.delete(id);
-        }
-      }
-      return result();
-    }
     return withWorkspaceSyncTransition(workspaceId, async () => {
       session.assertCurrent();
+      if (input.action === "receive") {
+        for (const record of host.intakes.list()) {
+          const id = record.deploymentId;
+          if (
+            !record.publicationId ||
+            !intakeMatchesCredentials(record, credentials) ||
+            receiving.has(id)
+          )
+            continue;
+          receiving.add(id);
+          try {
+            await relay(record).receive();
+            problems.delete(id);
+          } catch (error) {
+            session.assertCurrent();
+            problems.set(
+              id,
+              error instanceof Error
+                ? error.message
+                : "Couldn’t receive submissions. Check your connection.",
+            );
+          } finally {
+            receiving.delete(id);
+          }
+        }
+        return result();
+      }
       const items = host.intakes.list();
       if (input.action === "link" || input.action === "end") {
         const record = items.find((r) => r.deploymentId === input.deploymentId);
@@ -803,6 +827,7 @@ export function createIntakePublication(deps: Dependencies) {
         throw new Error("The form or list changed. Review it again.");
       if (updatingLive) {
         await relay(previous).update(record, prepared);
+        problems.delete(deploymentId);
         return result();
       }
       if (!previous) host.intakes.save(record);

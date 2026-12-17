@@ -11195,19 +11195,6 @@ function registerIpcHandlers(): AgentDoors {
       if (!(await localDatasetStoreExists(workspace.rootPath))) return;
       const signal = new AbortController().signal;
       const credentialGeneration = credentialCacheGeneration;
-      // Drain any same-account form submissions that arrived since claim so zero rows cross transfer unacked.
-      await drainLocalIntakesBeforeSync({
-        workspace,
-        credentials,
-        credentialGeneration,
-        signal,
-        deps: {
-          currentCredentialGeneration: () => credentialCacheGeneration,
-          relayJson: relayShareJsonWithCredentials,
-          findWorkspace,
-          hostForWorkspace: localDatasetHostFor,
-        },
-      });
       const local = await localDatasetHostFor(workspace, signal);
       const unsent = await sendCollectionsUp({
         local,

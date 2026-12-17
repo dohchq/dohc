@@ -373,3 +373,27 @@ it("lists and groups published apps across pages on a synced home", async () => 
     cursor,
   });
 });
+
+it("offers Review again instead of Update published app after a failed in-place update", async () => {
+  const newDigest = "f".repeat(64);
+  const publishIntake = vi.fn(async (input: { action: string }) => {
+    if (input.action === "list") return { account, items: [scoped] };
+    if (input.action === "review")
+      return { account, items: [scoped], review: { ...form, digest: newDigest } };
+    if (input.action === "publish") throw new Error("Network interrupted.");
+    return { account, items: [scoped] };
+  });
+  vi.stubGlobal("dohcDesktop", { publishIntake, onCloudSessionChanged: () => () => {} });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasPublish workspaceId="home" appRoot={form.appRoot} receive={async () => {}} />
+    </WorkspaceSessionProvider>,
+  );
+  const update = await screen.findByRole("button", { name: "Update published app" });
+  fireEvent.click(update);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Network interrupted/);
+  expect(screen.queryByRole("button", { name: "Update published app" })).toBeNull();
+  const reviewAgain = screen.getByRole("button", { name: "Review again" });
+  fireEvent.click(reviewAgain);
+  expect(await screen.findByRole("button", { name: "Update published app" })).toBeTruthy();
+});

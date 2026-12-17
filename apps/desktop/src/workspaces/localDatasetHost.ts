@@ -637,12 +637,18 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       datasetId: string,
       nextRevision?: DatasetRevision,
       nextSchemaSql?: string,
+      nextOperationSource?: string,
     ) {
       const linked = intakesFor(datasetId);
       if (!linked.length) return null;
       if (nextRevision && nextSchemaSql !== undefined) {
         for (const record of linked) {
-          const refusal = intakeLocalCompatibilityRefusal(record, nextRevision, nextSchemaSql);
+          const refusal = intakeLocalCompatibilityRefusal(
+            record,
+            nextRevision,
+            nextSchemaSql,
+            nextOperationSource,
+          );
           if (refusal) return refusal;
         }
         return null;
@@ -656,8 +662,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       datasetId: string,
       nextRevision?: DatasetRevision,
       nextSchemaSql?: string,
+      nextOperationSource?: string,
     ) {
-      const refusal = changeRefusal(datasetId, nextRevision, nextSchemaSql);
+      const refusal = changeRefusal(datasetId, nextRevision, nextSchemaSql, nextOperationSource);
       if (refusal)
         throw new JournalError(
           "conflict",
@@ -734,9 +741,24 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                 const updated = advanceIntakeLocalBinding(record, next);
                 charge(null, intakes.put(updated));
                 const appId = intakeAppId(record.deploymentId);
-                db.prepare(
-                  "UPDATE dohc_dataset_bindings SET binding_json=? WHERE workspace_id=? AND dataset_id=? AND app_id=?",
-                ).run(JSON.stringify(updated.local), workspaceId, input.expected.datasetId, appId);
+                const existingBinding = db
+                  .prepare(
+                    "SELECT binding_json FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+                  )
+                  .get(workspaceId, input.expected.datasetId, appId) as
+                  | { binding_json: string }
+                  | undefined;
+                if (existingBinding) {
+                  const nextBindingJson = JSON.stringify(updated.local);
+                  charge(
+                    input.expected.datasetId,
+                    Buffer.byteLength(nextBindingJson, "utf8") -
+                      Buffer.byteLength(existingBinding.binding_json, "utf8"),
+                  );
+                  db.prepare(
+                    "UPDATE dohc_dataset_bindings SET binding_json=? WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+                  ).run(nextBindingJson, workspaceId, input.expected.datasetId, appId);
+                }
               }
             },
           });
@@ -2192,8 +2214,17 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                       .all(workspaceId, datasetId) as Array<{ revision_json: string }>;
                     const matchedEarlier = historyRows.some((row) => {
                       const prev = parseDatasetRevision(JSON.parse(row.revision_json));
+                      let prevBody: Record<string, unknown>;
+                      try {
+                        prevBody = intakeInput(
+                          advanceIntakeLocalBinding(record, prev),
+                          input.values,
+                        );
+                      } catch {
+                        return false;
+                      }
                       return (
-                        digest(JSON.stringify([prev.revisionSha256, operationId, body])) ===
+                        digest(JSON.stringify([prev.revisionSha256, operationId, prevBody])) ===
                         receipt.payload_sha256
                       );
                     });

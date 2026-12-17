@@ -155,6 +155,7 @@ async function relay(publications = true) {
     );
   return {
     storage,
+    dbPath: join(directory, "relay.sqlite"),
     http,
     advance(ms: number) {
       now += ms;
@@ -616,6 +617,61 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
     authorization: `LinkCapability ${token}`,
     "x-dohc-link-profile-secret": "P".repeat(43),
   };
+  // Save BOTH a committed visitor attempt (reload recovery!) AND an abandoned uncommitted attempt.
+  expect(
+    (
+      await r.http(
+        `link/app-publications/${pubV1.publicationId}/backend/attempt`,
+        {
+          action: "save",
+          authorityRevision: pubV1.authorityRevision,
+          operation: "orders.create",
+          input: { values: { [NAME]: "Committed", [COUNT]: 2 } },
+          idempotencyKey: "committed-attempt",
+        },
+        visitor,
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await r.http(
+        `link/app-publications/${pubV1.publicationId}/backend/invoke`,
+        {
+          authorityRevision: pubV1.authorityRevision,
+          operation: "orders.create",
+          input: { values: { [NAME]: "Committed", [COUNT]: 2 } },
+          idempotencyKey: "committed-attempt",
+        },
+        visitor,
+      )
+    ).status,
+  ).toBe(200);
+  // Drain the committed row so the table is empty for migration, leaving its committed attempt behind.
+  const committedPage = (await (
+    await r.http(`${dataset}/invoke`, {
+      revision: 1,
+      revisionSha256: v1.revision.revisionSha256,
+      operationId: LIST,
+      input: { limit: 10 },
+      idempotencyKey: "read-committed",
+    })
+  ).json()) as { result: { rows: Array<{ id: string; version: number }> } };
+  expect(committedPage.result.rows).toHaveLength(1);
+  expect(
+    (
+      await r.http(`${dataset}/invoke`, {
+        revision: 1,
+        revisionSha256: v1.revision.revisionSha256,
+        operationId: REMOVE,
+        input: {
+          id: committedPage.result.rows[0]!.id,
+          expectedVersion: committedPage.result.rows[0]!.version,
+        },
+        idempotencyKey: "delete-committed",
+      })
+    ).status,
+  ).toBe(200);
   expect(
     (
       await r.http(
@@ -627,10 +683,18 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
           input: { values: { [NAME]: "Interrupted" } },
           idempotencyKey: "abandoned-attempt",
         },
-        visitor,
+        {
+          authorization: `LinkCapability ${token}`,
+          "x-dohc-link-profile-secret": "Q".repeat(43),
+        },
       )
     ).status,
   ).toBe(200);
+
+  // Simulate a relay restart by re-initializing the exact same SQLite database file;
+  // schema initialization must NOT recreate the old immutable trigger!
+  const reopened = openSyncRelayStorage(r.dbPath);
+  reopened.close();
 
   // Owner can read artifacts & describe; stranger cannot.
   expect(
@@ -641,7 +705,7 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
     cursor: unknown;
   };
 
-  // Reject an attachment field on intake migration.
+  // Reject an attachment field on intake migration; failed preview must NOT delete ANY attempts!
   const badFields: DatasetDefinition["tables"][0]["fields"] = [
     ...baseFields,
     {
@@ -664,8 +728,16 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
       })
     ).status,
   ).toBe(409);
+  const attemptsAfterRejected = r.storage.db
+    .prepare(
+      "SELECT COUNT(*) AS count FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?",
+    )
+    .get(DEPLOYMENT, DEPLOYMENT) as { count: number };
+  expect(attemptsAfterRejected.count).toBe(2);
 
-  // Valid v2 adds a multi-select field and migrates cleanly (clearing the stale uncommitted attempt).
+  // Valid v2 adds a multi-select field and migrates cleanly:
+  // - prepare-migration leaves both attempts untouched
+  // - approve-migration atomically prunes only the uncommitted draft while retaining the committed attempt!
   const v2Fields: DatasetDefinition["tables"][0]["fields"] = [
     ...baseFields,
     {
@@ -686,13 +758,24 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
     migrationSql: `DROP TABLE "entries";\n${v2Sql}`,
   });
   expect(prepared.status).toBe(200);
+  const attemptsAfterPrepare = r.storage.db
+    .prepare(
+      "SELECT COUNT(*) AS count FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?",
+    )
+    .get(DEPLOYMENT, DEPLOYMENT) as { count: number };
+  expect(attemptsAfterPrepare.count).toBe(2);
   const candidate = (await prepared.json()) as { candidateId: string; checkpointSha256: string };
   const approved = await r.http(`${dataset}/approve-migration`, {
     candidateId: candidate.candidateId,
     checkpointSha256: candidate.checkpointSha256,
   });
   expect(approved.status).toBe(200);
-  // Pin advanced atomically with migration.
+  const attemptsAfterApprove = r.storage.db
+    .prepare("SELECT attempt_json FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?")
+    .all(DEPLOYMENT, DEPLOYMENT) as Array<{ attempt_json: string }>;
+  expect(attemptsAfterApprove).toHaveLength(1);
+  expect(attemptsAfterApprove[0]!.attempt_json).toContain("committed-attempt");
+  // Pin advanced atomically with migration (even after relay restart!).
   expect(r.storage.workspaces.intake(DEPLOYMENT)).toEqual({
     datasetId: DEPLOYMENT,
     revisionSha256: v2.revision.revisionSha256,

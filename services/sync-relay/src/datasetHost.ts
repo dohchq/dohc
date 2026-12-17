@@ -1373,6 +1373,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       resolveAuthority,
       resolveGovernor: governor,
       compileOperations: options.compileOperations,
+      isIntakeScope: (scope) => Boolean(storage.workspaces.intake(scope.workspaceId)),
       persistentRuntime: options.runtime,
       recovery: {
         directory: async () => recoveryDirectory,
@@ -1934,46 +1935,12 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         });
       },
       prepareMigration(auth: AppBackendAuth, input: Parameters<typeof host.prepareMigration>[1]) {
-        const pin = storage.workspaces.intake(input.workspaceId);
-        if (pin && pin.datasetId === input.expected.datasetId) {
-          owner(auth, input.workspaceId);
-          storage.tx(() => {
-            const rows = storage.db
-              .prepare(
-                "SELECT storage_bytes FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?",
-              )
-              .all(input.workspaceId, pin.datasetId) as Array<{ storage_bytes: number }>;
-            if (!rows.length) return;
-            const released = rows.reduce((sum, row) => sum + Number(row.storage_bytes), 0);
-            storage.db
-              .prepare("DELETE FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?")
-              .run(input.workspaceId, pin.datasetId);
-            if (released > 0) account(input.workspaceId, pin.datasetId, -released);
-          });
-        }
         return host.prepareMigration(auth, {
           ...input,
           signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
         });
       },
       approveMigration(auth: AppBackendAuth, input: Parameters<typeof host.approveMigration>[1]) {
-        const pin = storage.workspaces.intake(input.workspaceId);
-        if (pin && pin.datasetId === input.datasetId) {
-          owner(auth, input.workspaceId);
-          storage.tx(() => {
-            const rows = storage.db
-              .prepare(
-                "SELECT storage_bytes FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?",
-              )
-              .all(input.workspaceId, pin.datasetId) as Array<{ storage_bytes: number }>;
-            if (!rows.length) return;
-            const released = rows.reduce((sum, row) => sum + Number(row.storage_bytes), 0);
-            storage.db
-              .prepare("DELETE FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?")
-              .run(input.workspaceId, pin.datasetId);
-            if (released > 0) account(input.workspaceId, pin.datasetId, -released);
-          });
-        }
         return host.approveMigration(auth, {
           ...input,
           signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),

@@ -178,7 +178,7 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
     return text ? JSON.parse(text) : null;
   };
   let injectBeforeFirstPrepareMigration: (() => Promise<void>) | null = null;
-  let failNextAppPublish = false;
+  let failNextBackendActivate = false;
   let prepareMigrationCalls = 0;
   const relayJson = async (
     creds: CloudCredentials,
@@ -199,12 +199,12 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
       }
     }
     if (
-      failNextAppPublish &&
+      failNextBackendActivate &&
       (init?.method ?? (init?.body === undefined ? "GET" : "POST")) === "POST" &&
-      path.endsWith("/app-publications")
+      path.endsWith("/backend/activate")
     ) {
-      failNextAppPublish = false;
-      throw new Error("Simulated crash after approve-migration.");
+      failNextBackendActivate = false;
+      throw new Error("Simulated crash before backend/activate.");
     }
     const req = new Request(`https://relay.test${path}`, {
       method: init?.method ?? (init?.body === undefined ? "GET" : "POST"),
@@ -487,24 +487,28 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
 
   // 4. Schema in-place update (adding Date field) with:
   //    (a) a queued submission AND a mid-flight submission arriving right before prepare-migration, AND
-  //    (b) a simulated crash right after approve-migration succeeds (before local IntakeRecord updates),
-  //    followed by a clean crash-recovery retry that skips double-migration!
+  //    (b) a simulated crash right before backend/activate (after approve-migration succeeded),
+  //    verifying local remote.revision persisted (so End link works) while digest stayed at the old
+  //    activated digest (so Update stays offered), followed by a clean crash-recovery retry!
   await submitViaOriginalUrl("sub-before-schema-update", { [NAME]: "Grace", [QTY]: 4 });
   writeForm([NAME, QTY, SIZE, DATE], "v3-schema");
+  const digestBeforeV3 = localHost.intakes.list()[0]!.digest;
   const rev3 = await publishIntake({ workspaceId, action: "review", appRoot }, operation(), 1);
   prepareMigrationCalls = 0;
   injectBeforeFirstPrepareMigration = async () => {
     await submitViaOriginalUrl("sub-midflight-migration", { [NAME]: "Hedy", [QTY]: 5 });
   };
-  failNextAppPublish = true;
+  failNextBackendActivate = true;
   await expect(
     publishIntake({ workspaceId, action: "publish", digest: rev3.review!.digest }, operation(), 1),
-  ).rejects.toThrow(/Simulated crash after approve-migration/);
-  // First attempt hit stale cursor, re-drained Hedy, migrated relay to rev 2, then crashed before local save!
+  ).rejects.toThrow(/Simulated crash before backend\/activate/);
+  // First attempt hit stale cursor, re-drained Hedy, migrated relay to rev 2 and saved remote.revision=2,
+  // then crashed before backend/activate so digest stayed at the previous activated digest!
   expect(prepareMigrationCalls).toBe(2);
-  expect(localHost.intakes.list()[0]!.remote.revision).toBe(1);
+  expect(localHost.intakes.list()[0]!.remote.revision).toBe(2);
+  expect(localHost.intakes.list()[0]!.digest).toBe(digestBeforeV3);
 
-  // Crash recovery: re-review & re-publish reconciles with relay's rev 2 with ZERO extra migrations!
+  // Crash recovery: re-review & re-publish completes backend/activate with ZERO extra migrations!
   prepareMigrationCalls = 0;
   const rev3Recover = await publishIntake(
     { workspaceId, action: "review", appRoot },
@@ -518,6 +522,7 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
   );
   expect(prepareMigrationCalls).toBe(0);
   expect(localHost.intakes.list()[0]!.remote.revision).toBe(2);
+  expect(localHost.intakes.list()[0]!.digest).toBe(rev3Recover.review!.digest);
   // Both pre-update and mid-flight submissions were drained before migration, not lost!
   expect(await localRows()).toEqual(
     expect.arrayContaining([
@@ -610,13 +615,38 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
   });
   expect([...unsent.entries()]).toEqual([]);
 
+  // Resuming a paused sync or retrying sync setup after a Collection already reached "imported"
+  // (while workspace.remote is not installed yet) must NOT deadlock drainLocalIntakesBeforeSync!
+  await submitViaOriginalUrl("sub-while-paused", { [NAME]: "Dorothy", [QTY]: 2, [SIZE]: "L" });
+  await drainLocalIntakesBeforeSync({
+    workspace: {
+      ...entry,
+      pausedRemote: { serverUrl: ownerCreds.serverUrl, ownerUserId: ownerCreds.userId },
+    },
+    credentials: ownerCreds,
+    credentialGeneration: 1,
+    signal: new AbortController().signal,
+    deps: {
+      currentCredentialGeneration: () => 1,
+      relayJson,
+      findWorkspace: (idLookup) =>
+        idLookup === workspaceId
+          ? {
+              ...entry,
+              pausedRemote: { serverUrl: ownerCreds.serverUrl, ownerUserId: ownerCreds.userId },
+            }
+          : null,
+      hostForWorkspace: async () => localHost,
+    },
+  });
+
   // Mark workspace synced!
   entry = {
     ...entry,
     remote: { serverUrl: ownerCreds.serverUrl, ownerUserId: ownerCreds.userId },
   };
 
-  // A NEW submission arrives on the pre-sync form link AFTER sync is enabled -> delivered to synced server!
+  // Both Dorothy (submitted while paused) and Katherine (submitted post-sync) deliver to the synced server!
   await submitViaOriginalUrl("sub-post-sync", { [NAME]: "Katherine", [QTY]: 7, [SIZE]: "S" });
   const postSyncReceive = await publishIntake({ workspaceId, action: "receive" }, operation(), 1);
   expect(postSyncReceive.items[0]!.problem).toBeUndefined();
@@ -642,12 +672,13 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
       })
     ).result as { rows: Array<{ values: Record<string, unknown> }> }
   ).rows.map((r) => r.values);
-  expect(remoteRows).toHaveLength(6);
+  expect(remoteRows).toHaveLength(7);
   expect(remoteRows).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ [NAME]: "Ada", [QTY]: null, [SIZE]: null }),
       expect.objectContaining({ [NAME]: "Hedy", [QTY]: 5, [SIZE]: "M" }),
       expect.objectContaining({ [NAME]: "Margaret", [QTY]: 1 }),
+      expect.objectContaining({ [NAME]: "Dorothy", [QTY]: 2, [SIZE]: "L" }),
       expect.objectContaining({ [NAME]: "Katherine", [QTY]: 7, [SIZE]: "S" }),
     ]),
   );

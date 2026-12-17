@@ -241,6 +241,34 @@ export function hasUncommittedDatasetAttempts(
     }
   }
 }
+/**
+ * Deletes uncommitted attempts for `scope` (optionally excluding `excludeAppId`)
+ * while retaining every committed attempt for visitor reload recovery. Returns
+ * the freed storage bytes so the caller can credit them in the same transaction.
+ */
+export function pruneUncommittedDatasetAttempts(
+  db: JournalDb,
+  scope: DatasetScope,
+  excludeAppId?: string,
+): number {
+  let after = 0;
+  let freedBytes = 0;
+  for (;;) {
+    const rows = db
+      .prepare(
+        "SELECT rowid,* FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=? AND rowid>? AND (? IS NULL OR app_id!=?) ORDER BY rowid LIMIT 64",
+      )
+      .all(scope.workspaceId, scope.datasetId, after, excludeAppId ?? null, excludeAppId ?? null);
+    if (!rows.length) return freedBytes;
+    for (const row of rows) {
+      after = Number(row.rowid);
+      if (!committedAttempt(db, scope, row)) {
+        db.prepare("DELETE FROM dohc_dataset_attempts WHERE rowid=?").run(row.rowid);
+        freedBytes += Number(row.storage_bytes);
+      }
+    }
+  }
+}
 /** Runs within the same transaction as the source fence. Uncommitted uploads still belong to that source. */
 export function assertDatasetAttemptsCommitted(db: JournalDb, scope: DatasetScope): void {
   if (hasUncommittedDatasetAttempts(db, scope))

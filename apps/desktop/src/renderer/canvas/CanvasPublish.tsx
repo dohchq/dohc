@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, Globe, LockKeyhole } from "lucide-react";
 import type { WorkspaceSummary } from "../../ipc/bridgeContract";
 import { appLinkUrl } from "../appReviewCollectionContext";
@@ -33,7 +33,7 @@ export function useIntakeDelivery({
   const { value, error, pending, retry } = query;
   useEffect(() => {
     if (!enabled || pending) return;
-    if (sync === "on" && !value?.items.length) return;
+    if (sync === "on" && !error && !value?.items.length) return;
     if (!error && !value?.items.length) return;
     const timer = setTimeout(
       retry,
@@ -41,7 +41,8 @@ export function useIntakeDelivery({
     );
     return () => clearTimeout(timer);
   }, [enabled, sync, value, error, pending, retry]);
-  const refreshOnSession = enabled && (sync !== "on" || Boolean(value?.items.length));
+  const refreshOnSession =
+    enabled && (sync !== "on" || Boolean(error) || Boolean(value?.items.length));
   useSessionRefresh(refreshOnSession ? retry : undefined);
   return enabled ? query : null;
 }
@@ -335,7 +336,7 @@ export function CanvasPublish({
                       }}
                     />
                   )}
-                  {hasChanges && draft && (
+                  {hasChanges && !review.error && !failure && draft && (
                     <button
                       className="cv-primary"
                       disabled={busy || review.pending}
@@ -345,7 +346,7 @@ export function CanvasPublish({
                       <ArrowRight size={15} />
                     </button>
                   )}
-                  {!hasChanges && (review.error || failure) && (
+                  {(review.error || failure) && (
                     <>
                       {onOpenSync && review.error && needsSyncGuidance(reason(review.error)) && (
                         <button className="cv-btn" onClick={onOpenSync}>
@@ -492,15 +493,23 @@ export function CanvasSyncedPublishedApps({
       return { unavailable: false as const, ...groupSyncedPublications(rows) };
     },
   });
-  useSessionRefresh(listed.retry);
+  const refreshBoth = useCallback(async () => {
+    await Promise.all([listed.retry(), preSync.retry()]);
+  }, [listed.retry, preSync.retry]);
+  useSessionRefresh(refreshBoth);
   if (preSyncRoot) {
     return (
-      <CanvasPublish
-        workspaceId={workspaceId}
-        appRoot={preSyncRoot}
-        syncedHome
-        receive={receive ?? (async () => {})}
-      />
+      <>
+        <button className="cv-btn" onClick={() => setPreSyncRoot(undefined)}>
+          Back to published apps
+        </button>
+        <CanvasPublish
+          workspaceId={workspaceId}
+          appRoot={preSyncRoot}
+          syncedHome
+          receive={receive ?? (async () => {})}
+        />
+      </>
     );
   }
   const preSyncItems = preSync.value?.items ?? [];

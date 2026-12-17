@@ -2397,7 +2397,7 @@ function Desk({
                   <button className="cv-row" onClick={() => setSettingsPage("publish")}>
                     <AppWindow size={16} />
                     Published apps
-                    {deliveryEnabled && deliveryProblem && <small>Check delivery</small>}
+                    {deliveryProblem && <small>Check delivery</small>}
                     <ChevronRight size={15} />
                   </button>
                   <button
