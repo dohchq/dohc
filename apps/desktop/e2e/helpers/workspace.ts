@@ -813,10 +813,23 @@ export function placeCanvasTable(page: Page, name: string, list = name): Promise
   );
 }
 
-/** Places a workspace file from the Library on the current canvas and returns its widget. */
+/**
+ * Places a workspace file from the Library on the current canvas and returns its widget.
+ * A Markdown widget is titled without `.md`, and a file at the root has no folder.
+ */
 export function placeCanvasFile(page: Page, path: string): Promise<Locator> {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  return placeFromLibrary(page, path, new RegExp(`^Add (${escapeRegExp(name)}), file, `));
+  const slash = path.lastIndexOf("/");
+  const name = path.slice(slash + 1);
+  const markdown = /\.md$/i.test(name);
+  const title = markdown ? name.slice(0, -3) : name;
+  const folder = slash < 0 ? "" : `, ${escapeRegExp(path.slice(0, slash))}`;
+  return placeFromLibrary(
+    page,
+    path,
+    new RegExp(
+      `^Add (${escapeRegExp(title)})${markdown ? escapeRegExp(name.slice(-3)) : ""}, file${folder}$`,
+    ),
+  );
 }
 
 /** Picks an item from a list widget's Manage list menu. */

@@ -1,4 +1,3 @@
-import { settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { DOCUMENT_END } from "./helpers/keys";
 import { BUDGET, ITINERARY_MONTH, uiAuditSeed } from "./fixtures/uiAuditSeed";
 import { expect, test } from "@playwright/test";
@@ -15,24 +14,28 @@ import {
 } from "../scripts/ui-audit-build-provenance.mjs";
 import { expectedUiAuditShots, uiAuditSurfaces } from "../scripts/validate-ui-audit.mjs";
 import {
+  canvasWidget,
   cleanupDesktopWorkspace,
+  closeCanvasSyncSettings,
+  closeHomeFile,
+  closeSettingsIfOpen,
+  createCanvas,
+  createCanvasList,
   createTempWorkspace,
-  explorerRow,
-  openGraphView,
+  manageList,
+  openCanvasSettings,
+  openCanvasSyncSettings,
+  openHomeFile,
+  openHomeFilesModal,
+  openHomeHistory,
   openWorkspaceFromFirstRun,
-  revealExplorerPath,
+  placeCanvasApp,
+  placeCanvasFile,
   writeWorkspaceFiles,
-  openSettings,
-  openExplorerView,
-  explorerAppRow,
-  openSearchView,
-  openHistoryView,
-  openWorkspaceHome,
-  openChatsView,
 } from "./helpers/workspace";
 
-// UI-audit harness (@ui-audit): captures every surface in uiAuditSurfaces in
-// light and dark, as <surface>-light.png and <surface>-dark.png, for design
+// UI-audit harness (@ui-audit): tours the canvas desktop and captures every
+// surface in uiAuditSurfaces in light and dark, as <surface>-light.png and <surface>-dark.png, for design
 // passes. Not a regression test. Run it with `pnpm --filter desktop
 // capture:ui-audit` on a clean commit; capture-ui-audit.mjs says where the
 // screenshots go. Skipped unless UI_AUDIT_SHOT_DIR is set (including in CI).
@@ -252,25 +255,41 @@ test("@ui-audit capture baseline screenshots", async () => {
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;
 
-    const openFolder = page
-      .getByTestId("workspace-manager")
-      .getByRole("button", { name: "Open folder", exact: true });
-    await openFolder.waitFor({ state: "visible", timeout: 8_000 });
+    const welcome = page.getByRole("heading", { name: "Welcome to dohc" });
+    await expect(welcome).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "Create folder", exact: true })).toBeEnabled();
     await shoot(page, "01-first-run");
     await openWorkspaceFromFirstRun(page, temp);
 
-    await expect(explorerRow(page, "notes")).toBeVisible();
-    await shoot(page, "02-shell-explorer");
+    // A new canvas opens with its Room, ready for a first message.
+    await createCanvas(page);
+    const room = page.locator('[data-current-canvas] article[data-cv-kind="room"]');
+    await expect(room.getByTestId("chats-lane-composer")).toBeVisible();
+    await shoot(page, "02-canvas");
+    await room.locator(".cv-grip").dblclick();
+    await expect(room).toHaveAttribute("data-cv-expanded", "");
+    await shoot(page, "08-room");
+    await room.getByRole("button", { name: "Restore", exact: true }).click();
+    await expect(room).not.toHaveAttribute("data-cv-expanded", "");
 
-    await explorerRow(page, "notes").click();
-    await explorerRow(page, "notes/product-plan.md").click();
-    const editor = page.getByTestId("markdown-editor");
+    let file = await openHomeFile(page, "notes/product-plan.md");
+    const editor = file.getByTestId("markdown-editor");
     await expect(editor.locator("table")).toBeVisible({ timeout: 20_000 });
     await expect(editor.getByText("export async function capture")).toBeVisible();
     await shoot(page, "03-editor-doc");
 
-    const paragraph = editor.getByText("dohc turns messy work", { exact: false });
-    await paragraph.click({ clickCount: 3 });
+    const propertyKeys = file.getByTestId("property-key");
+    await expect(file.getByTestId("properties-panel")).toBeVisible();
+    await expect(propertyKeys).toHaveCount(3);
+    const propertyNames = await propertyKeys.evaluateAll((inputs) =>
+      inputs.map((input) => (input as HTMLInputElement).value),
+    );
+    const statusIndex = propertyNames.indexOf("status");
+    expect(statusIndex).toBeGreaterThanOrEqual(0);
+    await expect(file.getByTestId("property-value").nth(statusIndex)).toHaveValue("In progress");
+    await shoot(page, "20-properties-panel");
+
+    await editor.getByText("dohc turns messy work", { exact: false }).click({ clickCount: 3 });
     await expect(page.locator(".dohc-bubble-menu")).toBeVisible();
     await shoot(page, "05-editor-bubble-menu");
 
@@ -281,96 +300,37 @@ test("@ui-audit capture baseline screenshots", async () => {
     await expect(page.locator(".dohc-slash-menu")).toBeVisible();
     await shoot(page, "06-editor-slash-menu");
     await page.keyboard.press("Escape");
+    await expect(page.locator(".dohc-slash-menu")).toHaveCount(0);
     await page.keyboard.press("Backspace");
+    await page.keyboard.press("Backspace");
+    await closeHomeFile(page);
 
-    await openSearchView(page);
-    await page.getByTestId("search-input").fill("agent");
-    await expect(page.getByTestId("search-result-row").first()).toBeVisible({ timeout: 10_000 });
-    await shoot(page, "07-search");
-
-    await openChatsView(page);
-    await shoot(page, "08-chats");
-    // Back to Search so later shots keep their earlier composition.
-    await openSearchView(page);
-
-    const graph = await openGraphView(page);
-    await expect(graph.getByTestId("graph-canvas")).toHaveAttribute("data-node-count", /^[1-9]/, {
-      timeout: 10_000,
-    });
-    await expect(graph.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
-      timeout: 10_000,
-    });
-    await shoot(page, "09-graph");
-
-    await openHistoryView(page);
-    await expect(page.getByTestId("engine-moment-open").first()).toBeVisible({ timeout: 10_000 });
-    await shoot(page, "10-history");
-
-    // Slots 04, 11, 12 and 17 stay vacant so later names match earlier runs.
-
-    await page.keyboard.press("ControlOrMeta+k");
-    await expect(page.getByTestId("command-palette")).toBeVisible();
-    await shoot(page, "13-command-palette");
+    file = await openHomeFile(page, "Trip to Kyoto.md");
+    await file.getByTestId("file-share").click();
+    const share = page.getByTestId("share-dialog");
+    await expect(share).toBeVisible();
+    await shoot(page, "26-share-dialog");
     await page.keyboard.press("Escape");
+    await expect(share).toHaveCount(0);
+    await closeHomeFile(page);
 
-    await page.keyboard.press("ControlOrMeta+p");
-    await expect(page.getByTestId("quick-open")).toBeVisible();
-    await shoot(page, "14-quick-open");
-    await page.keyboard.press("Escape");
-
-    const settings = page.getByTestId("settings-dialog");
-    await openSettings(page);
-    await expect(page.locator('[data-testid^="settings-section-"]').first()).toBeVisible();
-    await shoot(page, "15-settings");
-    await page.keyboard.press("Escape");
-    await expect(settings).toHaveCount(0);
-
-    await openExplorerView(page);
-    await explorerRow(page, "data").click();
-    await explorerRow(page, "data/funnel.csv").click();
-    await expect(page.getByTestId("csv-cell").first()).toBeVisible({ timeout: 10_000 });
+    file = await openHomeFile(page, "data/funnel.csv");
+    await expect(file.getByTestId("csv-cell").first()).toBeVisible({ timeout: 10_000 });
     await shoot(page, "16-csv");
+    await closeHomeFile(page);
 
-    await page.keyboard.press("ControlOrMeta+n");
-    await expect(page.getByLabel("Page title")).toBeFocused();
-    await shoot(page, "18-new-page");
-    await page.keyboard.press("ControlOrMeta+w");
-
-    await openSettings(page);
-    await page.getByTestId(settingsNavPin("appearance")).click();
-    await expect(page.getByTestId(settingsSectionPin("appearance"))).toBeVisible();
-    await shoot(page, "19-settings-appearance");
-    await page.keyboard.press("Escape");
-    await expect(settings).toHaveCount(0);
-
-    await revealExplorerPath(page, "notes/product-plan.md");
-    await explorerRow(page, "notes/product-plan.md").click();
-    await expect(editor).toBeVisible({ timeout: 20_000 });
-    await page.getByTestId("properties-panel").waitFor({ state: "visible", timeout: 5_000 });
-    const propertyKeys = page.getByTestId("property-key");
-    await expect(propertyKeys).toHaveCount(3);
-    const propertyNames = await propertyKeys.evaluateAll((inputs) =>
-      inputs.map((input) => (input as HTMLInputElement).value),
-    );
-    const statusIndex = propertyNames.indexOf("status");
-    expect(statusIndex).toBeGreaterThanOrEqual(0);
-    await expect(page.getByTestId("property-value").nth(statusIndex)).toHaveValue("In progress");
-    await shoot(page, "20-properties-panel");
-
-    await revealExplorerPath(page, "Itinerary");
-    await expect(explorerRow(page, "Itinerary")).toHaveAttribute("data-collection", "true");
-    await explorerRow(page, "Itinerary").click();
+    file = await openHomeFile(page, "Itinerary/collection.yaml");
     const view = (name: string) =>
-      page.getByTestId("collection-view-switcher").getByRole("button", { name, exact: true });
-    await expect(page.getByRole("button", { name: "Open Kaiseki dinner" })).toBeVisible({
+      file.getByTestId("collection-view-switcher").getByRole("button", { name, exact: true });
+    await expect(file.getByRole("button", { name: "Open Kaiseki dinner" })).toBeVisible({
       timeout: 20_000,
     });
     await shoot(page, "21-collection-table");
     await view("Board").click();
-    await expect(page.locator('[role="listitem"][aria-label="Kaiseki dinner"]')).toBeVisible();
+    await expect(file.locator('[role="listitem"][aria-label="Kaiseki dinner"]')).toBeVisible();
     await shoot(page, "22-collection-board");
     await view("Calendar").click();
-    const calendar = page.locator(".dohc-collection-calendar");
+    const calendar = file.locator(".dohc-collection-calendar");
     const month = calendar.getByText(ITINERARY_MONTH, { exact: true });
     const goToMonth = calendar.getByRole("button", { name: `Go to ${ITINERARY_MONTH}` });
     await expect(calendar.locator(".rbc-month-view")).toBeVisible();
@@ -380,149 +340,157 @@ test("@ui-audit capture baseline screenshots", async () => {
     await expect(month).toBeVisible();
     await expect(calendar.locator(".rbc-event").filter({ hasText: "Tea ceremony" })).toBeVisible();
     await shoot(page, "24-collection-calendar-records");
+    await view("Table").click();
+    await closeHomeFile(page);
 
-    // The text menu (cut, copy, spelling) is a native menu that page
-    // screenshots cannot show; the Explorer's own menu stands in for it.
-    const explorerMenu = page.getByTestId("explorer-menu");
-    await revealExplorerPath(page, "Trip to Kyoto.md");
-    await explorerRow(page, "Trip to Kyoto.md").click({ button: "right" });
-    await expect(explorerMenu.getByRole("menuitem").first()).toBeFocused();
-    await shoot(page, "25-explorer-menu");
-    await page.getByTestId("explorer-menu-item-share").click();
-    const share = page.getByTestId("share-dialog");
-    await expect(share.getByTitle("Trip to Kyoto.md")).toBeVisible();
-    await shoot(page, "26-share-dialog");
+    // Search stands in for the retired command palette and quick open.
+    // The canvas's own Search, not a list widget's search box.
+    const openSearch = page.locator('button.cv-icon[aria-label="Search"]');
+    const search = page.getByRole("dialog", { name: "Search", exact: true });
+    const searchBox = search.getByRole("textbox", {
+      name: "Search canvases, files, apps and tables",
+    });
+    await openSearch.click();
+    await searchBox.fill("kyoto");
+    await expect(search.locator(".cv-add-entry").first()).toBeVisible({ timeout: 10_000 });
+    await shoot(page, "07-search");
     await page.keyboard.press("Escape");
-    await expect(share).toHaveCount(0);
+    await expect(search).toHaveCount(0);
 
-    await revealExplorerPath(page, "Packing list.md");
-    await explorerRow(page, "Packing list.md").click({ button: "right" });
-    await explorerMenu.getByRole("menuitem", { name: "Delete" }).click();
-    const toast = page.getByTestId("workspace-shell-notice").filter({ hasText: "Packing list" });
+    const files = await openHomeFilesModal(page);
+    await files.getByTestId("home-new-note").click();
+    await expect(files.getByLabel("New note name")).toBeFocused();
+    await shoot(page, "18-new-note");
+    await page.keyboard.press("Escape");
+    await expect(files).toHaveCount(0);
+
+    await writeWorkspaceFiles(temp, [
+      { path: "Budget.md", contents: BUDGET.replace("¥25,000 | ¥100,000", "¥30,000 | ¥120,000") },
+    ]);
+    const history = await openHomeHistory(page);
+    await expect(history.getByTestId("engine-moment-open").first()).toBeVisible({
+      timeout: 10_000,
+    });
+    await shoot(page, "10-history");
+    const budgetMoment = history
+      .locator('[data-testid="engine-moment-open"][data-moment-path="Budget.md"]')
+      .first();
+    // Until History records the write, the newest Budget moment is the seed's.
+    await expect(async () => {
+      const back = history.getByRole("button", { name: "Back to history" });
+      if (await back.isVisible()) await back.click();
+      await budgetMoment.click();
+      await expect(history.getByTestId("engine-diff-lines")).toContainText("¥120,000", {
+        timeout: 1_000,
+      });
+    }).toPass({ timeout: 20_000 });
+    await shoot(page, "29-history-diff");
+    await history.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(history).toHaveCount(0);
+
+    const settings = await openCanvasSettings(page);
+    await expect(
+      settings.getByRole("button", { name: /^(system|light|dark)$/, pressed: true }),
+    ).toHaveCount(1);
+    await shoot(page, "15-settings");
+    await settings.getByRole("button", { name: "Agents", exact: true }).click();
+    const agents = page.getByRole("dialog", { name: "Agents", exact: true });
+    await expect(agents.getByTestId("agent-add")).toBeVisible();
+    await shoot(page, "32-settings-agents");
+    await agents.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(agents).toHaveCount(0);
+    await closeSettingsIfOpen(page);
+    const sync = await openCanvasSyncSettings(page);
+    await expect(sync.getByTestId("canvas-sync-tab")).toHaveAttribute("aria-selected", "true");
+    await shoot(page, "33-settings-sync");
+    await closeCanvasSyncSettings(page);
+
+    // The widget menu stands in for the Explorer's menu. Removing a widget
+    // leaves a notice with Undo.
+    const csv = await placeCanvasFile(page, "data/funnel.csv");
+    await expect(csv.getByTestId("csv-cell").first()).toBeVisible({ timeout: 10_000 });
+    await csv.getByRole("button", { name: "Widget settings", exact: true }).click();
+    const remove = page.getByRole("menuitem", { name: "Remove from canvas", exact: true });
+    await expect(remove).toBeVisible();
+    await shoot(page, "25-widget-menu");
+    await remove.click();
+    const toast = page.getByTestId("workspace-shell-notice").filter({ hasText: "Removed" });
     await expect(toast.getByRole("button", { name: "Undo" })).toBeVisible();
     // A pointer over a toast keeps it from fading while both themes are shot.
     await toast.hover();
     await shoot(page, "27-toast");
     await page.getByTestId("notice-center-toggle").click();
     const notices = page.getByRole("dialog", { name: "Notices", exact: true });
-    const deleted = notices
-      .locator("[data-notice-row]")
-      .filter({ hasText: "Deleted Packing list" });
-    await expect(deleted).toBeVisible();
+    await expect(notices.locator("[data-notice-row]").first()).toBeVisible();
     await shoot(page, "28-notices");
     await page.getByTestId("notice-center-toggle").click();
     await expect(notices).toHaveCount(0);
-    await expect(toast).toHaveCount(0);
 
     await writeWorkspaceFiles(temp, [
-      { path: "Budget.md", contents: BUDGET.replace("¥25,000 | ¥100,000", "¥30,000 | ¥120,000") },
-    ]);
-    await openHistoryView(page);
-    const budgetMoment = page
-      .locator('[data-testid="engine-moment-open"][data-moment-path="Budget.md"]')
-      .first();
-    // Until History records the write, the newest Budget moment is the seed's.
-    await expect(async () => {
-      await budgetMoment.click();
-      await expect(page.getByTestId("engine-diff-lines")).toContainText("¥120,000", {
-        timeout: 1_000,
-      });
-    }).toPass({ timeout: 20_000 });
-    await shoot(page, "29-history-diff");
-
-    await page.keyboard.press("ControlOrMeta+k");
-    await page.keyboard.type("all versions");
-    await page
-      .getByTestId("command-palette")
-      .getByRole("option", { name: "Show all versions", exact: true })
-      .click();
-    const versions = page.getByTestId("versions-page");
-    await expect(
-      versions.getByTestId("versions-page-empty").or(versions.getByTestId("versions-page-list")),
-    ).toBeVisible();
-    await shoot(page, "30-versions");
-
-    await openSettings(page);
-    for (const [section, surface] of [
-      ["agents", "32-settings-agents"],
-      ["cloud", "33-settings-sync"],
-    ]) {
-      await page.getByTestId(settingsNavPin(section)).click();
-      await expect(page.getByTestId(settingsSectionPin(section))).toBeVisible();
-      await shoot(page, surface);
-    }
-    await page.keyboard.press("Escape");
-    await expect(settings).toHaveCount(0);
-
-    await (await openWorkspaceHome(page)).getByRole("button", { name: "App", exact: true }).click();
-    await page.getByRole("button", { name: /^Blank app/ }).click();
-    await openExplorerView(page);
-    await expect(explorerAppRow(page, "new-app")).toBeVisible({
-      timeout: 20_000,
-    });
-    await page.getByTestId("app-view-review").click({ timeout: 20_000 });
-    const review = page.getByTestId("app-publication-dialog");
-    await expect(review.getByTestId("app-publication-approve")).toBeEnabled({ timeout: 20_000 });
-    await shoot(page, "31-app-review");
-    await page.keyboard.press("Escape");
-    await expect(review).toHaveCount(0);
-
-    await writeWorkspaceFiles(temp, [
+      {
+        path: "Counter/app.publish.json",
+        contents: `${JSON.stringify({ entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} })}\n`,
+      },
+      { path: "Counter/main.ts", contents: 'document.body.textContent = "0";\n' },
       {
         path: "Broken app/app.publish.json",
         contents: `${JSON.stringify({ version: 1, entryPath: "src/App.tsx" })}\n`,
       },
       { path: "Broken app/src/App.tsx", contents: "export {};\n" },
     ]);
-    const brokenApp = explorerAppRow(page, "Broken app");
-    await expect(brokenApp).toBeVisible({ timeout: 20_000 });
-    await brokenApp.click();
-    await page.locator('[data-testid="app-view-review"]:visible').click({ timeout: 20_000 });
+    const review = page.getByTestId("app-publication-dialog");
+    const counter = await placeCanvasApp(page, "Counter");
+    await counter.getByTestId("app-view-review").click();
+    await expect(review.getByTestId("app-publication-approve")).toBeEnabled({ timeout: 20_000 });
+    await shoot(page, "31-app-review");
+    await page.keyboard.press("Escape");
+    await expect(review).toHaveCount(0);
+
+    const broken = await placeCanvasApp(page, "Broken app");
+    await broken.getByTestId("app-view-review").click();
     await expect(review.getByTestId("app-access-retry")).toBeVisible({ timeout: 20_000 });
     await shoot(page, "34-app-review-failed");
     await page.keyboard.press("Escape");
     await expect(review).toHaveCount(0);
+    // The same failure stays as a notice; dismiss it so later shots show only their surface.
+    const failure = page
+      .getByRole("status")
+      .or(page.getByRole("alert"))
+      .filter({ hasText: "could not prepare this app" });
+    await failure.getByRole("button", { name: /^(Dismiss|Close)/ }).click();
+    await expect(failure).toHaveCount(0);
 
-    // Graph opens only as a tab now, so slot 35 shows the whole workspace's Graph
-    // before the long-named pages arrive, not one note's neighbours.
-    const graphPage = await openGraphView(page);
-    await expect(graphPage.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
-      timeout: 10_000,
-    });
-    await shoot(page, "35-graph-one");
+    // Connections stand in for the retired Graph: a list, and an app that acts on it.
+    await createCanvas(page);
+    const list = await createCanvasList(page, "Trip budget");
+    await manageList(list, "Create form");
+    const formDialog = page.getByTestId("create-dataset-form-dialog");
+    await formDialog.getByRole("button", { name: "Create form", exact: true }).click();
+    await expect(formDialog).toBeHidden();
+    await page.getByRole("button", { name: "Show connections", exact: true }).click();
+    const connections = page.getByRole("dialog", { name: "Connections", exact: true });
+    await expect(connections.locator(".cv-link").first()).toBeVisible({ timeout: 20_000 });
+    await shoot(page, "09-connections");
+    await page.keyboard.press("Escape");
+    await expect(connections).toHaveCount(0);
 
+    // Long names on the canvas and in Search.
     await writeWorkspaceFiles(temp, LONG_NAMED_PAGES);
-    await expect(graphPage.getByTestId("graph-doc-count")).toContainText(/^[4-9]\d items/, {
-      timeout: 20_000,
-    });
-    await expect(graphPage.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
-      timeout: 20_000,
-    });
-    await graphPage.getByTestId("graph-canvas").focus();
-    await page.keyboard.press("ArrowRight");
-    await expect(graphPage.getByTestId("graph-focused-node")).not.toHaveText("");
-    await shoot(page, "36-graph-many");
-
-    await page.keyboard.press("ControlOrMeta+p");
-    await page.keyboard.type("arashiyama");
-    await expect(page.getByTestId("quick-open").getByRole("option").first()).toBeVisible();
-    await shoot(page, "37-quick-open-long");
+    await placeCanvasFile(page, LONG_NAMED_PAGES[0]!.path);
+    await placeCanvasFile(page, LONG_NAMED_PAGES[1]!.path);
+    await expect(
+      canvasWidget(
+        page,
+        "Every day of the Kyoto trip, with bookings, tickets and the open questions",
+      ),
+    ).toBeVisible();
+    await shoot(page, "36-canvas-widgets");
+    await openSearch.click();
+    await searchBox.fill("arashiyama");
+    await expect(search.locator(".cv-add-entry").first()).toBeVisible({ timeout: 10_000 });
+    await shoot(page, "37-search-long");
     await page.keyboard.press("Escape");
-
-    await page.keyboard.press("ControlOrMeta+k");
-    const third = page.getByTestId("command-palette").getByRole("option").nth(2);
-    const box = await third.boundingBox();
-    if (!box) throw new Error("the third command has no box");
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 });
-    await expect(third).toHaveAttribute("aria-selected", "true");
-    await page.keyboard.press("ArrowUp");
-    await page.keyboard.press("ArrowUp");
-    await expect(page.getByTestId("command-palette").getByRole("option").first()).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await shoot(page, "38-command-palette-pointer");
-    await page.keyboard.press("Escape");
+    await expect(search).toHaveCount(0);
     if (git(["rev-parse", "HEAD"]) !== captureCommit || git(["status", "--porcelain"]) !== "") {
       throw new Error("the worktree changed during the UI audit capture");
     }

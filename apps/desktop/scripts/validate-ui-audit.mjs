@@ -18,41 +18,37 @@ const MIN_HEIGHT = 700;
 
 export const uiAuditCaptureManifestName = "ui-audit-capture.json";
 
+// Numbers carry over from the workbench tour where the canvas kept the
+// surface. Retired surfaces leave their numbers vacant.
 export const uiAuditSurfaces = [
   "01-first-run",
-  "02-shell-explorer",
+  "02-canvas",
   "03-editor-doc",
   "05-editor-bubble-menu",
   "06-editor-slash-menu",
   "07-search",
-  "08-chats",
-  "09-graph",
+  "08-room",
+  "09-connections",
   "10-history",
-  "13-command-palette",
-  "14-quick-open",
   "15-settings",
   "16-csv",
-  "18-new-page",
-  "19-settings-appearance",
+  "18-new-note",
   "20-properties-panel",
   "21-collection-table",
   "22-collection-board",
   "23-collection-calendar-opened",
   "24-collection-calendar-records",
-  "25-explorer-menu",
+  "25-widget-menu",
   "26-share-dialog",
   "27-toast",
   "28-notices",
   "29-history-diff",
-  "30-versions",
   "31-app-review",
   "32-settings-agents",
   "33-settings-sync",
   "34-app-review-failed",
-  "35-graph-one",
-  "36-graph-many",
-  "37-quick-open-long",
-  "38-command-palette-pointer",
+  "36-canvas-widgets",
+  "37-search-long",
 ];
 
 export const expectedUiAuditShots = uiAuditSurfaces.flatMap((surface) => [

@@ -310,26 +310,3 @@ The Sponsors Collection tracks who has confirmed and paid. Totals feed the [[Bud
 `,
   ),
 ];
-
-export const readmeShotsChats = [
-  {
-    title: "Rain on Saturday?",
-    body: "Forecast says 40%. Keeping the plan.",
-    attach: ["planning/Weather plan.md", "planning/Schedule.md"],
-  },
-  {
-    title: "Banner proofs",
-    body: "Proofs are in. Logos look right.",
-    attach: ["planning/Signage.md", "planning/Court layout.md"],
-  },
-  {
-    title: "Scorekeeper shifts",
-    body: "Two more people for court 4, please.",
-    attach: ["planning/Volunteers.md", "club/Scorekeeping guide.md"],
-  },
-  {
-    title: "Lunch order",
-    body: "Final count is 40.",
-    attach: ["planning/Food and drinks.md", "planning/Budget.md"],
-  },
-];
