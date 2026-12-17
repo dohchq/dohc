@@ -58,7 +58,7 @@ async function purgeCacheFiles(dir: string, keepFile: string | null): Promise<vo
 
 let queue: Promise<void> = Promise.resolve();
 // After a failed cleanup the next one keeps nothing, so a sign-out that could not finish still finishes at the next login.
-let lastFailed = false;
+const failed = new Set<string>();
 let settled: string | null = null;
 /** Removes every account's copy but `keep`'s, never through a link. Logs a failure; never rejects. */
 export function removeDirectCache(
@@ -72,13 +72,13 @@ export function removeDirectCache(
   queue = queue
     .then(async () => {
       // Nothing writes these files any more, so repeating the last finished cleanup, as a token renewal would, removes nothing.
-      if (!lastFailed && keepFile !== null && `${dir}\n${keepFile}` === settled) return;
-      await purgeCacheFiles(dir, lastFailed ? null : keepFile);
-      lastFailed = false;
+      if (!failed.has(dir) && keepFile !== null && `${dir}\n${keepFile}` === settled) return;
+      await purgeCacheFiles(dir, failed.has(dir) ? null : keepFile);
+      failed.delete(dir);
       settled = `${dir}\n${keepFile}`;
     })
     .catch((error: unknown) => {
-      lastFailed = true;
+      failed.add(dir);
       console.error("[desktop] direct cache cleanup failed:", error);
     });
   return queue;
