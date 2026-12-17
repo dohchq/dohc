@@ -42,6 +42,8 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }]) {
     data,
     apps,
     lists: true,
+    loadBrowser: vi.fn(async () => ({ openBrowserAsync: vi.fn(async (_url: string) => {}) })),
+    browserFailure: vi.fn(),
     push: vi.fn(),
     confirmFilters: vi.fn(async () => true),
   };
@@ -290,4 +292,89 @@ it("keeps a pending filter choice and visible names during an unrelated refresh"
   await opening;
   expect(s.push).toHaveBeenCalledOnce();
   stop();
+});
+
+const web = (id: string, url: string, profile: "default" | "incognito" = "default") =>
+  ({ id, reference: "browser", browser: { url, profile, title: "Trip guide" } }) as const;
+
+it("opens each saved page by placement without any work lookups", async () => {
+  const one = web("one", "https://example.com/one"),
+    two = web("two", "https://example.com/two");
+  const s = setup([one, two]);
+  const openBrowserAsync = vi.fn(async (_url: string) => {});
+  s.loadBrowser.mockResolvedValue({ openBrowserAsync });
+  const close = s.start();
+  expect(s.source("one")).toMatchObject({
+    kind: "browser",
+    name: "Trip guide",
+    host: "example.com",
+    desktop: false,
+  });
+  const opening = s.open("one");
+  expect(s.source("one").kind).toBe("loading");
+  expect(s.source("two").kind).toBe("browser");
+  await opening;
+  await s.open("two");
+  expect(openBrowserAsync.mock.calls).toEqual([[one.browser.url], [two.browser.url]]);
+  expect(s.server.calls).toEqual([]);
+  close();
+});
+
+it("keeps private, local and server destinations visible without opening them", async () => {
+  const cards = [
+    web("private", "https://example.org/", "incognito"),
+    ...[
+      "http://example.org",
+      "https://dohc.example.com",
+      "https://sub.dohc.example.com.",
+      "https://dohc.example.com..",
+      "https://localhost",
+      "https://work.local",
+      "https://127.1",
+      "https://[::1]",
+      "https://192.168.0.1",
+      "https://desk.internal",
+    ].map((url) => web(url, url)),
+  ];
+  const s = setup(cards);
+  const close = s.start();
+  for (const { id } of cards) {
+    expect(s.source(id)).toMatchObject({ kind: "browser", desktop: true });
+    await s.open(id);
+  }
+  expect(s.loadBrowser).not.toHaveBeenCalled();
+  close();
+});
+
+it.each(["change canvas", "sign out", "switch home"])(
+  "abandons a deferred browser launch on %s",
+  async (action) => {
+    const s = setup([web("one", "https://example.com/trip")]);
+    const openBrowserAsync = vi.fn(async (_url: string) => {});
+    const load = deferred<{ openBrowserAsync: typeof openBrowserAsync }>();
+    s.loadBrowser.mockReturnValue(load.promise);
+    const close = s.start();
+    const opening = s.open("one");
+    expect(s.loadBrowser).toHaveBeenCalledOnce();
+    if (action === "sign out") s.session.abort();
+    else if (action === "switch home") s.data.instance++;
+    else close();
+    load.resolve({ openBrowserAsync });
+    await opening;
+    expect(openBrowserAsync).not.toHaveBeenCalled();
+    close();
+  },
+);
+
+it("offers retry only while the same canvas is current when a browser launch fails", async () => {
+  const s = setup([web("one", "https://example.com/trip")]);
+  s.loadBrowser.mockRejectedValueOnce(Error());
+  const close = s.start();
+  await s.open("one");
+  expect(s.source("one").kind).toBe("browser");
+  expect(s.browserFailure).toHaveBeenCalledOnce();
+  expect(s.push).not.toHaveBeenCalled();
+  close();
+  await s.browserFailure.mock.calls[0]![0]();
+  expect(s.loadBrowser).toHaveBeenCalledOnce();
 });

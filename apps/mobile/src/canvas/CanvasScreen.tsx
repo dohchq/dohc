@@ -196,7 +196,8 @@ function Overview() {
       !signIn.isCurrent()
     )
       return;
-    setSheet(null);
+    // Safari presents from the top sheet. Keep Library mounted until the person returns.
+    if (!cardId || sources.source(cardId).kind !== "browser") setSheet(null);
     if (cardId !== undefined) sources.open(cardId);
     else
       openRoom({

@@ -5,7 +5,7 @@ import { LIVE_PAGE, OBJECT_ID } from "../pages/sample";
 import { createSampleClient } from "../server/sample";
 import { views } from "../server/workspaceData";
 import { readChats, readWorkReferences } from "../server/workspaceReads";
-import { connectedCanvases } from "./connected/model";
+import { connectedCanvases, shownCards } from "./connected/model";
 import { canvasSources } from "./sources/sources";
 import { sampleCanvases, sampleCanvasOps } from "./sample";
 
@@ -70,11 +70,13 @@ describe("sample canvas launch", () => {
     const push = vi.fn();
     for (const { layout } of sampleCanvases) {
       const source = canvasSources(
-        { workspaceId, instance, cards: layout.cards },
+        { workspaceId, instance, cards: shownCards(layout) },
         {
           data,
           signIn: { client, isCurrent: () => true },
           push,
+          loadBrowser: vi.fn(),
+          browserFailure: vi.fn(),
           confirmFilters: async () => false,
           apps: null,
           lists: false,
@@ -85,6 +87,14 @@ describe("sample canvas launch", () => {
       await source.refresh();
       for (const card of layout.cards) {
         if (card.reference === "room") continue;
+        if (card.reference === "browser") {
+          expect(source.source(card.id)).toMatchObject({
+            kind: "browser",
+            host: "en.wikipedia.org",
+            desktop: false,
+          });
+          continue;
+        }
         if (card.reference === absent) {
           expect(source.source(card.id)).toEqual({ kind: "unavailable" });
           await source.open(card.id);

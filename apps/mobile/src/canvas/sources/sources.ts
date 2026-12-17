@@ -1,19 +1,27 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import { WorkReference } from "@dohc/workspace-contracts/links";
+import {
+  safeBrowserTitle,
+  workReferences,
+  type BrowserCard,
+  type WorkCard,
+} from "@dohc/workspace-contracts/canvas";
 import { PHONE_WORK_REFERENCE_BATCH } from "@dohc/workspace-contracts/phone-reads";
+import { outsideLink } from "../../apps/appNavigation";
 import type { WorkspaceApps } from "../../apps/appStore";
 import { pageTitle } from "../../home/homeModel";
 import type { SignIn } from "../../server/account";
+import type { Model } from "../../server/api";
 import { requestGenerations } from "../../server/client";
 import { appName } from "../../server/phoneApps";
 import { views, type WorkspaceData } from "../../server/workspaceData";
 import { readWorkReferences, type WorkDestination } from "../../server/workspaceReads";
 import { sketchTitle } from "../../sketches/sketchList";
-import type { CanvasCard } from "../connected/model";
 
-type Card = Pick<CanvasCard, "id" | "reference" | "view">;
+type Web = Pick<Model<typeof BrowserCard>, "id" | "reference" | "browser">;
+type Card = Pick<Model<typeof WorkCard>, "id" | "reference" | "view"> | Web;
 export type Canvas = { workspaceId: string; instance: number; cards: readonly Card[] };
 export type Source =
+  | { kind: "browser"; name: string; host: string; desktop: boolean }
   | { kind: "loading" | "unavailable" }
   | { kind: "page" | "sketch" | "file" | "app" | "list"; name: string };
 type Route =
@@ -25,11 +33,26 @@ type Host = {
   apps: Pick<WorkspaceApps, "isLive" | "open" | "workspaceId"> | null;
   lists: boolean;
   push(route: Route): void;
+  loadBrowser(): Promise<{ openBrowserAsync(url: string): Promise<unknown> }>;
+  browserFailure(retry: () => void): void;
   confirmFilters(): Promise<boolean>;
 };
 
 // Expo decodes query values again in useLocalSearchParams.
 const param = (value: string) => value.replaceAll("%", "%25");
+
+// A desktop-local start page would point at a different machine on the phone.
+function startPage({ browser }: Web, origin: string) {
+  const url = new URL(browser.url);
+  const host = url.hostname.toLowerCase().replace(/\.$/u, "");
+  const local =
+    !host.includes(".") ||
+    host.endsWith(".") ||
+    /(?:^|\.)(?:local|localhost|internal|home\.arpa|[0-9]+)$/u.test(host);
+  const address = local || browser.profile === "incognito" ? null : outsideLink(url.href, origin);
+  const name = safeBrowserTitle(browser.title, url.href) || url.host;
+  return { address, source: { kind: "browser", name, host: url.host, desktop: !address } as const };
+}
 
 function sourceOf(to: WorkDestination, host: Host): Source {
   if (to?.kind === "file" && to.objectId) {
@@ -56,10 +79,16 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     data.instance === instance &&
     data.isOpen() &&
     signIn.isCurrent();
+  const work = new Set(workReferences(canvas.cards));
+  const references = [...work];
   const cards = new Map(
-    canvas.cards.filter((c) => WorkReference.safeParse(c.reference).success).map((c) => [c.id, c]),
+    canvas.cards.filter((c) => "browser" in c || work.has(c.reference)).map((c) => [c.id, c]),
   );
-  const references = [...new Set([...cards.values()].map((c) => c.reference))];
+  const pages = new Map(
+    canvas.cards.flatMap((c) =>
+      "browser" in c ? [[c.id, startPage(c, signIn.client.origin)] as const] : [],
+    ),
+  );
   const reads = requestGenerations();
   const taps = requestGenerations();
   let closed = true;
@@ -86,11 +115,32 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   async function open(cardId: string) {
     const card = cards.get(cardId);
     if (!card || !live()) return;
-    const { reference, view } = card;
+    const { reference } = card;
     const { id, signal } = taps.nextAbortable();
     const here = () => live() && taps.isLatest(id);
-    opening = reference;
+    opening = cardId;
     changed();
+    if ("browser" in card) {
+      const address = pages.get(cardId)?.address;
+      try {
+        if (address) {
+          const browser = await host.loadBrowser();
+          if (here()) await browser.openBrowserAsync(address);
+        }
+      } catch {
+        if (here())
+          host.browserFailure(() => {
+            if (here()) void open(cardId);
+          });
+      } finally {
+        if (here()) {
+          opening = null;
+          changed();
+        }
+      }
+      return;
+    }
+    const { view } = card;
     const to = (await read([reference], signal))?.[reference] ?? null;
     if (!here()) return;
     const source = sourceOf(to, host);
@@ -135,8 +185,8 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     source(cardId: string): Source {
       const card = cards.get(cardId);
       if (!card || !live()) return { kind: "unavailable" };
-      if (opening === card.reference) return { kind: "loading" };
-      return shown.get(card.reference) ?? { kind: "loading" };
+      if (opening === cardId) return { kind: "loading" };
+      return pages.get(cardId)?.source ?? shown.get(card.reference) ?? { kind: "loading" };
     },
     start() {
       closed = false;

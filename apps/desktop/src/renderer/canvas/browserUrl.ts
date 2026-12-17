@@ -53,28 +53,7 @@ export function normalizeBrowserUrl(raw: string): BrowserUrlResult {
   return url.href.length > BROWSER_URL_MAX ? tooLong(url.href.length) : { ok: true, url: url.href };
 }
 
-/** A page's title on one line, as a heading or a card's saved title. */
-export const pageTitle = (title: string | undefined) =>
-  (title ?? "")
-    .replace(/[\p{Cc}\s]+/gu, " ")
-    .trim()
-    .slice(0, 200)
-    .trim();
-
-/** A page's own title, or "" when Chromium made it from the address, which can carry sign-in tokens. */
-export function safeBrowserTitle(raw: string | undefined, current: string): string {
-  const title = pageTitle(raw);
-  const url = URL.parse(current);
-  const host = url?.host ?? "";
-  // The query or fragment, which a title made from the address shows.
-  const tails = [url?.search, url?.hash].map((tail) => tail?.slice(1) ?? "");
-  const derived =
-    title.toLowerCase() === "about:blank" ||
-    /^[a-z][a-z\d+.-]*:\/\//i.test(title) ||
-    (!!host && title.startsWith(host) && /^([/?#]|$)/.test(title.slice(host.length))) ||
-    tails.some((tail) => tail.length > 3 && title.includes(tail.slice(0, 40)));
-  return derived ? "" : title;
-}
+export { pageTitle, safeBrowserTitle } from "@dohc/workspace-contracts/canvas";
 
 /** What someone selected on a page, quoted so it reads as the page's words rather than theirs. */
 export function quoteExcerpt(text: string | undefined): string {
