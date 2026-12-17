@@ -30,18 +30,35 @@ export async function readCanvasLayout(
   return { folder, layout, path, hash: file.contentHash };
 }
 
-export async function listCanvasLayouts(rootPath: string): Promise<CanvasLayoutRecord[]> {
-  const entries = await readdir(rootPath, { withFileTypes: true }).catch(() => []);
-  const records: CanvasLayoutRecord[] = [];
+export interface ListedCanvasLayouts {
+  canvases: CanvasLayoutRecord[];
+  unreadable: string[];
+}
+
+export async function listCanvasLayouts(rootPath: string): Promise<ListedCanvasLayouts> {
+  const entries = await readdir(rootPath, { withFileTypes: true }).catch(() => null);
+  if (!entries) return { canvases: [], unreadable: [rootPath] };
+  const canvases: CanvasLayoutRecord[] = [];
+  const unreadable: string[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || !isCanvasFolder(entry.name)) continue;
-    const record = await readCanvasLayout(rootPath, entry.name).catch(() => null);
-    if (record && !record.layout.deleted) records.push(record);
+    let record: CanvasLayoutRecord | null;
+    try {
+      record = await readCanvasLayout(rootPath, entry.name);
+    } catch {
+      unreadable.push(entry.name);
+      continue;
+    }
+    if (!record) {
+      unreadable.push(entry.name);
+      continue;
+    }
+    if (!record.layout.deleted) canvases.push(record);
   }
-  records.sort(
+  canvases.sort(
     (a, b) => a.layout.title.localeCompare(b.layout.title) || a.folder.localeCompare(b.folder),
   );
-  return records;
+  return { canvases, unreadable };
 }
 
 export async function readRoomLayout(rootPath: string, folder: string, wireId: string) {

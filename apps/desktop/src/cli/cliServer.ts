@@ -604,6 +604,8 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   // The live run authenticated by the caller's runSecret, even when the request
   // names a connected agent or targets another workspace.
   callerRun?: NonNullable<AgentRunSlot>["run"];
+  // True when the request supplied a runSecret that no longer matches any live run.
+  unmatchedRunSecret?: boolean;
   stopSync?(
     author?: import("@dohc/workspace-contracts/change-author").ChangeAuthor,
   ): Promise<CliResultByVerb["stopSync"]>;

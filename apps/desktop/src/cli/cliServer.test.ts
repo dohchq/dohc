@@ -973,7 +973,8 @@ describe("CLI socket server", () => {
       await writeFile(target, Buffer.from(file.contentBase64, "base64"));
       return { ok: true, written: [path] };
     };
-    // External / owner callers can list, read, and place on the sole canvas without a Room run.
+    // External / owner callers (without a run secret) can list, read, and place on the sole canvas.
+    callerRunSecret = undefined;
     await expect(requestDeclaredTool(mcp, "dohc_list_canvases", {})).resolves.toEqual({
       canvases: [{ folder, title: "Requests", widgetCount: 0 }],
     });
@@ -1285,7 +1286,16 @@ describe("CLI socket server", () => {
       ),
     ) as { ok: boolean; error?: string };
     expect(crossWsReply).toMatchObject({ ok: false, error: expect.stringMatching(/own canvas/) });
+    // Expired run secret after the Room slot clears is refused instead of falling through to owner access.
     agentRunSlot = null;
+    callerRunSecret = roomSecret;
+    await expect(invokeAny("canvasList", reader)).rejects.toThrow(/agent run ended/);
+    await expect(invokeAny("canvasRead", { ...reader, canvas: secondFolder })).rejects.toThrow(
+      /agent run ended/,
+    );
+    await expect(
+      invokeAny("canvasPlace", { ...reader, reference, canvas: secondFolder }),
+    ).rejects.toThrow(/agent run ended/);
     callerRunSecret = undefined;
 
     const external = { cwd: workspaceRoot, actor: "agent" as const, agentId: "terminal" };
@@ -1296,6 +1306,16 @@ describe("CLI socket server", () => {
       ],
     });
     await expect(invokeAny("canvasRead", external)).rejects.toThrow(/Multiple canvases/);
+    // When another canvas folder is unreadable/corrupt, implicit targeting refuses rather than picking the remaining canvas.
+    await writeFile(secondTarget, "not-json");
+    await expect(invokeAny("canvasRead", external)).rejects.toThrow(
+      /Could not inspect all canvases/,
+    );
+    await expect(invokeAny("canvasRead", { ...external, canvas: folder })).resolves.toMatchObject({
+      folder,
+      title: "Requests",
+    });
+    await writeFile(secondTarget, JSON.stringify(secondLayout));
     await expect(invokeAny("canvasRead", { ...external, canvas: secondFolder })).resolves.toEqual({
       title: "Studio",
       folder: secondFolder,

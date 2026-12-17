@@ -27,6 +27,8 @@ type CanvasAccess = { mode: "room"; room: { wireId: string; folder: string } } |
 
 function assertCanvasAccess(context: CliWorkspaceContext, options: CliServerOptions): CanvasAccess {
   if (context.readOnly || context.joined) throw new CliCommandError(ownerRequired);
+  if (context.unmatchedRunSecret)
+    throw new CliCommandError("This agent run ended. Start a new run to try again.");
   if (context.chainedRun) throw new CliCommandError(runRefused);
   const caller = context.callerRun;
   if (caller !== undefined) {
@@ -237,15 +239,19 @@ async function withOwnedCanvasLayout<T>(
     if (!isCanvasFolder(folder))
       throw new CliCommandError("Give a canvas folder name (canvas-<uuid>).");
   } else {
-    const canvases = await listCanvasLayouts(rootPath);
-    if (canvases.length === 0)
-      throw new CliCommandError("This workspace has no canvases yet. Open a canvas in dohc first.");
+    const { canvases, unreadable } = await listCanvasLayouts(rootPath);
     if (canvases.length > 1) {
       const choices = canvases.map((entry) => `${entry.folder} (${entry.layout.title})`).join(", ");
       throw new CliCommandError(
         `Multiple canvases exist in this workspace. Pass canvas (one of: ${choices}).`,
       );
     }
+    if (unreadable.length > 0)
+      throw new CliCommandError(
+        "Could not inspect all canvases in this workspace. Pass canvas explicitly.",
+      );
+    if (canvases.length === 0)
+      throw new CliCommandError("This workspace has no canvases yet. Open a canvas in dohc first.");
     folder = canvases[0]!.folder;
   }
   const check = () => {
@@ -330,7 +336,7 @@ export async function listCanvases(
       };
     });
   }
-  const records = await listCanvasLayouts(context.rootPath);
+  const { canvases: records } = await listCanvasLayouts(context.rootPath);
   const canvases = await Promise.all(
     records.map(async ({ folder, layout }) => {
       const drawing = inkPath(folder);

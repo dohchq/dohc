@@ -796,7 +796,7 @@ export function AgentList(props: {
   const focusAfter = useRef<{ row: string } | "page" | "heading" | null>(null);
   useEffect(() => {
     const target = focusAfter.current;
-    if (target === null) return;
+    if (target === null || sheet !== null) return;
     if (target === "page" || target === "heading") {
       focusAfter.current = null;
       (target === "page" ? back.current : heading.current)?.focus();
