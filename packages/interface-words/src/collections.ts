@@ -71,12 +71,14 @@ export const collectionWords = {
   clearFilter: "Clear filter",
   filteredBy: (field: string, value: string) => `${field}: ${value}`,
   noFilterMatches: "No records match this filter.",
-  /** Under records the phone sorted, filtered or grouped after reading only the first of them. */
-  firstRecords: (count: number) => `Showing the first ${count} records.`,
-  /** Under a filter that read only the first records. */
-  filteredFirst: (count: number) => `Filtered the first ${count} records.`,
-  /** Under a search that read only the first records. */
-  searchedFirst: (count: number) => `Searched the first ${count} records.`,
+  /** Above records the phone sorted or grouped after reading only some of them. */
+  firstRecords: (count: number, limit: number) =>
+    `Showing only the ${count} records read, and there are more. The phone reads ${limit} records to sort or group, or more if you scrolled further.`,
+  /** Above a filter that read only some of the records. */
+  filteredFirst: (count: number, limit: number) =>
+    `Filtered only the ${count} records read, and there are more. The phone reads ${limit} records to filter, or more if you scrolled further.`,
+  /** Above a search that read only the first records. */
+  searchedFirst: (limit: number) => `Searched only the first ${limit} records, and there are more.`,
   openRecord: (name: string) => `Open ${name}`,
   edit: "Edit",
   chooseRecord: "Choose record",

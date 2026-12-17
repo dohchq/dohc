@@ -57,6 +57,8 @@ import {
   filterRecords,
   phoneViews,
   shownType,
+  sampleNotice,
+  SORT_SCAN_LIMIT,
   sortRecords,
   sortViewRecords,
   splitRelation,
@@ -85,11 +87,6 @@ function fieldSpec(field: FieldDefinition): FieldInputSpec {
   };
 }
 
-/**
- * How many records the phone reads across pages before it sorts, filters, or groups them on a board or a calendar,
- * matching the relay's search scan cap.
- */
-const SORT_SCAN_LIMIT = 200;
 const SORTABLE: ReadonlySet<FieldDefinition["type"]> = new Set([
   "text",
   "number",
@@ -555,7 +552,34 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     [theme],
   );
   const sorted = sort !== null;
-  const capped = reading === null && (truncated || (readsAll && nextPath !== null));
+  const sample =
+    reading === null
+      ? sampleNotice({
+          truncated,
+          readsAll,
+          more: nextPath !== null,
+          filtered: filter !== null,
+          count: records.length,
+        })
+      : null;
+  // Above the records, so a calendar that opens at today and a long list both say they hold only a sample.
+  const cappedNotice = sample ? (
+    <View style={styles.sortCap}>
+      <Text style={[styles.sortCapText, { color: theme.subtle }]}>{sample}</Text>
+      {filter ? (
+        <CapAction label={collectionWords.clearFilter} onPress={() => setShownFilter(null)} />
+      ) : null}
+      {sort ? (
+        <CapAction
+          label={collectionWords.defaultOrder}
+          onPress={() => {
+            sortRef.current = null;
+            setSort(null);
+          }}
+        />
+      ) : null}
+    </View>
+  ) : null;
   const listProps = {
     style: styles.flex,
     contentContainerStyle: { paddingBottom: insets.bottom + 16 },
@@ -576,32 +600,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           }
         />
       ),
-    ListFooterComponent:
-      reading === "more" ? (
-        <HoldRow />
-      ) : capped ? (
-        <View style={styles.sortCap}>
-          <Text style={[styles.sortCapText, { color: theme.subtle }]}>
-            {truncated
-              ? collectionWords.searchedFirst(SORT_SCAN_LIMIT)
-              : filter
-                ? collectionWords.filteredFirst(records.length)
-                : collectionWords.firstRecords(records.length)}
-          </Text>
-          {filter ? (
-            <CapAction label={collectionWords.clearFilter} onPress={() => setShownFilter(null)} />
-          ) : null}
-          {sort ? (
-            <CapAction
-              label={collectionWords.defaultOrder}
-              onPress={() => {
-                sortRef.current = null;
-                setSort(null);
-              }}
-            />
-          ) : null}
-        </View>
-      ) : undefined,
+    ListFooterComponent: reading === "more" ? <HoldRow /> : undefined,
     onEndReached: () => {
       if (nextPath && reading === null && !readsAll) void load("more", nextPath);
     },
@@ -703,6 +702,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           onClearFilter={() => setShownFilter(null)}
         />
       ) : null}
+      {cappedNotice}
       {sections ? (
         <SectionList
           key={view ? viewKeyOf(view) : ""}
@@ -1230,8 +1230,14 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   fieldError: { fontSize: 14, lineHeight: 20 },
-  sortCap: { alignItems: "center", gap: 4, paddingHorizontal: 16, paddingVertical: 16 },
-  sortCapText: { fontSize: 13, textAlign: "center" },
+  sortCap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+  sortCapText: { width: "100%", fontSize: 13, textAlign: "center" },
   sortCapBtn: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: 12 },
   sortCapAction: { fontSize: 14, fontWeight: "600" },
 });

@@ -118,6 +118,9 @@ export function compareDocumentRecords(
   return compareCodePoints(a.path, b.path) || compareCodePoints(a.recordId ?? "", b.recordId ?? "");
 }
 
+/** The longest search, in characters, that any surface accepts. */
+export const DOCUMENT_SEARCH_MAX_LENGTH = 200;
+
 /** The fields a search reads, besides the record's name. */
 const DOCUMENT_SEARCH_FIELD_TYPES: ReadonlySet<FieldDefinition["type"]> = new Set([
   "text",

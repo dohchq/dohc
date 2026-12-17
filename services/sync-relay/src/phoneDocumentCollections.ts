@@ -36,6 +36,12 @@ import {
   sanitizeInboxSingleLine,
   validateInboxUrl,
 } from "@dohc/workspace-contracts/inbox";
+import {
+  DOCUMENT_SEARCH_MAX_LENGTH,
+  documentRecordMatchesSearch,
+  documentSearchText,
+  type DocumentViewRecord,
+} from "@dohc/workspace-contracts/document-views";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import {
   workspaceDestinationError,
@@ -393,10 +399,11 @@ export function runPhoneDocumentCollectionRead(
     limit > PHONE_DOC_COLLECTION_PAGE ||
     (body.afterPath !== undefined &&
       (typeof body.afterPath !== "string" || Buffer.byteLength(body.afterPath, "utf8") > 1_024)) ||
-    (body.search !== undefined && (typeof body.search !== "string" || body.search.length > 200))
+    (body.search !== undefined &&
+      (typeof body.search !== "string" || body.search.length > DOCUMENT_SEARCH_MAX_LENGTH))
   )
     throw badRequest("Invalid Document Collection query.");
-  const search = typeof body.search === "string" ? body.search.trim().toLowerCase() : "";
+  const search = typeof body.search === "string" ? documentSearchText(body.search) : "";
 
   const found = ctx.readTx(() => {
     if (hasDatasetAncestor(ctx, workspaceId, collectionPath)) return null;
@@ -493,14 +500,13 @@ export function runPhoneDocumentCollectionRead(
     };
   });
   if (search)
-    records = records.filter(
-      (r) =>
-        r.title.toLowerCase().includes(search) ||
-        Object.values(r.values).some(
-          (v) =>
-            v != null &&
-            (Array.isArray(v) ? v.join(" ") : String(v)).toLowerCase().includes(search),
-        ),
+    records = records.filter((r) =>
+      documentRecordMatchesSearch(
+        { path: r.path, values: r.values as DocumentViewRecord["values"] },
+        r.title,
+        schemaFields,
+        search,
+      ),
     );
   const links = recordLinks(ctx, workspaceId, relationIds);
   const relationLabels: Record<string, string> = {};
