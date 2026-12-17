@@ -794,12 +794,13 @@ visitor on their own computer, in their own solo personal workspace (unsynced,
 paused-sync, or solo synced with no current or former editors verified against
 the relay roster), so no other person's sign-in or records are exposed. Main
 runs the app in a visitor-isolated network partition as a link caller with a
-fixed test visitor's `appUserId`. The app gets the link's actions, no outside
-calls or direct internet requests, and none of the owner's tab actions. On
-synced homes, preview runs against a disposable local copy seeded strictly from
-the owner's verified Collection replica without contacting the relay. Only the
-owner's View as choice or the app's own pressed Sign in or Sign out changes the
-visitor. See the [preview tests](../../apps/desktop/src/workspaces/localDatasetApps.test.ts)
+fixed test visitor's `appUserId`. The app gets the link's actions, no
+owner-only outside calls (and no outside calls at all on synced homes), no
+direct internet requests, and none of the owner's tab actions. On synced homes,
+preview runs against a disposable local copy seeded strictly from the owner's
+verified Collection replica without contacting the relay. Only the owner's View
+as choice or the app's own pressed Sign in or Sign out changes the visitor. See
+the [preview tests](../../apps/desktop/src/workspaces/localDatasetApps.test.ts)
 and [synced preview tests](../../apps/desktop/src/workspaces/serverDatasetApps.test.ts).
 
 ## Share history needs Edit

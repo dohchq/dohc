@@ -12307,13 +12307,14 @@ function registerIpcHandlers(): AgentDoors {
       const roster = await shareRosters.forRun(workspaceId);
       const latest = findWorkspace(workspaceId);
       if (!latest || latest.rootPath !== initial.rootPath) return false;
-      const { freshness } = shareRosters.observation(workspaceId);
+      const { listing, freshness } = shareRosters.observation(workspaceId);
       return isSoloPersonalLiveReloadAllowed({
         entry: latest,
         joinedThroughServer: joined,
         credentials: cachedCredentials,
         normalizeServerUrl,
         roster,
+        rosterListing: listing,
         rosterFreshness: freshness,
       });
     } catch {

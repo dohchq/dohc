@@ -1144,6 +1144,16 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
         readOnly: true,
         fieldIds: [id(24)],
       },
+      {
+        operationId: id(30),
+        name: "attachReceipt",
+        label: "Attach receipt",
+        kind: "create",
+        tableId: id(22),
+        access: "link",
+        readOnly: false,
+        fieldIds: [id(24), id(25)],
+      },
     ],
   };
   const previewSchemaSql =
@@ -1163,6 +1173,12 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     },
     readReceipt(ctx,input){
       return input.wrap ? { wrapped: input.fileId } : { fileId: input.fileId };
+    },
+    attachReceipt(ctx,input){
+      const file = ctx.files.attach(input.fileId);
+      const who = ctx.caller.appUserId || 'anon';
+      ctx.db.execute('INSERT INTO orders(item,who) VALUES(?,?)',[file.fileId,who]);
+      return { fileId: file.fileId };
     }
   };`;
   const previewRevision = describeDatasetRevision({
@@ -1199,7 +1215,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
           orders: {
             kind: "dataset",
             datasetPath: "orders/dataset.json",
-            operations: ["place", "mine", "allOrders", "readReceipt"],
+            operations: ["place", "mine", "allOrders", "readReceipt", "attachReceipt"],
           },
         },
         external: {
@@ -1516,6 +1532,56 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
       visitorA,
     ),
   ).rejects.toBeInstanceOf(LocalAppConflictError);
+  // Unattached upload cannot be read via readBrowserFile (matching relay & local host).
+  await expect(
+    host.apps.readBrowserFile(
+      published.publicationId,
+      {
+        authorityRevision: published.authorityRevision,
+        fileId: uploaded.file.fileId,
+        operation: "readReceipt",
+        input: { fileId: uploaded.file.fileId, wrap: false },
+        dataset: "orders",
+      },
+      undefined,
+      visitorA,
+    ),
+  ).rejects.toThrow("not available");
+
+  // Visitor A attaches their own uploaded file, after which strict single-key { fileId } read succeeds.
+  await host.apps.request(
+    published.publicationId,
+    "invoke",
+    {
+      authorityRevision: published.authorityRevision,
+      operation: "attachReceipt",
+      idempotencyKey: "attach-a-1",
+      input: { fileId: uploaded.file.fileId },
+      dataset: "orders",
+    },
+    undefined,
+    false,
+    visitorA,
+  );
+
+  // Visitor B cannot attach Visitor A's uploaded file even after Visitor A attached it.
+  await expect(
+    host.apps.request(
+      published.publicationId,
+      "invoke",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "attachReceipt",
+        idempotencyKey: "attach-b-1",
+        input: { fileId: uploaded.file.fileId },
+        dataset: "orders",
+      },
+      undefined,
+      false,
+      visitorB,
+    ),
+  ).rejects.toThrow("App operation failed.");
+
   // Strict single-key { fileId } check matches the real share-link runtime.
   await expect(
     host.apps.readBrowserFile(

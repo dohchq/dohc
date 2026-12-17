@@ -1,4 +1,5 @@
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
+import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { RosterObservation } from "../automations/shareRoster";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
@@ -30,10 +31,18 @@ export function isSoloPersonalLiveReloadAllowed(input: {
   credentials: { userId: string; serverUrl: string } | null;
   normalizeServerUrl: (url: string) => string;
   roster: ReachRoster;
+  rosterListing?: RosterListing | null;
   rosterFreshness?: RosterObservation["freshness"];
 }): boolean {
-  const { entry, joinedThroughServer, credentials, normalizeServerUrl, roster, rosterFreshness } =
-    input;
+  const {
+    entry,
+    joinedThroughServer,
+    credentials,
+    normalizeServerUrl,
+    roster,
+    rosterListing,
+    rosterFreshness,
+  } = input;
   if (!entry || entry.kind !== "personal") return false;
   if (shareViewIsPresent(entry.shareView) || entry.joinBootstrapPending) return false;
   if (joinedThroughServer) return false;
@@ -43,6 +52,14 @@ export function isSoloPersonalLiveReloadAllowed(input: {
       !credentials ||
       credentials.userId !== remote.ownerUserId ||
       normalizeServerUrl(credentials.serverUrl) !== normalizeServerUrl(remote.serverUrl)
+    ) {
+      return false;
+    }
+    if (!rosterListing || rosterListing.grants === null) return false;
+    if (
+      rosterListing.endedGrants.length > 0 ||
+      rosterListing.formerGrants.length > 0 ||
+      rosterListing.links.some((link) => link.ended)
     ) {
       return false;
     }

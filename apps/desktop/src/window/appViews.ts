@@ -50,7 +50,7 @@ export function appViewPartition(
 ): string {
   const parts = versionId === "main" ? [workspaceId, appRoot] : [workspaceId, appRoot, versionId];
   return `dohc-app:${createHash("sha256")
-    .update(JSON.stringify(visitor ? [...parts, "visitor"] : parts))
+    .update(JSON.stringify(visitor ? { visitor: true, parts } : parts))
     .digest("hex")
     .slice(0, 32)}`;
 }

@@ -520,7 +520,8 @@ export function createSyncedVisitorPreview(options: {
         const attached: AppBackendFile[] = [];
         for (const fileId of referencedIds) {
           const stored = state.files.get(fileId);
-          if (stored && (stored.uploader === callerKey || stored.attached)) {
+          // Link callers may only attach their own uploaded files, matching dataset-blobs.ts.
+          if (stored && stored.uploader === callerKey) {
             attached.push(stored.file);
           }
         }
@@ -543,6 +544,8 @@ export function createSyncedVisitorPreview(options: {
           activeSignal,
           attached,
         );
+        activeSignal.throwIfAborted();
+        options.assertCurrent();
         const response = { result, revision: state.dbRevision, replayed: false };
         state.receipts.set(receiptKey, { payloadSha256, response });
         return response;
@@ -595,7 +598,8 @@ export function createSyncedVisitorPreview(options: {
       )
         throw new Error("This action does not grant access to the file.");
       const stored = state.files.get(raw.fileId);
-      if (!stored) throw new Error("This file is not available in visitor preview.");
+      if (!stored || !stored.attached)
+        throw new Error("This file is not available in visitor preview.");
       return { file: stored.file, bytes: new Uint8Array(stored.bytes) };
     },
 

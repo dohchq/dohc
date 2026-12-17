@@ -317,7 +317,7 @@ test("@canvas-synced-live-reload runs live reload and isolated visitor preview f
       await expect.poll(() => frame.text("#who"), { timeout: 30_000 }).toBe("No sign-in");
       await expect.poll(() => frame.text("#items"), { timeout: 30_000 }).toBe("none");
 
-      // Authoritative owner-level read on the synced Collection confirms zero preview rows reached the server.
+      // Query the sync relay directly (bypassing any local replica cache) to verify zero rows reached the server.
       const { dataset } = await cli<{
         dataset: {
           revision: number;
@@ -326,14 +326,29 @@ test("@canvas-synced-live-reload runs live reload and isolated visitor preview f
         };
       }>("dataset", "describe", { datasetPath: DATASET_PATH });
       const allOp = dataset.operations.find((entry) => entry.name === "all")!;
-      const authoritative = await cli<{ result: { rows: unknown[] } }>("dataset", "invoke", {
-        datasetPath: DATASET_PATH,
-        revision: dataset.revision,
-        revisionSha256: dataset.revisionSha256,
-        operationId: allOp.operationId,
-        input: {},
-        idempotencyKey: `verify-empty-${randomBytes(6).toString("hex")}`,
-      });
+      const relayResponse = await fetch(
+        `${relay!.baseUrl}/sync/${encodeURIComponent(workspaceId)}/datasets/${definition.datasetId}/invoke`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            revision: dataset.revision,
+            revisionSha256: dataset.revisionSha256,
+            operationId: allOp.operationId,
+            input: {},
+            idempotencyKey: `verify-empty-${randomBytes(6).toString("hex")}`,
+          }),
+        },
+      );
+      expect(relayResponse.ok).toBe(true);
+      const authoritative = (await relayResponse.json()) as {
+        revision: number;
+        result: { rows: unknown[] };
+      };
+      expect(authoritative.revision).toBe(0);
       expect(authoritative.result.rows).toEqual([]);
     });
 

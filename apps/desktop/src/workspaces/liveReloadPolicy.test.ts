@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
+import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { RegistryEntry } from "./registryStore";
 import { grantCanEditFiles, isSoloPersonalLiveReloadAllowed } from "./liveReloadPolicy";
 
 type OwnerGrant = Extract<ReachRoster, { kind: "owner" }>["grants"][number];
+const emptyListing: RosterListing = {
+  grants: [],
+  links: [],
+  formerGrants: [],
+  endedGrants: [],
+};
 
 const normalizeServerUrl = (url: string) => url.trim().replace(/\/+$/, "").toLowerCase();
 
@@ -70,6 +77,7 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
         credentials: ownerCreds,
         normalizeServerUrl,
         roster: viewOnlyRoster,
+        rosterListing: emptyListing,
         rosterFreshness: "fresh",
       }),
     ).toBe(true);
@@ -85,11 +93,12 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
         credentials: ownerCreds,
         normalizeServerUrl,
         roster: soloRoster,
+        rosterListing: emptyListing,
       }),
     ).toBe(true);
   });
 
-  it("blocks synced workspaces when roster freshness is stale or unknown, or when former editors exist", () => {
+  it("blocks synced workspaces when roster freshness is stale/unknown, or when former/ended grants exist", () => {
     const synced = baseEntry({
       remote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
     });
@@ -100,6 +109,7 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
         credentials: ownerCreds,
         normalizeServerUrl,
         roster: soloRoster,
+        rosterListing: emptyListing,
         rosterFreshness: "stale",
       }),
     ).toBe(false);
@@ -110,7 +120,49 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
         credentials: ownerCreds,
         normalizeServerUrl,
         roster: soloRoster,
+        rosterListing: emptyListing,
         rosterFreshness: "unknown",
+      }),
+    ).toBe(false);
+    // An ordinary revoked Edit grant lands in listing.endedGrants even when roster.formerEditors is empty.
+    expect(
+      isSoloPersonalLiveReloadAllowed({
+        entry: synced,
+        joinedThroughServer: false,
+        credentials: ownerCreds,
+        normalizeServerUrl,
+        roster: soloRoster,
+        rosterListing: {
+          grants: [],
+          links: [],
+          formerGrants: [],
+          endedGrants: [
+            {
+              shareId: "s-revoked",
+              grantId: "g-revoked",
+              generation: 1,
+              status: "revoked",
+              granterUserId: "u-owner",
+              granterEmail: "owner@example.com",
+              subjectName: null,
+              sharerName: null,
+              recipientUserId: "u-editor",
+              recipientEmail: "editor@example.com",
+            },
+          ],
+        },
+        rosterFreshness: "fresh",
+      }),
+    ).toBe(false);
+    expect(
+      isSoloPersonalLiveReloadAllowed({
+        entry: synced,
+        joinedThroughServer: false,
+        credentials: ownerCreds,
+        normalizeServerUrl,
+        roster: soloRoster,
+        rosterListing: null,
+        rosterFreshness: "fresh",
       }),
     ).toBe(false);
     expect(
@@ -133,6 +185,7 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
             },
           ],
         } as unknown as ReachRoster,
+        rosterListing: emptyListing,
         rosterFreshness: "fresh",
       }),
     ).toBe(false);
