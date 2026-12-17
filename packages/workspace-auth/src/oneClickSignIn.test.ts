@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Client, Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -32,6 +33,8 @@ try {
 const describeWithPostgres = describe.skipIf(!pgAvailable);
 
 let pool: Pool;
+let admin: Client;
+const schema = "one_click_" + randomUUID().replaceAll("-", "");
 const sent: EmailMessage[] = [];
 // Better Auth keeps one rate-limit table per process, so each request comes
 // from its own address.
@@ -41,7 +44,10 @@ const unique = () => `oc-${Date.now()}-${Math.floor(Math.random() * 1e6)}@dohc.t
 
 if (pgAvailable) {
   beforeAll(async () => {
-    pool = new Pool({ connectionString: POSTGRES_URL });
+    admin = new Client({ connectionString: POSTGRES_URL });
+    await admin.connect();
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    pool = new Pool({ connectionString: POSTGRES_URL, options: "-c search_path=" + schema });
     for (const migration of [
       "0001_better_auth.sql",
       "0004_account_deletion.sql",
@@ -57,7 +63,9 @@ if (pgAvailable) {
       );
   });
   afterAll(async () => {
-    await pool.end();
+    await pool?.end();
+    await admin?.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await admin?.end();
   });
 }
 afterEach(() => {
@@ -332,6 +340,72 @@ describeWithPostgres("emailed sign-in links", () => {
       client_id: "dohc-desktop",
     });
     expect(collected.status).toBeGreaterThanOrEqual(400);
+    const owner = await user(email);
+    const kinds = await pool.query<{ clientKind: string }>(
+      'SELECT "clientKind" FROM session WHERE "userId" = $1',
+      [owner!.id],
+    );
+    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
+  });
+
+  it("refuses a racing device token exchange that consumed an unverified code before magic-link verification finished", async () => {
+    const auth = authWith();
+    const email = unique();
+    const squatter = await auth.api.signUpEmail({
+      body: { email, password: "squatter-password-1", name: "Squatter" },
+      returnHeaders: true,
+    });
+    const squatterCookie = squatter.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const device = await auth.api.deviceCode({ body: { client_id: "dohc-desktop" } });
+    const claimed = await auth.handler(
+      new Request(`${BASE}/api/auth/device?user_code=${encodeURIComponent(device.user_code)}`, {
+        headers: { cookie: squatterCookie, [CLIENT_IP_HEADER]: clientIp() },
+      }),
+    );
+    expect(claimed.status).toBe(200);
+    expect(
+      (await post(auth, "/device/approve", { userCode: device.user_code }, squatterCookie)).status,
+    ).toBe(200);
+    await post(auth, "/sign-in/magic-link", { email });
+
+    // Pause /device/token right after it consumes the approved deviceCode row
+    // so magic-link verification completes before /device/token calls createSession.
+    const ctx = await auth.$context;
+    const origConsumeOne = ctx.adapter.consumeOne.bind(ctx.adapter);
+    let releaseExchange!: () => void;
+    let consumedResolve!: () => void;
+    const consumed = new Promise<void>((resolve) => {
+      consumedResolve = resolve;
+    });
+    const hold = new Promise<void>((resolve) => {
+      releaseExchange = resolve;
+    });
+    let intercepted = false;
+    ctx.adapter.consumeOne = (async (query) => {
+      const result = await origConsumeOne(query);
+      if (!intercepted && query.model === "deviceCode") {
+        intercepted = true;
+        consumedResolve();
+        await hold;
+      }
+      return result;
+    }) as typeof ctx.adapter.consumeOne;
+
+    try {
+      const exchangePromise = post(auth, "/device/token", {
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: device.device_code,
+        client_id: "dohc-desktop",
+      });
+      await consumed;
+      expect((await openLink(auth, email)).status).toBe(302);
+      releaseExchange();
+      const exchanged = await exchangePromise;
+      expect(exchanged.status).toBeGreaterThanOrEqual(400);
+    } finally {
+      ctx.adapter.consumeOne = origConsumeOne;
+    }
+
     const owner = await user(email);
     const kinds = await pool.query<{ clientKind: string }>(
       'SELECT "clientKind" FROM session WHERE "userId" = $1',

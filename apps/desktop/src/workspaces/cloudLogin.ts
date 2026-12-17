@@ -79,6 +79,9 @@ export interface CloudLogin {
   invalidateAccount(account: { serverUrl: string; userId: string }): Promise<void>;
   // The persisted token for the sync engine (main-process only — never IPC).
   credentials(): Promise<CloudCredentials | null>;
+  // The sign-in attempt that produced the current saved session, or null if
+  // the session predates this process or was cleared.
+  completedAttempt(): Promise<number | null>;
 }
 
 export interface CompletedCloudLoginSessionOptions {
@@ -217,6 +220,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
   const insecureLoopback = options.allowInsecureLoopbackForTests === true;
   let pending: PendingLogin | null = null;
   let attemptEpoch = 0;
+  let lastCompletedAttempt: number | null = null;
   let storeMutation: Promise<void> = Promise.resolve();
   // An invalid-session tombstone: a session the relay proved dead whose
   // persistent record could not be deleted. status() and credentials()
@@ -317,6 +321,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     const dead = { serverUrl: saved.serverUrl, userId: saved.userId, token: saved.token };
     try {
       await options.store.clear();
+      lastCompletedAttempt = null;
       invalidatedSession = null;
       await options.store.clearInvalidMarker().catch(() => undefined);
       return true;
@@ -326,6 +331,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       // even a restart cannot read the dead record back as connected.
       // Fail loudly — the next read or invalidation retries the
       // deletion.
+      lastCompletedAttempt = null;
       invalidatedSession = dead;
       await options.store.saveInvalidMarker(markerFor(dead)).catch(() => undefined);
       throw error;
@@ -457,6 +463,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         // this save. A superseding start cannot interleave because it uses the
         // same mutation queue.
         assertCurrentAttempt(attempt);
+        lastCompletedAttempt = attempt.epoch;
         pending = null;
       });
       return { status: "complete", email };
@@ -572,6 +579,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     async logout() {
       await mutateStore(async () => {
         attemptEpoch += 1;
+        lastCompletedAttempt = null;
         pending = null;
         await options.store.clear();
         // The record is gone; a marker for it has nothing left to name.
@@ -612,6 +620,11 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         return null;
       }
       return loaded;
+    },
+
+    async completedAttempt() {
+      await storeMutation;
+      return lastCompletedAttempt;
     },
   };
 }

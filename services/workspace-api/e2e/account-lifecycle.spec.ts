@@ -39,6 +39,7 @@ test("a new account verifies email, approves desktop, denies another device, and
   ).json();
   await page.goto(device.verification_uri_complete);
   await page.getByRole("link", { name: /create (an )?account|sign up/i }).click();
+  await expect(page).toHaveURL(/\/account\/sign-up/);
   await usePassword(page);
   await page.getByLabel(/^name$/i).fill("Browser account proof");
   await page.getByLabel(/^email$/i).fill(email);

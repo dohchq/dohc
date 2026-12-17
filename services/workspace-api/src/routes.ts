@@ -122,6 +122,11 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     }
 
     if (path.startsWith("/api/auth/")) {
+      // Emailed sign-in links must be confirmed by POST /account/magic-link so
+      // a mail scanner or cross-site GET cannot spend a token or mint a session.
+      if (path === "/api/auth/magic-link/verify") {
+        return json({ ok: false, error: "route not found" }, 404, cors);
+      }
       const requestOrigin = request.headers.get("origin");
       if (requestOrigin !== null && !allowed.has(requestOrigin)) {
         return json({ code: "INVALID_ORIGIN", message: "This origin is not allowed." }, 403, cors);
@@ -209,6 +214,10 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
               token: url.searchParams.get("token") ?? undefined,
               next: isAccountNextPath(url.searchParams.get("next")) ?? undefined,
             }),
+            200,
+            // The confirmation form posts to this origin and checks Origin;
+            // `no-referrer` can cause browsers to send `Origin: null`.
+            { "referrer-policy": "same-origin" },
           );
         case "/account/forgot-password":
           return page(forgotPasswordPage());
@@ -280,7 +289,10 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     verify.search = new URLSearchParams({
       token,
       callbackURL: next ?? "/account",
-      errorCallbackURL: failed,
+      // Better Auth decodes `errorCallbackURL` once more before origin-checking
+      // it, which rejects a nested `?next=/device?user_code=...`. Pass the
+      // plain failure path and re-attach `next` on the error redirect below.
+      errorCallbackURL: "/account/sign-in?error=1",
     }).toString();
     const response = await options.auth.handler(new Request(verify, { headers }));
     // A refusal from a hook answers with JSON; the browser gets the sign-in
@@ -288,6 +300,18 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     if (response.status >= 400) {
       await response.body?.cancel();
       return redirect(failed);
+    }
+    const location = response.headers.get("location");
+    if (location) {
+      try {
+        const target = new URL(location, url);
+        if (target.origin === url.origin && target.pathname === "/account/sign-in") {
+          await response.body?.cancel();
+          return redirect(failed);
+        }
+      } catch {
+        // Leave malformed locations untouched.
+      }
     }
     response.headers.set("cache-control", "no-store");
     return response;
@@ -419,8 +443,8 @@ function corsHeaders(origin: string | null, allowed: Set<string>): Record<string
   };
 }
 
-function page(body: string, status = 200): Response {
-  return new Response(body, { status, headers: PAGE_HEADERS });
+function page(body: string, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(body, { status, headers: { ...PAGE_HEADERS, ...extra } });
 }
 
 function asset(body: string | Uint8Array<ArrayBuffer>, contentType: string): Response {

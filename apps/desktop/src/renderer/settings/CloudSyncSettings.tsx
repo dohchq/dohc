@@ -196,7 +196,7 @@ export function CloudSyncSettings(props: {
     }
   }, [expired, props.workspaceId, relayUrl, sync.workspaceSyncConnected, sync.workspaceSynced]);
 
-  async function enableSync() {
+  async function enableSync(options?: { loginAttempt?: number }) {
     const request = requests.next();
     const signOutsAtStart = signOuts.current;
     // The callbacks of the workspace this attempt is for. The page can close
@@ -212,6 +212,7 @@ export function CloudSyncSettings(props: {
       await bridge().cloudEnableSync({
         workspaceId: props.workspaceId,
         ...(purpose ? { passphrase } : {}),
+        ...(options?.loginAttempt !== undefined ? { loginAttempt: options.loginAttempt } : {}),
       });
       if (here()) {
         setChanged({
@@ -259,7 +260,7 @@ export function CloudSyncSettings(props: {
         serverUrl: null,
         retry: () => {
           if (!here()) return false;
-          void enableSync();
+          void enableSync(options);
           return true;
         },
       });
@@ -284,6 +285,7 @@ export function CloudSyncSettings(props: {
     try {
       const started = await bridge().cloudLoginStart({ serverUrl: DRIVE_SERVER_ORIGIN });
       if (!here()) return;
+      if (connected.current) return stop();
       setDrive({
         kind: "waiting",
         userCode: started.userCode,
@@ -311,7 +313,7 @@ export function CloudSyncSettings(props: {
       }
       setDrive({ kind: "idle" });
       cloud.onChanged();
-      if (!props.sharedView) await enableSync();
+      if (!props.sharedView) await enableSync({ loginAttempt: started.attempt });
     } catch (cause) {
       if (!here()) return;
       // Another sign-in took over this one; there is nothing to report.

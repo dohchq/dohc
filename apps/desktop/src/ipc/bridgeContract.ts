@@ -4490,6 +4490,7 @@ export type DismissShareHandoffPayload = z.infer<typeof DismissShareHandoffPaylo
 export const CloudEnableSyncPayload = z.object({
   workspaceId: WORKSPACE_ID,
   passphrase: z.string().optional(),
+  loginAttempt: z.number().int().positive().optional(),
 });
 export type CloudEnableSyncPayload = z.infer<typeof CloudEnableSyncPayload>;
 

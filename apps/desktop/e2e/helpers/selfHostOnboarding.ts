@@ -1344,8 +1344,10 @@ export async function createVerifiedAccount(
   approvalUrl?: string,
 ) {
   const before = server.mail.messages.length;
-  if (approvalUrl) await page.getByRole("link", { name: /create (an )?account|sign up/i }).click();
-  else await page.goto(`${server.origin}/account/sign-up`);
+  if (approvalUrl) {
+    await page.getByRole("link", { name: /create (an )?account|sign up/i }).click();
+    await expect(page).toHaveURL(/\/account\/sign-up/);
+  } else await page.goto(`${server.origin}/account/sign-up`);
   await usePassword(page);
   await page.getByLabel(/^name$/i).fill(account.name ?? "Self-host desktop proof");
   await page.getByLabel(/^email$/i).fill(account.email);

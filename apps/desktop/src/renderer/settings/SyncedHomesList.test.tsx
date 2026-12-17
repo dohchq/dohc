@@ -85,6 +85,24 @@ describe("SyncedHomesList", () => {
     expect(screen.queryByTestId("synced-homes")).toBeNull();
   });
 
+  it("drops an in-flight read from the old account when changing fires before ready", async () => {
+    const first = deferred<ReturnType<typeof listed>>();
+    bridgeMock.listCloudSyncedHomes
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(listed({ workspaceId: "home-b", name: "Garage" }));
+    render(<SyncedHomesList account="a" onPick={vi.fn()} />);
+    act(() => {
+      for (const listener of sessionListeners) listener({ sessionKey: null, phase: "changing" });
+    });
+    await act(async () => first.resolve(listed({ workspaceId: "home-a", name: "Studio" })));
+    expect(screen.queryByText("Studio")).toBeNull();
+    await act(async () => {
+      for (const listener of sessionListeners) listener({ sessionKey: "b", phase: "ready" });
+    });
+    expect(await screen.findByText("Garage")).toBeTruthy();
+    expect(screen.queryByText("Studio")).toBeNull();
+  });
+
   it("paints nothing when the list answers after the page closed", async () => {
     const late = deferred<ReturnType<typeof listed>>();
     bridgeMock.listCloudSyncedHomes.mockReturnValue(late.promise);

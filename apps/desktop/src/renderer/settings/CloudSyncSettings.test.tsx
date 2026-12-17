@@ -329,7 +329,10 @@ describe("Turn on dohc Drive", () => {
     });
     expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledTimes(2);
     expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledWith({ attempt: 7 });
-    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledWith({ workspaceId: "ws-1" });
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      loginAttempt: 7,
+    });
     expect(settings.onChanged).toHaveBeenCalled();
     expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
   });
@@ -393,6 +396,10 @@ describe("Turn on dohc Drive", () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledWith({ attempt: 7 });
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      loginAttempt: 7,
+    });
     expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
     expect((screen.getByTestId("settings-cloud-drive") as HTMLButtonElement).disabled).toBe(false);
   });

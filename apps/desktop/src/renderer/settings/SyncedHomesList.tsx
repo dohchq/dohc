@@ -1,5 +1,5 @@
 import { Cloud } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CloudSyncedHomesResult } from "../../ipc/bridgeContract";
 import { buildSyncCode } from "../../workspaces/syncCode";
 import { bridge } from "../bridge";
@@ -19,21 +19,23 @@ export function SyncedHomesList(props: {
 }) {
   const [homes, setHomes] = useState<Home[]>([]);
   const [reads, setReads] = useState(0);
+  const readSequence = useRef(0);
   useEffect(
     () =>
       bridge().onCloudSessionChanged(({ phase }) => {
+        readSequence.current += 1;
         setHomes([]);
         if (phase === "ready") setReads((count) => count + 1);
       }),
     [],
   );
   useEffect(() => {
-    let current = true;
+    const sequence = ++readSequence.current;
     setHomes([]);
     bridge()
       .listCloudSyncedHomes({})
       .then(({ homes: listed }) => {
-        if (!current) return;
+        if (readSequence.current !== sequence) return;
         setHomes(
           listed.flatMap((home) => {
             try {
@@ -46,7 +48,7 @@ export function SyncedHomesList(props: {
       })
       .catch(() => undefined);
     return () => {
-      current = false;
+      readSequence.current += 1;
     };
   }, [props.account, reads]);
   if (homes.length === 0) return null;

@@ -68,7 +68,10 @@ export function registerCloudIpcHandlers<
 >(dependencies: {
   registerHandler(channel: string, handler: (event: Event, payload: unknown) => unknown): void;
   assertTrustedSender(event: Event): void;
-  cloudLogin(): Pick<CloudLogin, "start" | "poll" | "status" | "logout" | "credentials">;
+  cloudLogin(): Pick<
+    CloudLogin,
+    "start" | "poll" | "status" | "logout" | "credentials" | "completedAttempt"
+  >;
   clearCachedCredentials(): void;
   clearAccountCaches?: () => Promise<void>;
   refreshCredentialCache(): Promise<void>;
@@ -281,7 +284,9 @@ export function registerCloudIpcHandlers<
         ? {
             workspaceSyncOwned: !!workspace && !shareViewIsPresent(workspace.shareView),
             workspaceSynced: !!workspace?.remote,
-            ...(workspace?.remote ? { workspaceServerUrl: workspace.remote.serverUrl } : {}),
+            ...(workspace?.remote || workspace?.pausedRemote
+              ? { workspaceServerUrl: (workspace.remote ?? workspace.pausedRemote)!.serverUrl }
+              : {}),
             ...(!shareViewIsPresent(workspace?.shareView) && workspace?.syncPause
               ? { syncPause: syncPauseFor(workspace) }
               : {}),
@@ -345,6 +350,16 @@ export function registerCloudIpcHandlers<
           const credentials = await loadAndCacheCurrentCredentials();
           operation.assertCurrent();
           if (!credentials) throw new Error("Sign in to your server first.");
+          const assertExpectedLoginAttempt = async () => {
+            if (
+              input.loginAttempt !== undefined &&
+              (await cloudLogin().completedAttempt()) !== input.loginAttempt
+            ) {
+              throw new Error("Sync setup stopped because another sign-in replaced this session.");
+            }
+          };
+          await assertExpectedLoginAttempt();
+          operation.assertCurrent();
           if (!credentials.relayUrl) {
             throw new Error("Sync requires a relay URL.");
           }
@@ -367,6 +382,8 @@ export function registerCloudIpcHandlers<
             activity.isCloudActive?.(workspace.workspaceId) === true;
           if (!keyOnlyUpdate) {
             await dependencies.assertCanStartSync(workspace, operation.signal);
+            operation.assertCurrent();
+            await assertExpectedLoginAttempt();
             operation.assertCurrent();
             await daemonRelay.claim();
             operation.assertCurrent();

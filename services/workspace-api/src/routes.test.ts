@@ -157,9 +157,11 @@ describe("one-step sign-in", () => {
   });
 
   it("asks for a click before spending an emailed link, and links nowhere that spends it", async () => {
-    const body = await (
-      await router()(get("/account/magic-link?token=tok-1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH"))
-    ).text();
+    const pageResponse = await router()(
+      get("/account/magic-link?token=tok-1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH"),
+    );
+    expect(pageResponse.headers.get("referrer-policy")).toBe("same-origin");
+    const body = await pageResponse.text();
     expect(body).not.toContain("/api/auth/magic-link/verify");
     expect(body).not.toMatch(/href="[^"]*tok-1/);
     expect(body).toContain('<form method="post" action="/account/magic-link">');
@@ -171,6 +173,14 @@ describe("one-step sign-in", () => {
     ).text();
     expect(hostile).not.toContain("evil.example");
     expect(await (await router()(get("/account/magic-link"))).text()).toContain("incomplete");
+  });
+
+  it("refuses direct external requests to /api/auth/magic-link/verify", async () => {
+    const handler = vi.fn(async () => new Response(null, { status: 302 }));
+    const route = router({ auth: gateway({}, handler) });
+    const direct = await route(get("/api/auth/magic-link/verify?token=tok-1"));
+    expect(direct.status).toBe(404);
+    expect(handler).not.toHaveBeenCalled();
   });
 
   const confirm = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
@@ -208,9 +218,23 @@ describe("one-step sign-in", () => {
     expect(Object.fromEntries(verify.searchParams)).toEqual({
       token: "tok-1",
       callbackURL: "/device?user_code=ABCD-EFGH",
-      errorCallbackURL: "/account/sign-in?error=1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
+      errorCallbackURL: "/account/sign-in?error=1",
     });
     expect(seen[0]!.headers.get("cookie")).toBe("existing=1");
+  });
+
+  it("preserves next when Better Auth redirects an invalid emailed link to sign-in", async () => {
+    const handler = async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: `${ORIGIN}/account/sign-in?error=INVALID_TOKEN` },
+      });
+    const route = router({ auth: gateway({}, handler) });
+    const failed = await route(confirm({ token: "spent", next: "/device?user_code=ABCD-EFGH" }));
+    expect(failed.status).toBe(302);
+    expect(failed.headers.get("location")).toBe(
+      "/account/sign-in?error=1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
+    );
   });
 
   it("refuses an emailed link posted from another site", async () => {

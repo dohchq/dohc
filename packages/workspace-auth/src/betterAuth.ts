@@ -104,6 +104,12 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
   // Better Auth drops `name` from the reset body before onPasswordReset runs,
   // so a hook reads it first and hands it over through the request they share.
   const setupNames = new WeakMap<Request, string>();
+  // Tracks in-flight requests inside one endpoint invocation so a device-code
+  // approval or token exchange started before an account proved its mailbox
+  // cannot outrace email-link verification and leave an extra session behind.
+  const magicLinkPromotions = new WeakSet<object>();
+  const unverifiedDeviceExchanges = new WeakSet<object>();
+  const unverifiedDeviceApprovals = new WeakMap<object, { codeId: string; userId: string }>();
   const auth = betterAuth({
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
@@ -113,6 +119,68 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
         // with it the provider's own consent screen.
         if ((ctx.path === "/sign-in/social" || ctx.path === "/link-social") && "idToken" in body)
           refuseSignInKind();
+        if (ctx.path === "/device/code") {
+          delete (body as { scope?: unknown }).scope;
+        }
+        if (ctx.path === "/device/approve") {
+          const userCode =
+            "userCode" in body && typeof body.userCode === "string" ? body.userCode : "";
+          const headers = ctx.headers ?? ctx.request?.headers;
+          if (userCode && headers) {
+            const session = await auth.api.getSession({ headers });
+            if (session && !session.user.emailVerified) {
+              const record = await ctx.context.adapter.findOne<{
+                id: string;
+                status?: string | null;
+                userId?: string | null;
+              }>({
+                model: "deviceCode",
+                where: [{ field: "userCode", value: userCode.replace(/-/g, "") }],
+              });
+              if (record && record.status === "pending" && record.userId === session.user.id) {
+                await ctx.context.adapter.update({
+                  model: "deviceCode",
+                  where: [{ field: "id", value: record.id }],
+                  update: { scope: UNVERIFIED_DEVICE_SCOPE },
+                });
+                unverifiedDeviceApprovals.set(ctx.context, {
+                  codeId: record.id,
+                  userId: session.user.id,
+                });
+              }
+            }
+          }
+        }
+        if (ctx.path === "/device/token") {
+          const deviceCode =
+            "device_code" in body && typeof body.device_code === "string" ? body.device_code : "";
+          if (deviceCode) {
+            const record = await ctx.context.adapter.findOne<{
+              id: string;
+              userId?: string | null;
+              scope?: string | null;
+            }>({
+              model: "deviceCode",
+              where: [{ field: "deviceCode", value: deviceCode }],
+            });
+            const owner = record?.userId
+              ? await ctx.context.internalAdapter.findUserById(record.userId)
+              : null;
+            if (record?.scope === UNVERIFIED_DEVICE_SCOPE && (!owner || owner.emailVerified)) {
+              await ctx.context.adapter.delete({
+                model: "deviceCode",
+                where: [{ field: "id", value: record.id }],
+              });
+              refuseInvalidDeviceGrant();
+            }
+            if (
+              record?.userId &&
+              (record.scope === UNVERIFIED_DEVICE_SCOPE || (owner && !owner.emailVerified))
+            ) {
+              unverifiedDeviceExchanges.add(ctx.context);
+            }
+          }
+        }
         if (ctx.path === "/sign-in/magic-link") {
           // Anyone could type the name for someone else's address.
           delete (body as { name?: unknown }).name;
@@ -131,6 +199,33 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
         }
         if (admitAccount && ctx.path === "/reset-password" && ctx.request && "name" in body)
           setupNames.set(ctx.request, chosenName(body.name));
+      }),
+      after: createAuthMiddleware(async (ctx) => {
+        const approval = unverifiedDeviceApprovals.get(ctx.context);
+        if (ctx.path === "/device/approve" && approval) {
+          const owner = await ctx.context.internalAdapter.findUserById(approval.userId);
+          if (!owner || owner.emailVerified) {
+            await ctx.context.adapter.delete({
+              model: "deviceCode",
+              where: [{ field: "id", value: approval.codeId }],
+            });
+            throw new APIError("UNAUTHORIZED", {
+              error: "unauthorized",
+              error_description: "Sign in again to approve this device.",
+            });
+          }
+        }
+        if (ctx.path === "/device/token") {
+          const returned: unknown = ctx.context.returned;
+          if (
+            returned &&
+            typeof returned === "object" &&
+            "scope" in returned &&
+            (returned as { scope?: unknown }).scope === UNVERIFIED_DEVICE_SCOPE
+          ) {
+            (returned as { scope: string }).scope = "";
+          }
+        }
       }),
     },
     databaseHooks: {
@@ -164,29 +259,22 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
           // Opening a sign-in link proves the mailbox, and Better Auth already
           // removed any password and session from before. The name came with
           // that earlier sign-up, so it goes too.
-          before: async (data: Record<string, unknown>, context: { path?: string } | null) => {
-            if (context?.path === "/magic-link/verify" && data.emailVerified === true)
+          before: async (data, context) => {
+            if (context?.path === "/magic-link/verify" && data.emailVerified === true) {
+              magicLinkPromotions.add(context.context);
               return { data: { ...data, name: "" } };
+            }
           },
-          // Better Auth leaves desktop sign-ins approved before then, so they go
-          // too, with any session a desktop collected in the meantime. This
-          // runs once the request is done, so it keeps only the session the
-          // link just created.
+          // Belt-and-suspenders sweep after the request finishes so any
+          // pre-verification desktop code or session is cleared while keeping
+          // the new browser session.
           after: async (updated, context) => {
             if (context?.path !== "/magic-link/verify" || updated.emailVerified !== true) return;
-            const { adapter } = await auth.$context;
-            const kept = context.context.newSession?.session.id;
-            await adapter.deleteMany({
-              model: "deviceCode",
-              where: [{ field: "userId", value: updated.id }],
-            });
-            await adapter.deleteMany({
-              model: "session",
-              where: [
-                { field: "userId", value: updated.id },
-                ...(kept ? [{ field: "id", operator: "ne" as const, value: kept }] : []),
-              ],
-            });
+            await revokeUserAccessExcept(
+              context.context.adapter,
+              updated.id,
+              context.context.newSession?.session.id,
+            );
           },
         },
       },
@@ -200,10 +288,41 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
         // The kind goes into the same insert that creates the session, so no
         // token exists without one.
         create: {
-          before: async (_session, context) => ({
-            data: { clientKind: kindOfNewSession(context) },
-          }),
-          after: async (session) => {
+          before: async (session, context) => {
+            const clientKind = kindOfNewSession(context);
+            // Clear unverified device codes and prior sessions before the
+            // verified browser session is created.
+            if (
+              context?.path === "/magic-link/verify" &&
+              magicLinkPromotions.has(context.context)
+            ) {
+              await revokeUserAccessExcept(context.context.adapter, session.userId);
+            }
+            if (
+              context?.path === "/device/token" &&
+              unverifiedDeviceExchanges.has(context.context)
+            ) {
+              const owner = await context.context.internalAdapter.findUserById(session.userId);
+              if (!owner || owner.emailVerified) refuseInvalidDeviceGrant();
+            }
+            return { data: { clientKind } };
+          },
+          after: async (session, context) => {
+            // Re-check after insert so an exchange that passed before verification
+            // cannot survive a concurrent magic-link cleanup.
+            if (
+              context?.path === "/device/token" &&
+              unverifiedDeviceExchanges.has(context.context)
+            ) {
+              const owner = await context.context.internalAdapter.findUserById(session.userId);
+              if (!owner || owner.emailVerified) {
+                await context.context.adapter.delete({
+                  model: "session",
+                  where: [{ field: "id", value: session.id }],
+                });
+                refuseInvalidDeviceGrant();
+              }
+            }
             if (!options.onAuthEvent) return;
             const kind = (session as Record<string, unknown>).clientKind;
             const clientKind: SessionKind =
@@ -545,6 +664,38 @@ function refuseSignInKind(): never {
   throw new APIError("FORBIDDEN", {
     code: "SIGN_IN_KIND_UNKNOWN",
     message: "dohc can't start a sign-in this way.",
+  });
+}
+
+const UNVERIFIED_DEVICE_SCOPE = "__dohc_unverified_device";
+
+function refuseInvalidDeviceGrant(): never {
+  throw new APIError("BAD_REQUEST", {
+    error: "invalid_grant",
+    error_description: "Invalid device code",
+  });
+}
+
+async function revokeUserAccessExcept(
+  adapter: {
+    deleteMany(query: {
+      model: string;
+      where: { field: string; value: string; operator?: "ne" }[];
+    }): Promise<unknown>;
+  },
+  userId: string,
+  keptSessionId?: string,
+): Promise<void> {
+  await adapter.deleteMany({
+    model: "deviceCode",
+    where: [{ field: "userId", value: userId }],
+  });
+  await adapter.deleteMany({
+    model: "session",
+    where: [
+      { field: "userId", value: userId },
+      ...(keptSessionId ? [{ field: "id", operator: "ne" as const, value: keptSessionId }] : []),
+    ],
   });
 }
 

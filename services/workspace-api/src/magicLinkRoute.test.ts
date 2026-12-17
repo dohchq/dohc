@@ -51,11 +51,14 @@ describe.skipIf(!available)("emailed sign-in link confirmation", () => {
       pool,
       baseURL: ORIGIN,
       secret: "magic-link-route-test-secret-0123456789abcdef",
+      trustedOrigins: [ORIGIN],
       sendEmail: async (message) => {
         sent.push(message.text);
       },
       magicLink: true,
     });
+    // Exercise Better Auth's production origin/callback URL checks as well.
+    (await auth.$context).skipOriginCheck = false;
     // The magic-link path only forwards to the handler, as main.ts does.
     const gateway: AuthGateway = {
       handler: (request) => auth.handler(request),
@@ -90,8 +93,18 @@ describe.skipIf(!available)("emailed sign-in link confirmation", () => {
     );
     expect(asked.status).toBe(200);
     const link = new URL(/https?:\/\/\S+/.exec(sent.at(-1)!)![0]);
+    // A direct cross-site GET to Better Auth's verify endpoint cannot spend the token or mint a session.
+    const direct = await route(
+      new Request(
+        `${ORIGIN}/api/auth/magic-link/verify?token=${encodeURIComponent(link.searchParams.get("token")!)}`,
+      ),
+    );
+    expect(direct.status).toBe(404);
+    expect(direct.headers.getSetCookie().join()).not.toContain("session_token=");
     // Following every link on the page spends nothing.
-    const shown = await (await route(new Request(link))).text();
+    const pageResponse = await route(new Request(link));
+    expect(pageResponse.headers.get("referrer-policy")).toBe("same-origin");
+    const shown = await pageResponse.text();
     for (const [, href] of shown.matchAll(/href="([^"]+)"/g))
       expect((await route(new Request(new URL(href!, ORIGIN)))).status).toBeLessThan(500);
     const confirm = () =>
