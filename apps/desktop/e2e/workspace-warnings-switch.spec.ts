@@ -1,32 +1,39 @@
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
-import { settingsNavPin } from "../src/testPins";
+import { basename } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createSiblingWorkspaceDir,
   createTempWorkspace,
-  openSettings,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  setCanvasTheme,
   waitForWorkspaceReady,
 } from "./helpers/workspace";
 
 // A workspace's standing warnings outlive a switch: each workspace toasts its
 // own once, a switch back files the rows without a toast, and a dismissed row
-// stays gone. The shell remounts on every switch, so this is the path that
-// proves the warnings' memory lives outside it.
+// stays gone. File › Open recent switches the window to another workspace and
+// the shell remounts, so this is the path that proves the warnings' memory
+// lives outside it.
 
 const A = "warnings-switch-a";
 const B = "warnings-switch-b";
 const CLOUD = "This workspace is inside OneDrive";
 const SHARE = "This workspace is on a network share";
 
-async function switchTo(page: Page, workspaceId: string): Promise<void> {
-  await page.getByTestId("workspace-switcher").click();
-  await page
-    .locator(`[data-testid="workspace-switcher-option"][data-workspace-id="${workspaceId}"]`)
-    .getByRole("button")
-    .click();
+// File › Open recent, as a person picks it. The window's title names the
+// workspace it shows, by its folder.
+async function switchTo(app: ElectronApplication, page: Page, rootPath: string): Promise<void> {
+  const name = basename(rootPath);
+  await app.evaluate(({ Menu }, label) => {
+    const file = Menu.getApplicationMenu()?.items.find((item) => item.label === "File");
+    const recent = file?.submenu?.items.find((item) => item.label === "Open recent");
+    const entry = recent?.submenu?.items.find((item) => item.label === label);
+    if (!entry) throw new Error(`File › Open recent has no ${label}`);
+    entry.click();
+  }, name);
+  await expect(page).toHaveTitle(name);
   await waitForWorkspaceReady(page);
 }
 
@@ -79,14 +86,6 @@ async function unreadNotices(page: Page): Promise<number> {
   return Number(/(\d+) unread/.exec(label ?? "")?.[1] ?? 0);
 }
 
-async function useTheme(page: Page, theme: "Light" | "Dark"): Promise<void> {
-  await openSettings(page);
-  await page.getByTestId(settingsNavPin("appearance")).click();
-  await page.getByRole("radio", { name: theme, exact: true }).click();
-  await page.getByRole("button", { name: "Close settings" }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", theme.toLowerCase());
-}
-
 test("@workspace-warnings-switch a workspace's warnings return quietly after a switch and stay dismissed", async () => {
   test.setTimeout(180_000);
   const temp = await createTempWorkspace();
@@ -114,22 +113,22 @@ test("@workspace-warnings-switch a workspace's warnings return quietly after a s
     // The shell shows one workspace toast at a time; the cloud warning is
     // filed last, so it holds the toast and the network share waits in Notices.
     await expect(toast(CLOUD)).toBeVisible();
-    for (const theme of ["Light", "Dark"] as const) {
-      await useTheme(page, theme);
+    for (const theme of ["light", "dark"] as const) {
+      await setCanvasTheme(page, theme);
       await page.getByTestId("notice-center-toggle").click();
       await expect(row(CLOUD)).toHaveCount(1);
       await expect(row(SHARE)).toHaveCount(1);
       await notices.screenshot({
-        path: test.info().outputPath(`workspace-warnings-${theme.toLowerCase()}.png`),
+        path: test.info().outputPath(`workspace-warnings-${theme}.png`),
       });
       await page.keyboard.press("Escape");
     }
 
     // The other workspace hears its own warnings; back here, the rows return
     // without a toast.
-    await switchTo(page, B);
+    await switchTo(app, page, other.rootPath);
     await expect(toast(CLOUD)).toBeVisible();
-    await switchTo(page, A);
+    await switchTo(app, page, temp.rootPath);
     await page.getByTestId("notice-center-toggle").click();
     await expect(row(CLOUD)).toHaveCount(1);
     await expect(row(SHARE)).toHaveCount(1);
@@ -142,8 +141,8 @@ test("@workspace-warnings-switch a workspace's warnings return quietly after a s
     await row(CLOUD).getByRole("button", { name: "Dismiss notice", exact: true }).click();
     await expect(row(CLOUD)).toHaveCount(0);
     await page.keyboard.press("Escape");
-    await switchTo(page, B);
-    await switchTo(page, A);
+    await switchTo(app, page, other.rootPath);
+    await switchTo(app, page, temp.rootPath);
     await page.getByTestId("notice-center-toggle").click();
     await expect(row(SHARE)).toHaveCount(1);
     await expect(row(CLOUD)).toHaveCount(0);
@@ -190,8 +189,8 @@ test("@status-warnings-switch a closed status toast and a dismissed status row s
 
     // A fresh mount reads the status again, so A announces both.
     await warnAboutSharing(app, A);
-    await switchTo(page, B);
-    await switchTo(page, A);
+    await switchTo(app, page, other.rootPath);
+    await switchTo(app, page, temp.rootPath);
     await expect(refusalsToast).toBeVisible();
     await expect(declinedToast).toBeVisible();
     // Main's open answer names live editing as every later read does, so the
@@ -214,8 +213,8 @@ test("@status-warnings-switch a closed status toast and a dismissed status row s
     await expect(declinedToast).toHaveCount(0);
 
     // Away and back: once A's status is read, one fewer unread row and no toast.
-    await switchTo(page, B);
-    await switchTo(page, A);
+    await switchTo(app, page, other.rootPath);
+    await switchTo(app, page, temp.rootPath);
     await expect.poll(() => unreadNotices(page)).toBe(announced - 1);
     await expect(refusalsToast).toHaveCount(0);
     await expect(declinedToast).toHaveCount(0);

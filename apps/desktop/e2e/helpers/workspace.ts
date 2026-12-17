@@ -335,6 +335,26 @@ export async function closeCanvasSyncSettings(page: Page): Promise<void> {
   await expect(settings).toBeHidden();
 }
 
+// Switches the app's theme from canvas Settings › Appearance, as a person
+// does, and leaves Settings closed. "system" follows the window's color
+// scheme, so only light and dark name the theme the page ends up in.
+export async function setCanvasTheme(
+  page: Page,
+  theme: "system" | "light" | "dark",
+): Promise<void> {
+  const settings = await openCanvasSettings(page);
+  // The buttons act once Settings has read the user's settings, which shows
+  // as one of them pressed.
+  await expect(
+    settings.getByRole("button", { name: /^(system|light|dark)$/, pressed: true }),
+  ).toHaveCount(1);
+  const choice = settings.getByRole("button", { name: theme, exact: true });
+  await choice.click();
+  await expect(choice).toHaveAttribute("aria-pressed", "true");
+  await closeSettingsIfOpen(page);
+  if (theme !== "system") await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+}
+
 export async function openHomeFilesModal(page: Page): Promise<Locator> {
   const modal = page.getByTestId("canvas-home-files-modal");
   if (!(await modal.isVisible())) {
