@@ -196,6 +196,10 @@ export function browserViewGuestPreferences(
   };
 }
 
+type HostRequest = Extract<BrowserViewEvent, { kind: "host-open" | "host-focus" }>;
+type HostAsk<R = HostRequest> = R extends HostRequest ? Omit<R, "requestId"> : never;
+type HostAnswer = { placementId?: string | undefined; error?: string | undefined };
+const CLOSED = "The workspace window closed before showing this page.";
 export interface BrowserViewEntry {
   owner: WebContents;
   workspaceId: string;
@@ -244,6 +248,11 @@ export function registerBrowserViews(
   // An Incognito partition being emptied. A page opens in it only once it is.
   const clearing = new Map<string, Promise<void>>();
   const pendingByView = new Map<string, Promise<BrowserViewResult>>();
+  // What an agent asked a window to do with a page, until the window answers.
+  const hostRequests = new Map<
+    string,
+    { ownerId: number; workspaceId: string; settle(answer: HostAnswer): void }
+  >();
   // Set by the agent automation driver: an address an agent may not take a page to.
   let refuse = (_entry: Entry, _url: string) => false;
   let guard: Promise<AppNetworkGuard> | undefined;
@@ -363,6 +372,8 @@ export function registerBrowserViews(
   };
   const closeOwner = (ownerId: number) => {
     for (const entry of [...(byOwner.get(ownerId)?.values() ?? [])]) close(entry);
+    for (const request of [...hostRequests.values()])
+      if (request.ownerId === ownerId) request.settle({ error: CLOSED });
   };
   const ownerViews = (owner: WebContents) => {
     let views = byOwner.get(owner.id);
@@ -720,6 +731,16 @@ export function registerBrowserViews(
     const window = BrowserWindow.fromWebContents(event.sender);
     if (!window || window.webContents !== event.sender)
       throw Error("Open this page from its workspace window.");
+    if (input.action === "hostAck") {
+      const request = hostRequests.get(input.requestId);
+      const accepted =
+        request?.ownerId === event.sender.id && request.workspaceId === input.workspaceId;
+      // A window showing another workspace by now can only turn the request down.
+      if (request?.ownerId === event.sender.id)
+        request.settle(accepted ? input : { error: CLOSED });
+      // Empty viewId tells the window this request was already cancelled so it starts no guest.
+      return { kind: "done", viewId: accepted ? input.requestId : "" };
+    }
     const views = ownerViews(event.sender);
     const { viewId } = input;
     const execute = async (): Promise<BrowserViewResult> => {
@@ -839,11 +860,14 @@ export function registerBrowserViews(
     closeOwner,
     closeWorkspace(workspaceId: string) {
       for (const entry of entries()) if (entry.workspaceId === workspaceId) close(entry);
+      for (const request of [...hostRequests.values()])
+        if (request.workspaceId === workspaceId) request.settle({ error: CLOSED });
     },
     // What the agent automation driver uses. It never reaches a view except through a workspace window.
     automation: {
       entries,
       close,
+      send,
       guard(rule: typeof refuse) {
         refuse = rule;
       },
@@ -856,6 +880,30 @@ export function registerBrowserViews(
         } finally {
           if (event) expected(entry, event);
         }
+      },
+      /** Asks the window to place, show or focus a page, and resolves with its placement once the window has. */
+      ask(owner: WebContents, request: HostAsk, signal: AbortSignal) {
+        if (owner.isDestroyed()) return Promise.reject(Error(CLOSED));
+        // Closing or reloading the window turns the request down.
+        ownerViews(owner);
+        return new Promise<string>((resolve, reject) => {
+          if (signal.aborted) return reject(signal.reason);
+          const requestId = randomBytes(12).toString("base64url");
+          const settle = (answer: HostAnswer) => {
+            hostRequests.delete(requestId);
+            signal.removeEventListener("abort", abort);
+            if (answer.placementId) resolve(answer.placementId);
+            else reject(Error(answer.error || "dohc could not show this page on its canvas."));
+          };
+          const abort = () => (hostRequests.delete(requestId), reject(signal.reason));
+          signal.addEventListener("abort", abort, { once: true });
+          hostRequests.set(requestId, {
+            ownerId: owner.id,
+            workspaceId: request.workspaceId,
+            settle,
+          });
+          send(owner, { ...request, requestId });
+        });
       },
     },
   };

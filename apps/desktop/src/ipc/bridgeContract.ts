@@ -4214,6 +4214,14 @@ export const BrowserViewRequest = z.discriminatedUnion("action", [
     password: z.string().max(1024).optional(),
     cancel: z.boolean().optional(),
   }),
+  // The window placed, showed or focused the page an agent asked for, or says why it could not.
+  z.strictObject({
+    workspaceId: WORKSPACE_ID,
+    action: z.literal("hostAck"),
+    requestId: AppViewId,
+    placementId: AppViewId.optional(),
+    error: z.string().max(500).optional(),
+  }),
 ]);
 export type BrowserViewRequest = z.infer<typeof BrowserViewRequest>;
 export const BrowserViewResult = z.discriminatedUnion("kind", [
@@ -4243,6 +4251,32 @@ export const BrowserViewEvent = z.discriminatedUnion("kind", [
         realm: z.string().max(200),
       })
       .nullable(),
+  }),
+  // An agent asked this window to place a page on a canvas and show it, to check the person can see it and
+  // optionally give it the keyboard, or to pause it.
+  z.strictObject({
+    kind: z.literal("host-open"),
+    requestId: AppViewId,
+    workspaceId: WORKSPACE_ID,
+    canvasId: AppViewId,
+    placementId: AppViewId.optional(),
+    url: BrowserViewUrl,
+    profile: BrowserViewProfile,
+  }),
+  z.strictObject({
+    kind: z.literal("host-focus"),
+    requestId: AppViewId,
+    workspaceId: WORKSPACE_ID,
+    canvasId: AppViewId,
+    placementId: AppViewId,
+    viewId: AppViewId,
+    focus: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("host-close"),
+    workspaceId: WORKSPACE_ID,
+    canvasId: AppViewId,
+    placementId: AppViewId,
   }),
   CanvasInputEvent,
   // A link the page opened as a tab, to show beside its view.

@@ -5,12 +5,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   Archive,
   ArrowUpRight,
@@ -57,6 +59,7 @@ import {
   engineStoreRefusalSentence,
 } from "../../ipc/bridgeConstants";
 import type {
+  BrowserViewEvent,
   DesktopUserSettingsResult,
   WorkspaceActivatedMessage,
   WorkspaceFileEntry,
@@ -764,6 +767,85 @@ function Desk({
   // widget whose file moved shows Unavailable without a read error first. The
   // held paths outlive the effect, which restarts when the widgets change.
   const held = useRef<string[]>([]);
+  // An agent opens a page as a new browser widget or reopens a paused one, on a canvas it brings into view. It acts
+  // only on a page the person can see, and pauses the page when done.
+  const hostEvent = useEffectEvent(async (event: BrowserViewEvent) => {
+    if (event.kind === "host-close" && event.workspaceId === workspaceId) {
+      const key = appKey(event.canvasId, event.placementId);
+      launches.current.delete(key);
+      return setRunning((all) => all.filter((v) => v.key !== key));
+    }
+    if (event.kind !== "host-open" && event.kind !== "host-focus") return;
+    const { requestId, canvasId } = event;
+    const ack = (answer: { placementId: string } | { error: string }) =>
+      void bridge()
+        .browserView({ workspaceId, action: "hostAck", requestId, ...answer })
+        .catch(() => undefined);
+    if (event.workspaceId !== workspaceId)
+      return ack({ error: "This workspace is not open here." });
+    if (event.kind === "host-focus") {
+      const view = document.querySelector<HTMLElement>(
+        `webview[data-cv-view="${CSS.escape(event.viewId)}"]`,
+      );
+      if (canvasId !== id || !view?.checkVisibility())
+        return ack({ error: "Switch to this canvas before automating its browser." });
+      const box = view.getBoundingClientRect();
+      const area = view.closest(".cv-stage")?.getBoundingClientRect();
+      if (
+        !area ||
+        box.width <= 0 ||
+        box.height <= 0 ||
+        box.right <= area.left ||
+        box.left >= area.right ||
+        box.bottom <= area.top ||
+        box.top >= area.bottom
+      )
+        return ack({ error: "Bring this browser into view before automating it." });
+      // Keys an agent sends reach the page, never a field in dohc the person was typing in.
+      if (event.focus && document.activeElement !== view) view.focus();
+      return ack({ placementId: event.placementId });
+    }
+    const record = records.find((r) => r.layout.id === canvasId);
+    const url = cleanStartPageUrl(event.url);
+    const profile = event.profile;
+    if (!record || unavailableIds.includes(canvasId))
+      return ack({ error: "This canvas is not open in dohc." });
+    if (!url || limit <= 0) return ack({ error: `dohc can’t open this web address. ${LIMIT}` });
+    let placementId = event.placementId;
+    const source = { kind: "browser", url, profile } as const;
+    if (placementId) {
+      if (!record.layout.cards.some((c) => c.id === placementId && isBrowserCard(c)))
+        return ack({ error: "No matching canvas browser is open." });
+    } else {
+      const camera = cameraFor(canvasId);
+      const area = viewport({ width: window.innerWidth, height: window.innerHeight });
+      const size = { width: area.width / camera.zoom, height: area.height / camera.zoom };
+      const center = world(camera, area.center);
+      let placed: string | undefined;
+      const added = edit(canvasId, (now) => {
+        const next = placeCards(now, [{ source, reference: "browser" }], center, size);
+        placed = next.focus?.id;
+        return next.layout;
+      });
+      placementId = added ? placed : undefined;
+    }
+    if (!placementId) return ack({ error: "Couldn’t add this web page to the canvas." });
+    const key = appKey(canvasId, placementId);
+    const wasRunning = running.some((v) => v.key === key);
+    // Confirm the request is still live before switching canvases or starting a guest.
+    const confirmed = await bridge()
+      .browserView({ workspaceId, action: "hostAck", requestId, placementId })
+      .then(
+        (result) => result.kind === "done" && result.viewId === requestId,
+        () => false,
+      );
+    if (!confirmed || !live.current) return;
+    // The canvas is on screen before the guest mounts, so the agent's next request finds it visible.
+    if (selected.current !== canvasId) flushSync(() => select(canvasId));
+    if (!wasRunning) launches.current.set(key, event.url);
+    startRunning({ key, canvas: canvasId, title: sourceName(source), kind: "browser" });
+  });
+  useEffect(() => bridge().onBrowserViewEvent((event) => void hostEvent(event)), []);
   useEffect(() => {
     const listing = createActivityCoalescer(() => void refresh());
     const reread = (paths: readonly string[]) => {

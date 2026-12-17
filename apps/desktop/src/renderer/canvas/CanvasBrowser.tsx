@@ -32,7 +32,7 @@ import type { CanvasContext, Placement, Source } from "./types";
 
 type BrowserSource = Extract<Source, { kind: "browser" }>;
 type NavState = Extract<BrowserViewEvent, { kind: "state" }>;
-type Action = Exclude<BrowserViewRequest["action"], "open" | "close" | "auth">;
+type Action = Exclude<BrowserViewRequest["action"], "open" | "close" | "auth" | "hostAck">;
 type Login = { username: string; password: string } | { cancel: true };
 type Props = {
   ctx: CanvasContext;
@@ -234,7 +234,7 @@ function LiveBrowser(props: Props) {
   useEffect(
     () =>
       bridge().onBrowserViewEvent((event) => {
-        if (event.viewId !== viewId) return;
+        if (!("viewId" in event) || event.viewId !== viewId) return;
         const { ctx, onTitle } = latest.current;
         if (event.kind === "state") {
           setNav(event);
