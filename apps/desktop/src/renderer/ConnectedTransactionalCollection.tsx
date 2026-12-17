@@ -1372,14 +1372,16 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             return result;
           }}
           onApprove={async (input, signal) => {
-            setRefreshingFields(true);
+            let refreshing = false;
             try {
               await approveChange(undefined, () => {
+                refreshing = true;
+                setRefreshingFields(true);
                 setEditingFields(false);
                 setFieldRetry(null);
               })(input, signal);
             } finally {
-              if (pageOpen.current) setRefreshingFields(false);
+              if (refreshing && pageOpen.current) setRefreshingFields(false);
             }
           }}
           onDiscard={discardChange}
