@@ -686,8 +686,6 @@
   "apps/desktop/src/workspaces/desktopSharedChannelSync.test.ts": 0.05,
   "apps/desktop/src/workspaces/desktopWorkspaceCallbacks.test.ts": 0.05,
   "apps/desktop/src/workspaces/desktopWorkspaceReads.test.ts": 0.305,
-  "apps/desktop/src/workspaces/directCacheStore.test.ts": 0.468,
-  "apps/desktop/src/workspaces/directMessages.test.ts": 0.05,
   "apps/desktop/src/workspaces/diskSpelling.test.ts": 0.133,
   "apps/desktop/src/workspaces/documentProjection.test.ts": 0.083,
   "apps/desktop/src/workspaces/drawingEdit.test.ts": 0.059,

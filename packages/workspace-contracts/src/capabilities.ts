@@ -38,6 +38,10 @@ export const RETIRED_CAPABILITY_IDS: readonly string[] = [
   "settings.workspace.reset",
   "version.unversioned.list",
   "inbox.capture.files",
+  "direct.list",
+  "direct.read",
+  "direct.send",
+  "direct.block",
 ];
 
 export interface CapabilityMetadata {
@@ -353,14 +357,6 @@ const LISTED_CAPABILITIES = {
     },
   }),
   "members.leave": capability("Leave a workspace you are a member or an admin of."),
-  "direct.list": capability("List the signed-in account's direct conversations on its server."),
-  "direct.read": capability(
-    "Read a direct conversation the signed-in account is in, or find the one it has with a person picked from a member list.",
-  ),
-  "direct.send": capability("Send a direct message as the signed-in account."),
-  "direct.block": capability(
-    "Block or unblock a person in one of the signed-in account's direct conversations.",
-  ),
   "share.copy.read": capability(
     "Read one owned grant's share code and named-account invite link.",
     { mcp: { owner: ["dohc_read_share_copy"] } },

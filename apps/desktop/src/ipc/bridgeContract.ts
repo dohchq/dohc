@@ -7821,11 +7821,9 @@ export const usageRecordOperations = {
 // Notices sent to a person. "account" rows come from the signed-in account's
 // notice list on the relay and reach all of that person's computers. "local"
 // rows stay on this computer: nobody is signed in, the workspace does not sync
-// through the signed-in server, or the server has no notice list. "direct"
-// rows are the account's direct messages not read yet; reading the
-// conversation takes them away. Dismissed rows are not listed. Lengths count
-// code points, as the relay does.
-export const NoticeStoreName = z.enum(["local", "account", "direct"]);
+// through the signed-in server, or the server has no notice list. Dismissed
+// rows are not listed. Lengths count code points, as the relay does.
+export const NoticeStoreName = z.enum(["local", "account"]);
 const codePoints = (min: number, max: number) =>
   z.string().refine((value) => {
     const length = [...value].length;
@@ -7914,7 +7912,6 @@ export const MarkNoticesPayload = z.object({
 });
 export type MarkNoticesPayload = z.infer<typeof MarkNoticesPayload>;
 export const NoticesChangedEvent = z.undefined();
-export const DirectChangedEvent = z.undefined();
 // Run now on a skipped schedule's notice, from the list for `account`.
 export const RunSkippedScheduleNowPayload = z.object({
   account: NoticeAccountKey,
@@ -9209,12 +9206,6 @@ export const windowEvents = {
   collectionCopiesLeftChanged: {
     channel: "desktop:collection-copies-left-changed",
     payload: CollectionCopiesLeftChangedEvent,
-    audience: "every-window",
-  },
-  // The signed-in account's direct conversations changed on its server.
-  directChanged: {
-    channel: "desktop:direct-changed",
-    payload: DirectChangedEvent,
     audience: "every-window",
   },
   // Main's cached personal agents changed: a read, a change, or another account.

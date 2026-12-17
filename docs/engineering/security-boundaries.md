@@ -1064,19 +1064,13 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   have no door to these operations. As for agent setup, the boundary is the OS account: the run
   refusal reads dohc's own run state and doesn't stop another process running as the same OS
   user.
-- **Direct message doors and offline cache.** Account-scoped direct messages belong to the
-  signed-in server account, not a workspace. Desktop keeps a bounded local offline cache (up to
-  200 conversations and 50 messages per conversation) as plaintext JSON in
-  `<userData>/direct-cache/<scope-hash>.json`, written atomically with `0700` directory and
-  `0600` file modes (POSIX only; Windows ignores POSIX mode bits and relies on user-profile
-  ACLs). Every async read, write, and cache commit is fenced by session generation, not just
-  `(relayUrl, userId)`, so signing out and back into the same account never lets a stale
-  pre-sign-out read repopulate the cache or overwrite fresh state. Startup reconciles leftover
-  files for other accounts once credentials settle, and explicit sign-out, account deletion,
-  session invalidation, and account switch wipe the cache directory (disabling cache reads fail
-  closed if cleanup fails). While offline, desktop serves cached conversations and message pages
-  marked offline and suppresses stale cached unread counts from Notices. The CLI and MCP
-  have no door to direct messages.
+- **Direct message cache left by older versions.** The desktop no longer reads, sends, or shows
+  account-scoped Direct messages, and the CLI and MCP have no door to them. Older versions kept a
+  plaintext copy in `<userData>/direct-cache/<scope-hash>.json`. Nothing reads it now. It is still
+  removed when it was before: sign-out, account deletion, and session invalidation remove every
+  file, and an account switch or startup removes every file but the signed-in account's.
+  Removal never follows a link: it removes only files with the cache's own names, leaves anything
+  else in the folder, and refuses a cache folder that is itself a link.
 - **Public ingress defenses.** `POST /sync/hooks/:token` rejects non-`POST` methods with
   `405` and self-loop headers (`X-Dohc-Chain-Depth >= 4`) with `422`. Token lookup runs
   before rate limiting: unknown, malformed, paused, deleted, or fenced endpoints return an

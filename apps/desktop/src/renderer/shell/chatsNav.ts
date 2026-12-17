@@ -16,7 +16,6 @@ function chatsDestinationKey(nav: ChatsNav | null): string {
   if (!nav) return "channels";
   if (nav.level === "channel") return `channel:${nav.channel.id}`;
   if (nav.level === "thread") return `thread:${nav.thread.id}`;
-  if (nav.level === "direct") return `direct:${nav.conversationId}`;
   return nav.level;
 }
 
@@ -36,9 +35,7 @@ export function chatsNavigationRequiresRemount(current: ChatsNav | null, next: C
   // the same backlink twice remains useful after the user has scrolled away).
   // Naming a channel's chat lane is a command too.
   if (next.level === "channel") return Boolean(next.focusMessageId || next.lane);
-  if (next.level === "thread") return Boolean(next.focusMessageId || next.answer);
-  // New message from a member's row names who to message.
-  return next.level === "direct-new" && next.memberId !== undefined;
+  return next.level === "thread" && Boolean(next.focusMessageId || next.answer);
 }
 
 // When a Group post's first message is deleted, the engine titles the post
@@ -55,6 +52,5 @@ export function chatEditorPath(nav: ChatsNav): string {
   if (nav.level === "channel" || nav.level === "thread") {
     return chatTabPath({ kind: "channel", id: nav.channel.id });
   }
-  if (nav.level === "direct") return chatTabPath({ kind: "dm", id: nav.conversationId });
-  return chatTabPath({ kind: nav.level === "direct-new" ? "new" : "home" });
+  return chatTabPath({ kind: "home" });
 }

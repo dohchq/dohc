@@ -76,7 +76,6 @@ import {
 import { shareCopyOperations } from "./shareCopyOperations";
 import { accessOperations } from "./accessOperations";
 import { memberOperations } from "./memberOperations";
-import { directMessageOperations } from "./directMessageOperations";
 import { workspaceFileOperations } from "./workspaceFileOperations";
 import { workspaceSecretsOperations } from "./workspaceSecretsOperations";
 import {
@@ -117,7 +116,6 @@ export const OPERATION_TABLES = [
   connectServerOperations,
   accessOperations,
   memberOperations,
-  directMessageOperations,
   updateOperations,
   workspaceVersionOperations,
   historyOperations,

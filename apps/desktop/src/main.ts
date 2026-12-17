@@ -372,18 +372,8 @@ import {
   createJoinedWorkspaceGroupAction,
   createOwnedWorkspaceGroupAction,
   createWorkspaceMembersActions,
-  membersPlace,
 } from "./ipc/workspaceMembersActions";
-import {
-  createDirectMessages,
-  DirectMessageError,
-  directScope,
-  writeDirectAttachmentFile,
-  type DirectPick,
-} from "./workspaces/directMessages";
-import { createDirectCacheStore } from "./workspaces/directCacheStore";
-import { directNoticeRead, directNoticeRows } from "./notices/directNotices";
-import { directMessageOperations } from "./ipc/directMessageOperations";
+import { removeDirectCache } from "./workspaces/directCacheCleanup";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "./ipc/joinedAccountWords";
 import { createJoinedGroup } from "./workspaces/joinedGroupCreate";
 import { sharedViewHistory } from "./workspaces/sharedViewHistory";
@@ -1640,7 +1630,6 @@ function notifyCloudSessionChangedWithKey(
     phase,
     settled: !ownerDatasetCopies.sessionChanging(),
   });
-  if (phase === "ready") directMessages.accountChanged();
 }
 // One session change, from its "changing" broadcast to its own "ready". Until
 // that ready, no Collection opens signed out, so a page or agent never reads
@@ -1736,23 +1725,9 @@ const ownerDatasetCopies = createOwnerDatasetCopyRegistry({
 const namedDatasetPages = createNamedDatasetCacheRegistry({
   directory: () => join(stateDir(), "named-dataset-pages"),
 });
-// Direct messages follow the signed-in account, not a workspace. Main follows
-// the account's activity for as long as the app runs and tells every window.
-// A message not read yet shows in Notices, from the same list.
-const directMessages = createDirectMessages<CloudSessionCredentials>({
-  // An unreadable store rejects, so the follow tries again rather than stopping as signed out.
-  credentials: async () => {
-    const credentials = await credentialSessionCache.read(() => cloudLogin().credentials());
-    if (!credentials) await namedDatasetPages.credentialsChanged(null);
-    return credentials;
-  },
-  sessionGeneration: () => credentialSessionCache.snapshot().generation,
-  cache: createDirectCacheStore({ directory: () => join(stateDir(), "direct-cache") }),
-  relayResponse: (credentials, path, init) =>
-    relayShareResponseWithCredentials(credentials, path, init),
-  changed: () => windowEmit.directChanged(),
-  listedChanged: () => notifyNoticesChanged(),
-});
+// An older dohc's copy of the account's Direct messages; signed out, all of it goes.
+const settleDirectCache = (account: CloudSessionCredentials | null = null) =>
+  removeDirectCache(join(stateDir(), "direct-cache"), account);
 let credentialCacheGeneration = 0;
 // The server ended the last session and nobody has signed in since, so a
 // later 401 is for the same ended session, not for an account change.
@@ -2056,7 +2031,6 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
         notifyCollectionAutomationsChanged,
       );
     }
-    if (!snapshot.credentials) directMessages.dropInMemory();
     if (settled) localAuthorship.credentialsSettled(snapshot.credentials?.userId ?? null);
     void ownerDatasetCopies
       .credentialsChanged(
@@ -2088,7 +2062,7 @@ async function refreshCredentialCache(): Promise<void> {
         if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
       },
       reconcileDirectCache: async () => {
-        if (refreshed) await directMessages.accountSettled(cachedCredentials);
+        if (refreshed) await settleDirectCache(cachedCredentials);
       },
     });
   }
@@ -2104,7 +2078,7 @@ async function invalidateSessionAndDirectCache(expected: {
 }): Promise<void> {
   try {
     if (await cloudLogin().invalidateSessionIf(expected)) {
-      await directMessages.wipeCache();
+      await settleDirectCache();
     }
   } catch (error) {
     if (
@@ -2112,7 +2086,7 @@ async function invalidateSessionAndDirectCache(expected: {
         .credentials()
         .catch(() => undefined)) === null
     ) {
-      await directMessages.wipeCache();
+      await settleDirectCache();
     }
     throw error;
   }
@@ -8286,7 +8260,7 @@ const serverAccountDeletion = createServerAccountDeletion({
     await runCloudLogoutTransition({
       clearCachedCredentials: () => clearCachedCredentials(),
       logout: () => cloudLogin().invalidateAccount(deleted),
-      clearAccountCaches: () => directMessages.wipeCache(),
+      clearAccountCaches: () => settleDirectCache(),
       stopEngines: () => activity.stopEngines(),
       closeRelayTransportWorkspaces: () =>
         closeAllRelayTransportWorkspaces({ accountChanged: true }),
@@ -9880,7 +9854,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
               },
               reconcileDirectCache: async () => {
                 if (!unreadable && !ownerDatasetCopies.sessionChanging()) {
-                  await directMessages.reconcileStartup(cachedCredentials);
+                  await settleDirectCache(cachedCredentials);
                 }
               },
             });
@@ -10603,98 +10577,6 @@ function registerIpcHandlers(): AgentDoors {
     memberAppSharing: ({ workspaceId: _, ...input }, { operation }) =>
       memberApps.sharing(operation, input),
   });
-  directMessages.listen();
-  // A member list names people by its workspace's member ids. The relay checks
-  // both accounts are in that workspace; here main only checks the window's
-  // workspace belongs to the signed-in account, and names that account so the
-  // request goes nowhere else.
-  const directPick = async (
-    workspace: RegistryEntry,
-    memberId: string,
-    assertCurrent: () => void,
-  ): Promise<DirectPick> => {
-    const place = membersPlace(workspace);
-    if (place === null || place === "joined-unknown")
-      throw new DirectMessageError(
-        "refused",
-        "Open the workspace you share with this person to message them.",
-      );
-    const person = { workspaceId: place.workspaceId, memberId };
-    if (shareViewIsPresent(workspace.shareView)) {
-      await warmCredentialCache();
-      const admitted = cachedCredentials;
-      if (!admitted || !joinedByAccount(workspace.shareView, admitted))
-        throw new DirectMessageError("refused", JOINED_BY_ANOTHER_ACCOUNT);
-      return { person, admitted, assertCurrent };
-    }
-    return { person, admitted: (await remoteForWorkspace(workspace)).credentials, assertCurrent };
-  };
-  registerOperations(operationBoundary, directMessageOperations, {
-    directConversations: async () => {
-      await warmCredentialCache();
-      if (!cachedCredentials?.relayUrl) return { available: false as const };
-      return { available: true as const, ...(await directMessages.list()) };
-    },
-    directHistory: ({ viewerId, scope, conversationId, before }) =>
-      directMessages.history({ viewerId, scope }, conversationId, before),
-    directResolve: async ({ viewerId, memberId }, { operation }) =>
-      directMessages.resolve(
-        viewerId,
-        await directPick(operation.workspace, memberId, () => operation.assertCurrent()),
-      ),
-    directStart: async ({ viewerId, memberId, messageId, body, attachmentIds }, { operation }) =>
-      directMessages.send({
-        viewerId,
-        messageId,
-        body,
-        ...(attachmentIds ? { attachmentIds } : {}),
-        pick: await directPick(operation.workspace, memberId, () => operation.assertCurrent()),
-      }),
-    directSend: ({ viewerId, scope, conversationId, messageId, body, attachmentIds }) =>
-      directMessages.send({
-        viewer: { viewerId, scope },
-        conversationId,
-        messageId,
-        body,
-        ...(attachmentIds ? { attachmentIds } : {}),
-      }),
-    directUploadAttachment: ({ viewerId, scope, filename, mimeType, bytes }) =>
-      directMessages.uploadAttachment({ viewerId, scope }, { filename, mimeType, bytes }),
-    directDeleteStagedAttachment: ({ viewerId, scope, attachmentId }) =>
-      directMessages.deleteStagedAttachment({ viewerId, scope }, attachmentId),
-    directDownloadAttachment: async (
-      { viewerId, scope, conversationId, attachmentId, mode, filename },
-      { event },
-    ) => {
-      if (mode === "preview") {
-        const preview = await directMessages.previewAttachment(
-          { viewerId, scope },
-          conversationId,
-          attachmentId,
-        );
-        return { mode: "preview" as const, dataUrl: preview.dataUrl };
-      }
-      const parent = BrowserWindow.fromWebContents(event.sender) ?? undefined;
-      const defaultPath = filename ? basename(filename) : attachmentId;
-      const chosen = parent
-        ? await dialog.showSaveDialog(parent, { title: "Save attachment", defaultPath })
-        : await dialog.showSaveDialog({ title: "Save attachment", defaultPath });
-      if (chosen.canceled || !chosen.filePath) return { mode: "save" as const, saved: false };
-      const { bytes } = await directMessages.downloadAttachment(
-        { viewerId, scope },
-        conversationId,
-        attachmentId,
-      );
-      await writeDirectAttachmentFile(chosen.filePath, bytes);
-      return { mode: "save" as const, saved: true };
-    },
-    directDeleteAttachment: ({ viewerId, scope, conversationId, attachmentId }) =>
-      directMessages.deleteAttachment({ viewerId, scope }, conversationId, attachmentId),
-    directMarkRead: ({ viewerId, scope, conversationId, seq }) =>
-      directMessages.read({ viewerId, scope }, conversationId, seq),
-    directBlock: ({ viewerId, scope, conversationId, blocked }) =>
-      directMessages.block({ viewerId, scope }, conversationId, blocked),
-  });
   registerOperations(operationBoundary, accessOperations, {
     getObjectAccess: (input, { operation }) => accessOwner.object(operation!, input),
     listSharingAccess: (input, { operation }) => accessOwner.sharing(operation!, input),
@@ -11120,7 +11002,7 @@ function registerIpcHandlers(): AgentDoors {
     assertTrustedSender,
     cloudLogin,
     clearCachedCredentials,
-    clearAccountCaches: () => directMessages.wipeCache(),
+    clearAccountCaches: () => settleDirectCache(),
     refreshCredentialCache,
     warmCredentialCache,
     currentCredentials: () => cachedCredentials,
@@ -13838,43 +13720,8 @@ function registerIpcHandlers(): AgentDoors {
         );
         notifyNoticesChanged();
       },
-      listNotices: async () => {
-        const listed = await noticeStore().list();
-        // Direct messages not read yet, for the account this list shows.
-        const account =
-          cachedCredentials && chatShareSessionKey(cachedCredentials) === listed.account
-            ? cachedCredentials
-            : null;
-        const direct = account === null ? null : directMessages.listed(account);
-        if (!direct?.conversations.length) return listed;
-        const notices = [
-          ...listed.notices,
-          ...directNoticeRows(direct.viewerId, direct.conversations),
-        ];
-        return {
-          ...listed,
-          notices: notices.sort((left, right) => right.createdAtMs - left.createdAtMs),
-        };
-      },
-      markNotices: async (input) => {
-        const others = input.notices.filter((ref) => ref.store !== "direct");
-        const direct = input.notices
-          .flatMap((ref) => (ref.store === "direct" ? [directNoticeRead(ref.noticeId)] : []))
-          .filter((read) => read !== null);
-        // Read or dismissed, a direct message's row goes once its conversation is read.
-        const viewer =
-          cachedCredentials && chatShareSessionKey(cachedCredentials) === input.account
-            ? { viewerId: cachedCredentials.userId, scope: directScope(cachedCredentials) }
-            : null;
-        await Promise.all([
-          others.length > 0 ? noticeStore().mark(others, input.mark, input.account) : undefined,
-          ...(viewer === null
-            ? []
-            : direct.map(({ conversationId, seq }) =>
-                directMessages.read(viewer, conversationId, seq),
-              )),
-        ]);
-      },
+      listNotices: () => noticeStore().list(),
+      markNotices: (input) => noticeStore().mark(input.notices, input.mark, input.account),
       runSkippedScheduleNow: async (input) => ({
         note: await runSkippedScheduleNow(input.notice, input.account),
       }),
