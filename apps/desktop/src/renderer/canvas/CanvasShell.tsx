@@ -2,7 +2,6 @@ import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { DohcMark } from "@dohc/brand";
 import {
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -74,7 +73,8 @@ import { basenameOf } from "../path";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "../WorkspaceOpenFailure";
-import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
+import { ShellNoticeClear } from "../shell/useShellError";
+import { useCanvasReport } from "./canvasReport";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -113,7 +113,7 @@ import {
   Layout,
   type CanvasRecord,
 } from "./canvasStore";
-import type { CanvasContext, Camera, Placement, Point, Report, Source } from "./types";
+import type { CanvasContext, Camera, Placement, Point, Source } from "./types";
 import {
   appKey,
   changeView,
@@ -450,13 +450,8 @@ function Desk({
 }) {
   const { workspaceId } = workspace;
   const session = useWorkspaceSession();
-  const errors = useContext(ShellErrorReporter);
+  const report = useCanvasReport();
   const clearNotice = useContext(ShellNoticeClear);
-  const report = useCallback<Report>(
-    (message, cause, retry, identity) =>
-      errors?.({ message, cause, retry, ...(identity ? { identity } : {}) }),
-    [errors],
-  );
   const clearReport = useCallback((identity: string) => clearNotice?.(identity), [clearNotice]);
   const localKey = "dohc:canvas:" + workspaceId;
   const [prefs, setPrefs] = useState<z.infer<typeof Preferences>>(

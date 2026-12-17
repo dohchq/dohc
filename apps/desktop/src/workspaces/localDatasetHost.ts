@@ -206,7 +206,11 @@ export interface LocalDatasetHostOptions {
   /** Electron supplies its installed, supervised compiler. Node tests may use the direct compiler. */
   compile?(source: string, path: string, signal: AbortSignal): Promise<string>;
   maxWorkers?: number;
-  /** Retained journal and checkpoint bytes plus reserved materialization capacity. */
+  /**
+   * Bytes this computer keeps for the workspace's Collections: records, history,
+   * files and app artifacts. Each Collection's own size limit (`capacityBytes`)
+   * is a ceiling, not a reservation, so it does not count until records fill it.
+   */
   maxStoredBytes?: number;
   capacityBytes?: number;
   /** File associations must use this database and transaction, never a later write. */
@@ -291,6 +295,8 @@ export interface LocalDatasetFileRequest {
 }
 
 const artifactBytes = 256 * 1024;
+/** Storage words: megabytes of 1,048,576 bytes, to one decimal place. */
+const megabytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const decode = (value: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(value);
 const allowed = (path: string) =>
@@ -457,10 +463,14 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       "UPDATE local_dataset_budget SET bytes=bytes+? WHERE singleton=1 AND bytes+?>=0 AND bytes+?<=?",
     );
     while (update.run(bytes, bytes, bytes, maxStoredBytes).changes !== 1) {
-      if (bytes <= 0 || !appStore?.evictOldestHistory())
-        throw new Error(
-          "Collection storage is full. Delete an unused Collection permanently to release storage. Exporting alone does not release storage.",
+      if (bytes <= 0 || !appStore?.evictOldestHistory()) {
+        const used = Number(
+          db.prepare("SELECT bytes FROM local_dataset_budget WHERE singleton=1").get()!.bytes,
         );
+        throw new Error(
+          `Collection storage is full: this change needs ${megabytes(bytes)}, and ${megabytes(used)} of the ${megabytes(maxStoredBytes)} limit is in use. Delete an unused Collection permanently to release storage. Exporting alone does not release storage.`,
+        );
+      }
     }
     if (datasetId === null) {
       db.prepare("UPDATE local_collection_app_usage SET bytes=bytes+? WHERE singleton=1").run(
@@ -636,6 +646,28 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         )?.revision ?? 0,
       );
     const rawJournal = createDatasetJournal({ db, transaction, readTransaction });
+    // Stores from earlier builds counted each Collection's size ceiling as used
+    // (128 MB by default), so seven Collections filled the limit. Give it back once.
+    transaction(() => {
+      db.exec(
+        "CREATE TABLE IF NOT EXISTS local_dataset_ledger_version(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL) STRICT",
+      );
+      if (db.prepare("SELECT 1 FROM local_dataset_ledger_version WHERE version>=1").get()) return;
+      const reserved = db
+        .prepare(
+          "SELECT u.dataset_id,min(u.bytes,j.capacity_bytes) AS bytes FROM local_dataset_usage u JOIN dohc_dataset_journals j ON j.workspace_id=? AND j.dataset_id=u.dataset_id",
+        )
+        .all(workspaceId);
+      for (const row of reserved) {
+        const bytes = Number(row.bytes);
+        db.prepare("UPDATE local_dataset_usage SET bytes=bytes-? WHERE dataset_id=?").run(
+          bytes,
+          row.dataset_id,
+        );
+        db.prepare("UPDATE local_dataset_budget SET bytes=bytes-? WHERE singleton=1").run(bytes);
+      }
+      db.prepare("INSERT OR REPLACE INTO local_dataset_ledger_version VALUES(1,1)").run();
+    });
     const journal: typeof rawJournal = {
       ...rawJournal,
       transitionCheckpoint(input) {
@@ -745,7 +777,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         install: {
           allowOwnerRecoveryClaim: true,
           account(_context, allocation) {
-            charge(allocation.datasetId, allocation.bytes);
+            charge(allocation.datasetId, allocation.bytes - allocation.capacityDeltaBytes);
           },
           installAttachment: async (_context, input) => {
             const { revision, ...raw } = input.file,
@@ -912,8 +944,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         lifetime.signal.throwIfAborted();
         return compiled;
       },
+      // The runtime counts each Collection's size ceiling as used. This computer
+      // counts the bytes it keeps, so a new Collection costs only its records and rules.
       accountCreation(context, allocation) {
-        charge(allocation.datasetId, allocation.bytes);
+        charge(allocation.datasetId, allocation.bytes - allocation.capacityBytes);
         return resources?.accountCreation?.(context, allocation);
       },
       accountMetadata(_context, allocation) {
@@ -923,7 +957,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         charge(allocation.datasetId, allocation.bytes);
       },
       accountMigration(context, allocation) {
-        charge(allocation.datasetId, allocation.bytes);
+        charge(allocation.datasetId, allocation.bytes - allocation.capacityDeltaBytes);
         return resources?.accountMigration?.(context, allocation);
       },
       accountCheckpointStage(context, allocation) {
