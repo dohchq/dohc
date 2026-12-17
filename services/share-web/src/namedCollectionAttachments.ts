@@ -1,6 +1,5 @@
 import { DRAIN_TIMEOUT_HEADER, readBoundedJson } from "@dohc/service-http";
 import {
-  APP_BACKEND_UPLOAD_BYTES,
   AppBackendLimitError,
   parseAppBackendUploadMeta,
 } from "@dohc/security-contract/app-backend";
@@ -186,16 +185,6 @@ export function createNamedCollectionAttachmentsClient(options: {
         }
         return refuse();
       }
-      if (parsedUpload.byteLength > APP_BACKEND_UPLOAD_BYTES) {
-        return Response.json(
-          {
-            ok: false,
-            code: "payload_too_large",
-            message: `File is ${parsedUpload.byteLength} bytes; the maximum is ${APP_BACKEND_UPLOAD_BYTES} bytes.`,
-          },
-          { status: 413, headers: cacheHeaders },
-        );
-      }
 
       const timeoutMs = Math.max(
         limits.timeoutMs,
@@ -375,6 +364,7 @@ export function createNamedCollectionAttachmentsClient(options: {
 
           const reader = response.body.getReader();
           let released = false;
+          let timedOut: DOMException | null = null;
           let idleTimer: ReturnType<typeof setTimeout> | null = null;
           const clearIdle = () => {
             if (idleTimer !== null) {
@@ -388,21 +378,33 @@ export function createNamedCollectionAttachmentsClient(options: {
             released = true;
             pending -= 1;
           };
-          const armIdle = () => {
+          const armIdle = (streamController: ReadableStreamDefaultController<Uint8Array>) => {
             clearIdle();
             idleTimer = setTimeout(() => {
-              controller.abort(new DOMException("Timeout", "TimeoutError"));
-              void reader.cancel(new DOMException("Timeout", "TimeoutError")).catch(() => {});
+              const timeoutError = new DOMException("Timeout", "TimeoutError");
+              timedOut = timeoutError;
+              controller.abort(timeoutError);
+              void reader.cancel(timeoutError).catch(() => {});
               finish();
+              try {
+                streamController.error(timeoutError);
+              } catch {}
             }, limits.timeoutMs);
             idleTimer.unref();
           };
           const stream = new ReadableStream<Uint8Array>({
             async pull(streamController) {
-              armIdle();
+              armIdle(streamController);
               try {
                 const chunk = await reader.read();
                 clearIdle();
+                if (timedOut) {
+                  finish();
+                  try {
+                    streamController.error(timedOut);
+                  } catch {}
+                  return;
+                }
                 if (chunk.done) {
                   finish();
                   streamController.close();
@@ -411,7 +413,9 @@ export function createNamedCollectionAttachmentsClient(options: {
                 streamController.enqueue(chunk.value);
               } catch (error) {
                 finish();
-                streamController.error(error);
+                try {
+                  streamController.error(timedOut ?? error);
+                } catch {}
               }
             },
             async cancel(reason) {

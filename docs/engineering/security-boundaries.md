@@ -799,8 +799,8 @@ exchange key. The relay refuses a step without that key and origin, with a
 cookie (except on the explicit `step: "account"` route, which forwards only the
 browser's dohc account cookie with an exact `expectedUserId` match and verifies
 a non-fenced browser session), or for an app the link can't open. It limits
-codes and account sign-in attempts by the visitor's network, the email address,
-and the app's owner.
+codes by the visitor's network, the email address, and the app's owner, and
+limits code verification and account sign-in attempts by the visitor's network.
 
 The session lives in a `__Host-` cookie on the viewer origin, one for each
 link. It is HttpOnly and SameSite=Strict. A launch reads it once, asks the
