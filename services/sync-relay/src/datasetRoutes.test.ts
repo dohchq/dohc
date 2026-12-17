@@ -1642,10 +1642,9 @@ it("keeps the attach rule the desktop keeps", async () => {
     revision,
   );
   const candidate = { ...published, capabilities: [capability] };
-  const localApp = createHash("sha256")
-    .update(JSON.stringify(["dohc-local-dataset-app-v1", "w", candidate]))
-    .digest("hex");
-  expect((await f.http(`${f.path}/binding`, { localApp: candidate })).status).toBe(200);
+  const bound = await f.http(`${f.path}/binding`, { localApp: candidate });
+  expect(bound.status).toBe(200);
+  const { publicationId: localApp } = (await bound.json()) as { publicationId: string };
   const local = (action: string, body: unknown) =>
     action === "upload"
       ? sendUpload(f.handler, `w/app-publications/${localApp}/backend/upload`, body)

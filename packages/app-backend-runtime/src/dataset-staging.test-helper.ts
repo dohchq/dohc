@@ -42,7 +42,7 @@ export async function checkStagingRules(
  */
 export type AttachUploader = "owner" | "app" | "other" | "appAgent";
 /** Who attaches: the uploaders, the Owner's agent with no App, and the Owner's agent through `appAgent`'s App. */
-export type AttachCaller = Exclude<AttachUploader, "appAgent"> | "agent" | "appAgent";
+export type AttachCaller = AttachUploader | "agent";
 
 /** A host's real doors for uploading a file and for a write that attaches it to a new record. */
 export interface AttachHost {
