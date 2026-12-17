@@ -10,9 +10,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import type { EngineMomentRecord as Moment, TimelineCursor } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf } from "../path";
 import { formatChatDay, formatClock, sameChatDay } from "../time";
@@ -94,11 +96,44 @@ function Timeline({ ctx, close, openHomeHistory }: Props) {
           return [entry.moment];
         }) ?? [],
       );
-  function refresh() {
-    setHelp(false);
-    if (page.cursor) setPage({ index: page.index + 1, prior: [] });
+  // Reads the newest page again. Older pages reload on demand, as in the home's History.
+  // A fresh page shows no rows until it answers, for rows that may be another version's.
+  function reload(fresh = false) {
+    if (fresh || page.cursor) setPage({ index: page.index + 1, prior: [] });
     else void query.retry();
   }
+  function refresh() {
+    setHelp(false);
+    reload();
+  }
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  // A save from an agent or an editor outside dohc, and names History learns
+  // later, show without Refresh. An event with no paths changed the workspace
+  // broadly, as a version switch does, so the shown rows may be another
+  // version's.
+  useEffect(() => {
+    let fresh = false;
+    const reads = createActivityCoalescer(() => {
+      reloadRef.current(fresh);
+      fresh = false;
+    });
+    const stopActivity = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId && event.workspaceId !== workspaceId) return;
+      if (!activityAffectsFiles(event)) return;
+      if (event.paths && !event.paths.some((path) => path.startsWith(folder + "/"))) return;
+      fresh ||= !event.paths;
+      reads.schedule();
+    });
+    const stopNames = bridge().onHistoryNamesChanged((event) => {
+      if (event.workspaceId === workspaceId) reads.schedule();
+    });
+    return () => {
+      reads.cancel();
+      stopActivity();
+      stopNames();
+    };
+  }, [workspaceId, folder]);
   return (
     <Overlay
       onClose={close}

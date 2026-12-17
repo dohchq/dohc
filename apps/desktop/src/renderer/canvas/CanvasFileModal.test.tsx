@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NewRecordOptions } from "../CollectionPage";
 import { advanceCollectionWriteLineage } from "../collections/recordFieldWrites";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasFileModal } from "./CanvasFileModal";
 
 const mocks = vi.hoisted(() => ({
@@ -49,6 +50,34 @@ vi.mock("../shell/lazyViews", async () => {
         mocks.mounts += 1;
       }, []);
       return <div data-testid="mock-collection-page">{props.collectionPath}</div>;
+    },
+    LazyTransactionalCollection: (props: {
+      datasetPath: string;
+      expectedDatasetId?: string;
+      tableId: string;
+      placementView?: { value: { kind: string } };
+      onTitle?: (title: string) => void;
+      onOpenFile: (path: string) => void;
+    }) => {
+      useEffect(() => {
+        props.onTitle?.(props.tableId === "table-1" ? "Stock" : "Sales");
+      }, [props.tableId, props.onTitle]);
+      return (
+        <div
+          data-testid="mock-list"
+          data-path={props.datasetPath}
+          data-dataset={props.expectedDatasetId}
+          data-table={props.tableId}
+          data-view={props.placementView?.value.kind}
+        >
+          <button type="button" onClick={() => props.onOpenFile(props.datasetPath)}>
+            Open source
+          </button>
+          <button type="button" onClick={() => props.onOpenFile("Stock/notes.md")}>
+            Open notes
+          </button>
+        </div>
+      );
     },
   };
 });
@@ -361,5 +390,160 @@ describe("CanvasFileModal", () => {
     );
     expect(await screen.findByTestId("mock-file-inspector")).toBeTruthy();
     expect(screen.queryByTestId("mock-collection-page")).toBeNull();
+  });
+
+  it("opens a Data Collection's dataset.json as its List, not as editable JSON", async () => {
+    const dataset = vi.fn(async () => ({
+      kind: "description" as const,
+      dataset: {
+        datasetId: "dataset-1",
+        tables: [
+          { tableId: "table-1", name: "Stock" },
+          { tableId: "table-2", name: "Sales" },
+        ],
+      },
+    }));
+    vi.stubGlobal("dohcDesktop", { platform: "win32", dataset });
+    const onOpenPath = vi.fn();
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-list">
+        <CanvasFileModal
+          workspaceId="ws-list"
+          path="Stock/dataset.json"
+          files={[{ path: "Stock/dataset.json", kind: "file" }]}
+          revision={0}
+          versionEpoch={0}
+          mountContentEpoch={0}
+          report={vi.fn()}
+          notice={vi.fn()}
+          onOpenPath={onOpenPath}
+          onPlaceOnCanvas={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </WorkspaceSessionProvider>,
+    );
+    const list = await screen.findByTestId("mock-list");
+    expect(screen.queryByTestId("mock-file-inspector")).toBeNull();
+    expect(dataset).toHaveBeenCalledWith({
+      workspaceId: "ws-list",
+      datasetPath: "Stock/dataset.json",
+      action: "describe",
+      includeArchived: true,
+    });
+    expect(list.dataset).toMatchObject({
+      path: "Stock/dataset.json",
+      dataset: "dataset-1",
+      table: "table-1",
+      view: "table",
+    });
+    expect(screen.getByRole("heading", { name: "Stock" })).toBeTruthy();
+    // Place a List from the Library, which keeps its view on the widget.
+    expect(screen.queryByRole("button", { name: "Add to canvas" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Sales" }));
+    await waitFor(() => expect(screen.getByTestId("mock-list").dataset.table).toBe("table-2"));
+    expect(screen.getByRole("heading", { name: "Sales" })).toBeTruthy();
+    // Other files open as usual; Manage list's Open source shows the descriptor here.
+    fireEvent.click(screen.getByRole("button", { name: "Open notes" }));
+    expect(onOpenPath).toHaveBeenCalledWith("Stock/notes.md");
+    fireEvent.click(screen.getByRole("button", { name: "Open source" }));
+    expect(screen.getByTestId("mock-file-inspector").dataset.path).toBe("Stock/dataset.json");
+    expect(screen.getByRole("heading", { name: "dataset.json" })).toBeTruthy();
+    // The List waits out of reach of focus under the source.
+    expect(screen.getByTestId("mock-list").closest("[hidden]")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back to list" }));
+    expect(screen.getByTestId("mock-list").closest("[hidden]")).toBeNull();
+    // Back to list returns to the List the person was on.
+    expect(screen.getByTestId("mock-list").dataset.table).toBe("table-2");
+    expect(screen.getByRole("tab", { name: "Sales" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByTestId("mock-file-inspector")).toBeNull();
+    expect(onOpenPath).toHaveBeenCalledTimes(1);
+    expect(dataset).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens a dataset.json no Collection reads as a file", async () => {
+    vi.stubGlobal("dohcDesktop", {
+      platform: "win32",
+      dataset: vi.fn(async () => {
+        throw new Error(
+          "Error invoking remote method 'desktop:dataset': Error: Collection reference broken: exports/dataset.json. Choose its current dataset.json path.",
+        );
+      }),
+    });
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-not-list">
+        <CanvasFileModal
+          workspaceId="ws-not-list"
+          path="exports/dataset.json"
+          files={[{ path: "exports/dataset.json", kind: "file" }]}
+          revision={0}
+          versionEpoch={0}
+          mountContentEpoch={0}
+          report={vi.fn()}
+          notice={vi.fn()}
+          onOpenPath={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </WorkspaceSessionProvider>,
+    );
+    expect((await screen.findByTestId("mock-file-inspector")).dataset.path).toBe(
+      "exports/dataset.json",
+    );
+    expect(screen.queryByText("Back to list")).toBeNull();
+  });
+
+  it("keeps a Collection it can't reach as a List with Try again, not editable JSON", async () => {
+    const dataset = vi
+      .fn()
+      .mockRejectedValueOnce(
+        // A folder name that only contains the refusal's words is not the refusal.
+        new Error(
+          "Error invoking remote method 'desktop:dataset': Error: Couldn't reach the server for Collection reference broken: Stock/dataset.json.",
+        ),
+      )
+      .mockResolvedValue({
+        kind: "description",
+        dataset: { datasetId: "dataset-1", tables: [{ tableId: "table-1", name: "Stock" }] },
+      });
+    vi.stubGlobal("dohcDesktop", { platform: "win32", dataset });
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-offline-list">
+        <CanvasFileModal
+          workspaceId="ws-offline-list"
+          path="Stock/dataset.json"
+          files={[{ path: "Stock/dataset.json", kind: "file" }]}
+          revision={0}
+          versionEpoch={0}
+          mountContentEpoch={0}
+          report={vi.fn()}
+          notice={vi.fn()}
+          onOpenPath={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </WorkspaceSessionProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(screen.queryByTestId("mock-file-inspector")).toBeNull();
+    expect((await screen.findByTestId("mock-list")).dataset.table).toBe("table-1");
+    expect(screen.queryByTestId("mock-file-inspector")).toBeNull();
+  });
+
+  it("keeps a received copy's dataset.json in the file view", async () => {
+    vi.stubGlobal("dohcDesktop", { platform: "win32" });
+    render(
+      <CanvasFileModal
+        workspaceId="ws-mounted-list"
+        path="shared-with-me/team/Stock/dataset.json"
+        files={[]}
+        revision={0}
+        versionEpoch={0}
+        mountContentEpoch={0}
+        report={vi.fn()}
+        notice={vi.fn()}
+        onOpenPath={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId("mock-file-inspector")).toBeTruthy();
+    expect(screen.queryByTestId("mock-list")).toBeNull();
   });
 });

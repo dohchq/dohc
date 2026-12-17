@@ -1,7 +1,10 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { Plus, X } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import { bridge } from "../bridge";
+import type { CollectionTableView } from "../collectionTableViews";
 import { useCollectionWriteLineage } from "../collections/recordFieldWrites";
 import {
   documentCollectionFolder,
@@ -10,10 +13,13 @@ import {
 import { FileInspector } from "../FileInspector";
 import { EditCopyNotice } from "../fileInspectorUi";
 import { dialogPanel, Overlay } from "../Overlay";
-import { basenameOf } from "../path";
+import { basenameOf, dirnameOf, isDatasetDescriptor } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
-import { LazyCollectionPage } from "../shell/lazyViews";
+import { LazyCollectionPage, LazyTransactionalCollection } from "../shell/lazyViews";
 import { pathAllows } from "../shell/pathAllows";
+import { PreloadableFallback } from "../preloadableLazy";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
 import type { Report } from "./types";
 
 const NOOP = () => undefined;
@@ -38,6 +44,11 @@ export function CanvasFileModal(props: {
 }) {
   const { workspaceId, path, files, folders, revision, versionEpoch, mountContentEpoch } = props;
   const collectionFolder = documentCollectionFolder(path);
+  // A Data Collection's descriptor opens as its List. A received copy keeps the file view.
+  // A file that only shares the name, or a descriptor no Collection reads, stays a file.
+  const [notList, setNotList] = useState(false);
+  const list = isDatasetDescriptor(path) && !isSharedWithMePath(path) && !notList;
+  const [listTitle, setListTitle] = useState<string | null>(null);
   const collectionLineage = useCollectionWriteLineage(workspaceId);
   const allows = pathAllows({ shareView: false }, path);
   const [showSchema, setShowSchema] = useState(false);
@@ -73,11 +84,13 @@ export function CanvasFileModal(props: {
     report: reportCollectionError,
   });
   const title =
-    collectionFolder !== null && !showSchema
-      ? collectionFolder
-        ? basenameOf(collectionFolder)
-        : "Collection"
-      : basenameOf(path);
+    list && !showSchema
+      ? (listTitle ?? (basenameOf(dirnameOf(path)) || "List"))
+      : collectionFolder !== null && !showSchema
+        ? collectionFolder
+          ? basenameOf(collectionFolder)
+          : "Collection"
+        : basenameOf(path);
 
   return (
     <Overlay
@@ -95,6 +108,15 @@ export function CanvasFileModal(props: {
           <span className="truncate text-[12px] text-subtle">{path}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {list && showSchema ? (
+            <button
+              type="button"
+              onClick={() => setShowSchema(false)}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+            >
+              Back to list
+            </button>
+          ) : null}
           {collectionFolder !== null ? (
             <button
               type="button"
@@ -104,7 +126,7 @@ export function CanvasFileModal(props: {
               {showSchema ? "Collection view" : "View schema"}
             </button>
           ) : null}
-          {props.onPlaceOnCanvas && collectionFolder === null ? (
+          {props.onPlaceOnCanvas && collectionFolder === null && !list ? (
             <button
               type="button"
               onClick={props.onPlaceOnCanvas}
@@ -125,7 +147,28 @@ export function CanvasFileModal(props: {
         </div>
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {collectionFolder !== null && !showSchema ? (
+        {list ? (
+          // Stays mounted under the source view, so Back to list keeps the person's List and view.
+          <div
+            hidden={showSchema}
+            className={`${showSchema ? "hidden" : "flex"} min-h-0 flex-1 flex-col overflow-hidden`}
+          >
+            <DatasetList
+              workspaceId={workspaceId}
+              path={path}
+              report={props.report}
+              notice={props.notice}
+              // Open source in Manage list asks for this file: show it here, as a List widget opens it.
+              onOpenPath={(target) =>
+                target === path ? setShowSchema(true) : props.onOpenPath(target)
+              }
+              onOpenSettings={props.onOpenSettings ?? NOOP}
+              onTitle={setListTitle}
+              onNotList={() => setNotList(true)}
+            />
+          </div>
+        ) : null}
+        {list && !showSchema ? null : collectionFolder !== null && !showSchema ? (
           <>
             {props.onOpenToEdit ? <EditCopyNotice onOpenToEdit={props.onOpenToEdit} /> : null}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -166,5 +209,126 @@ export function CanvasFileModal(props: {
         )}
       </div>
     </Overlay>
+  );
+}
+
+// The List a Data Collection's descriptor names, as a List widget shows it,
+// with its view kept here rather than in a placement.
+function DatasetList(props: {
+  workspaceId: string;
+  path: string;
+  report: Report;
+  notice: (message: string, undo?: () => void) => void;
+  onOpenPath: (path: string) => void;
+  onOpenSettings: () => void;
+  onTitle: (title: string) => void;
+  onNotList: () => void;
+}) {
+  const { workspaceId, path, onNotList } = props;
+  // An archived List still opens, so its Owner can restore it.
+  const described = useWorkspaceQuery(useWorkspaceSession(), {
+    key: "list:" + path,
+    load: () =>
+      bridge().dataset({
+        workspaceId,
+        datasetPath: path,
+        action: "describe",
+        includeArchived: true,
+      }),
+  });
+  // Only a descriptor no Collection reads becomes a file. Other failures, such as a
+  // synced home that is offline, keep the List with Try again.
+  const notList = isNotList(described.error);
+  useEffect(() => {
+    if (notList) onNotList();
+  }, [notList, onNotList]);
+  const dataset = described.value?.kind === "description" ? described.value.dataset : null;
+  const tables = dataset?.tables;
+  const [selected, setSelected] = useState<string | null>(null);
+  const table = tables?.find((entry) => entry.tableId === selected) ?? tables?.[0];
+  // A view names its table's fields, so each List starts from its plain table.
+  const [view, setView] = useState(tableView);
+  if (!table)
+    return (described.value === undefined && !described.error) || notList ? (
+      <p role="status" className="m-auto text-[13px] text-muted">
+        Opening list…
+      </p>
+    ) : (
+      <ListUnavailable retry={described.retry} />
+    );
+  return (
+    <>
+      {tables && tables.length > 1 ? (
+        <div
+          role="tablist"
+          aria-label="Lists"
+          className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-3 py-1.5 text-[12px]"
+        >
+          {tables.map((entry) => (
+            <button
+              key={entry.tableId}
+              type="button"
+              role="tab"
+              aria-selected={entry.tableId === table.tableId}
+              onClick={() => {
+                setSelected(entry.tableId);
+                setView(tableView());
+              }}
+              className={`rounded px-2 py-0.5 transition-colors ${entry.tableId === table.tableId ? "bg-selected font-medium text-ink" : "text-muted hover:bg-hover hover:text-ink"}`}
+            >
+              {entry.name || "List"}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <PreloadableFallback fallback={<p role="status">Opening list…</p>}>
+          <LazyTransactionalCollection
+            key={table.tableId}
+            workspaceId={workspaceId}
+            datasetPath={path}
+            expectedDatasetId={dataset?.datasetId}
+            tableId={table.tableId}
+            placementView={{ value: view, change: setView }}
+            onError={props.report}
+            onTitle={props.onTitle}
+            onNotice={props.notice}
+            onOpenFile={props.onOpenPath}
+            onFormCreated={NOOP}
+            onOpenScheduleSettings={props.onOpenSettings}
+          />
+        </PreloadableFallback>
+      </div>
+    </>
+  );
+}
+
+// The host's refusal for a path whose descriptor no Collection reads.
+const isNotList = (error: unknown) =>
+  error instanceof Error && /(?:^|: Error: )Collection reference broken: /.test(error.message);
+
+function tableView(): CollectionTableView {
+  return {
+    viewId: crypto.randomUUID(),
+    name: "table",
+    kind: "table",
+    search: "",
+    filters: [],
+    sort: null,
+  };
+}
+
+function ListUnavailable(props: { retry: () => Promise<void> }) {
+  return (
+    <div className="m-auto flex flex-col items-center gap-2 text-[13px] text-muted">
+      <p role="status">Couldn’t open this list.</p>
+      <button
+        type="button"
+        onClick={() => void props.retry()}
+        className="inline-flex h-7 cursor-pointer items-center rounded-md border border-line px-2 text-[12px] text-ink hover:bg-hover"
+      >
+        Try again
+      </button>
+    </div>
   );
 }
