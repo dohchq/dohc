@@ -846,6 +846,7 @@ export const DatasetMigrationPreparation = z
       .min(1)
       .max(256 * 1024),
     expiresAtMs: z.number().int().positive(),
+    preservesAccess: z.boolean().optional(),
     boundApps: z.array(DatasetBoundApp).max(100).optional(),
     boundAppsIncomplete: z.literal(true).optional(),
     warnings: preparationWarnings,

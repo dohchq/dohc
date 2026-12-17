@@ -160,12 +160,23 @@ export function createLocalDatasetApps(options: {
     try {
       const key = { workspaceId: options.workspaceId, datasetId: declared.datasetId },
         approved = options.approved(declared.datasetId);
-      // A compatible earlier revision names the same schema and operation code as the approved one.
       const revision = resolveCompatibleDatasetRevision(db, key, declared, approved.revision);
+      let schemaSql = approved.schemaSql;
+      if (revision.revisionSha256 !== approved.revision.revisionSha256) {
+        const saved = db
+          .prepare(
+            "SELECT artifacts_json FROM dohc_dataset_catalog_history WHERE workspace_id=? AND dataset_id=? AND revision=?",
+          )
+          .get(key.workspaceId, key.datasetId, revision.revision);
+        const parsed = saved
+          ? (JSON.parse(String(saved.artifacts_json)) as { schemaSql?: unknown })
+          : null;
+        if (typeof parsed?.schemaSql === "string") schemaSql = parsed.schemaSql;
+      }
       return displayAppDatasetCapability(
         declared,
         revision,
-        hasGeneratedDatasetSources(revision, approved.schemaSql),
+        hasGeneratedDatasetSources(revision, schemaSql),
       );
     } catch {
       return declared;

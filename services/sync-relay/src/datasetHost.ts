@@ -1692,7 +1692,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
                   found &&
                   head?.active === 1 &&
                   head.revision === revision &&
-                  head.approved_revision_hash === readRequest.revisionSha256
+                  head.approved_revision_hash === authorization.revision.revisionSha256
                 );
               } catch {
                 return false;
@@ -2445,20 +2445,37 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             !operations.some((entry) => entry.datasetId === input.datasetId))
         )
           throw notFound();
-        const settled = storage.db.prepare(`SELECT 1 FROM sync_relay_app_publications p
+        const settled = storage.db
+          .prepare(`SELECT b.binding_json AS binding_json FROM sync_relay_app_publications p
           JOIN dohc_dataset_bindings b ON b.workspace_id=p.workspace_id AND b.app_id=p.publication_id AND b.dataset_id=?2
           JOIN dohc_dataset_journals j ON j.workspace_id=b.workspace_id AND j.dataset_id=b.dataset_id AND j.active=1
           JOIN dohc_dataset_catalog c ON c.workspace_id=b.workspace_id AND c.dataset_id=b.dataset_id
-          AND json_extract(c.revision_json,'$.revision')=json_extract(b.binding_json,'$.revision')
-          AND json_extract(c.revision_json,'$.revisionSha256')=json_extract(b.binding_json,'$.revisionSha256')
           WHERE p.publication_id=?1 AND p.audience='owner' AND p.active=1 AND p.owner_state='current'
           AND NOT EXISTS (SELECT 1 FROM dohc_dataset_lifecycle l
             WHERE l.workspace_id=b.workspace_id AND l.dataset_id=b.dataset_id AND l.archived=1)`);
+        const isSettled = (datasetId: string) => {
+          const row = settled.get(input.publicationId, datasetId);
+          if (!row) return false;
+          try {
+            const binding = JSON.parse(String(row.binding_json)) as {
+              revision: number;
+              revisionSha256: string;
+            };
+            resolveCompatibleDatasetRevision(
+              storage.db,
+              { workspaceId: input.workspaceId, datasetId },
+              binding,
+            );
+            return true;
+          } catch {
+            return false;
+          }
+        };
         if (
           auth.kind === "named" &&
           !auth.agent &&
           !auth.launch &&
-          operations.every(({ datasetId }) => settled.get(input.publicationId, datasetId))
+          operations.every(({ datasetId }) => isSettled(datasetId))
         )
           return operations.map((entry) => entry.datasetId);
         host.setBindings(auth, { workspaceId: input.workspaceId, operations }, () => {

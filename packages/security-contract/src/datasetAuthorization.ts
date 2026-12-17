@@ -27,6 +27,7 @@ export function hasGeneratedDatasetRevision(
   lookup?: GeneratedDatasetVerdictLookup,
 ): boolean {
   if (lookup) return lookup(approved);
+  if (approved.definition.operations.some((operation) => operation.kind === "action")) return false;
   return (
     createHash("sha256").update(generateDatasetOperations(approved.definition)).digest("hex") ===
     approved.operationsSha256

@@ -2874,7 +2874,9 @@ async function dispatchWorkspace(
       const action = request.args.request.action;
       if (
         context.inRoomRun &&
-        ["setGrant", "setDefaults", "approve", "approveMigration"].includes(action)
+        (action === "setGrant" ||
+          action === "setDefaults" ||
+          (context.readOnly && (action === "approve" || action === "approveMigration")))
       )
         throw new CliCommandError(
           "A Room agent is working in this home. Use the list's approved operations or try again after the run ends.",
