@@ -8,14 +8,17 @@ export function CanvasAgents({
   ctx,
   name,
   onCancelAdd,
+  openAgent,
 }: {
   ctx: CanvasContext;
   name: string;
   onCancelAdd: (() => void) | undefined;
+  openAgent?: { agentId: string } | undefined;
 }) {
-  const [request] = useState(
+  const [addRequest] = useState(
     () => onCancelAdd && { add: true as const, onCancelFromRoom: onCancelAdd },
   );
+  const request = addRequest ?? openAgent;
   const { workspaceId, settings, report, notice } = ctx;
   // A failed check names its cause and log in the details; they say why.
   const onError = useCallback(

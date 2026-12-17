@@ -40,7 +40,8 @@ export interface CanvasContext {
   report: Report;
   notice: (message: string, undo?: () => void) => void;
   refresh: () => void;
-  openSettings: (action?: "add" | "automations") => void;
+  openSettings: (action?: "add" | "automations" | { agentId: string }) => void;
+  openChat?: (target: { channelId: string }) => void;
   sharePath?: (path: string) => void;
   openToEditFor?: (path: string) => (() => void) | undefined;
   mountContentEpoch?: number;

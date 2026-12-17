@@ -1288,8 +1288,7 @@ it.each([false, true])(
   },
 );
 
-// Staging creates the island's Collections, so only a first review stages it. Staging refuses an app that calls
-// outside services, so a changed island prepares like any other app.
+// Staging creates the island's Collections, so only a first review stages it; a changed island prepares directly.
 it.each([
   { source: "unchanged", sourceRevision: prepared.sourceRevision, prepares: [], approves: false },
   { source: "changed", sourceRevision: "e".repeat(64), prepares: ["prepareLocal"], approves: true },
@@ -1358,6 +1357,90 @@ it.each([
     }
   },
 );
+
+it("shows declared external calls on a staged review card and waits for verified run host before allowing approval", async () => {
+  let resolveStatus!: (value: { workspaceSynced: boolean }) => void;
+  let rejectStatus!: (error: Error) => void;
+  let call = 0;
+  const cloudStatus = vi.fn(
+    () =>
+      new Promise<{ workspaceSynced: boolean }>((resolve, reject) => {
+        call += 1;
+        resolveStatus = resolve;
+        rejectStatus = reject;
+      }),
+  );
+  vi.stubGlobal("dohcDesktop", { ...api, cloudStatus });
+  api.publishOwnerApp.mockImplementation(async (request) => {
+    if (request.action === "checkLocal")
+      return {
+        kind: "localChecked" as const,
+        appRoot: "trip",
+        review: "unapproved" as const,
+        approval: null,
+        ended: [],
+        staged: {
+          stageId: "11111111-1111-4111-8111-111111111111",
+          appRoot: "trip",
+          reviewDigest: "a".repeat(64),
+          createdAtMs: 1,
+          sourceRevision: "b".repeat(64),
+          sourcePaths: ["trip/index.tsx"],
+          likelySecrets: [],
+          collections: [],
+          capabilities: [],
+          external: [
+            {
+              name: "fetchRate",
+              method: "GET" as const,
+              host: "api.example.com",
+              path: "/v1/rates",
+              query: {},
+              headers: {},
+              body: null,
+              params: {},
+              secret: { name: "FX_API_KEY", header: "Authorization", prefix: "Bearer " },
+              response: { maxBytes: 65536 },
+              access: "owner" as const,
+            },
+          ],
+          externalNetwork: true as const,
+        },
+      };
+    return answer(request);
+  });
+  try {
+    render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" localApproval="tab" />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Review app" }));
+    const card = await screen.findByTestId("staged-app-review-card");
+    const approve = screen.getByTestId("staged-app-approve") as HTMLButtonElement;
+    expect(card.textContent).toContain("api.example.com");
+    expect(card.textContent).toContain("FX_API_KEY");
+    // While cloudStatus is pending, never misrepresent "This computer" or allow approving external calls.
+    expect(card.textContent).toContain("Checking where this workspace runs…");
+    expect(card.textContent).not.toContain("This computer");
+    expect(approve.disabled).toBe(true);
+
+    // A failed cloudStatus check surfaces explicitly with Retry and keeps approval disabled.
+    rejectStatus(new Error("offline"));
+    await waitFor(() =>
+      expect(card.textContent).toContain("Could not check where this workspace runs"),
+    );
+    expect(approve.disabled).toBe(true);
+
+    // Retrying and resolving as synced reveals "Your dohc server" and enables approval.
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(call).toBeGreaterThanOrEqual(2);
+    resolveStatus({ workspaceSynced: true });
+    await waitFor(() => expect(card.textContent).toContain("Your dohc server"));
+    expect(approve.disabled).toBe(false);
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    api.publishOwnerApp.mockImplementation(answer);
+  }
+});
 
 describe("appLinkUrl and Copy app link", () => {
   const pubId = "c".repeat(64);

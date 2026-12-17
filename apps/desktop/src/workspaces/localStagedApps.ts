@@ -283,6 +283,7 @@ function summarizeStage(proposal: StoredStageProposal): StagedAppSummary {
     likelySecrets: proposal.app.likelySecrets,
     collections,
     capabilities: proposal.app.displayCapabilities,
+    ...(proposal.app.candidate.external ? { external: proposal.app.candidate.external } : {}),
     ...(proposal.app.candidate.workSummary ? { workSummary: true } : {}),
     ...(proposal.app.candidate.agent ? { agent: true } : {}),
     ...(proposal.app.candidate.signIn ? { signIn: true } : {}),

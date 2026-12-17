@@ -208,6 +208,7 @@ export const StagedAppSummary = z
     likelySecrets: LikelySecrets,
     collections: z.array(StagedAppCollectionSummary).max(APP_DATASET_MAX_BINDINGS),
     capabilities: z.array(OwnerAppCapability).max(APP_DATASET_MAX_BINDINGS),
+    external: externalOperations,
     workSummary: z.literal(true).optional(),
     agent: z.literal(true).optional(),
     signIn: z.literal(true).optional(),

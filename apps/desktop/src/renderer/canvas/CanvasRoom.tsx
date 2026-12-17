@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ArrowRight, Bot, ChevronDown, MessageCircle, Settings2 } from "lucide-react";
 import { z } from "zod";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
@@ -151,6 +159,51 @@ function initialChoice(settings: CanvasContext["settings"]) {
   return agent.enabled && agent.launch ? agentChoice(agent) : "";
 }
 
+const activeAgentChoices = new Map<string, Set<() => void>>();
+function saveAgentChoice(key: string, value: string, report: Report) {
+  save(key, value, report);
+  for (const listener of activeAgentChoices.get(key) ?? []) listener();
+}
+
+function subscribeAgentChoice(key: string | null, listener: () => void) {
+  if (!key) return () => {};
+  const listeners = activeAgentChoices.get(key) ?? new Set();
+  listeners.add(listener);
+  activeAgentChoices.set(key, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) activeAgentChoices.delete(key);
+  };
+}
+
+function resolveChoiceAgentId(
+  choice: string,
+  settings: CanvasContext["settings"],
+): string | undefined {
+  if (!choice || choice === awaitingSetup || !settings) return undefined;
+  return listAgents(settings.settings).find(
+    (agent) => agentChoice(agent) === choice || agent.id === choice,
+  )?.id;
+}
+
+/** Selected local agent id for this canvas's private Room, or undefined when none is chosen or shared. */
+export function useRoomAgentId(
+  workspaceId: string,
+  channel: CanvasContext["channel"] | undefined,
+  settings: CanvasContext["settings"] | undefined,
+): string | undefined {
+  const key =
+    channel && channel.fileLinks?.kind !== "shared"
+      ? roomScope(workspaceId, channel) + ":agent"
+      : null;
+  const choice = useSyncExternalStore(
+    useCallback((listener) => subscribeAgentChoice(key, listener), [key]),
+    () => (key ? read(key) : ""),
+    () => "",
+  );
+  return useMemo(() => resolveChoiceAgentId(choice, settings ?? null), [choice, settings]);
+}
+
 export function initializeRoomAgent(
   workspaceId: string,
   channel: CanvasContext["channel"],
@@ -163,7 +216,7 @@ export function initializeRoomAgent(
   const stored = read(key);
   if (when === "creating" ? stored !== "" : stored !== awaitingSetup) return;
   const next = initialChoice(settings);
-  if (next !== stored) save(key, next, report);
+  if (next !== stored) saveAgentChoice(key, next, report);
 }
 
 function RoomAgent(props: {
@@ -279,7 +332,7 @@ function Room({
   const choose = useCallback(
     (value: string) => {
       setChoice(value);
-      save(scope + ":agent", value, report);
+      saveAgentChoice(scope + ":agent", value, report);
     },
     [scope, report],
   );

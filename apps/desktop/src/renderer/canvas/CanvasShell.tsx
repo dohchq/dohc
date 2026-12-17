@@ -145,7 +145,9 @@ import { beside, viewport, world } from "./stageGeometry";
 import { takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
-type CanvasActions = Required<Pick<CanvasContext, "open" | "openSettings" | "changeView">>;
+type CanvasActions = Required<
+  Pick<CanvasContext, "open" | "openSettings" | "openChat" | "changeView">
+>;
 
 type CanvasActivation = {
   id: number;
@@ -561,6 +563,7 @@ function Desk({
   const [deliveryProblem, setDeliveryProblem] = useState(false);
   const deliveryRetryRef = useRef<(() => Promise<void>) | null>(null);
   const [syncedPublishRoot, setSyncedPublishRoot] = useState<string | null>(null);
+  const [appAccessRoot, setAppAccessRoot] = useState<string | null>(null);
   const [file, setFile] = useState("");
   // The unavailable widget the Library is choosing a new source for.
   const [relink, setRelink] = useState<{ canvas: string; card: string } | null>(null);
@@ -569,6 +572,7 @@ function Desk({
     thread?: string;
     messageId?: string;
   } | null>(null);
+  const [agentFocus, setAgentFocus] = useState<{ agentId: string } | null>(null);
   const [roomFocus, setRoomFocus] = useState<{
     canvasId: string;
     threadId?: string;
@@ -824,6 +828,7 @@ function Desk({
     setQuick(undefined);
     setPublishRoot(undefined);
     setSyncedPublishRoot(null);
+    setAppAccessRoot(null);
     backToSettings();
     setRecordsFor(undefined);
     setSheet(null);
@@ -834,6 +839,7 @@ function Desk({
     setFile("");
     setEarlierTarget(null);
     setRelink(null);
+    setAgentFocus(null);
   }
   function openFolder(next: WorkspaceSummary | null) {
     if (!next || !live.current) return;
@@ -1287,10 +1293,16 @@ function Desk({
       openSettings: (action) => {
         if (action === "automations") {
           openSettingsSection(action);
+        } else if (action === "add") {
+          show("add-agent");
+        } else if (action && typeof action === "object") {
+          show("agents");
+          setAgentFocus({ agentId: action.agentId });
         } else {
-          show(action === "add" ? "add-agent" : "agents");
+          show("agents");
         }
       },
+      openChat: (target) => openChatTarget(target),
       changeView: (key, view) => edit(canvas, (v) => changeView(v, key, view)),
     };
     let actions = actionsFor.current.get(canvas);
@@ -1299,6 +1311,7 @@ function Desk({
       const stable: CanvasActions = {
         open: (...args) => call().open(...args),
         openSettings: (action) => call().openSettings(action),
+        openChat: (target) => call().openChat(target),
         changeView: (key, view) => call().changeView(key, view),
       };
       actionsFor.current.set(canvas, (actions = { latest, stable }));
@@ -1746,6 +1759,10 @@ function Desk({
               }
               onExpand={(key) => setExpanded((old) => (old === key ? null : key))}
               onRemove={remove}
+              onAppAccess={(appRoot) => {
+                close();
+                setAppAccessRoot(appRoot);
+              }}
               onPublish={showPublish}
               onShowRecords={(key) => {
                 show("records");
@@ -2438,9 +2455,11 @@ function Desk({
                 ))}
               {showingAgents && ctx && (
                 <CanvasAgents
+                  key={sheet === "add-agent" ? "add" : "agents"}
                   ctx={ctx}
                   name={workspaceName(workspace)}
                   onCancelAdd={sheet === "add-agent" ? close : undefined}
+                  openAgent={agentFocus ?? undefined}
                 />
               )}
               {section === "automations" && (
@@ -2517,6 +2536,19 @@ function Desk({
                 </button>
               </footer>
             </Panel>
+          )}
+          {appAccessRoot && (
+            <OwnerAppReviewDialog
+              workspaceId={workspaceId}
+              appRoot={appAccessRoot}
+              title={basenameOf(appAccessRoot)}
+              localApproval="tab"
+              reportError={report}
+              onCollectionsChange={refresh}
+              visible
+              onClose={() => setAppAccessRoot(null)}
+              onReopen={() => setAppAccessRoot(appAccessRoot)}
+            />
           )}
           {syncedPublishRoot && (
             <OwnerAppReviewDialog

@@ -290,9 +290,9 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
   })) as { url: string };
   expect(opened).toMatchObject({ liveReload: true, visitors: true });
   const actions = f.launches[0]!.actions;
-  expect(actions.beginAskAgent).toBeUndefined();
-  expect(actions.workSummary).toBeUndefined();
-  expect(actions.beginOpenAccess).toBeUndefined();
+  expect(actions.workSummary).toBe(true);
+  expect(typeof actions.beginOpenAccess).toBe("function");
+  expect(typeof actions.beginAskAgent).toBe("function");
   const guest = Object.assign(new EventEmitter(), {
     id: nextId++,
     hostWebContents: f.owner,
@@ -330,6 +330,8 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
   expect(event.preventDefault).toHaveBeenCalledOnce();
   expect(actions.beginOpenCollection!()).toBeUndefined();
   expect(actions.beginOpenFile!()).toBeUndefined();
+  expect(actions.beginOpenAccess!()).toBeUndefined();
+  expect(actions.beginAskAgent!()).toBeUndefined();
   const route = { kind: "canvas-input", viewId: "one", placementId: "photo" };
   expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
     ...route,
@@ -435,10 +437,19 @@ it("offers no Collection open to an app pinned in the side panel", async () => {
   ]);
 });
 
-it("offers the work summary and open access only to a Main app in an editor tab", async () => {
+it("offers the work summary and open access only to a Main app in an editor tab or canvas placement", async () => {
   const f = fixture();
   await f.open("side");
   await f.open("tab", true);
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "canvas",
+    canvasPlacementId: "card-1",
+    inEditorTab: false,
+    colorScheme: "dark",
+  });
   f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
   await f.invoke({
     action: "open",
@@ -449,13 +460,112 @@ it("offers the work summary and open access only to a Main app in an editor tab"
     versionId: "feature",
     inEditorTab: true,
   });
+  f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "feature-canvas",
+    canvasPlacementId: "card-2",
+    colorScheme: "dark",
+    versionId: "feature",
+    inEditorTab: false,
+  });
   expect(
     f.launches.map(({ actions }) => [actions.workSummary, typeof actions.beginOpenAccess]),
   ).toEqual([
     [undefined, "undefined"],
     [true, "function"],
+    [true, "function"],
+    [undefined, "undefined"],
     [undefined, "undefined"],
   ]);
+});
+
+it("forwards and live-updates the canvas Room agentId on canvas app asks", async () => {
+  const askAgent = vi.fn(async () => ({ kind: "sent" as const, channelId: "dm-claude" }));
+  const f = fixture({ askAgent });
+  f.activePublication.mockResolvedValueOnce({
+    publicationId: "approved",
+    versionId: "main",
+    agent: true,
+  });
+  Object.assign(f.window, { getContentBounds: () => ({ x: 0, y: 0 }) });
+  Object.assign(f.owner, { getZoomFactor: () => 1 });
+  const opened = (await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "canvas-ask",
+    canvasPlacementId: "card-1",
+    agentId: "claude",
+    inEditorTab: false,
+    colorScheme: "dark",
+  })) as { url: string };
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    isFocused: () => true,
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
+    debugger: fakeDebugger(),
+  });
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
+  app.emit("web-contents-created", {}, guest);
+  const actions = f.launches[0]!.actions;
+
+  guest.emit(
+    "before-mouse-event",
+    { preventDefault: vi.fn() },
+    { type: "mouseDown", button: "left" },
+  );
+  expect(await actions.beginAskAgent!()?.("Hello")).toBe("sent");
+  expect(askAgent).toHaveBeenLastCalledWith(
+    { workspaceId: "w" },
+    { appRoot: "app", text: "Hello", agentId: "claude" },
+  );
+
+  // Live-updating the canvas Room agent takes effect without reopening the view.
+  expect(
+    await f.invoke({
+      action: "agent",
+      workspaceId: "w",
+      viewId: "canvas-ask",
+      agentId: "codex",
+    }),
+  ).toEqual({ kind: "agent", viewId: "canvas-ask" });
+  guest.emit(
+    "before-mouse-event",
+    { preventDefault: vi.fn() },
+    { type: "mouseDown", button: "left" },
+  );
+  expect(await actions.beginAskAgent!()?.("Second")).toBe("sent");
+  expect(askAgent).toHaveBeenLastCalledWith(
+    { workspaceId: "w" },
+    { appRoot: "app", text: "Second", agentId: "codex" },
+  );
+
+  // Clearing the Room agent reverts to default agent selection.
+  await f.invoke({
+    action: "agent",
+    workspaceId: "w",
+    viewId: "canvas-ask",
+    agentId: null,
+  });
+  guest.emit(
+    "before-mouse-event",
+    { preventDefault: vi.fn() },
+    { type: "mouseDown", button: "left" },
+  );
+  expect(await actions.beginAskAgent!()?.("Third")).toBe("sent");
+  expect(askAgent).toHaveBeenLastCalledWith(
+    { workspaceId: "w" },
+    { appRoot: "app", text: "Third" },
+  );
 });
 
 it("runs a sign-in app as a link's visitor only in the owner's tab where live reload runs, with none of the owner's actions", async () => {

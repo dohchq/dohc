@@ -555,7 +555,7 @@ describe("local document Collection apps", () => {
     expect(reopened.apps.list("trip", "main")[0]).toMatchObject({ active: true });
   });
 
-  it("keeps the work summary off until it is switched on, through a source change, and ends it with the approval", async () => {
+  it("turns the work summary on at approval, preserves explicit off across updates, and ends it with the approval", async () => {
     const f = await fixture();
     // A committed approval stays approved when its work mark can't be stored.
     const markApp = vi.spyOn(f.host.workSummary, "markApp").mockImplementationOnce(() => {
@@ -570,9 +570,6 @@ describe("local document Collection apps", () => {
     expect(prepared.candidate.workSummary).toBe(true);
     const app = await f.host.apps.activate(prepared, signal());
     const active = () => f.host.apps.list("trip", "main").find((value) => value.active);
-    expect(active()?.workSummary).toEqual({ on: false });
-    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)).toBeNull();
-    f.host.apps.setWorkSummary("trip", true);
     expect(active()?.workSummary).toEqual({ on: true });
     // A read admitted before a count records can't mark the new arrival seen with a cursor past it.
     const waiting = f.host.apps.workSummary?.(app.publicationId, app.authorityRevision);
@@ -593,13 +590,21 @@ describe("local document Collection apps", () => {
     expect(() => f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)).toThrow(
       /approval changed/,
     );
-    let ended = await f.host.apps.withdraw(next.publicationId, next.authorityRevision);
+    // Explicitly turning work summary off persists across a subsequent update that keeps the key.
+    f.host.apps.setWorkSummary("trip", false);
+    expect(active()?.workSummary).toEqual({ on: false });
+    expect(f.host.apps.workSummary?.(next.publicationId, next.authorityRevision)).toBeNull();
+    f.sources.set("trip/main.ts", "document.body.textContent = 'Trip, stayed off';");
+    const stayedOff = await f.host.apps.activate(await f.unconnectedApp(true), signal());
+    expect(active()?.workSummary).toEqual({ on: false });
+    let ended = await f.host.apps.withdraw(stayedOff.publicationId, stayedOff.authorityRevision);
     if (ended.kind !== "withdrawn")
-      ended = await f.host.apps.withdraw(next.publicationId, ended.authorityRevision);
+      ended = await f.host.apps.withdraw(stayedOff.publicationId, ended.authorityRevision);
     expect(f.host.workSummary.isOn("trip")).toBe(false);
+    // A fresh approval after withdrawal turns work summary back on.
     const again = await f.host.apps.activate(await f.unconnectedApp(true), signal());
     expect(active()?.publicationId).toBe(again.publicationId);
-    expect(active()?.workSummary).toEqual({ on: false });
+    expect(active()?.workSummary).toEqual({ on: true });
   });
 
   it("runs an app that reaches no workspace data on this device, refusing its every data request", async () => {

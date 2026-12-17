@@ -1,11 +1,13 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { compileClosedApp } from "./closedAppCompiler";
+import type { LocalAppExternal } from "./localAppExternal";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
-import { createLocalStagedApps } from "./localStagedApps";
+import { createLocalStagedApps, previewStagedApp } from "./localStagedApps";
+import { createDryRunAppHost } from "./appFrontendVerifier";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -50,6 +52,7 @@ async function openFixture(overrides?: {
   onAfterApproveMigration?: (datasetId: string) => void | Promise<void>;
   onEnterExclusiveDatasets?: () => void;
   onTryApprovedArtifacts?: (datasetId: string) => void;
+  external?: LocalAppExternal;
 }) {
   const workspaceRoot =
     overrides?.workspaceRoot ?? (await mkdtemp(join(tmpdir(), "dohc-staged-apps-")));
@@ -64,6 +67,7 @@ async function openFixture(overrides?: {
     capacityBytes: 4 * 1024 * 1024,
     compile: compileFixture,
     holder: unguardedCollections,
+    ...(overrides?.external ? { external: overrides.external } : {}),
   });
   hosts.push(host);
   const staged = createLocalStagedApps({
@@ -463,5 +467,110 @@ const key = "${token}";
     expect(summary.likelySecrets).toEqual(expected);
     expect((await staged.list("personal-control-tower"))[0]?.likelySecrets).toEqual(expected);
     expect(JSON.stringify(summary)).not.toContain(token);
+  }, 60_000);
+
+  it("stages an external app for window-only approval and previews it without external access", async () => {
+    const externalCall = vi.fn(async () => ({ status: 200, data: { rate: 1 } }));
+    const { workspaceRoot, host, staged } = await openFixture({
+      external: { unavailable: () => null, call: externalCall },
+    });
+    const files = await loadControlTowerFiles();
+    const manifest = JSON.parse(files.get("personal-control-tower/app.publish.json")!) as Record<
+      string,
+      unknown
+    >;
+    manifest.external = {
+      fetchRate: {
+        method: "GET",
+        url: "https://api.example.com/v1/rates",
+        secret: { name: "FX_API_KEY", header: "Authorization", prefix: "Bearer " },
+      },
+    };
+    files.set("personal-control-tower/app.publish.json", JSON.stringify(manifest, null, 2));
+    const signal = new AbortController().signal;
+
+    const summary = await staged.stage({
+      appRoot: "personal-control-tower",
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(files),
+      signal,
+    });
+    expect(summary.external).toEqual([
+      expect.objectContaining({
+        name: "fetchRate",
+        method: "GET",
+        host: "api.example.com",
+      }),
+    ]);
+
+    // CLI/MCP cannot approve an external staged app; only the desktop window can.
+    await expect(
+      staged.approve({
+        stageId: summary.stageId,
+        reviewDigest: summary.reviewDigest,
+        fromWindow: false,
+        signal,
+      }),
+    ).rejects.toThrow(/Approve it in the dohc window/i);
+    expect(host.list().datasets).toHaveLength(0);
+
+    // Staged preview runs on a dry-run host that exposes no external executor or workspace secrets.
+    const preview = await previewStagedApp({
+      workspaceId: "w",
+      workspaceRoot,
+      stageId: summary.stageId,
+      reviewDigest: summary.reviewDigest,
+      approvedArtifacts: async (datasetId) => host.approvedArtifacts(datasetId),
+      withAdapter: async (work) => work(sourceCaptureAdapter(files)),
+      assertCurrent() {},
+      signal,
+    });
+    expect(preview.candidate.external).toHaveLength(1);
+    const dryRun = await createDryRunAppHost({
+      candidate: preview.candidate,
+      files: preview.files,
+      resolvedDatasets: preview.resolvedDatasets,
+      collectionSchemaText: preview.collectionSchemaText,
+      datasetRuntime: {},
+      compileDataset: compileFixture,
+      assertCurrent() {},
+      signal,
+    });
+    try {
+      const url = await dryRun.host.launch(dryRun.publicationId, signal);
+      const parsed = new URL(url);
+      const sessionRes = await fetch(`${parsed.origin}/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: parsed.origin },
+        body: JSON.stringify({ handoff: parsed.hash.slice(1) }),
+      });
+      expect(sessionRes.status).toBe(200);
+      const { proof } = (await sessionRes.json()) as { proof: string };
+      const extRes = await fetch(`${parsed.origin}/backend`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: parsed.origin,
+          "x-dohc-app-proof": proof,
+        },
+        body: JSON.stringify({ id: "ext-1", op: "backend.external", operation: "fetchRate" }),
+      });
+      expect(extRes.status).toBeGreaterThanOrEqual(400);
+      expect(externalCall).not.toHaveBeenCalled();
+    } finally {
+      await dryRun.close();
+    }
+
+    // Window approval succeeds, activating the Collections and the external app.
+    const approved = await staged.approve({
+      stageId: summary.stageId,
+      reviewDigest: summary.reviewDigest,
+      fromWindow: true,
+      signal,
+    });
+    expect(approved.publicationId).toMatch(/^[a-f0-9]{64}$/);
+    expect(await staged.list("personal-control-tower")).toEqual([]);
+    const active = host.apps.list("personal-control-tower", "main").find((row) => row.active);
+    expect(active?.external).toHaveLength(1);
   }, 60_000);
 });

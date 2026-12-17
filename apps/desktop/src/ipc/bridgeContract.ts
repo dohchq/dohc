@@ -4001,8 +4001,10 @@ export const AppViewRequest = z.discriminatedUnion("action", [
       colorScheme: z.enum(["light", "dark"]),
       // The app shows in an editor tab, so the window can open a Collection beside it.
       inEditorTab: z.boolean().optional(),
-      // Routes native pointer input only. A placement grants no app actions.
+      // Routes native pointer input and identifies a canvas widget placement.
       canvasPlacementId: AppViewId.optional(),
+      // Optional preferred local agent (e.g. the canvas Room's selected agent) for approved agent: true presses.
+      agentId: z.string().min(1).max(200).optional(),
       // Runs the app as its share link's visitor would, where `visitors` allowed it. Absent: as the owner.
       visitor: AppViewVisitor.optional(),
     })
@@ -4010,6 +4012,11 @@ export const AppViewRequest = z.discriminatedUnion("action", [
   z.object({ ...AppViewTarget, action: z.literal("close") }).strict(),
   // Only the window turns it on: no CLI or MCP route reaches this channel.
   z.strictObject({ ...AppViewTarget, action: z.literal("liveReload"), on: z.boolean() }),
+  z.strictObject({
+    ...AppViewTarget,
+    action: z.literal("agent"),
+    agentId: z.string().min(1).max(200).nullable(),
+  }),
   z
     .object({
       action: z.literal("colorScheme"),
@@ -4035,6 +4042,7 @@ export const AppViewResult = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("closed"), viewId: AppViewId }).strict(),
   z.object({ kind: z.literal("colorScheme") }).strict(),
   z.strictObject({ kind: z.literal("liveReload"), viewId: AppViewId, on: z.boolean() }),
+  z.strictObject({ kind: z.literal("agent"), viewId: AppViewId }),
 ]);
 export type AppViewResult = z.infer<typeof AppViewResult>;
 const AppPreviewTitle = z

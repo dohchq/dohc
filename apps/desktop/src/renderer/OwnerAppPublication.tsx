@@ -711,8 +711,18 @@ function PublicationDialog(
   const previewId = useRef<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
   // Links and publications need this workspace synced; approval for this device does not. A failed check counts as
-  // synced, so the link loaders still report their own errors.
-  const [synced, setSynced] = useState<boolean | null>(null);
+  // synced for link loaders so they report their own errors, while external-call cards distinguish pending/failed host checks.
+  const [cloudHost, setCloudHost] = useState<"pending" | "local" | "server" | "failed">("pending");
+  const [cloudHostReload, setCloudHostReload] = useState(0);
+  const synced = cloudHost === "pending" ? null : cloudHost !== "local";
+  const externalRunHost =
+    cloudHost === "server"
+      ? true
+      : cloudHost === "local"
+        ? false
+        : cloudHost === "pending"
+          ? ("checking" as const)
+          : ("failed" as const);
   const membersPrepared = useRef(!props.forMembers);
   const alive = useRef(true);
   const request = useRef(0);
@@ -957,16 +967,17 @@ function PublicationDialog(
 
   useEffect(() => {
     let current = true;
+    setCloudHost("pending");
     void (async () => {
       const status = await api.cloudStatus({ workspaceId: props.workspaceId });
-      if (current) setSynced(status.workspaceSynced !== false);
+      if (current) setCloudHost(status.workspaceSynced !== false ? "server" : "local");
     })().catch(() => {
-      if (current) setSynced(true);
+      if (current) setCloudHost("failed");
     });
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId]);
+  }, [api, props.workspaceId, cloudHostReload]);
 
   const [phones, setPhones] = useState<Phones>(null);
   const [phonesReload, setPhonesReload] = useState(0);
@@ -2215,6 +2226,9 @@ function PublicationDialog(
               <AppAccessSummary
                 capabilities={staged.capabilities}
                 approved={approval ? approvedCapabilities(approval) : null}
+                external={staged.external ?? null}
+                approvedExternal={approval?.external ?? null}
+                onServer={externalRunHost}
                 workSummary={!!staged.workSummary}
                 approvedWorkSummary={approval ? !!approval.workSummary : null}
                 workSummarySwitch={workSummarySwitch}
@@ -2225,6 +2239,22 @@ function PublicationDialog(
                 failed={false}
                 onRetry={() => setLocalReload((value) => value + 1)}
               />
+              {staged.external?.length && cloudHost === "failed" ? (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-danger"
+                >
+                  <span>
+                    Could not verify whether this workspace runs on this computer or your server.
+                  </span>
+                  <SecondaryButton
+                    size="row"
+                    onClick={() => setCloudHostReload((value) => value + 1)}
+                  >
+                    Try again
+                  </SecondaryButton>
+                </div>
+              ) : null}
               {status}
               <div className="sticky -bottom-6 -mx-6 -mb-6 flex flex-col gap-2 border-t border-line bg-panel px-6 py-4">
                 {approveFailed !== null ? (
@@ -2263,7 +2293,12 @@ function PublicationDialog(
                   <PrimaryButton
                     data-testid="staged-app-approve"
                     aria-busy={busy === "approve"}
-                    disabled={!!busy || responsesBusy}
+                    disabled={
+                      !!busy ||
+                      responsesBusy ||
+                      (!!staged.external?.length &&
+                        (cloudHost === "pending" || cloudHost === "failed"))
+                    }
                     onClick={() => void approveStaged(staged)}
                   >
                     {busy === "approve" ? "Approving…" : "Approve and open"}
@@ -2368,7 +2403,7 @@ function PublicationDialog(
                     approved={changed && approval ? approvedCapabilities(approval) : null}
                     external={boxExternal}
                     approvedExternal={changed && approval ? (approval.external ?? null) : null}
-                    onServer={synced === true}
+                    onServer={externalRunHost}
                     workSummary={boxWorkSummary}
                     approvedWorkSummary={changed && approval ? !!approval.workSummary : null}
                     workSummarySwitch={workSummarySwitch}
@@ -2641,7 +2676,7 @@ function PublicationDialog(
                 approved={approval ? approvedCapabilities(approval) : null}
                 external={prepared.external ?? null}
                 approvedExternal={approval?.external ?? null}
-                onServer={synced === true}
+                onServer={externalRunHost}
                 workSummary={!!prepared.workSummary}
                 approvedWorkSummary={approval ? !!approval.workSummary : null}
                 agent={!!prepared.agent}

@@ -12,6 +12,7 @@ import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import type { ClosedAppBuild } from "./closedAppCompiler";
 import {
   carryWorkSummary,
+  enableWorkSummary,
   ensureWorkSummarySchema,
   type WorkSummaryStore,
 } from "./workSummaryStore";
@@ -580,8 +581,13 @@ export function createLocalAppStore(options: {
             true,
           );
           if (outgoing && outgoingFiles) archiveToHistory(outgoing, outgoingFiles);
-          if (currentRoot && candidate.workSummary && outgoing?.candidate.workSummary)
-            carryWorkSummary(db, candidate.appRoot, currentRoot.revision, authorityRevision);
+          if (candidate.workSummary && candidate.versionId === "main") {
+            if (currentRoot && outgoing?.candidate.workSummary) {
+              carryWorkSummary(db, candidate.appRoot, currentRoot.revision, authorityRevision);
+            } else {
+              enableWorkSummary(db, candidate.appRoot, authorityRevision, Date.now());
+            }
+          }
         }),
       );
       row(input.publicationId, authorityRevision);

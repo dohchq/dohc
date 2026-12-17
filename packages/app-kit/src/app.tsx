@@ -144,17 +144,19 @@ export interface AppClient {
   notice?(notice: AppNotice): Promise<boolean>;
   openCollection(options: OpenCollectionOptions): Promise<boolean>;
   /**
-   * The owner's finished work after `after`, once they turn on Work summary in the app's review
-   * card. Passing an arrival's id marks it and everything before it seen.
+   * The owner's finished work after `after`, enabled once they approve the app on Main (and
+   * toggleable anytime in App access / Review). Passing an arrival's id marks it and everything
+   * before it seen.
    */
   workSummary?(options: { after: number }): Promise<WorkSummary>;
   /** Opens the app's review card at its Work summary switch. Needs a click in the app. */
   openAccess?(): Promise<boolean>;
   /**
-   * Sends the owner's agent `text` in their chat with it, on a press in the app. Without text it
-   * sends nothing: "ready" when an agent can take a message, or "setup" after opening Agents in
-   * Settings. "busy" while a message is sending or within 10 s of the last one. Needs `"agent": true`
-   * in app.publish.json, a click, Enter, or Space in the app, and the app open in a tab.
+   * Sends the owner's agent `text` in their private chat with it, on a press in the app. Without
+   * text it sends nothing: "ready" when an agent can take a message, or "setup" after opening
+   * Agents in Settings. "busy" while a message is sending or within 10 s of the last one. Needs
+   * `"agent": true` in app.publish.json, a click, Enter, or Space in the app, and the app open on
+   * Main in an editor tab or canvas widget.
    */
   askAgent?(input?: { text?: string }): Promise<AskAgentResult>;
   /** Opens a file from the app's own folder beside the app. Needs a click in the app. */

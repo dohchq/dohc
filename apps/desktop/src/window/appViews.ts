@@ -239,6 +239,7 @@ interface Entry {
   appRoot: string;
   viewId: string;
   canvasPlacementId?: string;
+  agentId?: string;
   publicationId: string;
   partition: string;
   colorScheme: ColorScheme;
@@ -380,7 +381,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   } | null>;
   askAgent?(
     workspace: Workspace,
-    request: { appRoot: string; text: string | undefined },
+    request: { appRoot: string; text: string | undefined; agentId?: string },
   ): Promise<AppAskAgentAnswer>;
   /** Whether the workspace path is a file inside the app's folder, symlinks resolved. */
   appFile?(workspace: Workspace, appRoot: string, path: string): Promise<boolean>;
@@ -997,6 +998,12 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       }
       return { kind: "liveReload", viewId: input.viewId, on: input.on };
     }
+    if (input.action === "agent") {
+      const entry = entries.get(input.viewId);
+      if (entry && !entry.closed && entry.workspaceId === input.workspaceId)
+        entry.agentId = input.agentId ?? undefined;
+      return { kind: "agent", viewId: input.viewId };
+    }
     const key = `${event.sender.id}:${input.viewId}`;
     let pending!: Promise<AppViewResult>;
     const execute = async (): Promise<AppViewResult> => {
@@ -1057,6 +1064,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         appRoot: input.appRoot,
         viewId: input.viewId,
         canvasPlacementId: input.canvasPlacementId,
+        agentId: input.agentId,
         publicationId: "",
         partition: "",
         colorScheme: input.colorScheme,
@@ -1144,6 +1152,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           ...(main &&
             (entry.editorTab || entry.canvasPlacementId) &&
             !visitor && {
+              workSummary: true,
               beginOpenCollection: () => {
                 if (!focusedPress()) return;
                 const press = entry.lastPress;
@@ -1167,10 +1176,6 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
                   return true;
                 };
               },
-            }),
-          ...(entry.editorTab &&
-            !visitor && {
-              workSummary: true,
               beginOpenAccess: () =>
                 focusedPress()
                   ? () => {
@@ -1188,6 +1193,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
                       const answer = await dependencies.askAgent!(workspace, {
                         appRoot: input.appRoot,
                         text,
+                        ...(entry.agentId ? { agentId: entry.agentId } : {}),
                       });
                       if (answer.kind === "setup")
                         emit(entry, {
