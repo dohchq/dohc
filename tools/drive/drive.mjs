@@ -232,8 +232,30 @@ function checkSettings(options, settings, release, config) {
     errors.push(
       "Drive keeps accounts in Neon. Set DOHC_POSTGRES_HOST and the other external database settings.",
     );
-  if (config.parseSignUpEmails(settings.DOHC_SIGN_UP_EMAILS).length === 0)
-    errors.push("Drive keeps sign-up private. List the approved addresses in DOHC_SIGN_UP_EMAILS.");
+  const openSignUp = settings.DOHC_DRIVE_OPEN_SIGN_UP === "1";
+  const signUpEmails = config.parseSignUpEmails(settings.DOHC_SIGN_UP_EMAILS);
+  if (!openSignUp && signUpEmails.length === 0) {
+    errors.push(
+      "Drive keeps sign-up private. List the approved addresses in DOHC_SIGN_UP_EMAILS, or set DOHC_DRIVE_OPEN_SIGN_UP=1 with account limits to open registration.",
+    );
+  }
+  if (openSignUp) {
+    if (signUpEmails.length > 0) {
+      errors.push(
+        "DOHC_DRIVE_OPEN_SIGN_UP=1 cannot be combined with DOHC_SIGN_UP_EMAILS. Clear DOHC_SIGN_UP_EMAILS to open registration, or unset DOHC_DRIVE_OPEN_SIGN_UP.",
+      );
+    }
+    const missingLimits = [
+      "DOHC_RELAY_ACCOUNT_QUOTA_BYTES",
+      "DOHC_RELAY_ACCOUNT_MAX_WORKSPACES",
+      "DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS",
+    ].filter((name) => !settings[name]);
+    if (missingLimits.length > 0) {
+      errors.push(
+        `DOHC_DRIVE_OPEN_SIGN_UP=1 requires account limits. Set ${missingLimits.join(", ")}.`,
+      );
+    }
+  }
   if (!settings.DOHC_SNAPSHOT_S3_BUCKET || !settings.DOHC_SNAPSHOT_HEARTBEAT_URL) {
     errors.push(
       "Drive takes hourly snapshots. Set the DOHC_SNAPSHOT_S3_ values and DOHC_SNAPSHOT_HEARTBEAT_URL.",

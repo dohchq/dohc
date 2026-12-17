@@ -640,3 +640,48 @@ test("disk-watch reports a failure when the volume reaches the limit, or is not 
     [`${diskUrl}/fail`],
   );
 });
+
+test("DOHC_DRIVE_OPEN_SIGN_UP=1 opens registration only when sign-up allowlist is empty and all account limits are set", async () => {
+  const closed = driveHost({ settings: { ...baseSettings(), DOHC_SIGN_UP_EMAILS: "" } });
+  await assert.rejects(runDrive(options("check"), closed.host), /DOHC_SIGN_UP_EMAILS/);
+
+  const ambiguous = driveHost({
+    settings: {
+      ...baseSettings(),
+      DOHC_DRIVE_OPEN_SIGN_UP: "1",
+      DOHC_RELAY_ACCOUNT_QUOTA_BYTES: "2147483648",
+      DOHC_RELAY_ACCOUNT_MAX_WORKSPACES: "3",
+      DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS: "3",
+    },
+  });
+  await assert.rejects(
+    runDrive(options("check"), ambiguous.host),
+    /cannot be combined with DOHC_SIGN_UP_EMAILS/,
+  );
+
+  const missingLimits = driveHost({
+    settings: {
+      ...baseSettings(),
+      DOHC_SIGN_UP_EMAILS: "",
+      DOHC_DRIVE_OPEN_SIGN_UP: "1",
+      DOHC_RELAY_ACCOUNT_QUOTA_BYTES: "2147483648",
+    },
+  });
+  await assert.rejects(
+    runDrive(options("check"), missingLimits.host),
+    /DOHC_RELAY_ACCOUNT_MAX_WORKSPACES, DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS/,
+  );
+
+  const open = driveHost({
+    settings: {
+      ...baseSettings(),
+      DOHC_SIGN_UP_EMAILS: "",
+      DOHC_DRIVE_OPEN_SIGN_UP: "1",
+      DOHC_RELAY_ACCOUNT_QUOTA_BYTES: "2147483648",
+      DOHC_RELAY_ACCOUNT_MAX_WORKSPACES: "3",
+      DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS: "3",
+    },
+  });
+  await runDrive(options("check"), open.host);
+  assert.ok(releaseCall(open.calls));
+});
