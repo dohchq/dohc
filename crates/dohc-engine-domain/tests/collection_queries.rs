@@ -366,7 +366,16 @@ fn shared_view_cases_search_as_written() {
     let refused = store.read_with(|conn| {
         query_collection_records(conn, WORKSPACE_ID, &fixture.collection_path, &too_long)
     });
-    assert!(refused.is_err(), "a search over 200 characters is refused");
+    assert!(
+        matches!(
+            refused,
+            Err(DomainError::InvalidInput {
+                reason: "collection query search is longer than 200 characters"
+            })
+        ),
+        "a search over 200 characters is refused with its limit: {:?}",
+        refused.as_ref().err()
+    );
 }
 
 #[test]

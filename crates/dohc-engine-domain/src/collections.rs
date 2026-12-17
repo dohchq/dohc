@@ -6355,7 +6355,7 @@ pub fn query_collection_records(
         .is_some_and(|search| search.chars().count() > MAX_COLLECTION_QUERY_SEARCH_CHARS)
     {
         return Err(crate::DomainError::InvalidInput {
-            reason: "collection query search is too long",
+            reason: "collection query search is longer than 200 characters",
         });
     }
     let search = query
