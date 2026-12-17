@@ -16,10 +16,11 @@ import {
   type ResolveActor,
   type StoredAccountSession,
 } from "@dohc/workspace-auth/session";
-import { canvasFolder, Layout, marker } from "@dohc/workspace-contracts/canvas";
+import { canvasFolder, KnownCard, Layout, marker } from "@dohc/workspace-contracts/canvas";
 import { ChatsLiveAdapter, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { documentEditUpdate } from "@dohc/ydoc-projection";
 
+import { fileWriteOperations } from "../../../apps/mobile/src/server/fileWrites";
 import { canvasCreation } from "../../../apps/mobile/src/canvas/connected/create";
 import { connectedCanvases } from "../../../apps/mobile/src/canvas/connected/model";
 import { createServerClient } from "../../../apps/mobile/src/server/client";
@@ -723,20 +724,132 @@ describe.skipIf(engine.missing)(
           });
           for (let more = true; more;) more = (await relay.push()).hasMore;
         };
-        await writeLayout(JSON.stringify({ ...layout, title: "Revised" }));
+        const before = KnownCard.parse(layout.cards[0]);
+        const other = {
+          ...before,
+          id: randomUUID(),
+          reference: "future",
+          extra: { color: "green" },
+        };
+        await writeLayout(JSON.stringify({ ...layout, title: "Revised", cards: [before, other] }));
         expect(await create()).toEqual(first);
         await model.refresh();
         expect(model.snapshot().canvases).toMatchObject([
           { id: requestId, status: "ready", layout: { title: "Revised" } },
         ]);
+        const moves = {
+          requestId: randomUUID(),
+          id: layout.id,
+          roomId: layout.roomId!,
+          channelName: layout.channelName,
+          objectId: first.objectId,
+          changes: [{ before, to: { x: 330, y: -240 } }],
+        };
+        const arrange = (args: Record<string, unknown>) => stack.phoneOp("arrangeCanvas", args);
+        const stale = { ok: false, refusal: "stale-object" };
+        expect((await stack.requestOp("arrangeCanvas", moves, "other")).status).toBe(404);
+        const visible = (showOnPhone: boolean) =>
+          stack.storage.setShowOnPhone({ workspaceId, userId: OWNER, showOnPhone });
+        visible(false);
+        expect((await stack.requestOp("arrangeCanvas", moves)).status).toBe(404);
+        visible(true);
+        for (const invalid of [
+          { roomId: "different" },
+          { objectId: "different" },
+          { channelName: "different" },
+        ])
+          expect(await arrange({ ...moves, ...invalid })).toMatchObject(stale);
+        const phone = fileWriteOperations(client, WORKSPACE);
+        expect(await phone.arrangeCanvas(moves)).toMatchObject(first);
+        await stack.restartCopies();
+        expect(await phone.arrangeCanvas(moves)).toMatchObject(first);
+        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const moved = { ...before, bounds: { ...before.bounds, ...moves.changes[0]!.to } };
+        const readDisk = async () =>
+          Layout.parse(JSON.parse(await readFile(join(desktopRoot, path), "utf8")));
+        expect(await readDisk()).toEqual({ ...layout, title: "Revised", cards: [moved, other] });
+        expect(
+          await arrange({ ...moves, requestId: randomUUID(), changes: [{ before, to: null }] }),
+        ).toMatchObject(stale);
+        const remove = {
+          ...moves,
+          requestId: randomUUID(),
+          changes: [{ before: moved, to: null }],
+        };
+        expect(await arrange(remove)).toMatchObject(first);
+        expect(await arrange(moves)).toMatchObject(stale);
+        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        expect((await readDisk()).cards).toEqual([other]);
         for (const broken of ["{", "{}"]) {
           await writeLayout(broken);
           expect(await create()).toMatchObject({ ok: false, refusal: "path-exists" });
         }
         await writeLayout(JSON.stringify({ ...layout, deleted: true }));
         expect(await create()).toMatchObject({ ok: false });
+        expect(await arrange(moves)).toMatchObject(stale);
         await model.refresh();
         expect(model.snapshot().canvases).toEqual([]);
+      },
+      2 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it(
+      "keeps both edits when an offline desktop races a phone canvas move",
+      async () => {
+        const stack = await startRealStack();
+        const id = randomUUID();
+        const { objectId, path } = await stack.phoneOp<{ objectId: string; path: string }>(
+          "createCanvas",
+          { requestId: id, title: "Route" },
+        );
+        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
+        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        await pull();
+        const layout = Layout.parse(JSON.parse(await readFile(join(desktopRoot, path), "utf8")));
+        const before = KnownCard.parse(layout.cards[0]);
+        const workspaceId = WORKSPACE;
+        await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
+          const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
+          await files.writeTextFile({
+            workspaceId,
+            versionId: "main",
+            path,
+            publish: true,
+            metadata: { origin: "api" },
+            text: JSON.stringify({ ...layout, title: "Offline" }),
+          });
+        });
+        const move = {
+          id,
+          requestId: randomUUID(),
+          roomId: layout.roomId,
+          channelName: layout.channelName,
+          objectId,
+          changes: [{ before, to: { x: 445, y: 222 } }],
+        };
+        expect(await stack.phoneOp("arrangeCanvas", move)).toMatchObject({ ok: true, objectId });
+        for (let more = true; more;) more = (await relay.push()).hasMore;
+        await pull();
+        const conflicts = await desktop.sessions.run(desktop.workspace, ({ client, workspace }) =>
+          new VersionedLiveAdapter(client, workspace, { workspaceId }).listTextConflicts({
+            workspaceId,
+            status: "open",
+          }),
+        );
+        expect(conflicts.conflicts).toMatchObject([{ path }]);
+        const conflict = conflicts.conflicts[0]!;
+        const sides = [conflict.current, conflict.incoming].map((side) =>
+          Layout.parse(JSON.parse(side.snapshot!.text!)),
+        );
+        expect(sides).toContainEqual({ ...layout, title: "Offline" });
+        expect(sides).toContainEqual({
+          ...layout,
+          cards: [{ ...before, bounds: { ...before.bounds, x: 445, y: 222 } }],
+        });
+        expect(await stack.phoneOp("arrangeCanvas", move)).toMatchObject({
+          ok: false,
+          refusal: "stale-object",
+        });
       },
       2 * REAL_DAEMON_DEADLINE_MS,
     );

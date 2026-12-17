@@ -1,13 +1,7 @@
+import { LayoutConflict, mergeLayout } from "@dohc/workspace-contracts/canvas";
+export { LayoutConflict, mergeLayout, sameCanvas } from "@dohc/workspace-contracts/canvas";
 import { z } from "zod";
-import {
-  Layout,
-  canvasFolder,
-  isWorkCard,
-  marker,
-  print,
-  widgetSource,
-  type WorkCard,
-} from "../../canvasLayout";
+import { Layout, canvasFolder, marker, print, widgetSource } from "../../canvasLayout";
 export {
   Layout,
   canvasFolder,
@@ -62,12 +56,6 @@ async function readLayout(workspaceId: string, id: string) {
 }
 
 export class OccupiedFolder extends Error {}
-export class LayoutConflict extends Error {
-  constructor() {
-    super("Another edit changed this canvas.");
-  }
-}
-
 export async function saveCanvas(workspaceId: string, layout: Layout, expectedContentHash: string) {
   const result = await bridge().writeWorkspaceText({
     workspaceId,
@@ -77,57 +65,6 @@ export async function saveCanvas(workspaceId: string, layout: Layout, expectedCo
   });
   if (result.status === "conflict") throw new LayoutConflict();
   return result.contentHash;
-}
-
-// Cards are independent. A concurrent edit or removal of the same card needs a choice.
-export function sameCanvas(a: Layout, b: Layout) {
-  return a.id === b.id && a.roomId === b.roomId && a.channelName === b.channelName;
-}
-export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
-  if (
-    base.deleted ||
-    disk.deleted ||
-    local.deleted ||
-    !sameCanvas(base, disk) ||
-    !sameCanvas(base, local)
-  )
-    throw new LayoutConflict();
-  function merge<T>(before: T, mine: T, theirs: T) {
-    const prior = JSON.stringify(before);
-    const next = JSON.stringify(mine);
-    const saved = JSON.stringify(theirs);
-    if (next === prior || next === saved) return theirs;
-    if (saved === prior) return mine;
-    throw new LayoutConflict();
-  }
-  const index = (layout: Layout) => new Map(layout.cards.map((c) => [c.id, c]));
-  const [before, mine, theirs] = [
-    index(Layout.parse(base)),
-    index(Layout.parse(local)),
-    index(disk),
-  ] as const;
-  // Equivalent concurrent placements can differ only in generated identity.
-  // Preserve the local widget and its mounted guest; keep browsers and unfamiliar card types by id.
-  const placement = (c: WorkCard) =>
-    JSON.stringify([c.reference, c.bounds, c.view ?? { kind: "table" }, c.sticky]);
-  const added = new Set(
-    [...mine.values()]
-      .filter((c): c is WorkCard => !before.has(c.id) && isWorkCard(c))
-      .map(placement),
-  );
-  for (const c of theirs.values()) {
-    if (!mine.has(c.id) && !before.has(c.id) && isWorkCard(c) && added.has(placement(c)))
-      theirs.delete(c.id);
-  }
-  const cards = [...new Set([...mine.keys(), ...theirs.keys()])].flatMap(
-    (id) => merge(before.get(id), mine.get(id), theirs.get(id)) ?? [],
-  );
-  if (cards.filter((c) => c.reference === "room").length > 1) throw new LayoutConflict();
-  // A person naming an automatic tab wins even if they kept its original text.
-  if (base.autoTitle && !local.autoTitle && disk.autoTitle)
-    return { ...disk, title: local.title, autoTitle: undefined, cards };
-  const name = ({ title, autoTitle }: Layout) => ({ title, autoTitle });
-  return { ...disk, ...merge(name(base), name(local), name(disk)), cards };
 }
 
 export async function saveChanges(workspaceId: string, base: CanvasRecord, layout: Layout) {

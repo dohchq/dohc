@@ -7,7 +7,12 @@ import {
   MAX_VERSIONED_BINARY_FILE_BYTES,
   OPERATION_ID_PREFIX,
 } from "@dohc/workspace-contracts/engine";
-import { CanvasFolder, CreateCanvas, marker } from "@dohc/workspace-contracts/canvas";
+import {
+  ArrangeCanvas,
+  CanvasFolder,
+  CreateCanvas,
+  marker,
+} from "@dohc/workspace-contracts/canvas";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
   workspaceDestinationError,
@@ -27,7 +32,7 @@ import { badRequest, RelayError, relayError } from "./errors";
 import { liveEditors } from "./liveEditors";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { untilAborted } from "./namedLiveFrameHost";
-import { createPhoneCanvas } from "./phoneCanvases";
+import { arrangePhoneCanvas, createPhoneCanvas } from "./phoneCanvases";
 import { observeRelayWrites } from "./relayWriteChanges";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
@@ -39,6 +44,7 @@ import {
 } from "./storage/serviceHostEnrollment";
 
 export type AccountFileWriteOperation =
+  | "arrangeCanvas"
   | "createCanvas"
   | "createPage"
   | "uploadFile"
@@ -46,6 +52,7 @@ export type AccountFileWriteOperation =
   | "deleteFile"
   | "restoreDeletedFile";
 export const isAccountFileWriteOperation = (name: string): name is AccountFileWriteOperation =>
+  name === "arrangeCanvas" ||
   name === "createCanvas" ||
   name === "createPage" ||
   name === "uploadFile" ||
@@ -299,6 +306,11 @@ function parseUploadBytes(value: unknown): Uint8Array {
 }
 
 export function parseAccountFileWrite(operation: AccountFileWriteOperation, args: unknown) {
+  if (operation === "arrangeCanvas") {
+    const result = ArrangeCanvas.safeParse(args);
+    if (!result.success) throw badRequest("Invalid canvas arrangement.");
+    return { operation, ...result.data, path: marker(result.data.id) } as const;
+  }
   if (operation === "createCanvas") {
     const result = CreateCanvas.safeParse(args);
     if (!result.success) throw badRequest("A canvas needs a name and a creation ID.");
@@ -564,6 +576,21 @@ export async function runAccountFileWrite(
       await replica.sync(signal);
       await authorize();
       const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
+
+      if (parsed.operation === "arrangeCanvas") {
+        await assertOutsideCollection(files, workspaceId, parsed.path);
+        const saved = await arrangePhoneCanvas(
+          replica,
+          files,
+          deps.storage,
+          parsed,
+          authorize,
+          signal,
+        );
+        return await complete(
+          saved ?? refuse("stale-object", "This canvas has changed. Open it again."),
+        );
+      }
 
       if (parsed.operation === "createCanvas") {
         await files.ensureMainVersion({ workspaceId });
