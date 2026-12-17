@@ -38,7 +38,7 @@ import { agentChatIdentity, isAgentRemoved, listedChannel, orderAgentChats } fro
 import { WorkingLine, type ChatWorking } from "./ChatThreadPanel";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { EndScroller } from "./JumpToLatest";
-import { ChatLane } from "./ChatLane";
+import { ChatsViewLane } from "./ChatsViewLane";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { usePersonalChatFeed } from "./usePersonalChatFeed";
 import { useReactions, type ReactionView } from "./reactionStore";
@@ -2456,7 +2456,7 @@ export function ChatsView(props: {
           channelId: channel.id,
           lane: "chat",
         });
-        // The lane the group shows is its oldest chat thread, as ChatLane reads it.
+        // The lane the group shows is its oldest chat thread, as ChatsViewLane reads it.
         const lane = [...listed.threads].sort(
           (left, right) =>
             left.createdAtMs - right.createdAtMs ||
@@ -4861,7 +4861,7 @@ export function ChatsView(props: {
       >
         {showLane ? null : top}
         {showLane ? (
-          <ChatLane
+          <ChatsViewLane
             workspaceId={workspaceId}
             channel={nav.channel}
             locked={channelLocked}

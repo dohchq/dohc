@@ -11,12 +11,10 @@ import { hasBlockingModal } from "../modalFocus";
 import { groupRows, usePendingSaved, usePendingSends } from "./pendingSends";
 import { PendingSendRows } from "./PendingSendRows";
 import type {
-  ActorPresentation,
   ChatChannelRecord,
   ChatDecisionRecord,
   ChatRunRecord,
   ChatMessageRecord,
-  WorkspaceHeadingRecord,
 } from "../../ipc/bridgeContract";
 import {
   extractChatFileReferences,
@@ -38,7 +36,7 @@ import {
   type FileMentionCandidate,
   type MentionComposerHandle,
 } from "./MentionComposer";
-import { TextDraftValue, useTextDraft, type TextDraft } from "./textDraft";
+import { TextDraftValue, type TextDraft } from "./textDraft";
 import { agentMentionId, type Agent } from "../../settings/userSettings";
 import { useAgentOffer } from "./AgentOffer";
 import { AgentThreadLines } from "./AgentThreadLines";
@@ -47,20 +45,17 @@ import { DECLINE_POLL_BODY, MultiPollDock, useBatchPolls } from "./MultiPollDock
 import { COLLECTION_CHANGE_FILE } from "../collections/collectionChangeFlow";
 import { CollectionChangeCard } from "./CollectionChangeCard";
 import {
-  ComposerNotice,
   DispatchAnnouncement,
   PausedDispatchLine,
   dispatchAnnouncement,
   pausedDispatchWords,
 } from "./ChatsControls";
 import { openPollChoices, pollChoicesToSend, type ComposerPollDraft } from "./chatPoll";
-import type { AgentSetupSummary } from "./ChatsView";
 import { agentChatIdentity, type SettingsAgent } from "./agentChat";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { WorkStatus } from "./WorkCard";
 import { neutralPresentation } from "./actorPresentation";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
-import type { ChatViewCache } from "./chatViewCache";
 import { useChatThreadView } from "./chatThreadView";
 import { agentModelTool, ModelPicker, usePickedModel } from "./ModelPicker";
 
@@ -76,60 +71,46 @@ const NO_MESSAGES: ChatMessageRecord[] = [];
 const NO_DECISIONS: ChatDecisionRecord[] = [];
 const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 
-// A conversation: a group's chat lane or an agent DM. The lane shows every
-// chat-lane thread of the group, since two devices can each start one before
-// they sync; a new message goes on in the oldest. The first message starts
-// it. Any message can start a thread, which opens beside the conversation.
+// A Room's conversation. The lane shows every chat-lane thread of the Room's
+// channel, since two devices can each start one before they sync; a new
+// message goes on in the oldest. The first message starts it. Any message can
+// start a thread, which opens beside the conversation.
 export function ChatLane(props: {
   workspaceId: string;
   channel: ChatChannelRecord;
-  locked: boolean;
-  // Why, in place of the composer, when locked.
-  lockedLine?: string;
   mentionCandidates: readonly MentionCandidate[];
   fileCandidates?: readonly FileMentionCandidate[];
   onAddFiles?: AddMessageFiles;
-  loadFileHeadings?: (path: string) => Promise<readonly WorkspaceHeadingRecord[]>;
   onOpenPath?: (path: string, headingAnchor?: string) => void;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
   // What a change card's Apply or Undo did, when it finishes after the chat closed.
   onNotice?: (message: string) => void;
-  onThreadRead?: () => void;
   // Opens Settings at Agents, from a failed run whose agent is gone.
   onOpenAgentSettings?: () => void;
   // Bumped by the host when a thread starts.
   revision: number;
-  // What a picked agent's offer says.
-  agentSetup?: AgentSetupSummary | null;
   // The agents in Settings, to name and color the one at work here.
   agents?: readonly SettingsAgent[];
-  // An agent DM's agent, by the name and colors its row shows.
-  agentName?: string;
-  agentPresentation?: ActorPresentation;
   // Agent replies are paused on this computer, which holds each request
   // instead of the busy agent.
   dispatchPaused?: boolean;
   // A sent message asks an agent that Restricted Mode holds. The shell opens
   // main's trust dialog for the workspace named.
   onAgentWaitsForTrust?: (workspaceId: string) => void;
-  workspacePath?: string;
-  // An agent DM's unsent message and poll, kept with the tab's other drafts.
-  // The text is a store, so a keystroke renders only the composer.
-  draft?: {
+  // The unsent message and poll, kept by the Room. The text is a store, so a
+  // keystroke renders only the composer.
+  draft: {
     text: TextDraft;
     poll: ComposerPollDraft | null;
     onPollChange: (poll: ComposerPollDraft | null) => void;
   };
-  // Over the conversation: its header and any banners. A thread opened beside
-  // it runs the full height next to them.
-  header?: ReactNode;
   // One line over the composer when something stops the agent answering,
   // with the action that fixes it.
   notice?: ReactNode;
   selectedAgent?: Agent;
-  room?: {
+  room: {
     focusComposer?: () => void;
-    resolving?: boolean;
+    resolving: boolean;
     onLocalPost?: () => void;
     title: string;
     canvasTitles?: ReadonlyMap<string, string>;
@@ -142,24 +123,19 @@ export function ChatLane(props: {
   focusMessageId?: string;
   focusThreadId?: string;
   onFocusLanded?: (messageId: string) => void;
-  // What each conversation last showed. This one shows its own until it reads again.
-  viewCache?: ChatViewCache | null;
 }) {
   const { workspaceId, onError, focusMessageId } = props;
+  const { room } = props;
   const channelId = props.channel.id;
-  const agentDm = props.channel.kind === "agent";
-  const chatAgentId = agentDm ? props.channel.agentId : undefined;
   const dispatchPaused = props.dispatchPaused === true;
   const view = useChatThreadView({
     workspaceId,
-    scope: { lane: channelId, withPosts: agentDm },
-    viewCache: props.viewCache,
+    scope: { lane: channelId, withPosts: false },
     computerPaused: dispatchPaused,
     revision: props.revision,
     focusMessageId,
-    retryWords: `dohc could not start ${props.agentName ?? "your agent"}'s run again.`,
+    retryWords: "dohc could not start your agent's run again.",
     onError,
-    onThreadRead: props.onThreadRead,
     onAgentWaitsForTrust: props.onAgentWaitsForTrust,
   });
   const { show, refresh, stop, resume, retryRun, readAgain, answer: sendAnswer } = view;
@@ -172,32 +148,23 @@ export function ChatLane(props: {
   const messages = view.shown?.messages ?? NO_MESSAGES;
   const decisions = view.shown?.decisions ?? NO_DECISIONS;
   const runs = view.shown?.runs ?? NO_RUNS;
-  const ownText = useTextDraft();
-  const text = props.draft?.text ?? ownText;
-  const [ownPoll, setOwnPoll] = useState<ComposerPollDraft | null>(null);
-  const poll = props.draft ? props.draft.poll : ownPoll;
-  const setPoll = props.draft?.onPollChange ?? setOwnPoll;
+  const { text, poll, onPollChange: setPoll } = props.draft;
   const [sending, setSending] = useState(false);
   // Every response is guarded by the mount token so a slow answer for a group
   // the user left never repaints the one they opened.
   const token = useRef(0);
   const listRef = useRef<ChatMessageListHandle | null>(null);
   const composerHandle = useRef<MentionComposerHandle>(null);
-  const focusComposer = props.room?.focusComposer;
+  const focusComposer = room.focusComposer;
   useLayoutEffect(() => {
     if (!focusComposer) return;
     if (!hasBlockingModal()) composerHandle.current?.focus({ preventScroll: true });
     focusComposer();
   }, [focusComposer]);
   // The model control shows beside the agent picker, for an agent dohc starts.
-  const targetAgentId = props.room && !agentDm ? props.selectedAgent?.id : undefined;
+  const targetAgentId = props.selectedAgent?.id;
   const modelTool = targetAgentId ? agentModelTool(props.selectedAgent) : null;
-  const [pickedModel, pickModel] = usePickedModel(
-    workspaceId,
-    targetAgentId,
-    modelTool,
-    props.room ? channelId : undefined,
-  );
+  const [pickedModel, pickModel] = usePickedModel(workspaceId, targetAgentId, modelTool, channelId);
   const routing = useMemo(
     () => ({
       ...(targetAgentId ? { targetAgentId } : {}),
@@ -222,14 +189,12 @@ export function ChatLane(props: {
   const agentOffer = useAgentOffer({
     workspaceId,
     scope: `${workspaceId}:lane:${channelId}`,
-    setup: props.agentSetup,
+    setup: null,
     dispatch: null,
-    reach: props.workspacePath,
+    reach: undefined,
   });
 
   useEffect(() => {
-    ownText.set("");
-    setOwnPoll(null);
     setSending(false);
     return () => {
       token.current += 1;
@@ -274,10 +239,10 @@ export function ChatLane(props: {
 
   const pending = usePendingSends();
   const conversation = `group:${channelId}`;
-  const onLocalPost = props.room?.onLocalPost;
+  const onLocalPost = room.onLocalPost;
   const send = useCallback(() => {
     const body = text.get().trim();
-    if (body.length === 0 || props.locked) return;
+    if (body.length === 0) return;
     const asked = openPollChoices(poll);
     const options = asked ? pollChoicesToSend(asked) : null;
     if (asked && !options) return;
@@ -297,18 +262,7 @@ export function ChatLane(props: {
     text.set("");
     setPoll(null);
     listRef.current?.scrollToEnd();
-  }, [
-    channelId,
-    conversation,
-    pending,
-    poll,
-    props.locked,
-    setPoll,
-    text,
-    threadId,
-    routing,
-    onLocalPost,
-  ]);
+  }, [channelId, conversation, pending, poll, setPoll, text, threadId, routing, onLocalPost]);
   usePendingSaved((saved) => {
     const rootId = saved.conversation.startsWith("reply:") ? saved.conversation.slice(6) : null;
     if (saved.conversation !== conversation && !messages.some((each) => each.id === rootId)) return;
@@ -328,7 +282,7 @@ export function ChatLane(props: {
     async (rootId: string, body: string, answers: string) => {
       const root = messages.find((message) => message.id === rootId)?.threadId;
       const target = root ?? threadId;
-      if (!target || props.locked) return false;
+      if (!target) return false;
       const references = extractChatFileReferences(body);
       return answer(
         {
@@ -347,14 +301,14 @@ export function ChatLane(props: {
         },
       );
     },
-    [answer, messages, postThreadIds, props.locked, threadId],
+    [answer, messages, postThreadIds, threadId],
   );
   const sendReply = useCallback(
     (rootId: string, body: string, answers?: string) => {
       if (answers) return answerInReply(rootId, body, answers);
       const root = messages.find((message) => message.id === rootId)?.threadId;
       const target = root ?? threadId;
-      if (!target || props.locked) return false;
+      if (!target) return false;
       const references = extractChatFileReferences(body);
       pending.send({
         conversation: `reply:${rootId}`,
@@ -368,17 +322,7 @@ export function ChatLane(props: {
       });
       return true;
     },
-    [
-      routing,
-      answerInReply,
-      channelId,
-      conversation,
-      messages,
-      pending,
-      postThreadIds,
-      props.locked,
-      threadId,
-    ],
+    [routing, answerInReply, channelId, conversation, messages, pending, postThreadIds, threadId],
   );
 
   const sendPollAnswers = useCallback(
@@ -391,7 +335,7 @@ export function ChatLane(props: {
       words: { stillOpen: string; unshown: string; failed: string };
       onSaved?: () => void;
     }): Promise<boolean> => {
-      if (input.resolves.length === 0 || sending || loading || props.locked) return false;
+      if (input.resolves.length === 0 || sending || loading) return false;
       const references = input.fileScanText ? extractChatFileReferences(input.fileScanText) : [];
       const current = token.current;
       setSending(true);
@@ -415,7 +359,7 @@ export function ChatLane(props: {
         if (current === token.current) setSending(false);
       }
     },
-    [answer, loading, props.locked, sending],
+    [answer, loading, sending],
   );
 
   const answerSinglePoll = useCallback(
@@ -505,10 +449,8 @@ export function ChatLane(props: {
 
   const liveRunId = dispatch?.liveRunId ?? null;
   const resumeDispatch = useCallback(
-    (targetThreadId?: string) => {
-      if (!props.locked) void resume(targetThreadId);
-    },
-    [props.locked, resume],
+    (targetThreadId?: string) => void resume(targetThreadId),
+    [resume],
   );
   const computerPausedStrip =
     dispatchPaused &&
@@ -543,47 +485,27 @@ export function ChatLane(props: {
   const working = useMemo<ChatWorking | null>(() => {
     if (liveRunId === null) return null;
     const identity =
-      liveAgentId !== undefined && liveAgentName !== undefined && liveAgentId !== chatAgentId
+      liveAgentId !== undefined && liveAgentName !== undefined
         ? agentChatIdentity({ agentId: liveAgentId, name: liveAgentName }, props.agents ?? [])
-        : {
-            label: props.agentName ?? "Your agent",
-            presentation: props.agentPresentation ?? neutralPresentation,
-          };
+        : { label: "Your agent", presentation: neutralPresentation };
     return {
       agentName: identity.label,
       presentation: identity.presentation,
       stopping,
       ...(liveStartedAtMs === undefined ? {} : { startedAtMs: liveStartedAtMs }),
-      ...(props.locked ? {} : { onStop: () => void stopRun() }),
+      onStop: () => void stopRun(),
     };
-  }, [
-    chatAgentId,
-    liveAgentId,
-    liveAgentName,
-    liveRunId,
-    liveStartedAtMs,
-    props.agentName,
-    props.agentPresentation,
-    props.agents,
-    props.locked,
-    stopping,
-    stopRun,
-  ]);
+  }, [liveAgentId, liveAgentName, liveRunId, liveStartedAtMs, props.agents, stopping, stopRun]);
   // The messages that wait for the agent to end its run, which none do while
-  // a pause holds them. Another agent asked here takes the default agent color.
+  // a pause holds them.
   const waiting = dispatchPaused ? undefined : dispatch?.waiting;
-  const busyCanvas = waiting?.roomFolder
-    ? props.room?.canvasTitles?.get(waiting.roomFolder)
-    : undefined;
+  const busyCanvas = waiting?.roomFolder ? room.canvasTitles?.get(waiting.roomFolder) : undefined;
   const waitingIds = useMemo(() => new Set(waiting?.triggerMessageIds), [waiting]);
-  const waitingPresentation =
-    (waiting && waiting.agentId === chatAgentId ? props.agentPresentation : undefined) ??
-    neutralPresentation;
   // Reactions live with each message's own thread: the conversation's, or an
   // earlier post's.
   const reactionThreads = useMemo(() => [...laneIds, ...postThreadIds], [laneIds, postThreadIds]);
   const { viewerAuthorId } = view.reactions;
-  // Only a Group's messages can be deleted: not General's, an agent's or a DM's.
+  // Only a Group's messages can be deleted, not General's.
   const messageDelete = useMessageDelete({
     workspaceId,
     viewerAuthorId,
@@ -594,7 +516,7 @@ export function ChatLane(props: {
       ? {
           reactions: view.reactions.reactions,
           viewerAuthorId,
-          readOnly: props.locked,
+          readOnly: false,
           onToggle: view.reactions.toggle,
         }
       : undefined;
@@ -610,7 +532,6 @@ export function ChatLane(props: {
   );
   const batch = useBatchPolls({
     resetKey: `${workspaceId}:${channelId}`,
-    locked: props.locked,
     messages: messageDelete.shown(messages),
     decisionsByMessage,
     isExcluded: isExcludedFromBatch,
@@ -665,14 +586,6 @@ export function ChatLane(props: {
     () => (failedRun ? failedRunEnd(failedRun, runs, messages) : null),
     [failedRun, messages, runs],
   );
-  // Under a message: its question, and why the agent didn't answer it. A
-  // choice answers at once. Answer starts a reply in the question's thread.
-  // Where a change card's reply posts, as a reply that fails to post names it.
-  const replyPlace = props.room
-    ? props.room.title
-    : agentDm
-      ? `your chat with ${props.agentName ?? "your agent"}`
-      : `#${props.channel.name}`;
   // A failed run's ask-again readies this composer; it never sends.
   const askAgain = useCallback((agentId: string, mention: boolean) => {
     if (mention) composerHandle.current?.mention(agentMentionId(agentId));
@@ -714,22 +627,19 @@ export function ChatLane(props: {
         (decision.options?.length ?? 0) > 0 &&
         !decision.chosenOption &&
         appliedBy?.body.trim() === DECLINE_POLL_BODY;
-      const resolve = props.locked
-        ? undefined
-        : !decision?.options?.length
-          ? answer
-          : !inBatch || sending
-            ? undefined
-            : (option?: string) => {
-                if (!option) return;
-                batch.pickOption(message.id, option);
-                revealStream?.();
-              };
+      // Under a message: its question, and why the agent didn't answer it. A
+      // choice answers at once. Answer starts a reply in the question's thread.
+      const resolve = !decision?.options?.length
+        ? answer
+        : !inBatch || sending
+          ? undefined
+          : (option?: string) => {
+              if (!option) return;
+              batch.pickOption(message.id, option);
+              revealStream?.();
+            };
       const singlePollActions =
-        !props.locked &&
-        !inBatch &&
-        decision?.state === "open" &&
-        (decision.options?.length ?? 0) > 0
+        !inBatch && decision?.state === "open" && (decision.options?.length ?? 0) > 0
           ? {
               onSelectOption: (option: string | undefined) =>
                 selectSingleOption(message.id, option),
@@ -750,12 +660,12 @@ export function ChatLane(props: {
               path={changeFile}
               appliedBy={appliedBy}
               undoneBy={undoneBy}
-              locked={props.locked}
+              locked={false}
               onOpenPath={props.onOpenPath}
               onReply={(input) => replyToChange(message, changeFile, input)}
               onError={onError}
               onNotice={props.onNotice}
-              chatName={replyPlace}
+              chatName={room.title}
               testIdPrefix="chats-lane"
             />
           ) : decision ? (
@@ -776,12 +686,11 @@ export function ChatLane(props: {
               failed={failedRun}
               busy={retrying}
               className="mt-1"
-              {...(failedRun.retryable && !props.locked ? { onRetry: () => void retryRun() } : {})}
+              {...(failedRun.retryable ? { onRetry: () => void retryRun() } : {})}
               {...(props.onOpenAgentSettings
                 ? { onOpenAgentSettings: props.onOpenAgentSettings }
                 : {})}
-              {...(chatAgentId ? { chatAgentId } : {})}
-              {...(!props.locked && !sending && place === "stream" ? { onAskAgain: askAgain } : {})}
+              {...(!sending && place === "stream" ? { onAskAgain: askAgain } : {})}
             />
           ) : null}
           {waiting && waitingIds.has(message.id) ? (
@@ -789,7 +698,7 @@ export function ChatLane(props: {
               testIdPrefix="chats-lane"
               agentName={waiting.name}
               canvas={busyCanvas}
-              presentation={waitingPresentation}
+              presentation={neutralPresentation}
               className="mt-1"
             />
           ) : null}
@@ -797,7 +706,7 @@ export function ChatLane(props: {
             <PausedDispatchLine
               inline
               testIdPrefix="chats-lane"
-              locked={props.locked}
+              locked={false}
               resuming={resuming}
               onResume={() => resumeDispatch(message.threadId)}
             />
@@ -809,13 +718,11 @@ export function ChatLane(props: {
       decisionsByMessage,
       messages,
       workspaceId,
-      props.locked,
       props.onOpenPath,
       props.onOpenAgentSettings,
-      chatAgentId,
       onError,
       props.onNotice,
-      replyPlace,
+      room.title,
       replyToChange,
       sending,
       batch.pollIds,
@@ -834,14 +741,11 @@ export function ChatLane(props: {
       waiting,
       busyCanvas,
       waitingIds,
-      waitingPresentation,
       pausedPostThreadIds,
       resuming,
       resumeDispatch,
     ],
   );
-  const place =
-    props.room?.title ?? (agentDm ? (props.agentName ?? "Your agent") : `# ${props.channel.name}`);
   const modelPicker =
     modelTool && props.selectedAgent ? (
       <ModelPicker
@@ -851,9 +755,9 @@ export function ChatLane(props: {
         onPick={pickModel}
       />
     ) : null;
-  const roomPicker = props.room && (
+  const roomPicker = (
     <>
-      {props.room.picker}
+      {room.picker}
       {modelPicker}
     </>
   );
@@ -863,26 +767,22 @@ export function ChatLane(props: {
       <ThreadedChat
         key={`${workspaceId}:${channelId}`}
         deleteAction={messageDelete.action}
-        replyDraftStore={props.room?.replyDraft}
+        replyDraftStore={room.replyDraft}
         replyPicker={roomPicker}
         testIdPrefix="chats-lane"
         chatIds={reactionThreads}
         messages={messageDelete.shown(messages)}
         runs={runs}
         loading={loading}
-        emptyPicture={props.room?.picture}
+        emptyPicture={room.picture}
         emptyLabel={
-          props.room
-            ? props.selectedAgent
-              ? `Ask ${props.selectedAgent.name} to work on ${place}`
-              : props.room.resolving
-                ? "Checking your agent…"
-                : props.notice
-                  ? "Send a message to the Room"
-                  : "Send a message or choose an agent"
-            : agentDm
-              ? "No messages yet."
-              : `No messages in #${props.channel.name} yet.`
+          props.selectedAgent
+            ? `Ask ${props.selectedAgent.name} to work on ${room.title}`
+            : room.resolving
+              ? "Checking your agent…"
+              : props.notice
+                ? "Send a message to the Room"
+                : "Send a message or choose an agent"
         }
         failed={
           failed ? (
@@ -891,26 +791,23 @@ export function ChatLane(props: {
             </RetryRow>
           ) : undefined
         }
-        place={place}
+        place={room.title}
         header={
-          <>
-            {props.header}
-            {!computerPausedStrip && pausedLaneThreadId !== null ? (
-              <PausedDispatchLine
-                testIdPrefix="chats-lane"
-                locked={props.locked}
-                resuming={resuming}
-                onResume={() => resumeDispatch(pausedLaneThreadId)}
-              />
-            ) : null}
-          </>
+          !computerPausedStrip && pausedLaneThreadId !== null ? (
+            <PausedDispatchLine
+              testIdPrefix="chats-lane"
+              locked={false}
+              resuming={resuming}
+              onResume={() => resumeDispatch(pausedLaneThreadId)}
+            />
+          ) : null
         }
         banner={
           computerPausedStrip ? (
             <PausedDispatchLine
               testIdPrefix="chats-lane"
               computer
-              locked={props.locked}
+              locked={false}
               resuming={resuming}
               onResume={() => resumeDispatch()}
             />
@@ -927,90 +824,69 @@ export function ChatLane(props: {
           </>
         }
         notice={props.notice}
-        centerNoticeWhenEmpty={!!props.room}
-        composer={(inset) =>
-          props.locked ? (
-            <ComposerNotice testId="chats-lane-readonly" className="px-5 pb-4 pt-1">
-              {props.lockedLine ?? "This Group is read-only for you."}
-            </ComposerNotice>
-          ) : (
-            <>
-              {batch.active && batch.polls.length > 0 ? (
-                <MultiPollDock
-                  testIdPrefix="chats-lane"
-                  inset={inset}
-                  polls={batch.polls}
-                  drafts={batch.drafts}
-                  activeMessageId={batch.activeId}
-                  collapsed={batch.collapsed}
-                  sending={sending}
-                  onSelectPage={batch.setActiveId}
-                  onCollapsedChange={batch.setCollapsed}
-                  onPickOption={batch.pickOption}
-                  onSelectOther={batch.selectOther}
-                  onTextChange={batch.changeText}
-                  onSubmit={submitBatchPolls}
-                  onDecline={declineBatchPolls}
-                />
-              ) : null}
-              <PendingSendRows
-                show={groupRows(conversation, channelId)}
+        centerNoticeWhenEmpty
+        composer={(inset) => (
+          <>
+            {batch.active && batch.polls.length > 0 ? (
+              <MultiPollDock
                 testIdPrefix="chats-lane"
-                className="mx-5 mb-2"
+                inset={inset}
+                polls={batch.polls}
+                drafts={batch.drafts}
+                activeMessageId={batch.activeId}
+                collapsed={batch.collapsed}
+                sending={sending}
+                onSelectPage={batch.setActiveId}
+                onCollapsedChange={batch.setCollapsed}
+                onPickOption={batch.pickOption}
+                onSelectOther={batch.selectOther}
+                onTextChange={batch.changeText}
+                onSubmit={submitBatchPolls}
+                onDecline={declineBatchPolls}
               />
-              <TextDraftValue draft={text}>
-                {(value) => (
-                  <MentionComposer
-                    pinned
-                    backgroundDraft={props.room ? text : undefined}
-                    agentPicker={roomPicker}
-                    testIdPrefix="chats-lane"
-                    composerId="chats-lane-composer"
-                    value={value}
-                    sending={false}
-                    placeholder={
-                      props.room
-                        ? props.selectedAgent
-                          ? `Message ${props.selectedAgent.name}…`
-                          : "Message the room…"
-                        : agentDm
-                          ? `Message ${props.agentName ?? "your agent"}`
-                          : `Message #${props.channel.name}`
-                    }
-                    sendDisabled={Boolean(
-                      props.room && (loading || failed || props.room.resolving),
-                    )}
-                    sendLabel="Send message"
-                    candidates={props.mentionCandidates}
-                    fileCandidates={props.fileCandidates}
-                    loadFileHeadings={props.loadFileHeadings}
-                    onAddFiles={props.onAddFiles}
-                    onChange={text.set}
-                    poll={poll}
-                    onPollChange={setPoll}
-                    onSend={send}
-                    onRosterPick={agentOffer.onRosterPick}
-                    rosterScope={agentOffer.scope}
-                    agentOffer={agentOffer.offer}
-                    inset={inset}
-                    handle={composerHandle}
-                  />
-                )}
-              </TextDraftValue>
-            </>
-          )
-        }
-        replyNotice={
-          props.locked ? (
-            <ComposerNotice testId="chats-lane-thread-readonly" className="px-4 pb-4 pt-1">
-              {props.lockedLine ?? "This Group is read-only for you."}
-            </ComposerNotice>
-          ) : undefined
-        }
+            ) : null}
+            <PendingSendRows
+              show={groupRows(conversation, channelId)}
+              testIdPrefix="chats-lane"
+              className="mx-5 mb-2"
+            />
+            <TextDraftValue draft={text}>
+              {(value) => (
+                <MentionComposer
+                  pinned
+                  backgroundDraft={text}
+                  agentPicker={roomPicker}
+                  testIdPrefix="chats-lane"
+                  composerId="chats-lane-composer"
+                  value={value}
+                  sending={false}
+                  placeholder={
+                    props.selectedAgent
+                      ? `Message ${props.selectedAgent.name}…`
+                      : "Message the room…"
+                  }
+                  sendDisabled={Boolean(loading || failed || room.resolving)}
+                  sendLabel="Send message"
+                  candidates={props.mentionCandidates}
+                  fileCandidates={props.fileCandidates}
+                  onAddFiles={props.onAddFiles}
+                  onChange={text.set}
+                  poll={poll}
+                  onPollChange={setPoll}
+                  onSend={send}
+                  onRosterPick={agentOffer.onRosterPick}
+                  rosterScope={agentOffer.scope}
+                  agentOffer={agentOffer.offer}
+                  inset={inset}
+                  handle={composerHandle}
+                />
+              )}
+            </TextDraftValue>
+          </>
+        )}
         onSendReply={sendReply}
         mentionCandidates={props.mentionCandidates}
         fileCandidates={props.fileCandidates}
-        loadFileHeadings={props.loadFileHeadings}
         onAddFiles={props.onAddFiles}
         onOpenPath={props.onOpenPath}
         reactionControls={reactionControls}

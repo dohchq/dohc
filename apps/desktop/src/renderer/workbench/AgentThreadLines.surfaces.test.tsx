@@ -7,7 +7,8 @@ import { expect, it, vi } from "vitest";
 import type { AgentThreadLine } from "../../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../../settings/userSettings";
 import { AgentThreadLinesProvider } from "./AgentThreadLines";
-import { ChatLane } from "./ChatLane";
+import { RoomLane } from "./ChatLane.testHarness";
+import { ChatsViewLane } from "./ChatsViewLane";
 import {
   bridgeMock,
   channel,
@@ -62,24 +63,32 @@ const push = (lines: AgentThreadLine[]) => act(() => emitAgentThreadLines(lines)
 const before = (first: Element, second: Element) =>
   Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
 
+// An agent's own chat shows only in the old chat view; a Room's conversation
+// is the one lane on a canvas.
 function lane(kind: "channel" | "agent") {
   return inShell(
     <WorkspaceSessionProvider workspaceId="workspace-a">
       <ReactionStoreProvider workspaceId="workspace-a">
         <PendingSendsProvider workspaceId="workspace-a">
-          <ChatLane
-            workspaceId="workspace-a"
-            channel={channel({
-              type: "chat",
-              kind,
-              ...(kind === "agent" ? { agentId: "nova" } : {}),
-            })}
-            locked={false}
-            mentionCandidates={[]}
-            onError={vi.fn()}
-            revision={0}
-            {...(kind === "agent" ? { agentName: "Nova" } : {})}
-          />
+          {kind === "agent" ? (
+            <ChatsViewLane
+              workspaceId="workspace-a"
+              channel={channel({ type: "chat", kind, agentId: "nova" })}
+              locked={false}
+              mentionCandidates={[]}
+              onError={vi.fn()}
+              revision={0}
+              agentName="Nova"
+            />
+          ) : (
+            <RoomLane
+              workspaceId="workspace-a"
+              channel={channel({ type: "chat", kind })}
+              mentionCandidates={[]}
+              onError={vi.fn()}
+              revision={0}
+            />
+          )}
         </PendingSendsProvider>
       </ReactionStoreProvider>
     </WorkspaceSessionProvider>,
@@ -113,7 +122,7 @@ it("shows the line over the composer of an agent's own chat, for its conversatio
   expect(screen.getByTestId("agent-thread-line").dataset.state).toBe("waiting-in-tool");
 });
 
-it("shows the line over the composer of a Group's conversation", async () => {
+it("shows the line over the composer of a Room's conversation", async () => {
   bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
   bridgeMock.listChatMessages.mockResolvedValue({ messages: [message({ body: "Old message" })] });
   render(lane("channel"));
