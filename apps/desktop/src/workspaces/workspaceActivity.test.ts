@@ -98,9 +98,13 @@ describe("workspaceActivity capture hooks", () => {
     expect(restore).toHaveBeenCalledTimes(3);
     expect(retryNow).toHaveBeenCalledTimes(2);
     expect(protectedFiles()).toBeUndefined();
+    expect(service.getStatus(workspace(), state).protectedFilesConfirmed).toBeUndefined();
     const present = vi.fn(async () => null);
-    await expect(service.checkProtectedFiles(workspace(), state, present)).resolves.toBe(false);
+    await expect(service.checkProtectedFiles(workspace(), state, present)).resolves.toBe(true);
     expect(protectedFiles()).toBeUndefined();
+    expect(service.getStatus(workspace(), state).protectedFilesConfirmed).toBe(true);
+    await service.protectedFilesUnlocked(workspace(), state, { confirmed: true });
+    expect(service.getStatus(workspace(), state).protectedFilesConfirmed).toBe(true);
     await service.stop(state);
   });
 

@@ -43,13 +43,16 @@ import type { createReceivedShareEngineAccess } from "../workspaces/receivedShar
 import type { EngineRelayWorkspaceClient } from "../workspaces/engineRelayClient";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
 import type { createJoinedWorkspaceRunner } from "../workspaces/createJoinedWorkspace";
-import type { probeRelayWorkspace } from "../workspaces/relayWorkspaceProbe";
+import type { fetchRelayKeyEnvelope, probeRelayWorkspace } from "../workspaces/relayWorkspaceProbe";
 import type {
   readWorkspaceSecretState,
   readWorkspaceDataKeyForEnrollment,
   WorkspaceSecretState,
 } from "../workspaces/workspaceSecretEnrollmentState";
-import type { enrollWorkspaceKeyEnvelope } from "../workspaces/workspaceKeyEnvelopeEnrollment";
+import {
+  verifyWorkspacePassphrase,
+  type enrollWorkspaceKeyEnvelope,
+} from "../workspaces/workspaceKeyEnvelopeEnrollment";
 import type { bootstrapJoinedWorkspace } from "../workspaces/workspaceJoinEnrollment";
 import { SecretFileStoreError, type installWorkspaceDataKey } from "../workspaces/workspaceDataKey";
 
@@ -77,7 +80,11 @@ export function registerCloudIpcHandlers<
   activity: {
     stopEngines(): Promise<void>;
     enableCloud(workspace: RegistryEntry, options?: { joinBootstrap?: boolean }): Promise<unknown>;
-    protectedFilesUnlocked(workspace: RegistryEntry): Promise<void>;
+    isCloudActive?(workspaceId: string): boolean;
+    protectedFilesUnlocked(
+      workspace: RegistryEntry,
+      options?: { confirmed?: boolean },
+    ): Promise<void>;
     getStatus(workspaceId: string): SyncStatusResult;
   };
   currentWorkspaceId(sender: Sender): string | null;
@@ -131,6 +138,7 @@ export function registerCloudIpcHandlers<
   readdir(rootPath: string): Promise<string[]>;
   mkdir(rootPath: string, options: { recursive: true }): Promise<unknown>;
   probeRelayWorkspace: typeof probeRelayWorkspace;
+  fetchRelayKeyEnvelope: typeof fetchRelayKeyEnvelope;
   createJoinedWorkspace: ReturnType<typeof createJoinedWorkspaceRunner>;
   bootstrapJoinedWorkspace: typeof bootstrapJoinedWorkspace;
   refreshNativeWorkspaceSurfaces(): void;
@@ -179,6 +187,7 @@ export function registerCloudIpcHandlers<
     readdir,
     mkdir,
     probeRelayWorkspace,
+    fetchRelayKeyEnvelope,
     createJoinedWorkspace,
     bootstrapJoinedWorkspace,
     refreshNativeWorkspaceSurfaces,
@@ -324,8 +333,6 @@ export function registerCloudIpcHandlers<
           // projection as an owned workspace would claim someone else's filtered
           // copy and creates another engine-open path that has no reason to exist.
           assertWritableWorkspace(workspace);
-          await dependencies.assertCanStartSync(workspace, operation.signal);
-          operation.assertCurrent();
           const credentials = await loadAndCacheCurrentCredentials();
           operation.assertCurrent();
           if (!credentials) throw new Error("Sign in to your server first.");
@@ -344,8 +351,17 @@ export function registerCloudIpcHandlers<
             attachmentId: workspace.attachmentId,
             relay,
           });
-          await daemonRelay.claim();
-          operation.assertCurrent();
+          const keyOnlyUpdate =
+            input.passphrase !== undefined &&
+            workspace.remote !== undefined &&
+            workspaceRemoteMatchesCredentials(workspace.remote, credentials) &&
+            activity.isCloudActive?.(workspace.workspaceId) === true;
+          if (!keyOnlyUpdate) {
+            await dependencies.assertCanStartSync(workspace, operation.signal);
+            operation.assertCurrent();
+            await daemonRelay.claim();
+            operation.assertCurrent();
+          }
           const sessions = currentEngineSessions();
           if (!sessions) {
             throw new Error("Rust engine workspace sessions are unavailable.");
@@ -355,30 +371,35 @@ export function registerCloudIpcHandlers<
             sessions,
           );
           operation.assertCurrent();
+          const hasLocalKey = Buffer.isBuffer(dataKey);
           await enrollWorkspaceKeyEnvelope({
             workspaceId: workspace.workspaceId,
             dataKey,
-            resume: workspace.pausedRemote !== undefined,
+            resume: !keyOnlyUpdate && workspace.pausedRemote !== undefined,
             ...(input.passphrase === undefined ? {} : { passphrase: input.passphrase }),
             transport: daemonRelay,
             installDataKey: async (unwrapped) =>
               await installWorkspaceDataKey(workspace.rootPath, unwrapped),
           });
           operation.assertCurrent();
-          // Before any file syncs, so no other computer sees a Collection's folder before its records are on the server.
-          await sendCollectionsUp(workspace, credentials);
-          operation.assertCurrent();
-          await setWorkspaceRemote(workspace.workspaceId, {
-            serverUrl: credentials.serverUrl,
-            ownerUserId: credentials.userId,
-          });
-          // A Collection made here while the others went up stayed here. New ones go to the server from now on.
-          sendCollectionsUpLater(workspace);
-          operation.assertCurrent();
-          await activity.enableCloud(workspace);
-          operation.assertCurrent();
+          if (!keyOnlyUpdate) {
+            // Before any file syncs, so no other computer sees a Collection's folder before its records are on the server.
+            await sendCollectionsUp(workspace, credentials);
+            operation.assertCurrent();
+            await setWorkspaceRemote(workspace.workspaceId, {
+              serverUrl: credentials.serverUrl,
+              ownerUserId: credentials.userId,
+            });
+            // A Collection made here while the others went up stayed here. New ones go to the server from now on.
+            sendCollectionsUpLater(workspace);
+            operation.assertCurrent();
+            await activity.enableCloud(workspace);
+            operation.assertCurrent();
+          }
           if (dataKey !== "missing" || input.passphrase !== undefined) {
-            await activity.protectedFilesUnlocked(workspace);
+            await activity.protectedFilesUnlocked(workspace, {
+              confirmed: hasLocalKey || input.passphrase !== undefined,
+            });
             operation.assertCurrent();
           }
           return SyncStatusResult.parse(activity.getStatus(workspace.workspaceId));
@@ -445,10 +466,6 @@ export function registerCloudIpcHandlers<
         "Choose an empty folder. The synced workspace's files will be placed inside it.",
       );
     }
-    if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(rootPath, event))) {
-      throw cloudSyncFolderCancelledError();
-    }
-
     const relay = { baseUrl: credentials.relayUrl, token: credentials.token };
     let probe: RelayWorkspaceBootstrapResult;
     try {
@@ -461,6 +478,14 @@ export function registerCloudIpcHandlers<
           "That workspace has not synced anything yet. Check that sync is on for it on the other computer, then try again.",
         );
       }
+      const envelopeJson = await fetchRelayKeyEnvelope({ workspaceId: parsed.workspaceId, relay });
+      if (envelopeJson !== null) {
+        await verifyWorkspacePassphrase({
+          workspaceId: parsed.workspaceId,
+          envelopeJson,
+          passphrase: input.passphrase,
+        });
+      }
     } catch (error) {
       if (error instanceof RelayWorkspaceUnavailableError) {
         throw new Error(
@@ -471,6 +496,9 @@ export function registerCloudIpcHandlers<
         throw new Error("Your server session expired. Sign in again, then try again.");
       }
       throw error;
+    }
+    if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(rootPath, event))) {
+      throw cloudSyncFolderCancelledError();
     }
 
     // The bootstrap binds the engine's relay client, and a join can start

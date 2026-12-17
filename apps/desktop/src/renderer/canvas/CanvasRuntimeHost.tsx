@@ -1066,6 +1066,8 @@ function RuntimeInner(props: {
       },
       onConnect: () => props.openConnectServer(),
       signInExpired: syncStatus?.state === "sign-in-expired",
+      protectedFiles: syncStatus?.protectedFiles,
+      protectedFilesConfirmed: syncStatus?.protectedFilesConfirmed,
       onSignInAgain: props.openSignInAgain,
       onError: (error: import("../shell/connectionNotices").ConnectionErrorReport) => {
         notices.reportFailure({
@@ -1088,6 +1090,8 @@ function RuntimeInner(props: {
       refreshSyncStatus,
       props.openConnectServer,
       syncStatus?.state,
+      syncStatus?.protectedFiles,
+      syncStatus?.protectedFilesConfirmed,
       props.openSignInAgain,
       notices.reportFailure,
       props.openSyncSheet,

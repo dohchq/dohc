@@ -27,6 +27,8 @@ import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
 import { chatShareSessionKey } from "../mainChatIpcHandlers";
 import { buildSyncCode } from "../workspaces/syncCode";
 import { deferred } from "../testing/deferred";
+import { wrapWorkspaceDataKey } from "@dohc/security-contract/secret-key-envelope";
+import { randomBytes } from "node:crypto";
 
 const credentials: CloudCredentials = {
   serverUrl: "https://account.example.test",
@@ -160,6 +162,14 @@ async function harness() {
     steps.push("probe");
     return { hasContent: true, identity: { replicationEpoch: "epoch", streamIdentity: "stream" } };
   });
+  const fetchKeyEnvelope = vi.fn<NonNullable<Dependencies["fetchRelayKeyEnvelope"]>>(async () => {
+    steps.push("key-envelope");
+    return null;
+  });
+  const confirmFolder = vi.fn<NonNullable<Dependencies["confirmNewWorkspaceFolder"]>>(async () => {
+    steps.push("confirm-folder");
+    return true;
+  });
   const readdir = vi.fn(async (_root: string) => [] as string[]);
   const mkdir = vi.fn(async () => {
     steps.push("mkdir");
@@ -171,9 +181,12 @@ async function harness() {
     delete registry.get(id)!.pausedRemote;
     delete registry.get(id)!.syncPause;
   });
+  let cloudActive = false;
   const enable = vi.fn<Dependencies["activity"]["enableCloud"]>(async () => {
     steps.push("enable");
+    cloudActive = true;
   });
+  const isCloudActive = vi.fn(() => cloudActive);
   const unlocked = vi.fn<Dependencies["activity"]["protectedFilesUnlocked"]>(async () => {
     steps.push("unlocked");
   });
@@ -302,6 +315,7 @@ async function harness() {
     activity: {
       stopEngines: stop,
       enableCloud: enable,
+      isCloudActive,
       protectedFilesUnlocked: unlocked,
       getStatus: () => status,
     },
@@ -337,9 +351,11 @@ async function harness() {
     sendCollectionsUp: sendUp,
     sendCollectionsUpLater: sendUpLater,
     usableRoot: roots.usableRoot,
+    confirmNewWorkspaceFolder: confirmFolder,
     readdir,
     mkdir,
     probeRelayWorkspace: probe,
+    fetchRelayKeyEnvelope: fetchKeyEnvelope,
     createJoinedWorkspace,
     bootstrapJoinedWorkspace: bootstrap,
     refreshNativeWorkspaceSurfaces: () => {
@@ -391,11 +407,17 @@ async function harness() {
     bootstrap,
     installDataKey,
     probe,
+    fetchKeyEnvelope,
+    confirmFolder,
     readdir,
     mkdir,
     bindRelay,
     setRemote,
     enable,
+    isCloudActive,
+    setCloudActive: (active: boolean) => {
+      cloudActive = active;
+    },
     unlocked,
     assertCanStartSync,
     sendUp,
@@ -608,6 +630,81 @@ describe("registered cloud handlers", () => {
     expect(h.probe).not.toHaveBeenCalled();
     expect(h.mkdir).not.toHaveBeenCalled();
     expect(h.createFolder).not.toHaveBeenCalled();
+  });
+
+  it("fast-paths passphrase updates on an already-connected workspace without re-running sync setup", async () => {
+    const h = await harness();
+    h.workspace.remote = { serverUrl: credentials.serverUrl, ownerUserId: credentials.userId };
+    h.setCloudActive(true);
+    h.assertCanStartSync.mockRejectedValueOnce(new Error("should not check start sync"));
+    h.sendUp.mockRejectedValueOnce(new Error("should not send collections"));
+
+    await h.invoke(CHANNELS.cloudEnableSync, {
+      workspaceId: "existing",
+      passphrase: "updated passphrase",
+    });
+
+    expect(h.steps).toEqual(["enroll", "unlocked"]);
+    expect(h.unlocked).toHaveBeenCalledWith(expect.anything(), { confirmed: true });
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.setRemote).not.toHaveBeenCalled();
+    expect(h.enable).not.toHaveBeenCalled();
+
+    // Relinking when the cloud engine is not yet active still runs the full enable sequence.
+    h.steps.length = 0;
+    h.setCloudActive(false);
+    h.assertCanStartSync.mockReset().mockResolvedValue(undefined);
+    h.sendUp.mockReset().mockImplementation(async () => {
+      h.steps.push("collections");
+    });
+    await h.invoke(CHANNELS.cloudEnableSync, {
+      workspaceId: "existing",
+      passphrase: "relink passphrase",
+    });
+    expect(h.steps).toEqual(["claim", "enroll", "collections", "remote", "enable", "unlocked"]);
+  });
+
+  it("validates protected-file passphrase before confirming or creating the join folder", async () => {
+    const h = await harness();
+    const { envelopeJson } = await wrapWorkspaceDataKey({
+      dataKey: randomBytes(32),
+      passphrase: "correct join passphrase",
+      workspaceId: "joined",
+    });
+    h.fetchKeyEnvelope.mockImplementation(async () => {
+      h.steps.push("key-envelope");
+      return envelopeJson;
+    });
+
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
+      /^Passphrase required to unlock synced secrets\.$/u,
+    );
+    expect(h.confirmFolder).not.toHaveBeenCalled();
+    expect(h.mkdir).not.toHaveBeenCalled();
+    expect(h.createFolder).not.toHaveBeenCalled();
+
+    await expect(
+      h.invoke(CHANNELS.cloudJoinWorkspace, { ...h.joinPayload, passphrase: "wrong passphrase" }),
+    ).rejects.toThrow(/^Passphrase could not unlock synced secrets\.$/u);
+    expect(h.confirmFolder).not.toHaveBeenCalled();
+    expect(h.mkdir).not.toHaveBeenCalled();
+    expect(h.createFolder).not.toHaveBeenCalled();
+
+    h.steps.length = 0;
+    await expect(
+      h.invoke(CHANNELS.cloudJoinWorkspace, {
+        ...h.joinPayload,
+        passphrase: "correct join passphrase",
+      }),
+    ).resolves.toMatchObject({ workspace: { workspaceId: "joined" } });
+    expect(h.steps.slice(0, 6)).toEqual([
+      "probe",
+      "key-envelope",
+      "confirm-folder",
+      "mkdir",
+      "mark",
+      "create",
+    ]);
   });
 });
 

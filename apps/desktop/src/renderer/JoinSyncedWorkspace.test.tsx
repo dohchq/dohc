@@ -62,7 +62,61 @@ async function fillJoinForm(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("JoinSyncedWorkspace", () => {
-  it("prompts for the protected-file passphrase and retries the product join", async () => {
+  it("keeps the chosen folder when passphrase is required or wrong before files are written", async () => {
+    const user = userEvent.setup();
+    const onReady = vi.fn();
+    bridgeMock.cloudJoinWorkspace
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'desktop:cloud-join-workspace': Error: " +
+            "Passphrase required to unlock synced secrets.",
+        ),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'desktop:cloud-join-workspace': Error: " +
+            "Passphrase could not unlock synced secrets.",
+        ),
+      )
+      .mockResolvedValueOnce({ workspace: JOINED });
+    render(<JoinSyncedWorkspace onWorkspaceReady={onReady} onBack={() => {}} />);
+    await fillJoinForm(user);
+
+    await user.click(screen.getByTestId("join-workspace-start"));
+    const passphrase = await screen.findByLabelText("Protected-file passphrase");
+    await waitFor(() => expect(document.activeElement).toBe(passphrase));
+    expect(screen.queryByTestId("join-used-folder")).toBeNull();
+    expect(screen.getByTestId("join-choose-folder").getAttribute("title")).toBe(
+      "/home/sam/dohc/notes",
+    );
+
+    await user.type(passphrase, "wrong passphrase{Enter}");
+    await waitFor(() =>
+      expectFieldError(
+        passphrase,
+        "join-sync-passphrase-error",
+        "That passphrase did not unlock the protected files.",
+      ),
+    );
+    expect(screen.queryByTestId("join-used-folder")).toBeNull();
+    expect(screen.getByTestId("join-choose-folder").getAttribute("title")).toBe(
+      "/home/sam/dohc/notes",
+    );
+    expect(bridgeMock.pickWorkspaceRoot).toHaveBeenCalledTimes(1);
+
+    await user.clear(passphrase);
+    await user.type(passphrase, "right passphrase{Enter}");
+    await waitFor(() =>
+      expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
+        syncCode: "dohc-sync:ws-joined:http://localhost:1788",
+        rootPath: "/home/sam/dohc/notes",
+        passphrase: "right passphrase",
+      }),
+    );
+    await waitFor(() => expect(onReady).toHaveBeenCalledWith(JOINED));
+  });
+
+  it("prompts for the protected-file passphrase and requires a new folder only if files were already written", async () => {
     const user = userEvent.setup();
     const onReady = vi.fn();
     bridgeMock.cloudJoinWorkspace

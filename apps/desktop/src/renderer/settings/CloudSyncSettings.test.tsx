@@ -146,8 +146,9 @@ describe("CloudSyncSettings", () => {
     },
   );
 
-  it("asks for a passphrase before enrolling a protected-file key", async () => {
+  it("opens the passphrase form without a premature length error and lets the user cancel", async () => {
     bridgeMock.cloudEnableSync
+      .mockRejectedValueOnce(new Error("Passphrase required to protect synced secrets."))
       .mockRejectedValueOnce(new Error("Passphrase required to protect synced secrets."))
       .mockResolvedValueOnce(undefined);
     render(
@@ -159,23 +160,30 @@ describe("CloudSyncSettings", () => {
 
     fireEvent.click(syncSwitch());
     const input = await screen.findByTestId("cloud-sync-passphrase");
-    expect(screen.getByTestId("cloud-sync-error").textContent).toBe(
-      "Enter at least 12 characters to protect synced secrets.",
-    );
-    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.queryByTestId("cloud-sync-error")).toBeNull();
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    expect(document.activeElement).toBe(input);
     expect((syncSwitch() as HTMLButtonElement).disabled).toBe(true);
+
+    // Cancel exits the passphrase form and re-enables the sync switch.
+    fireEvent.click(screen.getByTestId("cloud-sync-passphrase-cancel"));
+    expect(screen.queryByTestId("cloud-sync-passphrase")).toBeNull();
+    expect((syncSwitch() as HTMLButtonElement).disabled).toBe(false);
+
+    // Turning sync on again opens the form and validates short passphrases on submit.
+    fireEvent.click(syncSwitch());
+    const inputAgain = await screen.findByTestId("cloud-sync-passphrase");
     const submit = screen.getByTestId("cloud-sync-passphrase-submit") as HTMLButtonElement;
-    fireEvent.change(input, { target: { value: "12345678901" } });
-    expect(submit.disabled).toBe(false);
+    fireEvent.change(inputAgain, { target: { value: "12345678901" } });
     submit.focus();
     fireEvent.click(submit);
-    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledOnce();
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId("cloud-sync-error").textContent).toBe(
       "Enter at least 12 characters to protect synced secrets.",
     );
-    expect(document.activeElement).toBe(input);
+    expect(document.activeElement).toBe(inputAgain);
 
-    fireEvent.change(input, { target: { value: "123456789012" } });
+    fireEvent.change(inputAgain, { target: { value: "123456789012" } });
     fireEvent.click(submit);
 
     await waitFor(() =>
@@ -186,6 +194,84 @@ describe("CloudSyncSettings", () => {
     );
     await waitFor(() => expect(syncSwitch().getAttribute("aria-checked")).toBe("true"));
     expect(screen.queryByTestId("cloud-sync-passphrase")).toBeNull();
+  });
+
+  it("distinguishes missing passphrase from confirmed protection on a synced workspace", () => {
+    const { rerender } = render(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={cloud(
+          { ...SYNCED, workspaceSecretState: "protected-key-present" },
+          { protectedFiles: "need-passphrase" },
+        )}
+      />,
+    );
+    const setButton = screen.getByTestId("cloud-protect-secrets");
+    expect(setButton.textContent).toBe("Set passphrase");
+    fireEvent.click(setButton);
+    expect(screen.queryByTestId("cloud-sync-replace-warning")).toBeNull();
+
+    rerender(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={cloud(
+          { ...SYNCED, workspaceSecretState: "protected-key-present" },
+          { protectedFilesConfirmed: true },
+        )}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("cloud-sync-passphrase-cancel"));
+    const changeButton = screen.getByTestId("cloud-protect-secrets");
+    expect(changeButton.textContent).toBe("Change passphrase");
+    fireEvent.click(changeButton);
+    expect(screen.getByTestId("cloud-sync-replace-warning")).toBeTruthy();
+  });
+
+  it("shows Set passphrase or Unlock even when cached cloudStatus still reports none", () => {
+    const { rerender } = render(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={cloud(
+          { ...SYNCED, workspaceSecretState: "none" },
+          { protectedFiles: "need-passphrase" },
+        )}
+      />,
+    );
+    expect(screen.getByTestId("cloud-protect-secrets").textContent).toBe("Set passphrase");
+
+    rerender(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={cloud({ ...SYNCED, workspaceSecretState: "none" }, { protectedFiles: "locked" })}
+      />,
+    );
+    expect(screen.getByTestId("cloud-unlock-secrets").textContent).toBe("Unlock protected files");
+  });
+
+  it("invalidates a failed passphrase retry when the user clicks Cancel", async () => {
+    const onError = vi.fn();
+    bridgeMock.cloudEnableSync.mockRejectedValueOnce(new Error("Relay unreachable."));
+    render(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={cloud(
+          { ...SYNCED, workspaceSecretState: "protected-key-present" },
+          { protectedFilesConfirmed: true, onError },
+        )}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("cloud-protect-secrets"));
+    fireEvent.change(screen.getByTestId("cloud-sync-passphrase"), {
+      target: { value: "replacement passphrase" },
+    });
+    fireEvent.click(screen.getByTestId("cloud-sync-passphrase-submit"));
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByTestId("cloud-sync-passphrase-cancel"));
+    const retry = onError.mock.calls[0]![0].retry as () => boolean;
+    expect(retry()).toBe(false);
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledOnce();
   });
 
   // Disconnect reaches every workspace, so its failure goes through the

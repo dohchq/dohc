@@ -906,7 +906,7 @@ import {
   type WorkspaceActivityScope,
 } from "./ipc/workspaceActivityBroadcast";
 import { WorkspaceFileListingCache } from "./workspaces/workspaceFileListingCache";
-import { probeRelayWorkspace } from "./workspaces/relayWorkspaceProbe";
+import { fetchRelayKeyEnvelope, probeRelayWorkspace } from "./workspaces/relayWorkspaceProbe";
 import {
   relayOpenConfiguration,
   type EngineRelayWorkspaceClient,
@@ -4007,9 +4007,17 @@ const activity = {
     workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) =>
       workspaceActivity.enableCloud(canonicalWorkspaceFor(lease), lease.state.activity, options),
     ),
-  protectedFilesUnlocked: (workspace: RegistryEntry) =>
+  isCloudActive: (workspaceId: string): boolean =>
+    withWorkspaceActivityState(workspaceId, (lease) =>
+      workspaceActivity.isCloudActive(lease.state.activity),
+    ) === true,
+  protectedFilesUnlocked: (workspace: RegistryEntry, options?: { confirmed?: boolean }) =>
     workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) =>
-      workspaceActivity.protectedFilesUnlocked(canonicalWorkspaceFor(lease), lease.state.activity),
+      workspaceActivity.protectedFilesUnlocked(
+        canonicalWorkspaceFor(lease),
+        lease.state.activity,
+        options,
+      ),
     ),
   prepareSyncPause: (workspace: RegistryEntry) =>
     workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) =>
@@ -11078,6 +11086,7 @@ function registerIpcHandlers(): AgentDoors {
     readdir,
     mkdir,
     probeRelayWorkspace,
+    fetchRelayKeyEnvelope,
     createJoinedWorkspace,
     bootstrapJoinedWorkspace,
     refreshNativeWorkspaceSurfaces,
