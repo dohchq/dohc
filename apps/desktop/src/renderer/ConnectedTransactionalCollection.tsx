@@ -1349,12 +1349,23 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
               revisionSha256: dataset.revisionSha256,
               change,
             });
-            signal.throwIfAborted();
+            if (signal.aborted) {
+              if (result.kind === "migration-prepared") {
+                void discardChange(
+                  { workspaceId, preparationId: result.preparationId },
+                  new AbortController().signal,
+                ).catch(() => undefined);
+              }
+              signal.throwIfAborted();
+            }
             if (result.kind !== "migration-prepared")
               throw Error("dohc could not prepare this field change.");
             return result;
           }}
-          onApprove={approveChange()}
+          onApprove={approveChange(undefined, () => {
+            setEditingFields(false);
+            setFieldRetry(null);
+          })}
           onDiscard={discardChange}
         />
       )}

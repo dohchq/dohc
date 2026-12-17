@@ -476,6 +476,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
     const abort = new AbortController();
     lifetime.current = abort;
     let preparedToDiscard: string | null = null;
+    let applyingDirect = false;
     const discardPrepared = (preparationId: string) =>
       void props
         .onDiscard({ workspaceId: props.workspaceId, preparationId }, new AbortController().signal)
@@ -507,6 +508,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
         });
       if (canDirectApply) {
         preparedToDiscard = preparation.preparationId;
+        applyingDirect = true;
         await props.onApprove(
           {
             workspaceId: props.workspaceId,
@@ -525,7 +527,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           ? "Undo from History."
           : "Undo from History until a record is saved.";
         props.onNotice?.(`${directApplySummary(change)}. ${recovery}`);
-        if (active.current && !abort.signal.aborted) props.onClose();
+        props.onClose();
         return;
       }
       setReview({ preparation, change });
@@ -542,7 +544,9 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
         if (active.current && !abort.signal.aborted) setError({ target: "form", message: refusal });
       } else if (active.current && !abort.signal.aborted)
         props.onError(
-          "dohc could not prepare this field change.",
+          applyingDirect
+            ? "dohc could not apply this field change."
+            : "dohc could not prepare this field change.",
           error,
           onRetry
             ? () => onRetry(change)
@@ -652,6 +656,14 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
               const next = event.target.value as DatasetSchemaChange["kind"];
               setKind(next);
               setError(null);
+              if (next === "renameField") {
+                selectField(
+                  columns.some((field) => field.fieldId === fieldId)
+                    ? fieldId
+                    : (columns[0]?.fieldId ?? ""),
+                );
+                return;
+              }
               if (next === "changeField") {
                 selectField(
                   selectedField?.type === "vector" || !selectedField
@@ -682,9 +694,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
                   ? (table?.name ?? "")
                   : next === "renameCollection"
                     ? props.dataset.name
-                    : next === "renameField"
-                      ? (columns.find((field) => field.fieldId === fieldId)?.name ?? "")
-                      : "",
+                    : "",
               );
             }}
           >
@@ -1124,7 +1134,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
                 : kind === "changeField"
                   ? "Saving…"
                   : kind === "removeField"
-                    ? "Preparing…"
+                    ? "Removing…"
                     : "Renaming…"
               : kind === "addField"
                 ? "Add field"

@@ -458,7 +458,8 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
     (hasDangerConfirm ||
       !preservesAccess ||
       hasAffectedBoundApps ||
-      Boolean(preparation?.boundAppsIncomplete));
+      Boolean(preparation?.boundAppsIncomplete) ||
+      Boolean(preparation?.warnings?.length));
   const ApproveButton = hasDangerConfirm && !undo ? DangerButton : PrimaryButton;
   const owner = (props.reviewer ?? "owner") === "owner";
   async function run(kind: "prepare" | "approve"): Promise<void> {

@@ -202,17 +202,31 @@ it("adds a field without source paths and approves only the captured revision", 
   );
 });
 
-it("applies safe access-preserving owner additions directly without a second modal or checkbox", async () => {
+it("applies safe access-preserving owner additions directly without a second modal or checkbox, closing even if revisionSha256 updates during approval", async () => {
   const safePrep = { ...preparation(), preservesAccess: true };
   const onNotice = vi.fn();
-  const { props } = setup({
+  let rerenderDialog!: (ui: ReturnType<typeof CollectionFieldsDialog>) => void;
+  let dialogProps!: CollectionFieldsDialogProps;
+  const onApprove = vi.fn<CollectionFieldsDialogProps["onApprove"]>(async () => {
+    // Simulate ConnectedTransactionalCollection refreshing dataset.revisionSha256 before onApprove resolves.
+    rerenderDialog(
+      <CollectionFieldsDialog
+        {...dialogProps}
+        dataset={{ ...dataset, revision: 2, revisionSha256: "e".repeat(64) }}
+      />,
+    );
+  });
+  const rendered = setup({
     onPrepare: vi.fn(async () => safePrep),
+    onApprove,
     onNotice,
   });
+  rerenderDialog = rendered.rerender;
+  dialogProps = rendered.props;
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
   fireEvent.click(screen.getByRole("button", { name: "Add field" }));
   await waitFor(() =>
-    expect(props.onApprove).toHaveBeenCalledWith(
+    expect(onApprove).toHaveBeenCalledWith(
       {
         workspaceId: "w",
         preparationId: id(9),
@@ -224,7 +238,36 @@ it("applies safe access-preserving owner additions directly without a second mod
   );
   expect(screen.queryByRole("checkbox", { name: /I reviewed this change/ })).toBeNull();
   expect(onNotice).toHaveBeenCalledWith("Added Note. Undo from History until a record is saved.");
-  expect(props.onClose).toHaveBeenCalledOnce();
+  expect(rendered.props.onClose).toHaveBeenCalledOnce();
+});
+
+it("resets field selection to a column when switching from Remove field (button selected) to Rename field", async () => {
+  const withButton = {
+    ...dataset,
+    tables: [
+      {
+        ...dataset.tables[0]!,
+        primaryKeyFieldId: id(3),
+        fields: [
+          ...dataset.tables[0]!.fields,
+          { fieldId: id(8), name: "Archive", type: "button" as const },
+        ],
+      },
+    ],
+  };
+  const { props } = setup({ dataset: withButton });
+  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "removeField" } });
+  expect(screen.getByLabelText("Field")).toHaveProperty("value", id(8));
+  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "renameField" } });
+  expect(screen.getByLabelText("Field")).toHaveProperty("value", id(3));
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Full name" } });
+  fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+  await waitFor(() =>
+    expect(props.onPrepare).toHaveBeenCalledWith(
+      { kind: "renameField", tableId: id(2), fieldId: id(3), name: "Full name" },
+      expect.any(AbortSignal),
+    ),
+  );
 });
 
 it("still opens review for destructive field removal and non-owner safe changes", async () => {

@@ -133,11 +133,21 @@ it("applies nothing when records changed after it loaded so that it deletes more
   expect(place.head().revisionSha256).toBe(base.revisionSha256);
 });
 
-it("still applies an unchanged proposal when the Collection moved to an equivalent revision number", async () => {
+it("still applies an unchanged proposal when the Collection moved to an equivalent revision number, reconciles lost confirmation, and rejects a mutated base", async () => {
   const place = world();
   ask(place);
   const change = (await load(place))!;
-  // Simulate an intervening edit + undo back to an equivalent base at revision 5.
+  // Mutated base (different operationSource at rev 5) must be rejected so intervening edits are never overwritten.
+  const mutatedBase = describeDatasetRevision({
+    definition: base.definition,
+    revision: 5,
+    schemaSql,
+    operationSource: `${operationSource}\n// security fix`,
+  });
+  place.setHead(mutatedBase);
+  await expect(applyCollectionChange(place.api, "w", change)).resolves.toEqual({ kind: "edited" });
+
+  // Equivalent base at rev 5 (e.g. edit + undo) succeeds; if confirmation is lost, retry reconciles without re-approving.
   const baseAt5 = describeDatasetRevision({
     definition: base.definition,
     revision: 5,
@@ -145,10 +155,16 @@ it("still applies an unchanged proposal when the Collection moved to an equivale
     operationSource,
   });
   place.setHead(baseAt5);
-  const applied = await applyCollectionChange(place.api, "w", change);
-  expect(applied.kind).toBe("applied");
-  if (applied.kind === "applied") {
-    expect(applied.proposal.base.revision).toBe(5);
-    expect(place.head().revisionSha256).toBe(applied.proposal.revisionSha256);
+  place.control.unconfirmed = true;
+  await expect(applyCollectionChange(place.api, "w", change)).rejects.toThrow(
+    "The server did not confirm this Collection change.",
+  );
+  const beforeRetry = place.actions().length;
+  const reconciled = await applyCollectionChange(place.api, "w", change);
+  expect(reconciled.kind).toBe("applied");
+  if (reconciled.kind === "applied") {
+    expect(reconciled.proposal.base.revision).toBe(5);
+    expect(place.head().revisionSha256).toBe(reconciled.proposal.revisionSha256);
   }
+  expect(place.actions().slice(beforeRetry)).toEqual(["describe"]);
 });
