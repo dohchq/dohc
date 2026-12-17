@@ -1922,6 +1922,52 @@ it("stops listening for engine relaunches when the Page closes", async () => {
   await outage.close();
 });
 
+// A relaunch revives a dead session only for typing its file lacks. One
+// holding none has nothing to save, and reopening it could settle what it
+// holds onto a path deleted while the engine was down.
+it("leaves a dead session with no unsaved typing alone when the engine is back", async () => {
+  const fixture = await daemonDeathCapture("dohc-ydoc-relaunch-idle-", "ydoc-relaunch-idle");
+  const { session } = await openSessionAlone(fixture);
+  await session.applyDecidedLocalUpdate(() => keyedUpdate(session.doc, "Saved."));
+  await session.settleNow();
+  fixture.killDaemon();
+  await expect(session.settleNow()).rejects.toThrow();
+
+  fixture.relaunchDaemon();
+  // The close queues behind any revival the relaunch started.
+  await session.close({ settle: false });
+  expect(fixture.state.generation).toBe(1);
+});
+
+// Like every settle, a revival on relaunch asks the removal fence first, so
+// it never writes a Page back while a move or delete holds its path.
+it("does not revive a dead session on relaunch while a removal holds its path", async () => {
+  const fixture = await daemonDeathCapture("dohc-ydoc-relaunch-fenced-", "ydoc-relaunch-fenced");
+  let removing = false;
+  const { session, errors } = await openSessionAlone(
+    fixture,
+    {},
+    {
+      settleFence: (path) => {
+        if (removing) throw new Error(`${path} is being removed`);
+      },
+    },
+  );
+  await session.applyDecidedLocalUpdate(() => keyedUpdate(session.doc, "Saved."));
+  await session.settleNow();
+  fixture.killDaemon();
+  session.applyLocalUpdate(keyedUpdate(session.doc, " Unsaved."));
+  await expect
+    .poll(() => errors.filter((context) => context.includes("local update")))
+    .toHaveLength(1);
+
+  removing = true;
+  fixture.relaunchDaemon();
+  await session.close({ settle: false });
+  expect(fixture.state.generation).toBe(1);
+  expect(fixture.state.diskMarkdown).toBe("Saved.");
+});
+
 function keyedUpdate(rendererDoc: Y.Doc, text: string): Uint8Array {
   const scratch = new Y.Doc();
   Y.applyUpdate(scratch, Y.encodeStateAsUpdate(rendererDoc));

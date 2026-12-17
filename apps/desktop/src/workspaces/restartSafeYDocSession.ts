@@ -1990,12 +1990,16 @@ export async function openRestartSafeRustYDocSession(
   // leaves the session dead, holding typing its file does not have. An edit,
   // a settle or a close revives it, but someone who stopped typing sends
   // none, so the relaunched daemon's publication revives it, and the replay
-  // settles that typing.
+  // settles that typing. Only that typing: a session holding none waits for
+  // an edit, a settle or a close, as before. Like every settle, the revival
+  // asks the removal fence first.
   stopRevivingOnRelaunch = sessions.onClientChanged(() => {
     if (closed || !sessions.hasAvailableClient()) return;
     void append(async () => {
       if (current !== null || canonicalDoc === null) return;
       if (deps.quitSignal.aborted || deps.stopped()) return;
+      if (!pendingRecords().some((record) => record.edit.outcome === undefined)) return;
+      deps.settleFence(input.path);
       await reviveDeadSession(canonicalDoc);
     }).catch((error: unknown) => onError(`Y.Doc revival of ${input.path}`, error));
   });
