@@ -785,8 +785,14 @@ export function createWorkspaceActivity(
       return false;
     }
     if (found === undefined || state.entry !== entry) return false;
+    const wasConfirmed = entry.protectedFilesChecked && entry.protectedFiles === null;
     entry.protectedFilesChecked = true;
-    if (found === null || entry.protectedFiles === found) return false;
+    if (found === null) {
+      if (wasConfirmed || entry.protectedFiles !== null) return false;
+      notify({ workspaceId: workspace.workspaceId });
+      return true;
+    }
+    if (entry.protectedFiles === found) return false;
     entry.protectedFiles = found;
     notify({ workspaceId: workspace.workspaceId });
     return true;
@@ -795,6 +801,7 @@ export function createWorkspaceActivity(
   async function protectedFilesUnlocked(
     workspace: ActivityWorkspace,
     state: WorkspaceActivityState,
+    options?: { confirmed?: boolean },
   ): Promise<void> {
     const entry = state.entry;
     if (!entry) return;
@@ -802,7 +809,7 @@ export function createWorkspaceActivity(
     await entry.capture?.restoreLockedProtectedFiles();
     if (state.entry !== entry) return;
     entry.protectedFiles = null;
-    entry.protectedFilesChecked = false;
+    entry.protectedFilesChecked = options?.confirmed === true;
     notify({ workspaceId: workspace.workspaceId });
     if (wasLocked) void retryCloudSync(state, "person").catch(() => undefined);
   }
@@ -1258,6 +1265,8 @@ export function createWorkspaceActivity(
     open,
     close,
     enableCloud,
+    isCloudActive: (state: WorkspaceActivityState) =>
+      state.entry?.engine !== null && state.entry?.engine !== undefined,
     prepareSyncPause,
     recordSyncPauseReopenFailed,
     readCollectionsWaiting,

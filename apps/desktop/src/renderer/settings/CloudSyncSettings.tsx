@@ -101,7 +101,6 @@ export function CloudSyncSettings(props: {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [passphrasePurpose, setPassphrasePurpose] = useState<PassphrasePurpose | null>(null);
   const [passphrase, setPassphrase] = useState("");
-  const [localProtectedConfirmed, setLocalProtectedConfirmed] = useState(false);
   // Bumped on a workspace switch and when the page closes, so an answer that
   // arrives after either paints nothing here.
   const requests = useRequestSequence([props.workspaceId]);
@@ -116,7 +115,6 @@ export function CloudSyncSettings(props: {
     setSyncError(null);
     setPassphrasePurpose(null);
     setPassphrase("");
-    setLocalProtectedConfirmed(false);
   }, [props.workspaceId]);
   useEffect(() => setChanged(null), [status, props.workspaceId]);
   useEffect(() => {
@@ -126,7 +124,6 @@ export function CloudSyncSettings(props: {
     setSyncError(null);
     setPassphrasePurpose(null);
     setPassphrase("");
-    setLocalProtectedConfirmed(false);
   }, [signedOut]);
 
   const sync: WorkspaceSync = changed ?? {
@@ -202,7 +199,6 @@ export function CloudSyncSettings(props: {
           workspaceSecretState:
             purpose === "unlock" ? "protected-key-present" : sync.workspaceSecretState,
         });
-        if (purpose !== null) setLocalProtectedConfirmed(true);
         setPassphrasePurpose(null);
         setPassphrase("");
       }
@@ -331,8 +327,14 @@ export function CloudSyncSettings(props: {
 
   const syncPause = sync.workspaceSynced ? undefined : sync.syncPause;
   const needsServer = !status.connected && !sync.workspaceSynced;
-  const secretState =
-    sync.workspaceSynced && sync.workspaceSyncConnected ? sync.workspaceSecretState : "none";
+  const secretState: WorkspaceSync["workspaceSecretState"] =
+    sync.workspaceSynced && sync.workspaceSyncConnected
+      ? props.cloud.protectedFiles === "locked"
+        ? "protected-key-missing"
+        : props.cloud.protectedFiles === "need-passphrase"
+          ? "protected-key-present"
+          : sync.workspaceSecretState
+      : "none";
   // The server a phone can connect to, while this computer is signed in to it.
   const phoneServer = status.connected
     ? canonicalCloudOrigin(status.serverUrl ?? "", bridge().insecureLoopbackServersForTests)
@@ -467,10 +469,8 @@ export function CloudSyncSettings(props: {
           {passphrasePurpose !== null || secretState !== "none" ? (
             <ProtectedFilesRow
               secretState={secretState}
-              protectedFiles={localProtectedConfirmed ? undefined : props.cloud.protectedFiles}
-              protectedFilesConfirmed={
-                localProtectedConfirmed || props.cloud.protectedFilesConfirmed === true
-              }
+              protectedFiles={props.cloud.protectedFiles}
+              protectedFilesConfirmed={props.cloud.protectedFilesConfirmed === true}
               workspaceSynced={sync.workspaceSynced}
               purpose={passphrasePurpose}
               passphrase={passphrase}
@@ -481,6 +481,7 @@ export function CloudSyncSettings(props: {
                 setPassphrasePurpose(next);
               }}
               onCancel={() => {
+                requests.next();
                 setPassphrasePurpose(null);
                 setPassphrase("");
                 setSyncError(null);
@@ -550,7 +551,7 @@ export function ProtectedFilesRow(props: {
   error: string | null;
   busy: boolean;
   onStart: (purpose: PassphrasePurpose) => void;
-  onCancel?: () => void;
+  onCancel: () => void;
   onPassphrase: (passphrase: string) => void;
   onSubmit: () => void;
 }) {
@@ -588,7 +589,7 @@ export function ProtectedFilesRow(props: {
     props.secretState === "protected-key-missing" || props.protectedFiles === "locked"
       ? "Protected files from your other computers wait until you unlock them."
       : needPassphrase
-        ? "Protected files such as .env stay on this computer until you set a passphrase."
+        ? "Other computers can't open protected files such as .env until you set a passphrase."
         : confirmedProtected
           ? "Protected with a passphrase. Other computers use it to unlock files such as .env."
           : undefined;
@@ -664,16 +665,14 @@ export function ProtectedFilesRow(props: {
                 ? "Unlocking…"
                 : "Unlock"}
           </PrimaryButton>
-          {props.onCancel ? (
-            <SecondaryButton
-              type="button"
-              data-testid="cloud-sync-passphrase-cancel"
-              disabled={props.busy}
-              onClick={props.onCancel}
-            >
-              Cancel
-            </SecondaryButton>
-          ) : null}
+          <SecondaryButton
+            type="button"
+            data-testid="cloud-sync-passphrase-cancel"
+            disabled={props.busy}
+            onClick={props.onCancel}
+          >
+            Cancel
+          </SecondaryButton>
         </form>
       ) : props.secretState === "protected-key-present" ? (
         <ProtectButton data-testid="cloud-protect-secrets" onClick={() => props.onStart("protect")}>

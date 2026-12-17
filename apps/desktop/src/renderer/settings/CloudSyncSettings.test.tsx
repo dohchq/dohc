@@ -227,6 +227,53 @@ describe("CloudSyncSettings", () => {
     expect(screen.getByTestId("cloud-sync-replace-warning")).toBeTruthy();
   });
 
+  it("shows Set passphrase or Unlock even when cached cloudStatus still reports none", () => {
+    const { rerender } = render(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={cloud(
+          { ...SYNCED, workspaceSecretState: "none" },
+          { protectedFiles: "need-passphrase" },
+        )}
+      />,
+    );
+    expect(screen.getByTestId("cloud-protect-secrets").textContent).toBe("Set passphrase");
+
+    rerender(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={cloud({ ...SYNCED, workspaceSecretState: "none" }, { protectedFiles: "locked" })}
+      />,
+    );
+    expect(screen.getByTestId("cloud-unlock-secrets").textContent).toBe("Unlock protected files");
+  });
+
+  it("invalidates a failed passphrase retry when the user clicks Cancel", async () => {
+    const onError = vi.fn();
+    bridgeMock.cloudEnableSync.mockRejectedValueOnce(new Error("Relay unreachable."));
+    render(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={cloud(
+          { ...SYNCED, workspaceSecretState: "protected-key-present" },
+          { protectedFilesConfirmed: true, onError },
+        )}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("cloud-protect-secrets"));
+    fireEvent.change(screen.getByTestId("cloud-sync-passphrase"), {
+      target: { value: "replacement passphrase" },
+    });
+    fireEvent.click(screen.getByTestId("cloud-sync-passphrase-submit"));
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByTestId("cloud-sync-passphrase-cancel"));
+    const retry = onError.mock.calls[0]![0].retry as () => boolean;
+    expect(retry()).toBe(false);
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledOnce();
+  });
+
   // Disconnect reaches every workspace, so its failure goes through the
   // installation-wide report, never the workspace-guarded one. The shell's
   // tests follow it through a workspace switch.

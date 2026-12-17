@@ -80,7 +80,11 @@ export function registerCloudIpcHandlers<
   activity: {
     stopEngines(): Promise<void>;
     enableCloud(workspace: RegistryEntry, options?: { joinBootstrap?: boolean }): Promise<unknown>;
-    protectedFilesUnlocked(workspace: RegistryEntry): Promise<void>;
+    isCloudActive?(workspaceId: string): boolean;
+    protectedFilesUnlocked(
+      workspace: RegistryEntry,
+      options?: { confirmed?: boolean },
+    ): Promise<void>;
     getStatus(workspaceId: string): SyncStatusResult;
   };
   currentWorkspaceId(sender: Sender): string | null;
@@ -134,7 +138,7 @@ export function registerCloudIpcHandlers<
   readdir(rootPath: string): Promise<string[]>;
   mkdir(rootPath: string, options: { recursive: true }): Promise<unknown>;
   probeRelayWorkspace: typeof probeRelayWorkspace;
-  fetchRelayKeyEnvelope?: typeof fetchRelayKeyEnvelope;
+  fetchRelayKeyEnvelope: typeof fetchRelayKeyEnvelope;
   createJoinedWorkspace: ReturnType<typeof createJoinedWorkspaceRunner>;
   bootstrapJoinedWorkspace: typeof bootstrapJoinedWorkspace;
   refreshNativeWorkspaceSurfaces(): void;
@@ -329,8 +333,6 @@ export function registerCloudIpcHandlers<
           // projection as an owned workspace would claim someone else's filtered
           // copy and creates another engine-open path that has no reason to exist.
           assertWritableWorkspace(workspace);
-          await dependencies.assertCanStartSync(workspace, operation.signal);
-          operation.assertCurrent();
           const credentials = await loadAndCacheCurrentCredentials();
           operation.assertCurrent();
           if (!credentials) throw new Error("Sign in to your server first.");
@@ -349,8 +351,17 @@ export function registerCloudIpcHandlers<
             attachmentId: workspace.attachmentId,
             relay,
           });
-          await daemonRelay.claim();
-          operation.assertCurrent();
+          const keyOnlyUpdate =
+            input.passphrase !== undefined &&
+            workspace.remote !== undefined &&
+            workspaceRemoteMatchesCredentials(workspace.remote, credentials) &&
+            activity.isCloudActive?.(workspace.workspaceId) === true;
+          if (!keyOnlyUpdate) {
+            await dependencies.assertCanStartSync(workspace, operation.signal);
+            operation.assertCurrent();
+            await daemonRelay.claim();
+            operation.assertCurrent();
+          }
           const sessions = currentEngineSessions();
           if (!sessions) {
             throw new Error("Rust engine workspace sessions are unavailable.");
@@ -360,30 +371,35 @@ export function registerCloudIpcHandlers<
             sessions,
           );
           operation.assertCurrent();
+          const hasLocalKey = Buffer.isBuffer(dataKey);
           await enrollWorkspaceKeyEnvelope({
             workspaceId: workspace.workspaceId,
             dataKey,
-            resume: workspace.pausedRemote !== undefined,
+            resume: !keyOnlyUpdate && workspace.pausedRemote !== undefined,
             ...(input.passphrase === undefined ? {} : { passphrase: input.passphrase }),
             transport: daemonRelay,
             installDataKey: async (unwrapped) =>
               await installWorkspaceDataKey(workspace.rootPath, unwrapped),
           });
           operation.assertCurrent();
-          // Before any file syncs, so no other computer sees a Collection's folder before its records are on the server.
-          await sendCollectionsUp(workspace, credentials);
-          operation.assertCurrent();
-          await setWorkspaceRemote(workspace.workspaceId, {
-            serverUrl: credentials.serverUrl,
-            ownerUserId: credentials.userId,
-          });
-          // A Collection made here while the others went up stayed here. New ones go to the server from now on.
-          sendCollectionsUpLater(workspace);
-          operation.assertCurrent();
-          await activity.enableCloud(workspace);
-          operation.assertCurrent();
+          if (!keyOnlyUpdate) {
+            // Before any file syncs, so no other computer sees a Collection's folder before its records are on the server.
+            await sendCollectionsUp(workspace, credentials);
+            operation.assertCurrent();
+            await setWorkspaceRemote(workspace.workspaceId, {
+              serverUrl: credentials.serverUrl,
+              ownerUserId: credentials.userId,
+            });
+            // A Collection made here while the others went up stayed here. New ones go to the server from now on.
+            sendCollectionsUpLater(workspace);
+            operation.assertCurrent();
+            await activity.enableCloud(workspace);
+            operation.assertCurrent();
+          }
           if (dataKey !== "missing" || input.passphrase !== undefined) {
-            await activity.protectedFilesUnlocked(workspace);
+            await activity.protectedFilesUnlocked(workspace, {
+              confirmed: hasLocalKey || input.passphrase !== undefined,
+            });
             operation.assertCurrent();
           }
           return SyncStatusResult.parse(activity.getStatus(workspace.workspaceId));
@@ -462,12 +478,7 @@ export function registerCloudIpcHandlers<
           "That workspace has not synced anything yet. Check that sync is on for it on the other computer, then try again.",
         );
       }
-      // Validate any protected-file passphrase before folder confirmation or
-      // mkdir so a missing or mistyped passphrase never writes files or burns
-      // the chosen empty folder.
-      const envelopeJson = fetchRelayKeyEnvelope
-        ? await fetchRelayKeyEnvelope({ workspaceId: parsed.workspaceId, relay })
-        : null;
+      const envelopeJson = await fetchRelayKeyEnvelope({ workspaceId: parsed.workspaceId, relay });
       if (envelopeJson !== null) {
         await verifyWorkspacePassphrase({
           workspaceId: parsed.workspaceId,
