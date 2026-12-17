@@ -648,98 +648,102 @@ describe("workspace identity rotation auto-drain", () => {
     }
   });
 
-  it("rejects an overlapping rotation request that was delayed in authentication while another request drained edits", async () => {
-    let releaseAuthB!: () => void;
-    const authBGate = new Promise<void>((resolve) => {
-      releaseAuthB = resolve;
-    });
-    let authBStarted!: () => void;
-    const authBReached = new Promise<void>((resolve) => {
-      authBStarted = resolve;
-    });
-    let releaseDrainA!: () => void;
-    const drainAGate = new Promise<void>((resolve) => {
-      releaseDrainA = resolve;
-    });
-    let drainAStarted!: () => void;
-    const drainAReached = new Promise<void>((resolve) => {
-      drainAStarted = resolve;
-    });
-    let releaseSocket: (() => void) | undefined;
+  it.each(["/sync/ws-1/epoch", "/sync/ws-1/epoch/", "/sync/ws-1/%65poch"])(
+    "rejects an overlapping rotation request (%s) delayed in authentication while another request drained edits",
+    async (epochPathB) => {
+      let releaseAuthB!: () => void;
+      const authBGate = new Promise<void>((resolve) => {
+        releaseAuthB = resolve;
+      });
+      let authBStarted!: () => void;
+      const authBReached = new Promise<void>((resolve) => {
+        authBStarted = resolve;
+      });
+      let releaseDrainA!: () => void;
+      const drainAGate = new Promise<void>((resolve) => {
+        releaseDrainA = resolve;
+      });
+      let drainAStarted!: () => void;
+      const drainAReached = new Promise<void>((resolve) => {
+        drainAStarted = resolve;
+      });
+      let releaseSocket: (() => void) | undefined;
 
-    const host: AccountFileWriteLiveHost = {
-      async stop(_document, fence) {
-        drainAStarted();
-        await drainAGate;
-        storage.appendLogBatch({
-          workspaceId: "ws-1",
-          originId: "service-host-1",
-          ops: [makeStorageOp(0, "settled-during-a")],
-        });
-        return await fence();
-      },
-      reconcile() {
-        storage.releaseServiceHostEnrollment({
-          workspaceId: "ws-1",
-          objectId: "note-1",
-          nowMs: Date.now(),
-        });
-      },
-    };
-
-    const { storage, call, enrollNote } = await setup({
-      liveHost: () => host,
-      liveSockets: () => ({
-        stopWorkspace(workspaceId) {
-          if (workspaceId === "ws-1") releaseSocket?.();
+      const host: AccountFileWriteLiveHost = {
+        async stop(_document, fence) {
+          drainAStarted();
+          await drainAGate;
+          storage.appendLogBatch({
+            workspaceId: "ws-1",
+            originId: "service-host-1",
+            ops: [makeStorageOp(0, "settled-during-a")],
+          });
+          return await fence();
         },
-      }),
-      resolveActor(request, workspaceId) {
-        const token = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "owner";
-        if (token === "owner-b") {
-          return (async () => {
-            authBStarted();
-            await authBGate;
-            return { userId: "owner", workspaceId: workspaceId ?? "" };
-          })() as unknown as { userId: string; workspaceId: string };
-        }
-        return { userId: token === "owner-a" ? "owner" : token, workspaceId: workspaceId ?? "" };
-      },
-    });
+        reconcile() {
+          storage.releaseServiceHostEnrollment({
+            workspaceId: "ws-1",
+            objectId: "note-1",
+            nowMs: Date.now(),
+          });
+        },
+      };
 
-    enrollNote("note-1", "notes/hello.md");
-    releaseSocket = liveEditors(storage).acquire({ workspaceId: "ws-1", objectId: "note-1" });
+      const { storage, call, enrollNote } = await setup({
+        liveHost: () => host,
+        liveSockets: () => ({
+          stopWorkspace(workspaceId) {
+            if (workspaceId === "ws-1") releaseSocket?.();
+          },
+        }),
+        resolveActor(request, workspaceId) {
+          const token = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "owner";
+          if (token === "owner-b") {
+            return (async () => {
+              authBStarted();
+              await authBGate;
+              return { userId: "owner", workspaceId: workspaceId ?? "" };
+            })() as unknown as { userId: string; workspaceId: string };
+          }
+          return { userId: token === "owner-a" ? "owner" : token, workspaceId: workspaceId ?? "" };
+        },
+      });
 
-    // Request A starts draining.
-    const reqA = call("owner-a", "/sync/ws-1/epoch", {
-      replicationEpoch: EPOCH_2,
-      streamIdentity: STREAM_2,
-    });
-    await drainAReached;
+      enrollNote("note-1", "notes/hello.md");
+      releaseSocket = liveEditors(storage).acquire({ workspaceId: "ws-1", objectId: "note-1" });
 
-    // Request B arrives during A's drain and is held inside async authentication.
-    const reqB = call("owner-b", "/sync/ws-1/epoch", {
-      replicationEpoch: EPOCH_2,
-      streamIdentity: STREAM_2,
-    });
-    await authBReached;
+      // Request A starts draining.
+      const reqA = call("owner-a", "/sync/ws-1/epoch", {
+        replicationEpoch: EPOCH_2,
+        streamIdentity: STREAM_2,
+      });
+      await drainAReached;
 
-    // Request A finishes draining (publishing settled-during-a) and returns 409 edits-pending.
-    releaseDrainA();
-    const resA = await reqA;
-    expect(resA.status).toBe(409);
-    expect(await resA.json()).toMatchObject({ code: "edits-pending" });
+      // Request B arrives during A's drain (including trailing-slash and percent-encoded variants)
+      // and is held inside async authentication.
+      const reqB = call("owner-b", epochPathB, {
+        replicationEpoch: EPOCH_2,
+        streamIdentity: STREAM_2,
+      });
+      await authBReached;
 
-    // Now Request B completes authentication: it MUST NOT rotate past A's settled edit!
-    releaseAuthB();
-    const resB = await reqB;
-    expect(resB.status).toBe(409);
-    expect(await resB.json()).toMatchObject({ code: "edits-pending" });
-    expect(storage.getWorkspaceIdentity("ws-1")).toEqual({
-      replicationEpoch: EPOCH_1,
-      streamIdentity: STREAM_1,
-    });
-  });
+      // Request A finishes draining (publishing settled-during-a) and returns 409 edits-pending.
+      releaseDrainA();
+      const resA = await reqA;
+      expect(resA.status).toBe(409);
+      expect(await resA.json()).toMatchObject({ code: "edits-pending" });
+
+      // Now Request B completes authentication: it MUST NOT rotate past A's settled edit!
+      releaseAuthB();
+      const resB = await reqB;
+      expect(resB.status).toBe(409);
+      expect(await resB.json()).toMatchObject({ code: "edits-pending" });
+      expect(storage.getWorkspaceIdentity("ws-1")).toEqual({
+        replicationEpoch: EPOCH_1,
+        streamIdentity: STREAM_1,
+      });
+    },
+  );
 
   it("reauthenticates after async host stop preparation so a session revoked mid-prepare does not retire the note", async () => {
     let revoked = false;

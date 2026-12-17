@@ -52,6 +52,7 @@ import {
 import { createHeldDocumentRoutes, type HeldDocumentHost } from "./heldDocumentRoutes";
 import type { LiveRooms } from "./liveRoom";
 import { liveEditors } from "./liveEditors";
+import { parseRoute } from "./relayRoute";
 import { createLiveRoomPauseRoutes } from "./liveRoomPauseRoutes";
 import { createLiveNoteRoutes } from "./liveNoteRoutes";
 import { randomUUID } from "node:crypto";
@@ -2183,19 +2184,6 @@ export function createSyncRelayHandler({
   const dispatch: SyncRelayHandler = async (request) => {
     try {
       const pathname = new URL(request.url).pathname;
-      if (request.method === "POST" && pathname.endsWith("/epoch")) {
-        const parts = pathname.split("/").filter(Boolean);
-        if (parts.length === 3 && parts[0] === "sync" && parts[2] === "epoch") {
-          try {
-            epochArrivalDrainGen.set(
-              request,
-              liveEditors(storage).workspaceDrainGeneration(decodeURIComponent(parts[1]!)),
-            );
-          } catch {
-            // Malformed percent-encoding falls through to normal route parsing.
-          }
-        }
-      }
       if (
         pathname === "/sync/live/named-sessions" ||
         pathname === "/sync/live/named-sessions/resolve"
@@ -2219,6 +2207,20 @@ export function createSyncRelayHandler({
       }
       if (pathname.startsWith("/sync/push/")) {
         return push ? await push(request) : errorResponse(notFound());
+      }
+      if (request.method === "POST") {
+        let parsed: ReturnType<typeof parseRoute> | undefined;
+        try {
+          parsed = parseRoute(request);
+        } catch {
+          // Unknown/invalid routes still flow through dispatchRoute for standard error handling.
+        }
+        if (parsed?.route === "epoch") {
+          epochArrivalDrainGen.set(
+            request,
+            liveEditors(storage).workspaceDrainGeneration(parsed.workspaceId),
+          );
+        }
       }
       return await dispatchRoute(request);
     } catch (error) {

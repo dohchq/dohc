@@ -111,7 +111,7 @@ export async function stopAndRetireLiveNote(
       objectId === undefined
         ? await fence()
         : await host.stop({ workspaceId, objectId }, fence, signal);
-    return stopped === "waiting" ? "waiting" : await stopped;
+    return stopped;
   };
   // Stop ends the note's live room, so every edit it took is saved first.
   const activeRooms = objectId === undefined ? undefined : rooms;
