@@ -75,6 +75,8 @@ describe("sample canvas launch", () => {
           data,
           signIn: { client, isCurrent: () => true },
           push,
+          android: false,
+          closeLibrary: vi.fn(),
           loadBrowser: vi.fn(),
           browserFailure: vi.fn(),
           confirmFilters: async () => false,

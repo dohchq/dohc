@@ -2,6 +2,7 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import { canvasWords } from "@dohc/interface-words/workspace";
 import { useRouter } from "expo-router";
 import { useLayoutEffect, useMemo, useReducer } from "react";
+import { Platform } from "react-native";
 import { useAccountStores } from "../../account/AccountProvider";
 import { confirm } from "../../confirm";
 import { useVisible } from "../../conversation/useVisible";
@@ -18,7 +19,10 @@ const confirmFilters = () =>
   confirm({ title: collectionWords.widgetFilters, confirm: collectionWords.openWithoutFilters });
 
 /** Pass null unless the connected owner canvas is ready. Keep the input stable while the same layout is visible. */
-export function useCanvasSources(canvas: Canvas | null): typeof inactive {
+export function useCanvasSources(
+  canvas: Canvas | null,
+  setSheet: (value: null) => void,
+): typeof inactive {
   const { data, signIn, apps, collections } = useAccountStores();
   const { push } = useRouter();
   const visible = useVisible();
@@ -38,6 +42,8 @@ export function useCanvasSources(canvas: Canvas | null): typeof inactive {
         lists,
         confirmFilters,
         push,
+        android: Platform.OS === "android",
+        closeLibrary: () => setSheet(null),
         loadBrowser: () => {
           clear("canvas-browser");
           return import("expo-web-browser");
@@ -47,7 +53,7 @@ export function useCanvasSources(canvas: Canvas | null): typeof inactive {
       },
       changed,
     );
-  }, [visible, data, signIn, canvas, apps, collections, push, clear, report]);
+  }, [visible, data, signIn, canvas, apps, collections, push, clear, report, setSheet]);
   useLayoutEffect(() => () => clear("canvas-browser"), [actions, clear]);
   useLayoutEffect(() => actions?.start(), [actions]);
   useLayoutEffect(() => {

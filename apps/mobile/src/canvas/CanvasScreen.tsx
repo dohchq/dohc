@@ -170,7 +170,7 @@ function Overview() {
         : null,
     [visible, layout, cards, workspaceId, instance],
   );
-  const sources = useCanvasSources(input);
+  const sources = useCanvasSources(input, setSheet);
   // Subscribing opens a cold inventory. Recheck it on every return to the overview.
   const shown = useRef(false);
   useEffect(() => {

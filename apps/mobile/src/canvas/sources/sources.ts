@@ -33,7 +33,12 @@ type Host = {
   apps: Pick<WorkspaceApps, "isLive" | "open" | "workspaceId"> | null;
   lists: boolean;
   push(route: Route): void;
-  loadBrowser(): Promise<{ openBrowserAsync(url: string): Promise<unknown> }>;
+  android: boolean;
+  closeLibrary(): void;
+  loadBrowser(): Promise<{
+    openBrowserAsync(url: string, options?: { browserPackage: string }): Promise<unknown>;
+    getCustomTabsSupportingBrowsersAsync(): Promise<{ preferredBrowserPackage?: string }>;
+  }>;
   browserFailure(retry: () => void): void;
   confirmFilters(): Promise<boolean>;
 };
@@ -115,23 +120,30 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   async function open(cardId: string) {
     const card = cards.get(cardId);
     if (!card || !live()) return;
+    const address = pages.get(cardId)?.address;
+    if ("browser" in card && !address) return;
     const { reference } = card;
     const { id, signal } = taps.nextAbortable();
     const here = () => live() && taps.isLatest(id);
     opening = cardId;
     changed();
-    if ("browser" in card) {
-      const address = pages.get(cardId)?.address;
+    if (address) {
       try {
-        if (address) {
-          const browser = await host.loadBrowser();
-          if (here()) await browser.openBrowserAsync(address);
-        }
+        const browser = await host.loadBrowser();
+        if (!here()) return;
+        if (host.android) {
+          // An unscoped Android intent can open a linked app instead of a browser.
+          const { preferredBrowserPackage: browserPackage } =
+            await browser.getCustomTabsSupportingBrowsersAsync();
+          if (!here()) return;
+          if (!browserPackage) throw Error();
+          await browser.openBrowserAsync(address, { browserPackage });
+        } else await browser.openBrowserAsync(address);
       } catch {
-        if (here())
-          host.browserFailure(() => {
-            if (here()) void open(cardId);
-          });
+        if (here()) {
+          host.closeLibrary();
+          host.browserFailure(() => void open(cardId));
+        }
       } finally {
         if (here()) {
           opening = null;
@@ -140,7 +152,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       }
       return;
     }
-    const { view } = card;
+    const view = "view" in card ? card.view : undefined;
     const to = (await read([reference], signal))?.[reference] ?? null;
     if (!here()) return;
     const source = sourceOf(to, host);
