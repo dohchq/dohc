@@ -806,3 +806,129 @@ it("admits existing-page open before switching canvases, validates refs before f
     expect.objectContaining({ placementId: "card-2", url: "https://broken.example/" }),
   );
 });
+
+it("keeps a paused page alive and guarded across concurrent opens, and rejects explicit profile on reopen", async () => {
+  const f = fixture();
+  const open = { workspaceId: "w", agentId: "agent", canvasId: "canvas", placementId: "paused" };
+  await expect(
+    f.automation.open({ ...open, url: "https://shop.example/", profile: "incognito" }),
+  ).rejects.toThrow(/Omit profile when reopening/u);
+  // Two concurrent opens on one paused card: when the shorter one times out, the longer one survives and finishes.
+  const first = f.automation.open({ ...open, url: "https://shop.example/", timeoutMs: 25 });
+  const second = f.automation.open({ ...open, url: "https://shop.example/", timeoutMs: 500 });
+  const guest = fakeGuest("");
+  guest.loading = true;
+  f.add(guest, "paused");
+  await expect(first).rejects.toThrow(/timeout/iu);
+  expect(guest.stop).not.toHaveBeenCalled();
+  expect(f.views.close).not.toHaveBeenCalled();
+  expect(f.views.send).not.toHaveBeenCalledWith(
+    f.owner,
+    expect.objectContaining({ kind: "host-close", placementId: "paused" }),
+  );
+  guest.url = "https://shop.example/";
+  guest.loading = false;
+  await expect(second).resolves.toMatchObject({
+    placementId: "paused",
+    url: "https://shop.example/",
+  });
+  expect(f.automation.status({ workspaceId: "w", agentId: "agent" })).toContainEqual(
+    expect.objectContaining({ placementId: "paused", url: "https://shop.example/" }),
+  );
+  // While a second concurrent open is still loading, a dohc-server redirect remains blocked after the first times out.
+  const guardOpen = {
+    workspaceId: "w",
+    agentId: "agent",
+    canvasId: "canvas",
+    placementId: "paused-2",
+  };
+  const third = f.automation.open({ ...guardOpen, url: "https://shop.example/", timeoutMs: 25 });
+  const fourth = f.automation.open({ ...guardOpen, url: "https://shop.example/", timeoutMs: 500 });
+  await expect(third).rejects.toThrow(/timeout/iu);
+  const guarded = fakeGuest("");
+  const prevented = vi.fn();
+  f.add(guarded, "paused-2");
+  guarded.emit("will-redirect", {
+    url: `${DOHC}/files`,
+    isMainFrame: true,
+    preventDefault: prevented,
+  });
+  expect(prevented).toHaveBeenCalled();
+  await expect(fourth).rejects.toThrow(UNAVAILABLE);
+  // Staggered reopen: a second open arriving after the guest attaches still shares the opening count.
+  const staggered = {
+    workspaceId: "w",
+    agentId: "agent",
+    canvasId: "canvas",
+    placementId: "staggered",
+  };
+  const slowAbort = new AbortController();
+  const slow = f.automation.open({
+    ...staggered,
+    url: "https://shop.example/slow",
+    signal: slowAbort.signal,
+  });
+  const staggeredGuest = fakeGuest("");
+  staggeredGuest.loading = true;
+  const staggeredEntry = f.add(staggeredGuest, "staggered");
+  staggeredEntry.lastRequestedUrl = "https://shop.example/slow";
+  // Wait until the first open holds the attached loading guest before starting the staggered open.
+  await vi.waitFor(() => expect(staggeredEntry.control.controller).toBe("agent"), { interval: 5 });
+  const followUp = f.automation.open({
+    ...staggered,
+    url: "https://shop.example/ready",
+    timeoutMs: 500,
+  });
+  slowAbort.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+  await expect(slow).rejects.toThrow(/timeout/iu);
+  expect(staggeredGuest.stop).not.toHaveBeenCalled();
+  expect(f.views.close).not.toHaveBeenCalled();
+  expect(f.views.send).not.toHaveBeenCalledWith(
+    f.owner,
+    expect.objectContaining({ kind: "host-close", placementId: "staggered" }),
+  );
+  await expect(followUp).resolves.toMatchObject({
+    placementId: "staggered",
+    url: "https://shop.example/ready",
+  });
+  expect(f.automation.status({ workspaceId: "w", agentId: "agent" })).toContainEqual(
+    expect.objectContaining({ placementId: "staggered", url: "https://shop.example/ready" }),
+  );
+  // If every overlapping staggered open aborts before the page commits, the last one cleans it up.
+  const both = {
+    workspaceId: "w",
+    agentId: "agent",
+    canvasId: "canvas",
+    placementId: "staggered-abort",
+  };
+  const firstAbort = new AbortController();
+  const secondAbort = new AbortController();
+  const firstStaggered = f.automation.open({
+    ...both,
+    url: "https://shop.example/hang-1",
+    signal: firstAbort.signal,
+  });
+  const hangGuest = fakeGuest("");
+  hangGuest.loading = true;
+  hangGuest.loadURL = vi.fn(() => new Promise<void>(() => {}));
+  const hangEntry = f.add(hangGuest, "staggered-abort");
+  hangEntry.lastRequestedUrl = "https://shop.example/hang-1";
+  await vi.waitFor(() => expect(hangEntry.control.controller).toBe("agent"), { interval: 5 });
+  const secondStaggered = f.automation.open({
+    ...both,
+    url: "https://shop.example/hang-2",
+    signal: secondAbort.signal,
+  });
+  firstAbort.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+  await expect(firstStaggered).rejects.toThrow(/timeout/iu);
+  expect(hangGuest.stop).not.toHaveBeenCalled();
+  expect(f.views.close).not.toHaveBeenCalled();
+  secondAbort.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+  await expect(secondStaggered).rejects.toThrow(/timeout/iu);
+  expect(hangGuest.stop).toHaveBeenCalled();
+  expect(f.views.send).toHaveBeenCalledWith(
+    f.owner,
+    expect.objectContaining({ kind: "host-close", placementId: "staggered-abort" }),
+  );
+  expect(f.views.close).toHaveBeenCalledWith(hangEntry);
+});

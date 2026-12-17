@@ -1,4 +1,9 @@
-import { makeLink as mcpMakeLink, placeWidget, requestDeclaredTool } from "@dohc/mcp/tools";
+import {
+  browser as browserTool,
+  makeLink as mcpMakeLink,
+  placeWidget,
+  requestDeclaredTool,
+} from "@dohc/mcp/tools";
 import { stageDeleteRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
 import { finishMoveRecovery } from "../workspaces/workspaceMoveRecovery";
@@ -1338,6 +1343,172 @@ describe("CLI socket server", () => {
       status: "placed",
       link: `@[work:${reference}]`,
     });
+  });
+
+  it("drives only the pages on the canvas of the Room run that asks, and stops when the run ends", async () => {
+    const workspaceId = WORKSPACE_ID;
+    const id = "4c0e6f8a-2b1d-4e3f-9a5c-7d8e9f0a1b2c";
+    const folder = "canvas-" + id;
+    const channel = await context.store.createChannel({
+      workspaceId,
+      kind: "channel",
+      type: "chat",
+      name: "Shop",
+      folderPath: folder,
+    });
+    const { thread } = await context.store.startChannelThread({
+      workspaceId,
+      channelId: channel.id,
+      lane: "chat",
+      body: "Check the shop",
+      authorActorKey: null,
+      author: { kind: "human", displayName: "Sam" },
+    });
+    const wireId = (await context.store.getChannelWireId({ workspaceId, channelId: channel.id }))!;
+    const layout = {
+      version: 1,
+      id,
+      roomId: wireId,
+      title: "Shop",
+      channelName: "Shop",
+      cards: [],
+    };
+    await mkdir(join(workspaceRoot, folder));
+    await writeFile(join(workspaceRoot, folder, "canvas.dohc.json"), JSON.stringify(layout));
+    context.checkRoom = async () => () => {};
+    const page = {
+      placementId: "card",
+      viewId: "view",
+      canvasId: id,
+      url: "https://shop.example/",
+      title: "Shop",
+      loading: false,
+      profile: "default" as const,
+      failed: null,
+      crashed: false,
+      control: { owner: "agent" as const, ownedByCaller: true, generation: 1 },
+      authPromptPending: false,
+    };
+    const calls: Record<string, unknown>[] = [];
+    let release: (() => void) | undefined;
+    const record = async (input: Record<string, unknown>) => {
+      calls.push(input);
+      return page;
+    };
+    serverOptions.browser = () => ({
+      open: record,
+      navigate: record,
+      act: record,
+      status: (input) => (calls.push(input), [page]),
+      snapshot: async (input) => {
+        calls.push(input);
+        return {
+          ...page,
+          nodes: [{ role: "button", name: "Buy", ref: "g1s1:e1", depth: 0 }],
+          truncated: false,
+          diagnostics: { console: [], network: [] },
+          untrusted: true as const,
+        };
+      },
+      // Waits until its signal ends it.
+      wait: (input) =>
+        new Promise((_resolve, reject) => {
+          calls.push(input);
+          release?.();
+          input.signal!.addEventListener("abort", () => reject(input.signal!.reason));
+        }),
+      close: async (input) => (
+        calls.push(input),
+        { placementId: input.placementId, closed: true as const }
+      ),
+    });
+    const reader = { cwd: workspaceRoot, actor: "agent" as const };
+    const mcp: ToolContext = {
+      root: workspaceRoot,
+      home: stateDir,
+      request: (req) => invokeAny(req.verb, req.args),
+    };
+    const status = { ...reader, request: { action: "status" as const } };
+    await expect(invokeAny("browser", status)).rejects.toThrow(/private canvas Room/);
+    holdRun("run-1", "nova");
+    await expect(invokeAny("browser", status)).rejects.toThrow(/private canvas Room/);
+    agentRunSlot!.run.threadId = thread.id;
+    agentRunSlot!.run.room = { wireId, folder };
+    callerRunSecret = undefined;
+    await expect(invokeAny("browser", status)).rejects.toThrow(/private canvas Room/);
+    callerRunSecret = RUN_SECRET;
+    // A caller names neither the canvas nor the agent.
+    await expect(
+      invokeAny("browser", {
+        ...reader,
+        request: { action: "status", canvasId: "other" } as never,
+      }),
+    ).rejects.toThrow(/invalid CLI request/);
+    expect(calls).toEqual([]);
+    await expect(
+      browserTool(mcp, { action: "open", url: "https://shop.example/" }),
+    ).resolves.toEqual({ action: "open", ...page });
+    expect(calls[0]).toMatchObject({
+      workspaceId,
+      canvasId: id,
+      agentId: "nova",
+      url: "https://shop.example/",
+    });
+    expect(calls[0]!.signal).toBeInstanceOf(AbortSignal);
+    await expect(invokeAny("browser", status)).resolves.toEqual({
+      action: "status",
+      pages: [page],
+    });
+    expect(calls[1]).toEqual({ workspaceId, canvasId: id, agentId: "nova" });
+    const act = { kind: "type" as const, ref: "g1s1:e1", text: "2" };
+    await browserTool(mcp, { action: "act", placementId: "card", act });
+    expect(calls[2]).toMatchObject({ canvasId: id, agentId: "nova", placementId: "card", ...act });
+    await expect(
+      browserTool(mcp, { action: "snapshot", placementId: "card" }),
+    ).resolves.toMatchObject({ action: "snapshot", untrusted: true });
+    // A Room run that ends stops the action it was waiting on.
+    const waiting = browserTool(mcp, {
+      action: "wait",
+      placementId: "card",
+      until: { kind: "load" },
+    });
+    await new Promise<void>((resolve) => (release = resolve));
+    agentRunSlot = null;
+    await expect(waiting).resolves.toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/run ended/),
+    });
+    // Disconnecting during Room admission aborts cleanly before dispatching to the driver.
+    holdRun("run-2", "nova");
+    agentRunSlot!.run.threadId = thread.id;
+    agentRunSlot!.run.room = { wireId, folder };
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const beforeCalls = calls.length;
+    const cancelledLine = await handleCliRequestLine(
+      JSON.stringify({
+        token,
+        protocolVersion: CLI_PROTOCOL_VERSION,
+        verb: "browser",
+        args: {
+          ...reader,
+          request: {
+            action: "wait",
+            placementId: "card",
+            until: { kind: "url", url: "https://shop.example/" },
+          },
+        },
+        runSecret: RUN_SECRET,
+      }),
+      token,
+      serverOptions,
+      preAborted.signal,
+    );
+    expect(cliTransportResponseSchema.parse(JSON.parse(cancelledLine) as unknown)).toMatchObject({
+      ok: false,
+      error: "dohc: Browser action cancelled.",
+    });
+    expect(calls).toHaveLength(beforeCalls);
   });
 
   it("links a Group, thread, message, and path through the CLI and MCP, and refuses a read-only workspace", async () => {

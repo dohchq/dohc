@@ -51,6 +51,7 @@ import {
   DatasetUploadMetadata,
 } from "./dataset";
 import { OwnerAppPublicationRequest, OwnerAppPublicationResult } from "./appPublication";
+import { BROWSER_CAPABILITIES, BrowserRequest, BrowserResult } from "./browser";
 import { MEMBERS_CAPABILITIES, MembersResult, AgentMembersRequest } from "./members";
 import { OwnerAppResponsesRequest, OwnerAppResponsesResult } from "./appResponses";
 import {
@@ -1137,6 +1138,11 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
       }),
     })
     .strict(),
+  z.strictObject({
+    ...requestBase,
+    verb: z.literal("browser"),
+    args: z.strictObject({ ...argsBase, request: BrowserRequest }),
+  }),
   z.object({ ...requestBase, verb: z.literal("link"), args: linkArgsSchema }).strict(),
   z
     .object({ ...requestBase, verb: z.literal("groupCreate"), args: groupCreateArgsSchema })
@@ -1377,6 +1383,7 @@ export const CLI_CAPABILITIES = distinct(
   {
     stopSync: ["workspace.sync.stop"],
     canvasPlace: ["canvas.widget.place"],
+    browser: Object.values(BROWSER_CAPABILITIES),
     link: ["work.reference.make"],
     shareCopy: ["share.copy.read"],
     shareAgents: ["share.link.agents.list"],
@@ -3085,6 +3092,7 @@ export const cliResultSchemas = distinct(
     fileDelete: fileDeleteResultSchema,
     dataset: DatasetResult,
     appPublication: OwnerAppPublicationResult,
+    browser: BrowserResult,
     ownerAppResponses: OwnerAppResponsesResult,
     groups: groupsResultSchema,
     groupCreate: z.object({ group: cliGroupSchema }).strict(),

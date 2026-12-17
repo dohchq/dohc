@@ -283,6 +283,7 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
     readOnly: { refuse: "chat", joined: "watch" },
   },
   canvasPlace: { share: "owner", readOnly: { refuse: "file", joined: "owner" } },
+  browser: { share: "owner", readOnly: { refuse: "file", joined: "owner" } },
   link: { share: "chat" },
   show: {
     share: (request) => (request.args.peek ? "anywhere" : "chat"),

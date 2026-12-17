@@ -439,6 +439,15 @@
     ],
     "canvasPlace": [
       "canvas.widget.place"
+    ],
+    "browser": [
+      "browser.open",
+      "browser.status",
+      "browser.navigate",
+      "browser.snapshot",
+      "browser.act",
+      "browser.wait",
+      "browser.close"
     ]
   },
   "public": {
@@ -629,6 +638,13 @@
     "links work": "work.reference.describe",
     "canvas list": "canvas.list",
     "canvas show": "canvas.read",
-    "canvas place": "canvas.widget.place"
+    "canvas place": "canvas.widget.place",
+    "browser open": "browser.open",
+    "browser status": "browser.status",
+    "browser navigate": "browser.navigate",
+    "browser snapshot": "browser.snapshot",
+    "browser act": "browser.act",
+    "browser wait": "browser.wait",
+    "browser close": "browser.close"
   }
 }

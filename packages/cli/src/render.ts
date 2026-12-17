@@ -809,6 +809,7 @@ ${rotated.endpointUrl}`;
           : `Stopped live editing for ${lineSafe(stopped.path)}`;
     }
     case "canvasPlace":
+    case "browser":
       return JSON.stringify(result, null, 2);
     case "link":
       return (result as CliResultByVerb["link"]).link;

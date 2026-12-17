@@ -743,3 +743,27 @@ it("parses workspace status with global flags and rejects extra operands", () =>
   });
   expect(() => parseCliArguments(["workspace", "status", "extra"], {})).toThrow();
 });
+
+it("parses browser verbs from JSON or stdin and rejects invalid action or profile-on-reopen", () => {
+  expect(
+    parseCliArguments(["browser", "open", '{"url":"https://shop.example/"}'], {}),
+  ).toMatchObject({
+    verb: "browser",
+    request: { action: "open", url: "https://shop.example/" },
+  });
+  const stdin = parseCliArguments(["browser", "status", "-"], {});
+  expect("stdinJson" in stdin && stdin.stdinJson('{"placementId":"card"}')).toEqual({
+    verb: "browser",
+    request: { action: "status", placementId: "card" },
+  });
+  for (const args of [
+    ["browser", "open", "{}"],
+    ["browser", "open", '{"action":"close","url":"https://shop.example/"}'],
+    [
+      "browser",
+      "open",
+      '{"url":"https://shop.example/","placementId":"card","profile":"incognito"}',
+    ],
+  ])
+    expect(() => parseCliArguments(args, {})).toThrow();
+});

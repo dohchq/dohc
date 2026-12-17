@@ -8532,7 +8532,9 @@ type ButtonsIpc = ReturnType<
 // The agent door's actions. registerIpcHandlers builds them beside the
 // window's, and the CLI starts with them.
 type AgentDoors = Pick<ButtonsIpc, "pressNamed" | "inspectNamed"> &
-  Required<Pick<CliOptions, "dataset" | "ownerAppPublication" | "ownerAppResponses">> & {
+  Required<
+    Pick<CliOptions, "dataset" | "ownerAppPublication" | "ownerAppResponses" | "browser">
+  > & {
     describeDataset(
       workspaceId: string,
       datasetId: string,
@@ -8611,6 +8613,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   dataset: doors.dataset,
   ownerAppPublication: doors.ownerAppPublication,
   ownerAppResponses: doors.ownerAppResponses,
+  browser: doors.browser,
   // The executor calls the Automations panel's IPC makes. A CLI request
   // opened the workspace, and each call waits for its automations to load.
   automations: (workspace) => {
@@ -12665,7 +12668,7 @@ function registerIpcHandlers(): AgentDoors {
         workspaces: listWorkspaces(),
       }),
   });
-  // Test builds only, until the CLI and MCP reach it.
+  // Test builds also reach the driver directly, past the Room checks the CLI and MCP make.
   if (process.env.DOHC_DESKTOP_TEST === "1" && !app.isPackaged)
     Object.assign(globalThis, { dohcBrowserAutomation: browserAutomation });
   registerOperations(
@@ -14292,6 +14295,7 @@ function registerIpcHandlers(): AgentDoors {
     inspectNamed: buttonsIpc.inspectNamed,
     ownerAppPublication: agentAppPublication,
     ownerAppResponses: agentAppResponses,
+    browser: () => browserAutomation,
     ownerLiveDocuments: agentLiveDocuments,
     ownerLiveStopAgain: agentLiveStopAgain,
   };
