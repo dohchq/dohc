@@ -64,7 +64,11 @@ function WorkspaceLinksSettings({
     key: `workspace-settings:${workspaceId}`,
     load: () => bridge().getWorkspaceSettings({ workspaceId }),
   });
-  const [pending, setPending] = useState<{ workspaceId: string; confirm: boolean } | null>(null);
+  const [pending, setPending] = useState<{
+    workspaceId: string;
+    confirm: boolean;
+    queryValue: typeof query.value;
+  } | null>(null);
   const [confirmed, setConfirmed] = useState<{
     workspaceId: string;
     confirm: boolean;
@@ -75,20 +79,20 @@ function WorkspaceLinksSettings({
   const recovered = query.value?.source === "recovered";
   const unreadable = recovered || query.error !== null;
   const loaded = query.value?.settings.privacy.confirmExternalLinks;
+  const pendingValue =
+    pending?.workspaceId === workspaceId && pending.queryValue === query.value
+      ? pending.confirm
+      : undefined;
   const confirmedValue =
     confirmed?.workspaceId === workspaceId && confirmed.queryValue === query.value
       ? confirmed.confirm
       : undefined;
-  const effective = unreadable
-    ? true
-    : pending?.workspaceId === workspaceId
-      ? pending.confirm
-      : (confirmedValue ?? loaded ?? fallback);
+  const effective = unreadable ? true : (pendingValue ?? confirmedValue ?? loaded ?? fallback);
 
   const save = async (confirmExternalLinks: boolean) => {
     const token = requests.next();
     const queryValue = query.value;
-    setPending({ workspaceId, confirm: confirmExternalLinks });
+    setPending({ workspaceId, confirm: confirmExternalLinks, queryValue });
     try {
       const result = await bridge().setWorkspaceSettings({
         workspaceId,

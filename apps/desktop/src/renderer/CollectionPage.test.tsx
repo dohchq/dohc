@@ -32,6 +32,7 @@ import type {
 } from "../ipc/bridgeContract";
 import type { AutomationButtonState } from "@dohc/automation-executor/automation-buttons";
 import { CollectionPage, type CollectionPageProps } from "./CollectionPage";
+import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
 import {
   disposeAutomationButtons,
   resetAutomationButtonsForTests,
@@ -1563,5 +1564,74 @@ describe("CollectionPage change marks on a received share", () => {
       await Promise.resolve();
     });
     expect(document.querySelector("[data-row-changed]")).toBeNull();
+  });
+
+  it("forces external link confirmation for URL cells in a mounted received-share Collection", async () => {
+    const linkSchema: CollectionSchema = {
+      name: "Shared Links",
+      description: null,
+      fields: [
+        { name: "title", type: "text" },
+        { name: "site", type: "url" },
+      ],
+      views: [],
+    };
+    const linkRecord: CollectionRecord = {
+      id: "rec-link",
+      path: "shared-with-me/links/Item.md",
+      conflicted: false,
+      values: [
+        { field: "title", value: "Item", validation: { status: "valid" }, resolvedRelations: [] },
+        {
+          field: "site",
+          value: "https://example.com/shared-item",
+          validation: { status: "valid" },
+          resolvedRelations: [],
+        },
+      ],
+    };
+    const openExternalUrl = vi.fn(async () => {});
+    const getWorkspaceSettings = vi.fn(async () => ({
+      settings: { privacy: { confirmExternalLinks: false } },
+      source: "default" as const,
+    }));
+    vi.stubGlobal("dohcDesktop", {
+      ...makeBridge([linkRecord], linkSchema),
+      openExternalUrl,
+      getWorkspaceSettings,
+    });
+
+    render(
+      <>
+        <ExternalLinkConfirm workspaceId="ws-1" />
+        <CollectionPage
+          workspaceId="ws-1"
+          collectionPath="shared-with-me/links"
+          readOnly
+          receivedShare
+          activeViewName={null}
+          onActiveViewChange={() => undefined}
+          onNewRecord={() => undefined}
+          onOpenRecord={() => undefined}
+          onOpenRecordHistory={() => undefined}
+          {...SHELL_PROPS}
+        />
+        <CollectionFieldWriteHost />
+      </>,
+    );
+
+    const openLinkEl = await screen.findByRole("link", { name: /example\.com\/shared-item/ });
+    fireEvent.click(openLinkEl);
+
+    const dialog = await screen.findByTestId("external-link-confirm");
+    expect(dialog.textContent).toContain("https://example.com/shared-item");
+    expect(dialog.textContent).not.toContain("Settings");
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    expect(getWorkspaceSettings).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("external-link-confirm-open"));
+    await waitFor(() =>
+      expect(openExternalUrl).toHaveBeenCalledWith({ url: "https://example.com/shared-item" }),
+    );
   });
 });
