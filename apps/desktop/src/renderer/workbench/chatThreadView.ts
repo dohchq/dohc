@@ -440,7 +440,12 @@ export function useChatThreadView(input: {
         previous?.laneKey === laneKey &&
         previous.revisions === revisions &&
         previous.postsKey === postsKey &&
-        previous.liveRunId === liveRunId
+        previous.liveRunId === liveRunId &&
+        // A run stops being live before its end is saved, so one read in
+        // between shows it with no end; read again until the end is there.
+        !Object.values(previous.runs).some(
+          (run) => run.endedAtMs === undefined && run.runId !== liveRunId,
+        )
       )
         return landed({ ...previous, dispatch, focus: null });
       const ticket = latest.current.reactions.ticket();
