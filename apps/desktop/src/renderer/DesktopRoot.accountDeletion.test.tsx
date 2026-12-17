@@ -223,8 +223,7 @@ function renderRoot(deleteAccount: () => Promise<DeleteResult>, registryInput?: 
 }
 
 async function openCanvasSyncSettings() {
-  fireEvent.click(await screen.findByRole("button", { name: "Workspace menu" }));
-  fireEvent.click(screen.getByText("Settings"));
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
   fireEvent.click(screen.getByTestId("canvas-settings-sync"));
   return screen.findByTestId("settings-row-account");
 }
@@ -346,7 +345,7 @@ describe("switch during deletion", () => {
       expect(shell).not.toBe(shellA);
       expect(shell.dataset.ready).toBe("true");
     });
-    await screen.findByRole("button", { name: "Workspace menu" });
+    await screen.findByRole("button", { name: "Settings" });
     expect(bridge.openWorkspace).toHaveBeenLastCalledWith({
       workspaceId: OTHER_WORKSPACE.workspaceId,
     });
