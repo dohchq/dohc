@@ -1,6 +1,18 @@
 import { DohcMark } from "@dohc/brand";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
-import { Folder, Pencil } from "lucide-react";
+import {
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  Folder,
+  FolderOpen,
+  Link,
+  Pencil,
+} from "lucide-react";
+import { hasBlockingModal } from "./modalFocus";
+import { isComposingKey } from "./ui/keys";
+import { PathLine } from "./ui/PathLine";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { bridge } from "./bridge";
 import type { WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
@@ -33,6 +45,7 @@ function folderNameError(name: string, platform: string): string | null {
 export function NewWorkspaceCard(props: {
   onWorkspaceReady: (workspace: Workspace) => void;
   canvasHome?: boolean;
+  onOpenExisting?: () => Promise<void>;
   onOpenShare?: () => void;
   onJoinSynced?: () => void;
 }) {
@@ -46,6 +59,14 @@ export function NewWorkspaceCard(props: {
   const [placing, setPlacing] = useState(false);
   const nameField = useRef<HTMLInputElement>(null);
   const nameTyped = useRef(false);
+  const changeButton = useRef<HTMLButtonElement>(null);
+  const createButton = useRef<HTMLButtonElement>(null);
+  const [beforeEdit, setBeforeEdit] = useState<{
+    root: string | null;
+    name: string;
+    typed: boolean;
+  } | null>(null);
+  const [opening, setOpening] = useState(false);
   // The default suggestion and the picker race for the same field. The
   // newest request wins: a slow default must not overwrite a folder the
   // person already chose.
@@ -80,11 +101,15 @@ export function NewWorkspaceCard(props: {
   }
 
   useEffect(() => {
-    // A share link can open a dialog in the same render as the first home.
-    if (!document.querySelector("[data-dohc-modal]")) {
+    // A share link can open a dialog in the same render as the first-run screen.
+    if (!hasBlockingModal()) {
       nameField.current?.focus();
       nameField.current?.select();
+      if (root) changeButton.current?.focus({ preventScroll: true });
     }
+  }, [beforeEdit]);
+
+  useEffect(() => {
     suggestDefaultRoot();
     // rootRequests is a stable ref holder.
   }, []);
@@ -96,6 +121,7 @@ export function NewWorkspaceCard(props: {
 
   async function chooseFolder() {
     const request = rootRequests.next();
+    if (props.canvasHome) setPlacing(true);
     let picked: string | null = null;
     try {
       picked = await bridge().pickWorkspaceRoot();
@@ -116,7 +142,13 @@ export function NewWorkspaceCard(props: {
 
   // Create waits for a location, never for a valid name: pressing it checks
   // the name and shows what to fix.
-  const canCreate = root !== null && !placing && !creating;
+  const busy = creating || opening;
+  const canCreate = root !== null && !placing && !busy;
+
+  useEffect(() => {
+    if (canCreate && document.activeElement === document.body && !hasBlockingModal())
+      createButton.current?.focus({ preventScroll: true });
+  }, [canCreate]);
 
   function checkName(): string | null {
     const found = folderNameError(folderName, window.dohcDesktop?.platform ?? "");
@@ -132,9 +164,11 @@ export function NewWorkspaceCard(props: {
     }
     setCreating(true);
     setError(null);
+    const request = rootRequests.current();
     const rootPath = `${root}/${folderName.trim()}`;
     try {
-      props.onWorkspaceReady(await bridge().createLocalWorkspace({ rootPath, kind: "personal" }));
+      const workspace = await bridge().createLocalWorkspace({ rootPath, kind: "personal" });
+      if (!props.canvasHome || rootRequests.isCurrent(request)) props.onWorkspaceReady(workspace);
     } catch (cause) {
       if (!isCloudSyncFolderCancelled(cause)) setError(ipcErrorMessage(cause));
       setCreating(false);
@@ -143,95 +177,197 @@ export function NewWorkspaceCard(props: {
 
   const path = root ? `${displayPath(root)}${isWindows() ? "\\" : "/"}${folderName.trim()}` : null;
 
-  if (props.canvasHome)
+  if (props.canvasHome) {
+    function cancelEdit() {
+      if (!beforeEdit) return;
+      rootRequests.next();
+      setPlacing(false);
+      setRoot(beforeEdit.root);
+      setFolderName(beforeEdit.name);
+      nameTyped.current = beforeEdit.typed;
+      setBeforeEdit(null);
+      setNameError(null);
+      setError(null);
+      if (beforeEdit.root === null) suggestDefaultRoot();
+    }
+
+    function submitHome() {
+      if (!beforeEdit) return void createWorkspace();
+      if (!canCreate) return;
+      if (checkName()) return nameField.current?.focus();
+      setFolderName(folderName.trim());
+      setError(null);
+      setBeforeEdit(null);
+    }
+
+    const folderIcon = <span className="cv-folder-art" aria-hidden="true" />;
+    const failure = (nameError || error) && (
+      <p role="alert">
+        {nameError || error}
+        {!root && !placing && (
+          <button
+            type="button"
+            className="cv-btn"
+            onClick={() => {
+              setError(null);
+              suggestDefaultRoot();
+            }}
+          >
+            Try again
+          </button>
+        )}
+      </p>
+    );
     return (
-      <main className="cv-shell" data-platform={bridge().platform}>
+      <main className="cv-shell cv-first-run" data-platform={bridge().platform}>
         <div className="cv-top" />
-        <div className="cv-empty cv-start">
+        <div className="cv-first-stage">
           <form
             noValidate
             className="cv-panel cv-first"
             onSubmit={(event) => {
               event.preventDefault();
-              void createWorkspace();
+              submitHome();
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Escape" &&
+                beforeEdit &&
+                !event.defaultPrevented &&
+                !isComposingKey(event) &&
+                !hasBlockingModal()
+              ) {
+                event.preventDefault();
+                cancelEdit();
+              }
             }}
           >
-            <span className="cv-brand">
-              <DohcMark size={24} title="" />
-              dohc
-            </span>
-            <h1>A folder for your canvases</h1>
-            <p>Keep your work on this computer. No account needed.</p>
-            <label className="cv-form">
-              Folder name
-              <input
-                ref={nameField}
-                required
-                value={folderName}
-                disabled={creating}
-                onChange={(event) => {
-                  nameTyped.current = true;
-                  setFolderName(event.target.value);
-                  setNameError(null);
-                }}
-              />
-            </label>
-            <button
-              type="button"
-              className="cv-row"
-              disabled={creating}
-              onClick={() => void chooseFolder()}
-            >
-              <Folder size={15} />
-              <span>{path ?? "Choose a folder"}</span>
-            </button>
-            {(error || nameError) && <p role="alert">{nameError || error}</p>}
-            <button type="submit" className="cv-primary" disabled={!canCreate}>
-              {creating ? "Creating…" : "Create folder"}
-            </button>
-            <button
-              type="button"
-              className="cv-btn"
-              disabled={creating}
-              onClick={async () => {
-                const workspace = await openExistingFolder((cause) =>
-                  setError(ipcErrorMessage(cause)),
-                );
-                if (workspace) props.onWorkspaceReady(workspace);
-              }}
-            >
-              Open an existing folder
-            </button>
-            {props.onOpenShare || props.onJoinSynced ? (
-              <div className="flex flex-wrap justify-center gap-2 pt-1">
-                {props.onOpenShare ? (
-                  <button
-                    type="button"
-                    data-testid="first-run-open-share"
-                    className="cv-btn"
-                    disabled={creating}
-                    onClick={props.onOpenShare}
-                  >
-                    Open a share
-                  </button>
-                ) : null}
-                {props.onJoinSynced ? (
-                  <button
-                    type="button"
-                    data-testid="first-run-join-synced"
-                    className="cv-btn"
-                    disabled={creating}
-                    onClick={props.onJoinSynced}
-                  >
-                    Join a synced workspace
-                  </button>
-                ) : null}
+            {beforeEdit ? (
+              <div className="cv-first-body">
+                <button type="button" className="cv-btn" onClick={cancelEdit}>
+                  <ChevronLeft size={16} /> Back
+                </button>
+                {folderIcon}
+                <h1>Folder name and location</h1>
+                <p>Keep your canvases together on this computer.</p>
+                <label className="cv-form">
+                  Folder name
+                  <input
+                    ref={nameField}
+                    required
+                    value={folderName}
+                    aria-invalid={!!nameError}
+                    onChange={(event) => {
+                      nameTyped.current = true;
+                      setFolderName(event.target.value);
+                      setNameError(null);
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="cv-row cv-location"
+                  onClick={() => void chooseFolder()}
+                >
+                  <Folder size={17} />
+                  <span>{path ?? "Choose a folder"}</span>
+                  <strong>Change</strong>
+                </button>
+                {failure}
+                <button type="submit" className="cv-primary" disabled={!canCreate}>
+                  Save changes <ArrowRight size={18} />
+                </button>
               </div>
-            ) : null}
+            ) : (
+              <>
+                <div className="cv-first-scene" />
+                <div className="cv-first-body">
+                  <span className="cv-first-mark">
+                    <DohcMark size={32} title="" />
+                  </span>
+                  <h1>Welcome to dohc</h1>
+                  <p>Your canvases live in one folder on this computer. No account needed.</p>
+                  <button
+                    type="button"
+                    ref={changeButton}
+                    className="cv-row cv-location"
+                    disabled={busy}
+                    onClick={() => {
+                      setBeforeEdit({ root, name: folderName, typed: nameTyped.current });
+                      if (root) setError(null);
+                    }}
+                  >
+                    {folderIcon}
+                    <span title={path ?? undefined}>
+                      <b className="block truncate">{folderName}</b>
+                      {path ? (
+                        <PathLine path={path} />
+                      ) : error ? (
+                        "Choose a folder"
+                      ) : (
+                        "Finding a folder…"
+                      )}
+                    </span>
+                    <strong>Change</strong>
+                  </button>
+                  {failure}
+                  <button
+                    ref={createButton}
+                    type="submit"
+                    className="cv-primary"
+                    disabled={!canCreate}
+                  >
+                    {creating ? "Creating…" : "Create folder"} <ArrowRight size={18} />
+                  </button>
+                  <div className="cv-first-actions">
+                    {props.onOpenExisting && (
+                      <button
+                        type="button"
+                        className="cv-row"
+                        disabled={busy}
+                        onClick={async () => {
+                          setOpening(true);
+                          try {
+                            await props.onOpenExisting?.();
+                          } finally {
+                            setOpening(false);
+                          }
+                        }}
+                      >
+                        <FolderOpen size={19} /> Open an existing folder <ChevronRight size={15} />
+                      </button>
+                    )}
+                    {props.onOpenShare && (
+                      <button
+                        type="button"
+                        data-testid="first-run-open-share"
+                        className="cv-row"
+                        disabled={busy}
+                        onClick={props.onOpenShare}
+                      >
+                        <Link size={19} /> Open a share <ChevronRight size={15} />
+                      </button>
+                    )}
+                    {props.onJoinSynced && (
+                      <button
+                        type="button"
+                        data-testid="first-run-join-synced"
+                        className="cv-row"
+                        disabled={busy}
+                        onClick={props.onJoinSynced}
+                      >
+                        <Cloud size={19} /> Join a synced workspace <ChevronRight size={15} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
           </form>
         </div>
       </main>
     );
+  }
 
   return (
     <form
