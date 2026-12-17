@@ -2,6 +2,7 @@ import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typ
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Icon } from "./icons";
 import { namedRequest } from "./namedRecipient";
+import "./namedCollections.css";
 
 export type CollectionTarget = { grantId: string } | { workspaceId: string };
 export type Collection = { datasetId: string; name: string };
@@ -56,20 +57,38 @@ type Editing = {
   notice?: "uncertain" | "stale" | "gone" | string;
   attempt?: { value: unknown };
 };
+type DeleteAttempt = {
+  datasetId: string;
+  tableId: string;
+  recordId: string;
+  expectedVersion: number;
+  revision: number;
+  revisionSha256: string;
+  idempotencyKey: string;
+};
 type Deleting = {
   rowId: string;
   version: number;
-  confirming?: boolean;
   saving?: boolean;
   notice?: string;
-  idempotencyKey?: string;
+  attempt?: DeleteAttempt;
+};
+type CreateAttempt = {
+  serialized: string;
+  args: {
+    datasetId: string;
+    tableId: string;
+    values: Record<string, unknown>;
+    revision: number;
+    revisionSha256: string;
+    idempotencyKey: string;
+  };
 };
 type Creating = {
   drafts: Record<string, DraftValue>;
   saving?: boolean;
   notice?: string;
-  idempotencyKey?: string;
-  attemptKey?: string;
+  attempt?: CreateAttempt;
 };
 
 const EDITORS = new Set([
@@ -89,7 +108,7 @@ const NOTICES: Record<string, string> = {
 };
 const REFUSALS: Record<string, string> = { stale_record: "stale", not_found: "gone" };
 
-function targetKey(target: CollectionTarget): string {
+export function targetKey(target: CollectionTarget): string {
   return "grantId" in target ? `g:${target.grantId}` : `w:${target.workspaceId}`;
 }
 
@@ -185,21 +204,35 @@ function RelationPicker(props: {
   selected: Array<string | number>;
   disabled?: boolean;
   onChange(next: Array<string | number>): void;
+  onOptionLabels?(labels: Record<string, string>): void;
 }) {
-  const { target, datasetId, tableId, field, label, selected, disabled, onChange } = props;
+  const { target, datasetId, tableId, field, label, selected, disabled, onChange, onOptionLabels } =
+    props;
   const many = field.relation?.many === true;
+  const scopeKey = `${targetKey(target)}\0${datasetId}\0${tableId}\0${field.fieldId}`;
   const [options, setOptions] = useState<RelationOption[]>([]);
   const [search, setSearch] = useState("");
   const [searchSupported, setSearchSupported] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [failed, setFailed] = useState(false);
   const [nextCursor, setNextCursor] = useState<unknown>(null);
   const reads = useRef<AbortController | null>(null);
+  const reportLabels = useRef(onOptionLabels);
+  reportLabels.current = onOptionLabels;
+
+  useEffect(() => {
+    setSearch("");
+    setSearchSupported(true);
+    setOptions([]);
+    setNextCursor(null);
+  }, [scopeKey]);
 
   const loadOptions = async (term: string, after?: unknown) => {
     reads.current?.abort();
     const controller = (reads.current = new AbortController());
-    if (!after) setLoading(true);
+    if (after) setLoadingMore(true);
+    else setLoading(true);
     setFailed(false);
     try {
       const page = await call(
@@ -217,26 +250,54 @@ function RelationPicker(props: {
       if (controller.signal.aborted) return;
       if (page.searchUnsupported === true) {
         setSearchSupported(false);
-        setOptions([]);
         setNextCursor(null);
+        if (term) {
+          setSearch("");
+          return;
+        }
+        setOptions([]);
       } else {
         const incoming = (page.options as RelationOption[] | undefined) ?? [];
-        setOptions((current) => (after ? [...current, ...incoming] : incoming));
+        const labels: Record<string, string> = {};
+        for (const opt of incoming) labels[JSON.stringify(opt.value)] = opt.label;
+        if (Object.keys(labels).length > 0) reportLabels.current?.(labels);
+        setOptions((current) => {
+          if (!after) return incoming;
+          const seen = new Set(current.map((opt) => JSON.stringify(opt.value)));
+          const merged = [...current];
+          for (const opt of incoming) {
+            const key = JSON.stringify(opt.value);
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(opt);
+            }
+          }
+          return merged;
+        });
         setNextCursor(page.nextCursor ?? null);
       }
       setLoading(false);
+      setLoadingMore(false);
     } catch {
       if (!controller.signal.aborted) {
         setFailed(true);
         setLoading(false);
+        setLoadingMore(false);
       }
     }
   };
 
   useEffect(() => {
-    void loadOptions(search);
-    return () => reads.current?.abort();
-  }, [targetKey(target), datasetId, tableId, field.fieldId, search]);
+    if (!search) {
+      void loadOptions("");
+      return () => reads.current?.abort();
+    }
+    const timer = setTimeout(() => void loadOptions(search), 150);
+    return () => {
+      clearTimeout(timer);
+      reads.current?.abort();
+    };
+  }, [scopeKey, search]);
 
   const encoded = new Set(selected.map((item) => JSON.stringify(item)));
   const toggle = (value: string | number) => {
@@ -262,7 +323,20 @@ function RelationPicker(props: {
           disabled={disabled}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.preventDefault();
+          }}
         />
+      )}
+      {!many && selected.length > 0 && (
+        <button
+          type="button"
+          className="named-link"
+          disabled={disabled}
+          onClick={() => onChange([])}
+        >
+          Clear
+        </button>
       )}
       {loading ? (
         <p role="status">Loading options…</p>
@@ -277,16 +351,6 @@ function RelationPicker(props: {
         <p>No matching records</p>
       ) : (
         <div className="named-option-list">
-          {!many && selected.length > 0 && (
-            <button
-              type="button"
-              className="named-link"
-              disabled={disabled}
-              onClick={() => onChange([])}
-            >
-              Clear
-            </button>
-          )}
           {options.map((option) => {
             const key = JSON.stringify(option.value);
             return (
@@ -306,10 +370,10 @@ function RelationPicker(props: {
             <button
               type="button"
               className="named-link"
-              disabled={disabled}
+              disabled={disabled || loadingMore}
               onClick={() => void loadOptions(search, nextCursor)}
             >
-              Load more
+              {loadingMore ? "Loading…" : "Load more"}
             </button>
           )}
         </div>
@@ -331,6 +395,7 @@ export function CollectionList(props: {
   const key = targetKey(props.target);
   useEffect(() => {
     const controller = new AbortController();
+    setCollections(null);
     setFailed(false);
     void (async () => {
       const all: Collection[] = [];
@@ -341,6 +406,7 @@ export function CollectionList(props: {
           cursor ? { cursor } : {},
           controller.signal,
         );
+        if (controller.signal.aborted) return;
         all.push(...(page.collections as Collection[]));
         if (!(cursor = page.nextCursor)) return setCollections(all);
       }
@@ -389,18 +455,26 @@ export function CollectionTable(props: {
     [rows, setRows] = useState<Row[] | null>(null),
     [files, setFiles] = useState<Record<string, string>>({}),
     [relations, setRelations] = useState<Record<string, Record<string, string>>>({}),
-    [next, setNext] = useState<string | null>(null),
+    [next, setNext] = useState<unknown>(null),
     [state, setState] = useState<"loading" | "slow" | "failed" | "no-read" | "ready">("loading"),
     [editing, setEditing] = useState<Editing | null>(null),
     [creating, setCreating] = useState<Creating | null>(null),
     [deleting, setDeleting] = useState<Deleting | null>(null),
+    [tableNotice, setTableNotice] = useState<string | null>(null),
     [saved, setSaved] = useState<Saved | null>(null);
   const reads = useRef<AbortController | null>(null),
+    writes = useRef<AbortController | null>(null),
     cells = useRef(new Map<string, HTMLButtonElement>()),
     refocus = useRef<string | null>(null);
   const table = described?.tables.find((table) => table.tableId === tableId);
+  const supportedCreateFields = (table?.createFields ?? []).filter((field) =>
+    EDITORS.has(field.type),
+  );
+  const hasUnsupportedRequiredCreate = (table?.createFields ?? []).some(
+    (field) => field.required && !EDITORS.has(field.type),
+  );
 
-  const load = async (after?: string, chosen = tableId) => {
+  const load = async (after?: unknown, chosen = tableId) => {
     reads.current?.abort();
     const controller = (reads.current = new AbortController()),
       slow = setTimeout(() => setState((state) => (state === "loading" ? "slow" : state)), 150);
@@ -437,7 +511,7 @@ export function CollectionTable(props: {
         }
         return merged;
       });
-      setNext((page.nextCursor as string | null) ?? null);
+      setNext(page.nextCursor ?? null);
       setState("ready");
     } catch {
       if (!controller.signal.aborted) setState("failed");
@@ -447,12 +521,17 @@ export function CollectionTable(props: {
   };
 
   useEffect(() => {
+    writes.current?.abort();
     setEditing(null);
     setCreating(null);
     setDeleting(null);
+    setTableNotice(null);
     setSaved(null);
     void load();
-    return () => reads.current?.abort();
+    return () => {
+      reads.current?.abort();
+      writes.current?.abort();
+    };
   }, [key, collection.datasetId]);
 
   const editField = table?.fields.find((field) => field.fieldId === editing?.fieldId),
@@ -501,14 +580,19 @@ export function CollectionTable(props: {
             revisionSha256: described.revisionSha256,
             idempotencyKey: crypto.randomUUID(),
           };
+    writes.current?.abort();
+    const controller = (writes.current = new AbortController());
     const sending: Editing = { ...edit, saving: true, attempt };
+    setTableNotice(null);
     setEditing(sending);
     let answer: Answer;
     try {
-      answer = (await call(target, "collectionEdit", attempt)) as Answer;
+      answer = (await call(target, "collectionEdit", attempt, controller.signal)) as Answer;
     } catch {
+      if (controller.signal.aborted) return;
       return setEditing({ ...sending, saving: false, notice: "uncertain" });
     }
+    if (controller.signal.aborted) return;
     if (answer.saved && typeof answer.saved.version === "number") {
       const { version, priorValue } = answer.saved;
       setRows(
@@ -529,7 +613,6 @@ export function CollectionTable(props: {
       });
       refocus.current = `${edit.rowId}:${field.fieldId}`;
       setEditing(null);
-      if (field.type === "relation") void load();
       return;
     }
     if (answer.rulesChanged) {
@@ -551,31 +634,40 @@ export function CollectionTable(props: {
 
   const reloadRow = async (edit: Editing) => {
     if (!table) return;
+    writes.current?.abort();
+    const controller = (writes.current = new AbortController());
     const update = (change: Partial<Editing>) =>
       setEditing((open) =>
         open?.rowId === edit.rowId && open.fieldId === edit.fieldId ? { ...open, ...change } : open,
       );
     try {
-      const page = await call(target, "collectionRecords", {
-        datasetId: collection.datasetId,
-        tableId: table.tableId,
-        recordId: edit.rowId,
-      });
+      const page = await call(
+        target,
+        "collectionRecords",
+        {
+          datasetId: collection.datasetId,
+          tableId: table.tableId,
+          recordId: edit.rowId,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
       const current = (page.rows as Row[] | undefined)?.[0];
       if (!current) return update({ notice: "gone" });
       setRows((list) => list?.map((row) => (row.id === current.id ? current : row)) ?? null);
       update({ version: current.version, attempt: undefined, notice: undefined });
     } catch {
-      update({ notice: "dohc could not load the current row. Try again." });
+      if (!controller.signal.aborted) {
+        update({ notice: "dohc could not load the current row. Try again." });
+      }
     }
   };
 
   const submitCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!described || !table || !creating || creating.saving) return;
-    const createFields = table.createFields ?? [];
     const values: Record<string, unknown> = {};
-    for (const field of createFields) {
+    for (const field of supportedCreateFields) {
       const value = fromDraft(field, creating.drafts[field.fieldId] ?? "");
       if (field.type === "number" && typeof value === "number" && !Number.isFinite(value)) {
         return setCreating({ ...creating, notice: `Enter a number for ${field.name}` });
@@ -589,44 +681,58 @@ export function CollectionTable(props: {
       values[field.fieldId] = value;
     }
     const serialized = JSON.stringify(values);
-    const idempotencyKey =
-      creating.idempotencyKey && creating.attemptKey === serialized
-        ? creating.idempotencyKey
-        : crypto.randomUUID();
+    const wasUncertain = creating.notice === NOTICES.uncertain;
+    const attempt: CreateAttempt =
+      creating.attempt && creating.attempt.serialized === serialized
+        ? creating.attempt
+        : {
+            serialized,
+            args: {
+              datasetId: collection.datasetId,
+              tableId: table.tableId,
+              values,
+              revision: described.revision,
+              revisionSha256: described.revisionSha256,
+              idempotencyKey: crypto.randomUUID(),
+            },
+          };
+    writes.current?.abort();
+    const controller = (writes.current = new AbortController());
     const sending: Creating = {
       ...creating,
       saving: true,
       notice: undefined,
-      idempotencyKey,
-      attemptKey: serialized,
+      attempt,
     };
+    setTableNotice(null);
     setCreating(sending);
     let answer: Answer;
     try {
-      answer = (await call(target, "collectionCreate", {
-        datasetId: collection.datasetId,
-        tableId: table.tableId,
-        values,
-        revision: described.revision,
-        revisionSha256: described.revisionSha256,
-        idempotencyKey,
-      })) as Answer;
+      answer = (await call(target, "collectionCreate", attempt.args, controller.signal)) as Answer;
     } catch {
+      if (controller.signal.aborted) return;
       return setCreating({ ...sending, saving: false, notice: NOTICES.uncertain });
     }
+    if (controller.signal.aborted) return;
     if (answer.saved) {
       setCreating(null);
       setSaved(null);
       return void load();
     }
     if (answer.rulesChanged) {
-      setCreating({
-        ...sending,
-        saving: false,
-        idempotencyKey: undefined,
-        attemptKey: undefined,
-        notice: "The Collection's rules changed. Check the values and save again.",
-      });
+      if (wasUncertain) {
+        setCreating(null);
+        setTableNotice(
+          "The Collection's rules changed while retrying an unconfirmed save. Check the table before adding the record again.",
+        );
+      } else {
+        setCreating({
+          ...sending,
+          saving: false,
+          attempt: undefined,
+          notice: "The Collection's rules changed. Check the values and save again.",
+        });
+      }
       return void load();
     }
     setCreating({
@@ -638,27 +744,33 @@ export function CollectionTable(props: {
 
   const confirmDelete = async (item: Deleting) => {
     if (!described || !table || item.saving) return;
-    const idempotencyKey = item.idempotencyKey ?? crypto.randomUUID();
-    const sending: Deleting = { ...item, saving: true, notice: undefined, idempotencyKey };
+    const wasUncertain = item.notice === "dohc could not confirm the delete. Try again.";
+    const attempt: DeleteAttempt = item.attempt ?? {
+      datasetId: collection.datasetId,
+      tableId: table.tableId,
+      recordId: item.rowId,
+      expectedVersion: item.version,
+      revision: described.revision,
+      revisionSha256: described.revisionSha256,
+      idempotencyKey: crypto.randomUUID(),
+    };
+    writes.current?.abort();
+    const controller = (writes.current = new AbortController());
+    const sending: Deleting = { ...item, saving: true, notice: undefined, attempt };
+    setTableNotice(null);
     setDeleting(sending);
     let answer: Answer;
     try {
-      answer = (await call(target, "collectionDelete", {
-        datasetId: collection.datasetId,
-        tableId: table.tableId,
-        recordId: item.rowId,
-        expectedVersion: item.version,
-        revision: described.revision,
-        revisionSha256: described.revisionSha256,
-        idempotencyKey,
-      })) as Answer;
+      answer = (await call(target, "collectionDelete", attempt, controller.signal)) as Answer;
     } catch {
+      if (controller.signal.aborted) return;
       return setDeleting({
         ...sending,
         saving: false,
         notice: "dohc could not confirm the delete. Try again.",
       });
     }
+    if (controller.signal.aborted) return;
     if (answer.saved) {
       setRows((current) => current?.filter((row) => row.id !== item.rowId) ?? null);
       setDeleting(null);
@@ -666,25 +778,30 @@ export function CollectionTable(props: {
       return;
     }
     if (answer.rulesChanged) {
-      setDeleting({
-        ...sending,
-        saving: false,
-        idempotencyKey: undefined,
-        notice: "The Collection's rules changed. Refresh and try again.",
-      });
+      setDeleting(null);
+      setTableNotice(
+        wasUncertain
+          ? "The Collection's rules changed while retrying an unconfirmed delete. Check the table before trying again."
+          : "The Collection's rules changed. Check the refreshed table before deleting.",
+      );
       return void load();
     }
     const refused = answer.refused;
-    const notice =
-      refused?.code === "stale_record"
-        ? NOTICES.stale
-        : refused?.code === "not_found"
-          ? "This row is already gone."
-          : (refused?.message ?? "dohc could not delete this row.");
-    setDeleting({ ...sending, saving: false, notice });
     if (refused?.code === "stale_record" || refused?.code === "not_found") {
-      void load();
+      setDeleting(null);
+      setTableNotice(
+        refused.code === "stale_record"
+          ? "This row changed since it loaded. Review the refreshed row and choose Delete again."
+          : "This row is already gone.",
+      );
+      return void load();
     }
+    setDeleting({
+      ...sending,
+      saving: false,
+      attempt: undefined,
+      notice: refused?.message ?? "dohc could not delete this row.",
+    });
   };
 
   if (state === "loading" || state === "slow")
@@ -774,6 +891,12 @@ export function CollectionTable(props: {
           disabled={options?.disabled}
           selected={Array.isArray(draft) ? (draft as Array<string | number>) : []}
           onChange={(next) => onChange(next)}
+          onOptionLabels={(incoming) =>
+            setRelations((current) => ({
+              ...current,
+              [field.fieldId]: { ...current[field.fieldId], ...incoming },
+            }))
+          }
         />
       );
     }
@@ -835,7 +958,7 @@ export function CollectionTable(props: {
           autoFocus: true,
           disabled: edit.saving,
         })}
-        <button type="submit" className="handoff-button" disabled={edit.saving}>
+        <button type="submit" className="handoff-button primary" disabled={edit.saving}>
           {edit.saving ? "Saving…" : edit.notice === "uncertain" ? "Try again" : "Save"}
         </button>
         <button
@@ -886,30 +1009,45 @@ export function CollectionTable(props: {
         {table?.canCreate && !creating && (
           <button
             type="button"
-            className="handoff-button"
-            disabled={dirty}
+            className="handoff-button primary"
+            disabled={dirty || hasUnsupportedRequiredCreate}
             onClick={() => {
               setSaved(null);
+              setTableNotice(null);
               setEditing(null);
               setDeleting(null);
-              setCreating({ drafts: initialCreateDrafts(table.createFields ?? []) });
+              setCreating({ drafts: initialCreateDrafts(supportedCreateFields) });
             }}
           >
             New record
           </button>
         )}
-        <button className="handoff-button secondary" disabled={dirty} onClick={() => void load()}>
+        <button
+          className="handoff-button secondary"
+          disabled={dirty}
+          onClick={() => {
+            setTableNotice(null);
+            void load();
+          }}
+        >
           <Icon name="refresh" size={15} />
           Refresh
         </button>
       </div>
+      {table?.canCreate && hasUnsupportedRequiredCreate && !creating && (
+        <p className="named-collection-note">
+          Adding records in the browser isn&apos;t available yet because this table requires a field
+          type that needs the desktop or phone app.
+        </p>
+      )}
+      {tableNotice && <p role="alert">{tableNotice}</p>}
       {creating && table && (
         <form
           className="named-create-form"
           aria-label={`New ${table.name} record`}
           onSubmit={(event) => void submitCreate(event)}
         >
-          {(table.createFields ?? []).map((field, index) => (
+          {supportedCreateFields.map((field, index) => (
             <div key={field.fieldId} className="named-create-field">
               <label>{field.name}</label>
               {renderFieldInput(
@@ -928,7 +1066,7 @@ export function CollectionTable(props: {
             </div>
           ))}
           <div className="named-create-actions">
-            <button type="submit" className="handoff-button" disabled={creating.saving}>
+            <button type="submit" className="handoff-button primary" disabled={creating.saving}>
               {creating.saving ? "Saving…" : "Save record"}
             </button>
             <button
@@ -1022,9 +1160,13 @@ export function CollectionTable(props: {
                     <td>
                       {deleting?.rowId === row.id ? (
                         <div className="named-delete-confirm">
+                          <p>
+                            Delete this record? You can restore it from the workspace&apos;s History
+                            in dohc.
+                          </p>
                           <button
                             type="button"
-                            className="handoff-button"
+                            className="handoff-button danger"
                             disabled={deleting.saving}
                             onClick={() => void confirmDelete(deleting)}
                           >
@@ -1047,8 +1189,9 @@ export function CollectionTable(props: {
                           disabled={dirty}
                           onClick={() => {
                             setSaved(null);
+                            setTableNotice(null);
                             setEditing(null);
-                            setDeleting({ rowId: row.id, version: row.version, confirming: true });
+                            setDeleting({ rowId: row.id, version: row.version });
                           }}
                         >
                           Delete
@@ -1060,8 +1203,12 @@ export function CollectionTable(props: {
               ))}
             </tbody>
           </table>
-          {next && (
-            <button className="handoff-button secondary" onClick={() => void load(next)}>
+          {next !== null && (
+            <button
+              className="handoff-button secondary"
+              disabled={dirty}
+              onClick={() => void load(next)}
+            >
               Load more
             </button>
           )}

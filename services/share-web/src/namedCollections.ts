@@ -89,7 +89,8 @@ export function createNamedCollectionsClient(options: {
         (keyShape === "args,grantId,operation"
           ? typeof input.grantId !== "string"
           : typeof input.workspaceId !== "string") ||
-        !OPERATIONS.includes(String(input.operation)) ||
+        typeof input.operation !== "string" ||
+        !OPERATIONS.includes(input.operation) ||
         !record(input.args)
       )
         return refuse();

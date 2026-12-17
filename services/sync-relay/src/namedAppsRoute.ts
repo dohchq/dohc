@@ -1,7 +1,8 @@
 import { jsonResponse, readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
+import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-host";
+import { readAccountDisplayNames, type LookupUserDisplayName } from "./accountDisplayName";
 import { hiddenFile } from "./accountFeed";
 import type { RelayDatasetHost } from "./datasetHost";
 import { notFound, RelayError } from "./errors";
@@ -88,6 +89,7 @@ export function createNamedAppsRoute(options: {
     }
 
     let workspaceId: string;
+    let memberGrantId: string | undefined;
     let holds: () => void;
     if (keys[0] === "workspaceId") {
       const raw = (body as Record<string, unknown>).workspaceId;
@@ -112,6 +114,7 @@ export function createNamedAppsRoute(options: {
       } catch {
         throw notFound();
       }
+      memberGrantId = grantId;
       const invitation = () => {
         const result = authorizeShareGrantAction({
           storage,
@@ -144,6 +147,38 @@ export function createNamedAppsRoute(options: {
       };
     }
 
+    const auth = {
+      kind: "named" as const,
+      workspaceId,
+      userId: caller.userId,
+      ...(memberGrantId ? { grantId: memberGrantId } : {}),
+    };
+    const reachablePublication = (publicationId: string) => {
+      if (!datasetHost) return null;
+      let served: ReturnType<Pick<RelayDatasetHost, "servedPublication">["servedPublication"]>;
+      try {
+        served = datasetHost.servedPublication(auth, publicationId, true);
+      } catch (error) {
+        if (
+          error instanceof RelayError ||
+          error instanceof DatasetHostError ||
+          error instanceof MemberAppRefusal
+        ) {
+          return null;
+        }
+        throw error;
+      }
+      if (
+        !served ||
+        served.local ||
+        hiddenFile(served.candidate.appRoot) ||
+        served.candidate.capabilities.some((capability) => capability.kind !== "dataset")
+      ) {
+        return null;
+      }
+      return served;
+    };
+
     const candidates: Array<{
       publicationId: string;
       name: string;
@@ -153,21 +188,13 @@ export function createNamedAppsRoute(options: {
 
     if (datasetHost) {
       const context = storage as StorageContext;
-      const auth = { kind: "named" as const, workspaceId, userId: caller.userId };
       let cursor: string | null = "w";
       for (let pageIndex = 0; cursor !== null && pageIndex < MAX_APP_PAGES; pageIndex += 1) {
         const page = workspaceAppPage(context, workspaceId, cursor);
         for (const row of page.rows) {
           if (candidates.length >= MAX_RETURNED_APPS) break;
-          let served: ReturnType<Pick<RelayDatasetHost, "servedPublication">["servedPublication"]>;
-          try {
-            served = datasetHost.servedPublication(auth, row.publicationId, true);
-          } catch (error) {
-            if (error instanceof RelayError || error instanceof MemberAppRefusal) continue;
-            if (storage.unavailable.aborted) throw error;
-            continue;
-          }
-          if (!served || served.local || hiddenFile(served.candidate.appRoot)) continue;
+          const served = reachablePublication(row.publicationId);
+          if (!served) continue;
           const fallbackName =
             served.candidate.appRoot.split("/").at(-1) ?? served.candidate.appRoot;
           candidates.push({
@@ -182,29 +209,34 @@ export function createNamedAppsRoute(options: {
       }
     }
 
-    const authorNames = new Map<string, string | null>();
-    for (const item of candidates) {
-      if (item.kind !== "member" || authorNames.has(item.publisherUserId)) continue;
-      authorNames.set(
-        item.publisherUserId,
-        await accountDisplayName(options.lookupUserDisplayName, item.publisherUserId),
-      );
-    }
+    const memberAuthorIds = candidates
+      .filter((item) => item.kind === "member")
+      .map((item) => item.publisherUserId);
+    const authorNames = await readAccountDisplayNames(memberAuthorIds, {
+      lookupUserDisplayName: options.lookupUserDisplayName,
+    });
 
-    // Re-check session and standing after any async display-name lookups.
+    // Re-check session, workspace standing, and each candidate's reachability
+    // after async display-name lookups so withdrawn or newly unreachable apps
+    // are never disclosed.
     const current = await session();
     if (current.sessionId !== caller.sessionId || current.userId !== caller.userId) {
       throw notFound();
     }
     holds();
 
-    const apps: NamedBrowserApp[] = candidates.map((item) => ({
-      publicationId: item.publicationId,
-      name: item.name,
-      kind: item.kind,
-      authorName: item.kind === "member" ? (authorNames.get(item.publisherUserId) ?? null) : null,
-      url: `/s/apps/${workspaceId}/${item.publicationId}`,
-    }));
+    const encodedWorkspaceId = encodeURIComponent(workspaceId);
+    const apps: NamedBrowserApp[] = [];
+    for (const item of candidates) {
+      if (!reachablePublication(item.publicationId)) continue;
+      apps.push({
+        publicationId: item.publicationId,
+        name: item.name,
+        kind: item.kind,
+        authorName: item.kind === "member" ? (authorNames.get(item.publisherUserId) ?? null) : null,
+        url: `/s/apps/${encodedWorkspaceId}/${encodeURIComponent(item.publicationId)}`,
+      });
+    }
 
     return jsonResponse({ ok: true, workspaceId, apps }, 200, {
       "cache-control": "private, no-store",

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "./icons";
-import type { CollectionTarget } from "./NamedCollections";
+import { targetKey, type CollectionTarget } from "./NamedCollections";
 import { namedRequest } from "./namedRecipient";
 
 export interface NamedAppEntry {
@@ -11,12 +11,12 @@ export interface NamedAppEntry {
   url: string;
 }
 
-function targetKey(target: CollectionTarget): string {
-  return "grantId" in target ? `g:${target.grantId}` : `w:${target.workspaceId}`;
-}
-
 /** Reachable Workspace Publications and Member apps for the workspace sidebar. */
-export function NamedAppsList(props: { target: CollectionTarget; disabled?: boolean }) {
+export function NamedAppsList(props: {
+  target: CollectionTarget;
+  disabled?: boolean;
+  onOpen?(url: string): void;
+}) {
   const [apps, setApps] = useState<NamedAppEntry[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -24,6 +24,7 @@ export function NamedAppsList(props: { target: CollectionTarget; disabled?: bool
 
   useEffect(() => {
     const controller = new AbortController();
+    setApps(null);
     setFailed(false);
     void (async () => {
       const response = (await namedRequest("/api/named/apps", controller.signal, props.target)) as {
@@ -61,6 +62,23 @@ export function NamedAppsList(props: { target: CollectionTarget; disabled?: bool
           className="handoff-button secondary named-file"
           href={app.url}
           aria-disabled={props.disabled || undefined}
+          onClick={(event) => {
+            if (props.disabled) {
+              event.preventDefault();
+              return;
+            }
+            if (
+              props.onOpen &&
+              event.button === 0 &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.shiftKey &&
+              !event.altKey
+            ) {
+              event.preventDefault();
+              props.onOpen(app.url);
+            }
+          }}
         >
           <Icon name="grid" size={15} />
           <span>

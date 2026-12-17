@@ -66,19 +66,18 @@ also sends `Authorization`, and a phone or desktop session. The request names
 either one invitation (`grantId`) or, for a workspace owner, one owned workspace
 (`workspaceId`). For an invitation, the relay accepts it only when that grant is
 the caller's own, made to them by name, and not one they joined through a link.
-For an owner, it verifies ownership and fence standing on admission and again
-inside every read and commit. The relay checks the grant or ownership again
-inside each read and write, and after the write.
-The Collection authority is the dataset host's for that grant (or owner): the
-owner's data grant for it plus the workspace's defaults, limited to standard
-table reads, field edits, record creation, record deletion, and relation option
-lookups (excluding `bulk` operations, custom actions, webhooks, and raw SQL). A
-link, a redeemed link, or a form
-gains nothing here. The route answers only four operations: listing
-Collections, describing one, reading records, and changing one field of one
-record. It reads and changes records only through the operations the
-Collection's rules declare. Creating, deleting, and custom actions stay on the
-desktop and phone.
+For an owner, it verifies ownership and fence standing on admission, inside
+each read and write, and after the write. The Collection authority is the
+dataset host's for that grant (or owner): the owner's data grant for it plus
+the workspace's defaults, limited to standard table reads, field edits, record
+creation, record deletion, and relation option lookups (excluding `bulk`
+operations, custom actions, webhooks, and raw SQL). A link, a redeemed link, or
+a form gains nothing here. The route answers only seven operations: listing
+Collections, describing one, reading records, changing one field of one record,
+creating a record, deleting a record, and listing relation options. It reads
+and changes records only through the non-bulk operations the Collection's rules
+declare. Custom actions, webhooks, bulk operations, and raw SQL stay off this
+route.
 
 ## Agents act with their link's access
 

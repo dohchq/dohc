@@ -476,8 +476,9 @@ function server(
                 tableId: "t1",
                 name: "Tasks",
                 primaryFieldId: "f1",
-                canCreate: false,
+                canCreate: true,
                 canDelete: false,
+                createFields: [{ fieldId: "f1", name: "Title", type: "text", required: true }],
                 fields: [
                   {
                     fieldId: "f1",
@@ -1633,8 +1634,46 @@ describe("workspace Collections and Apps", () => {
     const links = [...container.querySelectorAll<HTMLAnchorElement>("#workspace-files a")];
     expect(links.map((a) => a.getAttribute("href"))).toContain(`/s/apps/ws-1/${"b".repeat(64)}`);
 
-    // Clicking a Collection opens CollectionTable in the main panel.
+    // Clicking a Collection opens CollectionTable in the main panel, suppresses the file badge and unrelated file comments.
     await click("Tasks");
     await settle(() => text().includes("Ship browser Collections"));
+    expect(container.querySelector(".badge")).toBeNull();
+    await click("Comments");
+    await settle(() => text().includes("Choose a file to read or add comments."));
+
+    // Dirty Collection draft guards Sign out and App navigation with DiscardDraft.
+    await click("New record");
+    await settle(() => container.querySelector("form.named-create-form") !== null);
+    await click("Sign out");
+    await settle(() => container.querySelector("dialog") !== null);
+    await click("Keep reviewing");
+    const appLink = container.querySelector<HTMLAnchorElement>(
+      `a[href="/s/apps/ws-1/${"b".repeat(64)}"]`,
+    )!;
+    act(() => appLink.click());
+    await settle(() => container.querySelector("dialog") !== null);
+    await click("Keep reviewing");
+  });
+
+  it("lists Collections and reachable Apps for a joined workspace member using grantId", async () => {
+    const fetch = server({
+      level: "edit",
+      collections: [{ datasetId: "ds-tasks", name: "Tasks" }],
+      apps: [
+        {
+          publicationId: "a".repeat(64),
+          name: "Tracker",
+          kind: "workspace",
+          authorName: null,
+          url: `/s/apps/ws-1/${"a".repeat(64)}`,
+        },
+      ],
+    });
+    await render({ kind: "member", grantId: "grant-1" });
+    await settle(() => text().includes("Tasks") && text().includes("Tracker"));
+    const appCall = fetch.mock.calls.find(
+      ([input]) => new URL(String(input), "https://share.test").pathname === "/api/named/apps",
+    );
+    expect(JSON.parse(String(appCall?.[1]?.body))).toEqual({ grantId: "grant-1" });
   });
 });

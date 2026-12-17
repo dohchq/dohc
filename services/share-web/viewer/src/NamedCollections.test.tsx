@@ -355,7 +355,150 @@ it("supports creating and deleting records, editing multi-select and relation fi
 
   // Delete record with inline confirm.
   act(() => button("Delete")!.click());
+  expect(host.textContent).toContain("restore it from the workspace's History");
   act(() => button("Confirm delete")!.click());
   await settle(() => calls.some((c) => c.operation === "collectionDelete"));
   expect(calls.find((c) => c.operation === "collectionDelete")?.args.recordId).toBe("r1");
+});
+
+it("recovers relation picker when search is unsupported, blocks Enter submission in search, hides unsupported attachment inputs on create, and clears stale deletes", async () => {
+  const OWNER = "owner-field",
+    FILE = "file-field";
+  const calls: Array<{ operation: string; args: Record<string, unknown> }> = [];
+  let rowVersion = 1;
+  let requiredFile = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { operation, args } = JSON.parse(String(init?.body));
+      calls.push({ operation, args });
+      if (operation === "collection") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            datasetId: "trip",
+            name: "Trip budget",
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            tables: [
+              {
+                tableId: "records",
+                name: "Expenses",
+                primaryFieldId: ITEM,
+                canCreate: true,
+                canDelete: true,
+                fields: [
+                  { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
+                  {
+                    fieldId: OWNER,
+                    name: "Person",
+                    type: "relation",
+                    relation: { many: false },
+                    editable: true,
+                    reversible: false,
+                  },
+                ],
+                createFields: [
+                  { fieldId: ITEM, name: "Item", type: "text", required: true },
+                  { fieldId: FILE, name: "Receipt", type: "attachment", required: requiredFile },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      if (operation === "collectionRecords") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            status: "ready",
+            rows: [{ id: "r1", version: rowVersion, values: { [ITEM]: "Flight", [OWNER]: "p-1" } }],
+            nextCursor: null,
+            files: {},
+            relations: { [OWNER]: { '"p-1"': "Ana" } },
+          },
+        });
+      }
+      if (operation === "collectionRelationOptions") {
+        if (args.search) {
+          return jsonResponse({
+            ok: true,
+            result: { options: [], nextCursor: null, searchUnsupported: true },
+          });
+        }
+        return jsonResponse({
+          ok: true,
+          result: {
+            options: [
+              { value: "p-1", label: "Ana" },
+              { value: "p-2", label: "Ben" },
+            ],
+            nextCursor: null,
+          },
+        });
+      }
+      if (operation === "collectionDelete") {
+        if (args.expectedVersion === 1) {
+          rowVersion = 2;
+          return jsonResponse({
+            ok: true,
+            result: { refused: { code: "stale_record", message: "Changed" } },
+          });
+        }
+        return jsonResponse({ ok: true, result: { saved: {} } });
+      }
+      throw new Error(`Unexpected op ${operation}`);
+    }),
+  );
+
+  act(() =>
+    root.render(
+      <CollectionTable
+        target={{ workspaceId: "ws-1" }}
+        collection={{ datasetId: "trip", name: "Trip budget" }}
+        onDirty={() => {}}
+      />,
+    ),
+  );
+  await settle(() => host.querySelector("table") !== null);
+
+  // Create form omits optional attachment field (no <input type="attachment">).
+  act(() => button("New record")!.click());
+  expect(host.querySelector('input[type="attachment"]')).toBeNull();
+  expect(host.textContent).not.toContain("Receipt");
+  act(() => button("Cancel")!.click());
+
+  // RelationPicker: searchUnsupported resets search and reloads unfiltered options; Enter does not submit.
+  act(() => button("Edit Person: Ana")!.click());
+  await settle(() => host.querySelector('input[type="search"]') !== null);
+  const searchInput = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  act(() => {
+    searchInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  });
+  expect(calls.some((c) => c.operation === "collectionEdit")).toBe(false);
+  setControlValue(searchInput, "Be");
+  await settle(() => host.querySelector('input[type="search"]') === null);
+  await settle(() => host.textContent!.includes("Ben"));
+  expect(button("Clear")).toBeDefined();
+  act(() => button("Cancel")!.click());
+
+  // Stale delete clears pending confirmation, shows notice, reloads version 2, and next Delete sends version 2.
+  act(() => button("Delete")!.click());
+  act(() => button("Confirm delete")!.click());
+  await settle(() => host.textContent!.includes("This row changed since it loaded."));
+  expect(button("Confirm delete")).toBeUndefined();
+  act(() => button("Delete")!.click());
+  act(() => button("Confirm delete")!.click());
+  await settle(() => calls.filter((c) => c.operation === "collectionDelete").length === 2);
+  const deleteCalls = calls.filter((c) => c.operation === "collectionDelete");
+  expect(deleteCalls.map((c) => c.args.expectedVersion)).toEqual([1, 2]);
+  expect(deleteCalls[0]!.args.idempotencyKey).not.toBe(deleteCalls[1]!.args.idempotencyKey);
+
+  // When an attachment field is required, New record is disabled with a clear note.
+  requiredFile = true;
+  act(() => button("Refresh")!.click());
+  await settle(() => host.textContent!.includes("requires a field type"));
+  expect(button("New record")!.disabled).toBe(true);
 });

@@ -112,9 +112,21 @@ export function createNamedAppsClient(options: {
       const result = await readBoundedJson(response, RESPONSE_BYTES, signal);
       if (
         !record(result) ||
+        Object.keys(result).sort().join() !== "apps,ok,workspaceId" ||
         result.ok !== true ||
         typeof result.workspaceId !== "string" ||
-        !Array.isArray(result.apps)
+        !Array.isArray(result.apps) ||
+        !result.apps.every(
+          (item) =>
+            record(item) &&
+            Object.keys(item).sort().join() === "authorName,kind,name,publicationId,url" &&
+            typeof item.publicationId === "string" &&
+            typeof item.name === "string" &&
+            (item.kind === "workspace" || item.kind === "member") &&
+            (item.authorName === null || typeof item.authorName === "string") &&
+            typeof item.url === "string" &&
+            item.url.startsWith("/s/apps/"),
+        )
       ) {
         return refuse();
       }

@@ -280,6 +280,7 @@ export function createPhoneCollections(options: {
       (op) =>
         op.tableId === relation.tableId &&
         op.kind === "read" &&
+        op.profile !== "bulk" &&
         op.readOnly &&
         op.fieldIds.includes(relation.fieldId),
     );

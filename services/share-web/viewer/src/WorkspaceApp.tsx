@@ -303,8 +303,9 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
     );
   const shown = unsent.filter((item) => item.accountId === signedIn);
   useEffect(() => writeUnsent(unsent), [unsent]);
-  // Closing the tab loses the kept text, so the browser asks first while any remains.
-  const holding = unsent.some((item) => !item.discarded);
+  // Closing the tab loses the kept text or unsaved Collection edits, so the browser asks first while any remains.
+  const [collectionDirty, setCollectionDirty] = useState(false);
+  const holding = unsent.some((item) => !item.discarded) || collectionDirty;
   useEffect(() => {
     if (!holding) return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -327,6 +328,7 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
       <MemberEntry
         target={target}
         onUnsent={keep}
+        onCollectionDirty={setCollectionDirty}
         onAccount={setSignedIn}
         toastSlot={toastSlot}
         kept={kept}
@@ -344,6 +346,7 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
 function MemberEntry({
   target,
   onUnsent,
+  onCollectionDirty,
   onAccount,
   toastSlot,
   kept,
@@ -351,6 +354,7 @@ function MemberEntry({
 }: {
   target: WorkspaceTarget | null;
   onUnsent(accountId: string, path: string, text: string, discarded?: boolean): void;
+  onCollectionDirty(dirty: boolean): void;
   onAccount(id: string | null): void;
   toastSlot: HTMLElement | null;
   kept: ReactNode;
@@ -514,6 +518,7 @@ function MemberEntry({
       onSignOut={signOut}
       onSessionEnded={sessionEnded}
       onUnsent={(path, text, discarded) => onUnsent(account.id, path, text, discarded)}
+      onCollectionDirty={onCollectionDirty}
       toastSlot={toastSlot}
       kept={kept}
       nameFor={nameFor}
@@ -733,6 +738,7 @@ function MemberWorkspace({
   onSignOut,
   onSessionEnded,
   onUnsent,
+  onCollectionDirty,
   toastSlot,
   kept,
   nameFor,
@@ -744,6 +750,7 @@ function MemberWorkspace({
   onSignOut(): void;
   onSessionEnded(): void;
   onUnsent(path: string, text: string, discarded?: boolean): void;
+  onCollectionDirty(dirty: boolean): void;
   toastSlot: HTMLElement | null;
   kept: ReactNode;
   // The open page's row is named as the kept rows name theirs, so two of the same name read apart.
@@ -837,7 +844,14 @@ function MemberWorkspace({
   useEffect(() => {
     if (listing.found === "failed") setListingDismissed(false);
   }, [listing.found]);
-  const signOut = () => (leave.current ?? ((action) => action()))(onSignOut);
+  const guardLeave = (action: () => void) => {
+    if (selectedCollection && tableDirty.current) {
+      setLeavingCollection(() => action);
+      return;
+    }
+    (leave.current ?? ((run) => run()))(action);
+  };
+  const signOut = () => guardLeave(onSignOut);
   // A file whose text is gone has changed. The follow brings its new text; this says whether to wait for it.
   const refreshStale = useCallback(
     async (path: string, blobSha256: string) => {
@@ -977,13 +991,6 @@ function MemberWorkspace({
     selected !== undefined &&
     selected.contentKind === "text" &&
     isMarkdown(selected.path);
-  const guardLeave = (action: () => void) => {
-    if (selectedCollection && tableDirty.current) {
-      setLeavingCollection(() => action);
-      return;
-    }
-    (leave.current ?? ((run) => run()))(action);
-  };
   const choose = (path: string) => {
     const go = () => {
       setSelectedCollection(null);
@@ -1074,6 +1081,18 @@ function MemberWorkspace({
             href={WORKSPACES_PATH}
             aria-label="All workspaces"
             title="All workspaces"
+            onClick={(event) => {
+              if (
+                event.button === 0 &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.shiftKey &&
+                !event.altKey
+              ) {
+                event.preventDefault();
+                guardLeave(() => window.location.assign(WORKSPACES_PATH));
+              }
+            }}
           >
             <Icon name="grid" size={16} />
           </a>
@@ -1094,7 +1113,11 @@ function MemberWorkspace({
           disabled={signingOut}
           onOpen={openCollection}
         />
-        <NamedAppsList target={collectionTarget} disabled={signingOut} />
+        <NamedAppsList
+          target={collectionTarget}
+          disabled={signingOut}
+          onOpen={(url) => guardLeave(() => window.location.assign(url))}
+        />
         <div className="workspace-account">
           <span title={account.name}>{account.name}</span>
           <button
@@ -1137,7 +1160,7 @@ function MemberWorkspace({
                 {DATED}
               </span>
             )}
-            <span className="badge">{owner ? "Owner" : BADGE[level]}</span>
+            {!selectedCollection && <span className="badge">{owner ? "Owner" : BADGE[level]}</span>}
           </div>
         </header>
         <div className="page-band" ref={setBandSlot} />
@@ -1153,6 +1176,7 @@ function MemberWorkspace({
                   collection={selectedCollection}
                   onDirty={(dirty) => {
                     tableDirty.current = dirty;
+                    onCollectionDirty(dirty);
                   }}
                 />
               ) : selected ? (
@@ -1228,7 +1252,9 @@ function MemberWorkspace({
         <div className="side-stack">
           <div id="workspace-comments" {...sidePanel("comments")}>
             {showing === "comments" &&
-              (selected ? (
+              (selectedCollection ? (
+                <p className="chat-state">Choose a file to read or add comments.</p>
+              ) : selected ? (
                 <MemberComments
                   key={commentsRead}
                   found={listing.found}
@@ -1326,6 +1352,7 @@ function MemberWorkspace({
           confirm={() => {
             const action = leavingCollection;
             tableDirty.current = false;
+            onCollectionDirty(false);
             setLeavingCollection(null);
             action();
           }}

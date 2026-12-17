@@ -67,6 +67,8 @@ const routes = [
   ["POST", "/api/apps/source"],
   // Refused before share-web redeems the phone's one-use grant: no upstream call.
   ["POST", "/api/apps/phone-launch"],
+  ["POST", "/api/named/collections"],
+  ["POST", "/api/named/apps"],
   ["GET", mcpPath],
   ["POST", mcpPath],
   ["DELETE", mcpPath],
