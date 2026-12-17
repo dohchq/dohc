@@ -74,7 +74,7 @@ import { basenameOf } from "../path";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "../WorkspaceOpenFailure";
-import { ShellErrorReporter } from "../shell/useShellError";
+import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -447,10 +447,13 @@ function Desk({
   const { workspaceId } = workspace;
   const session = useWorkspaceSession();
   const errors = useContext(ShellErrorReporter);
+  const clearNotice = useContext(ShellNoticeClear);
   const report = useCallback<Report>(
-    (message, cause, retry) => errors?.({ message, cause, retry }),
+    (message, cause, retry, identity) =>
+      errors?.({ message, cause, retry, ...(identity ? { identity } : {}) }),
     [errors],
   );
+  const clearReport = useCallback((identity: string) => clearNotice?.(identity), [clearNotice]);
   const localKey = "dohc:canvas:" + workspaceId;
   const [prefs, setPrefs] = useState<z.infer<typeof Preferences>>(
     () => readLocal(localKey, Preferences) ?? { pinned: [], settled: [] },
@@ -474,6 +477,7 @@ function Desk({
     report,
     initial.unavailable,
     running,
+    clearReport,
   );
   const records = useMemo(() => allRecords.filter((r) => !r.layout.deleted), [allRecords]);
   const deleted = useMemo(() => allRecords.filter((r) => r.layout.deleted), [allRecords]);
