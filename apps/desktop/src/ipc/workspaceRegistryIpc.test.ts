@@ -35,6 +35,7 @@ async function registryHarness() {
       homeDir,
       stateDir,
       computer,
+      newFolderOnly: _newFolderOnly,
       ...input
     }: {
       rootPath: string;
@@ -42,6 +43,7 @@ async function registryHarness() {
       stateDir: string;
       kind: "personal" | "shared";
       computer: Computer;
+      newFolderOnly?: boolean;
     }) => {
       steps.push("create");
       expect(homeDir).toBe(home);
@@ -196,15 +198,26 @@ describe("registered workspace registry handlers", () => {
     expect(h.trusted).toEqual([{ workspaceId: "workspace", folder: "7:42" }]);
     expect(h.steps.slice(-4)).toEqual(["measure", "trust", "register", "refresh"]);
 
-    await h.invoke(CHANNELS.createLocalWorkspace, {
-      rootPath: join(root, "cloned"),
-      kind: "personal",
-    });
     // Open folder never trusts, empty or not.
     const picked = (await h.invoke(CHANNELS.pickWorkspaceRoot)) as string;
     h.emptyFolders.add(h.roots.usableRoot(picked));
     await h.invoke(CHANNELS.attachWorkspaceFolder, { rootPath: picked });
     expect(h.trusted).toEqual([{ workspaceId: "workspace", folder: "7:42" }]);
+  });
+
+  it("has Create refuse a folder that already holds files, and Open adopt one", async () => {
+    const h = await registryHarness();
+    const root = (await h.invoke(CHANNELS.getDefaultWorkspaceRoot)) as string;
+    await h.invoke(CHANNELS.createLocalWorkspace, {
+      rootPath: join(root, "Trip"),
+      kind: "personal",
+    });
+    const picked = (await h.invoke(CHANNELS.pickWorkspaceRoot)) as string;
+    await h.invoke(CHANNELS.attachWorkspaceFolder, { rootPath: picked });
+    expect(h.createFolder.mock.calls.map(([input]) => input.newFolderOnly)).toEqual([
+      true,
+      undefined,
+    ]);
   });
 });
 
