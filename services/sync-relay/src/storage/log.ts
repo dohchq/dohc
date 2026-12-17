@@ -364,6 +364,7 @@ export function appendLogBatchInTransaction(
       op.relayAdmission === "refused" ||
       op.opKind === REFUSED_OP_KIND ||
       op.opKind === MESSAGE_TOMBSTONE_OP_KIND ||
+      op.opKind === "secret.file.delete" ||
       op.opKind === "conflict.resolve" ||
       op.opKind === "workspace.init" ||
       op.opKind.startsWith("live.audit.")

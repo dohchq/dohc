@@ -235,7 +235,7 @@ describe("account usage and refusals", () => {
       error: "This account has reached its storage limit.",
       limit: { scope: "account", unit: "bytes", limit: 512 },
     });
-    // An exempt delete moment still succeeds even at/over the account storage cap.
+    // Exempt delete moments and secret deletions still succeed even at/over the account storage cap.
     const del = await postLog(0, "moment.append", {
       objectId: "obj-1",
       momentId: "m-del",
@@ -244,6 +244,13 @@ describe("account usage and refusals", () => {
       recordedAtMs: 101,
     });
     expect(del.status).toBe(200);
+    const secretDel = await postLog(1, "secret.file.delete", {
+      objectId: "sec-1",
+      versionId: "main",
+      path: ".env",
+      recordedAtMs: 102,
+    });
+    expect(secretDel.status).toBe(200);
   });
 
   it("refuses a workspace past the account's limit, with a unit-specific message for its owner", async () => {
