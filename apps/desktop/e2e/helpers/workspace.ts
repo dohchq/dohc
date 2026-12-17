@@ -302,9 +302,10 @@ export async function openWorkspaceFromFirstRun(
   return activeWorkspace(page, workspace.rootPath);
 }
 
-export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
-  const sheet = page.getByTestId("canvas-sync-sheet");
-  if (!(await sheet.isVisible())) {
+// The canvas home's Settings sheet, from the workspace menu or its button.
+export async function openCanvasSettings(page: Page): Promise<Locator> {
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  if (!(await dialog.isVisible())) {
     const menu = page.getByRole("button", { name: "Workspace menu", exact: true });
     const settings = page.getByRole("button", { name: "Settings", exact: true });
     await expect(menu.or(settings)).toBeVisible();
@@ -312,7 +313,15 @@ export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
       await menu.click();
       await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
     } else await settings.click();
-    await page.getByTestId("canvas-settings-sync").click();
+  }
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
+  const sheet = page.getByTestId("canvas-sync-sheet");
+  if (!(await sheet.isVisible())) {
+    await (await openCanvasSettings(page)).getByTestId("canvas-settings-sync").click();
   }
   await expect(sheet).toBeVisible();
   return sheet;

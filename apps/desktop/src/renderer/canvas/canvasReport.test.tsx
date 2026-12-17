@@ -47,6 +47,17 @@ describe("canvas failure reports", () => {
     expect(failure.mock.calls[0]![0].identity).toBe("canvas-unreadable:shop");
   });
 
+  it("keep the details that say why, such as a failed agent check's cause", () => {
+    const failure = vi.fn<ReportShellFailure>();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <ShellErrorReporter.Provider value={failure}>{children}</ShellErrorReporter.Provider>
+    );
+    const { result } = renderHook(() => useCanvasReport(), { wrapper });
+    const cause = ["Cause", "The agent exited before replying to the test."] as const;
+    result.current("The agent Nova did not reply to the check.", undefined, null, "check", [cause]);
+    expect(failure.mock.calls[0]![0].details).toEqual([cause]);
+  });
+
   it("keep a failed table's notice when another table in its dataset is added", () => {
     const table = (tableId: string) =>
       addNoticeIdentity("shop", {
