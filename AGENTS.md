@@ -2,11 +2,17 @@
 
 dohc is a local-first desktop and phone app in early alpha. People and their agents use files, pages, records, conversations and small web apps together.
 
+dohc is where work from different tools comes together. When a tool gets better, people should be able to do more with the same work in dohc. Keep that work in their hands, with its history, permissions and context intact when they switch tools or hand it to someone else.
+
 ## Before adding a feature
 
-First ask what a person or their agent can already do with dohc. If the proposed feature adds needless complexity, push back and show the simpler way to do the job. If the agent is missing a capability, propose the smallest one that lets it finish the job. Apply the same test to a freeform builder as to a fixed workflow.
+First ask what a person or their agent can already do with dohc and the tools they use. If a proposal repeats what one of those tools does well or adds needless complexity, push back before building. Show the simpler way to do the job with the tools at hand.
 
-For example, let an agent find canvases it can access and link to their work. The agent can use those links to build a project dashboard. People should still be able to follow the links and use the dashboard without running an agent.
+Trace the handoff in both directions. What work has the person allowed the tool to use? What can someone else pick up in dohc afterward? If a file, link or existing operation is enough, use it. Otherwise name the step that fails and propose the smallest capability dohc needs to make it work.
+
+For example, let someone answer a question in dohc and send the answer back to the T3 Code thread that asked it. T3 Code runs the thread. For a new tool like Skydive, ask what someone would bring back to a canvas and how a teammate could use it without opening the original session.
+
+Apply the same test to a freeform builder as to a fixed workflow. Let an agent find canvases it can access and link to their work. The agent can use those links to build a project dashboard. People should still be able to follow the links and use the dashboard without running an agent.
 
 ## Desktop canvas
 
