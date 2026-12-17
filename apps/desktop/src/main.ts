@@ -9731,9 +9731,7 @@ const rendererWorkspaceRetirement = createDesktopRendererWorkspaceRetirement<Web
   },
   presenceMutations: presenceMutationOwner,
   onCleanupError: (owner, scope, error) => {
-    const identity =
-      scope.kind === "sender" ? `sender ${scope.senderId}` : `workspace "${scope.workspaceId}"`;
-    console.warn(`[desktop] failed to retire ${owner} for ${identity}`, error);
+    console.warn(`[desktop] failed to retire ${owner} for sender ${scope.senderId}`, error);
   },
 });
 
@@ -10192,7 +10190,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
       stopAgentIntegration: () => agentIntegration.stopAll(),
       flushReports: async () => {
         autoUpdateController?.noteQuitInstallStarted();
-        await Promise.allSettled([telemetry.flush()]);
+        await telemetry.flush();
       },
       closeWorkspaces: async () => {
         await workspaceAuthorities.close();

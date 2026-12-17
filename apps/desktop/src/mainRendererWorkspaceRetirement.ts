@@ -23,11 +23,7 @@ interface SenderRetirementPorts<Sender extends RendererWorkspaceSender> {
 interface DesktopRendererWorkspaceRetirementDependencies<
   Sender extends RendererWorkspaceSender,
 > extends SenderRetirementPorts<Sender> {
-  onCleanupError(
-    owner: string,
-    scope: { kind: "sender"; senderId: number } | { kind: "workspace"; workspaceId: string },
-    error: unknown,
-  ): void;
+  onCleanupError(owner: string, scope: { kind: "sender"; senderId: number }, error: unknown): void;
 }
 
 interface CleanupArm {
@@ -37,7 +33,7 @@ interface CleanupArm {
 
 async function drainCleanup(
   arms: readonly CleanupArm[],
-  scope: { kind: "sender"; senderId: number } | { kind: "workspace"; workspaceId: string },
+  scope: { kind: "sender"; senderId: number },
   onCleanupError: DesktopRendererWorkspaceRetirementDependencies<RendererWorkspaceSender>["onCleanupError"],
 ): Promise<void> {
   const drains = arms.map(({ owner, run }) => {
@@ -91,6 +87,7 @@ export function createDesktopRendererWorkspaceRetirement<Sender extends Renderer
       return { requiredForAdmission, detachedFromAdmission: detached };
     },
 
+    // Required by RendererWorkspaceRetirement; no workspace-level renderer cleanup remains.
     retireWorkspace(): Promise<void> {
       return Promise.resolve();
     },

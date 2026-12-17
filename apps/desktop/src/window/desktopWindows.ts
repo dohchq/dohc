@@ -45,7 +45,7 @@ interface DesktopWindowsDependencies {
   // into effect.
   stepWindowZoom(step: ZoomStep): Promise<unknown>;
   createMainWindow: typeof createMainWindowImplementation;
-  // Handed to every renderer window's preload (dev-tools grant).
+  // Handed to every renderer window's preload (such as the alpha-build flag).
   preloadArguments?: readonly string[];
   afterRendererCrashLoop?: () => void;
   readonly rendererWorkspaceSessions: Pick<

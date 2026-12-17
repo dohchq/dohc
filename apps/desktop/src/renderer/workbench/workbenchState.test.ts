@@ -19,14 +19,12 @@ import {
   momentDiffTabPath,
   versionCompareTabPath,
   GRAPH_TAB_PATH,
-  newPageTabPath,
   openMomentDiff,
   openTab,
   openTabBeside,
   pruneMissingRestoredTabs,
   MAX_OPEN_RECORD_CHARS,
   MAX_OPEN_TABS,
-  mergeSavedTabs,
   setCollectionOpenRecord,
   setRecordPanelWidth,
   recordClosedTabs,
@@ -288,52 +286,6 @@ describe("tabs", () => {
     state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "x.md");
     state = moveTabToGroup(state, "g2", DEFAULT_EDITOR_GROUP_ID, "m.md", 0);
     expect(activeTabPath(closeTab(state, DEFAULT_EDITOR_GROUP_ID, "m.md"))).toBe("x.md");
-  });
-});
-
-describe("mergeSavedTabs (Restore tabs)", () => {
-  const saved: WorkbenchState = {
-    ...defaultWorkbenchState(),
-    editorGroups: [
-      { id: DEFAULT_EDITOR_GROUP_ID, tabs: [{ path: "b.md" }], activeTab: "b.md", size: 0.5 },
-      {
-        id: "right",
-        tabs: [
-          ...Array.from({ length: 98 }, (_, i) => ({ path: `saved-${i}.md` })),
-          { path: "b.md" },
-        ],
-        activeTab: "b.md",
-        size: 0.5,
-      },
-    ],
-    activeEditorGroup: "right",
-  };
-  const paths = (state: WorkbenchState) => allTabs(state).map((tab) => tab.path);
-
-  it("keeps every tab open now when they fill the limit", () => {
-    const shown = withTabs(
-      ...Array.from({ length: MAX_OPEN_TABS }, (_, i) => newPageTabPath(`typed-${i}`, "")),
-    );
-    const merged = mergeSavedTabs(saved, shown);
-    expect(new Set(paths(merged))).toEqual(new Set(paths(shown)));
-    expect(activeTabPath(merged)).toBe(activeTabPath(shown));
-  });
-
-  it("keeps an app open now in its group, so it doesn't reload", () => {
-    const app = siteTabPath("trip");
-    const savedApp: WorkbenchState = {
-      ...saved,
-      editorGroups: [
-        saved.editorGroups[0],
-        { ...saved.editorGroups[1], tabs: [{ path: "b.md" }, { path: app }], activeTab: app },
-      ],
-    };
-    const merged = mergeSavedTabs(savedApp, withTabs(app));
-    expect(merged.editorGroups.map((group) => group.tabs.map((tab) => tab.path))).toEqual([
-      ["b.md", app],
-      ["b.md"],
-    ]);
-    expect(merged.activeEditorGroup).toBe(DEFAULT_EDITOR_GROUP_ID);
   });
 });
 

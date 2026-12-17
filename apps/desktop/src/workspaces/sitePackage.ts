@@ -2934,13 +2934,10 @@ async function shareManifestForSite(
   effectiveMode?: SitePackageInfo["configuredPreviewMode"],
 ): Promise<SiteShareManifestResult> {
   // Share-what-you-previewed: a site actually being previewed as static —
-  // whether pinned by dohc.json or chosen for this tab — must select the
-  // same artifact the static preview serves — the site's own configured
-  // entry — not a build output left over from an earlier build. Only when
-  // the effective mode isn't "static" does a present build output take
-  // priority (Build-mode preview/share). The shared-view rule in
-  // staticPreviewTargetForSite (a recipient always gets a present build
-  // output) is a separate concern for the receiving side and is unaffected.
+  // whether pinned by dohc.json or chosen for this tab — selects the site's
+  // own configured entry rather than a build output left over from an earlier
+  // build. Only when the effective mode isn't "static" does a present build
+  // output take priority.
   const mode = effectiveMode ?? site.configuredPreviewMode;
   const preferConfiguredStaticEntry = mode === "static";
   const output = preferConfiguredStaticEntry ? null : presentBuildOutput(site);
@@ -2972,8 +2969,7 @@ async function shareManifestForSite(
         // A workspace-owned site's own files can never legitimately reference
         // into someone else's mounted share — the relay refuses a selector
         // that reaches outside the sharer's own authority, which would fail
-        // the whole share rather than just dropping that one reference. The
-        // same rule the preview server boundary enforces (siteRunner).
+        // the whole share rather than just dropping that one reference.
         isPathAllowedForAuthority(site.authority, path),
     ),
   );
@@ -3639,26 +3635,6 @@ export async function getDetectedSitePackage(
   if (effectiveMode === undefined) return mapped;
   const { shareManifest: _previous, ...info } = mapped;
   return { ...mapped, shareManifest: await shareManifestForSite(rootPath, info, effectiveMode) };
-}
-
-/**
- * The app catalog returns the deepest containing site for a
- * path, which is correct for ordinary lookups (a file inside a site still
- * belongs to it). Starting a preview is different: a stale tab can name a
- * root that stopped being a detected site while a detected ancestor still
- * exists above it. Executing the ancestor's command for a tab that named its
- * own now-gone child would run the wrong site's script. This requires the
- * containing site's root to equal the requested root exactly before a
- * preview may start.
- */
-export function requireExactSiteRoot(
-  site: SitePackageInfo | null,
-  requestedRoot: string,
-): SitePackageInfo {
-  if (!site || site.root !== requestedRoot) {
-    throw new Error(`Not a detected app: ${requestedRoot}`);
-  }
-  return site;
 }
 
 function entryRelativeToSite(site: Pick<SitePackageInfo, "root" | "entryPath">): string | null {

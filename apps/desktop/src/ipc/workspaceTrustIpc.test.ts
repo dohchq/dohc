@@ -169,7 +169,10 @@ describe("main's workspace trust operations", () => {
 
   it("stops the workspace's running agents and saves revocation when turning Restricted Mode back on", async () => {
     const failWrites = { value: false };
-    const stopAgents = vi.fn(async () => undefined);
+    let failAgents = false;
+    const stopAgents = vi.fn(async () => {
+      if (failAgents) throw new Error("agent busy");
+    });
     const h = await harness({ answer: true, stopAgents, failWrites });
     await h.request();
 
@@ -185,7 +188,20 @@ describe("main's workspace trust operations", () => {
 
     await h.request();
     failWrites.value = true;
-    await expect(h.restrict()).rejects.toThrow(restrictFailure(false, true)!);
+    await expect(h.restrict()).rejects.toThrow(
+      "dohc could not save Restricted Mode. Try again before you quit dohc, or this workspace will be trusted again after a restart.",
+    );
     expect(await h.trust.isTrusted(h.workspace)).toBe(false);
+
+    failWrites.value = false;
+    await h.request();
+    failWrites.value = true;
+    failAgents = true;
+    await expect(h.restrict()).rejects.toThrow(
+      "An agent in this workspace is still running, and dohc could not save Restricted Mode. Try again before you quit dohc, or this workspace will be trusted again after a restart.",
+    );
+    expect(restrictFailure(true, true)).toBe(
+      "An agent in this workspace is still running, and dohc could not save Restricted Mode. Try again before you quit dohc, or this workspace will be trusted again after a restart.",
+    );
   });
 });

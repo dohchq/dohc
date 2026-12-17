@@ -3,7 +3,7 @@ import {
   isStaticCommandId,
   type StaticCommandId,
 } from "../renderer/commands/commandRows";
-import { SHORTCUTS, type ShortcutId, type ShortcutOwner } from "./shortcutRegistry";
+import { SHORTCUTS, type ShortcutId } from "./shortcutRegistry";
 
 // A shortcut that runs a command row takes the row's label; these name the
 // rest. Shortcuts under one heading in Settings > Keyboard that share a name
@@ -67,8 +67,9 @@ export function shortcutName(id: ShortcutId): string {
 }
 
 // Whether Settings > Keyboard lists the shortcut: only on its platforms.
-export function shortcutShown(id: ShortcutId, platform: string | undefined): boolean {
-  const shortcut: { owner: ShortcutOwner; platforms?: readonly string[] } = SHORTCUTS[id];
+function shortcutShown(id: ShortcutId, platform: string | undefined): boolean {
+  const shortcut: { readonly accelerators: readonly string[]; platforms?: readonly string[] } =
+    SHORTCUTS[id];
   return !shortcut.platforms || shortcut.platforms.includes(platform ?? "");
 }
 
