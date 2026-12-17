@@ -79,7 +79,10 @@ export function createLocalApps({
   onPublicationChanged?: () => void;
   localBudget?: () => boolean;
   external?: LocalAppExternal;
-  onServer?: () => Pick<ReturnType<typeof createServerDatasetApps>, "external"> | null;
+  onServer?: () => Pick<
+    ReturnType<typeof createServerDatasetApps>,
+    "external" | "releaseVisitorPreview"
+  > | null;
   datasetPath?: (datasetId: string, signal: AbortSignal) => Promise<string | null>;
   /** Main's only: a preview never reads or adds to the work summary. */
   workSummary?: WorkSummaryStore;
@@ -134,6 +137,11 @@ export function createLocalApps({
         });
       const server = onServer?.();
       if (server) {
+        if (visitor)
+          throw new AppBackendRuntimeError({
+            code: "external_unavailable",
+            message: "Outside calls are disabled in visitor preview on synced homes.",
+          });
         const blocked = external.unavailable();
         if (blocked)
           throw new AppBackendRuntimeError({ code: "external_unavailable", message: blocked });
@@ -158,6 +166,9 @@ export function createLocalApps({
   };
   return {
     ...backend,
+    releaseVisitorPreview(sessionId: string) {
+      onServer?.()?.releaseVisitorPreview(sessionId);
+    },
     async openCollection(
       ...[id, revision, input, signal, show]: Parameters<
         NonNullable<LocalAppLaunchBackend["openCollection"]>
@@ -281,11 +292,16 @@ export function routeLocalApps(main: LocalApps, preview: LocalApps): LocalApps {
       of(id).checkBrowserPublication?.(id, revision, signal),
     request: (id, ...rest) => of(id).request(id, ...rest),
     openCollection: (id, ...rest) => of(id).openCollection(id, ...rest),
-    external: (id, input, signal) => of(id).external!(id, input, signal),
-    readBrowserFile: (id, input, signal) => of(id).readBrowserFile(id, input, signal),
-    datasetRevisions: (id, revision) => of(id).datasetRevisions?.(id, revision) ?? null,
-    subscribeDatasetChanges: (id, revision, onWake) =>
-      of(id).subscribeDatasetChanges?.(id, revision, onWake) ?? (() => {}),
+    external: (id, ...rest) => of(id).external!(id, ...rest),
+    readBrowserFile: (id, ...rest) => of(id).readBrowserFile(id, ...rest),
+    datasetRevisions: (id, revision, visitor) =>
+      of(id).datasetRevisions?.(id, revision, visitor) ?? null,
+    subscribeDatasetChanges: (id, revision, onWake, visitor) =>
+      of(id).subscribeDatasetChanges?.(id, revision, onWake, visitor) ?? (() => {}),
+    releaseVisitorPreview: (sessionId) => {
+      main.releaseVisitorPreview(sessionId);
+      preview.releaseVisitorPreview(sessionId);
+    },
     workSummary: (id, revision) =>
       preview.has(id) ? null : (main.workSummary?.(id, revision) ?? null),
     setWorkSummary: (appRoot, on) => main.setWorkSummary(appRoot, on),

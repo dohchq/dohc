@@ -690,6 +690,62 @@ export async function createOwnerDatasetCopy(
       signal: AbortSignal,
       saveOptions?: { allowSubsetOnly?: boolean },
     ) => offlineWrites.save(tableId, entries, signal, saveOptions),
+    /**
+     * Strictly local verified snapshot + approved revision sources for isolated visitor preview.
+     * Never initiates a network sync or touches the relay; returns null if the local copy isn't warm.
+     */
+    async previewSeed(input: {
+      revision: number;
+      revisionSha256: string;
+      signal: AbortSignal;
+    }): Promise<{
+      snapshotBytes: Uint8Array;
+      revision: ReturnType<typeof parseDatasetRevision>;
+      schemaSql: string;
+      operationSource: string;
+    } | null> {
+      if (
+        input.signal.aborted ||
+        closing ||
+        denied ||
+        slow ||
+        archived !== null ||
+        collectionFileMissing ||
+        catchUps > 0
+      )
+        return null;
+      const saved = replica.state();
+      if (
+        !saved ||
+        saved.cursor.revision < minRevision ||
+        saved.cursor.approvedRevisionHash !== input.revisionSha256 ||
+        saved.checkpoint.cursor.approvedRevisionHash !== input.revisionSha256
+      )
+        return null;
+      let snap: Awaited<ReturnType<typeof replica.snapshot>>;
+      try {
+        snap = await replica.snapshot(input.signal);
+      } catch (error) {
+        if (input.signal.aborted) throw error;
+        return null;
+      }
+      if (
+        !snap ||
+        snap.cursor.revision < minRevision ||
+        snap.cursor.approvedRevisionHash !== input.revisionSha256 ||
+        snap.checkpoint.cursor.approvedRevisionHash !== input.revisionSha256
+      )
+        return null;
+      const revision = parseDatasetRevision(JSON.parse(snap.checkpoint.definitionJson));
+      if (revision.revision !== input.revision || revision.revisionSha256 !== input.revisionSha256)
+        return null;
+      return {
+        snapshotBytes: snap.bytes,
+        revision,
+        schemaSql: snap.checkpoint.schemaSql,
+        operationSource: snap.checkpoint.source,
+      };
+    },
     close: async () => {
       closing = true;
       clearTimeout(retry);

@@ -2283,6 +2283,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         subscribeDatasets,
         onDatasetRevision: notifyChange,
         ownerCopy: options.ownerCopy,
+        runtime: options.runtime,
+        compile,
         server: {
           approve: (candidate, signal) => serverApps().approve(candidate, signal),
           withdraw: (datasetId, publicationId, signal) =>

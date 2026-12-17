@@ -25,6 +25,8 @@ export type AppNetworkGuardOptions = (
       isInternalPort(port: number): boolean;
     }
 ) & {
+  /** Whether public internet connections are permitted. False restricts the session to its own loopback server. */
+  allowInternet?: boolean;
   lookup?: AppNetworkLookup;
   /** Opens the connection to addresses the guard already checked. */
   connect?: AppNetworkConnect;
@@ -82,6 +84,7 @@ export async function appNetworkDestination(
     const loopback = BROWSER_LOOPBACK.get(host);
     if (loopback) return options.isInternalPort(port) ? null : loopback;
   } else if (host === "127.0.0.1" && options.ownPort(port)) return [{ address: host, family }];
+  if (options.allowInternet === false) return null;
   if (family !== 0) return isPublicInternetAddress(host) ? [{ address: host, family }] : null;
   if (!isAllowedPublicHostname(host)) return null;
   const addresses = await (options.lookup ?? systemLookup)(host).catch(() => []);

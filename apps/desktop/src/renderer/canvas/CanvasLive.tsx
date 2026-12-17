@@ -1,15 +1,18 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { AppViewBody, useAppView } from "../AppView";
+import type { AppViewVisitor } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { OwnerAppReviewDialog, useReviewStatus } from "../OwnerAppPublication";
 import { basenameOf } from "../path";
 import { PreloadableFallback } from "../preloadableLazy";
 import { LazyTransactionalCollection } from "../shell/lazyViews";
+import type { MenuEntry } from "../ui/Menu";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { KeepTablesHere, useKeepTablesHere } from "./CanvasAdd";
 import { savedView, tableView } from "./canvasPlacement";
+import { WidgetMenuItems } from "./WidgetSettings";
 import type { CollectionTableView } from "../collectionTableViews";
 import type { CanvasContext, Placement } from "./types";
 import "./add.css";
@@ -74,9 +77,86 @@ function CanvasApp({
     appRoot,
     visible && !review && view.state.status === "open",
   );
+  const canLiveReload = view.state.status === "open" && view.state.liveReload;
+  const canVisitors = view.state.status === "open" && view.state.visitors;
+  const menuEntries = useMemo<MenuEntry[]>(() => {
+    const entries: MenuEntry[] = [];
+    if (canLiveReload) {
+      entries.push({
+        id: "app-live-reload",
+        label: "Live reload",
+        checked: view.liveReload,
+        onSelect: view.toggleLiveReload,
+      });
+    }
+    if (canVisitors) {
+      if (entries.length > 0) entries.push("separator");
+      entries.push({ section: "View as" });
+      const choices: Array<{ id: AppViewVisitor | undefined; label: string }> = [
+        { id: undefined, label: "You" },
+        { id: "signedOut", label: "Signed-out visitor" },
+        { id: "a", label: "Visitor A" },
+        { id: "b", label: "Visitor B" },
+      ];
+      for (const choice of choices) {
+        entries.push({
+          id: `app-view-as-${choice.id ?? "owner"}`,
+          label: choice.label,
+          checked: view.visitor === choice.id,
+          onSelect: () => view.viewAs(choice.id),
+        });
+      }
+    }
+    return entries;
+  }, [
+    canLiveReload,
+    canVisitors,
+    view.liveReload,
+    view.toggleLiveReload,
+    view.visitor,
+    view.viewAs,
+  ]);
+  const visitorLabel =
+    view.visitor === "signedOut"
+      ? "Signed-out visitor"
+      : view.visitor === "a"
+        ? "Visitor A"
+        : view.visitor === "b"
+          ? "Visitor B"
+          : null;
   return (
     <div className="cv-live">
-      {view.state.status === "open" && source?.status === "changed" && (
+      <WidgetMenuItems entries={menuEntries} />
+      {(view.liveReload || visitorLabel) && (
+        <div
+          role="status"
+          data-testid="canvas-app-mode-bar"
+          className="cv-app-ended justify-between border-b border-line px-3 py-1.5 text-[12px]"
+        >
+          <span className="truncate text-muted">
+            {visitorLabel ? `Viewing as ${visitorLabel}` : null}
+            {visitorLabel && view.liveReload ? " · " : null}
+            {view.liveReload
+              ? view.liveIssue?.kind === "review"
+                ? "Live reload paused"
+                : "Live reload on"
+              : null}
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5">
+            {visitorLabel && (
+              <button type="button" onClick={() => view.viewAs(undefined)}>
+                Exit preview
+              </button>
+            )}
+            {view.liveReload && (
+              <button type="button" onClick={view.toggleLiveReload}>
+                Turn off
+              </button>
+            )}
+          </span>
+        </div>
+      )}
+      {view.state.status === "open" && !view.liveReload && source?.status === "changed" && (
         <button type="button" className="cv-row justify-center" onClick={() => setReview(true)}>
           Review changes
         </button>

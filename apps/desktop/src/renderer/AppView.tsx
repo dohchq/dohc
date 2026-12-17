@@ -293,10 +293,11 @@ export function useAppView(options: {
     const { workspaceId, reportError } = latest.current;
     const on = !liveReload;
     try {
+      if (on) setLiveIssue(null);
       await bridge().appView({ action: "liveReload", workspaceId, viewId, on });
       if (!alive.current || mine !== request.current) return;
       setLiveReload(on);
-      setLiveIssue(null);
+      if (!on) setLiveIssue(null);
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
       // Turning it off closed the tab's app when the approved one couldn't open again.

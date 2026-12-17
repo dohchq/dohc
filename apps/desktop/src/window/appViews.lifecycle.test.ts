@@ -18,11 +18,14 @@ import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
 import { type AppLaunchActions } from "../workspaces/localAppLaunch";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
+import { checkLiveReloadSourceProvenance } from "../workspaces/liveReloadPolicy";
+import { appNetworkDestination } from "../security/appNetworkGuard";
 import {
   appFileInside,
   appFilePath,
   appViewPartition,
   registerAppViews,
+  type LiveBaseline,
   type LiveLaunch,
 } from "./appViews";
 import { installWebviewGate, registerWebviewKind } from "./webviewGate";
@@ -50,7 +53,12 @@ function fakeDebugger() {
 function fixture(
   extra: Pick<
     Parameters<typeof registerAppViews>[0],
-    "askAgent" | "appFile" | "liveLaunch" | "liveReloadAllowed"
+    | "askAgent"
+    | "appFile"
+    | "liveBaseline"
+    | "liveLaunch"
+    | "liveReloadAllowed"
+    | "releaseVisitorPreview"
   > = {},
   limit?: number,
 ) {
@@ -280,7 +288,7 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
     inEditorTab: false,
     colorScheme: "dark",
   })) as { url: string };
-  expect(opened).toMatchObject({ liveReload: false, visitors: false });
+  expect(opened).toMatchObject({ liveReload: true, visitors: true });
   const actions = f.launches[0]!.actions;
   expect(actions.beginAskAgent).toBeUndefined();
   expect(actions.workSummary).toBeUndefined();
@@ -470,13 +478,11 @@ it("runs a sign-in app as a link's visitor only in the owner's tab where live re
     })) as { visitors: boolean };
     return { visitors: opened.visitors, actions: f.launches.at(-1)!.actions };
   };
-  // A workspace that syncs, or a tab beside the editor, runs the app as the owner.
-  const synced = await open("synced", "a");
+  // A workspace where live reload is disallowed, or a tab beside the editor, refuses visitor preview instead of silently launching as owner.
+  await expect(open("synced", "a")).rejects.toThrow(/without other editors/);
   allowed = true;
-  for (const opened of [synced, await open("side", "a", false)]) {
-    expect(opened.visitors).toBe(false);
-    expect(opened.actions.visitor).toBeUndefined();
-  }
+  await expect(open("side", "a", false)).rejects.toThrow(/without other editors/);
+  expect(f.launches).toHaveLength(0);
   const { visitors, actions } = await open("tab", "b");
   expect(visitors).toBe(true);
   expect(actions.visitor?.user).toEqual({ appUserId: "preview-b", email: "visitor-b@example.com" });
@@ -495,12 +501,20 @@ it("runs a sign-in app as a link's visitor only in the owner's tab where live re
     visitor: "signedOut",
   });
   expect((await open("out", "signedOut")).actions.visitor?.user).toBeNull();
-  // An app that doesn't let visitors sign in runs as the owner.
+  // An app that doesn't let visitors sign in refuses visitor preview, and runs as owner only without visitor.
   f.activePublication.mockResolvedValue({ publicationId: "approved", versionId: "main" });
-  const owner = await open("owner", "a");
-  expect(owner.visitors).toBe(false);
-  expect(owner.actions.visitor).toBeUndefined();
-  expect(owner.actions.workSummary).toBe(true);
+  await expect(open("owner", "a")).rejects.toThrow(/without other editors/);
+  const ownerOpened = (await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "owner",
+    colorScheme: "dark",
+    inEditorTab: true,
+  })) as { visitors: boolean };
+  expect(ownerOpened.visitors).toBe(false);
+  expect(f.launches.at(-1)!.actions.visitor).toBeUndefined();
+  expect(f.launches.at(-1)!.actions.workSummary).toBe(true);
 });
 
 it("asks the agent on one click, Enter or Space in a focused app, never on an arrow key", async () => {
@@ -934,10 +948,10 @@ it("live reload moves the owner's Main tab to a new session for each clean build
   const sent = () => f.owner.send.mock.calls.map(([, event]) => event as { kind: string });
 
   await attach("synced", true);
-  await expect(live("synced", true)).rejects.toThrow(/doesn't sync/);
+  await expect(live("synced", true)).rejects.toThrow(/without other editors/);
   allowed = true;
   await attach("side", false);
-  await expect(live("side", true)).rejects.toThrow(/Main, in the app's own tab/);
+  await expect(live("side", true)).rejects.toThrow(/without other editors/);
   const guest = await attach("tab", true);
   const approved = f.launches.at(-1)!;
   // On, it builds at once. Source that matches the approval leaves the tab as it is.
@@ -1024,6 +1038,95 @@ it("live reload moves the owner's Main tab to a new session for each clean build
   expect(sent()).toContainEqual({ kind: "approval-ended", viewId: "tab" });
 });
 
+it("rebuilds the first local edit after an unchanged initial build, then latches needs-review once remote changes move", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  cleanups.push(async () => void vi.useRealTimers());
+  let remoteChanges = 4;
+  let sourceRevision = "approved-rev";
+  const seenCalls: Array<{ after: string | undefined; baseline: number | undefined }> = [];
+  const f = fixture({
+    liveReloadAllowed: () => true,
+    liveLaunch: async (input) => {
+      seenCalls.push({ after: input.after, baseline: input.baselineRemoteChanges });
+      input.onSelected(["app/main.tsx"]);
+      const verdict = checkLiveReloadSourceProvenance({
+        syncedOrPaused: true,
+        matchesApproved: sourceRevision === "approved-rev",
+        baselineRemoteChanges: input.baselineRemoteChanges,
+        beforeCaptureRemoteChanges: remoteChanges,
+        afterCaptureRemoteChanges: remoteChanges,
+      });
+      if (verdict !== "allow") return { kind: "needs-review", latch: true };
+      if (sourceRevision === (input.after ?? "approved-rev")) {
+        return { kind: "unchanged", remoteChanges };
+      }
+      return {
+        kind: "launched",
+        launch: (await f.launch(undefined, "approved", {})) as never,
+        sourceRevision,
+        remoteChanges,
+      };
+    },
+  });
+  const opened = (await f.open("latched", true)) as { url: string };
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
+    loadURL: vi.fn(async () => {}),
+    navigationHistory: { clear: vi.fn() },
+    debugger: fakeDebugger(),
+  });
+  app.emit("web-contents-created", {}, guest);
+
+  // 1. Initial turn-on matches approved source and records baseline = 4 while live.revision stays undefined.
+  await f.invoke({ action: "liveReload", workspaceId: "w", viewId: "latched", on: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(seenCalls).toEqual([{ after: undefined, baseline: undefined }]);
+  expect(guest.loadURL).not.toHaveBeenCalled();
+
+  // 2. First local save arrives with after = undefined and baseline = 4 -> MUST rebuild, not latch!
+  sourceRevision = "local-edit-1";
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenCalls).toEqual([
+    { after: undefined, baseline: undefined },
+    { after: undefined, baseline: 4 },
+  ]);
+  expect(guest.loadURL).toHaveBeenCalledOnce();
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    kind: "live-reloaded",
+    viewId: "latched",
+  });
+
+  // 3. A remote sync change arrives (remoteChanges -> 5) -> latches needs-review.
+  remoteChanges = 5;
+  sourceRevision = "remote-edit-2";
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenCalls).toHaveLength(3);
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    kind: "live-needs-review",
+    viewId: "latched",
+  });
+
+  // 4. Subsequent local edit on top of the latched state does not invoke liveLaunch again.
+  sourceRevision = "local-edit-3";
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenCalls).toHaveLength(3);
+  expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
+    kind: "live-needs-review",
+    viewId: "latched",
+  });
+});
+
 it("waits for an in-flight close at the app cap and avoids deadlocking rapid open+close", async () => {
   const f = fixture();
   const makeOp = () => {
@@ -1086,4 +1189,295 @@ it("waits for an in-flight close at the app cap and avoids deadlocking rapid ope
   expect(results[1]).toMatchObject({ status: "fulfilled", value: { kind: "closed", viewId: "e" } });
   expect(results[2].status).toBe("rejected");
   expect(results[3]).toMatchObject({ status: "fulfilled", value: { kind: "closed", viewId: "f" } });
+});
+
+it("keeps a Canvas widget's visitor preview session across visitor switches and releases it when returning to owner or closing", async () => {
+  const released: Array<{ workspaceId: string; sessionId: string }> = [];
+  let allowed = true;
+  const f = fixture({
+    liveLaunch: vi.fn(),
+    liveReloadAllowed: async () => allowed,
+    releaseVisitorPreview: (workspaceId, sessionId) => {
+      released.push({ workspaceId, sessionId });
+    },
+  });
+  f.activePublication.mockResolvedValue({
+    publicationId: "approved",
+    versionId: "main",
+    signIn: true,
+  });
+
+  const asA = (await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "cv-1",
+    canvasPlacementId: "card-1",
+    colorScheme: "light",
+    visitor: "a",
+  })) as { kind: "opened"; liveReload: boolean; visitors: boolean };
+  expect(asA).toMatchObject({ kind: "opened", liveReload: true, visitors: true });
+  const firstSession = f.launches[0]!.actions.visitor?.sessionId;
+  expect(firstSession).toBeTruthy();
+  expect(f.launches[0]!.actions.visitor?.user?.appUserId).toBe("preview-a");
+
+  // Switching Visitor A -> Visitor B on the same canvas widget reuses the preview session without releasing it.
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "cv-1",
+    canvasPlacementId: "card-1",
+    colorScheme: "light",
+    visitor: "b",
+  });
+  expect(f.launches[1]!.actions.visitor?.sessionId).toBe(firstSession);
+  expect(f.launches[1]!.actions.visitor?.user?.appUserId).toBe("preview-b");
+  expect(released).toEqual([]);
+
+  // Returning to Owner releases the visitor preview session.
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "cv-1",
+    canvasPlacementId: "card-1",
+    colorScheme: "light",
+  });
+  expect(released).toEqual([{ workspaceId: "w", sessionId: firstSession! }]);
+
+  // Opening a fresh visitor preview and closing the widget releases that new session too.
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "cv-1",
+    canvasPlacementId: "card-1",
+    colorScheme: "light",
+    visitor: "signedOut",
+  });
+  const secondSession = f.launches.at(-1)!.actions.visitor?.sessionId;
+  expect(secondSession).toBeTruthy();
+  expect(secondSession).not.toBe(firstSession);
+  await f.invoke({ action: "close", workspaceId: "w", viewId: "cv-1" });
+  expect(released).toEqual([
+    { workspaceId: "w", sessionId: firstSession! },
+    { workspaceId: "w", sessionId: secondSession! },
+  ]);
+
+  // Once liveReloadAllowed turns false (e.g. an editor joined), requesting visitor preview refuses instead of silently opening as owner.
+  allowed = false;
+  const launchesBeforeRefusal = f.launches.length;
+  await expect(
+    f.invoke({
+      action: "open",
+      workspaceId: "w",
+      appRoot: "app",
+      viewId: "cv-1",
+      canvasPlacementId: "card-1",
+      colorScheme: "light",
+      visitor: "a",
+    }),
+  ).rejects.toThrow(/without other editors/);
+  expect(f.launches).toHaveLength(launchesBeforeRefusal);
+
+  // Visitor preview uses its own network-isolated partition and blocks external subresource requests & internet egress.
+  allowed = true;
+  const visitorOpened = (await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app-net",
+    viewId: "cv-net",
+    canvasPlacementId: "card-net",
+    colorScheme: "light",
+    visitor: "a",
+  })) as { kind: "opened"; url: string; partition: string };
+  expect(visitorOpened.partition).toBe(appViewPartition("w", "app-net", "main", true));
+  expect(visitorOpened.partition).not.toBe(appViewPartition("w", "app-net", "main", false));
+  const beforeRequest = f.isolated.webRequest.onBeforeRequest.mock.calls.at(-1)?.[0] as
+    | ((
+        details: { resourceType: string; url: string; webContentsId?: number },
+        cb: (res: { cancel?: boolean }) => void,
+      ) => void)
+    | undefined;
+  expect(beforeRequest).toBeDefined();
+  const visitorLaunch = f.launches.at(-1)!;
+  const visitorOrigin = new URL(visitorLaunch.url).origin;
+  const checkReq = (url: string) => {
+    let result: { cancel?: boolean } | undefined;
+    beforeRequest!({ resourceType: "xhr", url }, (res) => {
+      result = res;
+    });
+    return result;
+  };
+  expect(checkReq("https://example.com/leak")).toEqual({ cancel: true });
+  expect(checkReq("data:text/plain;base64,SGk=")).toEqual({});
+  // Network guard with allowInternet: false permits only the app's own loopback port.
+  const ownPort = Number(new URL(visitorOrigin).port);
+  expect(
+    await appNetworkDestination("example.com", 443, {
+      ownPort: (port) => port === ownPort,
+      allowInternet: false,
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    }),
+  ).toBeNull();
+  expect(
+    await appNetworkDestination("127.0.0.1", ownPort, {
+      ownPort: (port) => port === ownPort,
+      allowInternet: false,
+    }),
+  ).toEqual([{ address: "127.0.0.1", family: 4 }]);
+});
+
+it("establishes liveBaseline before liveReload returns so an immediate local edit after turning on rebuilds cleanly", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  cleanups.push(async () => void vi.useRealTimers());
+  const remoteChanges = 7;
+  let sourceRevision = "approved-rev";
+  let resolveBaseline!: (value: LiveBaseline) => void;
+  let baselineCalls = 0;
+  let baselineResolved = false;
+  let resolveBuild!: () => void;
+  const seenBaselines: Array<number | undefined> = [];
+
+  const f = fixture({
+    liveReloadAllowed: () => true,
+    liveBaseline: () => {
+      baselineCalls += 1;
+      return new Promise<LiveBaseline>((resolve) => {
+        resolveBaseline = (value) => {
+          baselineResolved = true;
+          resolve(value);
+        };
+      });
+    },
+    liveLaunch: async (input) => {
+      if (!input.build) {
+        return {
+          kind: "launched",
+          launch: (await f.launch(undefined, "approved", {})) as never,
+        };
+      }
+      seenBaselines.push(input.baselineRemoteChanges);
+      input.onSelected(["app/main.tsx"]);
+      // Simulate delayed capture on the follow-up edit.
+      await new Promise<void>((resolve) => {
+        resolveBuild = resolve;
+      });
+      const verdict = checkLiveReloadSourceProvenance({
+        syncedOrPaused: true,
+        matchesApproved: sourceRevision === "approved-rev",
+        baselineRemoteChanges: input.baselineRemoteChanges,
+        beforeCaptureRemoteChanges: remoteChanges,
+        afterCaptureRemoteChanges: remoteChanges,
+      });
+      if (verdict !== "allow") return { kind: "needs-review", latch: true };
+      return {
+        kind: "launched",
+        launch: (await f.launch(undefined, "approved", {})) as never,
+        sourceRevision,
+        remoteChanges,
+      };
+    },
+  });
+
+  const opened = (await f.open("delayed", true)) as { url: string };
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
+    loadURL: vi.fn(async () => {}),
+    navigationHistory: { clear: vi.fn() },
+    debugger: fakeDebugger(),
+  });
+  app.emit("web-contents-created", {}, guest);
+  const sent = () =>
+    f.owner.send.mock.calls
+      .filter(([channel]) => channel === CHANNELS.appViewEvent)
+      .map(([, event]) => event as { kind: string; viewId: string });
+
+  // 1. Turning on Live Reload must not resolve until liveBaseline finishes establishing the baseline.
+  let turnOnFinished = false;
+  const turnOn = f
+    .invoke({ action: "liveReload", workspaceId: "w", viewId: "delayed", on: true })
+    .then(() => {
+      turnOnFinished = true;
+    });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(turnOnFinished).toBe(false);
+  expect(baselineResolved).toBe(false);
+
+  resolveBaseline({ kind: "ready", remoteChanges, inputs: ["app/main.tsx"] });
+  await turnOn;
+  expect(turnOnFinished).toBe(true);
+  // No redundant initial liveLaunch ran because the approved source already matched.
+  expect(seenBaselines).toEqual([]);
+
+  // 2. An immediate local edit right after liveReload resolves sees baselineRemoteChanges === 7 and rebuilds cleanly.
+  sourceRevision = "local-v2";
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenBaselines).toEqual([7]);
+  resolveBuild();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(guest.loadURL).toHaveBeenCalledTimes(1);
+  expect(sent().filter((event) => event.kind === "live-needs-review")).toEqual([]);
+  expect(sent().at(-1)).toEqual({ kind: "live-reloaded", viewId: "delayed" });
+
+  // 3. Overlapping enable requests coalesce onto one baseline capture, and a save arriving mid-capture schedules a follow-up rebuild.
+  await f.invoke({ action: "liveReload", workspaceId: "w", viewId: "delayed", on: false });
+  const loadsBeforeMidSave = guest.loadURL.mock.calls.length;
+  const baselineCallsBeforeOverlap = baselineCalls;
+  const turnOnWithMidSaveA = f.invoke({
+    action: "liveReload",
+    workspaceId: "w",
+    viewId: "delayed",
+    on: true,
+  });
+  const turnOnWithMidSaveB = f.invoke({
+    action: "liveReload",
+    workspaceId: "w",
+    viewId: "delayed",
+    on: true,
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(baselineCalls).toBe(baselineCallsBeforeOverlap + 1);
+  sourceRevision = "local-v3";
+  f.manager.filesChanged("w", ["shared/extra.ts"]);
+  resolveBaseline({ kind: "ready", remoteChanges, inputs: ["app/main.tsx", "shared/extra.ts"] });
+  await Promise.all([turnOnWithMidSaveA, turnOnWithMidSaveB]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenBaselines).toEqual([7, 7]);
+  resolveBuild();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(guest.loadURL).toHaveBeenCalledTimes(loadsBeforeMidSave + 1);
+  expect(sent().filter((event) => event.kind === "live-needs-review")).toEqual([]);
+  expect(sent().at(-1)).toEqual({ kind: "live-reloaded", viewId: "delayed" });
+
+  // 4. If liveBaseline finds an unreviewed diff on a synced home, it emits live-needs-review immediately and latches.
+  await f.invoke({ action: "liveReload", workspaceId: "w", viewId: "delayed", on: false });
+  const beforeLatchCount = seenBaselines.length;
+  const turnOnDirty = f.invoke({
+    action: "liveReload",
+    workspaceId: "w",
+    viewId: "delayed",
+    on: true,
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  resolveBaseline({ kind: "needs-review", latch: true, inputs: ["app/main.tsx"] });
+  await turnOnDirty;
+  expect(sent().at(-1)).toEqual({ kind: "live-needs-review", viewId: "delayed" });
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenBaselines).toHaveLength(beforeLatchCount);
+  expect(sent().at(-1)).toEqual({ kind: "live-needs-review", viewId: "delayed" });
 });

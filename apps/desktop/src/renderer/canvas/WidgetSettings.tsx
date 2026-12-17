@@ -21,6 +21,17 @@ type Views = {
 
 const layouts = { table: "Table", board: "Board", calendar: "Calendar" };
 const ViewContext = createContext<((views: Views | null) => void) | null>(null);
+const ExtraMenuContext = createContext<((entries: readonly MenuEntry[]) => void) | null>(null);
+
+// Allows a mounted widget body (such as an app) to publish mode controls into its own … menu.
+export function WidgetMenuItems({ entries }: { entries: readonly MenuEntry[] }) {
+  const publish = useContext(ExtraMenuContext);
+  useLayoutEffect(() => {
+    publish?.(entries);
+  }, [publish, entries]);
+  useLayoutEffect(() => () => publish?.([]), [publish]);
+  return null;
+}
 
 // The mounted table owns the eligible layouts and knows when an edit blocks switching.
 export function WidgetViews(props: Views) {
@@ -65,6 +76,7 @@ export function WidgetFrame({
   children: ReactNode;
 }) {
   const [views, setViews] = useState<Views | null>(null);
+  const [extraMenu, setExtraMenu] = useState<readonly MenuEntry[]>([]);
   const [open, setOpen] = useState(false);
   const items: MenuEntry[] = [];
   if (views && (views.kinds.length > 1 || !views.kinds.includes(views.current))) {
@@ -81,6 +93,7 @@ export function WidgetFrame({
     items.push("separator");
   }
   if (views?.fields) items.push(views.fields, "separator");
+  if (extraMenu.length > 0) items.push(...extraMenu, "separator");
   return (
     <>
       <div className="cv-head">
@@ -111,7 +124,9 @@ export function WidgetFrame({
         />
       </div>
       <div className="cv-body">
-        <ViewContext.Provider value={setViews}>{children}</ViewContext.Provider>
+        <ViewContext.Provider value={setViews}>
+          <ExtraMenuContext.Provider value={setExtraMenu}>{children}</ExtraMenuContext.Provider>
+        </ViewContext.Provider>
       </div>
     </>
   );
