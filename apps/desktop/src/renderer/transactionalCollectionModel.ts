@@ -133,14 +133,6 @@ export function display(value: AppBackendJson | undefined): string {
 export function supportsInput(field: TransactionalField): boolean {
   return field.type !== "relation" && field.type !== "attachment" && field.type !== "vector";
 }
-export function supportsSort(field: TransactionalField): boolean {
-  return (
-    field.type !== "attachment" &&
-    field.type !== "multi-select" &&
-    field.type !== "vector" &&
-    !field.relation?.many
-  );
-}
 /** A sole choice field gives a board its columns. With no choices, use the only possible grouping. */
 export function boardGroup(fields: readonly TransactionalField[]): string | undefined {
   const choices = fields.filter((field) => field.type === "select");

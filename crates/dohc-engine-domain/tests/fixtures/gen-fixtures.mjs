@@ -1272,3 +1272,125 @@ writeFixture("collection-reason-codes.json", {
   schemaReasonCodes: COLLECTION_SCHEMA_REASON_CODES,
   fieldValueReasonCodes: FIELD_VALUE_REASON_CODES,
 });
+
+// What a saved View shows, written by hand: the engine (in SQL), the shared Document View rules
+// (packages/workspace-contracts/src/documentViews.ts) and the generated Data read must each give these orders.
+// `data` says where the Data read differs on purpose, or why a case does not apply to it; a Data row's key is its
+// record's place in path order.
+const viewRecord = (file, frontmatter, values, name) => ({
+  path: `views/${file}`,
+  markdown: `---\n${frontmatter}\n---\n`,
+  values,
+  name,
+});
+const viewPaths = (...files) => files.map((file) => `views/${file}.md`);
+const descendingData = {
+  because: "The Data read puts empty values first in both directions and breaks ties by key in the sort's direction.",
+};
+writeFixture("collection-view-cases.json", {
+  version: 1,
+  collectionPath: "views",
+  schemaYaml:
+    "name: View cases\nfields:\n  title:\n    type: text\n  status:\n    type: select\n    options: [Planned, Active, Done]\n  estimate:\n    type: number\n  due:\n    type: date\n  tags:\n    type: multi-select\n    options: [urgent, later]\n  link:\n    type: url\n",
+  records: [
+    viewRecord("Banana.md", "title: Banana\nstatus: Planned\nestimate: 10", { title: "Banana", status: "Planned", estimate: 10 }, "Banana"),
+    viewRecord(
+      "apple.md",
+      "title: apple\nstatus: Active\nestimate: 3\ndue: 2026-12-01\ntags: [urgent]\nlink: https://example.com/Apple",
+      { title: "apple", status: "Active", estimate: 3, due: "2026-12-01", tags: ["urgent"], link: "https://example.com/Apple" },
+      "apple",
+    ),
+    viewRecord("ecole.md", "title: école\nstatus: Done\nestimate: 3.5", { title: "école", status: "Done", estimate: 3.5 }, "école"),
+    viewRecord("gamma.md", "name: Gamma Notes\nstatus: Planned\ntags: [later]", { name: "Gamma Notes", status: "Planned", tags: ["later"] }, "Gamma Notes"),
+    viewRecord("kiwi-plan.md", "estimate: 3", { estimate: 3 }, "kiwi-plan"),
+    viewRecord("zebra.md", "title: Zebra\nstatus: Active\nestimate: 9\ndue: 2026-11-01", { title: "Zebra", status: "Active", estimate: 9, due: "2026-11-01" }, "Zebra"),
+  ],
+  sorts: [
+    {
+      name: "ascending-empty-first-ties-by-path",
+      sort: [{ field: "estimate", direction: "asc" }],
+      expectedPaths: viewPaths("gamma", "apple", "kiwi-plan", "ecole", "zebra", "Banana"),
+    },
+    {
+      name: "descending-empty-last-ties-by-path",
+      sort: [{ field: "estimate", direction: "desc" }],
+      expectedPaths: viewPaths("Banana", "zebra", "ecole", "apple", "kiwi-plan", "gamma"),
+      data: { ...descendingData, expectedPaths: viewPaths("gamma", "Banana", "zebra", "ecole", "kiwi-plan", "apple") },
+    },
+    {
+      name: "text-in-code-point-order",
+      sort: [{ field: "title", direction: "asc" }],
+      expectedPaths: viewPaths("gamma", "kiwi-plan", "Banana", "zebra", "apple", "ecole"),
+    },
+    {
+      name: "select-by-its-text-then-a-second-field",
+      sort: [
+        { field: "status", direction: "desc" },
+        { field: "due", direction: "asc" },
+      ],
+      expectedPaths: viewPaths("Banana", "gamma", "ecole", "zebra", "apple", "kiwi-plan"),
+      data: { because: "A Data read sorts by one field." },
+    },
+    {
+      name: "lists-after-every-other-value",
+      sort: [{ field: "tags", direction: "asc" }],
+      expectedPaths: viewPaths("Banana", "ecole", "kiwi-plan", "zebra", "gamma", "apple"),
+      data: { because: "A Data read cannot sort a multi-select field." },
+    },
+  ],
+  searches: [
+    { name: "ignores-case", search: "APPLE", expectedPaths: viewPaths("apple") },
+    { name: "trims", search: "  zeb ", expectedPaths: viewPaths("zebra") },
+    {
+      name: "ignores-case-past-ascii",
+      search: "ÉCOLE",
+      expectedPaths: viewPaths("ecole"),
+      data: { because: "The Data read lowers ASCII letters only.", expectedPaths: [] },
+    },
+    {
+      name: "finds-the-file-name",
+      search: "kiwi",
+      expectedPaths: viewPaths("kiwi-plan"),
+      data: { because: "A Data row has no file name.", expectedPaths: [] },
+    },
+    {
+      name: "finds-a-name-the-schema-does-not-declare",
+      search: "gamma",
+      expectedPaths: viewPaths("gamma"),
+      data: { because: "A Data row has no file name.", expectedPaths: [] },
+    },
+    {
+      name: "reads-multi-select",
+      search: "urgent",
+      expectedPaths: viewPaths("apple"),
+      data: { because: "The Data read does not search multi-select fields.", expectedPaths: [] },
+    },
+    { name: "reads-url", search: "example.com", expectedPaths: viewPaths("apple") },
+    { name: "reads-select", search: "planned", expectedPaths: viewPaths("Banana", "gamma") },
+    { name: "skips-numbers", search: "10", expectedPaths: [] },
+    {
+      name: "empty-finds-every-record",
+      search: " ",
+      expectedPaths: viewPaths("Banana", "apple", "ecole", "gamma", "kiwi-plan", "zebra"),
+    },
+  ],
+  filters: [
+    {
+      name: "select-equals",
+      filter: { field: "status", operator: "equals", value: "Active" },
+      expectedPaths: viewPaths("apple", "zebra"),
+    },
+    {
+      name: "text-contains-matches-case",
+      filter: { field: "title", operator: "contains", value: "an" },
+      expectedPaths: viewPaths("Banana"),
+      data: { because: "A Data filter only tests equality." },
+    },
+    {
+      name: "multi-select-contains-an-option",
+      filter: { field: "tags", operator: "contains", value: "urgent" },
+      expectedPaths: viewPaths("apple"),
+      data: { because: "A Data filter only tests equality." },
+    },
+  ],
+});

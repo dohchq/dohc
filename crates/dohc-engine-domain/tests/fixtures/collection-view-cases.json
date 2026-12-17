@@ -1,0 +1,315 @@
+{
+  "version": 1,
+  "collectionPath": "views",
+  "schemaYaml": "name: View cases\nfields:\n  title:\n    type: text\n  status:\n    type: select\n    options: [Planned, Active, Done]\n  estimate:\n    type: number\n  due:\n    type: date\n  tags:\n    type: multi-select\n    options: [urgent, later]\n  link:\n    type: url\n",
+  "records": [
+    {
+      "path": "views/Banana.md",
+      "markdown": "---\ntitle: Banana\nstatus: Planned\nestimate: 10\n---\n",
+      "values": {
+        "title": "Banana",
+        "status": "Planned",
+        "estimate": 10
+      },
+      "name": "Banana"
+    },
+    {
+      "path": "views/apple.md",
+      "markdown": "---\ntitle: apple\nstatus: Active\nestimate: 3\ndue: 2026-12-01\ntags: [urgent]\nlink: https://example.com/Apple\n---\n",
+      "values": {
+        "title": "apple",
+        "status": "Active",
+        "estimate": 3,
+        "due": "2026-12-01",
+        "tags": [
+          "urgent"
+        ],
+        "link": "https://example.com/Apple"
+      },
+      "name": "apple"
+    },
+    {
+      "path": "views/ecole.md",
+      "markdown": "---\ntitle: école\nstatus: Done\nestimate: 3.5\n---\n",
+      "values": {
+        "title": "école",
+        "status": "Done",
+        "estimate": 3.5
+      },
+      "name": "école"
+    },
+    {
+      "path": "views/gamma.md",
+      "markdown": "---\nname: Gamma Notes\nstatus: Planned\ntags: [later]\n---\n",
+      "values": {
+        "name": "Gamma Notes",
+        "status": "Planned",
+        "tags": [
+          "later"
+        ]
+      },
+      "name": "Gamma Notes"
+    },
+    {
+      "path": "views/kiwi-plan.md",
+      "markdown": "---\nestimate: 3\n---\n",
+      "values": {
+        "estimate": 3
+      },
+      "name": "kiwi-plan"
+    },
+    {
+      "path": "views/zebra.md",
+      "markdown": "---\ntitle: Zebra\nstatus: Active\nestimate: 9\ndue: 2026-11-01\n---\n",
+      "values": {
+        "title": "Zebra",
+        "status": "Active",
+        "estimate": 9,
+        "due": "2026-11-01"
+      },
+      "name": "Zebra"
+    }
+  ],
+  "sorts": [
+    {
+      "name": "ascending-empty-first-ties-by-path",
+      "sort": [
+        {
+          "field": "estimate",
+          "direction": "asc"
+        }
+      ],
+      "expectedPaths": [
+        "views/gamma.md",
+        "views/apple.md",
+        "views/kiwi-plan.md",
+        "views/ecole.md",
+        "views/zebra.md",
+        "views/Banana.md"
+      ]
+    },
+    {
+      "name": "descending-empty-last-ties-by-path",
+      "sort": [
+        {
+          "field": "estimate",
+          "direction": "desc"
+        }
+      ],
+      "expectedPaths": [
+        "views/Banana.md",
+        "views/zebra.md",
+        "views/ecole.md",
+        "views/apple.md",
+        "views/kiwi-plan.md",
+        "views/gamma.md"
+      ],
+      "data": {
+        "because": "The Data read puts empty values first in both directions and breaks ties by key in the sort's direction.",
+        "expectedPaths": [
+          "views/gamma.md",
+          "views/Banana.md",
+          "views/zebra.md",
+          "views/ecole.md",
+          "views/kiwi-plan.md",
+          "views/apple.md"
+        ]
+      }
+    },
+    {
+      "name": "text-in-code-point-order",
+      "sort": [
+        {
+          "field": "title",
+          "direction": "asc"
+        }
+      ],
+      "expectedPaths": [
+        "views/gamma.md",
+        "views/kiwi-plan.md",
+        "views/Banana.md",
+        "views/zebra.md",
+        "views/apple.md",
+        "views/ecole.md"
+      ]
+    },
+    {
+      "name": "select-by-its-text-then-a-second-field",
+      "sort": [
+        {
+          "field": "status",
+          "direction": "desc"
+        },
+        {
+          "field": "due",
+          "direction": "asc"
+        }
+      ],
+      "expectedPaths": [
+        "views/Banana.md",
+        "views/gamma.md",
+        "views/ecole.md",
+        "views/zebra.md",
+        "views/apple.md",
+        "views/kiwi-plan.md"
+      ],
+      "data": {
+        "because": "A Data read sorts by one field."
+      }
+    },
+    {
+      "name": "lists-after-every-other-value",
+      "sort": [
+        {
+          "field": "tags",
+          "direction": "asc"
+        }
+      ],
+      "expectedPaths": [
+        "views/Banana.md",
+        "views/ecole.md",
+        "views/kiwi-plan.md",
+        "views/zebra.md",
+        "views/gamma.md",
+        "views/apple.md"
+      ],
+      "data": {
+        "because": "A Data read cannot sort a multi-select field."
+      }
+    }
+  ],
+  "searches": [
+    {
+      "name": "ignores-case",
+      "search": "APPLE",
+      "expectedPaths": [
+        "views/apple.md"
+      ]
+    },
+    {
+      "name": "trims",
+      "search": "  zeb ",
+      "expectedPaths": [
+        "views/zebra.md"
+      ]
+    },
+    {
+      "name": "ignores-case-past-ascii",
+      "search": "ÉCOLE",
+      "expectedPaths": [
+        "views/ecole.md"
+      ],
+      "data": {
+        "because": "The Data read lowers ASCII letters only.",
+        "expectedPaths": []
+      }
+    },
+    {
+      "name": "finds-the-file-name",
+      "search": "kiwi",
+      "expectedPaths": [
+        "views/kiwi-plan.md"
+      ],
+      "data": {
+        "because": "A Data row has no file name.",
+        "expectedPaths": []
+      }
+    },
+    {
+      "name": "finds-a-name-the-schema-does-not-declare",
+      "search": "gamma",
+      "expectedPaths": [
+        "views/gamma.md"
+      ],
+      "data": {
+        "because": "A Data row has no file name.",
+        "expectedPaths": []
+      }
+    },
+    {
+      "name": "reads-multi-select",
+      "search": "urgent",
+      "expectedPaths": [
+        "views/apple.md"
+      ],
+      "data": {
+        "because": "The Data read does not search multi-select fields.",
+        "expectedPaths": []
+      }
+    },
+    {
+      "name": "reads-url",
+      "search": "example.com",
+      "expectedPaths": [
+        "views/apple.md"
+      ]
+    },
+    {
+      "name": "reads-select",
+      "search": "planned",
+      "expectedPaths": [
+        "views/Banana.md",
+        "views/gamma.md"
+      ]
+    },
+    {
+      "name": "skips-numbers",
+      "search": "10",
+      "expectedPaths": []
+    },
+    {
+      "name": "empty-finds-every-record",
+      "search": " ",
+      "expectedPaths": [
+        "views/Banana.md",
+        "views/apple.md",
+        "views/ecole.md",
+        "views/gamma.md",
+        "views/kiwi-plan.md",
+        "views/zebra.md"
+      ]
+    }
+  ],
+  "filters": [
+    {
+      "name": "select-equals",
+      "filter": {
+        "field": "status",
+        "operator": "equals",
+        "value": "Active"
+      },
+      "expectedPaths": [
+        "views/apple.md",
+        "views/zebra.md"
+      ]
+    },
+    {
+      "name": "text-contains-matches-case",
+      "filter": {
+        "field": "title",
+        "operator": "contains",
+        "value": "an"
+      },
+      "expectedPaths": [
+        "views/Banana.md"
+      ],
+      "data": {
+        "because": "A Data filter only tests equality."
+      }
+    },
+    {
+      "name": "multi-select-contains-an-option",
+      "filter": {
+        "field": "tags",
+        "operator": "contains",
+        "value": "urgent"
+      },
+      "expectedPaths": [
+        "views/apple.md"
+      ],
+      "data": {
+        "because": "A Data filter only tests equality."
+      }
+    }
+  ]
+}

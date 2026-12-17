@@ -1,3 +1,4 @@
+import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { WidgetViews } from "./canvas/WidgetSettings";
 import type { CurrentWorkTarget } from "../ipc/bridgeContract";
 import {
@@ -121,7 +122,6 @@ import {
   isFormCreate,
   parsePage,
   supportsInput,
-  supportsSort,
   type TransactionalCursor,
   type TransactionalDatasetDescription,
   type TransactionalField,
@@ -688,7 +688,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const [visualEpoch, setVisualEpoch] = useState(0);
   const visual = selectedView?.kind === "board" || selectedView?.kind === "calendar";
   const calendarDay = useRef<string | null>(null);
-  const groupable = fields.filter(supportsSort);
+  const groupable = fields.filter(supportsDatasetSort);
   const dateFields = fields.filter((field) => field.type === "date");
   // Resolve a newly added field only when unambiguous. Never redirect a saved placement to
   // a different field if access to its original field changed.
@@ -1836,7 +1836,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       ...fields.map((field) => [field.fieldId, field.name] as const),
       ...buttonNames.map((name) => [buttonColumn(name), name] as const),
     ]);
-    const sortable = new Set(fields.filter(supportsSort).map((field) => field.fieldId));
+    const sortable = new Set(fields.filter(supportsDatasetSort).map((field) => field.fieldId));
     return {
       fieldLabel: (key: string) => labels.get(key) ?? key,
       canSortField: (field: FieldDefinition) => sortable.has(field.name),

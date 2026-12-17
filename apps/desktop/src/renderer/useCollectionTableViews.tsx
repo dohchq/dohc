@@ -14,7 +14,8 @@ import {
 } from "./collectionTableViews";
 import type { NewCollectionView } from "./collections/CollectionFrame";
 import { withErrorWords } from "../ipc/errorWords";
-import { isGeneratedRecordIdField, supportsSort } from "./transactionalCollectionModel";
+import { isGeneratedRecordIdField } from "./transactionalCollectionModel";
+import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 
 import { FilterValue } from "./collections/QuickFilter";
 
@@ -469,7 +470,7 @@ export function useCollectionTableViews(props: {
                       }
                     >
                       <option value="">Choose a field</option>
-                      {fields.filter(supportsSort).map((field) => (
+                      {fields.filter(supportsDatasetSort).map((field) => (
                         <option key={field.fieldId} value={field.fieldId}>
                           {field.name}
                         </option>
@@ -530,7 +531,7 @@ export function useCollectionTableViews(props: {
                     }
                   >
                     <option value="">Record order</option>
-                    {fields.filter(supportsSort).map((field) => (
+                    {fields.filter(supportsDatasetSort).map((field) => (
                       <option key={field.fieldId} value={field.fieldId}>
                         {field.name}
                       </option>

@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dohc_engine_domain::{
-    CollectionIndexedValueValidation, CollectionQuery, CollectionSchemaReasonCode,
-    CollectionSchemaStatus, DeleteTextFile, DomainError, FieldDefinition,
-    MAX_COLLECTION_QUERY_LIMIT, NoFaults, TxnOutcome, VersionedTextStore, WriteText,
-    get_collection, get_collection_record, index_collection_frontmatter_apply_in_tx,
-    list_collections, query_collection_records, reconcile_collections_in_tx,
-    set_collection_adoption_state_in_tx,
+    CollectionFilter, CollectionIndexedValueValidation, CollectionQuery,
+    CollectionSchemaReasonCode, CollectionSchemaStatus, CollectionSort, DeleteTextFile,
+    DomainError, FieldDefinition, MAX_COLLECTION_QUERY_LIMIT, NoFaults, TxnOutcome,
+    VersionedTextStore, WriteText, get_collection, get_collection_record,
+    index_collection_frontmatter_apply_in_tx, list_collections, query_collection_records,
+    reconcile_collections_in_tx, set_collection_adoption_state_in_tx,
 };
 use dohc_engine_storage::{EngineStore, hex};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -172,6 +172,167 @@ fn seeded_store() -> (ScratchDir, EngineStore) {
         .expect("reconcile collections");
     assert!(matches!(reconciled, TxnOutcome::Committed(_)));
     (scratch, store)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewCasesFixture {
+    version: u8,
+    collection_path: String,
+    schema_yaml: String,
+    records: Vec<ViewCaseRecord>,
+    sorts: Vec<ViewSortCase>,
+    filters: Vec<ViewFilterCase>,
+}
+
+#[derive(Deserialize)]
+struct ViewCaseRecord {
+    path: String,
+    markdown: String,
+    values: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewSortCase {
+    name: String,
+    sort: Vec<CollectionSort>,
+    expected_paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewFilterCase {
+    name: String,
+    filter: CollectionFilter,
+    expected_paths: Vec<String>,
+}
+
+fn view_cases_store() -> (ScratchDir, EngineStore, ViewCasesFixture) {
+    let fixture: ViewCasesFixture =
+        serde_json::from_str(include_str!("fixtures/collection-view-cases.json"))
+            .expect("view cases fixture parses");
+    assert_eq!(fixture.version, 1);
+    let (scratch, mut store) = fresh_store();
+    write_text(
+        &mut store,
+        &format!("{}/collection.yaml", fixture.collection_path),
+        &fixture.schema_yaml,
+        2,
+    )
+    .expect("view cases schema");
+    for (index, record) in fixture.records.iter().enumerate() {
+        let letter = char::from(b'a' + u8::try_from(index).expect("few records"));
+        let id = format!("rec_{}", letter.to_string().repeat(26));
+        let markdown = record
+            .markdown
+            .replacen("---\n", &format!("---\nid: {id}\n"), 1);
+        write_text(&mut store, &record.path, &markdown, 3 + index as i64)
+            .expect("view case record");
+    }
+    store
+        .write_with(&NoFaults, |tx| {
+            reconcile_collections_in_tx(tx, WORKSPACE_ID, VERSION_ID)
+        })
+        .expect("reconcile view cases");
+    (scratch, store, fixture)
+}
+
+/// Every page of `query`, two records at a time, so each case crosses cursors.
+fn view_case_paths(
+    store: &EngineStore,
+    collection_path: &str,
+    query: CollectionQuery,
+) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = store
+            .read_with(|conn| {
+                query_collection_records(
+                    conn,
+                    WORKSPACE_ID,
+                    collection_path,
+                    &CollectionQuery {
+                        limit: 2,
+                        cursor: cursor.clone(),
+                        ..query.clone()
+                    },
+                )
+            })
+            .expect("query view cases")
+            .expect("view cases collection");
+        paths.extend(page.records.iter().map(|record| record.path.clone()));
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => return paths,
+        }
+    }
+}
+
+#[test]
+fn shared_view_cases_index_their_values() {
+    let (_scratch, store, fixture) = view_cases_store();
+    let all = store
+        .read_with(|conn| {
+            query_collection_records(
+                conn,
+                WORKSPACE_ID,
+                &fixture.collection_path,
+                &CollectionQuery::default(),
+            )
+        })
+        .expect("query view cases")
+        .expect("view cases collection");
+    let indexed = all
+        .records
+        .iter()
+        .map(|record| {
+            let values = record
+                .values
+                .iter()
+                .map(|value| (value.field.clone(), value.value.clone()))
+                .collect::<serde_json::Map<_, _>>();
+            (record.path.clone(), values)
+        })
+        .collect::<BTreeMap<_, _>>();
+    for record in &fixture.records {
+        assert_eq!(
+            indexed.get(&record.path),
+            Some(&record.values),
+            "{}",
+            record.path
+        );
+    }
+}
+
+#[test]
+fn shared_view_cases_sort_and_filter_as_written() {
+    let (_scratch, store, fixture) = view_cases_store();
+    for case in &fixture.sorts {
+        let query = CollectionQuery {
+            sort: case.sort.clone(),
+            ..CollectionQuery::default()
+        };
+        assert_eq!(
+            view_case_paths(&store, &fixture.collection_path, query),
+            case.expected_paths,
+            "sort {}",
+            case.name
+        );
+    }
+    for case in &fixture.filters {
+        let query = CollectionQuery {
+            filter: Some(case.filter.clone()),
+            ..CollectionQuery::default()
+        };
+        assert_eq!(
+            view_case_paths(&store, &fixture.collection_path, query),
+            case.expected_paths,
+            "filter {}",
+            case.name
+        );
+    }
 }
 
 #[test]

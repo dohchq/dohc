@@ -131,11 +131,6 @@ export function recordName(
 export const supportsSearch = (fields: readonly Pick<CollectionField, "type">[]): boolean =>
   fields.some((f) => f.type === "text" || f.type === "url" || f.type === "select");
 
-export const supportsSort = (field: Pick<CollectionField, "type" | "relation">): boolean =>
-  field.type !== "attachment" &&
-  field.type !== "multi-select" &&
-  (field.type !== "relation" || field.relation?.many === false);
-
 export type EditorKind =
   | "text"
   | "number"

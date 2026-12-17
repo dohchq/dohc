@@ -1,3 +1,4 @@
+import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { haptics } from "../haptics";
@@ -46,14 +47,7 @@ import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
-import {
-  editorKind,
-  recordName,
-  rowText,
-  shownValue,
-  supportsSearch,
-  supportsSort,
-} from "./collectionFields";
+import { editorKind, recordName, rowText, shownValue, supportsSearch } from "./collectionFields";
 import { CollectionSearchBar } from "./CollectionSearchBar";
 import {
   canUndo,
@@ -164,7 +158,7 @@ function Records({
   };
   const newKey = table ? newRecordKey(datasetId, table.tableId) : null;
   const adding = newKey ? actions.get(newKey) : undefined;
-  const sortable = table ? table.fields.filter(supportsSort) : [];
+  const sortable = table ? table.fields.filter(supportsDatasetSort) : [];
   const sortField =
     view?.sort && table ? table.fields.find((f) => f.fieldId === view.sort!.fieldId) : null;
   const pickSort = async () => {
