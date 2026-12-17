@@ -3,8 +3,6 @@ use super::*;
 thread_local! {
     static REPLACE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     static START_REPLACE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-    #[cfg(windows)]
-    static DIRECTORY_REPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub(super) fn started() {
     if let Some(path) = START_REPLACE.take() {
@@ -13,26 +11,6 @@ pub(super) fn started() {
     }
 }
 pub(super) fn after_hash(config: &Config) {
-    #[cfg(windows)]
-    if DIRECTORY_REPLACE.replace(false) {
-        let directory = config.bundle.parent().unwrap();
-        let old = directory.with_extension("old");
-        if fs::rename(directory, &old).is_ok() {
-            fs::create_dir(directory).unwrap();
-            for name in fs::read_dir(&old).unwrap() {
-                let path = name.unwrap().path();
-                let replacement = directory.join(path.file_name().unwrap());
-                fs::copy(&path, &replacement).unwrap();
-                let modified = fs::metadata(path).unwrap().modified().unwrap();
-                fs::File::options()
-                    .write(true)
-                    .open(replacement)
-                    .unwrap()
-                    .set_times(fs::FileTimes::new().set_modified(modified))
-                    .unwrap();
-            }
-        }
-    }
     let index = REPLACE.replace(usize::MAX);
     if index == usize::MAX {
         return;

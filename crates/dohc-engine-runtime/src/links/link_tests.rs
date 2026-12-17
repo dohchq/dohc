@@ -1,5 +1,5 @@
 use super::*;
-use dohc_engine_domain::{CreateNamedVersion, DomainError, VersionedTextStore, WriteText};
+use dohc_engine_domain::{DomainError, VersionedTextStore, WriteText};
 use dohc_engine_storage::hex_sha256;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::path::Path;
@@ -104,10 +104,6 @@ fn write_fixture(
 fn count(s: &EngineStore, table: &str) -> i64 {
     s.read_with(|c| c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)))
         .unwrap()
-}
-fn parsed(s: &EngineStore) -> Staged {
-    let (w, h) = prepare(s).unwrap().unwrap();
-    Staged::new(parser::parse(w, h).unwrap())
 }
 fn retry_file_locked<T, E: Into<DomainError>>(
     label: &str,

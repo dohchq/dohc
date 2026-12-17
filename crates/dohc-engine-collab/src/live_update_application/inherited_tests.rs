@@ -22,19 +22,6 @@ fn manifest(f: &Fixture, id: &str) -> Vec<CarriedDelivery> {
         .1
 }
 
-fn resolve(f: &Fixture, tail: &str) -> Result<usize, ApplicationError> {
-    f.store.read_with(|conn| {
-        retirement::inherited_entries(
-            conn,
-            "namespace",
-            &f.key,
-            &f.binding.lineage_claim_id,
-            Some(tail),
-        )
-        .map(|entries| entries.len())
-    })
-}
-
 fn carried_twice() -> (Fixture, LiveUpdateReceipt, CarriedDelivery, CarriedDelivery) {
     carried_twice_at(6)
 }

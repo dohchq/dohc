@@ -1276,24 +1276,6 @@ fn parking_keeps_a_conflict_and_the_bytes_of_its_sides() {
     assert!(has_blob(&store, &text_sha("hosted b")));
 }
 
-type Pairs = Vec<(String, String)>;
-
-fn paths(store: &EngineStore) -> (Pairs, Pairs) {
-    store
-        .read_with(|conn| {
-            let pairs = |sql: &str| -> rusqlite::Result<Pairs> {
-                conn.prepare(sql)?
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect()
-            };
-            Ok::<_, rusqlite::Error>((
-                pairs("SELECT object_id,path FROM snapshots ORDER BY object_id")?,
-                pairs("SELECT path,object_id FROM path_aliases ORDER BY path")?,
-            ))
-        })
-        .unwrap()
-}
-
 fn hold(store: &EngineStore, object_id: &str) -> Option<HostedHold> {
     match document(store, object_id).unwrap().status {
         HostedDocumentStatus::Held(hold) => Some(hold),

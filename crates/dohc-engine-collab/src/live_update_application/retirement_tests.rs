@@ -271,26 +271,6 @@ fn outbox_of(f: &Fixture, delivery: &str) -> String {
         .unwrap()
 }
 
-fn refuse_head(f: &mut Fixture, delivery: &str, reason: &str) -> String {
-    let outbox = outbox_of(f, delivery);
-    owner_outbox::record_refusal(
-        &mut f.store,
-        "workspace",
-        owner_outbox::OwnerOutboxQuarantineInput {
-            outbox_id: outbox.clone(),
-            reason: reason.into(),
-            observed_binding: None,
-        },
-        owner_outbox::OwnerOutboxRefusal {
-            delivery_id: delivery.into(),
-            key: format!("refusal-{delivery}"),
-        },
-        5,
-    )
-    .unwrap();
-    outbox
-}
-
 fn other_document(f: &mut Fixture) -> LiveObjectBinding {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../tests/owner-source/owner-source-seed.json"

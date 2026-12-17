@@ -462,10 +462,6 @@ export async function expectTwoDaemonFileSync(input: {
   }
 }
 
-// A stale ready copy at Resume is covered by the relay test "captures a retired
-// activation's successor only after a hosted pull that started after Resume".
-export const stopQuarantineCase = "stale-binding quarantine, released by Stop";
-
 export interface OpenEditor {
   session: Awaited<ReturnType<WorkspaceEngineCapture["openYDocSession"]>>;
   // What the renderer holds: the opening state plus every remote update.

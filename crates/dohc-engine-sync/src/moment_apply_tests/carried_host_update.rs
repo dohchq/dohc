@@ -64,21 +64,6 @@ fn assert_carried(disposition: ApplyDisposition<crate::YdocApplyResult>) {
     );
 }
 
-fn queued(owner: &RestoreOwner) -> Vec<i64> {
-    owner
-        .store
-        .read_with(|conn| {
-            let mut statement = conn.prepare(
-                "SELECT origin_seq FROM ydoc_deferred_updates WHERE origin_id=?1 \
-                 ORDER BY relay_seq,origin_seq",
-            )?;
-            statement
-                .query_map([HOST], |row| row.get(0))?
-                .collect::<Result<Vec<i64>, _>>()
-        })
-        .unwrap()
-}
-
 fn refused(owner: &RestoreOwner) -> Vec<(i64, String)> {
     owner
         .store
@@ -152,11 +137,6 @@ fn stop(owner: &mut RestoreOwner) {
         owner.store.table_row_count("ydoc_owner_bindings").unwrap(),
         0
     );
-}
-
-fn drain(owner: &mut RestoreOwner, cache: &mut WriterDocCache) -> crate::YdocDrainResult {
-    crate::ydoc_apply::drain_deferred_ydoc_for_key(&mut owner.store, cache, &key(), &NoFaults)
-        .unwrap()
 }
 
 #[test]

@@ -1,7 +1,5 @@
 use dohc_engine_crypto::{SecretDataKey, create_key_file};
-use dohc_engine_domain::{
-    CreateNamedVersion, DomainError, SecretDelete, SecretWrite, VersionedTextStore,
-};
+use dohc_engine_domain::{DomainError, SecretDelete, SecretWrite, VersionedTextStore};
 use dohc_engine_files::{
     DurabilityPolicy, JobOutcome, MaterializeOptions, StdBackoff, StdReplacer,
     materialize_secret_one,
@@ -11,7 +9,7 @@ use dohc_engine_runtime::{
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, JobStatus};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const WS: &str = "secret-queued-jobs";
@@ -49,26 +47,6 @@ impl Workspace {
 
     fn close(&self) {
         self.supervisor.close(&self.db).unwrap();
-    }
-
-    fn fork(&self, version: &str) {
-        self.fork_from(version, "main");
-    }
-
-    fn fork_from(&self, version: &str, from: &str) {
-        VersionedTextStore::new(&mut EngineStore::open(&self.db, 2).unwrap())
-            .create_named_version(
-                &CreateNamedVersion {
-                    workspace_id: WS.into(),
-                    new_version_id: version.into(),
-                    name: version.into(),
-                    from_version_id: from.into(),
-                    now_ms: 2,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
     }
 
     async fn write(
@@ -133,34 +111,6 @@ impl Workspace {
             )
             .await
             .map(|moment| assert!(moment.is_some()))
-    }
-
-    async fn apply(
-        &self,
-        actor: &ActorHandle,
-        path: &str,
-        from: &str,
-        to: &str,
-        moment: &str,
-    ) -> Result<(), RuntimeError> {
-        actor
-            .apply_secret_file(
-                self.root.path().into(),
-                WS.into(),
-                path.into(),
-                from.into(),
-                to.into(),
-                moment.into(),
-                "api".into(),
-                None,
-                None,
-                3,
-                self.key.clone(),
-                Arc::new(NoFaults),
-                CancellationToken::new(),
-            )
-            .await
-            .map(|result| assert!(result.changed))
     }
 
     async fn replay(&self, actor: &ActorHandle) {
@@ -362,11 +312,4 @@ async fn fence_settles_a_conflict(delete: bool) {
 #[tokio::test]
 async fn a_fence_settles_a_protected_write_over_a_newer_edit() {
     fence_settles_a_conflict(false).await;
-}
-
-fn ignores_case(root: &Path) -> bool {
-    std::fs::write(root.join("probe.md"), "probe").unwrap();
-    let ignores_case = std::fs::metadata(root.join("PROBE.md")).is_ok();
-    std::fs::remove_file(root.join("probe.md")).unwrap();
-    ignores_case
 }

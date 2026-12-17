@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UpdateStateEvent } from "../ipc/bridgeContract";
 import {
   TitlebarUpdateButton,
+  updateStatusLine,
   updateStep,
   useUpdateFailureNotices,
   type DesktopUpdate,
@@ -48,6 +49,22 @@ const ready: UpdateStateEvent = {
   message: "Update 1.2.4 is ready.",
   version: "1.2.4",
   canInstall: true,
+};
+
+const checkingState: UpdateStateEvent = {
+  ...idle,
+  status: "checking",
+  message: "Checking for updates…",
+};
+const upToDate: UpdateStateEvent = {
+  ...idle,
+  status: "up-to-date",
+  message: "dohc is up to date.",
+};
+const offline: UpdateStateEvent = {
+  ...idle,
+  status: "offline",
+  message: "You are offline. dohc will check for updates again later.",
 };
 
 function update(
@@ -95,6 +112,78 @@ describe("useUpdateFailureNotices", () => {
     expect(report).toHaveBeenCalledTimes(2);
 
     rerender({ state: available });
+    expect(clear).toHaveBeenCalledOnce();
+  });
+
+  it("says an update a person chose did not install, and says it again when Try again fails the same way", () => {
+    const run = vi.fn(async () => {});
+    const report = vi.fn();
+    const clear = vi.fn();
+    const notInstalled: UpdateStateEvent = {
+      ...available,
+      version: "1.2.5",
+      message: "dohc is still on version 1.2.3.",
+      failure: { step: "download", id: 70, notInstalled: "1.2.4" },
+    };
+    const { rerender } = renderHook(
+      (props: { state: UpdateStateEvent }) =>
+        useUpdateFailureNotices(update(props.state, run), "ws-1", report, clear),
+      { initialProps: { state: notInstalled } },
+    );
+
+    expect(report).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "dohc could not install the update",
+        message: "dohc is still on version 1.2.3.",
+        details: [],
+      }),
+    );
+    expect(updateStatusLine(notInstalled)).toBe(
+      "dohc could not install version 1.2.4 and is still on version 1.2.3.",
+    );
+    report.mock.calls[0]![0].retry();
+    expect(run).toHaveBeenCalledWith("download");
+    rerender({ state: { ...downloading, version: "1.2.5" } });
+    rerender({ state: { ...notInstalled } });
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(report.mock.calls[1]![0].quiet).toBe(false);
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  it("says an asked check found dohc offline, retries the check, and clears once a check works", () => {
+    const run = vi.fn(async () => {});
+    const report = vi.fn();
+    const clear = vi.fn();
+    const success = vi.fn();
+    const { rerender } = renderHook(
+      (props: { state: UpdateStateEvent; answer: UpdateStateEvent | null }) =>
+        useUpdateFailureNotices(
+          update(props.state, run, { answer: props.answer }),
+          "ws-1",
+          report,
+          clear,
+          success,
+        ),
+      { initialProps: { state: offline, answer: null as UpdateStateEvent | null } },
+    );
+    expect(report).not.toHaveBeenCalled();
+
+    rerender({ state: offline, answer: { ...offline } });
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "update",
+        title: "dohc could not check for updates",
+        message: "You are offline. dohc will check for updates again later.",
+      }),
+    );
+    expect(success).not.toHaveBeenCalled();
+    report.mock.calls[0]![0].retry();
+    expect(run).toHaveBeenCalledWith("check");
+
+    rerender({ state: checkingState, answer: null });
+    rerender({ state: offline, answer: null });
+    expect(clear).not.toHaveBeenCalled();
+    rerender({ state: upToDate, answer: null });
     expect(clear).toHaveBeenCalledOnce();
   });
 });

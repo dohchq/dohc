@@ -428,46 +428,6 @@ fn peer_without_ydoc(
     (scratch, peer, key)
 }
 
-fn successor_update(
-    peer: &EngineStore,
-    seq: i64,
-    carrier: &serde_json::Value,
-    update: &[u8],
-) -> ReplicationEnvelope {
-    envelope(
-        "owner",
-        seq,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-a",
-            "path": "doc.md",
-            "contentKind": "richdoc",
-            "updateBlobSha256": peer.put_binary_blob(update).unwrap(),
-            "lineageClaimId": successor_claim(carrier),
-            "isBaseState": false
-        }),
-    )
-}
-
-fn retain(store: &mut EngineStore, op: &ReplicationEnvelope) {
-    let identity = read_sync_identity(store, "ws").unwrap().unwrap();
-    crate::deferred::retain_waiting(store, &identity, None, &[op], &BTreeMap::new(), &NoFaults)
-        .unwrap();
-}
-
-fn retained(store: &EngineStore, origin: &str) -> i64 {
-    store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM relay_deferred_ops WHERE origin_id=?1",
-                [origin],
-                |row| row.get(0),
-            )
-        })
-        .unwrap()
-}
-
 fn put_text(store: &mut EngineStore, text: &str) -> String {
     let sha = hex_sha256(text.as_bytes());
     store

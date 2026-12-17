@@ -1453,20 +1453,6 @@ mod tests {
             })
             .unwrap();
     }
-    fn try_again(
-        store: &mut EngineStore,
-        observed: &ObservedOwnerBinding,
-        outbox_id: &str,
-    ) -> Result<String, OwnerOutboxError> {
-        super::super::retry(
-            store,
-            "workspace",
-            super::super::OwnerOutboxRetryInput {
-                outbox_id: outbox_id.into(),
-                binding: observed.binding.clone(),
-            },
-        )
-    }
     fn feed(
         store: &mut EngineStore,
         observed: &ObservedOwnerBinding,

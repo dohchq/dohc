@@ -368,19 +368,6 @@ fn count(b: &EngineStore, sql: &str) -> i64 {
         .expect(sql)
 }
 
-/// How many other files hold `text`, as a recovery copy of the record does.
-fn recovered(b: &EngineStore, text: &str) -> i64 {
-    b.read_with(|conn| {
-        conn.query_row(
-            "SELECT COUNT(*) FROM snapshots WHERE workspace_id='ws' AND object_id<>?1 \
-               AND blob_sha256=?2",
-            params![RECORD, sha(text)],
-            |row| row.get(0),
-        )
-    })
-    .expect("recovery copies")
-}
-
 fn side_records(b: &EngineStore) -> i64 {
     count(
         b,

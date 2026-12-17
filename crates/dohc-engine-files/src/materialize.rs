@@ -6880,6 +6880,12 @@ mod tests {
         true
     }
 
+    #[cfg(unix)]
+    fn symlink_file_for_test(target: &Path, link: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).expect("create file symlink");
+        true
+    }
+
     #[cfg(windows)]
     fn symlink_dir_for_test(target: &Path, link: &Path) -> bool {
         match std::os::windows::fs::symlink_dir(target, link) {
@@ -6892,6 +6898,21 @@ mod tests {
                 false
             }
             Err(err) => panic!("create directory symlink: {err}"),
+        }
+    }
+
+    #[cfg(windows)]
+    fn symlink_file_for_test(target: &Path, link: &Path) -> bool {
+        match std::os::windows::fs::symlink_file(target, link) {
+            Ok(()) => true,
+            Err(err)
+                if err.kind() == ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(1314) =>
+            {
+                eprintln!("skipping: Windows file symlink privilege is unavailable: {err}");
+                false
+            }
+            Err(err) => panic!("create file symlink: {err}"),
         }
     }
 
@@ -6924,6 +6945,40 @@ mod tests {
 
         assert!(matches!(err, MaterializeError::SymlinkTarget));
         assert!(!outside.join(".env").exists());
+    }
+
+    #[test]
+    fn secret_symlinked_final_target_is_refused() {
+        let scratch = Scratch::new("secret-symlink-final");
+        let outside = scratch.root.join("outside-secret");
+        std::fs::write(&outside, b"OUTSIDE=unchanged\n").expect("write outside target");
+        let target = scratch.root.join(".env");
+        if !symlink_file_for_test(&outside, &target) {
+            return;
+        }
+        let (store, job) = prepare_secret_job(&scratch, "final-link", ".env");
+
+        let err = materialize_secret_one(
+            &store,
+            &scratch.root,
+            &job,
+            b"SECRET=final\n",
+            &MaterializeOptions {
+                holds: None,
+                policy: DurabilityPolicy::none(),
+                replacer: &StdReplacer,
+                backoff: &NoBackoff,
+                now_ms: 2,
+                faults: &NoFaults,
+            },
+        )
+        .expect_err("symlinked final target must be refused");
+
+        assert!(matches!(err, MaterializeError::SymlinkTarget));
+        assert_eq!(
+            std::fs::read(&outside).expect("read outside target"),
+            b"OUTSIDE=unchanged\n"
+        );
     }
 
     #[cfg(unix)]

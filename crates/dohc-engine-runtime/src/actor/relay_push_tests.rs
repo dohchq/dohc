@@ -16,10 +16,6 @@ const ORIGIN: &str = "local";
 const PREFIX_OPS: usize = dohc_engine_sync::MAX_PUSH_OPS_PER_BATCH;
 const FILES: usize = 2 * PREFIX_OPS + 17;
 
-fn fixture() -> (ScratchDir, std::path::PathBuf, EngineStore) {
-    fixture_with_files(FILES)
-}
-
 fn fixture_with_files(files: usize) -> (ScratchDir, std::path::PathBuf, EngineStore) {
     let scratch = ScratchDir::new().expect("scratch workspace");
     let path = engine_db_path(&scratch).expect("engine path");

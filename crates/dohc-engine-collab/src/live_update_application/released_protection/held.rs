@@ -1688,7 +1688,7 @@ impl<K, T> HeldProofs<K, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dohc_engine_storage::{EngineStore, StorageError};
+    use dohc_engine_storage::EngineStore;
 
     type Held = HeldProofs<&'static str, u32>;
     type Run = HeldProofRun<&'static str, u32>;
@@ -1741,13 +1741,6 @@ mod tests {
         match admit(proofs, store, "workspace", key) {
             HeldProofAdmission::Started(run, wait) => (run, wait),
             _ => panic!("a free workspace starts its proof"),
-        }
-    }
-
-    fn joined(proofs: &Held, store: &EngineStore, key: &'static str) -> Wait {
-        match admit(proofs, store, "workspace", key) {
-            HeldProofAdmission::Joined(wait) => wait,
-            _ => panic!("the running proof asks the same"),
         }
     }
 

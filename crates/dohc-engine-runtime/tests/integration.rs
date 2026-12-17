@@ -6,6 +6,8 @@ mod author_coverage_regressions;
 mod authored_publication;
 #[path = "automation_claims.rs"]
 mod automation_claims;
+#[path = "binary_delete_cancel_scope.rs"]
+mod binary_delete_cancel_scope;
 #[path = "binary_head_fts_exclusion.rs"]
 mod binary_head_fts_exclusion;
 #[path = "binary_materialize_retry.rs"]

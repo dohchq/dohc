@@ -680,6 +680,7 @@
   "apps/desktop/src/workspaces/twoDaemonSync.conflicts.e2e.test.ts": 16.765,
   "apps/desktop/src/workspaces/twoDaemonSync.e2e.test.ts": 4.828,
   "apps/desktop/src/workspaces/twoDaemonSync.ordinary.e2e.test.ts": 37.321,
+  "apps/desktop/src/workspaces/twoDaemonSync.secret.e2e.test.ts": 28.983,
   "apps/desktop/src/workspaces/twoDaemonSync.secretUnlock.e2e.test.ts": 18.851,
   "apps/desktop/src/workspaces/twoDaemonSync.shutdown.e2e.test.ts": 25.992,
   "apps/desktop/src/workspaces/typingCheckpointWriter.test.ts": 0.05,

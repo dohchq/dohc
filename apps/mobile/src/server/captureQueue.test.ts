@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createAccount, type Account, type AccountState } from "./account";
-import { createCaptureQueue } from "./captureQueue";
+import { CAPTURE_MAX_BODY_BYTES, capturePayloadBytes, createCaptureQueue } from "./captureQueue";
 import { StoreError } from "./keptStore";
 import { createOutbox } from "./outbox";
 import { keptDisk } from "./testKeptDisk";
@@ -347,5 +347,15 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       body: "Right text",
     });
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
+  });
+
+  it("B4: measures serialized JSON request bytes so quote-heavy notes cannot exceed relay body limit", () => {
+    const quotes = '"'.repeat(140_000);
+    expect(capturePayloadBytes({ body: quotes, kind: "note" })).toBeGreaterThan(
+      CAPTURE_MAX_BODY_BYTES,
+    );
+    expect(capturePayloadBytes({ body: "Short note", kind: "note" })).toBeLessThan(
+      CAPTURE_MAX_BODY_BYTES,
+    );
   });
 });

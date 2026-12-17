@@ -5,7 +5,7 @@ use dohc_engine_collab::{
     ensure_marker, load_persisted, read_marker, record_local_update, CollabError, ContentKind,
     DocKey, LocalAppend, MarkerCreation, Regime, WriterDocCache, Ydoc,
 };
-use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
+use dohc_engine_storage::{NoFaults, TxnOutcome};
 
 fn committed<T>(o: TxnOutcome<T>) -> T {
     match o {
@@ -36,16 +36,6 @@ fn setup(tag: &str, regime: Regime) -> (TempStore, DocKey) {
 /// base (no origin dependencies), so appends can be sequenced freely.
 fn independent_insert(text: &str) -> Vec<u8> {
     Ydoc::wire().plaintext_insert(0, text)
-}
-
-fn projected(store: &EngineStore, key: &DocKey) -> String {
-    load_persisted(store, key)
-        .expect("load")
-        .expect("doc")
-        .doc
-        .project(ContentKind::Plaintext)
-        .expect("project")
-        .content
 }
 
 #[test]

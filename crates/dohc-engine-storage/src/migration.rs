@@ -5632,6 +5632,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_kept_ydoc_row_records_why_where_whether_it_replayed_and_whether_it_counted() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        run_migrations(
+            &mut conn,
+            BASELINE_MIGRATIONS,
+            &MigrationContext::current(1000),
+            &NoFaults,
+        )
+        .unwrap();
+        let columns = conn
+            .prepare("SELECT name, \"notnull\", dflt_value FROM pragma_table_info('replication_refused_ydoc_blobs') WHERE cid >= 4")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let open = |name: &str| (name.to_owned(), false, None);
+        assert_eq!(
+            columns,
+            [
+                open("reason"),
+                open("relay_seq"),
+                open("replication_epoch"),
+                open("stream_identity"),
+                ("replayed".to_owned(), true, Some("0".to_owned())),
+                ("counted".to_owned(), true, Some("0".to_owned())),
+            ]
+        );
+    }
+
     #[cfg(feature = "fault-injection")]
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -6195,6 +6233,161 @@ mod tests {
         );
     }
 
+    #[test]
+    fn version_lifecycle_and_two_way_merge_bases_upgrade_rows_from_main_111() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let ctx = MigrationContext::current(1);
+        let before = migration_index("v2-version-lifecycle");
+        assert_eq!(BASELINE_MIGRATIONS[before - 1].ordinal, 112);
+        assert_eq!(BASELINE_MIGRATIONS[before + 1].ordinal, 114);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO versioned_workspaces VALUES ('ws','main');
+             INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) VALUES ('ws','main','main','Main',0);
+             INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms,fork_version_id) VALUES ('ws','feat','named','Feature',1,'main');
+             INSERT INTO merge_bases(workspace_id,source_version_id,path,base_exists,prior_exists) VALUES ('ws','feat','a.md',0,0);",
+        )
+        .unwrap();
+        assert_eq!(
+            run_migrations(
+                &mut conn,
+                &BASELINE_MIGRATIONS[..=before + 1],
+                &ctx,
+                &NoFaults
+            )
+            .unwrap(),
+            MigrationOutcome::Applied { newly_applied: 2 }
+        );
+        let archived: Vec<Option<i64>> = conn
+            .prepare("SELECT archived_at_ms FROM versions ORDER BY version_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(archived, [None, None]);
+        let (merged_into, merge_seq): (String, i64) = conn
+            .query_row(
+                "SELECT merged_into, merge_seq FROM merge_bases",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (merged_into.as_str(), merge_seq),
+            ("main", 1),
+            "a merge recorded before was a merge into Main"
+        );
+        assert!(
+            conn.execute("UPDATE merge_bases SET merged_into = 'other'", [])
+                .is_err()
+        );
+        conn.execute(
+            "INSERT INTO merge_bases(workspace_id,source_version_id,path,base_exists,prior_exists,merged_into,merge_seq) \
+             VALUES ('ws','feat','a.md',0,0,'named',2)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO secret_merge_bases(workspace_id,version_id,path,base_exists,prior_exists,merged_into,merge_seq) \
+             VALUES ('ws','feat','.env',0,0,'named',1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO secret_merge_bases(workspace_id,version_id,path,base_exists,prior_exists,merged_into,merge_seq) \
+             VALUES ('ws','feat','.env',0,0,'main',2)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO secret_merge_bases(workspace_id,version_id,path,base_exists,prior_exists)                  VALUES ('ws','feat','.env.local',1,0)",
+                [],
+            )
+            .is_err(),
+            "a recorded secret base carries its sealed fields"
+        );
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        conn.execute("DELETE FROM versions WHERE version_id = 'feat'", [])
+            .unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM merge_bases) + (SELECT COUNT(*) FROM secret_merge_bases)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn retained_release_blocked_upgrades_rows_from_main_66() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let ctx = MigrationContext::current(1);
+        let before = migration_index("v2-retained-release-blocked");
+        assert_eq!(BASELINE_MIGRATIONS[before - 1].ordinal, 66);
+        assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 67);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute(
+            "INSERT INTO materialization_retained(job_id,workspace_id,target_path,source_path,device,inode,digest,size,mtime,ctime,changed_at_ms) \
+             VALUES('job','ws','notes.md','.dohc/engine/displaced/job.0','1','2','abc',10,'0:0','0:0',5)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        let rows = crate::materialize::retained_rows(&conn, 0).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (
+                rows[0].size,
+                rows[0].changed_at_ms,
+                rows[0].busy_check_unsupported
+            ),
+            (10, 5, false)
+        );
+        assert_eq!(
+            crate::materialize::retained_summary(&conn, "ws").unwrap(),
+            crate::RetainedSummary::default()
+        );
+        crate::materialize::record_retained_busy_check(&conn, &rows[0], true).unwrap();
+        assert_eq!(
+            crate::materialize::retained_summary(&conn, "ws").unwrap(),
+            crate::RetainedSummary {
+                count: 1,
+                bytes: 10
+            }
+        );
+        assert!(
+            conn.execute(
+                "UPDATE materialization_retained SET release_blocked='busy'",
+                []
+            )
+            .is_err(),
+            "only known reasons are recorded"
+        );
+        let plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT COUNT(*), COALESCE(SUM(size), 0) FROM materialization_retained \
+                 WHERE workspace_id=?1 AND release_blocked IS NOT NULL",
+            )
+            .unwrap()
+            .query_map(["ws"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|detail| detail.contains("COVERING INDEX materialization_retained_blocked")),
+            "{plan:?}"
+        );
+    }
+
     /// The rebuild that admits `personal` authority keeps every application,
     /// the restore fence and first-seen range that reference one, the column
     /// order, both indexes and the released-tail triggers. The copy back
@@ -6643,6 +6836,339 @@ mod tests {
         );
     }
 
+    #[test]
+    fn hosted_retired_file_object_upgrade_keeps_files_retired_before_it() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        let ctx = MigrationContext::current(1);
+        let before = migration_index("v2-hosted-retired-file-object");
+        assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 57);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sync_identity (workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) \
+             VALUES ('hosted','service-host:a','epoch','stream',1); \
+             INSERT INTO hosted_replicas (workspace_id,created_at_ms) VALUES ('hosted',1); \
+             INSERT INTO hosted_retired_files (workspace_id,path,sha256) \
+             VALUES ('hosted','locked.md',printf('%064d',0));",
+        )
+        .unwrap();
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        conn.execute(
+            "INSERT INTO hosted_retired_files (workspace_id,path,object_id,sha256) \
+             VALUES ('hosted','gone.md','gone',printf('%064d',1))",
+            [],
+        )
+        .unwrap();
+        let files: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT path,object_id FROM hosted_retired_files ORDER BY path")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            files,
+            [
+                ("gone.md".to_owned(), Some("gone".to_owned())),
+                ("locked.md".to_owned(), None),
+            ]
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO hosted_retired_files (workspace_id,path,object_id,sha256) \
+                 VALUES ('hosted','empty.md','',printf('%064d',2))",
+                [],
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn hosted_parked_documents_upgrade_keeps_every_document() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        let ctx = MigrationContext::current(1);
+        let before = migration_index("v2-hosted-parked-documents");
+        assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 58);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sync_identity (workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) \
+             VALUES ('hosted','service-host:a','epoch','stream',1); \
+             INSERT INTO hosted_replicas (workspace_id,scope_generation,created_at_ms) VALUES ('hosted',2,1); \
+             INSERT INTO hosted_documents (workspace_id,object_id,path,state,held_reason,held_path, \
+               held_by,backfill_cursor,scope_generation) \
+             VALUES ('hosted','held','a.md','held','hosted-backfill-path-held','a.md','ready',4,2), \
+                    ('hosted','ready','b.md','ready',NULL,NULL,NULL,7,1);",
+        )
+        .unwrap();
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        type Row = (String, String, Option<String>, Option<String>, i64, i64);
+        let rows: Vec<Row> = conn
+            .prepare(
+                "SELECT object_id,state,held_reason,held_by,backfill_cursor,scope_generation \
+                 FROM hosted_documents ORDER BY object_id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "held".to_owned(),
+                    "held".to_owned(),
+                    Some("hosted-backfill-path-held".to_owned()),
+                    Some("ready".to_owned()),
+                    4,
+                    2
+                ),
+                ("ready".to_owned(), "ready".to_owned(), None, None, 7, 1),
+            ]
+        );
+        // A document's parked rows are found without scanning every parked row.
+        for (table, index) in [
+            (
+                "hosted_parked_snapshots",
+                "hosted_parked_snapshots_by_document",
+            ),
+            (
+                "hosted_parked_path_aliases",
+                "hosted_parked_path_aliases_by_document",
+            ),
+        ] {
+            let plan: String = conn
+                .query_row(
+                    &format!(
+                        "EXPLAIN QUERY PLAN SELECT version_id,path FROM {table} \
+                         WHERE workspace_id='hosted' AND object_id='held'"
+                    ),
+                    [],
+                    |row| row.get(3),
+                )
+                .unwrap();
+            assert!(plan.contains(index), "{table}: {plan}");
+        }
+        for valid in [
+            "UPDATE hosted_documents SET state='parked',held_reason=NULL,held_path=NULL,held_by=NULL \
+             WHERE object_id='held'",
+            "UPDATE hosted_documents SET state='held',held_reason='hosted-live-edit-unadmitted' \
+             WHERE object_id='ready'",
+            "UPDATE hosted_documents SET unmaterialized_seq=9 WHERE object_id='ready'",
+        ] {
+            conn.execute(valid, []).unwrap();
+        }
+        for invalid in [
+            "UPDATE hosted_documents SET held_path='b.md' WHERE object_id='ready'",
+            "UPDATE hosted_documents SET state='parked' WHERE object_id='ready'",
+            "UPDATE hosted_documents SET state='retired' WHERE object_id='held'",
+            "UPDATE hosted_documents SET unmaterialized_seq=0 WHERE object_id='ready'",
+            "UPDATE hosted_documents SET unmaterialized_seq=9 WHERE object_id='held'",
+        ] {
+            assert!(conn.execute(invalid, []).is_err(), "{invalid}");
+        }
+        conn.execute("DELETE FROM hosted_replicas", []).unwrap();
+        let documents: i64 = conn
+            .query_row("SELECT COUNT(*) FROM hosted_documents", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(documents, 0, "documents leave with their replica");
+    }
+
+    /// Account thread reads add their tables and let a mark park for its
+    /// message. Parked rows keep their kind, and a rerun applies nothing.
+    #[test]
+    fn account_thread_reads_upgrade_keeps_parked_rows_and_reruns_as_a_no_op() {
+        let ctx = MigrationContext::current(1);
+        let dir = tempdir();
+        let path = dir.join("account-thread-reads.db");
+        let mut conn = open_bare(&path);
+        let before = migration_index("v2-chat-account-thread-reads");
+        assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 99);
+        assert_eq!(
+            BASELINE_MIGRATIONS[before - 1].id,
+            "v2-ydoc-deferred-while-bound"
+        );
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO chat_pending_replication \
+               (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id) VALUES \
+               ('ws','peer',1,'feed-message','m-1'), \
+               ('ws','peer',2,'message-thread','t-1'); \
+             INSERT INTO replication_log \
+               (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) VALUES \
+               ('ws','shared:share-1:bob',0,'chat.channel.create','{\"wireId\":\"wire-bob\"}',1,1), \
+               ('ws','shared:share-2:cy',0,'chat.thread.create','{\"threadId\":\"t-9\",\"channelWireId\":\"wire-cy\"}',1,1), \
+               ('ws','own-origin',0,'chat.channel.create','{\"wireId\":\"wire-own\"}',1,0); \
+             INSERT INTO chat_channel_placeholders (workspace_id,channel_id,wire_id) VALUES \
+               ('ws','c-dana','wire-dana'), \
+               ('ws','c-own','wire-own');",
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO chat_pending_replication VALUES ('ws','peer',3,'thread-read-message','m-2')",
+                [],
+            )
+            .is_err(),
+            "the old store has no thread-read parking"
+        );
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        let parked: String = conn
+            .query_row(
+                "SELECT group_concat(dependency_kind || ':' || dependency_id, ',') \
+                 FROM (SELECT * FROM chat_pending_replication ORDER BY origin_seq)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(parked, "feed-message:m-1,message-thread:t-1");
+        let joined: String = conn
+            .query_row(
+                "SELECT group_concat(wire_id, ',') FROM \
+                 (SELECT wire_id FROM chat_joined_channels WHERE workspace_id='ws' ORDER BY wire_id)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            joined, "wire-bob,wire-cy,wire-dana",
+            "Groups a shared lane applied, and placeholders no create named, are joined"
+        );
+        let read_index: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type='index' \
+                 AND name='replication_log_thread_read'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(read_index, 1);
+        conn.execute(
+            "INSERT INTO chat_pending_replication VALUES ('ws','peer',3,'thread-read-message','m-2')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO chat_pending_replication VALUES ('ws','peer',4,'unknown','x')",
+                [],
+            )
+            .is_err()
+        );
+        let index: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type='index' \
+                 AND name='chat_pending_replication_by_dependency'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
+        conn.execute(
+            "INSERT INTO chat_account_thread_read_state VALUES ('ws','owner','t-1',10,'m-1',11,'origin',0)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO chat_account_thread_read_state VALUES ('ws','','t-2',10,'m-1',11,'origin',0)",
+                [],
+            )
+            .is_err(),
+            "a mark names its account"
+        );
+        conn.execute(
+            "INSERT INTO chat_account_read_seeds VALUES ('ws','owner',1,12)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO chat_account_read_seeds VALUES ('ws-2','owner',2,12)",
+                [],
+            )
+            .is_err()
+        );
+        drop(conn);
+        let mut conn = open_bare(&path);
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 0 }
+        );
+    }
+
+    #[test]
+    fn live_audit_held_records_upgrade_keeps_refused_coordinates() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let ctx = MigrationContext::current(1);
+        let before = migration_index("v2-live-audit-held-records");
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute(
+            "INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported,apply_disposition)
+             VALUES ('ws','peer',4,'live.audit.application','{}',1,1,'refused')",
+            [],
+        )
+        .unwrap();
+        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        let update = crate::blob::put_binary_blob(&conn, b"update").unwrap();
+        conn.execute(
+            "INSERT INTO live_audit_held_records(workspace_id,origin_id,origin_seq,relay_database_namespace,main_version_id,object_id,lineage_claim_id,event_count,reason)
+             VALUES ('ws','peer',4,'relay','main','doc','lineage',2,'refused')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO live_audit_held_blobs(workspace_id,origin_id,origin_seq,binary_sha256) VALUES ('ws','peer',4,?1)",
+            [&update],
+        )
+        .unwrap();
+        let held = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert!(
+            conn.execute("DELETE FROM binary_blobs WHERE sha256=?1", [&update])
+                .is_err(),
+            "a held blob is kept"
+        );
+        assert!(
+            conn.execute("DELETE FROM replication_log", []).is_err(),
+            "a held coordinate is kept"
+        );
+        conn.execute("DELETE FROM live_audit_held_records", [])
+            .unwrap();
+        assert_eq!(held("live_audit_held_blobs"), 0);
+        conn.execute("DELETE FROM binary_blobs WHERE sha256=?1", [&update])
+            .unwrap();
+    }
+
     /// Times the held-records migration on a large log of ordinary ops, and
     /// on one of refused audits.
     #[test]
@@ -6812,6 +7338,479 @@ mod tests {
         }
     }
 
+    #[test]
+    fn migration_29_upgrades_undeclared_v1_history_without_changing_its_evidence() {
+        let dir = tempdir();
+        let path = dir.join("engine.db");
+        let mut conn = open_bare(&path);
+        let ctx = MigrationContext::current(1_000);
+        let before = migration_index("v2-live-admitted-metadata-receipts");
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        let original = migration_29_history_fixture(&conn);
+        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
+        assert_eq!(migration_29_history_evidence(&conn), original);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM pragma_table_info('live_device_update_applications') WHERE name IN ('declared_agent_id','declared_on_behalf_of','declared_depth')", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM pragma_table_info('live_device_update_applications') WHERE name='admitted_metadata_json'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM pragma_table_info('live_audit_events') WHERE name='canonical_version'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM pragma_table_info('owner_ydoc_outbox_entries') WHERE name='agent_declaration_json'", [], |row| row.get::<_, i64>(0)).unwrap(), 1, "native request declarations remain available");
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM engine_migrations WHERE ordinal=29",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        drop(conn);
+        let store = crate::EngineStore::open(&path, 2_000).unwrap();
+        assert_eq!(
+            store
+                .read_with(|conn| Ok::<_, rusqlite::Error>(migration_29_history_evidence(conn)))
+                .unwrap(),
+            original
+        );
+    }
+
+    /// Messages, mentions and pending dispatch discovery written before link
+    /// authors keep every row, and every chat trigger and view keeps its
+    /// definition. The rebuilt tables take a link message only with its grant
+    /// and link principal, and never with an account.
+    #[test]
+    fn chat_rows_from_before_link_authors_upgrade_unchanged() {
+        let dir = tempdir();
+        let ctx = MigrationContext::current(1_000);
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let before = migration_index("v2-chat-link-author");
+        assert_eq!(BASELINE_MIGRATIONS[before - 1].ordinal, 68);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO chat_threads (workspace_id, thread_id, title, created_at_ms, updated_at_ms) \
+                 VALUES ('ws', 'thread-1', '', 1, 1); \
+             INSERT INTO chat_messages \
+                 (workspace_id, thread_id, message_order, message_id, author_kind, author_display_name, \
+                  author_user_id, body, created_at_ms, automation_id, chain_depth, author_actor_key) \
+                 VALUES ('ws', 'thread-1', 0, 'message-1', 'human', 'Ice', 'user-ice', 'Hi @ana', 2, NULL, NULL, '{\"kind\":\"unknown\"}'), \
+                        ('ws', 'thread-1', 1, 'message-2', 'automation', 'Stamp', NULL, 'Done', 3, 'collection:Tasks#stamp', 1, NULL); \
+             INSERT INTO chat_mentions (workspace_id, thread_id, message_id, handle, author_kind, created_at_ms) \
+                 VALUES ('ws', 'thread-1', 'message-1', 'ana', 'human', 2); \
+             INSERT INTO chat_dispatch_local_discovery (workspace_id, message_id) VALUES ('ws', 'message-1');",
+        )
+        .unwrap();
+        let definitions = |conn: &Connection| -> Vec<(String, String)> {
+            conn.prepare("SELECT name, sql FROM sqlite_schema WHERE type IN ('trigger', 'view') ORDER BY name")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let definitions_before = definitions(&conn);
+        assert!(
+            definitions_before
+                .iter()
+                .any(|(name, _)| name == "conversation_file_link_message_insert")
+        );
+        // Every store opens with foreign keys on, so DROP TABLE cascades.
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        assert_eq!(definitions(&conn), definitions_before);
+        let legacy: i64 = conn
+            .query_row("PRAGMA legacy_alter_table", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            legacy, 0,
+            "the migration leaves renames in their normal mode"
+        );
+
+        type Row = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<Row> = conn
+            .prepare(
+                "SELECT message_id, author_kind, author_user_id, automation_id, author_actor_key, link_grant_id \
+                 FROM chat_messages ORDER BY message_order",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "message-1".into(),
+                    "human".into(),
+                    Some("user-ice".into()),
+                    None,
+                    Some(r#"{"kind":"unknown"}"#.into()),
+                    None
+                ),
+                (
+                    "message-2".into(),
+                    "automation".into(),
+                    None,
+                    Some("collection:Tasks#stamp".into()),
+                    None,
+                    None
+                ),
+            ]
+        );
+        let kept: (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM chat_mentions WHERE message_id = 'message-1' AND handle = 'ana'), \
+                        (SELECT COUNT(*) FROM chat_dispatch_local_discovery WHERE message_id = 'message-1')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            kept,
+            (1, 1),
+            "the mention and the pending discovery row survive"
+        );
+        let violations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0);
+
+        let insert = |order: i64,
+                      kind: &str,
+                      user: Option<&str>,
+                      grant: Option<&str>,
+                      principal: Option<&str>| {
+            conn.execute(
+                "INSERT INTO chat_messages \
+                     (workspace_id, thread_id, message_order, message_id, author_kind, author_display_name, \
+                      author_user_id, body, created_at_ms, link_grant_id, link_principal_id) \
+                 VALUES ('ws', 'thread-1', ?1, ?2, ?3, 'Guest', ?4, 'Hello', 4, ?5, ?6)",
+                rusqlite::params![order, format!("message-{order}"), kind, user, grant, principal],
+            )
+        };
+        insert(10, "link", None, Some("grant-1"), Some("principal-1")).expect("a link message");
+        assert!(
+            insert(
+                11,
+                "link",
+                Some("user-ice"),
+                Some("grant-1"),
+                Some("principal-1")
+            )
+            .is_err(),
+            "a link message names no account"
+        );
+        assert!(
+            insert(12, "link", None, Some("grant-1"), None).is_err(),
+            "a link message names its link principal"
+        );
+        assert!(
+            insert(13, "link", None, None, None).is_err(),
+            "a link message names its grant"
+        );
+        assert!(
+            insert(
+                14,
+                "human",
+                Some("user-ice"),
+                Some("grant-1"),
+                Some("principal-1")
+            )
+            .is_err(),
+            "only link messages name a link"
+        );
+        conn.execute(
+            "INSERT INTO chat_mentions (workspace_id, thread_id, message_id, handle, author_kind, created_at_ms) \
+             VALUES ('ws', 'thread-1', 'message-10', 'ana', 'link', 4)",
+            [],
+        )
+        .expect("a link mention");
+    }
+
+    /// Only a link message names an agent connection, and never an empty one.
+    #[test]
+    fn only_a_link_message_names_an_agent_connection() {
+        let dir = tempdir();
+        let path = dir.join("engine.db");
+        let ctx = MigrationContext::current(1_000);
+        let mut conn = open_bare(&path);
+        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).expect("current store");
+        conn.execute_batch(
+            "INSERT INTO chat_threads (workspace_id, thread_id, title, created_at_ms, updated_at_ms) \
+                 VALUES ('ws', 'thread-1', '', 1, 1);",
+        )
+        .expect("seed a thread");
+        let insert = |order: i64, kind: &str, link: bool, connection: Option<&str>| {
+            conn.execute(
+                "INSERT INTO chat_messages \
+                     (workspace_id, thread_id, message_order, message_id, author_kind, author_display_name, \
+                      body, created_at_ms, link_grant_id, link_principal_id, agent_connection_id, \
+                      author_user_id, author_owner_display_name, origin) \
+                 VALUES ('ws', 'thread-1', ?1, ?2, ?3, 'Helper', 'Done', 2, ?4, ?5, ?6, ?7, ?8, ?9)",
+                rusqlite::params![
+                    order,
+                    if link { format!("link-message:{order}") } else { format!("message-{order}") },
+                    kind,
+                    link.then_some("grant-1"),
+                    link.then_some("principal-1"),
+                    connection,
+                    (!link).then_some("user-ice"),
+                    (kind == "agent").then_some("Ice"),
+                    (kind == "agent").then_some("cli")
+                ],
+            )
+        };
+        insert(0, "link", true, Some("connection-1")).expect("an agent's link message");
+        insert(1, "link", true, None).expect("a link holder's message");
+        for (order, kind) in [(2, "human"), (4, "agent"), (6, "automation")] {
+            insert(order, kind, false, None).expect("a message without a link");
+            assert!(
+                insert(order + 1, kind, false, Some("connection-1")).is_err(),
+                "a {kind} message names no agent connection"
+            );
+        }
+        assert!(
+            insert(8, "link", true, Some("")).is_err(),
+            "an agent connection id is never empty"
+        );
+    }
+
+    /// The agent chat, its requests, its runs and its place in each thread
+    /// belong to the default agent after the agent-ids migration, and every
+    /// request and place keeps its state. The agent chat is the one the
+    /// default agent's wire id names, whatever its slug.
+    #[test]
+    fn a_file_of_a_version_is_found_by_its_path_without_reading_the_version() {
+        let dir = tempdir();
+        let ctx = MigrationContext::current(1_000);
+        let mut conn = open_bare(&dir.join("engine.db"));
+        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
+        let plan = |conn: &Connection| -> Vec<String> {
+            conn.prepare(
+                "EXPLAIN QUERY PLAN SELECT object_id,blob_sha256 FROM snapshots                  WHERE workspace_id=?1 AND version_id=?2 AND path=?3",
+            )
+            .unwrap()
+            .query_map(["ws", "v", "a.md"], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let plan = plan(&conn);
+        assert!(
+            plan.len() == 1
+                && plan[0].starts_with("SEARCH snapshots USING INDEX snapshots_by_path")
+                && plan[0].contains("path=?"),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn chat_reaction_agents_migration_keeps_reactions_and_gives_each_agent_its_own() {
+        let dir = tempdir();
+        let ctx = MigrationContext::current(1_000);
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let before = migration_index("v2-chat-reaction-agents");
+        assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 106);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO chat_reactions \
+                 (workspace_id, reaction_id, thread_id, message_id, emoji, author_id, author_kind, \
+                  author_display_name, state, at_ms, origin_id, origin_seq) \
+             VALUES ('ws', 'r1', 't1', 'm1', '👍', 'user-1', 'human', 'Sam', 'added', 5, 'o', 1);",
+        )
+        .unwrap();
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        let kept: (String, String, String, i64) = conn
+            .query_row(
+                "SELECT reaction_id, author_agent_id, state, at_ms FROM chat_reactions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, ("r1".into(), String::new(), "added".into(), 5));
+        for (reaction_id, kind, agent_id) in [
+            ("r2", "agent", ""),
+            ("r3", "agent", "codex"),
+            ("r4", "agent", "terminal"),
+        ] {
+            conn.execute(
+                "INSERT INTO chat_reactions \
+                     (workspace_id, reaction_id, thread_id, message_id, emoji, author_id, author_kind, \
+                      author_agent_id, author_display_name, state, at_ms, origin_id, origin_seq) \
+                 VALUES ('ws', ?1, 't1', 'm1', '👍', 'user-1', ?2, ?3, 'Agent', 'added', 6, 'o', 2)",
+                rusqlite::params![reaction_id, kind, agent_id],
+            )
+            .expect("each agent's reaction beside the person's");
+        }
+        assert!(
+            conn.execute(
+                "INSERT INTO chat_reactions \
+                     (workspace_id, reaction_id, thread_id, message_id, emoji, author_id, author_kind, \
+                      author_agent_id, author_display_name, state, at_ms, origin_id, origin_seq) \
+                 VALUES ('ws', 'r5', 't1', 'm2', '👍', 'user-1', 'human', 'codex', 'Sam', 'added', 6, 'o', 3)",
+                [],
+            )
+            .is_err(),
+            "only an agent's reaction names an agent"
+        );
+    }
+
+    #[test]
+    fn agent_ids_migration_gives_existing_agent_work_to_the_default_agent() {
+        let dir = tempdir();
+        let ctx = MigrationContext::current(1_000);
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let before = migration_index("v2-agent-ids");
+        assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 71);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO chat_channels (workspace_id, channel_id, name, slug, kind, created_at_ms, updated_at_ms) \
+                 VALUES ('ws', 'agent', 'My agent', 'my-agent-2', 'agent', 1, 1), \
+                        ('ws', 'group', 'My agent', 'my-agent', 'channel', 1, 1), \
+                        ('ws', 'general', 'general', 'general', 'channel', 1, 1); \
+             INSERT INTO chat_channel_wire_ids (workspace_id, wire_id, channel_id) \
+                 VALUES ('ws', 'channel_wire_agent_v1', 'agent'); \
+             INSERT INTO chat_agent_read_state \
+                 (workspace_id, thread_id, last_read_created_at_ms, last_read_message_id, revision, updated_at_ms) \
+                 VALUES ('ws', 't1', 2, 'm1', 3, 4); \
+             INSERT INTO chat_dispatch_ledger \
+                 (workspace_id, trigger_message_id, thread_id, state, run_id, failure_reason, attempt_count, created_at_ms, updated_at_ms) \
+                 VALUES ('ws', 'm1', 't1', 'failed', 'run-1', 'app-quit', 1, 2, 3), \
+                        ('ws', 'm2', 't1', 'pending', NULL, NULL, 0, 4, 4); \
+             INSERT INTO agent_run_records \
+                 (workspace_id, run_id, thread_id, trigger_message_id, command, started_at_ms, ended_at_ms, exit_code, failure_reason) \
+                 VALUES ('ws', 'run-1', 't1', 'm1', 'agent', 2, 3, 143, 'app-quit'); \
+             INSERT INTO chat_dispatch_scan_cursor (workspace_id, max_created_at_ms, updated_at_ms) VALUES ('ws', 4, 5);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        let channels: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT channel_id, agent_id FROM chat_channels ORDER BY channel_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            channels,
+            vec![
+                ("agent".to_owned(), Some("default".to_owned())),
+                ("general".to_owned(), None),
+                ("group".to_owned(), None)
+            ]
+        );
+        let places: Vec<(String, String, i64, String, i64)> = conn
+            .prepare(
+                "SELECT agent_id, thread_id, last_read_created_at_ms, last_read_message_id, revision \
+                 FROM chat_agent_read_state ORDER BY agent_id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            places,
+            vec![
+                (String::new(), "t1".into(), 2, "m1".into(), 3),
+                ("default".into(), "t1".into(), 2, "m1".into(), 3),
+            ],
+            "the default agent and agents outside a run keep the place they shared."
+        );
+        conn.execute(
+            "INSERT INTO chat_agent_read_state \
+                 (workspace_id, agent_id, thread_id, last_read_created_at_ms, last_read_message_id, revision, updated_at_ms) \
+             VALUES ('ws', 'codex', 't1', 0, '', 0, 0)",
+            [],
+        )
+        .expect("a second agent's place in the same thread");
+        let ledger: Vec<(String, String, String, Option<String>, i64)> = conn
+            .prepare(
+                "SELECT trigger_message_id, agent_id, state, run_id, attempt_count \
+                 FROM chat_dispatch_ledger ORDER BY trigger_message_id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            ledger,
+            vec![
+                (
+                    "m1".into(),
+                    "default".into(),
+                    "failed".into(),
+                    Some("run-1".into()),
+                    1
+                ),
+                ("m2".into(), "default".into(), "pending".into(), None, 0),
+            ]
+        );
+        let run_agent: String = conn
+            .query_row(
+                "SELECT agent_id FROM agent_run_records WHERE run_id = 'run-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(run_agent, "default");
+        conn.execute(
+            "INSERT INTO chat_dispatch_ledger \
+                 (workspace_id, trigger_message_id, agent_id, thread_id, state, attempt_count, created_at_ms, updated_at_ms) \
+             VALUES ('ws', 'm2', 'codex', 't1', 'pending', 0, 4, 4)",
+            [],
+        )
+        .expect("a second agent's request for the same message");
+        assert!(
+            conn.execute(
+                "INSERT INTO chat_channels (workspace_id, channel_id, name, slug, kind, created_at_ms, updated_at_ms, agent_id) \
+                 VALUES ('ws', 'agent-2', 'Second', 'second', 'agent', 1, 1, 'default')",
+                [],
+            )
+            .is_err(),
+            "an agent has one chat"
+        );
+        let removed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE name IN \
+                 ('chat_dispatch_scan_cursor', 'chat_dispatch_local_discovery')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(removed, 0);
+    }
+
     /// A one-shot crash injector local to the storage crate's tests (the
     /// testkit's `ScriptedFaults` cannot be used here without a dependency
     /// cycle).
@@ -6838,6 +7837,125 @@ mod tests {
                 FaultAction::Continue
             }
         }
+    }
+
+    /// Rows waiting when the owner outbox gains delivery groups belong to no
+    /// group, so each is still delivered alone under the id it already had.
+    /// A rerun applies nothing.
+    #[test]
+    fn owner_delivery_group_migration_leaves_waiting_rows_ungrouped_and_reruns_as_a_no_op() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let ctx = MigrationContext::current(1_000);
+        let before = migration_index("v2-owner-outbox-delivery-group");
+        assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 100);
+        assert_eq!(
+            BASELINE_MIGRATIONS[before - 1].id,
+            "v2-chat-account-thread-reads"
+        );
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch("INSERT INTO binary_blobs VALUES ('base',1,X'58'); \
+            INSERT INTO owner_ydoc_outboxes(outbox_id,workspace_id,main_version_id,object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,base_update_digest,base_blob_digest,base_byte_length,state,pending_bytes,oldest_entry_at_ms,next_sequence,created_at_ms) \
+            VALUES ('outbox','ws','main','doc','base','doc.md','[\"doc.md\"]',0,'base','base',1,'active',3,1,4,1);").unwrap();
+        let entry = "INSERT INTO owner_ydoc_outbox_entries(outbox_id,sequence,append_key,delivery_id,update_digest,update_blob_digest,byte_length,created_at_ms,pending,result_pending_bytes,result_oldest_entry_at_ms,result_state) \
+            VALUES ('outbox',?1,?2,?3,'base','base',1,1,1,?1,1,'active')";
+        for sequence in 1..=3 {
+            let (key, delivery) = (format!("append-{sequence}"), format!("delivery-{sequence}"));
+            conn.execute(entry, rusqlite::params![sequence, key, delivery])
+                .unwrap();
+        }
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        let waiting = |conn: &Connection| -> Vec<(i64, String, i64, Option<i64>)> {
+            let mut statement = conn
+                .prepare(
+                    "SELECT sequence,delivery_id,pending,delivery_group FROM owner_ydoc_outbox_entries ORDER BY sequence",
+                )
+                .unwrap();
+            statement
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        let expected: Vec<(i64, String, i64, Option<i64>)> = (1..=3)
+            .map(|sequence| (sequence, format!("delivery-{sequence}"), 1, None))
+            .collect();
+        assert_eq!(waiting(&conn), expected, "no waiting row joins a group");
+        let index: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='index' \
+                 AND name='owner_ydoc_outbox_entries_group_receipt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(index.contains("json_extract(accepted_receipt_json,'$.updateDigest')"));
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 0 }
+        );
+        assert_eq!(waiting(&conn), expected);
+    }
+
+    /// A Stop left put off for good waits again for the server's last save,
+    /// without asking the server to stop the note a second time. Other Stops
+    /// keep their rows, and a rerun applies nothing.
+    #[test]
+    fn owner_stop_answered_migration_makes_a_put_off_stop_wait_and_reruns_as_a_no_op() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let ctx = MigrationContext::current(1_000);
+        let before = migration_index("v2-owner-stop-answered");
+        assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 118);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO ydoc_docs(workspace_id,version_id,object_id,updated_at_ms) VALUES ('ws','main','put-off',0),('ws','main','released',0);
+             INSERT INTO owner_live_stops(workspace_id,main_version_id,object_id,relay_database_namespace,state,binding_json,requested_at_ms,updated_at_ms) VALUES
+             ('ws','main','put-off','relay','released','{\"state\":\"released\",\"retirementOwed\":false,\"binding\":{\"objectId\":\"put-off\"},\"deferred\":{\"unsentEdits\":3}}',1,2),
+             ('ws','main','released','relay','released','{\"state\":\"released\",\"retirementOwed\":false}',1,2);",
+        )
+        .unwrap();
+        let unchanged: String = conn
+            .query_row(
+                "SELECT binding_json FROM owner_live_stops WHERE object_id='released'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        let stops = |conn: &Connection| -> Vec<(String, String, String)> {
+            let mut statement = conn
+                .prepare(
+                    "SELECT object_id,state,binding_json FROM owner_live_stops ORDER BY object_id",
+                )
+                .unwrap();
+            statement
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        let after = stops(&conn);
+        assert_eq!(
+            (after[0].0.as_str(), after[0].1.as_str()),
+            ("put-off", "requested")
+        );
+        let waiting: serde_json::Value = serde_json::from_str(&after[0].2).unwrap();
+        assert_eq!(
+            waiting,
+            serde_json::json!({"state":"requested","retirementOwed":false,"answered":true,"binding":{"objectId":"put-off"}})
+        );
+        assert_eq!(after[1], ("released".into(), "released".into(), unchanged));
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 0 }
+        );
+        assert_eq!(stops(&conn), after);
     }
 
     fn open_bare(path: &std::path::Path) -> Connection {
@@ -7250,6 +8368,36 @@ mod tests {
         }];
         let err = run_migrations(&mut conn, tampered, &ctx, &NoFaults).unwrap_err();
         assert_eq!(err.code(), "migration-failed");
+    }
+
+    #[test]
+    fn reader_history_migration_leaves_prior_lineages_unknown() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("reader-history.db"));
+        let ctx = MigrationContext::current(1);
+        let before = migration_index("v2-accepted-reader-history");
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO versioned_workspaces VALUES('w','main');
+            INSERT INTO binary_blobs VALUES('native',2,x'0000');
+            INSERT INTO live_accepted_checkpoints VALUES('r','w','main','o','l',0,0,'null','{}',
+                lower(hex(zeroblob(32))),'native',lower(hex(zeroblob(32))),NULL,NULL);",
+        )
+        .unwrap();
+        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM live_accepted_reader_history",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 0 }
+        );
     }
 
     fn tempdir() -> dohc_test_scratch::ScratchDir {

@@ -12,10 +12,6 @@ struct Fixture {
     _scratch: ScratchDir,
 }
 
-fn fixture() -> Fixture {
-    fixture_joined(false)
-}
-
 fn fixture_joined(joined: bool) -> Fixture {
     let (scratch, _path, mut store) = open_store();
     seed_replication_version(&mut store, "main", "main");
