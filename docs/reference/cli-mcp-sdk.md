@@ -3823,7 +3823,7 @@ List what deleting the connected server account removes.
 
 The result holds the server and previewToken that delete needs. The token expires after five minutes.
 
-With `--json`, prints `{ schemaVersion, email, server, workspaces: { workspaceId, name }[], workspacesElsewhere, storedBytes, ownedShareCount, heldGrantCount, previewToken }`.
+With `--json`, prints `{ schemaVersion, email, server, workspaces: { workspaceId, name }[], workspacesElsewhere, storedBytes, ownedShareCount, heldGrantCount, previewToken, hasPassword? }`.
 
 #### `dohc account delete`
 
