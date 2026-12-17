@@ -167,4 +167,38 @@ describe("WikilinkPicker — a scroll around the caret", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
     editor.destroy();
   });
+
+  it("closes when a scroll box inside the note, like a wide table's, hides the caret", () => {
+    const editor = makeEditor("@road");
+    const view = editor.view;
+    const host = view.dom.parentElement!;
+    host.className = "scrolls-inside";
+    document.body.append(host);
+    const style = document.createElement("style");
+    style.textContent = ".scrolls-inside p { overflow-x: auto; overflow-y: auto; }";
+    document.head.append(style);
+    const box = view.dom.querySelector("p")!;
+    vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 250, 600, 150));
+    const at = (top: number) => ({ left: 40, right: 40, top, bottom: top + 16 });
+    let caret = at(300);
+    vi.spyOn(view, "coordsAtPos").mockImplementation(() => caret);
+    const onDismiss = vi.fn();
+    render(
+      createElement(WikilinkPicker, {
+        state: { open: true, from: 1, query: "road" },
+        files,
+        view,
+        insertMode: "node",
+        onDismiss,
+      }),
+    );
+
+    // Still on screen, but scrolled out of the box that holds it.
+    caret = at(200);
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    editor.destroy();
+    host.remove();
+    style.remove();
+  });
 });

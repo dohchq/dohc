@@ -207,9 +207,12 @@ function makeSequenceSlashEditor(markdown: string) {
 }
 
 describe("SlashCommandMenu — a scroll around the caret", () => {
-  it("moves with the caret when the note scrolls it into view after the menu opened", () => {
+  const at = (top: number) => ({ left: 40, right: 40, top, bottom: top + 16 });
+
+  function mountMenu() {
     const stateRef = { current: CLOSED_SLASH_COMMAND_STATE as SlashCommandState };
     const shown: { set?: (state: SlashCommandState) => void } = {};
+    const mounted = { caret: at(300), afterMeasure: () => {} };
     const editor = new Editor({
       element: document.createElement("div"),
       extensions: [
@@ -221,6 +224,7 @@ describe("SlashCommandMenu — a scroll around the caret", () => {
               stateRef,
               setState: (next) => {
                 stateRef.current = typeof next === "function" ? next(stateRef.current) : next;
+                mounted.afterMeasure();
                 shown.set?.(stateRef.current);
               },
               runCommandRef: { current: () => {} },
@@ -230,9 +234,7 @@ describe("SlashCommandMenu — a scroll around the caret", () => {
       ],
       content: "<p>Notes</p>",
     });
-    const at = (top: number) => ({ left: 40, right: 40, top, bottom: top + 16 });
-    let caret = at(300);
-    vi.spyOn(editor.view, "coordsAtPos").mockImplementation(() => caret);
+    vi.spyOn(editor.view, "coordsAtPos").mockImplementation(() => mounted.caret);
     const onDismiss = vi.fn();
     function Menu() {
       const [state, setState] = useState(stateRef.current);
@@ -250,14 +252,32 @@ describe("SlashCommandMenu — a scroll around the caret", () => {
       );
     }
     render(<Menu />);
-    act(() => void editor.commands.insertContent(" /"));
     const menu = () => screen.getByRole("listbox", { name: "Slash commands" });
+    return { mounted, editor, onDismiss, menu };
+  }
+
+  it("moves with the caret when the note scrolls it into view after the menu opened", () => {
+    const { mounted, editor, onDismiss, menu } = mountMenu();
+    act(() => void editor.commands.insertContent(" /"));
     const before = menu().style.top;
 
-    caret = at(200);
+    mounted.caret = at(200);
     act(() => void document.body.dispatchEvent(new Event("scroll")));
     expect(onDismiss).not.toHaveBeenCalled();
     expect(menu().style.top).not.toBe(before);
+    editor.destroy();
+  });
+
+  it("opens beside the caret when the note scrolls to it before the menu draws", () => {
+    const { mounted, editor, onDismiss, menu } = mountMenu();
+    // ProseMirror scrolls to the caret after the plugin measures the menu.
+    mounted.afterMeasure = () => (mounted.caret = at(200));
+    act(() => void editor.commands.insertContent(" /"));
+
+    expect(menu().style.top).toBe("222px");
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(menu().style.top).toBe("222px");
     editor.destroy();
   });
 });

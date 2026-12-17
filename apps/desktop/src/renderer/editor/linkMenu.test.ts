@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { bridge } from "../bridge";
@@ -343,5 +343,43 @@ describe("LinkMenu — ⌘W", () => {
     expect(document.activeElement).toBe(editor.view.dom);
     editor.destroy();
     element.remove();
+  });
+});
+
+describe("LinkMenu — a scroll around the link", () => {
+  afterEach(() => cleanup());
+
+  it("follows the link a scroll keeps on screen, and closes when a scroll hides it", () => {
+    const editor = makeEditor("<p>the plan</p>");
+    const at = (top: number) => ({ left: 40, right: 40, top, bottom: top + 16 });
+    let caret = at(300);
+    vi.spyOn(editor.view, "coordsAtPos").mockImplementation(() => caret);
+    const onDismiss = vi.fn();
+    const state: LinkMenuState = {
+      open: true,
+      from: 1,
+      to: 9,
+      url: "",
+      hasLink: false,
+      x: 40,
+      y: 322,
+      maxHeight: 140,
+      placement: "below",
+    };
+    const { container } = render(
+      createElement(LinkMenu, { editor, state, onDismiss, openWorkspaceLink: vi.fn() }),
+    );
+    const menu = () => container.querySelector<HTMLElement>(".dohc-link-menu")!;
+    expect(menu().style.top).toBe("322px");
+
+    caret = at(200);
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(menu().style.top).toBe("222px");
+
+    caret = at(-100);
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    editor.destroy();
   });
 });

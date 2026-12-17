@@ -150,10 +150,15 @@ function place(view: EditorView, from: number): Placement {
   return { at, doc: view.state.doc, selection: view.state.selection };
 }
 
-// Whether a point is inside the editor's visible area: the screen, and each clipping box around it.
-function onScreen(node: Element, at: AnchorPoint): boolean {
-  let { top, left, right, bottom } = floatingMenuBounds(node);
-  for (let box = node.parentElement; box; box = box.parentElement) {
+// Whether the anchor is visible: on screen, and inside each clipping box around it.
+function onScreen(view: EditorView, from: number, at: AnchorPoint): boolean {
+  let { top, left, right, bottom } = floatingMenuBounds(view.dom);
+  const { node } = view.domAtPos(from);
+  for (
+    let box = node instanceof Element ? node : node.parentElement;
+    box;
+    box = box.parentElement
+  ) {
     const { overflowX, overflowY } = getComputedStyle(box);
     if (overflowX === "visible" && overflowY === "visible") continue;
     const rect = box.getBoundingClientRect();
@@ -174,14 +179,12 @@ export function useCloseOnScrollAway(
   view: EditorView | null,
   from: number | null,
   onClose: () => void,
-  // For a menu placed from editor state rather than as it renders.
-  onMove?: () => void,
 ): void {
-  const latest = useRef({ view, from, onClose, onMove });
+  const latest = useRef({ view, from, onClose });
   const placed = useRef<Placement | null>(null);
   const [, follow] = useReducer((count: number) => count + 1, 0);
   useLayoutEffect(() => {
-    latest.current = { view, from, onClose, onMove };
+    latest.current = { view, from, onClose };
     placed.current = view && from !== null ? place(view, from) : null;
   });
   const open = view !== null && from !== null;
@@ -213,11 +216,10 @@ export function useCloseOnScrollAway(
         if (
           now.doc !== was.doc ||
           !now.selection.eq(was.selection) ||
-          onScreen(editor.dom, now.at)
+          onScreen(editor, pos, now.at)
         ) {
           placed.current = now;
           follow();
-          latest.current.onMove?.();
           return;
         }
       }

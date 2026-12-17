@@ -363,6 +363,44 @@ function findSlashTrigger(state: EditorState): { from: number; query: string } |
 // is bound to a Y.Doc.
 type DismissedSlash = { from: number; anchor: RelativePosition | null };
 
+type SlashMenuPlace = Pick<
+  Extract<SlashCommandState, { open: true }>,
+  "x" | "y" | "bottom" | "maxHeight" | "maxWidth" | "placement"
+>;
+
+const UNPLACED_SLASH_MENU: SlashMenuPlace = {
+  x: 12,
+  y: 40,
+  bottom: null,
+  maxHeight: FLOATING_MENU_MAX_HEIGHT,
+  placement: "below",
+};
+
+// The menu goes under a gutter block, or beside the "/".
+function placeSlashMenu(
+  view: EditorView,
+  from: number,
+  gutterBlock?: number,
+): SlashMenuPlace | null {
+  try {
+    const dom = gutterBlock === undefined ? null : view.nodeDOM(gutterBlock);
+    const rect = dom instanceof HTMLElement ? dom.getBoundingClientRect() : null;
+    const cursorRect =
+      rect && (rect.width > 0 || rect.height > 0)
+        ? { left: rect.left, top: rect.bottom, bottom: rect.bottom }
+        : view.coordsAtPos(from);
+    const position = resolveFloatingMenuPosition({
+      cursorRect,
+      bounds: floatingMenuBounds(view.dom),
+      menuMinHeight: FLOATING_LIST_MIN_HEIGHT,
+    });
+    return { ...position, bottom: position.bottom ?? null };
+  } catch {
+    // Offscreen/jsdom editors cannot always resolve coordinates.
+    return null;
+  }
+}
+
 function readSlashCommandState(view: EditorView, previous: SlashCommandState): SlashCommandState {
   if (view.editable === false) {
     return CLOSED_SLASH_COMMAND_STATE;
@@ -376,33 +414,6 @@ function readSlashCommandState(view: EditorView, previous: SlashCommandState): S
     const anchorPos = gutter.reuseEmpty
       ? Math.min(gutter.blockPos + 1, view.state.doc.content.size)
       : Math.min(gutter.blockPos + node.nodeSize, view.state.doc.content.size);
-    let x = 12;
-    let y = 40;
-    let bottom: number | null = null;
-    let maxHeight = FLOATING_MENU_MAX_HEIGHT;
-    let maxWidth: number | undefined;
-    let placement: FloatingMenuPlacement = "below";
-    try {
-      const dom = view.nodeDOM(gutter.blockPos);
-      const rect = dom instanceof HTMLElement ? dom.getBoundingClientRect() : null;
-      const cursorRect =
-        rect && (rect.width > 0 || rect.height > 0)
-          ? { left: rect.left, top: rect.bottom, bottom: rect.bottom }
-          : view.coordsAtPos(anchorPos);
-      const position = resolveFloatingMenuPosition({
-        cursorRect,
-        bounds: floatingMenuBounds(view.dom),
-        menuMinHeight: FLOATING_LIST_MIN_HEIGHT,
-      });
-      x = position.x;
-      y = position.y;
-      bottom = position.bottom ?? null;
-      maxHeight = position.maxHeight;
-      maxWidth = position.maxWidth;
-      placement = position.placement;
-    } catch {
-      // Offscreen/jsdom editors cannot always resolve coordinates.
-    }
     const selected = previous.open && previous.query === "" ? previous.selected : 0;
     const itemCount = SLASH_COMMANDS.length;
     return {
@@ -411,12 +422,7 @@ function readSlashCommandState(view: EditorView, previous: SlashCommandState): S
       to: anchorPos,
       query: "",
       selected: itemCount ? Math.min(selected, itemCount - 1) : 0,
-      x,
-      y,
-      bottom,
-      maxHeight,
-      maxWidth,
-      placement,
+      ...(placeSlashMenu(view, anchorPos, gutter.blockPos) ?? UNPLACED_SLASH_MENU),
       gutterTarget: { blockPos: gutter.blockPos, reuseEmpty: gutter.reuseEmpty },
     };
   }
@@ -428,28 +434,6 @@ function readSlashCommandState(view: EditorView, previous: SlashCommandState): S
 
   const from = trigger.from;
   const to = view.state.selection.from;
-  let x = 12;
-  let y = 40;
-  let bottom: number | null = null;
-  let maxHeight = FLOATING_MENU_MAX_HEIGHT;
-  let maxWidth: number | undefined;
-  let placement: FloatingMenuPlacement = "below";
-  try {
-    const coords = view.coordsAtPos(from);
-    const position = resolveFloatingMenuPosition({
-      cursorRect: coords,
-      bounds: floatingMenuBounds(view.dom),
-      menuMinHeight: FLOATING_LIST_MIN_HEIGHT,
-    });
-    x = position.x;
-    y = position.y;
-    bottom = position.bottom ?? null;
-    maxHeight = position.maxHeight;
-    maxWidth = position.maxWidth;
-    placement = position.placement;
-  } catch {
-    // Offscreen/jsdom editors cannot always resolve coordinates.
-  }
 
   const query = trigger.query;
   const selected = previous.open && previous.query === query ? previous.selected : 0;
@@ -460,12 +444,7 @@ function readSlashCommandState(view: EditorView, previous: SlashCommandState): S
     to,
     query,
     selected: itemCount ? Math.min(selected, itemCount - 1) : 0,
-    x,
-    y,
-    bottom,
-    maxHeight,
-    maxWidth,
-    placement,
+    ...(placeSlashMenu(view, from) ?? UNPLACED_SLASH_MENU),
   };
 }
 
@@ -731,16 +710,13 @@ export function SlashCommandMenu({
     return () => window.removeEventListener("mousedown", onPointerDown, true);
   }, [state.open, onDismiss]);
 
-  useCloseOnScrollAway(
-    listRef,
-    view,
-    state.open && onDismiss ? state.from : null,
-    () => onDismiss?.(),
-    // The plugin measures where the menu goes on each transaction.
-    () => view?.dispatch(view.state.tr),
+  useCloseOnScrollAway(listRef, view, state.open && onDismiss ? state.from : null, () =>
+    onDismiss?.(),
   );
 
   if (!state.open) return null;
+  // A scroll since the plugin measured, such as ProseMirror's to the caret, moves the anchor.
+  const place = (view && placeSlashMenu(view, state.from, state.gutterTarget?.blockPos)) || state;
   const items = filterSlashCommands(state.query);
   const showSections = state.query.trim() === "";
 
@@ -778,16 +754,16 @@ export function SlashCommandMenu({
     <div
       ref={listRef}
       className={`dohc-slash-menu ${MENU_FRAME} ${MENU_ENTER}`}
-      data-placement={state.placement}
+      data-placement={place.placement}
       // Above the cursor the menu anchors by its bottom edge: filtering
       // changes its content height, and a top-anchored box (whose top assumes
       // the full maxHeight) would leap up and down with every keystroke.
       style={{
-        ...(state.placement === "above" && state.bottom !== null
-          ? { left: state.x, bottom: state.bottom, maxHeight: state.maxHeight }
-          : { left: state.x, top: state.y, maxHeight: state.maxHeight }),
-        maxWidth: state.maxWidth,
-        ...menuEnterFrom(state.placement),
+        ...(place.placement === "above" && place.bottom !== null
+          ? { left: place.x, bottom: place.bottom, maxHeight: place.maxHeight }
+          : { left: place.x, top: place.y, maxHeight: place.maxHeight }),
+        maxWidth: place.maxWidth,
+        ...menuEnterFrom(place.placement),
       }}
       role="listbox"
       aria-label="Slash commands"
