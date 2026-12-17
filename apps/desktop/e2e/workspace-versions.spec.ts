@@ -152,8 +152,14 @@ async function merge(temp: TempWorkspace, name: string): Promise<Merged> {
 
 async function openDesktop(temp: TempWorkspace) {
   const desktop = await launchDesktopApp({ workspace: temp });
-  await openWorkspaceFromFirstRun(desktop.page, temp);
-  await waitForCliEndpoint(temp.homeDir);
+  try {
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    await waitForCliEndpoint(temp.homeDir);
+  } catch (error) {
+    // The caller never gets this handle, so its cleanup cannot close the app.
+    await desktop.close().catch(() => undefined);
+    throw error;
+  }
   return desktop;
 }
 
