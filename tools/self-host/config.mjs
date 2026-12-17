@@ -427,7 +427,48 @@ export function composeEnv(settings, cwd = process.cwd(), base = process.env) {
   return { ...base, DOHC_GATEWAY_CONFIG_HASH: gatewayConfigHash(settings, cwd) };
 }
 
-/** Splits extra Compose services into one-shot tasks (restart: "no" or completed_successfully dependencies) and long-running services. */
+function serviceDependencies(service) {
+  const deps = service?.depends_on;
+  if (!deps) return [];
+  return Array.isArray(deps) ? deps : Object.keys(deps);
+}
+
+function topoSortServices(names, services) {
+  const set = new Set(names);
+  const inDegree = new Map(names.map((name) => [name, 0]));
+  const dependents = new Map(names.map((name) => [name, []]));
+  for (const name of names) {
+    for (const dep of new Set(serviceDependencies(services[name]))) {
+      if (!set.has(dep) || dep === name) continue;
+      inDegree.set(name, inDegree.get(name) + 1);
+      dependents.get(dep).push(name);
+    }
+  }
+  const ready = [...set].filter((name) => inDegree.get(name) === 0).sort();
+  const ordered = [];
+  while (ready.length) {
+    const current = ready.shift();
+    ordered.push(current);
+    for (const next of dependents.get(current)) {
+      const remaining = inDegree.get(next) - 1;
+      inDegree.set(next, remaining);
+      if (remaining === 0) {
+        ready.push(next);
+        ready.sort();
+      }
+    }
+  }
+  for (const name of [...set].sort()) {
+    if (!ordered.includes(name)) ordered.push(name);
+  }
+  return ordered;
+}
+
+/**
+ * Splits extra Compose services into one-shot completion dependencies
+ * (`depends_on.<name>.condition === "service_completed_successfully"`) in dependency
+ * order, and long-running services.
+ */
 export function extraComposeServices(config) {
   const services = config?.services ?? {};
   const completedDeps = new Set();
@@ -438,14 +479,14 @@ export function extraComposeServices(config) {
       if (depSpec?.condition === "service_completed_successfully") completedDeps.add(depName);
     }
   }
-  const oneShot = [];
+  const oneShotNames = [];
   const longRunning = [];
   for (const name of Object.keys(services).sort()) {
     if (bundledComposeServices.has(name)) continue;
-    if (services[name]?.restart === "no" || completedDeps.has(name)) oneShot.push(name);
+    if (completedDeps.has(name)) oneShotNames.push(name);
     else longRunning.push(name);
   }
-  return { oneShot, longRunning };
+  return { oneShot: topoSortServices(oneShotNames, services), longRunning };
 }
 
 function isOneOffContainer(entry) {

@@ -744,20 +744,27 @@ test("rollingUpdateSteps updates services in dependency order and stops disabled
     services: {
       ...compose.services,
       "billing-migrate": { image: "billing:v1", restart: "no" },
-      "seed-job": { image: "billing:v1" },
-      billing: {
+      "billing-backfill": {
         image: "billing:v1",
-        restart: "unless-stopped",
+        restart: "no",
         depends_on: {
           "billing-migrate": { condition: "service_completed_successfully" },
-          "seed-job": { condition: "service_completed_successfully" },
+        },
+      },
+      billing: {
+        image: "billing:v1",
+        restart: "no",
+        depends_on: {
+          "billing-backfill": { condition: "service_completed_successfully" },
         },
       },
       "abuse-guard": { image: "guard:v1", restart: "unless-stopped" },
     },
   });
+  // Chained completion dependencies run in dependency order (migrate before backfill),
+  // while a service with `restart: "no"` that nothing awaits for completion stays long-running.
   assert.deepEqual(classified, {
-    oneShot: ["billing-migrate", "seed-job"],
+    oneShot: ["billing-migrate", "billing-backfill"],
     longRunning: ["abuse-guard", "billing"],
   });
 
@@ -771,7 +778,14 @@ test("rollingUpdateSteps updates services in dependency order and stops disabled
       "billing-migrate",
       "billing-migrate",
     ],
-    ["up", "--no-deps", "--force-recreate", "--exit-code-from", "seed-job", "seed-job"],
+    [
+      "up",
+      "--no-deps",
+      "--force-recreate",
+      "--exit-code-from",
+      "billing-backfill",
+      "billing-backfill",
+    ],
     [
       "up",
       "-d",
