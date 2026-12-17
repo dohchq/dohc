@@ -15,10 +15,12 @@ import { EngineWorkspaceFolderTimeoutError } from "@dohc/workspace-engine-client
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { WorkspaceManifestError } from "../workspaces/createWorkspaceFolder";
+import { WorkFileTooLargeError } from "../workspaces/workspaceEngineCaptureLimits";
 import {
   collectionsRefusalError,
   ERROR_WORDS,
   isTransientPeekReadError,
+  isWorkFileTooLarge,
   peekVersionMismatchError,
   HistoryStillPausedError,
   ipcWireError,
@@ -72,6 +74,19 @@ it.each([
   const received = acrossIpc(refusal("INVALID_PARAMS", reason), "desktop:held-note-change");
   expect(readError(received)).toMatchObject({ words, canRetry: false });
   expect(ipcErrorMessage(received, "dohc could not read the held change.")).toContain(words);
+});
+
+it("names a file too large to place and its size across Electron, without a futile retry", () => {
+  const received = acrossIpc(
+    new WorkFileTooLargeError("scan.pdf", 23.4 * 1024 * 1024),
+    "desktop:make-work-reference",
+  );
+  const words =
+    "scan.pdf is 23.4 MB, and dohc can place or link files up to 10 MB. Make it smaller, then add it.";
+  expect(readError(received)).toMatchObject({ words, canRetry: false });
+  expect(ipcErrorMessage(received, "dohc could not place this.")).toContain(words);
+  expect(isWorkFileTooLarge(received)).toBe(true);
+  expect(isWorkFileTooLarge(new Error("This item could not be found."))).toBe(false);
 });
 
 it.each([

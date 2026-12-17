@@ -13,3 +13,35 @@ export function formatSize(bytes: number): string {
   if (bytes < BYTES_PER_MB) return `${Math.floor(bytes / BYTES_PER_KB)} KB`;
   return `${(bytes / BYTES_PER_MB).toFixed(1)} MB`;
 }
+
+// The largest file a canvas can place: the engine keeps no record of a larger
+// one, so a widget could not point to it. Text and other files share one cap.
+export const MAX_CANVAS_FILE_BYTES = Math.min(
+  MAX_ENGINE_CAPTURE_TEXT_BYTES,
+  MAX_ENGINE_CAPTURE_BINARY_BYTES,
+);
+
+// A file's size beside a limit. A size that rounds to the limit shows in bytes.
+function sizeOver(bytes: number, limit: number): string {
+  const shown = formatSize(bytes);
+  return shown === `${(limit / BYTES_PER_MB).toFixed(1)} MB`
+    ? `${bytes.toLocaleString("en-US")} bytes`
+    : shown;
+}
+
+const limitWords = `${MAX_CANVAS_FILE_BYTES / BYTES_PER_MB} MB`;
+
+export function canvasFileTooLargeWords(name: string, bytes: number): string {
+  return `${name} is ${sizeOver(bytes, MAX_CANVAS_FILE_BYTES)}, and a canvas holds files up to ${limitWords}. Make it smaller, then add it.`;
+}
+
+// A file too large to place on a canvas or link to. Trying again repeats the
+// refusal.
+export class WorkFileTooLargeError extends Error {
+  constructor(name: string, bytes: number) {
+    super(
+      `${name} is ${sizeOver(bytes, MAX_CANVAS_FILE_BYTES)}, and dohc can place or link files up to ${limitWords}. Make it smaller, then add it.`,
+    );
+    this.name = "WorkFileTooLargeError";
+  }
+}

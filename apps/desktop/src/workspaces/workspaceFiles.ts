@@ -612,9 +612,10 @@ export class ImportSkips {
   private count = 0;
   private readonly listed: SkippedImportSource[] = [];
 
-  add(path: string, reason: ImportSkipReason): void {
+  add(path: string, reason: ImportSkipReason, bytes?: number): void {
     this.count += 1;
-    if (this.listed.length < IMPORT_SKIPS_LISTED) this.listed.push({ path, reason });
+    if (this.listed.length < IMPORT_SKIPS_LISTED)
+      this.listed.push({ path, reason, ...(bytes !== undefined ? { bytes } : {}) });
   }
 
   outcome(): Pick<ImportCopyOutcome, "skipped" | "skippedSources"> {
@@ -926,11 +927,26 @@ async function copyWithoutOverwrite(
 // drag-in) is importDroppedPaths, whose screen hands over DroppedSources —
 // never wire renderer input straight into here as strings.
 // `skips` holds what the drag-in screen already left out.
+// The size of a file over `maxFileBytes`, or null. A file this can't read is
+// left for the copy to report. A picked file's link is followed, as its copy is.
+async function sizeOverLimit(path: string, maxFileBytes: number | undefined, follow = false) {
+  if (maxFileBytes === undefined) return null;
+  try {
+    const info = await (follow ? stat(path) : lstat(path));
+    return info.isFile() && info.size > maxFileBytes ? info.size : null;
+  } catch {
+    return null;
+  }
+}
+
+// `maxFileBytes` skips each larger file before anything is copied, such as a
+// file a canvas could not place.
 export async function copyIntoWorkspace(
   rootPath: string,
   sources: readonly ImportSource[],
   targetDir?: string,
   skips = new ImportSkips(),
+  maxFileBytes?: number,
 ): Promise<ImportCopyOutcome> {
   const { absDir, relDir } = await resolveImportDestination(rootPath, targetDir);
   const imported: string[] = [];
@@ -944,6 +960,13 @@ export async function copyIntoWorkspace(
     if (unusable !== null) {
       skips.add(name, unusable);
       continue;
+    }
+    if (typeof source === "string" || source.entries === null) {
+      const bytes = await sizeOverLimit(sourcePath, maxFileBytes, typeof source === "string");
+      if (bytes !== null) {
+        skips.add(name, "too-large-for-canvas", bytes);
+        continue;
+      }
     }
     // The file a failure names: the dropped item, or the entry inside it.
     let current = name;
@@ -969,6 +992,11 @@ export async function copyIntoWorkspace(
               await assertRealParent(join(absDir, current));
               await mkdir(join(absDir, current));
             } else {
+              const bytes = await sizeOverLimit(from, maxFileBytes);
+              if (bytes !== null) {
+                skips.add(`${name}/${entry.path}`, "too-large-for-canvas", bytes);
+                continue;
+              }
               await copyDroppedFile(
                 from,
                 entry.identity,
@@ -1191,10 +1219,11 @@ export async function importDroppedPaths(
   absolutePaths: string[],
   registeredRoots: string[],
   targetDir?: string,
+  maxFileBytes?: number,
 ): Promise<ImportCopyOutcome> {
   const { relDir } = await resolveImportDestination(rootPath, targetDir);
   const screened = await screenDroppedPaths(absolutePaths, registeredRoots, relDir);
-  return copyIntoWorkspace(rootPath, screened.usable, targetDir, screened.skips);
+  return copyIntoWorkspace(rootPath, screened.usable, targetDir, screened.skips, maxFileBytes);
 }
 
 // Whether a real path is inside any `.dohc` folder, registered or not. What

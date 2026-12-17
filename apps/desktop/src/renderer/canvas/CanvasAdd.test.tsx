@@ -503,7 +503,11 @@ it("copies from the device to the original canvas even after the sheet closes", 
   fireEvent.click(screen.getByText("Files"));
   fireEvent.click(screen.getByText("From device"));
   expect(close).toHaveBeenCalledOnce();
-  expect(api.importWorkspaceFiles).toHaveBeenCalledWith({ workspaceId: "home", targetDir: folder });
+  expect(api.importWorkspaceFiles).toHaveBeenCalledWith({
+    workspaceId: "home",
+    targetDir: folder,
+    canvas: true,
+  });
   cleanup();
   work.resolve({ imported: [folder + "/receipt.xls"], skipped: 0 });
   await waitFor(() =>

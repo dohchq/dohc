@@ -63,6 +63,7 @@ import type { NoticeTarget } from "../../notices/noticeTarget";
 import { z } from "zod";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
+import { isWorkFileTooLarge, readError } from "../../ipc/errorWords";
 import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
@@ -1176,10 +1177,14 @@ function Desk({
           const source = batch[j]!;
           const identity = addNoticeIdentity(canvas, source);
           if (result.status === "rejected") {
+            // A file too large to place stays too large, so there is no Try again.
+            const tooLarge = isWorkFileTooLarge(result.reason);
             report(
-              "Couldn’t add " + shortName(source) + " to " + layout.title + ".",
+              tooLarge
+                ? (readError(result.reason).words ?? "")
+                : "Couldn’t add " + shortName(source) + " to " + layout.title + ".",
               result.reason,
-              () => void open(source, at, intent),
+              tooLarge ? null : () => void open(source, at, intent),
               identity,
             );
             continue;

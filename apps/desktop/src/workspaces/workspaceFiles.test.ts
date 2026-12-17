@@ -30,6 +30,7 @@ import {
   screenPickedPaths,
 } from "./workspaceFiles";
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
+import { MAX_CANVAS_FILE_BYTES } from "./workspaceEngineCaptureLimits";
 import { createTestScratch } from "./testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { datalessCandidates, withICloudCheck } from "../testing/iCloudCheck";
@@ -367,6 +368,50 @@ describe("copyIntoWorkspace", () => {
       copyIntoWorkspace(root, [join(outside, "receipt.png")], "link/alex"),
     ).rejects.toThrow(/not a workspace folder/);
     expect(existsSync(join(root, SHARED_WITH_ME_FOLDER, "alex", "receipt.png"))).toBe(false);
+  });
+
+  it("leaves a file over the canvas limit out before copying it, also inside a dropped folder", async () => {
+    const outside = await createTestScratch("dohc-import-");
+    const big = MAX_CANVAS_FILE_BYTES + 1;
+    await writeFile(join(outside, "scan.pdf"), "");
+    await truncate(join(outside, "scan.pdf"), big);
+    await writeFile(join(outside, "note.md"), "fine");
+    await symlink(join(outside, "scan.pdf"), join(outside, "alias.pdf"), "file");
+    await mkdir(join(outside, "Fair"));
+    await writeFile(join(outside, "Fair", "video.mov"), "");
+    await truncate(join(outside, "Fair", "video.mov"), big);
+    await writeFile(join(outside, "Fair", "list.md"), "stock");
+
+    const picked = await copyIntoWorkspace(
+      root,
+      [join(outside, "scan.pdf"), join(outside, "alias.pdf"), join(outside, "note.md")],
+      undefined,
+      undefined,
+      MAX_CANVAS_FILE_BYTES,
+    );
+    expect(picked).toEqual({
+      imported: ["note.md"],
+      skipped: 2,
+      skippedSources: [
+        { path: "scan.pdf", reason: "too-large-for-canvas", bytes: big },
+        { path: "alias.pdf", reason: "too-large-for-canvas", bytes: big },
+      ],
+    });
+    expect(existsSync(join(root, "scan.pdf"))).toBe(false);
+    expect(existsSync(join(root, "alias.pdf"))).toBe(false);
+
+    const dropped = await importDroppedPaths(
+      root,
+      [join(outside, "Fair")],
+      [root],
+      undefined,
+      MAX_CANVAS_FILE_BYTES,
+    );
+    expect(dropped.skippedSources).toEqual([
+      { path: "Fair/video.mov", reason: "too-large-for-canvas", bytes: big },
+    ]);
+    expect(await readFile(join(root, "Fair", "list.md"), "utf8")).toBe("stock");
+    expect(existsSync(join(root, "Fair", "video.mov"))).toBe(false);
   });
 });
 
