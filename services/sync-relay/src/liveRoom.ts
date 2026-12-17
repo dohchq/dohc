@@ -40,6 +40,7 @@ import type {
 } from "./namedLiveFrameSession.js";
 import type { SyncRelayStorage } from "./storage.js";
 import type { StorageContext } from "./storage/context.js";
+import { liveEditors } from "./liveEditors.js";
 import type { LiveRoomAuthority } from "./storage/types.js";
 import { SyncRelayQuotaExceededError } from "./storage/errors.js";
 import {
@@ -171,8 +172,6 @@ interface Room {
   saving?: Promise<unknown>;
   /** Recent saves' journal cursors, each with the position through which every row is saved. */
   readonly saves: Map<number, number>;
-  /** When saves started failing, until one is taken. */
-  failingSince?: number;
   /** How many callers are saving everything first; while any is, the room takes no edits. */
   closing: number;
   /** A copy of `doc` that each edit is checked on before the room takes it. Built when needed. */
@@ -201,13 +200,23 @@ export class LiveRoomBindingEndedError extends Error {
   }
 }
 /**
- * What one save came to. A refusal that will not clear by itself, or a binding that ended, pauses
- * the note; the engine busy or restarting, a capture gone stale, or a save that failed, is tried
- * again.
+ * What `openSaver` throws when the service host cannot recover this note on its own (for example,
+ * a diverged store or missing owner). The note pauses with its edits in a copy.
+ */
+export class LiveRoomTerminalHostError extends Error {
+  constructor(message = "The live host cannot continue saving this note.") {
+    super(message);
+  }
+}
+/**
+ * What one save came to. A refusal that will not clear by itself, a binding that ended, or a
+ * terminal host failure pauses the note; the engine busy or restarting, a capture gone stale, or
+ * a transient save failure is tried again with bounded backoff.
  */
 type SaveOutcome =
   | "saved"
   | "retry"
+  | "terminal-failing"
   | { readonly refusal: LiveUpdateRefusal; readonly named: LiveAuthorSnapshot[] };
 /**
  * The largest note, as the room holds it, whose saves may leave edits out. Such a save holds a note
@@ -337,19 +346,55 @@ export function nextSave(
 
 export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
   const storage = options.storage as StorageContext;
+  const editors = liveEditors(options.storage);
   const saveEveryMs = options.saveEveryMs ?? 5_000;
   const saveTimeoutMs = options.saveTimeoutMs ?? 30_000;
   const pauseAfterMs = options.pauseAfterMs ?? 10 * 60_000;
+  const maxRetryDelayMs = Math.max(saveEveryMs, 60_000);
   const write = options.log ?? ((line, detail) => console.error(`[live-room] ${line}`, detail));
   const log = (room: Room, line: string, detail: Record<string, unknown> = {}) =>
     write(line, { objectId: room.document.objectId, unsaved: room.unsaved.length, ...detail });
   const rooms = new Map<string, Room>();
-  // When each note with leftover edits first failed to open, by room key.
-  const unopened = new Map<string, number>();
+  // When each room key's saves or opens started failing transiently, surviving room disposal.
+  const failingSinceByKey = new Map<string, { since: number; attempts: number }>();
+  // Bounded retry timers for leftover edits whose room could not open yet.
+  const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // Notes whose rooms take no edits while a step that closes them runs, by workspace and object.
   const holding = new Map<string, number>();
   const noteKey = (note: { readonly workspaceId: string; readonly objectId: string }) =>
     JSON.stringify([note.workspaceId, note.objectId]);
+  const nextRetryDelayMs = (attempts: number) =>
+    attempts <= 1 ? 0 : Math.min(maxRetryDelayMs, saveEveryMs * 2 ** Math.min(attempts - 2, 10));
+  const recordTransientFailure = (key: string) => {
+    const prev = failingSinceByKey.get(key);
+    const next = prev
+      ? { since: prev.since, attempts: prev.attempts + 1 }
+      : { since: Date.now(), attempts: 1 };
+    failingSinceByKey.set(key, next);
+    return next;
+  };
+  const clearFailureState = (key: string) => {
+    failingSinceByKey.delete(key);
+    const timer = retryTimers.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      retryTimers.delete(key);
+    }
+  };
+  const isHoldingAfterFailure = (key: string) => {
+    const failed = failingSinceByKey.get(key);
+    return failed !== undefined && Date.now() - failed.since >= pauseAfterMs;
+  };
+  const scheduleReopen = (document: LiveDocumentKey, key: string, wait: number) => {
+    if (closed || retryTimers.has(key)) return;
+    const timer = setTimeout(() => {
+      retryTimers.delete(key);
+      if (closed || rooms.has(key) || liveRoomPaused(storage, document)) return;
+      if (liveRoomEdits(storage, document).length) openRoom(document);
+    }, wait);
+    timer.unref?.();
+    retryTimers.set(key, timer);
+  };
   let closed = false;
 
   function passOn(
@@ -538,6 +583,7 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
         log(room, "save failed", { edits: batch.length, error: String(error).slice(0, 200) });
         if (error instanceof LiveRoomBindingEndedError)
           return { refusal: "stale-binding", named: senders(room.unsaved) };
+        if (error instanceof LiveRoomTerminalHostError) return "terminal-failing";
         return "retry";
       }
     }
@@ -583,6 +629,7 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
       return false;
     }
     log(room, "paused", { cause, refusal, named: named.length });
+    clearFailureState(room.key);
     room.unsaved.length = 0;
     dispose(room, new LiveRoomPausedError());
     return true;
@@ -622,17 +669,25 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
       .then((outcome) => {
         room.saving = undefined;
         if (room.lifetime.signal.aborted) return;
-        // The first failure in a run is tried again at once, through a new capture if the old
-        // one closed, as the owner's capture does whenever its host moves on. Later ones wait.
-        const first = outcome === "retry" && room.failingSince === undefined;
-        if (outcome === "saved") room.failingSince = undefined;
-        else if (outcome !== "retry") return pause(room, "refused", outcome.refusal, outcome.named);
-        else if (Date.now() - (room.failingSince ??= Date.now()) >= pauseAfterMs)
+        if (outcome === "saved") {
+          clearFailureState(room.key);
+          if (room.unsaved.length) scheduleSave(room, 0);
+          else {
+            disposeIfIdle(room);
+            // The capture may have ended during the save.
+            rejoin(room);
+          }
+          return;
+        }
+        if (outcome === "terminal-failing")
           return pause(room, "failing", null, senders(room.unsaved));
-        if (room.unsaved.length) scheduleSave(room, outcome === "saved" || first ? 0 : saveEveryMs);
+        if (outcome !== "retry") return pause(room, "refused", outcome.refusal, outcome.named);
+        // Transient host failure: keep edits durable, back off retries, and hold new edits past
+        // `pauseAfterMs` instead of pausing permanently so live editing auto-recovers.
+        const failed = recordTransientFailure(room.key);
+        if (room.unsaved.length) scheduleSave(room, nextRetryDelayMs(failed.attempts));
         else {
           disposeIfIdle(room);
-          // The capture may have ended during the save.
           rejoin(room);
         }
       });
@@ -756,18 +811,18 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
     room.opened = (async () => {
       try {
         await ensureSaver(room);
-        unopened.delete(key);
       } catch (error) {
-        // Edits a stopped relay left go into a copy once their note has failed to open for as
-        // long as saves may fail, or at once if its binding ended, as they would in a room that
-        // opened. The copy holds the note as saved under them, so it opens on its own even when
-        // their lineage has ended.
+        // Edits a stopped relay left go into a copy only when the binding ended or the host hit a
+        // terminal failure. Transient host failures keep edits durable and retry with backoff.
         const left = liveRoomEdits(storage, document);
         if (!left.length) throw error;
         const ended = error instanceof LiveRoomBindingEndedError;
-        const since = unopened.get(key) ?? Date.now();
-        unopened.set(key, since);
-        if (!ended && Date.now() - since < pauseAfterMs) throw error;
+        const terminal = error instanceof LiveRoomTerminalHostError;
+        if (!ended && !terminal) {
+          const failed = recordTransientFailure(key);
+          scheduleReopen(document, key, nextRetryDelayMs(failed.attempts) || saveEveryMs);
+          throw error;
+        }
         const copy = Y.mergeUpdates([
           ...liveRoomSavedState(storage, document),
           ...left.map((row) => row.updateBytes),
@@ -776,12 +831,12 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
           ? (["refused", "stale-binding"] as const)
           : (["failing", null] as const);
         if (!pause(room, cause, refusal, senders(left), copy)) throw error;
-        unopened.delete(key);
         return;
       }
       // Edits a stopped relay had taken and not saved are in the note a page is given, and are
       // saved first, in the order they were taken. New edits follow them in the list.
       const left = liveRoomEdits(storage, document);
+      if (!left.length) clearFailureState(key);
       for (const [index, edit] of left.entries()) {
         // A taken edit is never skipped. The note pauses with every one left in its copy.
         if (!edit.authority || !roomAdmissible(room.doc, edit.updateBytes)) {
@@ -819,8 +874,11 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
   function recover() {
     if (closed) return;
     try {
-      for (const document of liveRoomDocuments(storage))
-        if (!liveRoomPaused(storage, document)) openRoom(document);
+      const documents = liveRoomDocuments(storage);
+      const activeKeys = new Set(documents.map((doc) => JSON.stringify(documentParams(doc))));
+      for (const key of failingSinceByKey.keys())
+        if (!rooms.has(key) && !activeKeys.has(key)) clearFailureState(key);
+      for (const document of documents) if (!liveRoomPaused(storage, document)) openRoom(document);
     } catch (error) {
       write("recovery failed", { error: String(error).slice(0, 200) });
     }
@@ -992,6 +1050,8 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
         async openSync(clientVector, signal): Promise<NamedFrameSync> {
           host.assertCurrent();
           if (room || paused || left) throw new Error("Live room sync is unavailable.");
+          if (editors.isWorkspaceDraining(host.room.document.workspaceId))
+            throw new Error("Workspace live notes are draining.");
           // A paused note's owner still catches up on every save the room made before it paused,
           // so the owner's file holds all that anyone was told was saved. Only its edits wait.
           if (owner && liveRoomPaused(storage, host.room.document)) {
@@ -1071,8 +1131,14 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
           const held = room;
           if (!held || !subscriber || held.lifetime.signal.aborted)
             throw new Error("Live room is not open.");
-          // The room is saving everything before the note closes; this edit waits on its page.
-          if (held.closing || holding.has(noteKey(held.document)))
+          // The room is saving everything before the note closes, the workspace is draining, or
+          // saves have been failing past `pauseAfterMs`: hold new edits on the client.
+          if (
+            held.closing ||
+            holding.has(noteKey(held.document)) ||
+            editors.isWorkspaceDraining(held.document.workspaceId) ||
+            isHoldingAfterFailure(held.key)
+          )
             return { result: "retry", reason: "admission-unavailable" };
           if (
             input.trustedAutomation ||
@@ -1144,6 +1210,8 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
               held.closing ||
               held.saving ||
               holding.has(noteKey(held.document)) ||
+              editors.isWorkspaceDraining(held.document.workspaceId) ||
+              isHoldingAfterFailure(held.key) ||
               held.position !== position ||
               held.unsaved.length !== edits
             )
@@ -1228,7 +1296,10 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
         const result = await then();
         if (options?.whileHosted && storage.serviceHostDocumentEnabled(note)) return result;
         for (const room of [...rooms.values()])
-          if (noteKey(room.document) === key && !room.lifetime.signal.aborted) dispose(room);
+          if (noteKey(room.document) === key && !room.lifetime.signal.aborted) {
+            clearFailureState(room.key);
+            dispose(room);
+          }
         return result;
       } finally {
         const left = holding.get(key)! - 1;
@@ -1239,6 +1310,9 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
     async close() {
       closed = true;
       clearInterval(sweep);
+      for (const timer of retryTimers.values()) clearTimeout(timer);
+      retryTimers.clear();
+      failingSinceByKey.clear();
       // Whatever does not save in time stays in its table and is saved when the note next opens.
       const deadline = AbortSignal.timeout(saveTimeoutMs);
       await Promise.all(

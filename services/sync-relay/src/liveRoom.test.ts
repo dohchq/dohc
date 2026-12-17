@@ -18,6 +18,7 @@ import {
   createLiveRooms,
   LiveRoomBindingEndedError,
   LiveRoomPausedError,
+  LiveRoomTerminalHostError,
   nextSave,
 } from "./liveRoom.js";
 import { createLiveRoomPauseRoutes } from "./liveRoomPauseRoutes.js";
@@ -101,6 +102,8 @@ interface Engine {
   opens?: number;
   /** The owner's capture can't be opened, as when the note's hosting ended. */
   unopened?: boolean;
+  /** The owner's capture fails with a terminal host error (e.g. diverged store). */
+  terminalHost?: boolean;
   /** How many times opening one failed. */
   tries?: number;
   /** How many times the room ran the save's check in the validation worker. */
@@ -230,6 +233,10 @@ function rooms(
     ...(limits.pauseAfterMs === undefined ? {} : { pauseAfterMs: limits.pauseAfterMs }),
     log() {},
     openSaver: async () => {
+      if (engine.terminalHost) {
+        engine.tries = (engine.tries ?? 0) + 1;
+        throw new LiveRoomTerminalHostError("The live editing copy diverged from the relay.");
+      }
       if (!engine.unopened) return ownerCapture(f, engine);
       engine.tries = (engine.tries ?? 0) + 1;
       throw new Error("The owner's binding is not current.");
@@ -1039,4 +1046,114 @@ it("refuses an uncredited room save under an editor id another person's save wro
       }).result,
     ).toEqual({ kind: "refused", reason: "provenance-refused" });
   expect(committed).not.toHaveBeenCalled();
+});
+
+it("holds new edits instead of pausing on prolonged transient save failures and auto-recovers when the host returns", async () => {
+  const f = note();
+  const engine: Engine = {
+    answers: Array.from({ length: 20 }, () => "retry" as const),
+  };
+  const room = rooms(f, { saveEveryMs: 10, pauseAfterMs: 30 }, engine);
+  const a = editor(f, room, ana),
+    b = editor(f, room, ben);
+  await a.open();
+  await b.open();
+  expect((await a.submit(a.change("title", "Lisbon"))).result).toBe("success");
+  await b.next();
+
+  // Wait for the first transient failure, then wait past pauseAfterMs from that failure.
+  await vi.waitFor(() => expect(engine.saves ?? 0).toBeGreaterThanOrEqual(1), {
+    timeout: 2_000,
+    interval: 10,
+  });
+  const firstFailureSeenAt = Date.now();
+  await vi.waitFor(
+    () => {
+      expect(engine.saves ?? 0).toBeGreaterThanOrEqual(2);
+      expect(Date.now() - firstFailureSeenAt).toBeGreaterThanOrEqual(45);
+    },
+    { timeout: 2_000, interval: 10 },
+  );
+  // New edits are held with admission-unavailable instead of permanently pausing the note.
+  const pendingEdit = b.change("place", "Porto");
+  expect(await b.submit(pendingEdit)).toEqual({
+    result: "retry",
+    reason: "admission-unavailable",
+  });
+  expect(pauses(f)).toEqual([]);
+  expect(liveRoomPaused(f.storage as StorageContext, f.input.evidence.document)).toBe(false);
+  expect(unsaved(f)).toHaveLength(1);
+
+  // Host recovers: queued edit drains to the journal and the held edit succeeds on retry.
+  engine.answers = [];
+  await vi.waitFor(() => expect(unsaved(f)).toEqual([]), { timeout: 5_000, interval: 10 });
+  expect(savedAuthors(f)).toEqual([ana]);
+  expect(pauses(f)).toEqual([]);
+  expect((await b.submit(pendingEdit)).result).toBe("success");
+});
+
+it("still pauses immediately on terminal host errors such as a diverged store", async () => {
+  const f = note();
+  const engine: Engine = {};
+  const room = rooms(f, { saveEveryMs: 10, pauseAfterMs: 60_000 }, engine);
+  const a = editor(f, room, ana);
+  await a.open();
+  engine.endFeed?.();
+  engine.terminalHost = true;
+  expect((await a.submit(a.change("title", "Lisbon"))).result).toBe("success");
+  await vi.waitFor(() => expect(pauses(f)).toHaveLength(1), { timeout: 2_000, interval: 10 });
+  expect(pauses(f)[0]).toMatchObject({ cause: "failing", refusal: null, named: [ana] });
+  expect(unsaved(f)).toEqual([]);
+});
+
+it("keeps leftover edits durable across transient reopen failures and drains once the host returns", async () => {
+  const f = note();
+  const first = rooms(f, {}, { answers: ["retry", "retry"] });
+  const a = editor(f, first, ana);
+  await a.open();
+  expect((await a.submit(a.change("title", "Lisbon"))).result).toBe("success");
+  await first.close();
+  expect(unsaved(f)).toHaveLength(1);
+
+  const engine: Engine = { unopened: true };
+  const second = rooms(f, { saveEveryMs: 10, pauseAfterMs: 25 }, engine);
+  await vi.waitFor(() => expect(engine.tries ?? 0).toBeGreaterThanOrEqual(2), {
+    timeout: 2_000,
+    interval: 10,
+  });
+  expect(pauses(f)).toEqual([]);
+  expect(unsaved(f)).toHaveLength(1);
+
+  engine.unopened = false;
+  await vi.waitFor(() => expect(unsaved(f)).toEqual([]), { timeout: 5_000, interval: 10 });
+  expect(savedAuthors(f)).toEqual([ana]);
+  expect(pauses(f)).toEqual([]);
+  await second.close();
+});
+
+it("auto-resumes a legacy failing pause once its recovery copy is recorded written", async () => {
+  const f = note();
+  const storage = f.storage as StorageContext;
+  const copy = new Uint8Array([9, 8, 7, 6]);
+  const pauseId = pauseLiveRoom(storage, {
+    document: f.input.evidence.document,
+    cause: "failing",
+    refusal: null,
+    named: [ana],
+    copy,
+    pausedAtMs: 1,
+  });
+  expect(liveRoomPaused(storage, f.input.evidence.document)).toBe(true);
+  const respond = createLiveRoomPauseRoutes(f.storage);
+  const res = await respond(
+    new Request("https://relay.invalid/", {
+      method: "POST",
+      body: JSON.stringify({ sha256: hash(copy) }),
+    }),
+    { route: "live-pauses", workspaceId: "workspace", pauseId, action: "copy-written" },
+    "owner",
+  );
+  expect(res.status).toBe(200);
+  expect(liveRoomPaused(storage, f.input.evidence.document)).toBe(false);
+  expect(pauses(f)).toEqual([]);
 });

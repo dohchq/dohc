@@ -9,6 +9,7 @@ const documentKey = (document: Document) =>
 export class LiveEditors {
   readonly #connections = new Map<string, number>();
   readonly #lastDisconnectedAt = new Map<string, number>();
+  readonly #drainingWorkspaces = new Map<string, number>();
   readonly #listeners = new Set<(document: Document) => void>();
 
   /** Counts one connection until the returned release runs. Each change notifies listeners. */
@@ -51,6 +52,23 @@ export class LiveEditors {
 
   forgetLastDisconnected(document: Document): void {
     this.#lastDisconnectedAt.delete(documentKey(document));
+  }
+
+  /** Blocks new live admissions and edits for `workspaceId` while a workspace-wide drain runs. */
+  beginWorkspaceDrain(workspaceId: string): () => void {
+    this.#drainingWorkspaces.set(workspaceId, (this.#drainingWorkspaces.get(workspaceId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const remaining = (this.#drainingWorkspaces.get(workspaceId) ?? 1) - 1;
+      if (remaining > 0) this.#drainingWorkspaces.set(workspaceId, remaining);
+      else this.#drainingWorkspaces.delete(workspaceId);
+    };
+  }
+
+  isWorkspaceDraining(workspaceId: string): boolean {
+    return (this.#drainingWorkspaces.get(workspaceId) ?? 0) > 0;
   }
 
   subscribe(listener: (document: Document) => void): () => void {

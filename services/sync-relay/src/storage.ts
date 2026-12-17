@@ -67,6 +67,7 @@ import type {
   WorkspaceBootstrap,
   VerifyWorkspaceIdentityResult,
   ClaimWorkspaceIdentityResult,
+  InspectWorkspaceIdentityRotationResult,
   RotateWorkspaceIdentityResult,
   PutBlobResult,
   CollectUnreferencedBlobsResult,
@@ -261,6 +262,7 @@ export {
   type ClaimWorkspaceIdentityResult,
   type VerifyWorkspaceIdentityResult,
   type EnforceWorkspaceIdentityResult,
+  type InspectWorkspaceIdentityRotationResult,
   type RotateWorkspaceIdentityResult,
   type AppendLogBatchGuardContext,
   type SyncRelayStorage,
@@ -996,17 +998,40 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return workspacesStorage.claimWorkspaceIdentity(this, input);
   }
 
+  inspectWorkspaceIdentityRotation(input: {
+    workspaceId: string;
+    ownerUserId: string;
+    replicationEpoch: string;
+    streamIdentity: string;
+  }): InspectWorkspaceIdentityRotationResult {
+    return workspacesStorage.inspectWorkspaceIdentityRotation(
+      this,
+      input,
+      liveEditors(this).liveObjects(input.workspaceId),
+    );
+  }
+
   rotateWorkspaceIdentity(input: {
     workspaceId: string;
     ownerUserId: string;
     replicationEpoch: string;
     streamIdentity: string;
     rotatedAtMs: number;
+    expectedPreviousIdentity?: WorkspaceSyncIdentity | null;
+    expectedMaxRelaySeq?: number;
   }): RotateWorkspaceIdentityResult {
     return workspacesStorage.rotateWorkspaceIdentity(
       this,
       input,
       liveEditors(this).liveObjects(input.workspaceId),
+    );
+  }
+
+  listWorkspaceLiveEnrollmentsForDrain(
+    workspaceId: string,
+  ): readonly serviceHostEnrollmentStorage.ServiceHostEnrollment[] {
+    return this.readTx(() =>
+      serviceHostEnrollmentStorage.listWorkspaceLiveEnrollmentsForDrain(this, workspaceId),
     );
   }
 

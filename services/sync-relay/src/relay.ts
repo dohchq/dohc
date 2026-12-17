@@ -47,7 +47,12 @@ import { liveNoteStanding, normalizeLinkRefusal, opaqueLinkRefusal } from "./lin
 import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import { createLiveConnectionAdmission } from "./liveConnectionAdmission";
 import { createLiveMembershipRegistry } from "./liveMembership";
-import { createLiveRooms, LiveRoomBindingEndedError, type LiveRooms } from "./liveRoom";
+import {
+  createLiveRooms,
+  LiveRoomBindingEndedError,
+  LiveRoomTerminalHostError,
+  type LiveRooms,
+} from "./liveRoom";
 import { createLiveTickets } from "./liveTickets";
 import { createNamedDesktopLive } from "./namedDesktopLive";
 import type { NamedLiveBrowserHttpLimits } from "./namedLiveBrowserHttp";
@@ -356,6 +361,26 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
               ownerLive?.stopPhoneWorkspace(userId, workspaceId);
               phoneLive?.stopPhoneWorkspace(userId, workspaceId);
               phoneMemberSessions?.stopPhoneWorkspace(userId, workspaceId);
+            },
+          }
+        : undefined,
+    liveSockets: () =>
+      ownerLive ||
+      namedLive ||
+      linkLive ||
+      personalLive ||
+      desktopLive ||
+      phoneLive ||
+      phoneMemberSessions
+        ? {
+            stopWorkspace: (workspaceId) => {
+              ownerLive?.stopWorkspace(workspaceId);
+              namedLive?.stopWorkspace(workspaceId);
+              linkLive?.stopWorkspace(workspaceId);
+              personalLive?.stopWorkspace(workspaceId);
+              desktopLive?.stopWorkspace(workspaceId);
+              phoneLive?.stopWorkspace(workspaceId);
+              phoneMemberSessions?.stopWorkspace(workspaceId);
             },
           }
         : undefined,
@@ -745,7 +770,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       // A room saves as the workspace's owner, whoever is connected.
       async openSaver(document, signal) {
         const ownerUserId = storage.workspaces.owner(document.workspaceId);
-        if (!ownerUserId) throw new Error("The workspace has no owner.");
+        if (!ownerUserId) throw new LiveRoomTerminalHostError("The workspace has no owner.");
         const current = storage.resolveCurrentLiveDocumentBinding({
           document,
           actor: { kind: "owner", userId: ownerUserId },
@@ -754,7 +779,16 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
         if (current.kind !== "current")
           throw current.reason === "stale-document"
             ? new LiveRoomBindingEndedError()
-            : new Error("The owner's binding is not current.");
+            : current.reason === "host-unavailable"
+              ? new Error("The live host is unavailable.")
+              : new LiveRoomTerminalHostError("The owner's binding is not current.");
+        const identity = storage.getWorkspaceIdentity(document.workspaceId);
+        if (
+          selfHost &&
+          identity &&
+          selfHost.diverged({ workspaceId: document.workspaceId, ...identity })
+        )
+          throw new LiveRoomTerminalHostError("The live editing copy diverged from the relay.");
         return captureOwnerLiveFrameHost({
           authenticatedUserId: ownerUserId,
           storage,

@@ -4,6 +4,7 @@ import type { ShareLabelReader, ShareSelector } from "../shareFilter";
 import type { LiveAuthorSnapshot } from "@dohc/live-session-contract/live-authorship";
 import type { ServiceActivationAccess } from "./serviceActivationAccess";
 import type { ServiceActivationStore } from "./serviceActivation";
+import type { ServiceHostEnrollment } from "./serviceHostEnrollment";
 import type { LiveCommittedDeliveryStore } from "./liveCommittedDelivery";
 import type { LiveJournalHistoryAuthority } from "./liveJournalHistory";
 import type { Workspaces } from "./workspaces";
@@ -573,7 +574,19 @@ export type RotateWorkspaceIdentityResult =
   | "not-owner"
   | "unchanged"
   | "epoch-superseded"
-  | "live-notes";
+  | "live-notes"
+  | "edits-pending";
+
+export type InspectWorkspaceIdentityRotationResult =
+  | "not-owner"
+  | "unchanged"
+  | "epoch-superseded"
+  | "paused-copies"
+  | {
+      readonly status: "ready" | "live-notes";
+      readonly identity: WorkspaceSyncIdentity | null;
+      readonly maxRelaySeq: number;
+    };
 
 export interface AppendLogBatchGuardContext {
   enforceWorkspaceIdentity(identity: WorkspaceSyncIdentity | null): EnforceWorkspaceIdentityResult;
@@ -1488,13 +1501,22 @@ export interface SyncRelayStorage {
     replicationEpoch: string;
     streamIdentity: string;
   }): ClaimWorkspaceIdentityResult;
+  inspectWorkspaceIdentityRotation(input: {
+    workspaceId: string;
+    ownerUserId: string;
+    replicationEpoch: string;
+    streamIdentity: string;
+  }): InspectWorkspaceIdentityRotationResult;
   rotateWorkspaceIdentity(input: {
     workspaceId: string;
     ownerUserId: string;
     replicationEpoch: string;
     streamIdentity: string;
     rotatedAtMs: number;
+    expectedPreviousIdentity?: WorkspaceSyncIdentity | null;
+    expectedMaxRelaySeq?: number;
   }): RotateWorkspaceIdentityResult;
+  listWorkspaceLiveEnrollmentsForDrain(workspaceId: string): readonly ServiceHostEnrollment[];
   putBlob(input: {
     workspaceId: string;
     sha256: string;

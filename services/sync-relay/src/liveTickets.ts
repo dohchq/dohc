@@ -15,6 +15,7 @@ import {
 } from "./liveTicketInputs.js";
 import { hashLiveTicketToken, mintLiveTicketToken } from "./liveTicketSecurity.js";
 import { LiveTicketFailure } from "./liveOpenRefusalLog";
+import { liveEditors } from "./liveEditors.js";
 
 export interface LiveTicketOptions {
   readonly storage: Pick<
@@ -82,6 +83,8 @@ export function createLiveTickets(options: LiveTicketOptions) {
       }
       try {
         signal?.throwIfAborted();
+        if (liveEditors(storage as SyncRelayStorage).isWorkspaceDraining(scope.workspaceId))
+          return null;
         const before = storage.resolveLiveObjectHostBinding(scope, objectId);
         // A live host that changed or went away while this ran, as when it reconnects, is a
         // failure to ask again after, not a refusal. The link route answers the same before minting.
@@ -134,6 +137,8 @@ export function createLiveTickets(options: LiveTicketOptions) {
         return null;
       }
       try {
+        if (liveEditors(storage as SyncRelayStorage).isWorkspaceDraining(scope.workspaceId))
+          return null;
         const tokenHash = hashLiveTicketToken(token as string, key);
         const target = storage.readLiveTicketTarget({ tokenHash, scope, audience });
         if (target === null) return null;

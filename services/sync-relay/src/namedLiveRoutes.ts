@@ -565,6 +565,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
             throw relayError("link_read_rate_limited");
           if (!options.supported()) return refusal();
           const context = personalLiveContext(authority, workspaceId as string);
+          if (editors.isWorkspaceDraining(context.workspaceId)) return refusal();
           const block = sessionHostBlocked?.({
             workspaceId: workspaceId as string,
             objectId: objectId as string,
@@ -595,6 +596,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         check();
         if (!context || context.kind !== kind) return refusal();
         vouched = true;
+        if (editors.isWorkspaceDraining(context.workspaceId)) return refusal();
         const document = { workspaceId: context.workspaceId, objectId: objectId as string };
         const blocked = () => sessionHostBlocked?.(document);
         if (context.kind === "link") {
@@ -1063,7 +1065,10 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         );
         // Counted before capture, so the host cannot unload the document while this connection opens.
         releaseEditor = editors.acquire(document);
-        if (isObjectMutationFenced(storage, document.workspaceId, document.objectId))
+        if (
+          isObjectMutationFenced(storage, document.workspaceId, document.objectId) ||
+          editors.isWorkspaceDraining(document.workspaceId)
+        )
           throw new Error();
         const native = await captureNative(current.binding, signal);
         signal.throwIfAborted();
@@ -1170,7 +1175,10 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           context.workspaceId,
         );
         releaseEditor = editors.acquire(ticket.binding);
-        if (isObjectMutationFenced(storage, ticket.binding.workspaceId, ticket.binding.objectId)) {
+        if (
+          isObjectMutationFenced(storage, ticket.binding.workspaceId, ticket.binding.objectId) ||
+          editors.isWorkspaceDraining(ticket.binding.workspaceId)
+        ) {
           stop();
           return;
         }
@@ -1329,7 +1337,10 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         }
         reserve(reservations, reservations[1]![0], context.workspaceId, context.shareId);
         releaseEditor = editors.acquire(ticket.binding);
-        if (isObjectMutationFenced(storage, ticket.binding.workspaceId, ticket.binding.objectId)) {
+        if (
+          isObjectMutationFenced(storage, ticket.binding.workspaceId, ticket.binding.objectId) ||
+          editors.isWorkspaceDraining(ticket.binding.workspaceId)
+        ) {
           stop();
           return;
         }
@@ -1580,6 +1591,9 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           scope.session?.clientKind === "phone"
         )
           stop();
+    },
+    stopWorkspace(workspaceId: string) {
+      for (const [stop, scope] of connectionScopes) if (scope.workspaceId === workspaceId) stop();
     },
     close() {
       if (closed) return;

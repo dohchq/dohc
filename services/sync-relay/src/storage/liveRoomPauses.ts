@@ -225,9 +225,23 @@ export function liveRoomPauseCopy(
   return row ? new Uint8Array(row.copy_bytes as Uint8Array) : undefined;
 }
 
+export function workspaceHasUnwrittenLivePause(
+  storage: StorageContext,
+  workspaceId: string,
+): boolean {
+  return (
+    storage.db
+      .prepare(
+        `SELECT 1 FROM ${LIVE_ROOM_PAUSES} WHERE workspace_id=? AND main_version_id='main' AND copy_bytes IS NOT NULL LIMIT 1`,
+      )
+      .get(workspaceId) !== undefined
+  );
+}
+
 /**
  * Records that the owner's desktop wrote the copy next to the note, which deletes the server's
- * copy. Only the copy's own digest does, so a stale or wrong write deletes nothing.
+ * copy. Only the copy's own digest does, so a stale or wrong write deletes nothing. A legacy
+ * `failing` pause has no refused edit to hold back, so writing its copy resumes the note at once.
  */
 export function recordLiveRoomCopyWritten(
   storage: StorageContext,
@@ -238,11 +252,17 @@ export function recordLiveRoomCopyWritten(
   return storage.tx(() => {
     const row = storage.db
       .prepare(
-        `SELECT copy_sha256,named_json,copy_bytes IS NULL AS written FROM ${LIVE_ROOM_PAUSES} WHERE workspace_id=? AND pause_id=?`,
+        `SELECT cause,copy_sha256,named_json,copy_bytes IS NULL AS written FROM ${LIVE_ROOM_PAUSES} WHERE workspace_id=? AND pause_id=?`,
       )
       .get(workspaceId, pauseId);
     if (!row) return "none";
     if (String(row.copy_sha256) !== copySha256) return "mismatch";
+    if (String(row.cause) === "failing") {
+      storage.db
+        .prepare(`DELETE FROM ${LIVE_ROOM_PAUSES} WHERE workspace_id=? AND pause_id=?`)
+        .run(workspaceId, pauseId);
+      return "recorded";
+    }
     if (!Number(row.written))
       storage.db
         .prepare(

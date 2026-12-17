@@ -40,7 +40,76 @@ import {
 } from "./storage/serviceKeptEdits";
 import { ServiceActivationDamaged } from "./storage/serviceActivation";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
-import { retireIdleLiveNote } from "./accountFileWrites";
+import { liveEditors } from "./liveEditors";
+import { retireIdleLiveNote, type AccountFileWriteLiveHost } from "./accountFileWrites";
+
+/**
+ * Stops a live-hosted note through the real Stop sequence: saves live-room edits first, waits for
+ * the running host to prepare retirement (passing `prepared` into `setServiceHostEnrollmentEnabled`),
+ * and schedules reconciliation so the host detaches the retired note.
+ */
+export async function stopAndRetireLiveNote(
+  deps: {
+    storage: Pick<
+      SyncRelayStorage,
+      "workspaces" | "readServiceHostEnrollment" | "setServiceHostEnrollmentEnabled"
+    >;
+    host: Pick<AccountFileWriteLiveHost, "stop" | "reconcile">;
+    rooms?: Pick<LiveRooms, "saveFirst">;
+  },
+  input: {
+    workspaceId: string;
+    path: string;
+    ownerUserId: string;
+    retire: boolean;
+    objectId?: string;
+    restoreFenceGeneration?: number;
+    nowMs?: () => number;
+    guard: () => void;
+    signal: AbortSignal;
+  },
+): Promise<ServiceHostEnrollment | "waiting" | null> {
+  const { storage, host, rooms } = deps;
+  const { workspaceId, path, ownerUserId, retire, restoreFenceGeneration, guard, signal } = input;
+  const fence = (prepared?: ServiceHostRetirementPreparation) =>
+    storage.setServiceHostEnrollmentEnabled({
+      workspaceId,
+      path,
+      ownerUserId,
+      enabled: false,
+      ...(retire
+        ? {
+            retire: true,
+            ...(input.objectId === undefined ? {} : { objectId: input.objectId }),
+            ...(restoreFenceGeneration === undefined ? {} : { restoreFenceGeneration }),
+            ...(prepared ? { prepared } : {}),
+          }
+        : {}),
+      nowMs: (input.nowMs ?? Date.now)(),
+      guard,
+    });
+  // Stop waits for the host to deliver the document's edits and block new ones.
+  const objectId =
+    !retire || !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)
+      ? undefined
+      : (input.objectId ?? storage.readServiceHostEnrollment(workspaceId, path)?.objectId);
+  const stop = () =>
+    objectId === undefined ? fence() : host.stop({ workspaceId, objectId }, fence, signal);
+  // Stop ends the note's live room, so every edit it took is saved first.
+  const activeRooms = objectId === undefined ? undefined : rooms;
+  const row = activeRooms
+    ? await activeRooms
+        .saveFirst({ workspaceId, objectId: objectId! }, stop, signal, {
+          whileHosted: true,
+        })
+        .catch((error: unknown) => {
+          if (error instanceof LiveRoomUnsavedError) return "waiting" as const;
+          throw error;
+        })
+    : await stop();
+  if (row && row !== "waiting") host.reconcile();
+  return row;
+}
 
 export function serviceHostSharePaths(
   storage: SyncRelayStorage,
@@ -852,51 +921,24 @@ export function createServiceHostEnrollmentRoutes(options: {
               input.retire !== true))
         )
           throw badRequest("A document path and optional retirement are required.");
-        const fence = (prepared?: ServiceHostRetirementPreparation) =>
-          storage.setServiceHostEnrollmentEnabled({
+        const row = await stopAndRetireLiveNote(
+          { storage, host, rooms: options.rooms?.() },
+          {
             workspaceId,
             path: input.path as string,
             ownerUserId: actor.userId,
-            enabled: false,
-            ...(input.retire === true
-              ? {
-                  retire: true,
-                  ...(input.objectId === undefined ? {} : { objectId: input.objectId as string }),
-                  ...(input.restoreFenceGeneration === undefined
-                    ? {}
-                    : { restoreFenceGeneration: Number(input.restoreFenceGeneration) }),
-                  ...(prepared ? { prepared } : {}),
-                }
-              : {}),
-            nowMs: Date.now(),
+            retire: input.retire === true,
+            ...(input.objectId === undefined ? {} : { objectId: input.objectId as string }),
+            ...(input.restoreFenceGeneration === undefined
+              ? {}
+              : { restoreFenceGeneration: Number(input.restoreFenceGeneration) }),
             guard,
-          });
-        // Stop waits for the host to deliver the document's edits and block new ones.
-        const objectId =
-          input.retire !== true || !storage.workspaces.isOwnedBy(workspaceId, actor.userId)
-            ? undefined
-            : ((input.objectId as string | undefined) ??
-              storage.readServiceHostEnrollment(workspaceId, input.path)?.objectId);
-        const stop = () =>
-          objectId === undefined
-            ? fence()
-            : host.stop({ workspaceId, objectId }, fence, request.signal);
-        // Stop ends the note's live room, so every edit it took is saved first.
-        const rooms = objectId === undefined ? undefined : options.rooms?.();
-        const row = rooms
-          ? await rooms
-              .saveFirst({ workspaceId, objectId: objectId! }, stop, request.signal, {
-                whileHosted: true,
-              })
-              .catch((error: unknown) => {
-                if (error instanceof LiveRoomUnsavedError) return "waiting" as const;
-                throw error;
-              })
-          : await stop();
+            signal: request.signal,
+          },
+        );
         if (row === "waiting") throw relayError("edits-pending");
         if (!row) throw notFound();
         // `changed` says whether this request retired the document, as its transaction found the row.
-        host.reconcile();
         return response({
           ok: true,
           ...answered(
@@ -926,6 +968,7 @@ export function createServiceHostEnrollmentRoutes(options: {
         (input.open !== undefined && input.path === undefined)
       )
         throw badRequest("An owned share or retained document is required.");
+      if (liveEditors(storage).isWorkspaceDraining(workspaceId)) throw relayError("edits-pending");
       if (input.path === undefined) {
         const shareId = parseShareId(input.shareId as string);
         const paths = serviceHostSharePaths(storage, {
