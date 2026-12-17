@@ -81,7 +81,7 @@ import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "../WorkspaceOpenFailure";
 import { ShellNoticeClear } from "../shell/useShellError";
-import { addNoticeIdentity, sourceName, useCanvasReport } from "./canvasReport";
+import { addNoticeIdentity, sourceName, useCanvasReport, widgetHeading } from "./canvasReport";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -1825,9 +1825,12 @@ function Desk({
                 const name =
                   source.kind === "file"
                     ? fileDisplayName(source.path)
-                    : ((source.kind !== "browser" || running.some((v) => v.key === keyOf(p))) &&
-                        names[keyOf(p)]) ||
-                      sourceName(source);
+                    : widgetHeading(
+                        source,
+                        source.kind !== "browser" || running.some((v) => v.key === keyOf(p))
+                          ? names[keyOf(p)]
+                          : undefined,
+                      );
                 return (
                   <span className="cv-heading">
                     {source.kind === "file" ? (
