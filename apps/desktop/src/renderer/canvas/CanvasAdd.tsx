@@ -32,6 +32,7 @@ import { boardGroup } from "../transactionalCollectionModel";
 import { ipcErrorMessage } from "../ipcError";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
+import { foldCase } from "../workbench/quick-open-rank";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -347,7 +348,7 @@ export function CanvasAdd({
     () => new Set(ctx.files.filter((f) => f.path.endsWith("/cover.png")).map((f) => f.path)),
     [ctx.files],
   );
-  const needle = filter.trim().toLowerCase();
+  const needle = foldCase(filter.trim());
   useLayoutEffect(() => {
     if (results.current) results.current.scrollTop = 0;
   }, [needle]);
@@ -377,7 +378,7 @@ export function CanvasAdd({
     const matches = (path: string, label: string) =>
       (!browsing ||
         (needle ? !folder || path.startsWith(`${folder}/`) : dirnameOf(path) === folder)) &&
-      (!needle || `${label} ${path}`.toLowerCase().includes(needle));
+      (!needle || foldCase(`${label} ${path}`).includes(needle));
     if (spotlight && onOpenCanvas) {
       for (const [path, title] of ctx.canvasTitles ?? []) {
         if (!hidden(path) && matches(path, title))

@@ -6,6 +6,7 @@ import { ipcErrorMessage } from "../ipcError";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { foldCase } from "../workbench/quick-open-rank";
 import { CanvasFileIcon } from "./CanvasArtwork";
 
 export function CanvasHomeFilesModal(props: {
@@ -37,10 +38,10 @@ export function CanvasHomeFilesModal(props: {
   }, []);
 
   const visibleFiles = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = foldCase(query.trim());
     return liveFiles
       .filter((entry) => entry.kind === "file" && !entry.path.endsWith("/canvas.dohc.json"))
-      .filter((entry) => !needle || entry.path.toLowerCase().includes(needle))
+      .filter((entry) => !needle || foldCase(entry.path).includes(needle))
       .sort((a, b) => a.path.localeCompare(b.path));
   }, [liveFiles, query]);
 
