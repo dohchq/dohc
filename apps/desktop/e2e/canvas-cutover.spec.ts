@@ -114,7 +114,13 @@ test("@canvas-cutover-home Settings returns to the selected row when a section c
     await createCanvas(page);
     await button("Workspace menu").click();
     await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
-    for (const name of ["Agents", "Published apps", "Earlier chats", "Sync and sharing"]) {
+    for (const name of [
+      "Agents",
+      "Published apps",
+      "Earlier chats",
+      "Sync and sharing",
+      "Privacy",
+    ]) {
       const row = button(name);
       await row.click();
       await expect(dialog).toHaveAccessibleName(name);
@@ -126,7 +132,14 @@ test("@canvas-cutover-home Settings returns to the selected row when a section c
         await dialog.getByRole("button", { name: "Close", exact: true }).click();
       } else if (name === "Published apps") await page.keyboard.press("Escape");
       else if (name === "Earlier chats") await page.mouse.click(8, 80);
-      else await button("Back to Settings").click();
+      else {
+        if (name === "Privacy") {
+          await expect(dialog.getByRole("heading", { name: "Reports" })).toBeVisible();
+          await expect(dialog.getByRole("heading", { name: "Usage record" })).toBeVisible();
+        }
+        await expect(button("Back to Settings")).toBeVisible({ timeout: 3000 });
+        await button("Back to Settings").click();
+      }
       await expect(dialog).toHaveAccessibleName("Settings", { timeout: 3000 });
       await expect(row).toBeFocused();
     }
