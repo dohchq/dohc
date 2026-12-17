@@ -557,6 +557,8 @@ function Desk({
   const deliveryRetryRef = useRef<(() => Promise<void>) | null>(null);
   const [syncedPublishRoot, setSyncedPublishRoot] = useState<string | null>(null);
   const [file, setFile] = useState("");
+  // The unavailable widget the Library is choosing a new source for.
+  const [relink, setRelink] = useState<{ canvas: string; card: string } | null>(null);
   const [earlierTarget, setEarlierTarget] = useState<{
     source?: string;
     thread?: string;
@@ -807,6 +809,7 @@ function Desk({
     setFilter("");
     setFile("");
     setEarlierTarget(null);
+    setRelink(null);
   }
   function openFolder(next: WorkspaceSummary | null) {
     if (!next || !live.current) return;
@@ -1294,6 +1297,25 @@ function Desk({
   const ctx = current && context(current);
   const path = ctx && inkPath(ctx.folder);
   const hasInk = !!path && files.some((f) => f.kind === "file" && f.path === path);
+  // Points an unavailable widget at the source chosen in its place, such as
+  // a file renamed or moved outside dohc. The widget keeps its spot and view.
+  async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {
+    let reference: string;
+    try {
+      reference = await referenceFor(workspaceId, chosen);
+    } catch (cause) {
+      report("Couldn’t point the widget at " + shortName(chosen) + ".", cause, () =>
+        pointWidgetAt(target, chosen),
+      );
+      return;
+    }
+    if (!live.current) return;
+    sources.current.set(reference, chosen);
+    edit(target.canvas, (now) => ({
+      ...now,
+      cards: now.cards.map((card) => (card.id === target.card ? { ...card, reference } : card)),
+    }));
+  }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
   function settingsTitle() {
@@ -1710,10 +1732,20 @@ function Desk({
                           <LockKeyhole />
                           <p>
                             This item is unavailable. Check its location and access, then try again.
-                            Removing this widget leaves the source in place.
+                            If it was renamed or moved, choose it again. Removing this widget leaves
+                            the source in place.
                           </p>
                           <button className="cv-btn" onClick={lookup.retry}>
                             Try again
+                          </button>
+                          <button
+                            className="cv-btn"
+                            onClick={() => {
+                              show("add");
+                              setRelink({ canvas, card: p.id });
+                            }}
+                          >
+                            Choose again
                           </button>
                         </>
                       )}
@@ -2101,7 +2133,17 @@ function Desk({
           )}
           {ctx && (sheet === "add" || sheet === "find" || sheet === "file") && (
             <CanvasAdd
-              ctx={ctx}
+              ctx={
+                relink
+                  ? {
+                      ...ctx,
+                      open: (chosen) => {
+                        const [one] = Array.isArray(chosen) ? chosen : [chosen];
+                        if (one) void pointWidgetAt(relink, one);
+                      },
+                    }
+                  : ctx
+              }
               close={close}
               initialSection={quick}
               search={sheet === "find"}

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Layout } from "../src/canvasLayout";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
@@ -186,6 +186,46 @@ type Bridge = Pick<
   | "getWorkspaceRegistry"
   | "workspaceMembers"
 >;
+
+test("@canvas-cutover @canvas-relink a widget whose file was renamed outside dohc points at the file chosen again", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Price list.txt", contents: "Tote bag 12\n" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    const placeFromFiles = async (name: string) => {
+      const library = page.getByRole("dialog", { name: "Add to canvas" });
+      await library.getByRole("navigation", { name: "Categories" }).getByText("Files").click();
+      await library.getByRole("button", { name: new RegExp(`^Preview ${name}`) }).click();
+      await library.getByRole("button", { name: "Add to canvas", exact: true }).click();
+      await expect(library).toBeHidden();
+    };
+    await button("Add").click();
+    await placeFromFiles("Price list.txt");
+    const card = page.locator("[data-cv-id]").filter({ hasText: "Price list" });
+    await expect(card).toHaveAttribute("data-cv-kind", "file");
+    const id = await card.getAttribute("data-cv-id");
+    const widget = page.locator(`[data-cv-id="${id}"]`);
+
+    await rename(
+      join(workspace.rootPath, "Price list.txt"),
+      join(workspace.rootPath, "Prices.txt"),
+    );
+    await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
+    await widget.getByRole("button", { name: "Choose again", exact: true }).click();
+    await placeFromFiles("Prices.txt");
+
+    await expect(widget).toHaveAttribute("data-cv-kind", "file");
+    await expect(widget).toContainText("Prices");
+    await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(1);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
 
 test("@canvas-cutover-home Settings returns to the selected row when a section closes", async () => {
   const workspace = await createTempWorkspace();
