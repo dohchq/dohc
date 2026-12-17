@@ -399,6 +399,9 @@ describe("App", () => {
         return fallback(input, init);
       }),
     );
+    // A press takes the shown state only within SHOWN_STATE_FRESH_MS of its fetch. Holding the clock keeps the
+    // press "right after" however long a busy machine takes to render; timers still run.
+    vi.useFakeTimers({ toFake: ["Date"] });
     await renderApp();
     await settle(() => container.querySelector("article.markdown") !== null);
     // The page asks for the note's state once while it shows it, and a press right after takes that answer.

@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { LINKS_DECLARATIONS } from "@dohc/workspace-contracts/links-declarations";
 
@@ -14,6 +14,15 @@ function changeLinksResolve(change: (declaration: LinksResolve) => object) {
     };
   });
 }
+
+// Each test imports the command tables fresh. The first import transforms the
+// CLI's whole module graph, about 4 s on an idle Windows machine and past the
+// 5 s test limit on a busy one; later imports reuse it and take well under 1 s.
+// Paying that transform here keeps it out of the first test's limit.
+beforeAll(async () => {
+  await import("./args");
+  await import("./protocol");
+}, 60_000);
 
 afterEach(() => {
   vi.doUnmock("@dohc/workspace-contracts/links-declarations");

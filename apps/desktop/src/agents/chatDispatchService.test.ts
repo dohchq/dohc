@@ -1518,7 +1518,11 @@ describe("chatDispatchService", () => {
         expect(fixture.failRunRequests).toBe(7);
         expect(fixture.spawnCalls).toHaveLength(1);
       },
-      { interval: 0 },
+      // The second run starts through real engine work after the backoff. On a
+      // busy machine that took longer than vitest's 1 s default, which applies
+      // here because the clock is fake. Interval 0 keeps the fake clock still,
+      // so the suite's usual 10 s wait moves no fake time.
+      { interval: 0, timeout: 10_000 },
     );
     expect(await fixture.dispatch.getRunRecord(claim.run.runId)).toMatchObject({
       failureReason: expect.stringContaining("runner failed to start"),
