@@ -1311,10 +1311,27 @@ function Desk({
     }
     if (!live.current) return;
     sources.current.set(reference, chosen);
+    let before: z.infer<typeof Layout>["cards"][number] | undefined;
     edit(target.canvas, (now) => ({
       ...now,
-      cards: now.cards.map((card) => (card.id === target.card ? { ...card, reference } : card)),
+      cards: now.cards.map((card) => {
+        if (card.id !== target.card) return card;
+        before = card;
+        const { view: _view, ...rest } = card;
+        const view = chosen.kind === "table" ? (chosen.view ?? card.view) : undefined;
+        return { ...rest, reference, ...(view ? { view } : {}) };
+      }),
     }));
+    if (!before) return;
+    const previous = before;
+    notice("Changed the widget to " + shortName(chosen) + ".", () =>
+      edit(target.canvas, (now) => ({
+        ...now,
+        cards: now.cards.map((card) =>
+          card.id === previous.id && card.reference === reference ? previous : card,
+        ),
+      })),
+    );
   }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
@@ -2137,19 +2154,24 @@ function Desk({
                 relink
                   ? {
                       ...ctx,
-                      open: (chosen) => {
-                        const [one] = Array.isArray(chosen) ? chosen : [chosen];
+                      // The first source chosen replaces the widget. Any more,
+                      // such as other files copied from the device, are placed.
+                      open: (chosen, at, intent) => {
+                        const [one, ...rest] = Array.isArray(chosen) ? chosen : [chosen];
+                        close();
                         if (one) void pointWidgetAt(relink, one);
+                        if (rest.length) void ctx.open(rest, at, intent);
                       },
                     }
                   : ctx
               }
+              noRoom={!!relink}
               close={close}
               initialSection={quick}
               search={sheet === "find"}
               deletedFolders={deletedFolders}
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
-              onBrowseFiles={browseFiles}
+              {...(relink ? {} : { onBrowseFiles: browseFiles })}
               filePath={file || undefined}
               preview={(path) => (
                 <CanvasFile ctx={ctx} path={path} revision={changedFiles[path] ?? 0} />

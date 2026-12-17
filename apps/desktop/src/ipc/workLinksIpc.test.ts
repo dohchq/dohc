@@ -111,3 +111,33 @@ it("returns no work without an active version and refuses a switch during the lo
   active.mockResolvedValueOnce(version);
   await expect(resolve(ref)).rejects.toThrow(/workspace version changed/);
 });
+
+it("still describes every other widget when one reference fails to resolve", async () => {
+  const files = new Map<string, string>();
+  const adapter = sourceCaptureAdapter(files);
+  vi.spyOn(adapter, "getActiveVersion").mockResolvedValue(version);
+  const good = "A".repeat(43);
+  const broken = "B".repeat(43);
+  vi.spyOn(adapter, "resolveWorkReference").mockImplementation(async ({ reference }) => {
+    if (reference === broken) throw new Error("engine could not read this object");
+    return {
+      status: "found",
+      reference,
+      state: "live",
+      registration: "registered",
+      createdAtMs: 1,
+      target: { ...app, kind: "file" },
+      path: "flyer.pdf",
+    };
+  });
+  const describe = createDescribeWorkReferencesHandler({
+    withEngineAdapter: async (_, work) => work(adapter),
+  });
+  const operation = { workspace: workspaceId, signal: new AbortController().signal };
+  const { links } = await describe({ workspaceId, references: [good, broken] }, { operation });
+  expect(links[0]).toMatchObject({ reference: good, open: { to: "file", path: "flyer.pdf" } });
+  expect(links[1]).toEqual(hidden(broken));
+  await expect(describe({ workspaceId, references: [broken] }, { operation })).rejects.toThrow(
+    "engine could not read this object",
+  );
+});

@@ -222,6 +222,10 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
     await expect(widget).toHaveAttribute("data-cv-kind", "file");
     await expect(widget).toContainText("Prices");
     await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(1);
+    const notice = page.getByTestId("workspace-shell-notice");
+    await expect(notice).toContainText("Changed the widget to Prices.txt.");
+    await notice.getByRole("button", { name: "Undo" }).click();
+    await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
