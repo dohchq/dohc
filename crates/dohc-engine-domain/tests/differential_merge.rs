@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 /// The test loopback engine in `packages/workspace-engine-client` reads the
 /// same cases, so the two merges stay in step.
-const MERGE_FIXTURE: &str = include_str!("fixtures/markdown-merge.json");
+const MERGE_FIXTURE: &str = include_str!("vectors/markdown-merge.json");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

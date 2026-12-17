@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import mergeFixture from "../../../../crates/dohc-engine-domain/tests/fixtures/markdown-merge.json";
+import mergeFixture from "../../../../crates/dohc-engine-domain/tests/vectors/markdown-merge.json";
 import { mergeMarkdown } from "./versionedLoopbackEngine";
 
 // `crates/dohc-engine-domain/tests/differential_merge.rs` runs the engine's
