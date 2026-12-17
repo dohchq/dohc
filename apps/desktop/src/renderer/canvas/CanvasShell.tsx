@@ -125,7 +125,7 @@ import {
   workReferences,
   type CanvasRecord,
 } from "./canvasStore";
-import { browserCardSource, type Card } from "../../canvasLayout";
+import { browserCardSource, type Card, type WorkCard } from "../../canvasLayout";
 import type { CanvasContext, Camera, Placement, Point, Source } from "./types";
 import {
   appKey,
@@ -1313,17 +1313,16 @@ function Desk({
     }
     if (!live.current) return;
     sources.current.set(reference, chosen);
-    type Card = z.infer<typeof Layout>["cards"][number];
     // The source and view a widget shows. Its place and size stay as they are.
-    const pointed = (card: Card, shown: Pick<Card, "reference" | "view">): Card => {
+    const pointed = (card: WorkCard, shown: Pick<WorkCard, "reference" | "view">): WorkCard => {
       const { view: _view, ...rest } = card;
       return { ...rest, reference: shown.reference, ...(shown.view ? { view: shown.view } : {}) };
     };
-    let before: Card | undefined;
+    let before: WorkCard | undefined;
     edit(target.canvas, (now) => ({
       ...now,
       cards: now.cards.map((card) => {
-        if (card.id !== target.card) return card;
+        if (card.id !== target.card || !isWorkCard(card)) return card;
         before = card;
         return pointed(card, {
           reference,
@@ -1337,7 +1336,9 @@ function Desk({
       edit(target.canvas, (now) => ({
         ...now,
         cards: now.cards.map((card) =>
-          card.id === previous.id && card.reference === reference ? pointed(card, previous) : card,
+          card.id === previous.id && isWorkCard(card) && card.reference === reference
+            ? pointed(card, previous)
+            : card,
         ),
       }));
     // Undo would close an app the person may have started using, without
