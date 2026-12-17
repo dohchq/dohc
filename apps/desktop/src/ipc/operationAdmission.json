@@ -13,6 +13,7 @@
   "desktop:set-app-pinned": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "app.pin.set" },
   "desktop:publish-intake": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "app.intake.publish" },
   "desktop:app-view": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "app.view" },
+  "desktop:browser-view": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "browser.view" },
   "desktop:set-app-work-summary": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "app.work.summary.set" },
   "desktop:app-preview": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "app.preview" },
   "desktop:visual-preview": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "visual.preview" },

@@ -16,6 +16,7 @@ import type {
 } from "./ipc/bridgeContract";
 import {
   AppViewEvent,
+  BrowserViewEvent,
   DesktopUserSettingsResult,
   AgentColorChangedEvent,
   ShareDirectWritesPushedEvent,
@@ -183,6 +184,7 @@ const bridge: DohcDesktopBridge = {
       await ipcRenderer.invoke(CHANNELS.publishOwnerApp, OwnerAppPublicationRequest.parse(payload)),
     ),
   onAppViewEvent: (listener) => onEvent(CHANNELS.appViewEvent, AppViewEvent, listener),
+  onBrowserViewEvent: (listener) => onEvent(CHANNELS.browserViewEvent, BrowserViewEvent, listener),
   ownerAppResponses: async (payload: OwnerAppResponsesRequest) =>
     OwnerAppResponsesResult.parse(
       await ipcRenderer.invoke(CHANNELS.ownerAppResponses, OwnerAppResponsesRequest.parse(payload)),

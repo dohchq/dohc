@@ -4076,22 +4076,39 @@ const appNoticeLine = (max: number) =>
     .max(max)
     .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u)
     .refine((value) => value.trim() !== "");
-export const AppViewEvent = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("canvas-input"),
+const CanvasInputEvent = z.strictObject({
+  kind: z.literal("canvas-input"),
+  viewId: AppViewId,
+  placementId: AppViewId,
+  phase: z.enum(["focus", "heading", "start", "move", "end", "cancel", "zoom"]),
+  x: z.number(),
+  y: z.number(),
+  delta: z.number(),
+});
+const DownloadBlockedEvent = z
+  .object({ viewId: AppViewId, kind: z.literal("download-blocked"), filename: z.string() })
+  .strict();
+const ExternalLinkEvent = z
+  .object({ viewId: AppViewId, kind: z.literal("external-link"), url: z.string() })
+  .strict();
+const ViewShortcutEvent = z
+  .object({
     viewId: AppViewId,
-    placementId: AppViewId,
-    phase: z.enum(["focus", "heading", "start", "move", "end", "cancel", "zoom"]),
-    x: z.number(),
-    y: z.number(),
-    delta: z.number(),
-  }),
+    kind: z.literal("shortcut"),
+    key: z.string(),
+    code: z.string(),
+    ctrlKey: z.boolean(),
+    shiftKey: z.boolean(),
+    altKey: z.boolean(),
+    metaKey: z.boolean(),
+  })
+  .strict();
+export const AppViewEvent = z.discriminatedUnion("kind", [
+  CanvasInputEvent,
   z.object({ viewId: AppViewId, kind: z.literal("approval-ended") }).strict(),
   z.object({ viewId: AppViewId, kind: z.literal("session-ended") }).strict(),
-  z
-    .object({ viewId: AppViewId, kind: z.literal("download-blocked"), filename: z.string() })
-    .strict(),
-  z.object({ viewId: AppViewId, kind: z.literal("external-link"), url: z.string() }).strict(),
+  DownloadBlockedEvent,
+  ExternalLinkEvent,
   z
     .object({
       viewId: AppViewId,
@@ -4137,20 +4154,59 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
     history: z.boolean(),
     recordKey: z.string().min(1).max(4096).optional(),
   }),
-  z
-    .object({
-      viewId: AppViewId,
-      kind: z.literal("shortcut"),
-      key: z.string(),
-      code: z.string(),
-      ctrlKey: z.boolean(),
-      shiftKey: z.boolean(),
-      altKey: z.boolean(),
-      metaKey: z.boolean(),
-    })
-    .strict(),
+  ViewShortcutEvent,
 ]);
 export type AppViewEvent = z.infer<typeof AppViewEvent>;
+// A web page on a canvas. It counts toward the window's guest limit with its apps.
+export const BrowserViewProfile = z.enum(["default", "incognito"]);
+const BrowserViewUrl = z.string().min(1).max(8192);
+export const BrowserViewRequest = z.discriminatedUnion("action", [
+  z.strictObject({
+    ...AppViewTarget,
+    action: z.literal("open"),
+    placementId: AppViewId,
+    url: BrowserViewUrl,
+    profile: BrowserViewProfile,
+  }),
+  z.strictObject({ ...AppViewTarget, action: z.literal("navigate"), url: BrowserViewUrl }),
+  z.strictObject({
+    ...AppViewTarget,
+    action: z.enum(["close", "back", "forward", "reload", "stop", "toggleDevTools"]),
+  }),
+]);
+export type BrowserViewRequest = z.infer<typeof BrowserViewRequest>;
+export const BrowserViewResult = z.discriminatedUnion("kind", [
+  // The <webview> asks for this partition once. Main swaps in the profile's own.
+  z.strictObject({ kind: z.literal("opened"), viewId: AppViewId, partition: z.string() }),
+  z.strictObject({ kind: z.literal("done"), viewId: AppViewId }),
+]);
+export type BrowserViewResult = z.infer<typeof BrowserViewResult>;
+export const BrowserViewEvent = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("state"),
+    viewId: AppViewId,
+    url: z.string(),
+    title: z.string(),
+    loading: z.boolean(),
+    canGoBack: z.boolean(),
+    canGoForward: z.boolean(),
+    failed: z.strictObject({ code: z.number().int(), description: z.string() }).nullable(),
+    crashed: z.boolean(),
+    profile: BrowserViewProfile,
+  }),
+  CanvasInputEvent,
+  // A link the page opened as a tab, to show beside its view.
+  z.strictObject({
+    kind: z.literal("open-link-beside"),
+    viewId: AppViewId,
+    url: z.string(),
+    background: z.boolean(),
+  }),
+  DownloadBlockedEvent,
+  ExternalLinkEvent,
+  ViewShortcutEvent,
+]);
+export type BrowserViewEvent = z.infer<typeof BrowserViewEvent>;
 // A window opens, themes and closes apps only in the workspace open in it.
 const intakeHome = { workspaceId: WORKSPACE_ID };
 const intakeDigest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -4219,6 +4275,18 @@ export const appViewOperations = {
     scope: "workspace",
     inactiveMessage:
       "This app does not belong to this window's workspace. Open it from its workspace.",
+  },
+} as const satisfies OperationTable;
+export const browserViewOperations = {
+  browserView: {
+    capabilityId: "browser.view",
+    channel: "desktop:browser-view",
+    payload: BrowserViewRequest,
+    result: BrowserViewResult,
+    guard: "active-workspace",
+    scope: "workspace",
+    inactiveMessage:
+      "This web page does not belong to this window's workspace. Open it from its workspace.",
   },
 } as const satisfies OperationTable;
 export const appPreviewOperations = {
@@ -9229,6 +9297,7 @@ export interface DohcDesktopBridge
   extends WindowEventBridge<typeof windowEvents>, OperationTablesBridge {
   publishOwnerApp(payload: OwnerAppPublicationRequest): Promise<OwnerAppPublicationResult>;
   onAppViewEvent(listener: (event: AppViewEvent) => void): () => void;
+  onBrowserViewEvent(listener: (event: BrowserViewEvent) => void): () => void;
   ownerAppResponses(payload: OwnerAppResponsesRequest): Promise<OwnerAppResponsesResult>;
   // Constant, not a call: the titlebar lays out around macOS traffic lights
   // on darwin vs the window-controls overlay everywhere else.

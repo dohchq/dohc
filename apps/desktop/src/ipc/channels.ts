@@ -225,6 +225,7 @@ export const CHANNELS = {
   cloudJoinWorkspace: "desktop:cloud-join-workspace",
   publishOwnerApp: "desktop:publish-owner-app",
   appViewEvent: "desktop:app-view-event",
+  browserViewEvent: "desktop:browser-view-event",
   ownerAppResponses: "desktop:owner-app-responses",
   setAsideDraftChanged: "desktop:set-aside-draft-changed",
   // Collection automations: main parses and writes automations.yaml.
