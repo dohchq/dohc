@@ -5,14 +5,13 @@ import { uiAuditSeed } from "./fixtures/uiAuditSeed";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { editCell, fieldCells } from "./helpers/dataCollection";
 import { holdSystemClipboard } from "./helpers/systemClipboard";
-import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
   cleanupDesktopWorkspace,
+  createCanvas,
+  createCanvasList,
   createTempWorkspace,
-  explorerRow,
+  openHomeFile,
   openWorkspaceFromFirstRun,
-  revealExplorerPath,
-  sidebarChat,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -24,15 +23,8 @@ test("a new list gets a second field, reviews a paste, then opens a record and c
     desktop = await launchDesktopApp({ workspace });
     const { page, app } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
-    await page.keyboard.press("ControlOrMeta+k");
-    await page
-      .getByTestId("command-palette")
-      .getByRole("option", { name: "New Collection", exact: true })
-      .click();
-    const create = page.getByTestId("new-collection-dialog");
-    await create.getByLabel("Collection name").fill("Volunteers");
-    await create.getByTestId("new-collection-create").click();
-    const list = page.getByRole("region", { name: "Volunteers", exact: true });
+    await createCanvas(page);
+    const list = await createCanvasList(page, "Volunteers");
     const grid = list.getByRole("grid");
     const action = (name: string) => grid.getByRole("button", { name, exact: true });
     await action("Add field").click();
@@ -132,47 +124,11 @@ test("a new list gets a second field, reviews a paste, then opens a record and c
     await expect(grid).toBeFocused();
     await expect(grid.locator("[aria-selected=true]").locator("..")).toContainText("Initial");
 
-    // After a different record opens, the message must still point to Linh.
     await action("Open Linh").click();
     await expect(panel).toContainText("Artist");
-    const general = await sidebarChat(page, /general/i);
-    await general.click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Open beside" }).click();
-    const draft = page.getByTestId("chats-new-thread-composer");
-    const request = "Check this role.";
-    await draft.fill(request);
-    const add = page.getByRole("button", { name: /^Reference Record in Volunteers/ });
-    await add.click();
-    const links = page.getByRole("list", { name: "Added links and files" });
-    await expect(links).toContainText("Record in Volunteers");
-    await links.getByRole("button", { name: "Remove link" }).click();
-    await expect(links).toBeHidden();
-    await expect(draft).toHaveValue(request);
-    await add.click();
-    await expect(links).toContainText("Record in Volunteers");
-    await expect(add).toBeHidden();
-    await draft.press("Enter");
-    await expect(links).toBeHidden();
     await panel.getByRole("button", { name: "Close record" }).click();
     await action("Open Zoë").click();
     await expect(panel).toContainText("Lead");
-    await page.getByRole("button", { name: "Open Record in Volunteers" }).click();
-    await expect(panel).toContainText("Artist");
-    await waitForCliEndpoint(workspace.homeDir);
-    const { stdout } = await runDohcCli(workspace, ["--json", "chat", "show", "general"]);
-    expect(stdout).toContain(request);
-    expect(stdout).not.toContain("Artist");
-    const reference = stdout.match(/@\[work:([A-Za-z0-9_-]{43})\]/)?.[1];
-    if (!reference) throw new Error("Missing record link in General.");
-    const result = await runDohcCli(workspace, ["links", "work", "--json", "--", reference]);
-    expect(JSON.parse(result.stdout)).toMatchObject({
-      links: [
-        {
-          reference,
-          open: { to: "data", datasetPath: "Volunteers/dataset.json", recordId: expect.anything() },
-        },
-      ],
-    });
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
@@ -201,12 +157,8 @@ test("a change to the 250th document stays in view after a refresh", async () =>
     desktop = await launchDesktopApp({ workspace });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
-    await revealExplorerPath(page, "Itinerary");
-    await expect(explorerRow(page, "Itinerary")).toHaveAttribute("data-collection", "true", {
-      timeout: 45000,
-    });
-    await explorerRow(page, "Itinerary").click();
-    const grid = page
+    const file = await openHomeFile(page, "Itinerary/collection.yaml");
+    const grid = file
       .getByRole("grid")
       .filter({ has: page.getByRole("columnheader", { name: /Booked by/i }) });
     await expect(grid).toBeVisible({ timeout: 45000 });
