@@ -215,7 +215,7 @@ describe("account usage and refusals", () => {
   });
 
   it("applies account storage limits to new chat appends while keeping maintenance ops working", async () => {
-    const { h } = await relay({ storageQuotaBytes: 512 });
+    const { h } = await relay({ storageQuotaBytes: 1 });
     const postLog = (originSeq: number, opKind: string, payload: Record<string, unknown>) =>
       h(
         request(
@@ -233,9 +233,9 @@ describe("account usage and refusals", () => {
     expect(await json(blocked)).toMatchObject({
       code: "quota_exceeded",
       error: "This account has reached its storage limit.",
-      limit: { scope: "account", unit: "bytes", limit: 512 },
+      limit: { scope: "account", unit: "bytes", limit: 1 },
     });
-    // Exempt delete moments and secret deletions still succeed even at/over the account storage cap.
+    // Exempt delete moments and secret deletions still succeed even past a 1-byte storage limit.
     const del = await postLog(0, "moment.append", {
       objectId: "obj-1",
       momentId: "m-del",
