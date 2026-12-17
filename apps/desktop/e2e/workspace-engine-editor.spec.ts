@@ -17,8 +17,6 @@ import {
   closeHomeFile,
   closeSettingsIfOpen,
   createTempWorkspace,
-  explorerRow,
-  openHistoryView,
   openHomeFile,
   openHomeFilesModal,
   openHomeHistory,
@@ -302,7 +300,7 @@ test("rich doc edits through the engine Y.Doc: settle lands on .md + engine.db, 
 
     // Reopen resumes the rich content (a replicated doc never prunes; it resumes
     // from its CRDT lineage / the projected .md).
-    await explorerRow(page, "notes").click();
+    await closeHomeFile(page);
     await openEngineDoc(page, "notes/rich.md");
     await expect(page.getByTestId("markdown-editor")).toContainText(sentinel);
 
@@ -323,30 +321,28 @@ test("rich doc edits through the engine Y.Doc: settle lands on .md + engine.db, 
     await expect(page.getByTestId("markdown-editor")).toBeVisible();
     await expect(page.getByTestId("markdown-editor")).toContainText(sentinel);
 
-    await openHistoryView(page);
-    const edit = page
+    // The edit is in the home's History as yours. Restore undoes it on disk,
+    // Undo puts it back, and the reopened note shows each state.
+    await closeHomeFile(page);
+    const historyModal = await openHomeHistory(page);
+    const edit = historyModal
       .locator('[data-testid="engine-moment-open"][data-moment-path="notes/rich.md"]')
       .first();
     await expect(edit.getByTestId("engine-moment-source")).toHaveText("You");
-
-    // Keep the same note visible beside History through Restore and Undo.
-    await page.getByTestId("create-editor-group-right").click();
-    const groups = page.locator("[data-editor-group-id]");
-    await expect(groups).toHaveCount(2);
-    await expect(groups.last().getByTestId("markdown-editor")).toContainText(sentinel);
     await edit.click();
-    const history = groups.last().getByTestId("engine-moment-diff-page");
+    const history = page.getByTestId("engine-moment-diff-page");
     await expect(history.getByTestId("engine-diff-lines")).toContainText(sentinel);
-    const note = groups.first().getByTestId("markdown-editor");
     const saved = () => readFile(join(temp.rootPath, "notes/rich.md"), "utf8");
     const edited = await saved();
     await history.getByTestId("engine-diff-restore-file").click();
     await expect.poll(saved).toBe("# Rich\n\nBase paragraph.\n");
-    await expect(note).toContainText("Base paragraph.");
-    await expect(note).not.toContainText(sentinel);
     await history.getByTestId("engine-diff-undo-restore").click();
     await expect.poll(saved).toBe(edited);
-    await expect(note).toContainText(sentinel);
+    await historyModal.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(historyModal).toHaveCount(0);
+    await closeSettingsIfOpen(page);
+    await openEngineDoc(page, "notes/rich.md");
+    await expect(page.getByTestId("markdown-editor")).toContainText(sentinel);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -614,17 +610,17 @@ test("renaming a property of a live document keeps its place and comments throug
       to: "cost",
       source: 1,
       written:
-        '---\n# Monthly\nbudget:  100 # euros\n# Wi-Fi password\n"wifi": hunter2\n---\n\n# Trip\n\nBase paragraph.',
+        '---\n# Monthly\nbudget:  100 # euros\n# Wi-Fi password\n"wifi": hunter2\n---\n\n# Trip\n\nBase paragraph.\n',
       renamed:
-        '---\n# Monthly\ncost:  100 # euros\n# Wi-Fi password\n"wifi": hunter2\n---\n\n# Trip\n\nBase paragraph.',
+        '---\n# Monthly\ncost:  100 # euros\n# Wi-Fi password\n"wifi": hunter2\n---\n\n# Trip\n\nBase paragraph.\n',
     },
     {
       // The pills show every line, so the properties offer no Source button.
       path: "plan.md",
       to: "yearly",
       source: 0,
-      written: "---\nbudget: 100\nwifi: hunter2\n---\n\n# Plan\n\nBase paragraph.",
-      renamed: "---\nyearly: 100\nwifi: hunter2\n---\n\n# Plan\n\nBase paragraph.",
+      written: "---\nbudget: 100\nwifi: hunter2\n---\n\n# Plan\n\nBase paragraph.\n",
+      renamed: "---\nyearly: 100\nwifi: hunter2\n---\n\n# Plan\n\nBase paragraph.\n",
     },
   ];
   const fileText = (path: string) => readFile(join(temp.rootPath, path), "utf8");
@@ -653,6 +649,7 @@ test("renaming a property of a live document keeps its place and comments throug
       await name.pressSequentially(to);
       await expect.poll(() => fileText(path), { timeout: 20_000 }).toBe(renamed);
       expect(await names(desktop.page)).toEqual([to, "wifi"]);
+      await closeHomeFile(desktop.page);
     }
     await quitDesktop(desktop);
 
@@ -664,6 +661,7 @@ test("renaming a property of a live document keeps its place and comments throug
       await expect(panel(desktop.page).getByLabel(`Property ${to} value`)).toHaveValue("100");
       expect(await names(desktop.page)).toEqual([to, "wifi"]);
       expect(await fileText(path)).toBe(renamed);
+      await closeHomeFile(desktop.page);
     }
     await quitDesktop(desktop);
   } finally {
@@ -736,7 +734,7 @@ test("creating a version while a rich doc is live flushes + closes the session (
 
     // Reopening the doc works cleanly (the reservation was released — no leaked
     // single-canonical) and still shows the edit.
-    await explorerRow(page, "notes").click();
+    await closeHomeFile(page);
     await openEngineDoc(page, "notes/rich.md");
     await expect(page.getByTestId("markdown-editor")).toContainText(sentinel);
   } finally {

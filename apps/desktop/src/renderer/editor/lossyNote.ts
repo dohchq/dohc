@@ -238,6 +238,12 @@ export function useLossyNote(input: {
   return { state: input.waiting ? "clear" : "checking", checkedHash: null };
 }
 
+const WITNESS_KEYS = [
+  "dohcMarkdownSource",
+  "dohcMarkdownSourceSha256",
+  "dohcMarkdownSourceProjectionSha256",
+] as const;
+
 /**
  * Checks the saved source's meaning and the file head the document's state
  * was installed with, including after edits. An undefined head is not known
@@ -248,10 +254,16 @@ export function useBoundNoteCheck(input: {
   doc: Y.Doc | null;
   headSha256?: string | null;
 }): LossyNoteCheck {
+  // The verdict reads only the witness, so only a new witness asks again. An
+  // edit's own meta, such as a renamed property's kept text, would take the
+  // editor away for nothing while the person types.
   const [metaRevision, setMetaRevision] = useState(0);
   useEffect(() => {
     const meta = input.doc?.getMap("meta");
-    const changed = () => setMetaRevision((revision) => revision + 1);
+    const changed = (event: Y.YMapEvent<unknown>) => {
+      if (WITNESS_KEYS.some((key) => event.keysChanged.has(key)))
+        setMetaRevision((revision) => revision + 1);
+    };
     meta?.observe(changed);
     return () => meta?.unobserve(changed);
   }, [input.doc]);
@@ -259,11 +271,7 @@ export function useBoundNoteCheck(input: {
   // Keyed by the document too: sync can replace a session's document with
   // another that records the same source.
   const meta = input.doc?.getMap("meta");
-  const hasWitness =
-    meta &&
-    ["dohcMarkdownSource", "dohcMarkdownSourceSha256", "dohcMarkdownSourceProjectionSha256"].some(
-      (key) => meta.has(key),
-    );
+  const hasWitness = meta && WITNESS_KEYS.some((key) => meta.has(key));
   const projection = meta?.get("dohcMarkdownSourceProjectionSha256");
   // As isLossyDocument decides, a file head other than the witnessed source
   // is clear, so a save that moves the head never takes the editor away. The

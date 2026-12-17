@@ -111,6 +111,41 @@ describe("useBoundNoteCheck", () => {
     },
   );
 
+  // Renaming a property rewrites the note's kept frontmatter text in `meta`. A
+  // check started for it took the editor away under the person typing.
+  it("keeps a clear note clear, with no new check, when an edit changes only its frontmatter text", async () => {
+    const posted: Array<{ id: number }> = [];
+    let reply!: (id: number, verdict: string) => void;
+    vi.stubGlobal(
+      "Worker",
+      class {
+        onmessage: ((event: { data: { id: number; verdict: string } }) => void) | null = null;
+        onerror = null;
+        constructor() {
+          reply = (id, verdict) => this.onmessage?.({ data: { id, verdict } });
+        }
+        postMessage(message: { id: number }) {
+          posted.push(message);
+        }
+        terminate() {}
+      },
+    );
+    const source = "---\n# Monthly\nbudget: 100\n---\n\n# Trip\n";
+    const doc = markdownToYDoc(source);
+    doc.getMap("meta").set("dohcMarkdownSource", source);
+    doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(source));
+    doc.getMap("meta").set("dohcMarkdownSourceProjectionSha256", sha(yDocToMarkdown(doc)));
+    const { result } = renderHook(() =>
+      useBoundNoteCheck({ open: "a", doc, headSha256: sha(source) }),
+    );
+    await act(async () => reply(posted[0]!.id, "clear"));
+    expect(result.current).toBe("clear");
+
+    act(() => doc.getMap("meta").set("dohcFrontmatterSource", "# Monthly\ncost: 100\n"));
+    expect(result.current).toBe("clear");
+    expect(posted).toHaveLength(1);
+  });
+
   it("holds an expired lossy witness until the authoritative file head changes", async () => {
     const doc = seeded();
     type(doc);
