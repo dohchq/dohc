@@ -520,5 +520,35 @@ export function createLinkLiveClient(options: {
         openRoute(credential, discriminator, ticketToken, signal, receive),
     };
   }
-  return { handle, resolveSession, openHostRoute, agent };
+  /**
+   * A direct share-link MCP session's live access, using its link capability
+   * and per-session profile secret just like a link viewer.
+   */
+  function direct(input: {
+    capabilityToken: () => string;
+    profileSecret: string;
+    discriminator: string;
+  }): LinkLiveAgentAccess {
+    const credential = (): RelayCredential => ({
+      setCookie: null,
+      headers: {
+        authorization: `LinkCapability ${input.capabilityToken()}`,
+        "x-dohc-link-profile-secret": input.profileSecret,
+      },
+    });
+    const call = (document: boolean, body: Record<string, unknown>, signal: AbortSignal) =>
+      admitted(signal, false, async (admittedSignal) =>
+        liveInput(document, body)
+          ? answer(document, body, credential(), admittedSignal, false)
+          : refused(),
+      );
+    return {
+      document: (path, signal) => call(true, { discriminator: input.discriminator, path }, signal),
+      ticket: (objectId, signal) =>
+        call(false, { discriminator: input.discriminator, objectId }, signal),
+      open: (ticketToken, signal, receive) =>
+        openRoute(credential(), input.discriminator, ticketToken, signal, receive),
+    };
+  }
+  return { handle, resolveSession, openHostRoute, agent, direct };
 }

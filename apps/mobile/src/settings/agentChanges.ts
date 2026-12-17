@@ -149,3 +149,19 @@ function nameFor(
   );
   return taken ? { problem: accountWords.agentNameTaken } : { name: name.value };
 }
+
+/**
+ * Reconciles a reloaded roster while keeping agents removed during this visit on screen so their
+ * Restore action stays available until the person leaves the screen.
+ */
+export function mergeRosterPreservingRemoved(
+  incoming: PersonalRoster,
+  previous: PersonalRoster,
+): PersonalRoster {
+  const incomingIds = new Set(incoming.agents.map((agent) => agent.agentId));
+  const keptRemoved = previous.agents.filter(
+    (agent) => agent.status === "removed" && !incomingIds.has(agent.agentId),
+  );
+  if (keptRemoved.length === 0) return incoming;
+  return { ...incoming, agents: [...incoming.agents, ...keptRemoved] };
+}

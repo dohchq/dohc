@@ -32,13 +32,18 @@ After a reload, or when the page is opened from its `/s/<session>` address, it s
 Replace `<secret>` with the text after `#` in the original link in that case.
 The share page also advertises `/api/mcp` through its HTTP `Link` header. That endpoint describes the address and how to sign in.
 
-An agent signs in with the standard MCP authorization (MCP 2025-06-18):
+Because `/mcp/s/<secret>` already carries the share link's bearer secret, requests without an `Authorization` header authenticate directly:
 
-1. The MCP client connects without a token. share-web answers 401, and its `WWW-Authenticate` header names `/.well-known/oauth-protected-resource/mcp/s/<secret>`.
-2. The client reads that document and `/.well-known/oauth-authorization-server` (which advertises RFC 9207 `authorization_response_iss_parameter_supported`), then registers at `/oauth/register`.
-3. The client opens `/oauth/authorize` in a browser with an S256 PKCE challenge. Its `resource` is the full MCP address.
-4. A person reads the consent page and selects **Allow**. The page names the share, its access, the name the agent reported, the host the browser returns to, and a note that dohc limits only what the agent reaches here. The redirect back to the client carries `iss` matching the server's `issuer`. Anyone who has the MCP address can do this step, because the address holds the link secret.
-5. The client trades the code for tokens at `/oauth/token`. It sends `Authorization: Bearer <access token>` on each MCP request.
+- share-web exchanges `<secret>` with the relay, stores a session keyed by an independent `Mcp-Session-Id` header with a private per-session random profile secret, and returns `Mcp-Session-Id` on the response.
+- Reuse `Mcp-Session-Id` on follow-up requests to keep one anonymous link principal (and retry deduplication) across calls. An unknown, expired, or cross-link `Mcp-Session-Id` answers 404.
+- Ending or resetting the share link revokes direct access.
+
+Optional OAuth 2.1 sign-in (MCP 2025-06-18) remains available for persistent named connections, per-connection Disconnect, and `dohc_wait_for_messages`:
+
+1. Read `/.well-known/oauth-protected-resource/mcp/s/<secret>` and `/.well-known/oauth-authorization-server` (which advertises RFC 9207 `authorization_response_iss_parameter_supported`), then register at `/oauth/register`.
+2. Open `/oauth/authorize` in a browser with an S256 PKCE challenge. Its `resource` is the full MCP address.
+3. A person reads the consent page and selects **Allow**. The page names the share, its access, the name the agent reported, the host the browser returns to, and a note that dohc limits only what the agent reaches here. The redirect back to the client carries `iss` matching the server's `issuer`. Anyone who has the MCP address can do this step, because the address holds the link secret.
+4. Trade the code for tokens at `/oauth/token` and send `Authorization: Bearer <access token>` on each MCP request. (An invalid or expired bearer answers 401 with `WWW-Authenticate`.)
 
 An access token lasts 1 hour. The client gets a new one with its refresh token.
 Each refresh token works once. If a used one comes back, the relay ends that agent's connection.
@@ -55,7 +60,7 @@ On a Group share, read with `dohc_read_group`.
 A read-write link also gets `dohc_post_group`. It posts there under the name the agent reported when it signed in, and the owner sees the post marked as from an agent on the link.
 On any other share it is the share discussion, which Comment and Edit links can also post to.
 The relay checks the grant again for every action, and a refusal arrives as a sentence the agent can act on.
-If a post's answer is lost, the tool says the post may have landed. Send it again with the same `idempotencyKey`; it posts once.
+If a post's answer is lost, the tool says the post may have landed. Send it again with the same `idempotencyKey` (and the same `Mcp-Session-Id` on a direct link); it posts once.
 Live document tools require the existing Public Edit release and live-link configuration described below.
 They support existing `.md` documents on main while the document host is online.
 The edit tool replaces one exact text occurrence inside a single formatting run. It preserves unrelated document content and frontmatter.
@@ -92,7 +97,7 @@ The sign-in follows the steps above, with its own metadata at `/.well-known/oaut
 If the browser is signed out, `/oauth/authorize` first asks for the account's email and password, then returns to the same request.
 The consent page shows the signed-in account with **Not you?**, which signs the browser out.
 The person names a new agent, or chooses one of their agents to sign in again.
-They choose View, Comment, Edit, or None for each workspace the account owns. The address's workspace starts at View and the rest at None. Signing in again starts from the agent's current reach.
+They choose View, Comment, Edit, or None for each workspace the account owns. The address's workspace starts at the highest level it offers (Edit in an owned workspace, Comment in a joined workspace) and the rest at None. Signing in again starts from the agent's current reach.
 **Allow** asks for no password. If the account's password changed after this browser signed in, the page asks the browser to sign in again first.
 The page runs no script, so choosing who the agent is posts the form and draws the page again.
 The relay keeps the agent, its reach, and its tokens, as it does for a link. Restarting share-web does not sign it out.

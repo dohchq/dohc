@@ -103,9 +103,8 @@ it("sends a client to sign in, and asks the relay again for each request with a 
   };
   const missing = await snapshot();
   expect(missing).toMatchObject({
-    status: 401,
-    body: "",
-    headers: { "www-authenticate": challenge, "access-control-allow-origin": "*" },
+    status: 404,
+    headers: { "access-control-allow-origin": "*" },
   });
   // A malformed credential names no token, so it is invalid without asking the relay.
   const before = f.calls.length;
@@ -197,7 +196,8 @@ function fixture(
         lost = undefined;
         throw new TypeError("connection reset");
       }
-      if (path === "/sync/link-exchange")
+      if (path === "/sync/link-exchange") {
+        if (revoked) return new Response(null, { status: 404 });
         return Response.json({
           ok: true,
           grantId: "grant-a",
@@ -205,17 +205,20 @@ function fixture(
           capabilityExpiresAtMs: Date.now() + 2_700_000,
           access,
         });
-      const agent = /^DohcAgent (.+)$/u.exec(request.headers.get("authorization") ?? "")?.[1];
-      if (
-        revoked ||
-        !agent ||
-        !tokens.has(agent) ||
-        request.headers.get("x-dohc-agent-resource") !== resource ||
-        request.headers.has("x-dohc-link-profile-secret") ||
-        request.headers.has("cookie") ||
-        request.headers.get("x-dohc-relay-exchange-key") !==
-          "exchange-key-at-least-thirty-two-bytes"
-      )
+      }
+      const authHeader = request.headers.get("authorization") ?? "";
+      const agent = /^DohcAgent (.+)$/u.exec(authHeader)?.[1];
+      const directCapability = /^LinkCapability (.+)$/u.exec(authHeader)?.[1];
+      const validOAuth =
+        Boolean(agent) &&
+        tokens.has(agent!) &&
+        request.headers.get("x-dohc-agent-resource") === resource &&
+        !request.headers.has("x-dohc-link-profile-secret") &&
+        request.headers.get("x-dohc-relay-exchange-key") ===
+          "exchange-key-at-least-thirty-two-bytes";
+      const validDirect =
+        directCapability === "B".repeat(43) && !request.headers.has("x-dohc-agent-resource");
+      if (revoked || request.headers.has("cookie") || (!validOAuth && !validDirect))
         return new Response(null, { status: 404 });
       if (path === rateLimited)
         return Response.json(linkRefusalBody(refusalCode), {
@@ -385,11 +388,22 @@ it("sends each agent's own token and address to the relay, with no profile, and 
   await expect(first.listTools()).rejects.toThrow();
 });
 
-it("takes the token only from the Authorization header, from any origin", async () => {
+it("takes OAuth tokens only from Authorization, never forwards cookies, and allows any origin", async () => {
   const f = fixture();
   const bearer = f.token();
-  const cookie = await f.send(mcpPath, { headers: { cookie: "dohc_share_any=token" } });
-  expect([cookie.status, cookie.headers.get("www-authenticate")]).toEqual([401, challenge]);
+  const cookie = await f.send(mcpPath, {
+    method: "POST",
+    headers: {
+      cookie: "dohc_share_any=token",
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  // Direct link secret succeeds without forwarding the browser cookie to the relay.
+  expect(cookie.status).toBe(200);
+  expect(cookie.headers.get("mcp-session-id")).toBeTruthy();
+  expect(f.calls.every((call) => !call.headers.has("cookie"))).toBe(true);
   expect(
     (
       await f.send(`${mcpPath}?access_token=${bearer}`, {
@@ -514,12 +528,18 @@ it("limits refused bearers by client address, and never spends for a valid one",
   expect((await send("192.0.2.2", `Bearer ${"D".repeat(43)}`)).status).toBe(429);
   expect((await send("192.0.2.2", `Bearer ${bearer}`)).status).toBe(429);
   expect(f.calls.length).toBe(relayCalls);
+  // An unauthenticated direct share-link request does not spend the failed-bearer bucket.
   const unsigned = await f.send(mcpPath, {
     method: "POST",
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-    headers: { "content-type": "application/json", "x-dohc-share-web-client-ip": "192.0.2.2" },
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "x-dohc-share-web-client-ip": "192.0.2.2",
+    },
   });
-  expect([unsigned.status, unsigned.headers.get("www-authenticate")]).toEqual([401, challenge]);
+  expect(unsigned.status).toBe(200);
+  expect(unsigned.headers.get("mcp-session-id")).toBeTruthy();
   expect((await send("192.0.2.3", `bearer ${bearer}`)).status).toBe(200);
 });
 
@@ -705,4 +725,71 @@ it("sends the relay only a personal agent's own token and address, never a brows
     expect((await f.list(undefined, path)).status, path).toBe(404);
   }
   expect(f.calls).toHaveLength(calls);
+});
+
+it("sends LinkCapability and a per-session profile secret (never x-dohc-agent-resource) for direct Edit live documents and writes", async () => {
+  const f = fixture("edit", true, null);
+  const direct = (body: Record<string, unknown>, sid?: string) =>
+    f.send(mcpPath, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(sid ? { "mcp-session-id": sid } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  const liveRead = await direct({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "dohc_read_document", arguments: { path: "doc.md" } },
+  });
+  expect(liveRead.status).toBe(200);
+  const sid1 = liveRead.headers.get("mcp-session-id")!;
+  expect(sid1).toBeTruthy();
+
+  const liveCall = f.calls.find(
+    (call) => new URL(call.url).pathname === "/sync/live/link-document",
+  );
+  expect(liveCall).toBeDefined();
+  expect(liveCall!.headers.get("authorization")).toBe(`LinkCapability ${"B".repeat(43)}`);
+  expect(liveCall!.headers.get("x-dohc-link-profile-secret")).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+  expect(liveCall!.headers.has("x-dohc-agent-resource")).toBe(false);
+
+  // Two direct sessions posting to discussion carry distinct profile secrets.
+  const post1 = await direct(
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "dohc_post_discussion",
+        arguments: { body: "Hi from 1", idempotencyKey: "k1" },
+      },
+    },
+    sid1,
+  );
+  const post2 = await direct({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "dohc_post_discussion",
+      arguments: { body: "Hi from 2", idempotencyKey: "k1" },
+    },
+  });
+  expect(post1.status).toBe(200);
+  expect(post2.status).toBe(200);
+  const discCalls = f.calls.filter(
+    (call) => new URL(call.url).pathname === "/sync/link/discussion" && call.method === "POST",
+  );
+  expect(discCalls).toHaveLength(2);
+  expect(discCalls[0]!.headers.get("x-dohc-link-profile-secret")).toBe(
+    liveCall!.headers.get("x-dohc-link-profile-secret"),
+  );
+  expect(discCalls[1]!.headers.get("x-dohc-link-profile-secret")).not.toBe(
+    discCalls[0]!.headers.get("x-dohc-link-profile-secret"),
+  );
 });

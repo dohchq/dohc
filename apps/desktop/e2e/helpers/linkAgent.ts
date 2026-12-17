@@ -162,10 +162,16 @@ export async function signInLinkAgent(input: {
 }): Promise<LinkAgent> {
   const { handle, address: resource, callback } = input;
   const { redirectUri } = callback;
-  const unsigned = await rpc(handle, resource, "tools/list", undefined, undefined);
-  expect(unsigned.status).toBe(401);
+  // Share-link MCP (/mcp/s/<secret>) serves direct bearer-secret requests without OAuth and
+  // still advertises optional OAuth resource metadata on an invalid bearer token.
+  const direct = await rpc(handle, resource, "tools/list", undefined, undefined);
+  const challenge =
+    direct.status === 200
+      ? await rpc(handle, resource, "tools/list", undefined, "discover")
+      : direct;
+  expect(challenge.status).toBe(401);
   const metadataUrl = text(
-    /resource_metadata="([^"]+)"/u.exec(unsigned.headers.get("www-authenticate") ?? "")?.[1],
+    /resource_metadata="([^"]+)"/u.exec(challenge.headers.get("www-authenticate") ?? "")?.[1],
     "resource_metadata",
   );
   const protectedResource = await json(await shareWebRequest(handle, metadataUrl), 200);

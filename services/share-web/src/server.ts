@@ -19,7 +19,7 @@ import { createPushClient } from "./pushClient";
 import { createNamedRecipientDocumentsClient } from "./namedRecipientDocuments";
 import { createWorkspaceJoinClient } from "./workspaceJoin";
 import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-browser-transport";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { LINK_SECRET_PATTERN, SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
@@ -55,7 +55,7 @@ import { linkChatRefusalBody, opaqueLinkRefusal as refused } from "./linkRefusal
 import { SHARE_WEB_CSP, SHARE_WEB_SECURITY_HEADERS } from "./securityHeaders";
 export { SHARE_WEB_CSP, SHARE_WEB_SECURITY_HEADERS } from "./securityHeaders";
 import { serveRemoteMcp, type McpAnalyticsEvent } from "./remoteMcp";
-import { createAgentChatClient } from "./agentChatClient";
+import { createAgentChatClient, createDirectLinkChatClient } from "./agentChatClient";
 import {
   MCP_CORS_HEADERS,
   MCP_PATH_PREFIX,
@@ -117,6 +117,11 @@ const EXCHANGE_GLOBAL_REFILL_PER_SECOND = 40;
 const MAX_EXCHANGES_IN_FLIGHT = 64;
 const DEFAULT_MAX_SESSIONS = 10_000;
 export const MAX_SESSIONS_PER_GRANT = 512;
+const MAX_DIRECT_MCP_SESSIONS = DEFAULT_MAX_SESSIONS;
+const MAX_DIRECT_MCP_SESSIONS_PER_GRANT = MAX_SESSIONS_PER_GRANT;
+const MAX_DIRECT_MCP_SESSIONS_PER_IP = 64;
+const DIRECT_MCP_SESSION_IDLE_MS = 30 * 60 * 1_000;
+const DIRECT_MCP_REFRESH_DRAIN_MS = 5_000;
 const MAX_BLOB_PROXIES_PER_SESSION = 8;
 const MAX_BLOB_PROXIES_PER_GRANT = 24;
 const MAX_ACTIVITY_HOLDS_PER_SESSION = 8;
@@ -192,6 +197,43 @@ interface AgentCaller {
 }
 
 /**
+ * A direct share-link MCP session: authenticated by the link secret in
+ * `/mcp/s/<secret>`, with its own random profile secret so separate link
+ * callers remain distinct principals on the relay.
+ */
+interface DirectMcpSession {
+  id: string;
+  secretHash: string;
+  clientIpHash: string;
+  discriminator: string;
+  grantId: string;
+  capabilityToken: string;
+  expiresAtMs: number;
+  profileSecret: string;
+  lastUsedAtMs: number;
+  inFlight: number;
+  idleWaiters: Set<() => void>;
+}
+
+/**
+ * A direct share-link MCP caller on one request, backed by a `LinkCapability`
+ * and its session's profile secret (never `x-dohc-agent-resource`).
+ */
+interface DirectLinkCaller {
+  kind: "direct";
+  directSession: DirectMcpSession;
+  profileSecret: string;
+  discriminator: string;
+  grantId: string;
+  key: string;
+  addressKey: string;
+  sessionId: string;
+  invalid: boolean;
+}
+
+type McpLinkCaller = AgentCaller | DirectLinkCaller;
+
+/**
  * A person's account in a browser, reading a workspace through the same view
  * routes as a link: a member names their grant, the owner names their
  * workspace. The relay finds the person from the account cookie.
@@ -202,7 +244,7 @@ interface MemberCaller {
   cookie: string;
 }
 
-type LinkCaller = BrowserSession | AgentCaller | MemberCaller;
+type LinkCaller = BrowserSession | McpLinkCaller | MemberCaller;
 
 /** The view routes' session token for a member's grant or an owner's workspace. */
 const ACCOUNT_SESSION = /^(member|owner)\.([A-Za-z0-9_.:-]{1,256})$/u;
@@ -216,7 +258,9 @@ function linkKeyOf(caller: LinkCaller): string {
     ? caller.session.grantId
     : "account" in caller
       ? `${caller.account}:${caller.id}`
-      : (caller.grantId ?? caller.addressKey);
+      : "kind" in caller
+        ? caller.grantId
+        : (caller.grantId ?? caller.addressKey);
 }
 
 function takeAgentGrant(
@@ -282,6 +326,8 @@ export interface CreateShareWebApplicationOptions {
   maxSessions?: number;
   viewerAssetsDir?: string;
   relayTimeoutMs?: number;
+  /** Maximum time a direct MCP refresh waits for in-flight requests to finish before returning 503. */
+  directMcpRefreshDrainMs?: number;
   accountAuth?: AccountAuthConfig;
   fetchAuth?: RelayFetch;
   namedBrowserSessionLimits?: NamedLiveBrowserClientLimits;
@@ -423,6 +469,153 @@ class ShareWebSessionStore {
       if (!largest || grant.count > largest.count) largest = grant;
     }
     return largest ? this.sessions.delete(largest.oldestKey) : false;
+  }
+}
+
+function hashesMatch(left: string, right: string): boolean {
+  const a = Buffer.from(left, "utf8");
+  const b = Buffer.from(right, "utf8");
+  return a.byteLength === b.byteLength && timingSafeEqual(a, b);
+}
+
+class DirectMcpSessionStore {
+  private readonly sessions = new Map<string, DirectMcpSession>();
+
+  set(session: DirectMcpSession, nowMs: number): void {
+    this.prune(nowMs);
+    while (this.countForIp(session.clientIpHash) >= MAX_DIRECT_MCP_SESSIONS_PER_IP) {
+      if (!this.evictOldestFromIp(session.clientIpHash)) break;
+    }
+    while (this.countForGrant(session.grantId) >= MAX_DIRECT_MCP_SESSIONS_PER_GRANT) {
+      if (!this.evictOldestFromGrant(session.grantId)) break;
+    }
+    while (this.sessions.size >= MAX_DIRECT_MCP_SESSIONS) {
+      if (!this.evictOldestFromLargestGrant()) break;
+    }
+    this.sessions.set(session.id, session);
+  }
+
+  get(id: string, secretHash: string, nowMs: number): DirectMcpSession | null {
+    const session = this.sessions.get(id);
+    if (!session) return null;
+    if (this.isExpired(session, nowMs)) {
+      this.sessions.delete(id);
+      return null;
+    }
+    if (!hashesMatch(session.secretHash, secretHash)) return null;
+    this.sessions.delete(id);
+    session.lastUsedAtMs = nowMs;
+    this.sessions.set(id, session);
+    return session;
+  }
+
+  isCurrent(id: string, secretHash: string, capabilityToken: string, nowMs: number): boolean {
+    const session = this.sessions.get(id);
+    if (!session || this.isExpired(session, nowMs)) return false;
+    return (
+      hashesMatch(session.secretHash, secretHash) && session.capabilityToken === capabilityToken
+    );
+  }
+
+  hasGrant(id: string, secretHash: string, grantId: string, nowMs: number): boolean {
+    const session = this.sessions.get(id);
+    if (!session || this.isExpired(session, nowMs)) return false;
+    return hashesMatch(session.secretHash, secretHash) && session.grantId === grantId;
+  }
+
+  replaceCapability(
+    id: string,
+    expectedCapabilityToken: string,
+    capabilityToken: string,
+    expiresAtMs: number,
+  ): DirectMcpSession | null {
+    const session = this.sessions.get(id);
+    if (!session || session.capabilityToken !== expectedCapabilityToken) return null;
+    session.capabilityToken = capabilityToken;
+    session.expiresAtMs = expiresAtMs;
+    return session;
+  }
+
+  deleteIfCapability(id: string, capabilityToken: string): void {
+    const session = this.sessions.get(id);
+    if (session?.capabilityToken === capabilityToken) this.sessions.delete(id);
+  }
+
+  deleteForSecret(id: string, secretHash: string): void {
+    const session = this.sessions.get(id);
+    if (session && hashesMatch(session.secretHash, secretHash)) this.sessions.delete(id);
+  }
+
+  deleteGrants(grantIds: readonly string[]): void {
+    for (const [id, session] of this.sessions) {
+      if (grantIds.includes(session.grantId)) this.sessions.delete(id);
+    }
+  }
+
+  private isExpired(session: DirectMcpSession, nowMs: number): boolean {
+    return (
+      session.expiresAtMs + LINK_SESSION_RENEWAL_GRACE_MS < nowMs ||
+      nowMs - session.lastUsedAtMs > DIRECT_MCP_SESSION_IDLE_MS
+    );
+  }
+
+  private prune(nowMs: number): void {
+    for (const [id, session] of this.sessions) {
+      if (this.isExpired(session, nowMs)) {
+        this.sessions.delete(id);
+      }
+    }
+  }
+
+  private countForIp(clientIpHash: string): number {
+    let count = 0;
+    for (const session of this.sessions.values()) {
+      if (session.clientIpHash === clientIpHash) count += 1;
+    }
+    return count;
+  }
+
+  private evictOldestFromIp(clientIpHash: string): boolean {
+    for (const [id, session] of this.sessions) {
+      if (session.clientIpHash !== clientIpHash) continue;
+      this.sessions.delete(id);
+      return true;
+    }
+    return false;
+  }
+
+  private countForGrant(grantId: string): number {
+    let count = 0;
+    for (const session of this.sessions.values()) {
+      if (session.grantId === grantId) count += 1;
+    }
+    return count;
+  }
+
+  private evictOldestFromGrant(grantId: string): boolean {
+    for (const [id, session] of this.sessions) {
+      if (session.grantId !== grantId) continue;
+      this.sessions.delete(id);
+      return true;
+    }
+    return false;
+  }
+
+  private evictOldestFromLargestGrant(): boolean {
+    const grants = new Map<string, { count: number; oldestId: string }>();
+    for (const [id, session] of this.sessions) {
+      const grant = grants.get(session.grantId);
+      if (grant) {
+        grant.count += 1;
+      } else {
+        grants.set(session.grantId, { count: 1, oldestId: id });
+      }
+    }
+    let largest: { count: number; oldestId: string } | null = null;
+    for (const grant of grants.values()) {
+      if (!largest || grant.count > largest.count) largest = grant;
+    }
+    return largest ? this.sessions.delete(largest.oldestId) : false;
   }
 }
 
@@ -1119,6 +1312,7 @@ export function createShareWebApplication({
   maxSessions = DEFAULT_MAX_SESSIONS,
   viewerAssetsDir,
   relayTimeoutMs = DEFAULT_RELAY_REQUEST_TIMEOUT_MS,
+  directMcpRefreshDrainMs = DIRECT_MCP_REFRESH_DRAIN_MS,
   accountAuth,
   fetchAuth,
   namedBrowserSessionLimits,
@@ -1278,6 +1472,11 @@ export function createShareWebApplication({
     MAX_ACTIVITY_HOLDS_PER_GRANT,
   );
   const refreshes = new Map<string, Promise<RefreshAttempt>>();
+  const directMcpSessions = new DirectMcpSessionStore();
+  const directMcpRefreshes = new Map<
+    string,
+    Promise<"refreshed" | "invalid" | "unavailable" | "busy">
+  >();
   const mcpLimiter = new ShareWebInFlightLimiter(4, 16);
   // Only a refused bearer spends from its address; a valid one never does.
   const mcpFailedSignIns = new TokenBucketLimiter(
@@ -1299,9 +1498,9 @@ export function createShareWebApplication({
     EXCHANGE_MAX_IPS,
   );
   let mcpRequests = 0;
-  // An MCP request's internal calls to the link handlers carry their agent
+  // An MCP request's internal calls to the link handlers carry their caller
   // here, never in a header or cookie a client could send.
-  const agentCallers = new WeakMap<Request, AgentCaller>();
+  const agentCallers = new WeakMap<Request, McpLinkCaller>();
   // A personal agent signs in with the browser's account, on the origin its cookies belong to.
   const mcpSignIn = createMcpSignIn({
     relayUrl,
@@ -1636,6 +1835,193 @@ export function createShareWebApplication({
     }
   }
 
+  function waitForSessionIdle(session: DirectMcpSession, maxWaitMs: number): Promise<void> {
+    if (session.inFlight <= 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        session.idleWaiters.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, maxWaitMs);
+      session.idleWaiters.add(done);
+    });
+  }
+
+  async function refreshDirectMcpSession(
+    session: DirectMcpSession,
+  ): Promise<{ ok: true } | { ok: false; status: 404 | 503 }> {
+    let refresh = directMcpRefreshes.get(session.id);
+    const capabilityBeforeRefresh = session.capabilityToken;
+    if (!refresh) {
+      const checkedAtMs = nowMs();
+      if (session.expiresAtMs - checkedAtMs > LINK_REFRESH_WINDOW_MS) return { ok: true };
+      const pending = (async (): Promise<"refreshed" | "invalid" | "unavailable" | "busy"> => {
+        // Wait for active calls using the current capability to finish before rotating it on the relay.
+        // Never rotate while a call is still in flight, so active writes cannot lose their capability.
+        await waitForSessionIdle(session, Math.min(relayTimeoutMs, directMcpRefreshDrainMs));
+        if (session.inFlight > 0) return "busy";
+        if (
+          !directMcpSessions.isCurrent(
+            session.id,
+            session.secretHash,
+            capabilityBeforeRefresh,
+            nowMs(),
+          )
+        ) {
+          return "invalid";
+        }
+        const boundedRelay = boundedRelayRequest(
+          undefined,
+          relayUrl,
+          "/sync/link-refresh",
+          {
+            method: "POST",
+            headers: {
+              authorization: `LinkCapability ${capabilityBeforeRefresh}`,
+              ...(relayExchangeKey ? { "x-dohc-relay-exchange-key": relayExchangeKey } : {}),
+            },
+          },
+          relayTimeoutMs,
+        );
+        let relayResponse: Response | undefined;
+        try {
+          relayResponse = await fetchRelay(boundedRelay.request);
+          if (relayResponse.status === 404) return "invalid";
+          if (relayResponse.status !== 200) return "unavailable";
+          const refreshed = parsedRelaySession(
+            await readBoundedJson(
+              relayResponse,
+              MAX_RELAY_RESPONSE_BYTES,
+              boundedRelay.request.signal,
+            ),
+            nowMs(),
+            publicEditRelease,
+          );
+          if (!refreshed || refreshed.grantId !== session.grantId) return "unavailable";
+          // If the session was deleted or evicted while refreshing, treat it as invalid.
+          return directMcpSessions.replaceCapability(
+            session.id,
+            capabilityBeforeRefresh,
+            refreshed.capabilityToken,
+            refreshed.expiresAtMs,
+          )
+            ? "refreshed"
+            : "invalid";
+        } catch {
+          return "unavailable";
+        } finally {
+          await relayResponse?.body?.cancel().catch(() => undefined);
+          boundedRelay.dispose();
+        }
+      })();
+      const tracked = pending.finally(() => {
+        if (directMcpRefreshes.get(session.id) === tracked) directMcpRefreshes.delete(session.id);
+      });
+      directMcpRefreshes.set(session.id, tracked);
+      refresh = tracked;
+    }
+    const status = await refresh;
+    if (status === "busy") {
+      return { ok: false, status: 503 };
+    }
+    if (status === "invalid") {
+      directMcpSessions.deleteIfCapability(session.id, capabilityBeforeRefresh);
+      return { ok: false, status: 404 };
+    }
+    if (!directMcpSessions.hasGrant(session.id, session.secretHash, session.grantId, nowMs())) {
+      return { ok: false, status: 404 };
+    }
+    if (status === "unavailable" && session.expiresAtMs <= nowMs()) {
+      return { ok: false, status: 503 };
+    }
+    return { ok: true };
+  }
+
+  async function exchangeDirectMcpSession(
+    secret: string,
+    secretHash: string,
+    clientIp: string,
+    clientIpHash: string,
+    signal: AbortSignal,
+  ): Promise<{ ok: true; session: DirectMcpSession } | { ok: false; status: 404 | 429 }> {
+    const addressPending = exchangeAddressInFlight.get(clientIp) ?? 0;
+    if (
+      addressPending >= 16 ||
+      exchangesInFlight >= MAX_EXCHANGES_IN_FLIGHT ||
+      !exchangeAddressProbes.allow(clientIp, nowMs()) ||
+      !exchangeGlobalRateLimiter.allow("global", nowMs())
+    ) {
+      return { ok: false, status: 429 };
+    }
+    exchangeAddressInFlight.set(clientIp, addressPending + 1);
+    exchangesInFlight++;
+    try {
+      const bounded = boundedRelayRequest(
+        signal,
+        relayUrl,
+        "/sync/link-exchange",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-dohc-relay-client-ip": clientIp,
+            ...(relayExchangeKey ? { "x-dohc-relay-exchange-key": relayExchangeKey } : {}),
+          },
+          body: JSON.stringify({ secret }),
+        },
+        relayTimeoutMs,
+      );
+      let exchanged: ReturnType<typeof parsedRelaySession>;
+      let relayResponse: Response | undefined;
+      try {
+        relayResponse = await fetchRelay(bounded.request);
+        if (relayResponse.status !== 200) {
+          return { ok: false, status: relayResponse.status === 429 ? 429 : 404 };
+        }
+        exchanged = parsedRelaySession(
+          await readBoundedJson(relayResponse, MAX_RELAY_RESPONSE_BYTES, bounded.request.signal),
+          nowMs(),
+          publicEditRelease,
+        );
+      } catch {
+        return { ok: false, status: 404 };
+      } finally {
+        await relayResponse?.body?.cancel().catch(() => undefined);
+        bounded.dispose();
+      }
+      if (!exchanged) return { ok: false, status: 404 };
+      const id = newSessionToken();
+      const profileSecret = newProfileSecret();
+      if (!SESSION_TOKEN_PATTERN.test(id) || !LINK_SECRET_PATTERN.test(profileSecret)) {
+        return { ok: false, status: 404 };
+      }
+      const session: DirectMcpSession = {
+        id,
+        secretHash,
+        clientIpHash,
+        discriminator: linkDiscriminator(exchanged.grantId),
+        grantId: exchanged.grantId,
+        capabilityToken: exchanged.capabilityToken,
+        expiresAtMs: exchanged.expiresAtMs,
+        profileSecret,
+        lastUsedAtMs: nowMs(),
+        inFlight: 0,
+        idleWaiters: new Set(),
+      };
+      directMcpSessions.set(session, nowMs());
+      return { ok: true, session };
+    } finally {
+      exchangesInFlight--;
+      const remaining = (exchangeAddressInFlight.get(clientIp) ?? 1) - 1;
+      if (remaining <= 0) exchangeAddressInFlight.delete(clientIp);
+      else exchangeAddressInFlight.set(clientIp, remaining);
+    }
+  }
+
   // A browser calls with its session's capability; an agent with its own
   // token and address, which the relay checks again on every call.
   async function callRelay(
@@ -1646,6 +2032,7 @@ export function createShareWebApplication({
     const browser = "session" in caller ? caller : null;
     const member = "account" in caller ? caller : null;
     const agent = "accessToken" in caller ? caller : null;
+    const direct = "kind" in caller && caller.kind === "direct" ? caller : null;
     const refreshed = browser
       ? await refreshSession(browser)
       : { ok: true as const, headers: {} as Record<string, string> };
@@ -1653,7 +2040,8 @@ export function createShareWebApplication({
       return refreshed.status === 503
         ? jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 })
         : refused();
-    const capabilityToken = browser?.session.capabilityToken ?? "";
+    const capabilityToken =
+      browser?.session.capabilityToken ?? direct?.directSession.capabilityToken ?? "";
     const credential: Record<string, string> = agent
       ? {
           authorization: `DohcAgent ${agent.accessToken}`,
@@ -1669,8 +2057,16 @@ export function createShareWebApplication({
           }
         : { authorization: `LinkCapability ${capabilityToken}` };
     const current = (): boolean =>
-      !browser ||
-      sessions.isCurrent(browser.discriminator, browser.token, capabilityToken, nowMs());
+      browser
+        ? sessions.isCurrent(browser.discriminator, browser.token, capabilityToken, nowMs())
+        : direct
+          ? directMcpSessions.isCurrent(
+              direct.sessionId,
+              direct.directSession.secretHash,
+              capabilityToken,
+              nowMs(),
+            )
+          : true;
     // Only an answer for a still-current session renews its cookie. A cookie
     // for a dead session could overwrite a newer one.
     const answer = (result: Response): Response => {
@@ -1687,12 +2083,23 @@ export function createShareWebApplication({
     // retryable call it superseded tries again instead of ending the link.
     // A renewal can overtake any call, so a failed retryable one always checks.
     const superseded = (failed = false): Response | null => {
-      if (!browser || !(call.ifSessionChanged || (failed && call.retryable)) || current())
+      if (
+        (!browser && !direct) ||
+        !(call.ifSessionChanged || (failed && call.retryable)) ||
+        current()
+      )
         return null;
       const renewed =
         call.retryable &&
-        sessions.get(browser.discriminator, browser.token, nowMs())?.grantId ===
-          browser.session.grantId;
+        (browser
+          ? sessions.get(browser.discriminator, browser.token, nowMs())?.grantId ===
+            browser.session.grantId
+          : directMcpSessions.hasGrant(
+              direct!.sessionId,
+              direct!.directSession.secretHash,
+              direct!.grantId,
+              nowMs(),
+            ));
       return renewed
         ? jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 })
         : refused();
@@ -1704,7 +2111,7 @@ export function createShareWebApplication({
             sessionKey(browser.discriminator, browser.token),
             browser.session.grantId,
           )
-        : call.limiter.acquire(agent?.key ?? linkKeyOf(caller), linkKeyOf(caller));
+        : call.limiter.acquire(agent?.key ?? direct?.key ?? linkKeyOf(caller), linkKeyOf(caller));
     // A full limiter is busy, not a refusal: the link still opens.
     if (!release)
       return answer(
@@ -1744,6 +2151,10 @@ export function createShareWebApplication({
           if (browser)
             sessions.deleteIfCapability(browser.discriminator, browser.token, capabilityToken);
           if (agent) agent.invalid = true;
+          if (direct && current()) {
+            direct.invalid = true;
+            directMcpSessions.deleteIfCapability(direct.sessionId, capabilityToken);
+          }
         }
         const stale = superseded(true);
         await relayResponse.body?.cancel().catch(() => undefined);
@@ -1933,6 +2344,7 @@ export function createShareWebApplication({
         publicationIds = list("publicationIds");
       if (!workspaceIds || !grantIds || !publicationIds) return refused();
       sessions.deleteGrants(grantIds);
+      directMcpSessions.deleteGrants(grantIds);
       appLaunch?.deleteAccount(body.userId, grantIds, publicationIds);
       deleteAccountGateways?.(body.userId, workspaceIds);
       return Response.json({ finished: true });
@@ -1996,8 +2408,9 @@ export function createShareWebApplication({
         transport: "streamable-http",
         authorizationServer: "/.well-known/oauth-authorization-server",
         authentication:
-          "Replace <secret> with the text after # in the share link. The endpoint uses the standard MCP sign-in: " +
-          "it answers 401 with its protected resource metadata, and a person allows the agent on the consent page.",
+          "Replace <secret> with the text after # in the share link. The link secret authenticates MCP requests directly " +
+          "with no OAuth sign-in required; reuse the returned Mcp-Session-Id header to keep one link profile across calls. " +
+          "OAuth 2.1 sign-in remains available via /.well-known/oauth-protected-resource/mcp/s/<secret> for persistent named connections and dohc_wait_for_messages.",
       });
     }
     const signIn = await mcpSignIn.handle(request, agentOrigin);
@@ -2032,6 +2445,137 @@ export function createShareWebApplication({
       };
       const clientIp = request.headers.get("x-dohc-share-web-client-ip") ?? "unknown";
       const authorization = request.headers.get("authorization");
+      const digest = (value: string) => createHash("sha256").update(value).digest("base64url");
+      // Direct bearer-secret auth on /mcp/s/<secret>: no OAuth ceremony required.
+      // Any request carrying Authorization continues through the OAuth bearer path.
+      if (!personal && authorization === null) {
+        const secretHash = digest(secret!);
+        const requestedSessionId = request.headers.get("mcp-session-id");
+        if (request.method === "DELETE") {
+          if (requestedSessionId && SESSION_TOKEN_PATTERN.test(requestedSessionId)) {
+            directMcpSessions.deleteForSecret(requestedSessionId, secretHash);
+          }
+          return response(null, { status: 204 });
+        }
+        const directBusy = () => jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 });
+        if (mcpRequests >= 64) return directBusy();
+        let directSession: DirectMcpSession | null = null;
+        let exchangedNew = false;
+        if (requestedSessionId !== null) {
+          // A supplied Mcp-Session-Id must match an active session for this link secret;
+          // never silently mint a new principal for an unknown, expired, or cross-link ID.
+          directSession = SESSION_TOKEN_PATTERN.test(requestedSessionId)
+            ? directMcpSessions.get(requestedSessionId, secretHash, nowMs())
+            : null;
+          if (!directSession) return refused();
+          const refreshed = await refreshDirectMcpSession(directSession);
+          if (!refreshed.ok) {
+            return refreshed.status === 503 ? directBusy() : refused();
+          }
+        } else {
+          const exchanged = await exchangeDirectMcpSession(
+            secret!,
+            secretHash,
+            clientIp,
+            digest(clientIp),
+            request.signal,
+          );
+          if (!exchanged.ok) {
+            return exchanged.status === 429
+              ? jsonResponse(REFUSAL_VALUE, { status: 429 })
+              : refused();
+          }
+          directSession = exchanged.session;
+          exchangedNew = true;
+        }
+        const dropOrphan = () => {
+          if (exchangedNew) directMcpSessions.deleteForSecret(directSession.id, secretHash);
+        };
+        if (mcpRequests >= 64) {
+          dropOrphan();
+          return directBusy();
+        }
+        const caller: DirectLinkCaller = {
+          kind: "direct",
+          directSession,
+          profileSecret: directSession.profileSecret,
+          discriminator: directSession.discriminator,
+          grantId: directSession.grantId,
+          key: `direct-mcp:${digest(directSession.profileSecret)}`,
+          addressKey: `agent-link:${digest(resource)}`,
+          sessionId: directSession.id,
+          invalid: false,
+        };
+        const release = mcpLimiter.acquire(caller.key, caller.addressKey);
+        if (!release) {
+          dropOrphan();
+          return directBusy();
+        }
+        mcpRequests++;
+        directSession.inFlight++;
+        const deadlineAtMs = Date.now() + MCP_REQUEST_TIMEOUT_MS;
+        const signal = AbortSignal.any([
+          request.signal,
+          AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS),
+        ]);
+        let holdsLargeBody = false;
+        try {
+          const result = await serveRemoteMcp(request, {
+            signal,
+            deadlineAtMs,
+            ...(analytics ? { onAnalyticsEvent: trackMcp("share") } : {}),
+            liveLimits: linkLiveConfig?.editor,
+            ...(linkLive
+              ? {
+                  live: linkLive.direct({
+                    capabilityToken: () => directSession.capabilityToken,
+                    profileSecret: caller.profileSecret,
+                    discriminator: caller.discriminator,
+                  }),
+                }
+              : {}),
+            agentChat: createDirectLinkChatClient({
+              relayUrl,
+              capabilityToken: () => directSession.capabilityToken,
+              profileSecret: caller.profileSecret,
+              fetchRelay,
+            }),
+            admitLargeBody: () => {
+              if (!collectionWriteRateLimiter.allow(caller.grantId, nowMs())) return null;
+              const lease = admitLargeBody(caller.grantId);
+              holdsLargeBody = lease !== null;
+              return lease;
+            },
+            request: (path, init = {}) => {
+              const internal = new Request(new URL(path, agentOrigin), {
+                ...init,
+                signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
+                headers: {
+                  host: new URL(agentOrigin).host,
+                  "content-type": "application/json",
+                  [SHARE_WEB_API_VERSION_HEADER]: String(SHARE_WEB_API_VERSION),
+                },
+              });
+              agentCallers.set(internal, caller);
+              if (holdsLargeBody) writesInsideAdmittedRequests.add(internal);
+              return route(internal);
+            },
+          });
+          if (caller.invalid) return refused();
+          const headers = new Headers(result.headers);
+          headers.set("mcp-session-id", directSession.id);
+          return response(result.body, { status: result.status, headers });
+        } catch {
+          return refused();
+        } finally {
+          mcpRequests--;
+          directSession.inFlight--;
+          if (directSession.inFlight <= 0) {
+            for (const notify of directSession.idleWaiters) notify();
+          }
+          release();
+        }
+      }
       // A request with no token never reaches the relay, so a sign-in can always start.
       if (authorization !== null && !mcpFailedSignIns.has(clientIp, nowMs()))
         return jsonResponse(REFUSAL_VALUE, { status: 429 });
@@ -2041,7 +2585,6 @@ export function createShareWebApplication({
         return challenge(authorization !== null);
       }
       if (mcpRequests >= 64) return refused();
-      const digest = (value: string) => createHash("sha256").update(value).digest("base64url");
       const caller: AgentCaller = {
         accessToken: bearer,
         resource,
@@ -2399,6 +2942,8 @@ export function createShareWebApplication({
       // site, and never a published app, whose origin differs and which never
       // holds the link's cookies.
       const agent = agentCallers.get(request);
+      const direct = agent && "kind" in agent ? agent : null;
+      const oauthAgent = agent && "accessToken" in agent ? agent : null;
       const fetchSite = request.headers.get("sec-fetch-site");
       if (
         request.method !== "POST" ||
@@ -2415,10 +2960,14 @@ export function createShareWebApplication({
       const browser = agent ? null : readSession(request);
       const caller = agent ?? browser;
       if (!caller) return refused();
-      // A browser writes with its profile; an agent's token names its own principal.
-      const profileSecret = browser
-        ? parseCookies(request.headers.get("cookie")).get(profileCookieName(browser.discriminator))
-        : undefined;
+      // A browser or direct MCP session writes with its profile; an OAuth agent's token names its own principal.
+      const profileSecret = direct
+        ? direct.profileSecret
+        : browser
+          ? parseCookies(request.headers.get("cookie")).get(
+              profileCookieName(browser.discriminator),
+            )
+          : undefined;
       if (browser && (!profileSecret || !LINK_SECRET_PATTERN.test(profileSecret))) return refused();
       // Only a link the relay says can write now spends its tokens and holds a
       // body slot, one per link, shared by its browsers and agents. The relay
@@ -2431,7 +2980,7 @@ export function createShareWebApplication({
         retryable: true,
         ok: async (relayResponse) => {
           const answer = asRecord(await relayResponse.json().catch(() => null));
-          const meta = agent ? takeAgentGrant(agent, answer) : answer;
+          const meta = oauthAgent ? takeAgentGrant(oauthAgent, answer) : answer;
           writable =
             meta?.access === "edit" && asRecord(meta.effectiveSelector)?.versionId === null;
           return response(null);
@@ -2604,10 +3153,15 @@ export function createShareWebApplication({
         relayPath = "/sync/link/discussion";
       }
 
-      // A browser reads and posts with its profile; an agent's token names its own principal.
-      const profileSecret = browser
-        ? parseCookies(request.headers.get("cookie")).get(profileCookieName(browser.discriminator))
-        : undefined;
+      // A browser or direct MCP session reads and posts with its profile; an OAuth agent's token names its own principal.
+      const direct = agent && "kind" in agent ? agent : null;
+      const profileSecret = direct
+        ? direct.profileSecret
+        : browser
+          ? parseCookies(request.headers.get("cookie")).get(
+              profileCookieName(browser.discriminator),
+            )
+          : undefined;
       if (browser && (!profileSecret || !LINK_SECRET_PATTERN.test(profileSecret))) return refused();
       let appendBody: string | null = null;
       if (request.method === "POST") {
@@ -2646,17 +3200,18 @@ export function createShareWebApplication({
       if (pathname === "/api/view/meta") {
         // The share's answer says whether the link has a channel, so a lost one is retryable.
         const agent = agentCallers.get(request);
+        const oauthAgent = agent && "accessToken" in agent ? agent : null;
         return await callRelay(request, authenticated, {
           path: "/sync/link/share",
           retryable: true,
           revalidate: !agent,
-          // An agent's answer names its grant, which share-web keeps.
-          ...(agent
+          // An OAuth agent's answer names its grant, which share-web keeps.
+          ...(oauthAgent
             ? {
                 buffered: true,
                 ok: async (relayResponse: Response) => {
                   const answer = takeAgentGrant(
-                    agent,
+                    oauthAgent,
                     asRecord(await relayResponse.json().catch(() => null)),
                   );
                   return answer

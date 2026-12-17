@@ -137,7 +137,9 @@ it("offers the wait tool only with a channel, and posts as the signed-in agent",
     ok: true,
     message: { authorKind: "link", linkAgent: true },
   });
-  expect(f.posts.map((call) => call.input)).toEqual([{ body: "done", idempotencyKey: "post-1" }]);
+  expect(f.posts.map((call) => call.input)).toEqual([
+    { channelWireId: "wire-team", body: "done", idempotencyKey: "post-1" },
+  ]);
   expect(f.viewCalls).not.toContain("/api/view/chat/messages");
 });
 

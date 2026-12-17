@@ -64,8 +64,20 @@ afterEach(async () => {
 
 type LoggedOp = { originId: string; opKind: string; payload: Record<string, unknown> };
 
-async function stack(options: Parameters<typeof testStorage>[0] = {}) {
-  const storage = await testStorage(options);
+async function stack(
+  options: Parameters<typeof testStorage>[0] & {
+    nowMs?: () => number;
+    directMcpRefreshDrainMs?: number;
+    beforeRelay?: (incoming: Request) => Promise<void>;
+  } = {},
+) {
+  const {
+    nowMs = () => Date.now(),
+    directMcpRefreshDrainMs,
+    beforeRelay,
+    ...storageOptions
+  } = options;
+  const storage = await testStorage(storageOptions);
   storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
   storage.appendLogBatch({
     workspaceId: WORKSPACE,
@@ -80,7 +92,7 @@ async function stack(options: Parameters<typeof testStorage>[0] = {}) {
     ]).map(({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) })),
   });
   const relay = testHandler(storage, {
-    nowMs: () => Date.now(),
+    nowMs,
     publicEditRelease: { version: 1 },
     relayExchangeKey: RELAY_EXCHANGE_KEY,
     namedBrowserSessionLimits: {
@@ -119,7 +131,10 @@ async function stack(options: Parameters<typeof testStorage>[0] = {}) {
     publicHosts: new Set([HOST]),
     publicEditRelease: { version: 1 },
     linkLive: { publicOrigin: ORIGIN, ...liveLimits },
+    nowMs,
+    ...(directMcpRefreshDrainMs !== undefined ? { directMcpRefreshDrainMs } : {}),
     fetchRelay: async (incoming) => {
+      if (beforeRelay) await beforeRelay(incoming);
       const path = new URL(incoming.url).pathname,
         call = `${incoming.method} ${path}`,
         loss = lost.get(call);
@@ -448,4 +463,319 @@ it("says what to do when the link's messages run out, or the owner blocks or pau
       error: "The owner paused posts from share links. Try again later.",
     },
   });
+});
+
+it("gives two direct share-link MCP clients separate principals for Group posts and requires OAuth for wait", async () => {
+  const s = await stack();
+  const link = await s.link("read-write");
+  const connectDirect = async () => {
+    const sessionIds: string[] = [];
+    const client = new Client({ name: "direct-group-agent", version: "1" });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${ORIGIN}/mcp/s/${link.secret}`), {
+        fetch: async (input, init) => {
+          const forwarded = new Request(input, init);
+          const res = await s.send(new URL(forwarded.url).pathname, {
+            method: forwarded.method,
+            headers: forwarded.headers,
+            body: forwarded.body,
+            // @ts-expect-error duplex required for streaming RequestInit in undici
+            duplex: forwarded.body ? "half" : undefined,
+          });
+          const sid = res.headers.get("mcp-session-id");
+          if (sid) sessionIds.push(sid);
+          return res;
+        },
+      }),
+    );
+    clients.push(client);
+    return { client, sessionIds };
+  };
+
+  const first = await connectDirect();
+  const second = await connectDirect();
+  expect(new Set(first.sessionIds).size).toBe(1);
+  expect(new Set(second.sessionIds).size).toBe(1);
+  expect(first.sessionIds[0]).not.toBe(second.sessionIds[0]);
+
+  const posted1 = await first.client.callTool({
+    name: "dohc_post_group",
+    arguments: { body: "From first direct client", idempotencyKey: "shared-key" },
+  });
+  expect(posted1.structuredContent).toMatchObject({
+    ok: true,
+    message: { body: "From first direct client", authorKind: "link" },
+  });
+
+  // Same idempotencyKey from a second independent direct client does not collide because principals differ.
+  const posted2 = await second.client.callTool({
+    name: "dohc_post_group",
+    arguments: { body: "From second direct client", idempotencyKey: "shared-key" },
+  });
+  expect(posted2.structuredContent).toMatchObject({
+    ok: true,
+    message: { body: "From second direct client", authorKind: "link" },
+  });
+
+  const posts = (await s.linkPosts()).filter((op) => op.payload.linkGrantId === link.grantId);
+  expect(posts).toHaveLength(2);
+  const principals = posts.map((op) => String(op.payload.linkPrincipalId));
+  expect(principals[0]).not.toBe(principals[1]);
+
+  // Blocking the first direct client leaves the second able to post.
+  expect(
+    s.storage.setLinkPrincipalBlocked({
+      shareId: s.shareId,
+      workspaceId: WORKSPACE,
+      principalId: principals[0]!,
+      actorUserId: OWNER,
+      blockedAtMs: Date.now(),
+    }),
+  ).toBe(true);
+  const blocked = await first.client.callTool({
+    name: "dohc_post_group",
+    arguments: { body: "Blocked", idempotencyKey: "after-block" },
+  });
+  expect(blocked.structuredContent).toMatchObject({
+    ok: false,
+    code: "link_discussion_blocked",
+  });
+  const allowed = await second.client.callTool({
+    name: "dohc_post_group",
+    arguments: { body: "Still allowed", idempotencyKey: "after-block" },
+  });
+  expect(allowed.structuredContent).toMatchObject({ ok: true });
+
+  // Waiting for mentions requires OAuth so the relay can assign a persistent handle.
+  const waited = await first.client.callTool({
+    name: "dohc_wait_for_messages",
+    arguments: { timeoutMs: 0 },
+  });
+  expect(waited.isError).toBe(true);
+  expect(waited.structuredContent).toMatchObject({
+    ok: false,
+    code: "oauth_required",
+  });
+});
+
+it("rejects retries on an expired direct Mcp-Session-Id with 404 instead of duplicating a post under a new principal", async () => {
+  let clock = 1_000_000;
+  const s = await stack({ nowMs: () => clock });
+  const link = await s.link("read-write");
+  const mcpCall = (body: Record<string, unknown>, sessionId?: string) =>
+    s.send(`/mcp/s/${link.secret}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  const first = await mcpCall({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "dohc_post_group",
+      arguments: { body: "Post once", idempotencyKey: "once-key" },
+    },
+  });
+  expect(first.status).toBe(200);
+  const sid = first.headers.get("mcp-session-id")!;
+  expect(sid).toBeTruthy();
+
+  // Advance past the 30-minute idle timeout; retrying with the expired session ID must return 404, not post again.
+  clock += 31 * 60 * 1_000;
+  const retried = await mcpCall(
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "dohc_post_group",
+        arguments: { body: "Post once", idempotencyKey: "once-key" },
+      },
+    },
+    sid,
+  );
+  expect(retried.status).toBe(404);
+  expect(
+    (await s.linkPosts()).filter((op) => op.payload.linkGrantId === link.grantId),
+  ).toHaveLength(1);
+});
+
+it("drains in-flight direct MCP calls before rotating capability on refresh, and returns 503 when a session is busy", async () => {
+  let clock = 2_000_000;
+  let releaseHeldPost!: () => void;
+  let postEntered!: () => void;
+  const postHeld = new Promise<void>((resolve) => {
+    releaseHeldPost = resolve;
+  });
+  const waitPostEntered = new Promise<void>((resolve) => {
+    postEntered = resolve;
+  });
+  let holdChatPost = false;
+  let holdReads = false;
+  const readHolders: Array<() => void> = [];
+  let onFourReadsHeld: (() => void) | null = null;
+
+  const s = await stack({
+    nowMs: () => clock,
+    beforeRelay: async (incoming) => {
+      const path = new URL(incoming.url).pathname;
+      if (holdChatPost && incoming.method === "POST" && path === "/sync/link/chat/messages") {
+        holdChatPost = false;
+        postEntered();
+        await postHeld;
+      }
+      if (holdReads && path === "/sync/link/share") {
+        await new Promise<void>((resolve) => {
+          readHolders.push(resolve);
+          if (readHolders.length === 4) onFourReadsHeld?.();
+        });
+      }
+    },
+  });
+  const link = await s.link("read-write");
+  const mcpCall = (body: Record<string, unknown>, sessionId?: string) =>
+    s.send(`/mcp/s/${link.secret}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  const init = await mcpCall({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  expect(init.status).toBe(200);
+  const sid = init.headers.get("mcp-session-id")!;
+
+  // Start a Group post before refresh window (45 min capability TTL, ~31.5 min refresh window),
+  // hold it in flight, advance 15 min into the refresh window, and issue a concurrent tools/list:
+  // refresh must wait for the post to finish so neither fails.
+  holdChatPost = true;
+  const pendingPost = mcpCall(
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "dohc_post_group",
+        arguments: { body: "Across refresh", idempotencyKey: "refresh-race-1" },
+      },
+    },
+    sid,
+  );
+  await waitPostEntered;
+  clock += 15 * 60 * 1_000;
+  const pendingList = mcpCall({ jsonrpc: "2.0", id: 3, method: "tools/list" }, sid);
+  // Yield microtasks so pendingList queues on waitForSessionIdle before releasing the held post.
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(s.relayPaths).not.toContain("/sync/link-refresh");
+  releaseHeldPost();
+  const [postRes, listRes] = await Promise.all([pendingPost, pendingList]);
+  expect(postRes.status).toBe(200);
+  expect(listRes.status).toBe(200);
+  expect(s.relayPaths).toContain("/sync/link-refresh");
+  expect(
+    (await s.linkPosts()).filter((op) => op.payload.linkGrantId === link.grantId),
+  ).toHaveLength(1);
+
+  // 5 parallel calls on the same direct session: 5th hits mcpLimiter (cap 4) and returns retryable 503, not 404.
+  holdReads = true;
+  const waitAllFourHeld = new Promise<void>((resolve) => {
+    onFourReadsHeld = resolve;
+  });
+  const parallel = [1, 2, 3, 4].map((n) =>
+    mcpCall({ jsonrpc: "2.0", id: 10 + n, method: "tools/list" }, sid),
+  );
+  await waitAllFourHeld;
+  onFourReadsHeld = null;
+  const fifth = await mcpCall({ jsonrpc: "2.0", id: 15, method: "tools/list" }, sid);
+  expect(fifth.status).toBe(503);
+  holdReads = false;
+  for (const release of readHolders.splice(0)) release();
+  for (const res of await Promise.all(parallel)) expect(res.status).toBe(200);
+  // The session ID stays valid after the 503 busy answer.
+  expect((await mcpCall({ jsonrpc: "2.0", id: 16, method: "tools/list" }, sid)).status).toBe(200);
+});
+
+it("returns 503 without rotating capability when a direct refresh drain times out with an active write", async () => {
+  let clock = 3_000_000;
+  let releaseHeldPost!: () => void;
+  let postEntered!: () => void;
+  const postHeld = new Promise<void>((resolve) => {
+    releaseHeldPost = resolve;
+  });
+  const waitPostEntered = new Promise<void>((resolve) => {
+    postEntered = resolve;
+  });
+  let holdChatPost = false;
+
+  const s = await stack({
+    nowMs: () => clock,
+    directMcpRefreshDrainMs: 20,
+    beforeRelay: async (incoming) => {
+      const path = new URL(incoming.url).pathname;
+      if (holdChatPost && incoming.method === "POST" && path === "/sync/link/chat/messages") {
+        holdChatPost = false;
+        postEntered();
+        await postHeld;
+      }
+    },
+  });
+  const link = await s.link("read-write");
+  const mcpCall = (body: Record<string, unknown>, sessionId?: string) =>
+    s.send(`/mcp/s/${link.secret}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  const init = await mcpCall({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  expect(init.status).toBe(200);
+  const sid = init.headers.get("mcp-session-id")!;
+
+  holdChatPost = true;
+  const pendingPost = mcpCall(
+    {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "dohc_post_group",
+        arguments: { body: "Slow write past drain", idempotencyKey: "drain-timeout-1" },
+      },
+    },
+    sid,
+  );
+  await waitPostEntered;
+
+  // Advance 15 min into refresh window (45 min TTL, ~31.5 min window) while the write is held past drain.
+  clock += 15 * 60 * 1_000;
+  const blockedRefresh = await mcpCall({ jsonrpc: "2.0", id: 4, method: "tools/list" }, sid);
+  expect(blockedRefresh.status).toBe(503);
+  expect(s.relayPaths).not.toContain("/sync/link-refresh");
+
+  // Releasing the slow write must succeed with the unrotated capability and commit the post.
+  releaseHeldPost();
+  const postRes = await pendingPost;
+  expect(postRes.status).toBe(200);
+  expect(
+    (await s.linkPosts()).filter((op) => op.payload.linkGrantId === link.grantId),
+  ).toHaveLength(1);
+
+  // Now that the session is idle, the next call refreshes cleanly and succeeds.
+  const afterIdle = await mcpCall({ jsonrpc: "2.0", id: 5, method: "tools/list" }, sid);
+  expect(afterIdle.status).toBe(200);
+  expect(s.relayPaths).toContain("/sync/link-refresh");
 });

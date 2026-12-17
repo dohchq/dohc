@@ -311,18 +311,37 @@ export type AgentChange =
   | { readonly kind: "reach"; readonly reach: readonly ReachEntry[]; readonly revision: number };
 
 /**
- * Signs an agent out, removes a signed-out one, restores a removed one, or renames, recolors, or replaces what it
- * reaches. Resolves the agent as the server stored it.
+ * Signs an agent out, removes an agent (signing it out first if needed), restores a removed one, or renames,
+ * recolors, or replaces what it reaches. Resolves the agent as the server stored it.
  */
 export async function changeAgent(
   client: ServerClient,
   agentId: string,
   change: AgentChange,
+  onIntermediate?: (changed: AgentChanged) => void,
 ): Promise<AgentChanged> {
   const { kind, ...body } = change;
   const path = `/sync/personal-agents/${segment(agentId)}/${kind}`;
   // An edit puts its fields; a status change posts nothing.
-  return Object.keys(body).length > 0
-    ? client.send("PUT", path, readChanged, body)
-    : client.send("POST", path, readChanged);
+  if (Object.keys(body).length > 0) return client.send("PUT", path, readChanged, body);
+  try {
+    return await client.send("POST", path, readChanged);
+  } catch (error) {
+    // Older self-hosted relays require sign-out before remove; fall back transparently.
+    if (
+      kind === "remove" &&
+      error instanceof ServerError &&
+      error.status === 409 &&
+      error.code === "conflict"
+    ) {
+      const signedOut = await client.send(
+        "POST",
+        `/sync/personal-agents/${segment(agentId)}/sign-out`,
+        readChanged,
+      );
+      onIntermediate?.(signedOut);
+      return client.send("POST", path, readChanged);
+    }
+    throw error;
+  }
 }

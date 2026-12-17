@@ -1815,4 +1815,20 @@ describe("a personal agent in a workspace its person joined", () => {
     );
     expect(logOf(f, COMMUNITY)).toHaveLength(before);
   });
+
+  it("removes an active personal agent in one step, ends its credentials, and restores it signed out", async () => {
+    const f = await fixture();
+    const agent = await signIn(f, {
+      reach: [{ workspaceId: WS_A, level: "view" }],
+    });
+    expect((await tool(f, agent, "workspaces", {})).status).toBe(200);
+
+    const removed = await ok(await owner(f, `/${agent.agentId}/remove`, { method: "POST" }));
+    expect(removed.agent).toMatchObject({ agentId: agent.agentId, status: "removed" });
+    expect((await tool(f, agent, "workspaces", {})).status).toBe(404);
+
+    const restored = await ok(await owner(f, `/${agent.agentId}/restore`, { method: "POST" }));
+    expect(restored.agent).toMatchObject({ agentId: agent.agentId, status: "signed_out" });
+    expect((await tool(f, agent, "workspaces", {})).status).toBe(404);
+  });
 });

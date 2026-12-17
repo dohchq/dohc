@@ -15,6 +15,7 @@ import {
   type PersonalRoster,
 } from "../src/server/api";
 import { AgentEditor } from "../src/settings/AgentEditor";
+import { mergeRosterPreservingRemoved } from "../src/settings/agentChanges";
 import { serverName } from "../src/server/origin";
 import {
   SettingsGroup,
@@ -46,21 +47,30 @@ function AgentsScreen() {
   const insets = useSafeAreaInsets();
   const signIn = useSignIn();
   const server = serverName(signIn.origin);
-  const agents = useServerList(signIn, listAgents);
+  const agents = useServerList(signIn, listAgents, mergeRosterPreservingRemoved);
   const { pending, act } = useRowPending(signIn);
   const [editing, setEditing] = useState<string | null>(null);
 
   // Applies the server's answer: the agent as it stored it, and the roster's revision after.
-  const apply = async (agentId: string, change: AgentChange) => {
-    const changed = await changeAgent(signIn.client, agentId, change);
+  const applyChanged = (agentId: string, changed: Awaited<ReturnType<typeof changeAgent>>) => {
     agents.update((roster) => ({
       ...roster,
       revision: changed.revision,
       agents: roster.agents.map((entry) => (entry.agentId === agentId ? changed.agent : entry)),
     }));
   };
+  const apply = async (agentId: string, change: AgentChange) => {
+    const changed = await changeAgent(signIn.client, agentId, change, (intermediate) =>
+      applyChanged(agentId, intermediate),
+    );
+    applyChanged(agentId, changed);
+  };
 
-  const changeStatus = (agent: PersonalAgent, change: "sign-out" | "remove" | "restore") =>
+  const changeStatus = (
+    agent: PersonalAgent,
+    change: "sign-out" | "remove" | "restore",
+    onConfirmed?: () => void,
+  ) =>
     act(agent.agentId, async () => {
       if (
         change === "sign-out" &&
@@ -73,6 +83,19 @@ function AgentsScreen() {
           !signIn.isCurrent())
       )
         return;
+      if (
+        change === "remove" &&
+        agent.status === "active" &&
+        (!(await confirm({
+          title: accountWords.removeActiveAgentTitle(agent.name),
+          message: accountWords.removeActiveAgentBody,
+          confirm: accountWords.removeAgent,
+          destructive: true,
+        })) ||
+          !signIn.isCurrent())
+      )
+        return;
+      onConfirmed?.();
       await apply(agent.agentId, { kind: change }).catch(agents.fail);
     });
 
@@ -137,6 +160,12 @@ function AgentsScreen() {
           server={server}
           apply={apply}
           reload={agents.reload}
+          onRemove={() => {
+            const targetId = edited.agentId;
+            void changeStatus(edited, "remove", () =>
+              setEditing((current) => (current === targetId ? null : current)),
+            );
+          }}
           onClose={() => setEditing(null)}
         />
       ) : null}
