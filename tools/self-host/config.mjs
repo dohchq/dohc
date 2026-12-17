@@ -466,8 +466,9 @@ function topoSortServices(names, services) {
 
 /**
  * Splits extra Compose services into one-shot completion dependencies
- * (`depends_on.<name>.condition === "service_completed_successfully"`) in dependency
- * order, and long-running services.
+ * (`depends_on.<name>.condition === "service_completed_successfully"`) and
+ * long-running services, plus dependency-ordered startup waves (`waves`) across
+ * both classes so prerequisites start before dependents without touching bundled services.
  */
 export function extraComposeServices(config) {
   const services = config?.services ?? {};
@@ -479,14 +480,34 @@ export function extraComposeServices(config) {
       if (depSpec?.condition === "service_completed_successfully") completedDeps.add(depName);
     }
   }
-  const oneShotNames = [];
-  const longRunning = [];
-  for (const name of Object.keys(services).sort()) {
-    if (bundledComposeServices.has(name)) continue;
-    if (completedDeps.has(name)) oneShotNames.push(name);
-    else longRunning.push(name);
+  const extraNames = Object.keys(services)
+    .filter((name) => !bundledComposeServices.has(name))
+    .sort();
+  const ordered = topoSortServices(extraNames, services);
+  const oneShot = ordered.filter((name) => completedDeps.has(name));
+  const longRunning = ordered.filter((name) => !completedDeps.has(name));
+  const waves = [];
+  let batch = [];
+  let batchSet = new Set();
+  const flush = () => {
+    if (!batch.length) return;
+    waves.push({ kind: "long-running", services: batch });
+    batch = [];
+    batchSet = new Set();
+  };
+  for (const name of ordered) {
+    if (completedDeps.has(name)) {
+      flush();
+      waves.push({ kind: "one-shot", service: name });
+      continue;
+    }
+    const deps = serviceDependencies(services[name]);
+    if (deps.some((dep) => batchSet.has(dep))) flush();
+    batch.push(name);
+    batchSet.add(name);
   }
-  return { oneShot: topoSortServices(oneShotNames, services), longRunning };
+  flush();
+  return { oneShot, longRunning, waves };
 }
 
 function isOneOffContainer(entry) {
@@ -530,17 +551,68 @@ export function completedComposeServices(stdout) {
 }
 
 export function rollingUpdateSteps(settings, alreadyRunning, extraServices = []) {
-  const oneShotList = Array.isArray(extraServices) ? [] : (extraServices.oneShot ?? []);
-  const longRunningList = Array.isArray(extraServices)
-    ? extraServices
-    : (extraServices.longRunning ?? []);
-  const oneShot = [...new Set(oneShotList)].filter(
-    (service) => service && !bundledComposeServices.has(service),
-  );
-  const oneShotSet = new Set(oneShot);
-  const longRunning = [...new Set(longRunningList)].filter(
-    (service) => service && !bundledComposeServices.has(service) && !oneShotSet.has(service),
-  );
+  let extraSteps = [];
+  if (!Array.isArray(extraServices) && Array.isArray(extraServices.waves)) {
+    extraSteps = extraServices.waves.flatMap((wave) => {
+      if (wave.kind === "one-shot") {
+        if (!wave.service || bundledComposeServices.has(wave.service)) return [];
+        return [
+          ["up", "--no-deps", "--force-recreate", "--exit-code-from", wave.service, wave.service],
+        ];
+      }
+      const names = [...new Set(wave.services ?? [])].filter(
+        (service) => service && !bundledComposeServices.has(service),
+      );
+      return names.length
+        ? [
+            [
+              "up",
+              "-d",
+              "--no-deps",
+              "--wait",
+              "--wait-timeout",
+              String(startupWaitSeconds),
+              ...names,
+            ],
+          ]
+        : [];
+    });
+  } else {
+    const oneShotList = Array.isArray(extraServices) ? [] : (extraServices.oneShot ?? []);
+    const longRunningList = Array.isArray(extraServices)
+      ? extraServices
+      : (extraServices.longRunning ?? []);
+    const oneShot = [...new Set(oneShotList)].filter(
+      (service) => service && !bundledComposeServices.has(service),
+    );
+    const oneShotSet = new Set(oneShot);
+    const longRunning = [...new Set(longRunningList)].filter(
+      (service) => service && !bundledComposeServices.has(service) && !oneShotSet.has(service),
+    );
+    extraSteps = [
+      ...oneShot.map((service) => [
+        "up",
+        "--no-deps",
+        "--force-recreate",
+        "--exit-code-from",
+        service,
+        service,
+      ]),
+      ...(longRunning.length
+        ? [
+            [
+              "up",
+              "-d",
+              "--no-deps",
+              "--wait",
+              "--wait-timeout",
+              String(startupWaitSeconds),
+              ...longRunning,
+            ],
+          ]
+        : []),
+    ];
+  }
   return [
     ...(settings.DOHC_POSTGRES_HOST
       ? []
@@ -566,27 +638,7 @@ export function rollingUpdateSteps(settings, alreadyRunning, extraServices = [])
             ["--profile", "snapshots", "rm", "-f", "relay-snapshot"],
           ]
         : []),
-    ...oneShot.map((service) => [
-      "up",
-      "--no-deps",
-      "--force-recreate",
-      "--exit-code-from",
-      service,
-      service,
-    ]),
-    ...(longRunning.length
-      ? [
-          [
-            "up",
-            "-d",
-            "--no-deps",
-            "--wait",
-            "--wait-timeout",
-            String(startupWaitSeconds),
-            ...longRunning,
-          ],
-        ]
-      : []),
+    ...extraSteps,
   ];
 }
 

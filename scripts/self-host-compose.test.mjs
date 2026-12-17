@@ -743,7 +743,14 @@ test("rollingUpdateSteps updates services in dependency order and stops disabled
   const classified = extraComposeServices({
     services: {
       ...compose.services,
-      "billing-migrate": { image: "billing:v1", restart: "no" },
+      "billing-db": { image: "postgres:17", restart: "unless-stopped" },
+      "billing-migrate": {
+        image: "billing:v1",
+        restart: "no",
+        depends_on: {
+          "billing-db": { condition: "service_healthy" },
+        },
+      },
       "billing-backfill": {
         image: "billing:v1",
         restart: "no",
@@ -761,31 +768,13 @@ test("rollingUpdateSteps updates services in dependency order and stops disabled
       "abuse-guard": { image: "guard:v1", restart: "unless-stopped" },
     },
   });
-  // Chained completion dependencies run in dependency order (migrate before backfill),
+  // Prerequisites start before dependents across both classes (billing-db -> billing-migrate -> billing-backfill -> billing),
   // while a service with `restart: "no"` that nothing awaits for completion stays long-running.
-  assert.deepEqual(classified, {
-    oneShot: ["billing-migrate", "billing-backfill"],
-    longRunning: ["abuse-guard", "billing"],
-  });
+  assert.deepEqual(classified.oneShot, ["billing-migrate", "billing-backfill"]);
+  assert.deepEqual(classified.longRunning, ["abuse-guard", "billing-db", "billing"]);
 
   const withOneShot = rollingUpdateSteps(settings(), running, classified);
-  assert.deepEqual(withOneShot.slice(-3), [
-    [
-      "up",
-      "--no-deps",
-      "--force-recreate",
-      "--exit-code-from",
-      "billing-migrate",
-      "billing-migrate",
-    ],
-    [
-      "up",
-      "--no-deps",
-      "--force-recreate",
-      "--exit-code-from",
-      "billing-backfill",
-      "billing-backfill",
-    ],
+  assert.deepEqual(withOneShot.slice(-4), [
     [
       "up",
       "-d",
@@ -794,8 +783,25 @@ test("rollingUpdateSteps updates services in dependency order and stops disabled
       "--wait-timeout",
       String(startupWaitSeconds),
       "abuse-guard",
-      "billing",
+      "billing-db",
     ],
+    [
+      "up",
+      "--no-deps",
+      "--force-recreate",
+      "--exit-code-from",
+      "billing-migrate",
+      "billing-migrate",
+    ],
+    [
+      "up",
+      "--no-deps",
+      "--force-recreate",
+      "--exit-code-from",
+      "billing-backfill",
+      "billing-backfill",
+    ],
+    ["up", "-d", "--no-deps", "--wait", "--wait-timeout", String(startupWaitSeconds), "billing"],
   ]);
 
   assert.deepEqual(
