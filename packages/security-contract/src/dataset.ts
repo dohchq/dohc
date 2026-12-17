@@ -1834,6 +1834,15 @@ export function datasetRevisionsPreserveAccess(
       if (!prevField.required && nextField.required) return false;
       if (!prevField.unique && nextField.unique) return false;
       if (
+        nextField.unique &&
+        Object.hasOwn(nextField, "default") &&
+        nextField.default !== null &&
+        (!Object.hasOwn(prevField, "default") ||
+          prevField.default === null ||
+          JSON.stringify(prevField.default) !== JSON.stringify(nextField.default))
+      )
+        return false;
+      if (
         nextField.required &&
         Object.hasOwn(prevField, "default") &&
         prevField.default !== null &&

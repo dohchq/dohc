@@ -1105,6 +1105,29 @@ describe("dataset buttons", () => {
       datasetRevisionsPreserveAccess(base, uniqueWithDefault, { generatedSources: true }),
     ).toBe(false);
 
+    // Rejects adding a non-null default onto an existing unique column.
+    const existingUniqueBase = structuredClone(base);
+    existingUniqueBase.definition.tables[0]!.fields.push({
+      fieldId: id(37),
+      name: "Code",
+      sqlColumn: "code",
+      type: "text",
+      required: false,
+      unique: true,
+    });
+    const existingUniqueDefaulted = structuredClone(existingUniqueBase);
+    existingUniqueDefaulted.revision = 2;
+    existingUniqueDefaulted.schemaSha256 = "1".repeat(64);
+    existingUniqueDefaulted.operationsSha256 = "2".repeat(64);
+    datasetColumnFields(existingUniqueDefaulted.definition.tables[0]!).find(
+      (field) => field.fieldId === id(37),
+    )!.default = "CODE-0";
+    expect(
+      datasetRevisionsPreserveAccess(existingUniqueBase, existingUniqueDefaulted, {
+        generatedSources: true,
+      }),
+    ).toBe(false);
+
     // Rejects removing a select option.
     const removedOption = structuredClone(added);
     datasetColumnFields(removedOption.definition.tables[0]!).find(
