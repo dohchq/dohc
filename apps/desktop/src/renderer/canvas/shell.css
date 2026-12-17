@@ -4,9 +4,9 @@
   --cv-line: light-dark(#38352820,#edeae321);
   --cv-hover: light-dark(#413d2e0e,#ffffff10);
   --cv-card: light-dark(#fffefa,#30322e);
-  --cv-paper: light-dark(#f2f1ea,#1f2222);
+  --cv-paper: light-dark(#fbfbf9,#17181b);
   --cv-glass: light-dark(#fffef9ed,#30322ef2);
-  --cv-dots: radial-gradient(light-dark(#684e233b,#faf3cc29) .85px,transparent 1.1px);
+  --cv-dots: radial-gradient(light-dark(#684e233b,#dcdfee22) .85px,transparent 1.1px);
   --dohc-ink: var(--cv-ink);
   --dohc-muted: var(--cv-muted);
   --dohc-line: var(--cv-line);
@@ -16,6 +16,13 @@
   color:var(--cv-ink);background:var(--cv-paper);
   font-size:13px; line-height:1.45; user-select:none;
   -webkit-font-smoothing: antialiased;
+}
+[data-theme=dark] .cv-shell:has(> .cv-desk[data-cv-paper=Paper]) {
+  --cv-ink: #f4f4f6;
+  --cv-muted: #bcbdc5;
+  --cv-line: #ffffff1c;
+  --cv-card: #27282c;
+  --cv-glass: #27282cf2;
 }
 .cv-glass,.cv-panel {
   background:var(--cv-glass);
