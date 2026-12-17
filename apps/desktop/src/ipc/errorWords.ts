@@ -528,6 +528,9 @@ export function readError(error: unknown): ReadError {
   // Records stop a field change: the sentence says which and how to go on, and the same change refuses again.
   if (name === "FieldChangeRefusalError")
     return { words: message, mapped: false, cause: null, canRetry: false };
+  // A file too large to place or link: the sentence names its size and the limit.
+  if (name === "WorkFileTooLargeError")
+    return { words: message, mapped: false, cause: null, canRetry: false };
   if (name === "ReservedWorkspaceIdError") {
     return {
       title: RESERVED_WORKSPACE_ID_TITLE,
@@ -608,6 +611,11 @@ export function withErrorWords(sentence: string, error: unknown): string {
   return words && words !== sentence && !words.startsWith(`${sentence} `)
     ? `${sentence} ${words}`
     : words || sentence;
+}
+
+/** Whether a file was refused as too large to place or link. Its words name the file, its size and the limit. */
+export function isWorkFileTooLarge(error: unknown): boolean {
+  return parse(error).name === "WorkFileTooLargeError";
 }
 
 /** The class of a save refused because an agent it adds is in the settings file by then. */

@@ -34,6 +34,7 @@ export async function importCanvasFiles(
     result = await bridge().importWorkspaceFiles({
       workspaceId: ctx.workspaceId,
       targetDir: ctx.folder,
+      canvas: true,
       ...(files && { droppedPaths }),
     });
   } catch (cause) {

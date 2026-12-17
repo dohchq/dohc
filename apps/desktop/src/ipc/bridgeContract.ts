@@ -1286,6 +1286,9 @@ export const ImportWorkspaceFilesPayload = z.object({
   // validation, every component a real non-symlink directory, realpath
   // containment) before any copy.
   targetDir: z.string().max(4096).optional(),
+  // The import places its files on a canvas, so a file the engine cannot
+  // record is skipped before it is copied rather than left unplaceable.
+  canvas: z.literal(true).optional(),
 });
 export type ImportWorkspaceFilesPayload = z.infer<typeof ImportWorkspaceFilesPayload>;
 
@@ -1294,6 +1297,8 @@ export const SkippedImportSource = z.object({
   // for a file inside a dropped folder.
   path: z.string().min(1).max(IMPORT_SKIPPED_PATH_MAX_CHARS),
   reason: z.enum(IMPORT_SKIP_REASONS),
+  // The file's size, for a reason that names a size limit.
+  bytes: z.number().int().min(0).optional(),
 });
 export type SkippedImportSource = z.infer<typeof SkippedImportSource>;
 

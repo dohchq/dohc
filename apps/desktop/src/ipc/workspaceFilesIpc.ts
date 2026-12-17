@@ -4,6 +4,7 @@ import { peekVersionMismatchError } from "./errorWords";
 import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./bridgeContract";
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
 import { documentPreviews } from "../workspaces/documentPreviews";
+import { MAX_CANVAS_FILE_BYTES } from "../workspaces/workspaceEngineCaptureLimits";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
@@ -416,6 +417,7 @@ export function createWorkspaceFilesIpc<
       );
     },
     importWorkspaceFiles: async (input, { event }) => {
+      const maxFileBytes = input.canvas ? MAX_CANVAS_FILE_BYTES : undefined;
       const importInto = (
         operation: Operation,
         absolutePaths: string[],
@@ -441,6 +443,7 @@ export function createWorkspaceFilesIpc<
                   picked.usable,
                   input.targetDir,
                   picked.skips,
+                  maxFileBytes,
                 );
               }
               return await importDroppedPaths(
@@ -448,6 +451,7 @@ export function createWorkspaceFilesIpc<
                 absolutePaths,
                 screenAgainstRoots,
                 input.targetDir,
+                maxFileBytes,
               );
             }
             return shareViewImportResult(

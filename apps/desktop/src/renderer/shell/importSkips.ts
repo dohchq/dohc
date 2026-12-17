@@ -1,6 +1,7 @@
 import type { SkippedImportSource } from "../../ipc/bridgeContract";
 import { IMPORT_COLLISION_RENAMES, IMPORT_SKIPPED_PATH_MAX_CHARS } from "../../ipc/channels";
 import {
+  canvasFileTooLargeWords,
   MAX_ENGINE_CAPTURE_BINARY_BYTES,
   MAX_ENGINE_CAPTURE_TEXT_BYTES,
 } from "../../workspaces/workspaceEngineCaptureLimits";
@@ -16,7 +17,11 @@ const COPIED_LINE_MAX_CHARS = IMPORT_SKIPPED_PATH_MAX_CHARS + 120;
 const megabytes = (bytes: number) => `${bytes / (1024 * 1024)} MB`;
 
 // What a skipped source is, and what to do when there is something to do.
-export function skipSentence(reason: SkippedImportSource["reason"], name: string): string {
+export function skipSentence(
+  reason: SkippedImportSource["reason"],
+  name: string,
+  bytes?: number,
+): string {
   switch (reason) {
     case "link":
       return `${name} is a link. Drop the target file instead.`;
@@ -46,6 +51,10 @@ export function skipSentence(reason: SkippedImportSource["reason"], name: string
       return `${name} exceeds the ${megabytes(MAX_ENGINE_CAPTURE_BINARY_BYTES)} limit for files in a shared view. Make it smaller, then import it.`;
     case "too-large-text":
       return `${name} exceeds the ${megabytes(MAX_ENGINE_CAPTURE_TEXT_BYTES)} limit for text in a shared view. Make it smaller, then import it.`;
+    case "too-large-for-canvas":
+      return bytes === undefined
+        ? `${name} is too large for a canvas. Make it smaller, then add it.`
+        : canvasFileTooLargeWords(name, bytes);
   }
 }
 
@@ -68,7 +77,7 @@ export function importSkipLines(
   const lines: string[] = [];
   let used = 0;
   for (const source of sources) {
-    const line = skipSentence(source.reason, shownPath(source.path));
+    const line = skipSentence(source.reason, shownPath(source.path), source.bytes);
     const needed = (lines.length > 0 ? 1 : 0) + line.length;
     if (used + needed > SHELL_ERROR_MAX_CHARS) break;
     lines.push(line);
@@ -77,7 +86,11 @@ export function importSkipLines(
   const rest = lines.length > 0 ? skipped - lines.length : 0;
   const details: ErrorDetailField[] = sources.map(
     (source) =>
-      ["Skipped", skipSentence(source.reason, source.path), COPIED_LINE_MAX_CHARS] as const,
+      [
+        "Skipped",
+        skipSentence(source.reason, source.path, source.bytes),
+        COPIED_LINE_MAX_CHARS,
+      ] as const,
   );
   if (skipped > sources.length) details.push(["Skipped", `${skipped - sources.length} more`]);
   return { lines, ...(rest > 0 ? { lastLine: moreLine(rest) } : {}), details };

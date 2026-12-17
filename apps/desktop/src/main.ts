@@ -862,6 +862,10 @@ import {
 } from "./workspaces/workspaceActivity";
 import type { WorkspaceEngineCapture } from "./workspaces/workspaceEngineCapture";
 import { probeEngineStoreRefusal } from "./workspaces/workspaceEngineCapture";
+import {
+  MAX_CANVAS_FILE_BYTES,
+  WorkFileTooLargeError,
+} from "./workspaces/workspaceEngineCaptureLimits";
 import { createDesktopEngine } from "./workspaces/desktopEngine";
 import { createOwnerLiveDelivery } from "./workspaces/ownerLiveDelivery";
 import { createEngineOwnerOutbox } from "./workspaces/ownerLiveEngine";
@@ -13227,6 +13231,10 @@ function registerIpcHandlers(): AgentDoors {
       // One capture scan serves every item of a drop.
       const made = await makeAfterCapture(target, make, async () => {
         const { workspace } = operation;
+        // The engine keeps no record of a larger file, so no scan finds it.
+        const bytes = await noteFileBytes(workspace.rootPath, target.path);
+        if (bytes !== null && bytes > MAX_CANVAS_FILE_BYTES)
+          throw new WorkFileTooLargeError(basename(target.path), bytes);
         let indexing = indexingImports.get(workspace.rootPath);
         if (!indexing) {
           indexing = withEngineAdapter(workspace, async (adapter) => {
