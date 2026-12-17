@@ -343,6 +343,7 @@
     "desktop:set-usage-record-enabled",
     "desktop:set-user-settings",
     "desktop:set-workspace-secret",
+    "desktop:set-workspace-settings",
     "desktop:settle-share-proposal",
     "desktop:share-chat-channel",
     "desktop:share-direct-writes-pushed",

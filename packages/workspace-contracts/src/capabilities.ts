@@ -147,6 +147,7 @@ const LISTED_CAPABILITIES = {
     "Open the admitted workspace's settings file in the system editor.",
   ),
   "settings.workspace.read": capability("Read the admitted workspace's settings."),
+  "settings.workspace.update": capability("Update the admitted workspace's settings."),
   "file.create": capability("Create a workspace file, optionally refusing an existing path."),
   "file.zip.export": capability("Export workspace files to a user-selected zip archive."),
   "document.file.export": capability("Export supplied document content to a user-selected file."),

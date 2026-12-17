@@ -15,7 +15,7 @@ describe("WorkspaceSettings", () => {
     const oldShape = {
       version: 1,
       sites: { defaultPreviewMode: "auto" },
-      privacy: { confirmExternalLinks: true },
+      privacy: { confirmExternalLinks: false },
     };
     expect(decodeWorkspaceSettings(oldShape)).toEqual(DEFAULT_WORKSPACE_SETTINGS);
   });
@@ -42,9 +42,9 @@ describe("WorkspaceSettings", () => {
 
   it("keeps decoded settings mutable", () => {
     const decoded = decodeWorkspaceSettings(DEFAULT_WORKSPACE_SETTINGS);
-    decoded.privacy.confirmExternalLinks = false;
+    decoded.privacy.confirmExternalLinks = true;
     decoded.files.attachmentFolderName = "attachments";
-    expect(decoded.privacy.confirmExternalLinks).toBe(false);
+    expect(decoded.privacy.confirmExternalLinks).toBe(true);
     expect(decoded.files.attachmentFolderName).toBe("attachments");
   });
 
@@ -52,7 +52,7 @@ describe("WorkspaceSettings", () => {
     const oldShape = {
       version: 1,
       sites: { defaultPreviewMode: "auto" },
-      privacy: { confirmExternalLinks: true },
+      privacy: { confirmExternalLinks: false },
     };
     const first = decodeWorkspaceSettings(oldShape);
     const second = decodeWorkspaceSettings(oldShape);

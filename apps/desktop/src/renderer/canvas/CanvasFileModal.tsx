@@ -10,7 +10,6 @@ import {
   documentCollectionFolder,
   useCreateCollectionRecord,
 } from "../collections/useCreateCollectionRecord";
-import { FileInspector } from "../FileInspector";
 import { EditCopyNotice } from "../fileInspectorUi";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf, isDatasetDescriptor } from "../path";
@@ -20,6 +19,7 @@ import { pathAllows } from "../shell/pathAllows";
 import { PreloadableFallback } from "../preloadableLazy";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { CanvasFileInspector } from "./useHtmlAppCheck";
 import type { Report } from "./types";
 
 const NOOP = () => undefined;
@@ -192,11 +192,11 @@ export function CanvasFileModal(props: {
             </div>
           </>
         ) : (
-          <FileInspector
+          <CanvasFileInspector
             workspaceId={workspaceId}
             path={path}
             allows={allows}
-            appLookup="unknown"
+            siteRevision={revision}
             autoFocus={false}
             onButtonError={props.report}
             onButtonNotice={props.notice}

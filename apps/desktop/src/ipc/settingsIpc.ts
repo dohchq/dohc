@@ -30,8 +30,10 @@ import {
 } from "../settings/userSettingsStore";
 import {
   readWorkspaceSettingsFile,
+  saveWorkspaceSettingsFile,
   workspaceSettingsPath,
 } from "../workspaces/workspaceSettingsFile";
+import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { nextZoomLevel } from "../window/windowZoom";
 
 // Long enough for an editor to finish a save, which is often a write, a
@@ -48,7 +50,11 @@ export function createSettingsIpc<
   Sender,
   Event extends { sender: Sender },
   Operation extends {
-    readonly workspace: { readonly workspaceId: string; readonly rootPath: string };
+    readonly workspace: {
+      readonly workspaceId: string;
+      readonly rootPath: string;
+      readonly shareView?: unknown;
+    };
     assertCurrent(): void;
   },
 >(dependencies: {
@@ -343,6 +349,15 @@ export function createSettingsIpc<
 
     getWorkspaceSettings: async (_input, { operation }) =>
       WorkspaceSettingsResult.parse(await readWorkspaceSettingsFile(operation.workspace)),
+
+    setWorkspaceSettings: async (input, { operation }) => {
+      if (shareViewIsPresent(operation.workspace.shareView)) {
+        throw new Error("Workspace settings cannot be changed in a shared view.");
+      }
+      return WorkspaceSettingsResult.parse(
+        await saveWorkspaceSettingsFile(operation.workspace, input.patch),
+      );
+    },
   } satisfies OperationHandlers<typeof settingsOperations, Event, Operation>;
 
   return {

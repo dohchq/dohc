@@ -6,6 +6,7 @@ import {
   SetAppPinnedPayload,
   SetChatArchivedPayload,
   SetUserSettingsPayload,
+  SetWorkspaceSettingsPayload,
   WorkspaceSettingsPayload,
   WorkspaceSettingsResult,
 } from "./bridgeContract";
@@ -97,6 +98,15 @@ export const settingsOperations = {
     guard: "active-workspace",
     inactiveMessage: "Workspace settings read stopped because this window changed workspaces.",
     payload: WorkspaceSettingsPayload,
+    result: WorkspaceSettingsResult,
+  },
+  setWorkspaceSettings: {
+    capabilityId: "settings.workspace.update",
+    channel: "desktop:set-workspace-settings",
+    scope: "workspace",
+    guard: "active-workspace",
+    inactiveMessage: "Workspace settings save stopped because this window changed workspaces.",
+    payload: SetWorkspaceSettingsPayload,
     result: WorkspaceSettingsResult,
   },
 } satisfies OperationTable;

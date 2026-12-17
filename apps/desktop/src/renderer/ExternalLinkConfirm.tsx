@@ -17,10 +17,11 @@ export function confirmExternalOpen(url: string): Promise<boolean> {
   return ask ? ask(url) : Promise.resolve(true);
 }
 
-/** Asks the user before a link opens outside dohc, when the workspace's
- *  `privacy.confirmExternalLinks` setting is on. The setting is read at click
- *  time so a toggle in Settings takes effect on the very next link. */
-export function ExternalLinkConfirm(props: { workspaceId: string }) {
+/** Asks the user before a link opens outside dohc, when `alwaysConfirm` is set
+ *  (e.g. a received share) or the workspace's `privacy.confirmExternalLinks`
+ *  setting is on. The setting is read at click time so a toggle in Settings
+ *  takes effect on the very next link. */
+export function ExternalLinkConfirm(props: { workspaceId: string; alwaysConfirm?: boolean }) {
   const [url, setUrl] = useState<string | null>(null);
   const resolveRef = useRef<((open: boolean) => void) | null>(null);
 
@@ -32,30 +33,35 @@ export function ExternalLinkConfirm(props: { workspaceId: string }) {
 
   useEffect(() => {
     const workspaceId = props.workspaceId;
-    ask = (next) =>
-      bridge()
-        .getWorkspaceSettings({ workspaceId })
-        .then((result) => result.settings.privacy.confirmExternalLinks)
-        // The setting defaults to on, so an unreadable settings file asks.
-        // Opening silently is the one outcome a privacy toggle must never
-        // produce from its own failure.
-        .catch(() => true)
-        .then((confirm) => {
-          if (!confirm) return true;
-          return new Promise<boolean>((resolve) => {
-            // A second link while one waits: the older question loses.
-            resolveRef.current?.(false);
-            resolveRef.current = resolve;
-            setUrl(next);
-          });
-        });
+    const alwaysConfirm = props.alwaysConfirm === true;
+    const promptUser = (next: string) =>
+      new Promise<boolean>((resolve) => {
+        // A second link while one waits: the older question loses.
+        resolveRef.current?.(false);
+        resolveRef.current = resolve;
+        setUrl(next);
+      });
+    ask = (next) => {
+      if (alwaysConfirm) return promptUser(next);
+      return (
+        bridge()
+          .getWorkspaceSettings({ workspaceId })
+          .then(
+            (result) =>
+              result.source === "recovered" || result.settings.privacy.confirmExternalLinks,
+          )
+          // An unreadable or failed settings read asks rather than opening silently.
+          .catch(() => true)
+          .then((confirm) => (confirm ? promptUser(next) : true))
+      );
+    };
     return () => {
       ask = null;
       resolveRef.current?.(false);
       resolveRef.current = null;
       setUrl(null);
     };
-  }, [props.workspaceId]);
+  }, [props.workspaceId, props.alwaysConfirm]);
 
   if (url === null) return null;
   return (
@@ -76,7 +82,9 @@ export function ExternalLinkConfirm(props: { workspaceId: string }) {
         {url}
       </p>
       <p className="text-xs leading-5">
-        dohc opens this link in another app. You can turn this prompt off in Settings.
+        {props.alwaysConfirm
+          ? "dohc opens this link in another app."
+          : "dohc opens this link in another app. You can turn this prompt off in Settings."}
       </p>
     </ConfirmDialog>
   );

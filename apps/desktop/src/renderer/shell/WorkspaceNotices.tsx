@@ -1057,7 +1057,12 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       syncFailureNotice,
       openNotices: requestOpen,
       openPrivacy,
-      privacySettings: { privacy, onChange: props.onChangePrivacy, onError: reportUsageRecordStop },
+      privacySettings: {
+        workspaceId,
+        privacy,
+        onChange: props.onChangePrivacy,
+        onError: reportUsageRecordStop,
+      },
       failedSaves,
       onWorkspaceSettingsRead,
       retryHeldCapture,

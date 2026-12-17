@@ -1,0 +1,32 @@
+import type { ComponentProps } from "react";
+import { bridge } from "../bridge";
+import { FileInspector } from "../FileInspector";
+import { isHtmlPath } from "../path";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
+
+type CanvasFileInspectorProps = Omit<
+  ComponentProps<typeof FileInspector>,
+  "appLookup" | "inAppFolder"
+> & { siteRevision?: number };
+
+function HtmlCanvasFileInspector({ siteRevision = 0, ...props }: CanvasFileInspectorProps) {
+  const sites = useWorkspaceQuery(useWorkspaceSession(), {
+    key: `html-app-sites:${props.workspaceId}:${siteRevision}`,
+    load: () => bridge().listSites({ workspaceId: props.workspaceId }),
+  });
+  const appLookup = sites.value ? "known" : sites.error ? "unknown" : "pending";
+  const inAppFolder = Boolean(
+    sites.value?.sites.some(
+      (site) => props.path === site.root || props.path.startsWith(`${site.root}/`),
+    ),
+  );
+  return <FileInspector {...props} appLookup={appLookup} inAppFolder={inAppFolder} />;
+}
+
+/** Classifies `.html` files against workspace app folders so private standalone HTML auto-runs. */
+export function CanvasFileInspector(props: CanvasFileInspectorProps) {
+  if (isHtmlPath(props.path)) return <HtmlCanvasFileInspector {...props} />;
+  const { siteRevision: _, ...inspectorProps } = props;
+  return <FileInspector {...inspectorProps} appLookup="known" />;
+}

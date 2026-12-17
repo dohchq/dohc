@@ -161,10 +161,12 @@ import type {
 } from "../settings/userSettings";
 import {
   WorkspaceSettings as WorkspaceSettingsSchema,
+  WorkspaceSettingsPatch as WorkspaceSettingsPatchSchema,
   WorkspaceSettingsResult as WorkspaceSettingsResultSchema,
 } from "../workspaces/workspaceSettings";
 import type {
   WorkspaceSettings as WorkspaceSettingsType,
+  WorkspaceSettingsPatch as WorkspaceSettingsPatchType,
   WorkspaceSettingsResult as WorkspaceSettingsResultType,
 } from "../workspaces/workspaceSettings";
 import {
@@ -7173,8 +7175,10 @@ export const SetUserSettingsPayload = z
 export type SetUserSettingsPayload = z.infer<typeof SetUserSettingsPayload>;
 
 export const WorkspaceSettings = WorkspaceSettingsSchema;
+export const WorkspaceSettingsPatch = WorkspaceSettingsPatchSchema;
 export const WorkspaceSettingsResult = WorkspaceSettingsResultSchema;
 export type WorkspaceSettings = WorkspaceSettingsType;
+export type WorkspaceSettingsPatch = WorkspaceSettingsPatchType;
 export type WorkspaceSettingsResult = WorkspaceSettingsResultType;
 
 export const WorkspaceSettingsPayload = z
@@ -7183,6 +7187,14 @@ export const WorkspaceSettingsPayload = z
   })
   .strict();
 export type WorkspaceSettingsPayload = z.infer<typeof WorkspaceSettingsPayload>;
+
+export const SetWorkspaceSettingsPayload = z
+  .object({
+    workspaceId: WORKSPACE_ID,
+    patch: WorkspaceSettingsPatchSchema,
+  })
+  .strict();
+export type SetWorkspaceSettingsPayload = z.infer<typeof SetWorkspaceSettingsPayload>;
 
 // Native window chrome. The renderer mirrors its theme flip to
 // main so the OS titleBarOverlay (Windows/Linux) re-tints with the app; main

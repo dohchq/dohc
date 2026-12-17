@@ -55,9 +55,17 @@ const settingsRequests = [
   [settingsOperations.openUserSettingsFile.channel, undefined],
   [settingsOperations.openWorkspaceSettingsFile.channel, workspacePayload],
   [settingsOperations.getWorkspaceSettings.channel, workspacePayload],
+  [
+    settingsOperations.setWorkspaceSettings.channel,
+    { workspaceId: "workspace-a", patch: { privacy: { confirmExternalLinks: true } } },
+  ],
 ] as const;
 const workspaceRequests = [
   [settingsOperations.getWorkspaceSettings.channel, workspacePayload],
+  [
+    settingsOperations.setWorkspaceSettings.channel,
+    { workspaceId: "workspace-a", patch: { privacy: { confirmExternalLinks: true } } },
+  ],
 ] as const;
 const requests = settingsRequests;
 const dispose: Array<() => Promise<void>> = [];
@@ -402,6 +410,20 @@ describe("registered workspace settings", () => {
     await expect(
       h.invoke(settingsOperations.getWorkspaceSettings.channel, workspacePayload, fresh),
     ).resolves.toEqual({ settings: DEFAULT_WORKSPACE_SETTINGS, source: "default" });
+  });
+
+  it("refuses setWorkspaceSettings in a shared view", async () => {
+    const h = await harness();
+    const save = vi.spyOn(workspaceSettingsFile, "saveWorkspaceSettingsFile");
+    const entry = h.entries.get("workspace-a")!;
+    (entry as { shareView?: unknown }).shareView = { shareId: "share-1" };
+    await expect(
+      h.invoke(settingsOperations.setWorkspaceSettings.channel, {
+        workspaceId: "workspace-a",
+        patch: { privacy: { confirmExternalLinks: true } },
+      }),
+    ).rejects.toThrow("Workspace settings cannot be changed in a shared view.");
+    expect(save).not.toHaveBeenCalled();
   });
 });
 

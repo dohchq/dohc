@@ -1077,7 +1077,7 @@ function View(props: SharedWorkspaceViewProps) {
                 />
               </div>
             ) : null}
-            <ExternalLinkConfirm workspaceId={workspaceId} />
+            <ExternalLinkConfirm workspaceId={workspaceId} alwaysConfirm />
           </div>
         </CollectionFieldMarksProvider>
       </ShellNoticeClear.Provider>

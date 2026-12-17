@@ -1,12 +1,18 @@
+import { WORKSPACE_SETTINGS_DEFAULTS } from "@dohc/workspace-contracts/workspace-settings-values";
 import { X } from "lucide-react";
-import { useId } from "react";
+import { useId, useState } from "react";
 import type { PrivacySettings } from "../../settings/userSettings";
+import { bridge } from "../bridge";
 import { Overlay } from "../Overlay";
+import { useRequestSequence } from "../useRequestSequence";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { ReportsSettings } from "./ReportsSettings";
-import { SettingsSection } from "./SettingRow";
+import { SettingRow, SettingsSection, SwitchControl } from "./SettingRow";
 import { UsageRecordSettings } from "./UsageRecordSettings";
 
 export interface ReportsPrivacyProps {
+  workspaceId?: string | undefined;
   privacy?: PrivacySettings | null | undefined;
   onChange?: ((privacy: PrivacySettings) => void) | undefined;
   onError(message: string, cause?: unknown, retry?: () => Promise<void>): void;
@@ -47,10 +53,84 @@ export function ReportsPrivacyDialog(props: ReportsPrivacyProps & { onClose(): v
   );
 }
 
-export function ReportsPrivacyContent({ privacy, onChange, onError }: ReportsPrivacyProps) {
+function WorkspaceLinksSettings({
+  workspaceId,
+  onError,
+}: {
+  workspaceId: string;
+  onError: ReportsPrivacyProps["onError"];
+}) {
+  const query = useWorkspaceQuery(useWorkspaceSession(), {
+    key: `workspace-settings:${workspaceId}`,
+    load: () => bridge().getWorkspaceSettings({ workspaceId }),
+  });
+  const [saved, setSaved] = useState<{ workspaceId: string; confirm: boolean } | null>(null);
+  const requests = useRequestSequence([workspaceId]);
+  const fallback = WORKSPACE_SETTINGS_DEFAULTS.privacy.confirmExternalLinks;
+  const current =
+    saved?.workspaceId === workspaceId
+      ? saved.confirm
+      : (query.value?.settings.privacy.confirmExternalLinks ?? fallback);
+
+  const save = async (confirmExternalLinks: boolean) => {
+    const token = requests.next();
+    const previous = current;
+    setSaved({ workspaceId, confirm: confirmExternalLinks });
+    try {
+      const result = await bridge().setWorkspaceSettings({
+        workspaceId,
+        patch: { privacy: { confirmExternalLinks } },
+      });
+      if (!requests.isCurrent(token)) return;
+      if (result.refusal) {
+        setSaved({ workspaceId, confirm: previous });
+        return onError(result.refusal);
+      }
+      setSaved({ workspaceId, confirm: result.settings.privacy.confirmExternalLinks });
+    } catch (error) {
+      if (!requests.isCurrent(token)) return;
+      setSaved({ workspaceId, confirm: previous });
+      onError("dohc could not save your link setting.", error, () => save(confirmExternalLinks));
+    }
+  };
+
+  return (
+    <SettingRow
+      title="Ask before opening external links"
+      description="Show a confirmation prompt before opening a web or email link outside dohc in this workspace."
+      modified={current !== fallback}
+      onReset={() => void save(fallback)}
+      testId="settings-row-confirm-external-links"
+    >
+      <SwitchControl
+        label="Ask before opening external links"
+        checked={current}
+        disabled={query.value === undefined && !query.error}
+        onChange={(checked) => void save(checked)}
+      />
+    </SettingRow>
+  );
+}
+
+export function ReportsPrivacyContent({
+  workspaceId,
+  privacy,
+  onChange,
+  onError,
+}: ReportsPrivacyProps) {
   const titleId = useId();
   return (
     <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">
+      {workspaceId ? (
+        <section aria-labelledby={`${titleId}-links`}>
+          <h3 id={`${titleId}-links`} className="m-0 mb-2.5 text-sm font-semibold text-ink">
+            Links
+          </h3>
+          <SettingsSection>
+            <WorkspaceLinksSettings workspaceId={workspaceId} onError={onError} />
+          </SettingsSection>
+        </section>
+      ) : null}
       {privacy && onChange ? (
         <section aria-labelledby={`${titleId}-reports`}>
           <h3 id={`${titleId}-reports`} className="m-0 mb-2.5 text-sm font-semibold text-ink">

@@ -172,7 +172,7 @@ const known: Record<string, (...args: never[]) => unknown> = {
     return () => cloudListeners.delete(listener);
   },
   getWorkspaceSettings: async () => ({
-    settings: { privacy: { confirmExternalLinks: true } },
+    settings: { privacy: { confirmExternalLinks: false } },
     source: "default",
   }),
 };
