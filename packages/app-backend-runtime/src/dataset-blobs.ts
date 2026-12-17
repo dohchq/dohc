@@ -305,6 +305,8 @@ export function datasetBlobPath(root: string, workspaceId: string, sha256: strin
 
 /** The most expired uploads one sweep deletes, so a sweep stays short inside a transaction. */
 export const STAGED_FILE_SWEEP = 128;
+/** A Collection file's id. Any string of this shape in a write's input may name one. */
+export const DATASET_FILE_ID = /^[A-Za-z0-9_-]{16,128}$/;
 
 /** Only the Owner with no App, directly or through their agent, attaches files others uploaded. */
 export function attachesOthersFiles(authority: Pick<DatasetAuthority, "caller" | "appId">) {
@@ -312,10 +314,16 @@ export function attachesOthersFiles(authority: Pick<DatasetAuthority, "caller" |
 }
 
 /**
- * One participant's unsubmitted uploads to one Collection, in the host's own
- * table. The host builds it for each participant and calls it in its transaction.
+ * One participant's view of a Collection's files, in the host's own table. The
+ * host builds it for each participant and calls it in its transaction.
  */
 export interface StagedDatasetFiles {
+  /** The Collection's file under this id, whoever uploaded it. `own`: this participant did. */
+  get(
+    fileId: string,
+  ): { file: AppBackendFile; own: boolean; attached: boolean; expiresAtMs: number } | undefined;
+  /** Marks the file attached at `revision` unless it already is. False when it expired first. */
+  attach(fileId: string, revision: number, now: number): boolean;
   /** Deletes up to `limit` expired unsubmitted uploads, this participant's first, frees their space, and returns their hashes. */
   removeExpired(now: number, limit: number): string[];
   /** The participant's upload under this retry key, attached or not. */
@@ -385,6 +393,49 @@ export function stageDatasetFile(
   const file: AppBackendFile = { fileId, name, contentType, byteLength, sha256 };
   files.insert(file, retryKey, now, now + 86_400_000);
   return { file, replayed: false, removed };
+}
+
+/**
+ * The Collection files a write's input names that its caller may attach, and
+ * the commit step that attaches them. Call both in the host's transaction.
+ */
+export function operationFiles(
+  files: StagedDatasetFiles,
+  authority: Pick<DatasetAuthority, "caller" | "appId">,
+  input: unknown,
+  now: () => number,
+  refuse: (reason: "tooMany" | "unavailable" | "expired", message: string) => Error,
+): { files: AppBackendFile[]; attach(revision: number, fileIds: readonly string[]): void } {
+  const ids = new Set<string>();
+  const collect = (value: unknown): void => {
+    if (typeof value === "string" && DATASET_FILE_ID.test(value)) ids.add(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (value && typeof value === "object") Object.values(value).forEach(collect);
+  };
+  collect(input);
+  const reachable = (fileId: string) => {
+    const found = files.get(fileId);
+    return found && (found.own || attachesOthersFiles(authority)) ? found : undefined;
+  };
+  const captured = [...ids].flatMap((fileId) => {
+    const found = reachable(fileId);
+    return found && (found.attached || found.expiresAtMs > now()) ? [found.file] : [];
+  });
+  if (captured.length > APP_BACKEND_OPERATION_FILES)
+    throw refuse("tooMany", `An action can attach at most ${APP_BACKEND_OPERATION_FILES} files.`);
+  const capturedIds = new Set(captured.map((file) => file.fileId));
+  return {
+    files: captured,
+    attach(revision, fileIds) {
+      for (const fileId of fileIds) {
+        // Only ids captured above reach the host, so each has the file id's shape.
+        if (!capturedIds.has(fileId) || !reachable(fileId))
+          throw refuse("unavailable", "This Collection file is unavailable.");
+        if (!files.attach(fileId, revision, now()))
+          throw refuse("expired", "This Collection file expired. Upload it again.");
+      }
+    },
+  };
 }
 
 async function list(dir: string): Promise<string[]> {

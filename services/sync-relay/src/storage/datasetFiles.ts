@@ -1,15 +1,14 @@
 import {
-  APP_BACKEND_OPERATION_FILES,
   APP_BACKEND_UPLOAD_BYTES,
   parseAppBackendFile,
   type AppBackendBinaryUploadMeta,
-  type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
 import type { DatasetAuthority } from "@dohc/app-backend-runtime/dataset-host";
 import {
+  DATASET_FILE_ID,
   STAGED_FILE_SWEEP,
   admitStagedFile,
-  attachesOthersFiles,
+  operationFiles,
   stageDatasetFile,
   type DatasetBlobStore,
   type StagedDatasetFiles,
@@ -30,7 +29,6 @@ interface FileRow {
   attached_revision: number | null;
   expires_at_ms: number;
 }
-const fileIdPattern = /^[A-Za-z0-9_-]{16,128}$/;
 /** The most bytes one participant's unsubmitted uploads hold in a Collection. */
 export const PENDING_UPLOAD_BYTES = 256 * 1024 * 1024;
 type UploadMeta = Omit<AppBackendBinaryUploadMeta, "authorityRevision" | "dataset">;
@@ -54,17 +52,13 @@ export function createDatasetFiles(
     CREATE INDEX IF NOT EXISTS sync_relay_dataset_files_staged ON sync_relay_dataset_files(workspace_id,dataset_id,expires_at_ms) WHERE attached_revision IS NULL;`),
   );
   function read(scope: Scope, fileId: string): FileRow | undefined {
-    if (!fileIdPattern.test(fileId)) throw badRequest("Invalid dataset file.");
+    if (!DATASET_FILE_ID.test(fileId)) throw badRequest("Invalid dataset file.");
     return storage.db
       .prepare(
         "SELECT metadata,principal_key,app_id,attached_revision,expires_at_ms FROM sync_relay_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=?",
       )
       .get(scope.workspaceId, scope.datasetId, fileId) as FileRow | undefined;
   }
-  const usable = (row: FileRow, authority: DatasetAuthority) =>
-    (row.attached_revision !== null || row.expires_at_ms > nowMs()) &&
-    (attachesOthersFiles(authority) ||
-      (row.principal_key === authority.principalKey && row.app_id === (authority.appId ?? "")));
   /** Opens a row's bytes now, so they stay readable after the transaction. The caller streams them. */
   function opened(scope: Scope, row: FileRow) {
     const file = parseAppBackendFile(JSON.parse(row.metadata));
@@ -87,13 +81,32 @@ export function createDatasetFiles(
     if (!row || row.attached_revision === null) throw notFound();
     return row;
   }
-  /** The participant's unsubmitted uploads to the Collection. */
+  /** The participant's view of the Collection's files. */
   function staged(scope: Scope, authority: DatasetAuthority): StagedDatasetFiles {
     const { workspaceId, datasetId } = scope,
       { principalKey } = authority,
       appId = authority.appId ?? "",
       participant = "workspace_id=? AND dataset_id=? AND principal_key=? AND app_id=?";
     return {
+      get(fileId) {
+        const row = read(scope, fileId);
+        return (
+          row && {
+            file: parseAppBackendFile(JSON.parse(row.metadata)),
+            own: row.principal_key === principalKey && row.app_id === appId,
+            attached: row.attached_revision !== null,
+            expiresAtMs: row.expires_at_ms,
+          }
+        );
+      },
+      attach(fileId, revision, now) {
+        const changed = storage.db
+          .prepare(
+            "UPDATE sync_relay_dataset_files SET attached_revision=coalesce(attached_revision,?) WHERE workspace_id=? AND dataset_id=? AND file_id=? AND (attached_revision IS NOT NULL OR expires_at_ms>?)",
+          )
+          .run(revision, workspaceId, datasetId, fileId, now);
+        return Number(changed.changes) === 1;
+      },
       removeExpired(now, limit) {
         const stale = storage.db
           .prepare(
@@ -212,38 +225,21 @@ export function createDatasetFiles(
       }
     },
     resources(scope: Scope, authority: DatasetAuthority, input: unknown) {
-      const ids = new Set<string>();
-      function collect(value: unknown): void {
-        if (typeof value === "string" && fileIdPattern.test(value)) ids.add(value);
-        else if (Array.isArray(value)) value.forEach(collect);
-        else if (value && typeof value === "object") Object.values(value).forEach(collect);
-      }
-      collect(input);
-      const files: AppBackendFile[] = [];
-      for (const id of ids) {
-        const row = read(scope, id);
-        if (row && usable(row, authority))
-          files.push(parseAppBackendFile(JSON.parse(row.metadata)));
-      }
-      if (files.length > APP_BACKEND_OPERATION_FILES)
-        throw badRequest(`An action can attach at most ${APP_BACKEND_OPERATION_FILES} files.`);
-      const captured = new Set(files.map((file) => file.fileId));
+      const attachable = operationFiles(
+        staged(scope, authority),
+        authority,
+        input,
+        nowMs,
+        (reason, message) => (reason === "tooMany" ? badRequest(message) : notFound()),
+      );
       return {
-        files,
+        files: attachable.files,
         accountAndAttach(allocation: {
           revision: number;
           bytes: number;
           attachedFileIds: readonly string[];
         }) {
-          for (const fileId of allocation.attachedFileIds) {
-            const row = read(scope, fileId);
-            if (!captured.has(fileId) || !row || !usable(row, authority)) throw notFound();
-            storage.db
-              .prepare(
-                "UPDATE sync_relay_dataset_files SET attached_revision=coalesce(attached_revision,?) WHERE workspace_id=? AND dataset_id=? AND file_id=?",
-              )
-              .run(allocation.revision, scope.workspaceId, scope.datasetId, fileId);
-          }
+          attachable.attach(allocation.revision, allocation.attachedFileIds);
           account(scope.workspaceId, scope.datasetId, allocation.bytes);
         },
       };

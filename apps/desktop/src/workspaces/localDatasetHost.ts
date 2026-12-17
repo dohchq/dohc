@@ -9,11 +9,9 @@ import type { AutomationPressActor, VersionedLiveAdapter } from "@dohc/workspace
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import {
-  APP_BACKEND_OPERATION_FILES,
   APP_BACKEND_UPLOAD_BYTES,
   parseAppBackendUploadMeta,
   parseAppBackendFile,
-  type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
 import {
   datasetRevisionsPreserveAccess,
@@ -85,9 +83,10 @@ import { createLocalUnconnectedApps, localUnconnectedAppStorage } from "./localU
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { createDatasetAttempts } from "@dohc/app-backend-runtime/dataset-attempts";
 import {
-  attachesOthersFiles,
+  DATASET_FILE_ID,
   createDatasetBlobStore,
   moveInlineDatasetFiles,
+  operationFiles,
   stageDatasetFile,
   type StagedDatasetFiles,
   type StagingLimits,
@@ -479,6 +478,29 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     const keyOf = (retryKey: string) =>
       JSON.stringify([workspaceId, datasetId, principal, retryKey]);
     return {
+      get(fileId) {
+        const row = db
+          .prepare(
+            "SELECT metadata,key,attached_revision,expires_at_ms FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=?",
+          )
+          .get(workspaceId, datasetId, fileId);
+        return (
+          row && {
+            file: parseAppBackendFile(JSON.parse(String(row.metadata))),
+            own: JSON.parse(String(row.key))[2] === principal,
+            attached: row.attached_revision !== null,
+            expiresAtMs: Number(row.expires_at_ms),
+          }
+        );
+      },
+      attach(fileId, revision, now) {
+        const changed = db
+          .prepare(
+            "UPDATE local_dataset_files SET attached_revision=coalesce(attached_revision,?) WHERE workspace_id=? AND dataset_id=? AND file_id=? AND (attached_revision IS NOT NULL OR expires_at_ms>?)",
+          )
+          .run(revision, workspaceId, datasetId, fileId, now);
+        return changed.changes === 1;
+      },
       removeExpired(now, limit) {
         const stale = db
           .prepare(
@@ -1013,58 +1035,18 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       },
       operationResources(context, request) {
         const extra = resources?.operationResources?.(context, request);
-        const ids = new Set<string>();
-        const collect = (value: unknown) => {
-          if (typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value)) ids.add(value);
-          else if (Array.isArray(value)) value.forEach(collect);
-          else if (value && typeof value === "object") Object.values(value).forEach(collect);
-        };
-        collect(request.input);
-        const files: AppBackendFile[] = [];
-        for (const fileId of ids) {
-          const row = db
-            .prepare(
-              "SELECT metadata,key,attached_revision FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=? AND (attached_revision IS NOT NULL OR expires_at_ms>?)",
-            )
-            .get(workspaceId, request.datasetId, fileId, Date.now());
-          if (
-            row &&
-            (attachesOthersFiles(request.authority) ||
-              JSON.parse(String(row.key))[2] === request.authority.principalKey)
-          )
-            files.push(parseAppBackendFile(JSON.parse(String(row.metadata))));
-        }
-        if (files.length > APP_BACKEND_OPERATION_FILES)
-          throw new Error(
-            `A Collection action can attach at most ${APP_BACKEND_OPERATION_FILES} files.`,
-          );
-        const capturedFiles = new Set(files.map((file) => file.fileId));
+        const attachable = operationFiles(
+          staged(request.datasetId, request.authority.principalKey),
+          request.authority,
+          request.input,
+          Date.now,
+          (_reason, message) => new Error(message),
+        );
         return {
-          files: [...(extra?.files ?? []), ...files],
+          files: [...(extra?.files ?? []), ...attachable.files],
           accountAndAttach(allocation) {
             // The journal already owns the transaction containing this callback.
-            for (const fileId of allocation.attachedFileIds) {
-              if (!capturedFiles.has(fileId))
-                throw new Error("This Collection file is unavailable.");
-              const current = db
-                .prepare(
-                  "SELECT key FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? AND file_id=?",
-                )
-                .get(workspaceId, request.datasetId, fileId);
-              if (
-                !current ||
-                (!attachesOthersFiles(request.authority) &&
-                  JSON.parse(String(current.key))[2] !== request.authority.principalKey)
-              )
-                throw new Error("This Collection file is unavailable.");
-              const changed = db
-                .prepare(
-                  "UPDATE local_dataset_files SET attached_revision=coalesce(attached_revision,?) WHERE workspace_id=? AND dataset_id=? AND file_id=? AND (attached_revision IS NOT NULL OR expires_at_ms>?)",
-                )
-                .run(allocation.revision, workspaceId, request.datasetId, fileId, Date.now());
-              if (changed.changes !== 1)
-                throw new Error("This Collection file expired. Upload it again.");
-            }
+            attachable.attach(allocation.revision, allocation.attachedFileIds);
             charge(request.datasetId, allocation.bytes);
             return extra?.accountAndAttach?.(allocation);
           },
@@ -1074,7 +1056,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     function readFileBytes(input: LocalDatasetFileRequest, attachedOnly: boolean) {
       assertCurrent();
       signal(input.signal).throwIfAborted();
-      if (typeof input.fileId !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(input.fileId))
+      if (typeof input.fileId !== "string" || !DATASET_FILE_ID.test(input.fileId))
         throw new Error("Invalid Collection file.");
       const row = db
         .prepare(
