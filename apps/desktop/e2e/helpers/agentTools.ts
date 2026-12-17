@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
@@ -8,7 +8,7 @@ import type { McpConfigResult } from "../../src/ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../../src/settings/userSettingsStore";
 import { desktopRoot, testSearchPath } from "./desktopApp";
-import { openChatsView, type TempWorkspace } from "./workspace";
+import { createCanvas, openChatsView, type TempWorkspace } from "./workspace";
 
 export async function installFakeAgentTools(
   temp: Pick<TempWorkspace, "baseDir">,
@@ -53,6 +53,18 @@ export async function seedNova(
     },
   };
   await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), `${JSON.stringify(seeded, null, 2)}\n`);
+}
+
+// Opens a new canvas and returns its Room, where every message asks the
+// agent the settings list first (Nova when seeded with seedNova).
+export async function openAgentRoom(page: Page, name = "Nova"): Promise<Locator> {
+  await createCanvas(page);
+  const room = page.locator("[data-current-canvas] [data-canvas-room]");
+  await expect(
+    room.getByRole("button", { name: `Room agent, ${name}`, exact: true }),
+  ).toBeVisible();
+  await expect(room.getByTestId("chats-lane-composer")).toBeVisible();
+  return room;
 }
 
 // Opens the chat with the agent the settings call "default".
