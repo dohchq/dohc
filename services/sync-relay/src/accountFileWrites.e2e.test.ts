@@ -16,7 +16,14 @@ import {
   type ResolveActor,
   type StoredAccountSession,
 } from "@dohc/workspace-auth/session";
-import { canvasFolder, KnownCard, Layout, marker } from "@dohc/workspace-contracts/canvas";
+import {
+  canvasFolder,
+  KnownCard,
+  Layout,
+  marker,
+  newCanvas,
+  print,
+} from "@dohc/workspace-contracts/canvas";
 import { ChatsLiveAdapter, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { documentEditUpdate } from "@dohc/ydoc-projection";
 
@@ -789,6 +796,98 @@ describe.skipIf(engine.missing)(
         expect(await arrange(moves)).toMatchObject(stale);
         await model.refresh();
         expect(model.snapshot().canvases).toEqual([]);
+      },
+      2 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it(
+      "matches the Room of a desktop canvas for a phone canvas move and respects desktop undo",
+      async () => {
+        const stack = await startRealStack();
+        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
+        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const push = async () => {
+          for (let more = true; more;) more = (await relay.push()).hasMore;
+        };
+        await pull();
+        const workspaceId = WORKSPACE;
+        const layout = newCanvas("Route", randomUUID());
+        const { id, channelName } = layout;
+        const path = marker(id);
+        const folderPath = canvasFolder(id);
+        const before = KnownCard.parse({
+          id: randomUUID(),
+          reference: "room",
+          z: 1,
+          bounds: { x: 0, y: 0, width: 434, height: 610 },
+        });
+        layout.cards.push(before);
+        const target = {
+          workspaceId,
+          versionId: "main",
+          path,
+          metadata: { origin: "api" as const },
+          publish: true,
+        };
+        const { objectId, roomId } = await desktop.sessions.run(
+          desktop.workspace,
+          async ({ client, workspace }) => {
+            const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
+            await files.ensureMainVersion({ workspaceId });
+            const chats = new ChatsLiveAdapter(client, workspace, { workspaceId });
+            const first = await files.writeTextFile({
+              ...target,
+              text: print(layout),
+              createOnly: true,
+            });
+            const room = await chats.createChannel({
+              workspaceId,
+              name: channelName,
+              folderPath,
+              type: "chat",
+            });
+            const roomId =
+              (await chats.getChannelWireId({ workspaceId, channelId: room.channelId })) ??
+              room.channelId;
+            await files.writeTextFile({
+              ...target,
+              text: print({ ...layout, roomId }),
+              expectedSha256: first.snapshot.sha256,
+            });
+            await chats.createChannel({ workspaceId, name: folderPath, folderPath, type: "chat" });
+            return { objectId: first.object.id, roomId };
+          },
+        );
+        await push();
+        const to = { x: 134, y: -89 };
+        const move = {
+          requestId: randomUUID(),
+          id,
+          objectId,
+          roomId,
+          channelName,
+          changes: [{ before, to }],
+        };
+        const arrange = () => stack.phoneOp("arrangeCanvas", move);
+        expect(await arrange()).toMatchObject({ ok: true, objectId, path });
+        await pull();
+        const saved = Layout.parse(JSON.parse(await readFile(join(desktopRoot, path), "utf8")));
+        expect(saved).toEqual({
+          ...layout,
+          roomId,
+          cards: [{ ...before, bounds: { ...before.bounds, ...to } }],
+        });
+        const restored = { ...layout, roomId, title: "Renamed after undo" };
+        await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
+          const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
+          await files.writeTextFile({ ...target, text: print(restored) });
+        });
+        await push();
+        expect(await arrange()).toMatchObject({ ok: false, refusal: "stale-object" });
+        expect(await stack.phoneOp("readText", { path })).toMatchObject({
+          ok: true,
+          text: print(restored),
+        });
       },
       2 * REAL_DAEMON_DEADLINE_MS,
     );

@@ -16,6 +16,7 @@ import { nameSlug } from "@dohc/workspace-contracts/names";
 import {
   CHATS_METHOD,
   DaemonRefusalError,
+  isIdempotencyKeyReuseRefusal,
   ChatsLiveAdapter,
   type VersionedLiveAdapter,
 } from "@dohc/workspace-engine-client";
@@ -197,14 +198,15 @@ export async function arrangePhoneCanvas(
       !current(file.sha256)
     )
       return null;
-    const rooms = channels.filter(
-      (c) => c.folderPath === folder && c.kind === "channel" && c.type === "chat",
-    );
-    if (
-      rooms.length !== 1 ||
-      (await chats.getChannelWireId({ workspaceId, channelId: rooms[0]!.channelId })) !== roomId
-    )
-      return null;
+    // Other Groups can use this folder. Only the saved Room is part of the canvas.
+    let matched = false;
+    for (const { channelId, folderPath, kind, type } of channels) {
+      if (folderPath !== folder || kind !== "channel" || type !== "chat") continue;
+      if ((await chats.getChannelWireId({ workspaceId, channelId })) !== roomId) continue;
+      if (matched) return null;
+      matched = true;
+    }
+    if (!matched) return null;
     const layout = readLayout(file.text);
     if (!layout) return null;
     const next = arrangeCanvas(layout, input);
@@ -234,6 +236,7 @@ export async function arrangePhoneCanvas(
   } catch (error) {
     if (
       error instanceof LayoutConflict ||
+      isIdempotencyKeyReuseRefusal(error) ||
       (error instanceof DaemonRefusalError && error.message === "write-precondition-failed")
     )
       return null;
