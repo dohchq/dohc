@@ -1073,9 +1073,8 @@ export const GetCollectionRecordHistoryPayload = z
 export type GetCollectionRecordHistoryPayload = z.infer<typeof GetCollectionRecordHistoryPayload>;
 
 const RecordHistoryValue = z.object({ present: z.boolean(), value: CollectionValueSchema });
-// Whether the person reading History can open a run: "available" when this
-// computer keeps it or the owner's server showed it to them this session,
-// "unchecked" when History must ask with locateRecordHistoryRun.
+// Whether the person reading History can open a run on this computer:
+// "available" when this computer keeps it, "unchecked" otherwise.
 const RecordHistoryRunLocation = z.enum(["available", "unchecked"]);
 const RecordHistoryAuthor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("link"), agentName: z.string().min(1).max(4096).optional() }).strict(),

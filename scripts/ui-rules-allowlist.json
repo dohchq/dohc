@@ -83,9 +83,6 @@
       "raw-curve": 1,
       "raw-duration": 3
     },
-    "apps/desktop/src/renderer/workbench/EngineHistory.tsx": {
-      "impact": 1
-    },
     "apps/desktop/src/renderer/workbench/Explorer.tsx": {
       "raw-duration": 1
     },

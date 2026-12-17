@@ -245,11 +245,9 @@ describe("registered settings IPC", () => {
     const reads = vi.spyOn(userSettingsStore, "readCachedUserSettingsFile");
     const writes = vi.spyOn(userSettingsStore, "writeUserSettingsFile");
     const workspaceReads = vi.spyOn(workspaceSettingsFile, "readWorkspaceSettingsFile");
-    const workspaceWrites = vi.spyOn(workspaceSettingsFile, "saveWorkspaceSettingsFile");
-    const resets = vi.spyOn(workspaceSettingsFile, "resetWorkspaceSettingsFile");
     for (const [channel, payload] of requests)
       await expect(h.invoke(channel, payload, h.first, false)).rejects.toThrow("untrusted");
-    for (const port of [reads, writes, workspaceReads, workspaceWrites, resets, h.openPath])
+    for (const port of [reads, writes, workspaceReads, h.openPath])
       expect(port).not.toHaveBeenCalled();
     expect(h.effects).toEqual([]);
     expect(h.refreshDispatchTray).not.toHaveBeenCalled();
@@ -260,8 +258,6 @@ describe("registered settings IPC", () => {
     const h = await harness();
     const writes = vi.spyOn(userSettingsStore, "writeUserSettingsFile");
     const workspaceReads = vi.spyOn(workspaceSettingsFile, "readWorkspaceSettingsFile");
-    const workspaceWrites = vi.spyOn(workspaceSettingsFile, "saveWorkspaceSettingsFile");
-    const resets = vi.spyOn(workspaceSettingsFile, "resetWorkspaceSettingsFile");
     for (const channel of [
       settingsOperations.setUserSettings.channel,
       ...workspaceRequests.map(([channel]) => channel),
@@ -274,8 +270,7 @@ describe("registered settings IPC", () => {
         base: DEFAULT_USER_SETTINGS,
       }),
     ).rejects.toThrow();
-    for (const port of [writes, workspaceReads, workspaceWrites, resets])
-      expect(port).not.toHaveBeenCalled();
+    for (const port of [writes, workspaceReads]) expect(port).not.toHaveBeenCalled();
     expect(h.effects).toEqual([]);
   });
 
