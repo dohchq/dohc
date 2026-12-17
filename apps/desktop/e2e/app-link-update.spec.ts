@@ -4,8 +4,6 @@ import { appendFile, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { LINK_REFUSALS } from "@dohc/security-contract/link-refusal";
-import { editorTabTestId, settingsNavPin } from "../src/testPins";
-import { siteTabPath } from "../src/renderer/workbench/workbenchState";
 import { createRecord, fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
@@ -19,12 +17,15 @@ import {
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  createCanvas,
+  createCanvasList,
   createTempWorkspace,
-  openSettings,
+  manageList,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  widgetMenu,
 } from "./helpers/workspace";
 
 const OWNER = "app-link-update-owner";
@@ -131,21 +132,15 @@ test("@app-link-update a copied app link opens each new version of a Collection 
       await publication.getByRole("button", { name: "Publish", exact: true }).click();
       await expect(status(done)).toBeVisible();
     };
+    const form = page.locator('article[data-cv-kind="app"]');
     const openSharing = async () => {
-      await page.getByTestId("app-view-review").click();
+      await widgetMenu(form, "Publish app");
       await expect(publication).toBeVisible();
     };
 
     const memberUser = await test.step("Invite a workspace member", async () => {
-      await openSettings(page);
-      await page.getByTestId(settingsNavPin("members")).click();
-      const members = page.getByTestId("settings-members-page");
-      await members.getByTestId("settings-members-invite-email").fill(MEMBER_EMAIL);
-      await members.getByTestId("settings-members-invite-send").click();
-      await expect(
-        members.getByTestId("settings-members-row").filter({ hasText: MEMBER_EMAIL }),
-      ).toHaveAttribute("data-state", "active");
-      await page.getByRole("button", { name: "Close settings", exact: true }).click();
+      // The Members page left with the workbench; the CLI runs the same invite.
+      await runDohcCli(workspace, ["members", "invite", MEMBER_EMAIL]);
       const { DatabaseSync } = createRequire(import.meta.url)(
         "node:sqlite",
       ) as typeof import("node:sqlite");
@@ -169,28 +164,35 @@ test("@app-link-update a copied app link opens each new version of a Collection 
 
     const firstLink =
       await test.step("1. Publish v1 of a Collection form on a link and for members", async () => {
-        await page.keyboard.press("ControlOrMeta+k");
-        await page
-          .getByTestId("command-palette")
-          .getByRole("option", { name: "New Collection", exact: true })
-          .click();
-        const create = page.getByTestId("new-collection-dialog");
-        await create.getByLabel("Collection name").fill("Registrations");
-        await create.getByRole("button", { name: "Rules for Name" }).click();
-        await create.getByLabel("Require Name").check();
-        await create.getByTestId("new-collection-create").click();
-        await expect(create).toBeHidden();
-        const collection = page.getByRole("region", { name: "Registrations", exact: true });
+        await createCanvas(page);
+        const collection = await createCanvasList(page, "Registrations");
+        // The organizer's own record is in the list before Name becomes required.
         await createRecord(collection, "Before sharing");
-        await collection.getByRole("button", { name: "Create form", exact: true }).click();
+        await expect(
+          (await fieldCells(collection, "Name")).filter({ hasText: "Before sharing" }),
+        ).toHaveCount(1);
+        await widgetMenu(collection, "Fields and names");
+        const fields = page.getByRole("dialog", { name: "Fields and names" });
+        await fields.getByLabel("Change", { exact: true }).selectOption("changeField");
+        await fields.getByLabel("Field", { exact: true }).selectOption({ label: "Name" });
+        await fields.getByRole("checkbox", { name: "Required", exact: true }).check();
+        await fields.getByRole("button", { name: "Save changes", exact: true }).click();
+        // A changed rule is reviewed against the records before it applies.
+        const review = page.getByRole("dialog", { name: "Review list change" });
+        await expect(review).toContainText("1 record");
+        await review.getByLabel("I reviewed this change and its effect on existing data").check();
+        await review.getByRole("button", { name: "Approve change", exact: true }).click();
+        await expect(review).toBeHidden();
+        await expect(fields).toBeHidden();
+        await manageList(collection, "Create form");
         const formDialog = page.getByTestId("create-dataset-form-dialog");
         await formDialog.getByRole("button", { name: "Create form", exact: true }).click();
         await expect(formDialog).toBeHidden();
-        const tab = page.getByTestId(editorTabTestId(siteTabPath(APP)));
-        await expect(tab).toHaveAttribute("aria-selected", "true");
-        await expect(collection).toBeHidden();
-        await publication.getByTestId("app-publication-approve").click();
-        await expect(publication).toBeHidden();
+        // The form opens beside its list, and runs once the owner allows it.
+        await expect(form).toHaveCount(1);
+        await expect(collection).toBeVisible();
+        await form.getByRole("button", { name: "Allow and open", exact: true }).click();
+        await expect(form.getByTestId("app-view-webview")).toBeVisible();
         // The app can add a response, but its binding has no read of the organizer's list.
         const { dataset } = JSON.parse(
           await readFile(join(workspace.rootPath, APP, "app.publish.json"), "utf8"),
@@ -219,9 +221,11 @@ test("@app-link-update a copied app link opens each new version of a Collection 
         await expect(fresh).toBeEditable();
         await expect(fresh).toHaveValue("");
         await other.close();
-        await openAppLink(guest, appUrl);
+        // This tab opened the app before, so the link opens it again without asking.
+        await guest.goto(appUrl);
         const reopened = guest.frameLocator("iframe");
         await expect(reopened.getByRole("status")).toHaveText("Response received.");
+        await expect(guest.getByRole("button", { name: "Open app", exact: true })).toHaveCount(0);
         await expect(reopened.getByLabel("Name", { exact: false })).toHaveValue("");
         await reopened.getByRole("button", { name: "Submit another response" }).click();
         await expect(reopened.getByLabel("Name", { exact: false })).toBeEditable();
@@ -230,12 +234,11 @@ test("@app-link-update a copied app link opens each new version of a Collection 
         await reopened.getByRole("button", { name: "Submit", exact: true }).click();
         await expect(reopened.getByRole("status")).toHaveText("Response received.");
         await guest.close();
-        await page.getByRole("button", { name: "View records", exact: true }).click();
+        // The list stays on the canvas beside its form.
         const names = await fieldCells(collection, "Name");
         await expect(names.filter({ hasText: "Guest on v1" })).toHaveCount(1);
         await expect(names.filter({ hasText: "Second answer" })).toHaveCount(1);
         await expect(names.filter({ hasText: "Before sharing" })).toHaveCount(1);
-        await tab.click();
         return { appUrl, linkV1: linkV1!, memberV1: memberV1! };
       });
 
