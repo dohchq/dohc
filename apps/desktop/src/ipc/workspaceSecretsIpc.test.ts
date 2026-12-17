@@ -61,7 +61,7 @@ describe("workspaceSecretsHandlers", () => {
       handlers.copyLocalWorkspaceSecretsToServer(
         {
           workspaceId: "ws-other",
-          input: { expectedServerUrl: "https://sync.example.com" },
+          input: { expectedServerUrl: "https://sync.example.com", names: ["HOOK"] },
         },
         { event: { sender: "win-1" } },
       ),

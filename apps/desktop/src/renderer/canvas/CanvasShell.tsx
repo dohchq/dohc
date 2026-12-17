@@ -103,7 +103,6 @@ import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
 import { ReportsPrivacyContent } from "../settings/ReportsPrivacyDialog";
 import { ScheduleHostRow } from "../settings/ScheduleHostRow";
-import { SettingsSection } from "../settings/SettingRow";
 import { WorkspaceSecretsSettings } from "../settings/WorkspaceSecretsSettings";
 import { WorkspaceWebhooksSettings } from "../settings/WorkspaceWebhooksSettings";
 import { inkPath } from "../../canvasFolder";
@@ -828,7 +827,7 @@ function Desk({
     show("publish");
     setPublishRoot(path);
   }
-  function openSettingsSection(page?: "automations" | "secrets") {
+  function openSettingsSection(page?: "automations") {
     show("settings");
     if (page) setSettingsPage(page);
   }
@@ -1246,7 +1245,7 @@ function Desk({
     const latest: CanvasActions = {
       open,
       openSettings: (action) => {
-        if (action === "automations" || action === "secrets") {
+        if (action === "automations") {
           openSettingsSection(action);
         } else {
           show(action === "add" ? "add-agent" : "agents");
@@ -2326,16 +2325,8 @@ function Desk({
                   className="flex flex-col gap-6"
                   data-testid="canvas-settings-automations-panel"
                 >
-                  <SettingsSection>
-                    <ScheduleHostRow
-                      workspaceId={workspaceId}
-                      onError={(message) => report(message)}
-                    />
-                  </SettingsSection>
-                  <WorkspaceWebhooksSettings
-                    workspaceId={workspaceId}
-                    onError={(message) => report(message)}
-                  />
+                  <ScheduleHostRow workspaceId={workspaceId} onError={report} />
+                  <WorkspaceWebhooksSettings workspaceId={workspaceId} onError={report} />
                 </div>
               )}
               {section === "secrets" && (

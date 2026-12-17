@@ -118,6 +118,8 @@ export function createWorkspaceSecretRoutes(options: {
           nowMs: options.nowMs(),
           ...(input.mode === "update-hosts"
             ? {
+                expectedGeneration: input.expectedGeneration,
+                expectedCreatedAtMs: input.expectedCreatedAtMs,
                 reseal: (existing, nextGeneration) => {
                   const plaintext = unsealWorkspaceSecret({
                     sealed: existing.sealedValue,
@@ -180,6 +182,12 @@ export function createWorkspaceSecretRoutes(options: {
                 "workspace_secret_wrong_usage",
                 400,
                 `Allowed websites can only be updated on API key secrets, not ${input.name}.`,
+              );
+            case "stale":
+              return secretErrorResponse(
+                "workspace_secret_stale",
+                409,
+                `Secret ${input.name} changed since you opened it. Close and reopen it to try again.`,
               );
             case "unseal-failed":
               return secretErrorResponse(

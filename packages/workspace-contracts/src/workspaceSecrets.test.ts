@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CopyLocalWorkspaceSecretsInput,
   MAX_HTTP_HEADER_SECRET_BYTES,
   MAX_HTTP_URL_SECRET_BYTES,
   normalizeSecretAllowedHost,
@@ -118,20 +119,47 @@ describe("workspaceSecrets contracts", () => {
     ).toBe(false);
   });
 
-  it("accepts host-only updates for http-header secrets without a value and rejects them for http-url", () => {
+  it("preserves specific validation errors on http-header writes", () => {
+    const parsed = WorkspaceSecretWriteInput.safeParse({
+      name: "RESEND_API_KEY",
+      mode: "create",
+      usage: "http-header",
+      value: "re_secret_value",
+      allowedHosts: ["localhost"],
+    });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues[0]?.message).toBe('"localhost" is not a valid public hostname.');
+    }
+  });
+
+  it("accepts host-only updates with optimistic version fields and rejects missing version or http-url", () => {
     expect(
       WorkspaceSecretWriteInput.parse({
         name: "RESEND_API_KEY",
         mode: "update-hosts",
         usage: "http-header",
         allowedHosts: ["API.Resend.com", "b.example.com"],
+        expectedGeneration: 2,
+        expectedCreatedAtMs: 1_700_000_000_000,
       }),
     ).toEqual({
       name: "RESEND_API_KEY",
       mode: "update-hosts",
       usage: "http-header",
       allowedHosts: ["api.resend.com", "b.example.com"],
+      expectedGeneration: 2,
+      expectedCreatedAtMs: 1_700_000_000_000,
     });
+
+    expect(
+      WorkspaceSecretWriteInput.safeParse({
+        name: "RESEND_API_KEY",
+        mode: "update-hosts",
+        usage: "http-header",
+        allowedHosts: ["api.resend.com"],
+      }).success,
+    ).toBe(false);
 
     expect(
       WorkspaceSecretWriteInput.safeParse({
@@ -139,7 +167,32 @@ describe("workspaceSecrets contracts", () => {
         mode: "update-hosts",
         usage: "http-url",
         allowedHosts: ["hooks.slack.com"],
+        expectedGeneration: 1,
+        expectedCreatedAtMs: 1_700_000_000_000,
       }).success,
     ).toBe(false);
+  });
+
+  it("requires explicit secret names when copying local secrets to a server", () => {
+    expect(
+      CopyLocalWorkspaceSecretsInput.safeParse({
+        expectedServerUrl: "https://sync.example.com",
+      }).success,
+    ).toBe(false);
+    expect(
+      CopyLocalWorkspaceSecretsInput.safeParse({
+        expectedServerUrl: "https://sync.example.com",
+        names: [],
+      }).success,
+    ).toBe(false);
+    expect(
+      CopyLocalWorkspaceSecretsInput.parse({
+        expectedServerUrl: "https://sync.example.com",
+        names: ["API_KEY"],
+      }),
+    ).toEqual({
+      expectedServerUrl: "https://sync.example.com",
+      names: ["API_KEY"],
+    });
   });
 });

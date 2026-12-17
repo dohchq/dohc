@@ -155,7 +155,7 @@ describe("Schedules run on", () => {
     install({ readScheduleHost });
     render(<ScheduleHostRow workspaceId="ws" onError={onError} />);
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    expect(onError).toHaveBeenCalledWith("dohc could not reach your server.");
+    expect(onError).toHaveBeenCalledWith("dohc could not reach your server.", expect.any(Error));
     expect(await screen.findByTestId("schedule-host-laptop")).toBeTruthy();
   });
 
@@ -201,6 +201,7 @@ describe("Schedules run on", () => {
     await vi.waitFor(() =>
       expect(onError).toHaveBeenCalledWith(
         "This server is running automations for as many workspaces as it can. Choose one of your computers.",
+        expect.any(Error),
       ),
     );
     expect(screen.getByTestId("schedule-host-laptop").getAttribute("aria-pressed")).toBe("true");

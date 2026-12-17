@@ -248,6 +248,8 @@ describe("WorkspaceSecretsSettings", () => {
         mode: "update-hosts",
         usage: "http-header",
         allowedHosts: ["api.example.com", "extra.example.com"],
+        expectedGeneration: 1,
+        expectedCreatedAtMs: 1,
       },
     });
 
@@ -264,8 +266,21 @@ describe("WorkspaceSecretsSettings", () => {
       input: {
         expectedServerUrl: "https://sync.example.com",
         expectedAccountEmail: "owner@example.com",
+        names: ["LOCAL_KEY"],
       },
     });
     expect(await screen.findByTestId("workspace-secret-row-LOCAL_KEY")).toBeTruthy();
+    expect(screen.getByTestId("workspace-secrets-local-copies").textContent).toContain(
+      "Copied 1 secret to your server",
+    );
+
+    // Deleting a server secret clears the stale copy summary so "Copy to server" describes current state.
+    bridgeMock.deleteWorkspaceSecret.mockResolvedValueOnce(initialState);
+    await user.click(screen.getByTestId("workspace-secret-delete-LOCAL_KEY"));
+    await user.click(screen.getByTestId("workspace-secret-confirm-delete-action"));
+    expect(await screen.findByTestId("workspace-secrets-copy-local")).toBeTruthy();
+    expect(screen.getByTestId("workspace-secrets-local-copies").textContent).not.toContain(
+      "Copied 1 secret",
+    );
   });
 });

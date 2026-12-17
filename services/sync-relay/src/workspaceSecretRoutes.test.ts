@@ -403,6 +403,8 @@ describe("workspace secrets relay routes", () => {
           mode: "update-hosts",
           usage: "http-header",
           allowedHosts: ["api.example.com", "extra.example.com"],
+          expectedGeneration: createdBody.secret.generation,
+          expectedCreatedAtMs: createdBody.secret.createdAtMs,
         }),
         method: "PUT",
       }),
@@ -435,6 +437,37 @@ describe("workspace secrets relay routes", () => {
       }),
     ).toBe("sk_live_original");
 
+    // A replacement key with narrower hosts must reject a stale update-hosts dialog.
+    const replaced = await handler(
+      request("owner", "/sync/ws-1/secrets/API_KEY", {
+        ...jsonBody({
+          mode: "replace",
+          usage: "http-header",
+          value: "sk_live_replacement",
+          allowedHosts: ["new.example.com"],
+        }),
+        method: "PUT",
+      }),
+    );
+    expect(replaced.status).toBe(200);
+    const staleUpdate = await handler(
+      request("owner", "/sync/ws-1/secrets/API_KEY", {
+        ...jsonBody({
+          mode: "update-hosts",
+          usage: "http-header",
+          allowedHosts: ["api.example.com", "extra.example.com"],
+          expectedGeneration: 2,
+          expectedCreatedAtMs: createdBody.secret.createdAtMs,
+        }),
+        method: "PUT",
+      }),
+    );
+    expect(staleUpdate.status).toBe(409);
+    expect(await staleUpdate.json()).toMatchObject({ code: "workspace_secret_stale" });
+    expect(
+      storage.readWorkspaceSecretForExecution("ws-1", "API_KEY")?.summary.allowedHosts,
+    ).toEqual(["new.example.com"]);
+
     const urlSecret = await handler(
       request("owner", "/sync/ws-1/secrets/HOOK_LINK", {
         ...jsonBody({
@@ -446,12 +479,17 @@ describe("workspace secrets relay routes", () => {
       }),
     );
     expect(urlSecret.status).toBe(200);
+    const urlSecretBody = (await urlSecret.json()) as {
+      secret: { createdAtMs: number; generation: number };
+    };
     const badHostUpdate = await handler(
       request("owner", "/sync/ws-1/secrets/HOOK_LINK", {
         ...jsonBody({
           mode: "update-hosts",
           usage: "http-header",
           allowedHosts: ["hooks.slack.com"],
+          expectedGeneration: urlSecretBody.secret.generation,
+          expectedCreatedAtMs: urlSecretBody.secret.createdAtMs,
         }),
         method: "PUT",
       }),

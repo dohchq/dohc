@@ -190,11 +190,19 @@ export function SecretEditorDialog(props: {
     if (Object.keys(nextErrors).length > 0) return;
 
     const writeMode = isReplace ? "replace" : "create";
-    const secret: WorkspaceSecretWriteInput = isEditHosts
-      ? { name: trimmedName, mode: "update-hosts", usage: "http-header", allowedHosts: hosts }
-      : usage === "http-header"
-        ? { name: trimmedName, mode: writeMode, usage: "http-header", value, allowedHosts: hosts }
-        : { name: trimmedName, mode: writeMode, usage: "http-url", value };
+    const secret: WorkspaceSecretWriteInput =
+      isEditHosts && existing
+        ? {
+            name: trimmedName,
+            mode: "update-hosts",
+            usage: "http-header",
+            allowedHosts: hosts,
+            expectedGeneration: existing.generation,
+            expectedCreatedAtMs: existing.createdAtMs,
+          }
+        : usage === "http-header"
+          ? { name: trimmedName, mode: writeMode, usage: "http-header", value, allowedHosts: hosts }
+          : { name: trimmedName, mode: writeMode, usage: "http-url", value };
     setSaving(true);
     try {
       await props.onSave(secret);
@@ -503,12 +511,18 @@ export function WorkspaceSecretsSettings(props: {
   const handleSave = useCallback(
     async (secret: WorkspaceSecretWriteInput) => {
       const token = requests.next();
-      const next = await bridge().setWorkspaceSecret({ workspaceId, secret });
-      if (!requests.isCurrent(token)) return;
-      setOverrideState(next);
-      setEditorMode(null);
+      try {
+        const next = await bridge().setWorkspaceSecret({ workspaceId, secret });
+        if (!requests.isCurrent(token)) return;
+        setOverrideState(next);
+        setCopySummary(null);
+        setEditorMode(null);
+      } catch (error) {
+        if (requests.isCurrent(token)) refreshSecrets();
+        throw error;
+      }
     },
-    [requests, workspaceId],
+    [refreshSecrets, requests, workspaceId],
   );
 
   const handleDelete = useCallback(
@@ -519,6 +533,7 @@ export function WorkspaceSecretsSettings(props: {
         const next = await bridge().deleteWorkspaceSecret({ workspaceId, name });
         if (!requests.isCurrent(token)) return;
         setOverrideState(next);
+        setCopySummary(null);
         setDeletingSecret(null);
       } catch (error) {
         if (!requests.isCurrent(token)) return;
@@ -549,6 +564,12 @@ export function WorkspaceSecretsSettings(props: {
 
   const handleCopyLocal = useCallback(async () => {
     if (state?.kind !== "ready" || !state.serverUrl) return;
+    const serverNames = new Set(state.secrets.map((secret) => secret.name));
+    const names = (state.localCopyNames ?? []).filter((name) => !serverNames.has(name));
+    if (names.length === 0) {
+      setConfirmingCopy(false);
+      return;
+    }
     const token = requests.next();
     setCopyingBusy(true);
     try {
@@ -557,6 +578,7 @@ export function WorkspaceSecretsSettings(props: {
         input: {
           expectedServerUrl: state.serverUrl,
           ...(state.accountEmail ? { expectedAccountEmail: state.accountEmail } : {}),
+          names,
         },
       });
       if (!requests.isCurrent(token)) return;
@@ -701,8 +723,8 @@ export function WorkspaceSecretsSettings(props: {
           data-testid="workspace-secrets-sync-paused"
           className="m-0 rounded-md border border-line bg-bg px-3 py-2 text-[12px] text-muted"
         >
-          Sync is paused for this workspace. Secret changes save to your server; automations and
-          webhook approvals resume when you resume sync.
+          Sync is paused on this computer. Secret changes save to your server; automations and
+          webhook approvals on this computer resume when you resume sync.
         </p>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-3">

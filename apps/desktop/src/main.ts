@@ -493,6 +493,7 @@ import {
   WorkspaceSecretStorageUnavailableError,
   WorkspaceSecretVaultCorruptError,
 } from "./workspaces/localWorkspaceSecretStore";
+import { copyLocalWorkspaceSecrets } from "./workspaces/copyLocalWorkspaceSecrets";
 import {
   createLocalHttpApprovalStore,
   type LocalHttpApprovalStore,
@@ -6293,128 +6294,30 @@ async function copyLocalWorkspaceSecretsToServer(
   if (entry.remote === undefined && entry.pausedRemote === undefined) {
     throw new Error("Turn on sync before copying local secrets to your server.");
   }
+  const syncPaused = entry.remote === undefined && entry.pausedRemote !== undefined;
   const { credentials, credentialGeneration } = await remoteForWorkspace(entry, {
     allowPaused: true,
   });
-  if (credentialCacheGeneration !== credentialGeneration) {
-    throw new Error("Your account changed while dohc copied workspace secrets.");
-  }
-  if (normalizeServerUrl(credentials.serverUrl) !== normalizeServerUrl(input.expectedServerUrl)) {
-    throw new Error("The destination server changed before secrets were copied. Try again.");
-  }
-  if (
-    input.expectedAccountEmail !== undefined &&
-    credentials.email !== undefined &&
-    credentials.email.toLowerCase() !== input.expectedAccountEmail.toLowerCase()
-  ) {
-    throw new Error("Your signed-in account changed before secrets were copied. Try again.");
-  }
-  const store = localWorkspaceSecrets();
-  if (!store.canKeep()) {
-    throw new WorkspaceSecretStorageUnavailableError();
-  }
-  const localList = await store.list(workspaceId);
-  const requested = input.names ? new Set(input.names) : null;
-  const toCopy = requested ? localList.filter((item) => requested.has(item.name)) : localList;
-  const basePath = `/sync/${encodeURIComponent(workspaceId)}/secrets`;
-  const existingResponse = await relayShareResponseWithCredentials(credentials, basePath, {
-    method: "GET",
-    signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
+  return copyLocalWorkspaceSecrets({
+    workspaceId,
+    input,
+    syncPaused,
+    credentials,
+    credentialGeneration,
+    currentGeneration: () => credentialCacheGeneration,
+    normalizeServerUrl,
+    store: localWorkspaceSecrets(),
+    requestRelay: (path, init) =>
+      relayShareResponseWithCredentials(credentials, path, {
+        ...init,
+        signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
+      }),
+    relay: relayShareResponses,
+    onComplete: () => {
+      collectionAutomationsOf(workspaceId)?.rosterChanged();
+    },
+    refreshState: () => workspaceSecretsState(workspaceId),
   });
-  relayShareResponses.throwIfEnded(existingResponse);
-  if (credentialCacheGeneration !== credentialGeneration) {
-    throw new Error("Your account changed while dohc copied workspace secrets.");
-  }
-  if (existingResponse.status !== 200) {
-    throw new Error("dohc could not read this workspace's server secrets before copying.");
-  }
-  const existingBody = (await existingResponse.json().catch(() => undefined)) as
-    | { secrets?: unknown }
-    | undefined;
-  const existingNames = new Set(
-    Array.isArray(existingBody?.secrets)
-      ? existingBody.secrets
-          .map((item) => WorkspaceSecretSummary.safeParse(item))
-          .filter((parsed) => parsed.success)
-          .map((parsed) => parsed.data.name)
-      : [],
-  );
-  const copied: string[] = [];
-  const skipped: string[] = [];
-  const failed: Array<{ name: string; error: string }> = [];
-  for (const item of toCopy) {
-    if (existingNames.has(item.name)) {
-      skipped.push(item.name);
-      continue;
-    }
-    if (credentialCacheGeneration !== credentialGeneration) {
-      failed.push({
-        name: item.name,
-        error: "Your account changed while copying secrets.",
-      });
-      break;
-    }
-    const localSecret = await store.readSecretForExecution(workspaceId, item.name);
-    if (!localSecret) {
-      skipped.push(item.name);
-      continue;
-    }
-    try {
-      const response = await relayShareResponseWithCredentials(
-        credentials,
-        `${basePath}/${encodeURIComponent(item.name)}`,
-        {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(
-            localSecret.summary.usage === "http-header"
-              ? {
-                  mode: "create",
-                  usage: "http-header",
-                  value: localSecret.value,
-                  allowedHosts: localSecret.summary.allowedHosts,
-                }
-              : {
-                  mode: "create",
-                  usage: "http-url",
-                  value: localSecret.value,
-                },
-          ),
-          signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
-        },
-      );
-      const body = (await response.json().catch(() => undefined)) as
-        | { code?: unknown; error?: unknown }
-        | undefined;
-      relayShareResponses.throwIfEnded(response);
-      if (response.status === 200) {
-        copied.push(item.name);
-        existingNames.add(item.name);
-      } else if (response.status === 409 && body?.code === "workspace_secret_already_exists") {
-        skipped.push(item.name);
-        existingNames.add(item.name);
-      } else {
-        failed.push({
-          name: item.name,
-          error:
-            typeof body?.error === "string"
-              ? body.error
-              : "dohc could not save this secret on your server.",
-        });
-      }
-    } catch (error) {
-      failed.push({
-        name: item.name,
-        error:
-          error instanceof Error
-            ? error.message
-            : "dohc could not reach your server to copy this secret.",
-      });
-    }
-  }
-  collectionAutomationsOf(workspaceId)?.rosterChanged();
-  const state = await workspaceSecretsState(workspaceId);
-  return { state, copied, skipped, failed };
 }
 
 async function readWorkspaceSecrets(
@@ -6519,6 +6422,8 @@ async function readWorkspaceSecrets(
                     mode: "update-hosts",
                     usage: "http-header",
                     allowedHosts: mutation.secret.allowedHosts,
+                    expectedGeneration: mutation.secret.expectedGeneration,
+                    expectedCreatedAtMs: mutation.secret.expectedCreatedAtMs,
                   }
                 : mutation.secret.usage === "http-header"
                   ? {

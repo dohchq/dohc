@@ -33,6 +33,7 @@ export type UpsertWorkspaceSecretResult =
         | "not-found"
         | "unauthorized"
         | "wrong-usage"
+        | "stale"
         | "unseal-failed";
     };
 
@@ -213,6 +214,8 @@ export function upsertWorkspaceSecret(
     readonly mode: WorkspaceSecretWriteMode | "update-hosts";
     readonly usage: WorkspaceSecretUsage;
     readonly allowedHosts: readonly string[];
+    readonly expectedGeneration?: number;
+    readonly expectedCreatedAtMs?: number;
     readonly keyId: string;
     readonly seal?: (generation: number) => string;
     readonly reseal?: (
@@ -250,6 +253,15 @@ export function upsertWorkspaceSecret(
     }
     if (input.mode === "update-hosts" && String(existing!.usage) !== "http-header") {
       return { ok: false, reason: "wrong-usage" };
+    }
+    if (
+      input.mode === "update-hosts" &&
+      (input.expectedGeneration === undefined ||
+        input.expectedCreatedAtMs === undefined ||
+        Number(existing!.generation) !== input.expectedGeneration ||
+        Number(existing!.created_at_ms) !== input.expectedCreatedAtMs)
+    ) {
+      return { ok: false, reason: "stale" };
     }
 
     const generation = existing ? Number(existing.generation) + 1 : 1;

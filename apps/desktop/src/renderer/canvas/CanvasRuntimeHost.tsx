@@ -117,7 +117,7 @@ export interface CanvasDeskCallbacks {
   folders?: readonly string[];
   hasActiveCanvas: boolean;
   refreshFiles: () => Promise<unknown> | void;
-  openCanvasSettings: (page?: "automations" | "secrets") => void;
+  openCanvasSettings: (page?: "automations") => void;
   openCanvasHistory: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;

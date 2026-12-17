@@ -124,6 +124,13 @@ export class WorkspaceSecretNotFoundError extends Error {
   }
 }
 
+export class WorkspaceSecretStaleError extends Error {
+  constructor(name: string) {
+    super(`Secret ${name} changed since you opened it. Close and reopen it to try again.`);
+    this.name = "WorkspaceSecretStaleError";
+  }
+}
+
 export interface LocalWorkspaceSecretStore {
   canKeep(): boolean;
   list(workspaceId: string): Promise<WorkspaceSecretSummary[]>;
@@ -246,6 +253,13 @@ export function createLocalWorkspaceSecretStore(options: {
           throw new Error(
             `Allowed websites can only be edited on API key secrets, not ${input.name}.`,
           );
+        }
+        if (
+          input.mode === "update-hosts" &&
+          (existing!.generation !== input.expectedGeneration ||
+            existing!.createdAtMs !== input.expectedCreatedAtMs)
+        ) {
+          throw new WorkspaceSecretStaleError(input.name);
         }
         const count = Object.keys(data.entries).length;
         if (!existing && count >= MAX_WORKSPACE_SECRETS) {

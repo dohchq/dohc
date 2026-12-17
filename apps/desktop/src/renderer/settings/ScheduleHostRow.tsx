@@ -9,7 +9,7 @@ import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { SettingRow } from "./SettingRow";
+import { SettingRow, SettingsSection } from "./SettingRow";
 
 // "Schedules run on": which of the owner's computers, or their dohc server,
 // runs this workspace's schedules. The server heads the list while it runs
@@ -28,7 +28,7 @@ type TakeOverFrom = Pick<ScheduleHostComputer, "kind" | "label" | "thisComputer"
 
 export function ScheduleHostRow(props: {
   workspaceId: string;
-  onError?: (message: string) => void;
+  onError?: (message: string, cause?: unknown) => void;
 }) {
   const { workspaceId, onError } = props;
   const session = useWorkspaceSession();
@@ -62,7 +62,10 @@ export function ScheduleHostRow(props: {
   useEffect(() => {
     if (query.error && query.error !== reportedError.current) {
       reportedError.current = query.error;
-      onError?.(ipcErrorMessage(query.error, "dohc could not read which computer runs schedules."));
+      onError?.(
+        ipcErrorMessage(query.error, "dohc could not read which computer runs schedules."),
+        query.error,
+      );
     }
   }, [onError, query.error]);
 
@@ -77,7 +80,7 @@ export function ScheduleHostRow(props: {
         setConfirmingTakeOver(false);
       } catch (error) {
         if (!requests.isCurrent(token)) return;
-        onError?.(ipcErrorMessage(error, fallback));
+        onError?.(ipcErrorMessage(error, fallback), error);
       } finally {
         if (requests.isCurrent(token)) setBusy(false);
       }
@@ -176,11 +179,13 @@ export function ScheduleHostRow(props: {
   const state = overrideState ?? query.value;
   if (!state && query.error) {
     return (
-      <SettingRow title="Schedules run on" testId="settings-row-schedule-host">
-        <SecondaryButton disabled={busy || query.pending} onClick={read}>
-          Try again
-        </SecondaryButton>
-      </SettingRow>
+      <SettingsSection>
+        <SettingRow title="Schedules run on" testId="settings-row-schedule-host">
+          <SecondaryButton disabled={busy || query.pending} onClick={read}>
+            Try again
+          </SecondaryButton>
+        </SettingRow>
+      </SettingsSection>
     );
   }
   if (!state) return null;
@@ -196,32 +201,36 @@ export function ScheduleHostRow(props: {
       thisComputer: false,
     };
     return (
-      <SettingRow title="Schedules run on" testId="settings-row-schedule-host">
-        <div data-testid="schedule-host-elsewhere" className="flex max-w-sm flex-col gap-2">
-          <span className={`text-[12px] ${named ? "text-muted" : "text-ink"}`}>
-            {named ? state.label : state.message}
-          </span>
-          {named && state.sameName ? (
-            <span className="text-[12px] text-muted">{SAME_NAME}</span>
-          ) : null}
-          {takeOverControls(from, 0)}
-        </div>
-      </SettingRow>
+      <SettingsSection>
+        <SettingRow title="Schedules run on" testId="settings-row-schedule-host">
+          <div data-testid="schedule-host-elsewhere" className="flex max-w-sm flex-col gap-2">
+            <span className={`text-[12px] ${named ? "text-muted" : "text-ink"}`}>
+              {named ? state.label : state.message}
+            </span>
+            {named && state.sameName ? (
+              <span className="text-[12px] text-muted">{SAME_NAME}</span>
+            ) : null}
+            {takeOverControls(from, 0)}
+          </div>
+        </SettingRow>
+      </SettingsSection>
     );
   }
   if (state.kind === "this-computer" || state.kind === "note") {
     return (
-      <SettingRow title="Schedules run on" testId="settings-row-schedule-host">
-        <span data-testid="schedule-host-note" className="text-[12px] text-muted">
-          {state.kind === "this-computer" ? "This computer" : state.message}
-        </span>
-        {/* A note can pass, as when the connection comes back. */}
-        {state.kind === "note" ? (
-          <SecondaryButton disabled={busy} onClick={read}>
-            Check again
-          </SecondaryButton>
-        ) : null}
-      </SettingRow>
+      <SettingsSection>
+        <SettingRow title="Schedules run on" testId="settings-row-schedule-host">
+          <span data-testid="schedule-host-note" className="text-[12px] text-muted">
+            {state.kind === "this-computer" ? "This computer" : state.message}
+          </span>
+          {/* A note can pass, as when the connection comes back. */}
+          {state.kind === "note" ? (
+            <SecondaryButton disabled={busy} onClick={read}>
+              Check again
+            </SecondaryButton>
+          ) : null}
+        </SettingRow>
+      </SettingsSection>
     );
   }
 
@@ -264,64 +273,66 @@ export function ScheduleHostRow(props: {
   };
 
   return (
-    <SettingRow title="Schedules run on" testId="settings-row-schedule-host">
-      <div className="flex min-w-[260px] flex-col gap-2">
-        <div role="group" aria-label="Schedules run on" className="flex flex-col">
-          {state.computers.map((computer, index) => {
-            const chosen = computer.installId === shown.hostInstallId;
-            return (
-              <button
-                key={computer.installId}
-                ref={(element) => {
-                  computerRefs.current[index] = element;
-                }}
-                type="button"
-                aria-pressed={chosen}
-                tabIndex={index === tabStop ? 0 : -1}
-                data-testid={`schedule-host-${computer.installId}`}
-                // Focus stays on the computer while dohc asks, so the keyboard does not lose its place.
-                aria-disabled={busy}
-                onKeyDown={(event) => moveFocus(event, index)}
-                onFocus={() => setFocusedId(computer.installId)}
-                onClick={() => {
-                  if (!chosen && !busy) choose(computer);
-                }}
-                className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors aria-disabled:cursor-default ${
-                  chosen
-                    ? "bg-selected text-ink font-medium"
-                    : "text-muted hover:bg-hover hover:text-ink"
-                }`}
-              >
-                <span className="grid size-4 place-items-center" aria-hidden>
-                  {chosen ? <Check size={12} /> : null}
-                </span>
-                <span className="min-w-0 flex-1 truncate">{computerName(computer)}</span>
-                {/* The server is on whenever it is listed, so it has no last check-in to show. */}
-                {computer.kind === "server" ? null : (
-                  <span className="shrink-0 tabular-nums text-[12px] text-subtle">
-                    {dayFormat.format(computer.lastSeenMs)}
+    <SettingsSection>
+      <SettingRow title="Schedules run on" testId="settings-row-schedule-host">
+        <div className="flex min-w-[260px] flex-col gap-2">
+          <div role="group" aria-label="Schedules run on" className="flex flex-col">
+            {state.computers.map((computer, index) => {
+              const chosen = computer.installId === shown.hostInstallId;
+              return (
+                <button
+                  key={computer.installId}
+                  ref={(element) => {
+                    computerRefs.current[index] = element;
+                  }}
+                  type="button"
+                  aria-pressed={chosen}
+                  tabIndex={index === tabStop ? 0 : -1}
+                  data-testid={`schedule-host-${computer.installId}`}
+                  // Focus stays on the computer while dohc asks, so the keyboard does not lose its place.
+                  aria-disabled={busy}
+                  onKeyDown={(event) => moveFocus(event, index)}
+                  onFocus={() => setFocusedId(computer.installId)}
+                  onClick={() => {
+                    if (!chosen && !busy) choose(computer);
+                  }}
+                  className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors aria-disabled:cursor-default ${
+                    chosen
+                      ? "bg-selected text-ink font-medium"
+                      : "text-muted hover:bg-hover hover:text-ink"
+                  }`}
+                >
+                  <span className="grid size-4 place-items-center" aria-hidden>
+                    {chosen ? <Check size={12} /> : null}
                   </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-        {shown.serverOff && shown.hostInstallId === null ? (
-          <p data-testid="schedule-host-server-off" className="m-0 text-[12px] text-muted">
-            {AUTOMATION_SERVER_OFF}
-          </p>
-        ) : null}
-        {handingOver ? (
-          <div data-testid="schedule-host-handover" className="flex flex-col gap-2">
-            <p className="m-0 text-[12px] text-muted">
-              {handingOver.kind === "computer" && !handingOver.thisComputer
-                ? `Waiting for ${handingOver.label} to hand over. Last seen ${dayFormat.format(handingOver.lastSeenMs)}.`
-                : `Waiting for ${computerInSentence(handingOver)} to hand over.`}
-            </p>
-            {takeOverControls(handingOver, state.generation)}
+                  <span className="min-w-0 flex-1 truncate">{computerName(computer)}</span>
+                  {/* The server is on whenever it is listed, so it has no last check-in to show. */}
+                  {computer.kind === "server" ? null : (
+                    <span className="shrink-0 tabular-nums text-[12px] text-subtle">
+                      {dayFormat.format(computer.lastSeenMs)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
-        ) : null}
-      </div>
-    </SettingRow>
+          {shown.serverOff && shown.hostInstallId === null ? (
+            <p data-testid="schedule-host-server-off" className="m-0 text-[12px] text-muted">
+              {AUTOMATION_SERVER_OFF}
+            </p>
+          ) : null}
+          {handingOver ? (
+            <div data-testid="schedule-host-handover" className="flex flex-col gap-2">
+              <p className="m-0 text-[12px] text-muted">
+                {handingOver.kind === "computer" && !handingOver.thisComputer
+                  ? `Waiting for ${handingOver.label} to hand over. Last seen ${dayFormat.format(handingOver.lastSeenMs)}.`
+                  : `Waiting for ${computerInSentence(handingOver)} to hand over.`}
+              </p>
+              {takeOverControls(handingOver, state.generation)}
+            </div>
+          ) : null}
+        </div>
+      </SettingRow>
+    </SettingsSection>
   );
 }
