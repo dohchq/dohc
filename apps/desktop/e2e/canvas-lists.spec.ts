@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { readFile, rename } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
@@ -291,7 +291,7 @@ test("canvas Undo brings back a removed table beside another table of the same l
     );
     await desktop.close();
     desktop = null;
-    await rename(join(root, "Stock"), join(root, "Stock moved"));
+    await rm(join(root, "Stock"), { recursive: true });
     desktop = await launch(workspace);
     page = desktop.page;
     const gone = page.locator('[data-cv-kind="unavailable"]');
