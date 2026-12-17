@@ -441,6 +441,12 @@ export function SecretEditorDialog(props: {
   );
 }
 
+function copyableLocalSecretNames(state: WorkspaceSecretsState | null | undefined): string[] {
+  if (state?.kind !== "ready" || !state.localCopyNames) return [];
+  const existingServerNames = new Set(state.secrets.map((secret) => secret.name));
+  return state.localCopyNames.filter((name) => !existingServerNames.has(name));
+}
+
 export function WorkspaceSecretsSettings(props: {
   workspaceId: string;
   onError?: (message: string, cause?: unknown) => void;
@@ -564,8 +570,7 @@ export function WorkspaceSecretsSettings(props: {
 
   const handleCopyLocal = useCallback(async () => {
     if (state?.kind !== "ready" || !state.serverUrl) return;
-    const serverNames = new Set(state.secrets.map((secret) => secret.name));
-    const names = (state.localCopyNames ?? []).filter((name) => !serverNames.has(name));
+    const names = copyableLocalSecretNames(state);
     if (names.length === 0) {
       setConfirmingCopy(false);
       return;
@@ -673,29 +678,39 @@ export function WorkspaceSecretsSettings(props: {
 
   if (state.kind === "unavailable") {
     return (
-      <SettingsSection>
-        <div className="py-8">
-          <EmptyState
-            icon={ShieldAlert}
-            tone="warning"
-            title={state.message}
-            data-testid="workspace-secrets-unavailable"
+      <div className="flex flex-col gap-4">
+        {copySummary ? (
+          <p
+            data-testid="workspace-secrets-copy-summary"
+            className="m-0 rounded-md border border-line bg-bg px-3 py-2 text-[12px] text-ink"
           >
-            <SecondaryButton disabled={query.pending} onClick={reloadSecrets}>
-              Check again
-            </SecondaryButton>
-            {state.canDelete ? (
-              <SecondaryButton
-                data-testid="workspace-secrets-clear-local"
-                onClick={() => setConfirmingClear(true)}
-              >
-                Delete saved secrets
+            {copySummary}
+          </p>
+        ) : null}
+        <SettingsSection>
+          <div className="py-8">
+            <EmptyState
+              icon={ShieldAlert}
+              tone="warning"
+              title={state.message}
+              data-testid="workspace-secrets-unavailable"
+            >
+              <SecondaryButton disabled={query.pending} onClick={reloadSecrets}>
+                Check again
               </SecondaryButton>
-            ) : null}
-          </EmptyState>
-        </div>
-        {confirmingClear ? clearDialog(false) : null}
-      </SettingsSection>
+              {state.canDelete ? (
+                <SecondaryButton
+                  data-testid="workspace-secrets-clear-local"
+                  onClick={() => setConfirmingClear(true)}
+                >
+                  Delete saved secrets
+                </SecondaryButton>
+              ) : null}
+            </EmptyState>
+          </div>
+          {confirmingClear ? clearDialog(false) : null}
+        </SettingsSection>
+      </div>
     );
   }
 
@@ -707,10 +722,7 @@ export function WorkspaceSecretsSettings(props: {
     query.pending || query.error !== null || query.value?.kind !== "ready"
       ? undefined
       : query.value.uses?.[name];
-  const existingServerNames = new Set(state.secrets.map((secret) => secret.name));
-  const copyableLocalNames = (state.localCopyNames ?? []).filter(
-    (name) => !existingServerNames.has(name),
-  );
+  const copyableLocalNames = copyableLocalSecretNames(state);
 
   return (
     <div data-testid="workspace-secrets-panel" className="flex flex-col gap-6">
@@ -846,7 +858,7 @@ export function WorkspaceSecretsSettings(props: {
 
       {confirmingClear ? clearDialog(true) : null}
 
-      {confirmingCopy && state.serverUrl ? (
+      {confirmingCopy && state.serverUrl && copyableLocalNames.length > 0 ? (
         <ConfirmDialog
           title="Copy local secrets to your server?"
           icon={Upload}

@@ -283,4 +283,57 @@ describe("WorkspaceSecretsSettings", () => {
       "Copied 1 secret",
     );
   });
+
+  it("shows partial copy results alongside unavailable state when refresh goes offline and clears on session change", async () => {
+    const user = userEvent.setup();
+    let sessionListener:
+      | ((event: { sessionKey: string | null; phase: "changing" | "ready" }) => void)
+      | undefined;
+    bridgeMock.onCloudSessionChanged.mockImplementation((listener) => {
+      sessionListener = listener;
+      return () => {
+        sessionListener = undefined;
+      };
+    });
+
+    const initialState: WorkspaceSecretsState = {
+      kind: "ready",
+      storage: "server",
+      serverUrl: "https://sync.example.com",
+      accountEmail: "owner@example.com",
+      localCopies: true,
+      localCopyNames: ["FIRST", "SECOND"],
+      secrets: [],
+      limit: 50,
+    };
+    bridgeMock.listWorkspaceSecrets.mockResolvedValueOnce(initialState);
+    bridgeMock.copyLocalWorkspaceSecretsToServer.mockResolvedValueOnce({
+      state: {
+        kind: "unavailable",
+        storage: "server",
+        message: "dohc could not reach your server to load workspace secrets.",
+      },
+      copied: ["FIRST"],
+      skipped: [],
+      failed: [{ name: "SECOND", error: "network offline" }],
+    });
+
+    render(<WorkspaceSecretsSettings workspaceId="ws-1" />);
+    await user.click(await screen.findByTestId("workspace-secrets-copy-local"));
+    await user.click(screen.getByTestId("workspace-secrets-confirm-copy-local-action"));
+
+    const summaryBanner = await screen.findByTestId("workspace-secrets-copy-summary");
+    expect(summaryBanner.textContent).toContain("Copied 1 secret to your server");
+    expect(summaryBanner.textContent).toContain("SECOND: network offline");
+    expect(screen.getByTestId("workspace-secrets-unavailable")).toBeTruthy();
+
+    bridgeMock.listWorkspaceSecrets.mockResolvedValueOnce({
+      kind: "unavailable",
+      storage: "server",
+      message: "Sign in to your server to manage this workspace's secrets.",
+    });
+    sessionListener?.({ sessionKey: null, phase: "ready" });
+    await screen.findByText("Sign in to your server to manage this workspace's secrets.");
+    expect(screen.queryByTestId("workspace-secrets-copy-summary")).toBeNull();
+  });
 });
