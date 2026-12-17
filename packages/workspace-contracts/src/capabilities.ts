@@ -21,6 +21,10 @@ export const RETIRED_CAPABILITY_IDS: readonly string[] = [
   "share.live.restore",
   "workspace.notes.convert",
   "workspace.notes.convert.offer.read",
+  "workspace.example.offer.read",
+  "workspace.example.create",
+  "workspace.example.add",
+  "workspace.example.approve",
 ];
 
 export interface CapabilityMetadata {
@@ -1066,16 +1070,6 @@ const LISTED_CAPABILITIES = {
   "document.draft.discard": capability("Discard the recovery copy of a set-aside draft."),
   "document.draft.list": capability("Read saved live drafts for review."),
   "document.save.retry": capability("Try again to save an open document to its file."),
-  "workspace.example.offer.read": capability(
-    "Read whether Workshop Island is available on this computer or in the active workspace.",
-  ),
-  "workspace.example.create": capability(
-    "Make a new workspace in a new folder with Workshop Island in it.",
-  ),
-  "workspace.example.add": capability("Add Workshop Island to the active workspace."),
-  "workspace.example.approve": capability(
-    "Approve the active workspace's Workshop Island when it is the copy dohc ships.",
-  ),
   "workspace.name.suggest": capability(
     "Suggest a new workspace's folder name that is free in a location dohc offered.",
   ),

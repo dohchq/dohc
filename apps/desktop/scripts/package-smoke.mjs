@@ -368,7 +368,7 @@ export function staticPackageSmoke() {
           entry?.from === "../../examples/workshop-island" &&
           entry?.to === "examples/workshop-island",
       ),
-      "Workshop Island ships as an extraResource for Create and play",
+      "Workshop Island ships as an extraResource for app updateIsland",
     );
     for (const theme of ["light", "dark"]) {
       check(

@@ -10180,9 +10180,8 @@ export interface DohcDesktopBridge
   // URL by the preload, never from the renderer.
   windowRole: "workspace" | "manager";
   // Constant: main's own dev-tools decision (DOHC_DEV_TOOLS=1 in an
-  // unpackaged build), handed to the preload at window creation. The
-  // renderer shows the debug panel on it; every dev channel is separately
-  // gated in main, so this is a hint, not authority.
+  // unpackaged build), handed to the preload at window creation. Gates
+  // dev-only renderer shortcuts and diagnostics; hint only, not authority.
   devTools: boolean;
   // Constant: whether this packaged build is an alpha (0.x), read by main
   // from the app version. The titlebar marks alpha builds beside the mark.

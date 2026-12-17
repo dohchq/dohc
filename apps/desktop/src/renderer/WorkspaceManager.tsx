@@ -830,7 +830,13 @@ export function WorkspaceManager(props: {
           <ReportsPrivacyDialog
             privacy={effectivePrivacy}
             onChange={savePrivacy}
-            onError={(message, cause) => connectionNotices.reportError(message, cause, null)}
+            onError={(message, cause, retry) =>
+              connectionNotices.reportFailure({
+                message,
+                cause,
+                retry: retry ? () => void retry() : null,
+              })
+            }
             onClose={() => setPrivacyOpen(false)}
           />
         </ShellErrorReporter.Provider>

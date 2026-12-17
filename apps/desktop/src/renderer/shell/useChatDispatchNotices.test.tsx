@@ -144,3 +144,20 @@ it("does not open the trust dialog from a row left by another workspace", async 
   act(() => row.action!.run());
   expect(h.trust).not.toHaveBeenCalled();
 });
+
+it("includes both channel and thread in the budget-paused notice target", async () => {
+  const h = setup();
+  h.store.report("a", {
+    reason: "budget-paused",
+    channelId: GROUP.id,
+    threadId: GROUP_CHAT.id,
+    message: "Paused.",
+  });
+  const hook = h.mount();
+  await act(async () => {});
+  expect(hook.result.current.shellErrors[0]?.target).toEqual({
+    to: "chat",
+    channel: GROUP.id,
+    thread: GROUP_CHAT.id,
+  });
+});

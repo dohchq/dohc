@@ -273,7 +273,13 @@ export function CanvasFirstRun(props: {
           <ReportsPrivacyDialog
             privacy={effectivePrivacy}
             onChange={savePrivacy}
-            onError={connectionNotices.reportError}
+            onError={(message, cause, retry) =>
+              connectionNotices.reportFailure({
+                message,
+                cause,
+                retry: retry ? () => void retry() : null,
+              })
+            }
             onClose={() => setPrivacyOpen(false)}
           />
         ) : null}

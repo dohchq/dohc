@@ -33,7 +33,7 @@ export function requireWorkspaceEngine(
   }
 }
 
-// The example Create and play seeds; without it, Create and play fails.
+// The shipped example used by `dohc app updateIsland`.
 export function requireWorkshopIsland(
   exampleDir = join(desktopDir, "..", "..", "examples", "workshop-island"),
 ) {

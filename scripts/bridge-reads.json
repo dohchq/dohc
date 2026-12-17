@@ -80,6 +80,7 @@
     "apps/desktop/src/renderer/settings/ArchivedAgents.tsx | listChatChannels",
     "apps/desktop/src/renderer/settings/ReportsSettings.tsx | readDiagnostics",
     "apps/desktop/src/renderer/settings/ReportsSettings.tsx | readDiagnostics #2",
+    "apps/desktop/src/renderer/settings/UsageRecordSettings.tsx | readUsageRecord",
     "apps/desktop/src/renderer/shareLinkAgents.tsx | listRelayShareLinkAgents",
     "apps/desktop/src/renderer/shell/oldWindowState.ts | readOldWindowState",
     "apps/desktop/src/renderer/shell/shareCopyEdit.ts | getRelayReceivedShare",

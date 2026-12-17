@@ -502,4 +502,33 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(api.listShareProposals).toHaveBeenCalled());
     expect(api.listShareProposals).toHaveBeenCalledTimes(1);
   });
+
+  it("refreshes both syncStatus and cloudStatus when pausing sync from a waiting-Collection notice", async () => {
+    const cloudStopSync = vi.fn(async () => ({
+      workspaceId: WORKSPACE.workspaceId,
+      status: {
+        ...SYNCED,
+        syncPause: { atMs: 1, author: { kind: "person", personId: "self", self: true } },
+      },
+    }));
+    const { api } = setupBridge({
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        collectionsWaitingForSync: "sync",
+      })),
+      cloudStopSync,
+    });
+    renderHost();
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.cloudStatus).toHaveBeenCalledTimes(1));
+
+    const toggle = await screen.findByTestId("notice-center-toggle");
+    fireEvent.click(toggle);
+    const pauseButton = await screen.findByRole("button", { name: "Pause sync" });
+    fireEvent.click(pauseButton);
+
+    await waitFor(() => expect(cloudStopSync).toHaveBeenCalledOnce());
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.cloudStatus).toHaveBeenCalledTimes(2));
+  });
 });

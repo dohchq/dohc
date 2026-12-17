@@ -160,7 +160,9 @@ export interface WorkspaceNoticesProps {
   onConfirmSyncAccount?: (() => void) | undefined;
   onOpenSyncSettings?: (() => void) | undefined;
   onSyncPaused?: (() => void) | undefined;
-  onTrustWorkspace?: (() => void) | undefined;
+  // When true, connection/installation notice retries run nothing and stay open
+  // so no disconnect, sign-in, or sync retry races an active account deletion.
+  reviewingAccountDeletion?: (() => boolean) | undefined;
   // Opens Privacy elsewhere. Without it, Privacy settings opens a dialog
   // here, which saves through onChangePrivacy.
   onOpenPrivacySettings?: (() => void) | undefined;
@@ -263,7 +265,15 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       reportShellFailure({
         message: error.message,
         cause: error.cause,
-        retry: error.retry ? () => void error.retry?.() : null,
+        retry: () => {
+          if (latest.current.reviewingAccountDeletion?.()) return false;
+          if (error.retry?.()) return;
+          if (error.serverUrl !== null && latest.current.onConnectServer) {
+            latest.current.onConnectServer();
+          } else {
+            latest.current.onOpenSyncSettings?.();
+          }
+        },
       }),
     [reportShellFailure],
   );
@@ -460,7 +470,16 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     show: (reports) => showReportsNotice(reports, openPrivacy),
   });
   const keptTyping = useKeptTyping({ reportFailure: reportShellFailure, clearIdentity });
-  useUsageRecordStops(reportShellError);
+  const reportUsageRecordStop = useCallback(
+    (message: string, cause?: unknown, retry?: () => Promise<void>) =>
+      reportShellFailure({
+        message,
+        cause,
+        retry: retry ? () => void retry() : null,
+      }),
+    [reportShellFailure],
+  );
+  useUsageRecordStops(reportUsageRecordStop);
 
   const reportCollectionCopiesLeft = useCallback(
     (notice: { message: string; toast: boolean; retry: () => void }) =>
@@ -502,19 +521,19 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     [reportShellError],
   );
 
+  const trustWorkspaceRef = useRef<() => void>(() => undefined);
   const trustWorkspace = useCallback(() => {
-    if (latest.current.onTrustWorkspace) {
-      latest.current.onTrustWorkspace();
-      return;
-    }
     const askedFor = workspaceId;
     void bridge()
       .requestWorkspaceTrust({ workspaceId: askedFor })
       .catch((cause: unknown) => {
         if (live.current === askedFor)
-          reportShellError("dohc could not trust this workspace.", cause);
+          reportShellError("dohc could not trust this workspace.", cause, () =>
+            trustWorkspaceRef.current(),
+          );
       });
   }, [workspaceId, reportShellError]);
+  trustWorkspaceRef.current = trustWorkspace;
 
   const activeChatNavControllers = useRef(new Set<AbortController>());
   useEffect(
@@ -524,29 +543,48 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     },
     [workspaceId],
   );
-  const openChatNav = useCallback((nav: ChatsNav) => {
-    const target: NoticeTarget | null =
-      nav.level === "thread"
-        ? {
-            to: "chat",
-            channel: nav.channel.id,
-            thread: nav.thread.id,
-            ...(nav.focusMessageId ? { message: nav.focusMessageId } : {}),
-          }
-        : nav.level === "channel"
-          ? { to: "chat-channel", channel: nav.channel.id }
-          : nav.level === "direct"
-            ? { to: "direct", conversationId: nav.conversationId }
-            : null;
-    if (!target) return;
-    const controller = new AbortController();
-    activeChatNavControllers.current.add(controller);
-    void Promise.resolve(latest.current.onOpenTarget?.(target, controller.signal))
-      .catch(() => undefined)
-      .finally(() => {
-        activeChatNavControllers.current.delete(controller);
-      });
-  }, []);
+  const openChatNav = useCallback(
+    (nav: ChatsNav) => {
+      const target: NoticeTarget | null =
+        nav.level === "thread"
+          ? {
+              to: "chat",
+              channel: nav.channel.id,
+              thread: nav.thread.id,
+              ...(nav.focusMessageId ? { message: nav.focusMessageId } : {}),
+            }
+          : nav.level === "channel"
+            ? nav.focusThreadId
+              ? {
+                  to: "chat",
+                  channel: nav.channel.id,
+                  thread: nav.focusThreadId,
+                  ...(nav.focusMessageId ? { message: nav.focusMessageId } : {}),
+                }
+              : { to: "chat-channel", channel: nav.channel.id }
+            : nav.level === "direct"
+              ? { to: "direct", conversationId: nav.conversationId }
+              : null;
+      if (!target) return;
+      const controller = new AbortController();
+      activeChatNavControllers.current.add(controller);
+      const run = latest.current.onOpenTarget;
+      void Promise.resolve(run ? run(target, controller.signal) : NOT_HERE)
+        .then(
+          (refusal) => {
+            if (refusal && !controller.signal.aborted) showWarningNotice(refusal);
+          },
+          (error: unknown) => {
+            if (!controller.signal.aborted)
+              reportShellError("dohc could not open this chat.", error);
+          },
+        )
+        .finally(() => {
+          activeChatNavControllers.current.delete(controller);
+        });
+    },
+    [showWarningNotice, reportShellError],
+  );
   useChatDispatchNotices(
     workspaceId,
     ready,
@@ -576,8 +614,11 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     clear: clearCollectionsWaiting,
   });
 
-  const filedObservationFailure = useRef<SyncStatusResult["fileObservationFailure"]>(undefined);
-  const observationFailure = syncStatus?.fileObservationFailure;
+  const filedObservationFailure = useRef<
+    SyncStatusResult["fileObservationFailure"] | null | undefined
+  >(undefined);
+  const observationFailure =
+    syncStatus === null ? undefined : (syncStatus.fileObservationFailure ?? null);
   const retryFileObservationRef = useRef<() => void>(() => undefined);
   const retryFileObservation = useCallback(() => {
     const askedFor = workspaceId;
@@ -586,9 +627,11 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       .then(
         (status) => {
           if (live.current !== askedFor) return;
-          if (status.fileObservationFailure) {
+          const next = status.fileObservationFailure ?? null;
+          filedObservationFailure.current = next;
+          if (next) {
             reportShellFailure({
-              message: fileObservationFailureCopy(status.fileObservationFailure),
+              message: fileObservationFailureCopy(next),
               identity: "file-observation",
               retry: () => retryFileObservationRef.current(),
             });
@@ -598,6 +641,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
         },
         (error: unknown) => {
           if (live.current !== askedFor) return;
+          filedObservationFailure.current = undefined;
           reportShellError(
             "dohc could not restart file watching.",
             error,
@@ -613,7 +657,8 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     filedObservationFailure.current = undefined;
   }, [workspaceId]);
   useEffect(() => {
-    if (observationFailure === filedObservationFailure.current) return;
+    if (observationFailure === undefined || observationFailure === filedObservationFailure.current)
+      return;
     filedObservationFailure.current = observationFailure;
     if (observationFailure) {
       reportShellFailure({
@@ -1146,11 +1191,11 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
           {props.workspaceStopped ? null : protectedCopyConfirmation}
           {props.workspaceStopped ? null : retainedCopiesDialog}
           {props.workspaceStopped ? null : sentNoticeRetryDialog}
-          {privacyOpen && privacy && changePrivacy ? (
+          {privacyOpen ? (
             <ReportsPrivacyDialog
               privacy={privacy}
               onChange={changePrivacy}
-              onError={(message, cause) => reportShellError(message, cause)}
+              onError={reportUsageRecordStop}
               onClose={() => setPrivacyOpen(false)}
             />
           ) : null}

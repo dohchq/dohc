@@ -153,7 +153,7 @@ export function useChatDispatchNotices(
                           if (isCurrent()) void openPaused(pausedIn, pausedThread);
                         },
                       },
-                      target: { to: "chat", thread: pausedThread } as const,
+                      target: { to: "chat", channel: pausedIn, thread: pausedThread } as const,
                     }
                   : {}),
               }
