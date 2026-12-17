@@ -246,6 +246,8 @@ describe("one-step sign-in", () => {
     ).text();
     expect(body).toContain("dohc could not sign you in that way.");
     expect(body).toContain('data-next="/device?user_code=ABCD-EFGH"');
+    const billing = await (await router()(get("/account/sign-in?next=%2Fbilling"))).text();
+    expect(billing).toContain('data-next="/billing"');
   });
 });
 

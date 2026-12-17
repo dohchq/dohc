@@ -641,12 +641,14 @@ export function emailedLinkNextPage(betterAuthUrl: string): string | null {
 }
 
 /**
- * The pages an account page may continue to: the account, a device sign-in,
- * the workspaces page, or the join page that holds an invite link's token in
- * its tab. `//host` and `/\host` leave this origin, so only these exact paths pass.
+ * The pages an account page may continue to: the account, billing, a device
+ * sign-in, the workspaces page, or the join page that holds an invite link's
+ * token in its tab. `//host` and `/\host` leave this origin, so only these
+ * exact paths pass.
  */
 export function isAccountNextPath(value: string | null): string | null {
   return value === "/account" ||
+    value === "/billing" ||
     value === "/join" ||
     value === "/workspaces" ||
     (value !== null && /^\/device\?user_code=[A-Za-z0-9%_-]+$/.test(value))
