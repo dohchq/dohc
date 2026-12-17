@@ -56,16 +56,18 @@ export interface AttachHost {
  * The attach rule every host keeps: only the Owner, directly or through their
  * agent, attaches files others uploaded, staged or already attached. Every other
  * caller, an Owner's App and the Owner's agent through an App included,
- * attaches only its own uploads. Hosts report a refused file as an App
- * operation failure that names no reason, so `refused` matches that failure and
- * every caller refused here also succeeds through the same door with its own file.
+ * attaches only its own uploads. Hosts give every refused file the same named
+ * refusal, whether the file is another's or doesn't exist, and every caller
+ * refused here also succeeds through the same door with its own file.
  */
-export async function checkAttachRules(host: AttachHost, refused: RegExp): Promise<void> {
+export async function checkAttachRules(host: AttachHost): Promise<void> {
   let n = 0;
   const allowed = async (caller: AttachCaller, fileId: string) =>
     assert.equal((await host.attach(caller, fileId, `attach-${++n}`)).replayed, false);
   const refuses = (caller: AttachCaller, fileId: string) =>
-    assert.rejects(host.attach(caller, fileId, `attach-${++n}`), refused);
+    assert.rejects(host.attach(caller, fileId, `attach-${++n}`), /This file can't be attached\./);
+  await refuses("app", "missing-file-0000000");
+  await refuses("owner", "missing-file-0000000");
   // One retry key, so a host that shared retries across uploaders would hand back another's file.
   const app = await host.upload("app", "own");
   const otherOwn = await host.upload("other", "own");

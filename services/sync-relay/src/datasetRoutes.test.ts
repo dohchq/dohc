@@ -1665,29 +1665,25 @@ it("keeps the attach rule the desktop keeps", async () => {
   };
   const answer = async (response: Response) => {
     const result = await response.json();
-    if (!response.ok) throw new Error(`${response.status} ${result.error}`);
+    if (!response.ok) throw new Error(`${response.status} ${result.error ?? result.message}`);
     return result;
   };
-  await checkAttachRules(
-    {
-      async upload(uploader, idempotencyKey) {
-        const { name, contentType } = upload;
-        const meta = uploader === "owner" ? {} : { authorityRevision: 1 };
-        const body = { ...meta, idempotencyKey, name, contentType };
-        return (await answer(await doors[uploader]("upload", body))).file.fileId;
-      },
-      async attach(caller, fileId, idempotencyKey) {
-        const input = { name: "Attached", fileId };
-        const body =
-          caller === "owner" || caller === "agent"
-            ? { input, idempotencyKey }
-            : { authorityRevision: 1, operation: "submit", input, idempotencyKey };
-        return answer(await doors[caller]("invoke", body));
-      },
+  await checkAttachRules({
+    async upload(uploader, idempotencyKey) {
+      const { name, contentType } = upload;
+      const meta = uploader === "owner" ? {} : { authorityRevision: 1 };
+      const body = { ...meta, idempotencyKey, name, contentType };
+      return (await answer(await doors[uploader]("upload", body))).file.fileId;
     },
-    // The relay names no reason for an App's failed operation, and a link names none at all.
-    /(500 internal error|503 This link can't be reached)/,
-  );
+    async attach(caller, fileId, idempotencyKey) {
+      const input = { name: "Attached", fileId };
+      const body =
+        caller === "owner" || caller === "agent"
+          ? { input, idempotencyKey }
+          : { authorityRevision: 1, operation: "submit", input, idempotencyKey };
+      return answer(await doors[caller]("invoke", body));
+    },
+  });
 });
 
 it("enrolls a first-time link participant only once its upload is admitted", async () => {
@@ -1824,15 +1820,19 @@ it("keeps staged files private to their caller and rolls attachment back with a 
     idempotencyKey: "submit",
   };
   const second = { ...f.publicHeaders, "x-dohc-link-profile-secret": "Q".repeat(43) };
-  expect((await f.app("invoke", submit, second)).status).toBe(503);
+  const refused = async (answer: Promise<Response>) => {
+    const response = await answer;
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe("file_not_attachable");
+  };
+  await refused(f.app("invoke", submit, second));
   const another = await (await f.app("upload", upload, second)).json();
   expect(another.file.fileId).not.toBe(file.fileId);
   const otherApp = f.publish("a".repeat(64));
   await f.http(`${f.path}/binding`, { publicationId: otherApp, enabled: true });
-  expect(
-    (await f.http(`link/app-publications/${otherApp}/backend/invoke`, submit, f.publicHeaders))
-      .status,
-  ).toBe(503);
+  await refused(
+    f.http(`link/app-publications/${otherApp}/backend/invoke`, submit, f.publicHeaders),
+  );
   expect((await f.app("invoke", { ...submit, input: { fileId: file.fileId } })).status).toBe(409);
   expect(
     f.storage.db

@@ -292,6 +292,8 @@ All the vectors an open Collection searches are kept in memory, up to 32 MiB; a 
 `ctx.search.hybrid(table, options)` takes `query`, `column`, and `vector`, plus `limit`, `columns`, and `prefix` as above. It ranks the 100 best records from each search and orders records by Reciprocal Rank Fusion: each search adds 1 / (60 + the record's rank) to its score.
 The Collection's search box doesn't use these indexes. Automations don't have `ctx.search`.
 `ctx.files.attach(fileId)` associates an admitted upload with the transaction.
+Only the Owner, directly or through their agent without an App, attaches files someone else uploaded. Every other caller, an Owner's App included, attaches only its own uploads, and an upload no write attached expires after a day.
+Any other file is refused as `file_not_attachable`, so an edit should leave out file fields it doesn't change, and a retry should upload its file again once that upload has expired.
 `ctx.refuse(code, message)` rolls back a business-rule failure.
 Returning `{ ok: false }` is an ordinary successful result and keeps preceding writes.
 
