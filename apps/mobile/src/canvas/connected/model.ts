@@ -1,4 +1,11 @@
-import { canvasFolder, isKnownCard, Layout, KnownCard } from "@dohc/workspace-contracts/canvas";
+import {
+  canvasFolder,
+  CreateCanvas,
+  createdRoomId,
+  isKnownCard,
+  Layout,
+  KnownCard,
+} from "@dohc/workspace-contracts/canvas";
 import { sameFields } from "../../sameFields";
 import type { SignIn } from "../../server/account";
 import type { Model } from "../../server/api";
@@ -17,6 +24,7 @@ export type CanvasCard = Model<typeof KnownCard>;
 export const shownCards = (layout: CanvasLayout) =>
   layout.cards.filter((card): card is CanvasCard => isKnownCard(card));
 export type ConnectedCanvas =
+  | { readonly id: string; readonly status: "unfinished"; readonly title: string }
   | {
       readonly id: string;
       readonly status: "ready";
@@ -70,6 +78,15 @@ function bind(
   if (layout.deleted) return null;
   const { roomId } = layout;
   const matches = groups.filter((group) => group.channelWireId === roomId);
+  // A phone may have closed between creating the layout and its Room. Only
+  // the relay can confirm that this is the original file and creation.
+  if (
+    roomId === createdRoomId(id) &&
+    !matches.length &&
+    !groups.some((g) => g.fileFolder === canvasFolder(id)) &&
+    CreateCanvas.safeParse({ requestId: id, title: layout.title }).success
+  )
+    return { id, status: "unfinished", title: layout.title };
   const group = matches[0];
   if (
     !roomId ||

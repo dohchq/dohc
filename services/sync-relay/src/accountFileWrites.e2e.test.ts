@@ -578,6 +578,29 @@ async function startRealStack(
   };
 }
 
+function openPhoneCanvases(stack: Awaited<ReturnType<typeof startRealStack>>) {
+  const client = createServerClient({
+    origin: stack.origin,
+    token: `session:${OWNER}:phone-1`,
+    fetch,
+    signal: new AbortController().signal,
+  });
+  const signIn = { origin: stack.origin, userId: OWNER, client, isCurrent: () => true };
+  const data = createWorkspaceData({
+    workspaceId: WORKSPACE,
+    signIn,
+    role: "owner",
+    cache: createReadCache(),
+  });
+  const model = connectedCanvases(data, signIn);
+  const stop = model.subscribe(() => {});
+  cleanup.push(() => {
+    stop();
+    data.stop();
+  });
+  return { data, signIn, model };
+}
+
 async function openDesktop(stack: Awaited<ReturnType<typeof startRealStack>>) {
   const desktopRoot = join(stack.root, "desktop");
   await mkdir(desktopRoot, { recursive: true });
@@ -650,6 +673,15 @@ describe.skipIf(engine.missing)(
           show(true);
         }
         await stack.restartCopies();
+        const { data, signIn, model } = openPhoneCanvases(stack);
+        await expect
+          .poll(() => model.snapshot().canvases[0]?.status, { timeout: 5000 })
+          .toBe("unfinished");
+        const entry = model.snapshot().canvases[0]!;
+        if (entry.status !== "unfinished") throw new Error("No canvas to finish");
+        expect(
+          await canvasCreation(data, signIn, { requestId: entry.id, title: entry.title })(),
+        ).toBe("ready");
         const result = await stack.phoneOp("createCanvas", args);
         expect(result).toMatchObject({ ok: true, path: marker(requestId), objectId: reserved });
         expect(await stack.phoneOp("createCanvas", args)).toEqual(result);
@@ -666,25 +698,7 @@ describe.skipIf(engine.missing)(
         const path = marker(requestId);
         const create = () =>
           stack.phoneOp<{ ok: true; path: string; objectId: string }>("createCanvas", args);
-        const client = createServerClient({
-          origin: stack.origin,
-          token: `session:${OWNER}:phone-1`,
-          fetch,
-          signal: new AbortController().signal,
-        });
-        const signIn = { origin: stack.origin, userId: OWNER, client, isCurrent: () => true };
-        const data = createWorkspaceData({
-          workspaceId: WORKSPACE,
-          signIn,
-          role: "owner",
-          cache: createReadCache(),
-        });
-        const model = connectedCanvases(data, signIn);
-        const stop = model.subscribe(() => {});
-        cleanup.push(() => {
-          stop();
-          data.stop();
-        });
+        const { data, signIn, model } = openPhoneCanvases(stack);
         expect(await canvasCreation(data, signIn, args)()).toBe("ready");
         expect(model.snapshot().canvases).toMatchObject([
           { id: requestId, status: "ready", layout: { title: args.title } },

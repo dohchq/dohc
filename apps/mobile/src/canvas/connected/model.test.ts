@@ -497,3 +497,44 @@ it("does not create in a joined workspace or follow a reply into another home", 
   close();
   data.stop();
 });
+
+it("offers to finish a phone canvas only when its Room is absent, then reuses its request", async () => {
+  const { server, open, signIn } = fixture();
+  const roomId = createdRoomId(id);
+  const saved = { ...layout, roomId };
+  const room = { ...group, channelWireId: roomId };
+  server.on("POST", prefix + "readText", read(saved));
+  server.on("POST", prefix + "groupsFull", chats());
+  const { rows, data, model, close } = open();
+  const unfinished = { id, title: layout.title, status: "unfinished" };
+  await expect.poll(rows).toEqual([unfinished]);
+  expect(rows()).toBe(rows());
+  expect(server.calls.some((c) => c.path === prefix + "createCanvas")).toBe(false);
+  for (const other of [chats({ ...room, archived: true }), chats(group), chats(room, room)]) {
+    server.on("POST", prefix + "groupsFull", other);
+    await model.refresh();
+    expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+  }
+  server.on("POST", prefix + "groupsFull", chats());
+  for (const marker of [layout, { ...saved, title: "bad\nname" }]) {
+    server.on("POST", prefix + "readText", read(marker));
+    await model.refresh();
+    expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+  }
+  server.on("POST", prefix + "readText", read(saved));
+  await model.refresh();
+  const item = rows()[0]!;
+  if (item.status !== "unfinished") throw new Error("Missing recovery action");
+  server.on("POST", prefix + "groupsFull", chats(room));
+  server.on("POST", prefix + "createCanvas", op({ ok: true, path, objectId: "a" }));
+  expect(await canvasCreation(data, signIn, { requestId: item.id, title: item.title })()).toBe(
+    "ready",
+  );
+  expect(rows()[0]).toMatchObject({ status: "ready", id, roomId });
+  expect(server.calls.find((c) => c.path === prefix + "createCanvas")?.body).toEqual({
+    title: layout.title,
+    requestId: id,
+  });
+  close();
+  data.stop();
+});

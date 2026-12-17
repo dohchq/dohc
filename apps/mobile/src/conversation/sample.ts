@@ -1,6 +1,6 @@
 import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
-import { sampleCanvases, sampleFiles } from "../canvas/sample";
+import { newSampleCanvas, sampleCanvases, sampleFiles, samplePages } from "../canvas/sample";
 import { views } from "../server/workspaceData";
 import { sampleWorkspaces } from "../chats/sample";
 import type { ChatKind } from "../chats/types";
@@ -356,12 +356,43 @@ const seededChats = (demo: string | null): Readonly<Record<string, SampleChat | 
   };
 };
 
+function addRoom(
+  reads: Map<string, unknown>,
+  chats: ChatGroup[],
+  { group, layout, markerFile }: (typeof sampleCanvases)[number],
+  items: StreamItem[],
+) {
+  reads.set(views.canvas(layout.id, markerFile.objectId).id, { status: "ready", layout });
+  reads.set("stream:" + group.id, {
+    kind: "stream",
+    groupId: group.id,
+    name: group.name,
+    groupKind: group.kind,
+    items,
+    readPosition: null,
+  } satisfies GroupStream);
+  reads.set("lanes:" + group.id, {
+    kind: "lanes",
+    groupKind: group.kind,
+    canPost: false,
+    canSend: true,
+  } satisfies StreamLanes);
+  chats.push({
+    ...group,
+    threadIds: items.map((item) => item.message.threadId),
+    unreadCount: 0,
+    unreadThreadIds: [],
+    unreadByThread: {},
+    messagesByThread: {},
+  });
+}
+
 /**
  * The reads the sample's server would give, by view ID: the Chats rows of both sample workspaces as chats, each with
  * its stream and lanes, and every thread they show. A file's row opens an empty chat named for the file, which the
  * chats read doesn't list, as a server's doesn't.
  */
-function sampleReads(demo: string | null): ReadonlyMap<string, unknown> {
+function sampleReads(demo: string | null) {
   const seeded = seededChats(demo);
   const reads = new Map<string, unknown>();
   const chats: ChatGroup[] = [];
@@ -399,9 +430,9 @@ function sampleReads(demo: string | null): ReadonlyMap<string, unknown> {
       });
   }
   const roomMessages: ChatMessage[] = [];
-  for (const { layout, group } of sampleCanvases) {
+  for (const canvas of demo === "canvas-empty" ? [] : sampleCanvases) {
     const items =
-      layout === sampleCanvases[0]?.layout
+      canvas === sampleCanvases[0]
         ? [
             chatItem(
               message(
@@ -415,28 +446,7 @@ function sampleReads(demo: string | null): ReadonlyMap<string, unknown> {
           ]
         : [];
     roomMessages.push(...items.map((item) => item.message));
-    reads.set("stream:" + group.id, {
-      kind: "stream",
-      groupId: group.id,
-      name: group.name,
-      groupKind: group.kind,
-      items,
-      readPosition: null,
-    } satisfies GroupStream);
-    reads.set("lanes:" + group.id, {
-      kind: "lanes",
-      groupKind: group.kind,
-      canPost: false,
-      canSend: true,
-    } satisfies StreamLanes);
-    chats.push({
-      ...group,
-      threadIds: items.map((item) => item.message.threadId),
-      unreadCount: 0,
-      unreadThreadIds: [],
-      unreadByThread: {},
-      messagesByThread: {},
-    });
+    addRoom(reads, chats, canvas, items);
   }
   reads.set("chats", chats);
   // Each message once, in the thread it's in: the Porto thread's first, so its ask leads it.
@@ -488,8 +498,7 @@ const wireMessage = ({
  * The sample server's answers to the chat reads Notices makes, from the same reads the sample's chat screens show: the
  * chat list, with each thread's lane, and each thread by its ID.
  */
-export function sampleChatOps(demo: string | null): SampleOps {
-  const reads = sampleReads(demo);
+export function sampleChatOps(demo: string | null, reads = sampleReads(demo)): SampleOps {
   return (name, args) => {
     if (name === "groupsFull")
       return phoneWire("groupsFull", {
@@ -525,16 +534,13 @@ export function sampleChatOps(demo: string | null): SampleOps {
 const nothing = () => undefined;
 const FEED: FeedState = { problem: null, failures: 0, reach: "answering", drops: 0 };
 
-/**
- * The sample's open workspace, in memory: each view answers at once with the sample's read, the same object every
- * time, or as a server would for a chat or page it doesn't have. Nothing reads again, and read marks go nowhere.
- */
-export function createSampleWorkspace(demo: string | null): WorkspaceData {
-  const reads = new Map(sampleReads(demo));
-  reads.set(views.files.id, sampleFiles);
-  for (const { layout, markerFile } of sampleCanvases) {
-    reads.set(views.canvas(layout.id, markerFile.objectId).id, { status: "ready", layout });
-  }
+/** In-memory sample reads. Creating a canvas changes the two listings together. */
+export function createSampleWorkspace(demo: string | null): WorkspaceData & { ops: SampleOps } {
+  const reads = sampleReads(demo);
+  const chatOps = sampleChatOps(demo, reads);
+  let files = demo === "canvas-empty" ? samplePages : sampleFiles;
+  reads.set(views.files.id, files);
+  const listeners = new Set<() => void>();
   const states = new Map<string, ViewState<unknown>>();
   // `read-only` opens the sample as a Member's joined workspace, which takes no owner writes.
   const joined = demo === "read-only";
@@ -558,7 +564,28 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData {
       }
       return state as ViewState<T>;
     },
-    subscribe: () => nothing,
+    ops(name, args) {
+      if (name !== "createCanvas" || joined) return chatOps(name, args);
+      const canvas = newSampleCanvas(args);
+      const { markerFile } = canvas;
+      if (!files.some((file) => file.path === markerFile.path)) {
+        const chats = [...(reads.get(views.chats.id) as ChatGroup[])];
+        addRoom(reads, chats, canvas, []);
+        reads.set(views.chats.id, chats);
+        files = [...files, markerFile];
+        reads.set(views.files.id, files);
+        states.delete(views.chats.id);
+        states.delete(views.files.id);
+        for (const notify of listeners) notify();
+      }
+      return { ok: true, path: markerFile.path, objectId: markerFile.objectId };
+    },
+    subscribe(view, notify) {
+      if (view.id !== views.files.id && view.id !== views.chats.id) return nothing;
+      const listener = () => notify();
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     prefetch: nothing,
     prefetchAhead: nothing,
     prefetchPages: nothing,
