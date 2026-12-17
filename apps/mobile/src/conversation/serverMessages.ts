@@ -494,28 +494,6 @@ export function threadUnread(
   return first ? { firstId: first.id, count } : null;
 }
 
-/**
- * The first unread message from the other person in a DM's loaded window, skipping your own newer messages and clamping
- * to what is loaded.
- */
-export function directUnread(
-  messages: readonly { readonly messageId: string; readonly authorId: string }[],
-  selfUserId: string,
-  unreadCount: number,
-): Unread | null {
-  if (unreadCount <= 0) return null;
-  let seen = 0;
-  let oldestOther: string | null = null;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const candidate = messages[index]!;
-    if (candidate.authorId === selfUserId) continue;
-    oldestOther = candidate.messageId;
-    seen += 1;
-    if (seen === unreadCount) return { firstId: candidate.messageId, count: unreadCount };
-  }
-  return oldestOther ? { firstId: oldestOther, count: seen } : null;
-}
-
 /** The latched unread boundary for one conversation key. */
 export interface UnreadLatch {
   readonly key: string;

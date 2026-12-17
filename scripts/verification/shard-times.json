@@ -1008,7 +1008,6 @@
   "apps/mobile/src/server/chatWrites.test.ts": 0.139,
   "apps/mobile/src/server/client.test.ts": 0.1,
   "apps/mobile/src/server/deviceFlow.test.ts": 0.178,
-  "apps/mobile/src/server/directStore.test.ts": 0.389,
   "apps/mobile/src/server/fileWrites.test.ts": 0.066,
   "apps/mobile/src/server/keptStore.test.ts": 0.413,
   "apps/mobile/src/server/notices.test.ts": 0.089,

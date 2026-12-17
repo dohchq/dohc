@@ -33,12 +33,6 @@ import { createAccount, type Account, type AccountState, type SignIn } from "../
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
 import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
-import {
-  createDirectStore,
-  EMPTY_DIRECT,
-  type DirectListState,
-  type DirectStore,
-} from "../server/directStore";
 import { createCacheDatabase, createKeptDatabase } from "../server/keptDatabase";
 import { openNow } from "../server/keptStore";
 import {
@@ -80,8 +74,6 @@ export interface AccountStores {
   readonly data: WorkspaceData | null;
   /** The account's Notices, whichever workspace is open. */
   readonly notices: NoticeStore | null;
-  /** The account's direct conversations, independent of whichever workspace is open. */
-  readonly direct: DirectStore | null;
   /** The wakes of the conversations on screen, one sign-in's and open workspace's, in memory only. */
   readonly wakes: ChatWakes | null;
   /** The app running on the phone, in memory only. */
@@ -305,18 +297,13 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         : null,
     [signIn, list, kept, outbox],
   );
-  const direct = useMemo(
-    () => (signIn ? createDirectStore({ signIn, cache: cacheRows }) : null),
-    [signIn, cacheRows],
-  );
   useEffect(() => {
-    if (!open || !list || !notices || !direct) return;
+    if (!open || !list || !notices) return;
     // In the background, iOS would end a held request anyway. A launch can report "unknown" before "active".
     let away = AppState.currentState === "background";
     if (!away) {
       open.resume();
       notices.resume();
-      direct.resume();
     }
     const subscription = AppState.addEventListener("change", (next) => {
       if (next !== "background") {
@@ -324,22 +311,19 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         // A return from the background reads the workspace list again, for a change made on another device.
         if (away) list.reload();
         away = false;
-        direct.resume();
         return notices.resume();
       }
       away = true;
       open.pause();
       notices.pause();
-      direct.pause();
       cache.flush();
     });
     return () => {
       subscription.remove();
       open.stop();
       notices.stop();
-      direct.stop();
     };
-  }, [open, list, notices, direct, cache]);
+  }, [open, list, notices, cache]);
 
   // Wakes, one sign-in's and open workspace's store's: a sign-in change or a workspace switch stops every read and wait
   // the last one started, before any screen or Notice row wants its conversations again. A Notice row reads its own
@@ -431,7 +415,6 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     captureQueue,
     data,
     notices,
-    direct,
     wakes,
     runner,
     apps,
@@ -496,21 +479,6 @@ export function useAccount(): AccountValue {
   const stores = useAccountStores();
   const status = useAccountStatus();
   return useMemo(() => ({ ...stores, ...status }), [stores, status]);
-}
-
-/** The signed-in account's direct-message list state, or empty before sign-in. */
-const noDirectSub = () => () => undefined;
-const noDirectState = () => EMPTY_DIRECT;
-export function useDirectState(): {
-  readonly direct: DirectStore | null;
-  readonly state: DirectListState;
-} {
-  const { direct } = useAccountStores();
-  const state = useSyncExternalStore(
-    direct?.subscribe ?? noDirectSub,
-    direct?.state ?? noDirectState,
-  );
-  return { direct, state };
 }
 
 /** The signed-in account's sign-in; only screens past AccountGate use it. */

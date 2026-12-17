@@ -480,10 +480,6 @@ export const cacheScope = (
       : [signIn.origin, signIn.userId, workspaceId, role],
   );
 
-/** Account-scoped direct messages cache scope in cache.db (wiped on sign-out, kept across workspace switches). */
-export const directCacheScope = (signIn: Pick<SignIn, "origin" | "userId">) =>
-  JSON.stringify([signIn.origin, signIn.userId, "direct"]);
-
 const listScope = (signIn: Pick<SignIn, "origin" | "userId">) =>
   JSON.stringify([signIn.origin, signIn.userId]);
 
@@ -718,12 +714,11 @@ export function createReadCache(files?: CacheRows): ReadCache {
         // phone can open.
         listed(workspaces) {
           const saved = files.writeList(scope, workspaces);
-          const kept = new Set([
-            directCacheScope(signIn),
-            ...workspaces
+          const kept = new Set(
+            workspaces
               .filter((entry) => entry.showOnPhone && entry.canOpen)
               .map((entry) => cacheScope(signIn, entry.workspaceId, entry.role)),
-          ]);
+          );
           for (const known of new Set([
             ...scopes.keys(),
             ...lazyScopes.keys(),

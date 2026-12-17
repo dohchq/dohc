@@ -6,7 +6,6 @@ import {
   bodyBlocks,
   bodySegments,
   conversationItems,
-  directUnread,
   feedItems,
   localAuthor,
   localMessage,
@@ -671,20 +670,6 @@ describe("the New line", () => {
     expect(threadUnread(thread, 0)).toBeNull();
     expect(threadUnread(thread, 2)).toEqual({ firstId: "m2", count: 2 });
     expect(threadUnread(thread, 10)).toEqual({ firstId: "m1", count: 3 });
-  });
-
-  it("skips your own newer messages in a DM and clamps to loaded messages from the other person", () => {
-    const dm = [
-      { messageId: "d1", authorId: "other" },
-      { messageId: "d2", authorId: "me" },
-      { messageId: "d3", authorId: "other" },
-      { messageId: "d4", authorId: "me" },
-    ];
-    expect(directUnread(dm, "me", 0)).toBeNull();
-    expect(directUnread(dm, "me", 1)).toEqual({ firstId: "d3", count: 1 });
-    expect(directUnread(dm, "me", 2)).toEqual({ firstId: "d1", count: 2 });
-    expect(directUnread(dm, "me", 9)).toEqual({ firstId: "d1", count: 2 });
-    expect(directUnread([{ messageId: "d1", authorId: "me" }], "me", 1)).toBeNull();
   });
 
   it("reconciles the unread pill for offscreen-above, already-visible, anchored-below, and sticky-seen states", () => {

@@ -21,31 +21,17 @@ export default function TabsLayout() {
 }
 
 const noUnsubscribe = () => undefined;
-// The badge's number alone: a change to the chats or direct messages that keeps it renders nothing here.
+// The badge's number alone: a change to the chats that keeps it renders nothing here.
 const useServerChatsUnread = () => {
-  const { data, direct } = useAccountStores();
+  const { data } = useAccountStores();
   const subscribe = useCallback(
-    (listener: () => void) => {
-      const chats = data ? data.subscribe(views.chats, listener) : noUnsubscribe;
-      const directs = direct ? direct.subscribe(listener) : noUnsubscribe;
-      return () => {
-        chats();
-        directs();
-      };
-    },
-    [data, direct],
+    (listener: () => void) => (data ? data.subscribe(views.chats, listener) : noUnsubscribe),
+    [data],
   );
-  const count = useCallback(() => {
-    const workspaceUnread = (data?.state(views.chats).value ?? []).reduce(
-      (sum, group) => sum + group.unreadCount,
-      0,
-    );
-    const directState = direct?.state();
-    const directUnread = directState?.live
-      ? directState.conversations.reduce((sum, c) => (c.person.blocked ? sum : sum + c.unread), 0)
-      : 0;
-    return workspaceUnread + directUnread;
-  }, [data, direct]);
+  const count = useCallback(
+    () => (data?.state(views.chats).value ?? []).reduce((sum, group) => sum + group.unreadCount, 0),
+    [data],
+  );
   return useSyncExternalStore(subscribe, count);
 };
 const useChatsUnread = sampleBuild ? () => 0 : useServerChatsUnread;

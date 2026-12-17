@@ -107,7 +107,7 @@ export const NoticeRow = memo(function NoticeRow({
   // Expanded, the answer's own wake lines carry their Try again.
   const retryWakes = expanded ? undefined : handlers.retryWakes;
   const pills = worded !== null || readToggle || retryWakes !== undefined;
-  const done = notice.relayId !== undefined || notice.direct !== undefined;
+  const done = notice.relayId !== undefined;
   const onAction = (event: AccessibilityActionEvent) => handlers[event.nativeEvent.actionName]?.();
   const controls = (
     <TitleControls

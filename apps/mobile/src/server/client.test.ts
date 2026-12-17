@@ -190,58 +190,48 @@ describe("the server client", () => {
     }
   });
 
-  it("aborts an upload whose JSON response body stalls after headers arrive", async () => {
+  it("aborts a file upload whose answer stalls, at its own time limit or the default", async () => {
     vi.useFakeTimers();
     try {
-      const stalledStreamClient = createServerClient({
+      const c = createServerClient({
         origin: "https://dohc.example.com",
         token: "tok",
-        fetch: async () =>
-          new Response(
-            new ReadableStream<Uint8Array>({
-              start(controller) {
-                controller.enqueue(new TextEncoder().encode('{"attachment":'));
-              },
-            }),
-            { status: 200 },
-          ),
+        fetch: async () => {
+          throw new Error("an upload goes natively, not through fetch");
+        },
         signal: new AbortController().signal,
       });
-      const stalledStream = problemOf(
-        stalledStreamClient.upload(
-          "/account/direct-messages/attachments",
-          (value) => value,
-          new Uint8Array([1, 2, 3]),
-          { "content-type": "application/octet-stream" },
-        ),
-      );
-      await vi.advanceTimersByTimeAsync(15_100);
-      expect(await stalledStream).toBe("offline");
+      const seen: AbortSignal[] = [];
+      const stalled = {
+        upload: (_url: string, options: { readonly signal: AbortSignal }) =>
+          new Promise<never>((_resolve, reject) => {
+            seen.push(options.signal);
+            options.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+              once: true,
+            });
+          }),
+      };
+      const headers = { "content-type": "application/octet-stream" };
 
-      const stalledJsonClient = createServerClient({
-        origin: "https://dohc.example.com",
-        token: "tok",
-        fetch: async (_url, init) => ({
-          status: 200,
-          json: () =>
-            new Promise((_resolve, reject) => {
-              init.signal.addEventListener("abort", () => reject(new Error("aborted")), {
-                once: true,
-              });
-            }),
+      let settled = false;
+      const bounded = problemOf(
+        c.uploadFile("/sync/ws-1/ops/collectionAttachmentUpload", (v) => v, stalled, headers, {
+          timeoutMs: 75_000,
         }),
-        signal: new AbortController().signal,
+      ).finally(() => {
+        settled = true;
       });
-      const stalledJson = problemOf(
-        stalledJsonClient.upload(
-          "/account/direct-messages/attachments",
-          (value) => value,
-          new Uint8Array([1, 2, 3]),
-          { "content-type": "application/octet-stream" },
-        ),
+      await vi.advanceTimersByTimeAsync(74_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await bounded).toBe("offline");
+      expect(seen[0]?.aborted).toBe(true);
+
+      const byDefault = problemOf(
+        c.uploadFile("/sync/ws-1/ops/collectionAttachmentUpload", (v) => v, stalled, headers),
       );
-      await vi.advanceTimersByTimeAsync(60_100);
-      expect(await stalledJson).toBe("offline");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await byDefault).toBe("offline");
     } finally {
       vi.useRealTimers();
     }

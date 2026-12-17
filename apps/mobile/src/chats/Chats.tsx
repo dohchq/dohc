@@ -18,13 +18,11 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from "react-native";
-import type { DirectConversation } from "@dohc/security-contract/direct-messages";
-import { useAccount, useDirectState, useSignIn } from "../account/AccountProvider";
+import { useAccount, useSignIn } from "../account/AccountProvider";
 import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
 import { ActionPill } from "../notices/ActionPill";
 import { OfflineBand } from "../notices/OfflineBand";
-import { directInitials, directPersonName } from "../server/directStore";
 import { writesIn } from "../server/phoneWrites";
 import { markLaunch } from "../startup";
 import { views } from "../server/workspaceData";
@@ -68,7 +66,7 @@ function useKeptRows(): (row: ChatRowData) => ChatRowData {
   const [kept] = useState(() => new Map<string, ChatRowData>());
   return useCallback(
     (row: ChatRowData) => {
-      const key = `${row.direct ? "direct" : (row.workspaceId ?? "")}:${row.id}`;
+      const key = `${row.workspaceId ?? ""}:${row.id}`;
       const known = kept.get(key);
       if (known && sameRow(known, row)) return known;
       kept.set(key, row);
@@ -92,23 +90,6 @@ const sameOtherChats = (a: readonly ChatGroup[], b: readonly ChatGroup[]) =>
     );
   });
 
-function directRow(conversation: DirectConversation, live: boolean): ChatRowData {
-  const name = directPersonName(conversation.person);
-  const blocked = conversation.person.blocked;
-  const unread = live && !blocked && conversation.unread > 0;
-  return {
-    id: conversation.conversationId,
-    kind: "person",
-    name,
-    unread,
-    ...(unread ? { count: conversation.unread } : {}),
-    ...(blocked ? { blocked: true } : {}),
-    initials: directInitials(name),
-    hue: markColor(conversation.person.personId),
-    direct: true,
-  };
-}
-
 // Chats in a signed-in build, from the server's reads. A sample build feeds ChatsScreen its own sections instead
 // (app/(tabs)/(chats)/index.tsx).
 export function ServerChats() {
@@ -123,9 +104,7 @@ export function ServerChats() {
     chooseWorkspace,
     cacheRows,
   } = useAccount();
-  const { direct, state: directState } = useDirectState();
   const signIn = useSignIn();
-  const router = useRouter();
   const [otherChats, setOtherChats] = useState(EMPTY_OTHER_CHATS);
   const [cacheVersion, setCacheVersion] = useState(0);
   // Any workspace's chat list written to the cache may be another's. While Chats is hidden, as when a chat is open and
@@ -194,23 +173,6 @@ export function ServerChats() {
   );
   const unreachable = useServerUnreachable() !== null;
   const offline = unreachable && state.problem === "offline";
-  const directNoticeState = useMemo(
-    () => ({
-      problem: directState.problem === "offline" && unreachable ? null : directState.problem,
-      failures: directState.failures,
-    }),
-    [directState.problem, directState.failures, unreachable],
-  );
-  const retryDirect = useCallback(() => {
-    direct?.retry();
-  }, [direct]);
-  useFailureNotice(
-    `read:direct:${signIn.origin}:${signIn.userId}`,
-    "dohc could not read your direct messages.",
-    directNoticeState,
-    retryDirect,
-    true,
-  );
   const groups = current ? state.value : null;
   const kept = useOutboxState(current ? outbox : null);
   const unsent =
@@ -226,16 +188,8 @@ export function ServerChats() {
           .join("\n")
       : "";
   const keepRow = useKeptRows();
-  const { sections, activeState } = useMemo(() => {
-    const directSection: ChatSection | null =
-      directState.conversations.length > 0
-        ? {
-            key: "direct-people",
-            title: workspaceWords.people,
-            rows: directState.conversations.map((c) => keepRow(directRow(c, directState.live))),
-          }
-        : null;
-    if (!current) return { sections: directSection ? [directSection] : [], activeState: undefined };
+  const sections = useMemo(() => {
+    if (!current) return [];
     const marked = new Set(unsent ? unsent.split("\n") : []);
     const row = (group: ChatGroup) =>
       keepRow({
@@ -245,20 +199,11 @@ export function ServerChats() {
     const workspaceSections = groups
       ? SECTIONS.map((section) => ({
           ...section,
-          title: section.key === "dm" && directSection ? "Workspace people" : section.title,
           rows: groups.filter((group) => sectionOf(group) === section.key).map(row),
         })).filter((section) => section.rows.length > 0)
       : null;
-    if (!workspaceSections)
-      return {
-        sections: directSection ? [directSection] : null,
-        activeState: "loading" as const,
-      };
-    return {
-      sections: directSection ? [directSection, ...workspaceSections] : workspaceSections,
-      activeState: workspaceSections.length === 0 ? ("empty" as const) : undefined,
-    };
-  }, [current, groups, unsent, directState.conversations, directState.live, keepRow]);
+    return workspaceSections;
+  }, [current, groups, unsent, keepRow]);
   const otherSections = useMemo(
     () =>
       !current || choosingWorkspace || workspaces.status !== "ready" || !signIn.isCurrent()
@@ -274,21 +219,17 @@ export function ServerChats() {
   );
   const prefetch = useCallback(
     (row: ChatRowData) => {
-      if (data && !row.direct && !row.workspaceId) prefetchChat(data, row, writesIn(data));
+      if (data && !row.workspaceId) prefetchChat(data, row, writesIn(data));
     },
     [data],
   );
   const [warmUnread] = useState(unreadPrefetch);
   const [pulling, setPulling] = useState(false);
-  const openNewMessage = useCallback(() => router.push("/direct-new"), [router]);
   const refresh = useCallback(() => {
-    if (!data && !direct) return;
+    if (!data) return;
     setPulling(true);
-    if (direct?.state().problem) direct.retry();
-    void Promise.all([data?.refresh(views.chats), direct?.refresh()]).finally(() =>
-      setPulling(false),
-    );
-  }, [data, direct]);
+    void data.refresh(views.chats).finally(() => setPulling(false));
+  }, [data]);
   useEffect(() => {
     if (current && sections) markLaunch("chats", state.fromCache ? "cache" : "server");
     if (current && sections && data) {
@@ -303,9 +244,7 @@ export function ServerChats() {
       current={current}
       sections={sections}
       otherSections={otherSections}
-      activeState={activeState}
       onPressIn={current ? prefetch : undefined}
-      onNewMessage={openNewMessage}
       onSwitchWorkspace={chooseWorkspace}
       notice={
         current ? (
@@ -317,16 +256,8 @@ export function ServerChats() {
           </>
         )
       }
-      failure={
-        current
-          ? state.problem && !offline
-            ? { label: failed, onRetry: retry }
-            : null
-          : directState.problem && !sections?.length && !unreachable
-            ? { label: "dohc could not read your direct messages.", onRetry: refresh }
-            : null
-      }
-      refresh={data || direct ? { refreshing: pulling, onRefresh: refresh } : undefined}
+      failure={current && state.problem && !offline ? { label: failed, onRetry: retry } : null}
+      refresh={data ? { refreshing: pulling, onRefresh: refresh } : undefined}
     />
   );
 }
@@ -352,7 +283,7 @@ function chatRow(group: ChatGroup): ChatRowData {
   if (kind === "group") return { id: group.id, kind, name: group.name, unread };
   const count = unread ? { count: group.unreadCount } : {};
   if (kind === "agent") return { id: group.id, kind, name: group.name, unread, ...count };
-  const initials = directInitials(group.name);
+  const initials = personInitials(group.name);
   return {
     id: group.id,
     kind,
@@ -363,6 +294,15 @@ function chatRow(group: ChatGroup): ChatRowData {
     hue: markColor(group.id),
   };
 }
+
+/** Up to two initials from a person's name, for their mark. */
+const personInitials = (name: string): string =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => [...word][0]?.toUpperCase() ?? "")
+    .join("");
 
 // Built once, so a render never sends the header again.
 const NO_HEADER = { headerShown: false };
@@ -375,13 +315,11 @@ export function ChatsScreen({
   current,
   sections,
   otherSections,
-  activeState,
   failure,
   notice,
   list,
   refresh,
   onPressIn,
-  onNewMessage,
   onSwitchWorkspace,
 }: {
   current: PhoneWorkspace | null;
@@ -389,8 +327,6 @@ export function ChatsScreen({
   sections: readonly ChatSection[] | null;
   /** Collapsible sections for other eligible workspaces. */
   otherSections?: readonly OtherWorkspaceSection[];
-  /** Active workspace's own loading/empty state when DMs are also shown. */
-  activeState?: "loading" | "empty";
   /** Why the chats could not be read, with Try again. */
   failure?: { readonly label: string; onRetry(): void } | null;
   /** Between the header and the list: why no workspace is open, or the sample's band. */
@@ -400,8 +336,6 @@ export function ChatsScreen({
   refresh?: { readonly refreshing: boolean; onRefresh(): void };
   /** A finger is on a chat's row, before it opens. */
   onPressIn?: (row: ChatRowData) => void;
-  /** Opens the new direct message sheet in signed-in builds. */
-  onNewMessage?: () => void;
   /** Switches to another workspace (from "Open to load chats" or a cached chat row). */
   onSwitchWorkspace?: (workspaceId: string) => void;
 }) {
@@ -427,10 +361,9 @@ export function ChatsScreen({
       buildChatsListItems({
         sections,
         otherSections,
-        showActiveState: activeState !== undefined,
         toggled,
       }),
-    [sections, otherSections, activeState, toggled],
+    [sections, otherSections, toggled],
   );
   // One toggle per section, kept across renders, so a section's header draws again only when it changes.
   const [toggles] = useState(() => new Map<string, () => void>());
@@ -455,17 +388,14 @@ export function ChatsScreen({
   const open = useCallback(
     (row: ChatRowData) => {
       if (row.workspaceId) onSwitchWorkspace?.(row.workspaceId);
-      if (row.direct)
-        router.push({ pathname: "/direct/[id]", params: { id: row.id, name: row.name } });
-      else
-        router.push({
-          pathname: "/chat/[id]",
-          params: {
-            id: row.id,
-            name: row.name,
-            ...(row.workspaceId ? { workspace: row.workspaceId } : {}),
-          },
-        });
+      router.push({
+        pathname: "/chat/[id]",
+        params: {
+          id: row.id,
+          name: row.name,
+          ...(row.workspaceId ? { workspace: row.workspaceId } : {}),
+        },
+      });
     },
     [onSwitchWorkspace, router],
   );
@@ -480,12 +410,12 @@ export function ChatsScreen({
     () =>
       failure ? (
         <RetryRow label={failure.label} onRetry={failure.onRetry} />
-      ) : (activeState ?? (sections ? "empty" : "loading")) === "empty" ? (
+      ) : sections ? (
         <EmptyLine text={workspaceWords.noChats} />
       ) : (
         <HoldRow />
       ),
-    [failure, activeState, sections],
+    [failure, sections],
   );
   const renderItem = useCallback(
     ({ item }: { item: ChatsListItem }) =>
@@ -523,7 +453,7 @@ export function ChatsScreen({
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
       <Stack.Screen options={NO_HEADER} />
-      <ChatsHeader workspace={current} scrolled={scrolled} onNewMessage={onNewMessage} />
+      <ChatsHeader workspace={current} scrolled={scrolled} />
       {notice}
       {showList ? (
         <LegendList

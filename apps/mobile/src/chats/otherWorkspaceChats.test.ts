@@ -326,29 +326,6 @@ describe("mobile cross-workspace chats strictly from cache.db", () => {
     // 3. Zero-workspace state (current === null, no eligible workspaces).
     expect(otherChatWorkspaces([], null)).toEqual([]);
     expect(buildOtherWorkspaceSections(signIn, [], null, new Map(), toRow)).toEqual([]);
-
-    // 4. Sol polish: active workspace loading/empty alongside non-empty directSection preserves { type: "state" }.
-    const directSection = {
-      key: "direct-people",
-      title: workspaceWords.people,
-      rows: [
-        { id: "dm-1", kind: "person" as const, name: "Alex", unread: false, direct: true as const },
-      ],
-    };
-    const loadingWithDms = buildChatsListItems({
-      sections: [directSection],
-      otherSections,
-      showActiveState: true,
-      toggled: new Set(),
-    });
-    expect(loadingWithDms.map((item) => item.type)).toEqual([
-      "header",
-      "row",
-      "state",
-      "groupLabel",
-      "header",
-      "header",
-    ]);
   });
 
   it("B3: onViewWritten notifies after a deferred cacheRows write commits so B re-reads A's persisted cache.db rows", async () => {

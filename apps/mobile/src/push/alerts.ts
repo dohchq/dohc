@@ -1,4 +1,3 @@
-import { isDirectId } from "@dohc/security-contract/direct-messages";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import {
   isApnsDeviceToken,
@@ -407,9 +406,11 @@ export function tapData(request: { content: { data?: unknown }; trigger: unknown
 const id = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 256;
 
-export type AlertOpenTarget =
-  | { readonly kind: "direct"; readonly conversationId: string }
-  | { readonly workspaceId: string; readonly threadId: string; readonly messageId: string };
+export type AlertOpenTarget = {
+  readonly workspaceId: string;
+  readonly threadId: string;
+  readonly messageId: string;
+};
 
 export function alertTarget(
   data: unknown,
@@ -417,8 +418,6 @@ export function alertTarget(
   workspaces: readonly AccountWorkspace[],
 ): AlertOpenTarget | null {
   if (!isFields(data) || generation === null || data.generation !== generation) return null;
-  if (isDirectId(data.directConversationId))
-    return { kind: "direct", conversationId: data.directConversationId };
   const { workspaceId, threadId, messageId } = data;
   if (!id(workspaceId) || !id(threadId) || !id(messageId)) return null;
   const entry = workspaces.find((item) => item.workspaceId === workspaceId);
@@ -431,8 +430,9 @@ export async function openTap(
   generation: () => number | null,
   list: Pick<WorkspaceListStore, "fresh"> | null,
 ) {
-  const direct = alertTarget(data, generation(), []);
-  if (direct && "kind" in direct) return signIn.isCurrent() ? direct : null;
+  // A push that names no workspace chat, such as an old direct message's, opens Home without reading the list.
+  if (!isFields(data) || !id(data.workspaceId) || !id(data.threadId) || !id(data.messageId))
+    return signIn.isCurrent() ? "home" : null;
   try {
     const workspaces = await (list ? list.fresh() : listWorkspaces(signIn.client));
     if (!signIn.isCurrent()) return null;
