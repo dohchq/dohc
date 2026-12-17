@@ -332,6 +332,32 @@ it("opens widget settings from the header and restores its size without replacin
   expect(app.querySelector("webview")).toBe(guest);
 });
 
+it("offers no Reset size for a widget whose source can't be opened", () => {
+  const remove = vi.fn();
+  render(
+    <CanvasStage
+      placements={[{ id: "gone", source: null, z: 1, bounds: stock }]}
+      camera={initial}
+      activeId={null}
+      expandedId={null}
+      onCamera={vi.fn()}
+      onFocus={vi.fn()}
+      onMove={vi.fn()}
+      onExpand={vi.fn()}
+      onRemove={remove}
+      onDropFiles={vi.fn()}
+      renderTitle={() => "Unavailable"}
+      renderBody={() => null}
+    />,
+  );
+  const card = document.querySelector("[data-cv-id='gone']")!;
+  expect(card.getAttribute("data-cv-kind")).toBe("unavailable");
+  fireEvent.click(card.querySelector("button[aria-label='Widget settings']")!);
+  expect(screen.queryByRole("menuitem", { name: "Reset size", hidden: true })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Remove from canvas", hidden: true }));
+  expect(remove).toHaveBeenCalledWith("gone");
+});
+
 it("keeps the wheel pivot and the center under reset, and fits all widgets between controls", () => {
   const { input, ref, onCamera } = setup();
   const pivot = { x: 90, y: 180 };

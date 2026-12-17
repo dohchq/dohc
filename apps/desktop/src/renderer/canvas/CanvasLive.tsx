@@ -3,7 +3,6 @@ import { registerCanvasApp } from "../RecoveryCloseGuard";
 import { createPortal } from "react-dom";
 import { AppViewBody, useAppView } from "../AppView";
 import { bridge } from "../bridge";
-import type { CollectionTableView } from "../collectionTableViews";
 import { OwnerAppReviewDialog, useReviewStatus } from "../OwnerAppPublication";
 import { basenameOf } from "../path";
 import { PreloadableFallback } from "../preloadableLazy";
@@ -11,6 +10,7 @@ import { LazyTransactionalCollection } from "../shell/lazyViews";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { KeepTablesHere, useKeepTablesHere } from "./CanvasAdd";
+import { savedView, tableView } from "./canvasPlacement";
 import type { CanvasContext, Placement } from "./types";
 import "./add.css";
 
@@ -127,21 +127,9 @@ export function CanvasLive(props: LiveProps) {
   const { ctx, placement, onTitle } = props;
   const { keep, busy } = useKeepTablesHere(ctx);
   const { source } = placement;
-  if (source.kind === "app")
+  if (source?.kind === "app")
     return <CanvasApp key={placement.id} {...props} appRoot={source.path} />;
-  if (source.kind !== "table") return null;
-  const { kind = "table", field, search = "", filters = [], sort = null } = source.view ?? {};
-  function change(view: CollectionTableView) {
-    const field =
-      view.kind === "board" ? view.groupBy : view.kind === "calendar" ? view.dateField : undefined;
-    ctx.changeView?.(placement.id, {
-      kind: view.kind,
-      ...(field && { field }),
-      ...(view.search && { search: view.search }),
-      ...(view.filters.length && { filters: view.filters }),
-      ...(view.sort && { sort: view.sort }),
-    });
-  }
+  if (source?.kind !== "table") return null;
   return (
     <div className="cv-live cv-live-table">
       <PreloadableFallback fallback={<p role="status">Opening table…</p>}>
@@ -153,17 +141,8 @@ export function CanvasLive(props: LiveProps) {
           tableId={source.tableId}
           placementView={{
             compact: !props.expanded && placement.bounds.width < 520,
-            value: {
-              viewId: placement.id,
-              name: kind,
-              kind,
-              search,
-              filters,
-              sort,
-              ...(kind === "board" && { groupBy: field }),
-              ...(kind === "calendar" && { dateField: field }),
-            },
-            change,
+            value: tableView(placement.id, source.view),
+            change: (view) => ctx.changeView?.(placement.id, savedView(view)),
           }}
           onError={ctx.report}
           onTitle={onTitle}

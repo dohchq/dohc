@@ -113,7 +113,15 @@ import {
   type CanvasRecord,
 } from "./canvasStore";
 import type { CanvasContext, Camera, Placement, Point, Report, Source } from "./types";
-import { nextZ, placeCards } from "./canvasPlacement";
+import {
+  appKey,
+  changeView,
+  nextZ,
+  placeCards,
+  placement,
+  removeCard,
+  restoreCard,
+} from "./canvasPlacement";
 import { beside, viewport, world } from "./stageGeometry";
 import "./shell.css";
 
@@ -634,7 +642,7 @@ function Desk({
         const source = lookup.value?.get(c.reference);
         const canvas = layout.id;
         return source?.kind === "app"
-          ? [{ canvas, key: canvas + "/" + c.id, title: shortName(source) }]
+          ? [{ canvas, key: appKey(canvas, c.id), title: shortName(source) }]
           : [];
       }),
     );
@@ -1138,11 +1146,7 @@ function Desk({
       openToEditFor: runtime.openToEditFor,
       mountContentEpoch: runtime.mountContentEpoch,
       versionEpoch: runtime.versionEpoch,
-      changeView: (key, view) =>
-        edit(canvas, (v) => ({
-          ...v,
-          cards: v.cards.map((c) => (c.id === key ? { ...c, view } : c)),
-        })),
+      changeView: (key, view) => edit(canvas, (v) => changeView(v, key, view)),
     };
   }
   const canvasTitles = useMemo(
@@ -1432,39 +1436,23 @@ function Desk({
         const contextForCard = context(record);
         const { cards } = record.layout;
         const front = nextZ(cards);
-        const placements = cards.map((c) => {
-          const source = sourceFor(c.reference) ?? { kind: "file" as const, path: "" };
-          return {
-            ...c,
-            z: visible && c.id === active ? front : c.z,
-            source: source.kind === "table" ? { ...source, view: c.view } : source,
-          };
-        });
-        const unavailable = (p: Placement) => p.source.kind === "file" && !p.source.path;
-        const keyOf = (p: Placement) => canvas + "/" + p.id;
+        const placements = cards.map((c) => ({
+          ...placement(c, sourceFor(c.reference)),
+          z: visible && c.id === active ? front : c.z,
+        }));
+        const keyOf = (p: Placement) => appKey(canvas, p.id);
         function remove(cardId: string) {
           const card = cards.find((c) => c.id === cardId);
           if (!card) return;
+          const key = appKey(canvas, cardId);
           function discard() {
             setExpanded(null);
             setActive(null);
-            edit(canvas, (v) => ({ ...v, cards: v.cards.filter((c) => c.id !== cardId) }));
-            setRunning((all) => all.filter((v) => v.key !== canvas + "/" + cardId));
-            notice("Removed from canvas.", () =>
-              edit(canvas, (v) =>
-                v.cards.some(
-                  (c) =>
-                    c.id === cardId ||
-                    (c.reference === card!.reference &&
-                      c.view?.kind === card!.view?.kind &&
-                      c.view?.field === card!.view?.field),
-                )
-                  ? v
-                  : { ...v, cards: [...v.cards, card!] },
-              ),
-            );
+            edit(canvas, (v) => removeCard(v, cardId));
+            setRunning((all) => all.filter((v) => v.key !== key));
+            notice("Removed from canvas.", () => edit(canvas, (v) => restoreCard(v, card!)));
           }
-          if (running.some((v) => v.key === canvas + "/" + cardId))
+          if (running.some((v) => v.key === key))
             setConfirm({
               title: "Close this app?",
               detail:
@@ -1520,34 +1508,39 @@ function Desk({
               onDropFiles={(files, at) => void importCanvasFiles(contextForCard, files, at)}
               dropLabel={"Copy to " + record.layout.title}
               renderTitle={(p) => {
-                const Icon = unavailable(p)
-                  ? LockKeyhole
-                  : p.source.kind === "room"
+                const { source } = p;
+                if (!source)
+                  return (
+                    <span className="cv-heading">
+                      <LockKeyhole size={16} />
+                      <span>{lookup.pending ? "Opening…" : "Unavailable"}</span>
+                    </span>
+                  );
+                const Icon =
+                  source.kind === "room"
                     ? MessageCircle
-                    : p.source.kind === "app"
+                    : source.kind === "app"
                       ? AppWindow
                       : Table2;
-                const name = unavailable(p)
-                  ? lookup.pending
-                    ? "Opening…"
-                    : "Unavailable"
-                  : p.source.kind === "file"
-                    ? fileDisplayName(p.source.path)
-                    : (names[keyOf(p)] ?? shortName(p.source));
+                const name =
+                  source.kind === "file"
+                    ? fileDisplayName(source.path)
+                    : (names[keyOf(p)] ?? shortName(source));
                 return (
                   <span className="cv-heading">
-                    {p.source.kind === "file" && p.source.path ? (
-                      <CanvasFileIcon path={p.source.path} />
+                    {source.kind === "file" ? (
+                      <CanvasFileIcon path={source.path} />
                     ) : (
                       <Icon size={16} />
                     )}
                     <span>{name}</span>
-                    {p.source.kind === "room" && runFor(record) && <small>Running</small>}
+                    {source.kind === "room" && runFor(record) && <small>Running</small>}
                   </span>
                 );
               }}
               renderBody={(p) => {
-                if (unavailable(p))
+                const { source } = p;
+                if (!source)
                   return (
                     <div className="cv-empty">
                       {lookup.pending ? (
@@ -1567,14 +1560,14 @@ function Desk({
                     </div>
                   );
                 const key = keyOf(p);
-                if (p.source.kind === "app" && !running.some((v) => v.key === key))
+                if (source.kind === "app" && !running.some((v) => v.key === key))
                   return (
                     <div className="cv-empty">
                       <p>App paused</p>
                       <button
                         className="cv-btn"
                         onClick={() => {
-                          const target = { key, canvas, title: shortName(p.source) };
+                          const target = { key, canvas, title: shortName(source) };
                           if (running.length >= limit) {
                             setWaiting(target);
                             show("limit");
@@ -1585,7 +1578,7 @@ function Desk({
                       </button>
                     </div>
                   );
-                if (p.source.kind === "room")
+                if (source.kind === "room")
                   return visible &&
                     pendingPlan?.id !== canvas &&
                     (!expanded || expanded === p.id) ? (
@@ -1605,9 +1598,9 @@ function Desk({
                       }
                     />
                   ) : null;
-                if (p.source.kind === "file") {
+                if (source.kind === "file") {
                   if (!visible) return null;
-                  const path = p.source.path;
+                  const path = source.path;
                   return (
                     <div className="cv-file">
                       <CanvasFile

@@ -21,6 +21,7 @@ import {
   saveChanges,
   type CanvasRecord,
 } from "./canvasStore";
+import { appKey } from "./canvasPlacement";
 import type { Report } from "./types";
 
 export const readLocal = <T>(key: string, schema: z.ZodType<T>): T | undefined => {
@@ -186,7 +187,7 @@ export function useCanvasLayouts(
   function protectApps(before: Layout, after: Layout) {
     return before.cards.some(
       (c) =>
-        apps.current.some((v) => v.key === before.id + "/" + c.id) &&
+        apps.current.some((v) => v.key === appKey(before.id, c.id)) &&
         (after.deleted ||
           !after.cards.some((next) => next.id === c.id && next.reference === c.reference)),
     );

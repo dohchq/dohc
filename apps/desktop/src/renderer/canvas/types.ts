@@ -4,10 +4,10 @@ import type {
   WorkspaceFileEntry,
 } from "../../ipc/bridgeContract";
 
-import type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
+import type { CanvasView, Point, Source } from "../../canvasLayout";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
+export type { Placement } from "../../canvasPlacement";
 export type Camera = Point & { zoom: number };
-export type Placement = { id: string; source: Source; bounds: Bounds; z: number };
 export type Report = (message: string, cause?: unknown, retry?: (() => void) | null) => void;
 export interface CanvasContext {
   changeView?(id: string, view: CanvasView): void;
