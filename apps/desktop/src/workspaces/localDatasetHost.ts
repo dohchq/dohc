@@ -473,7 +473,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       datasetId,
     );
   }
-  /** The owner's or one app's unsubmitted uploads to a Collection. */
+  /** The owner's or one app's view of a Collection's files. */
   function staged(datasetId: string, principal: string): StagedDatasetFiles {
     const keyOf = (retryKey: string) =>
       JSON.stringify([workspaceId, datasetId, principal, retryKey]);
