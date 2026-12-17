@@ -199,7 +199,10 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
     await button("New canvas").click();
     const placeFromFiles = async (name: string) => {
       const library = page.getByRole("dialog", { name: "Add to canvas" });
-      await library.getByRole("navigation", { name: "Categories" }).getByText("Files").click();
+      await library
+        .getByRole("navigation", { name: "Categories" })
+        .getByRole("button", { name: "Files", exact: true })
+        .click();
       await library.getByRole("button", { name: new RegExp(`^Preview ${name}`) }).click();
       await library.getByRole("button", { name: "Add to canvas", exact: true }).click();
       await expect(library).toBeHidden();
