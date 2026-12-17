@@ -132,3 +132,23 @@ it("applies nothing when records changed after it loaded so that it deletes more
   expect(place.actions().slice(-2)).toEqual(["prepareMigration", "discardMigration"]);
   expect(place.head().revisionSha256).toBe(base.revisionSha256);
 });
+
+it("still applies an unchanged proposal when the Collection moved to an equivalent revision number", async () => {
+  const place = world();
+  ask(place);
+  const change = (await load(place))!;
+  // Simulate an intervening edit + undo back to an equivalent base at revision 5.
+  const baseAt5 = describeDatasetRevision({
+    definition: base.definition,
+    revision: 5,
+    schemaSql,
+    operationSource,
+  });
+  place.setHead(baseAt5);
+  const applied = await applyCollectionChange(place.api, "w", change);
+  expect(applied.kind).toBe("applied");
+  if (applied.kind === "applied") {
+    expect(applied.proposal.base.revision).toBe(5);
+    expect(place.head().revisionSha256).toBe(applied.proposal.revisionSha256);
+  }
+});

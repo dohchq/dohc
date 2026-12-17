@@ -1317,6 +1317,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           dataset={dataset}
           tableId={tableId}
           onError={onError}
+          onNotice={(message) => onNotice?.(message)}
           addType={editingFields === "date" ? "date" : undefined}
           reviewer={reviewer}
           buttonStates={buttonStates}

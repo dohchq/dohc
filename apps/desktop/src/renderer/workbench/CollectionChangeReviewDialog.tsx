@@ -49,7 +49,7 @@ export const CHANGE_ICONS: Record<CollectionChangeIcon, { icon: LucideIcon; tone
   rule: { icon: Shield, tone: "text-muted" },
   data: { icon: Database, tone: "text-muted" },
 };
-export const CHANGE_LOSS = "History cannot undo this change.";
+export const CHANGE_LOSS = "History can undo this only until a record is saved after it.";
 
 export type CollectionChangeReviewLoad =
   | { kind: "loading" }

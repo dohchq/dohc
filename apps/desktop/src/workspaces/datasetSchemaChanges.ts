@@ -14,7 +14,7 @@ import {
 import type { DatasetSchemaChange } from "@dohc/cli/dataset";
 import { generateDatasetSources } from "./datasetGenerator";
 import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
-import { generateFieldMigration } from "./datasetFieldMigration";
+import { generateFieldMigration, generateRemoveFieldMigration } from "./datasetFieldMigration";
 
 export class DatasetSchemaChangeError extends Error {
   constructor(
@@ -185,6 +185,31 @@ export function generateDatasetSchemaChange(input: {
       }
       field.type = change.type;
       field.required = change.required;
+      if (change.options !== undefined) {
+        if (field.type !== "select" && field.type !== "multi-select")
+          throw new Error(`Options apply only to select and multi-select fields.`);
+        if (new Set(change.options).size !== change.options.length)
+          throw new Error(`Each option in ${field.name} must be unique.`);
+        if (
+          field.type === "select" &&
+          typeof field.default === "string" &&
+          !change.options.includes(field.default)
+        )
+          throw new Error(
+            `${field.name}'s default value "${field.default}" is not in the new options. Keep it or edit the default in source.`,
+          );
+        if (
+          field.type === "multi-select" &&
+          Array.isArray(field.default) &&
+          field.default.some(
+            (entry) => typeof entry === "string" && !change.options!.includes(entry),
+          )
+        )
+          throw new Error(
+            `${field.name}'s default uses an option that was removed. Keep it or edit the default in source.`,
+          );
+        field.options = [...change.options];
+      }
       if (field.type !== previous.type && field.default !== undefined && field.default !== null) {
         if (field.type === "text") field.default = datasetNumberText(Number(field.default));
         else {
@@ -208,6 +233,74 @@ export function generateDatasetSchemaChange(input: {
       schemaSql = migration.schemaSql;
       migrationSql = migration.migrationSql;
       summary = `Change ${field.name}`;
+    } else if (change.kind === "removeField") {
+      const fieldIndex = table.fields.findIndex(
+        (candidate) => candidate.fieldId === change.fieldId,
+      );
+      if (fieldIndex < 0) throw new Error("This field changed. Refresh the Collection.");
+      const field = table.fields[fieldIndex]!;
+      if (field.type === "button") {
+        table.fields.splice(fieldIndex, 1);
+        definition = parseDatasetDefinition(definition);
+        summary = `Remove ${field.name}`;
+      } else {
+        if (field.sqlColumn === table.primaryKey)
+          throw new Error("The record ID cannot be removed.");
+        if (field.type === "vector")
+          throw new Error(
+            `${field.name} is a vector. Remove it in the Collection's source, then choose Review source change.`,
+          );
+        if (
+          original.operations.some(
+            (operation) =>
+              operation.rowFilter?.fieldId === field.fieldId ||
+              operation.rowStamp?.fieldId === field.fieldId,
+          )
+        )
+          throw new Error(
+            `${field.name} keeps each person's records separate. Remove its row rules in the Collection's source first.`,
+          );
+        if (
+          definition.tables.some((candidate) =>
+            datasetColumnFields(candidate).some(
+              (related) => related.relation?.fieldId === field.fieldId,
+            ),
+          )
+        )
+          throw new Error(
+            `${field.name} is used by related records. Remove the relation in the Collection's source first.`,
+          );
+        if (!generated) {
+          const actions = original.operations
+            .filter((operation) => operation.fieldIds.includes(field.fieldId))
+            .map((operation) => operation.label)
+            .join(", ");
+          throw new DatasetSchemaChangeError(
+            `${field.name} uses custom rules${actions ? ` in ${actions}` : ""}. Update ${original.operationsPath}, then choose Review source change.`,
+            [original.operationsPath],
+          );
+        }
+        table.fields.splice(fieldIndex, 1);
+        for (const operation of definition.operations) {
+          if (operation.tableId !== table.tableId) continue;
+          if (!operation.fieldIds.includes(field.fieldId)) continue;
+          const remaining = operation.fieldIds.filter((id) => id !== field.fieldId);
+          if (!remaining.length)
+            throw new Error(
+              `${field.name} is the only field in ${operation.label}. Update the Collection's source instead.`,
+            );
+          operation.fieldIds = remaining;
+        }
+        definition = parseDatasetDefinition(definition);
+        const migration = generateRemoveFieldMigration({
+          previous: original,
+          next: definition,
+          schemaSql: input.schemaSql,
+        });
+        schemaSql = migration.schemaSql;
+        migrationSql = migration.migrationSql;
+        summary = `Remove ${field.name}`;
+      }
     } else {
       const fieldId = randomUUID(),
         field: DatasetColumnField = {
@@ -268,7 +361,15 @@ export function generateDatasetSchemaChange(input: {
   );
   const descriptorPath = posix.join(directory, "revision.json"),
     migrationPath = posix.join(directory, "migration.sql");
-  const executableChange = change.kind === "addField" || change.kind === "changeField";
+  const removedButton =
+    change.kind === "removeField" &&
+    original.tables
+      .find((t) => t.tableId === change.tableId)
+      ?.fields.find((f) => f.fieldId === change.fieldId)?.type === "button";
+  const executableChange =
+    change.kind === "addField" ||
+    change.kind === "changeField" ||
+    (change.kind === "removeField" && !removedButton);
   const next =
     generated && executableChange
       ? generateDatasetSources(definition)

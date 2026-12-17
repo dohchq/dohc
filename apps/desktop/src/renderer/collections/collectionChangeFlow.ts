@@ -4,7 +4,7 @@ import {
   parseDatasetDefinition,
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
-import type { DatasetRequest } from "@dohc/cli/dataset";
+import type { DatasetMigrationPreparation, DatasetRequest } from "@dohc/cli/dataset";
 import type { DohcDesktopBridge, EngineMomentRecord } from "../../ipc/bridgeContract";
 import {
   attributeCollectionChangeRows,
@@ -358,6 +358,27 @@ export async function discardCollectionChange(
  * A change can land without its confirmation arriving. Try again then finds
  * it already applied and returns it, since preparing it a second time can fail.
  */
+/**
+ * Whether a freshly prepared migration has the exact same file contents as the
+ * original proposal, even if the Collection's revision number moved (for example
+ * after an edit and undo back to an equivalent base).
+ */
+async function sameProposalContent(
+  prepared: DatasetMigrationPreparation,
+  proposal: CollectionChangeProposal,
+): Promise<boolean> {
+  if (prepared.candidate.changeSha256 === proposal.changeSha256) return true;
+  if (prepared.previousRevision.revision === proposal.base.revision) return false;
+  const originalChangeSha256 = await collectionChangeDigest({
+    definition: prepared.revision.definition,
+    revision: proposal.base.revision + 1,
+    schemaSql: prepared.schemaSql,
+    operationSource: prepared.operationSource,
+    migrationSql: prepared.migrationSql,
+  });
+  return originalChangeSha256 === proposal.changeSha256;
+}
+
 export async function applyCollectionChange(
   api: Pick<Api, "dataset">,
   workspaceId: string,
@@ -400,7 +421,7 @@ export async function applyCollectionChange(
     }
     if (
       !fresh ||
-      fresh.changeSha256 !== proposal.changeSha256 ||
+      !(await sameProposalContent(prepared, proposal)) ||
       !sameCollectionChange(shown.rows, fresh.rows, { counts: false })
     )
       return { kind: "edited" };
@@ -414,7 +435,7 @@ export async function applyCollectionChange(
       preparationId: prepared.preparationId,
       revisionSha256: prepared.revision.revisionSha256,
       approvalDigest: prepared.approvalDigest,
-      changeSha256: proposal.changeSha256,
+      changeSha256: fresh.changeSha256,
     });
     return { kind: "applied", proposal: fresh };
   } finally {

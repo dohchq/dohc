@@ -298,6 +298,14 @@ export const DatasetSchemaChange = z.discriminatedUnion("kind", [
         "relation",
       ]),
       required: z.boolean(),
+      options: z.array(z.string().trim().min(1).max(200)).min(1).max(100).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("removeField"),
+      tableId: identity,
+      fieldId: identity,
     })
     .strict(),
   // A button runs an automation on a record. It stores nothing, so adding one changes no SQL.
@@ -485,7 +493,7 @@ const DATASET_ACTION_HINTS: Partial<Record<string, string>> = {
   approveMigration:
     "Pass preparationId, revisionSha256 (from revision.revisionSha256), and approvalDigest from the migration preparation, without datasetPath.",
   prepareSchemaChange:
-    "Read revision, revisionSha256, and tableId from describe first. Supported change.kind values: renameCollection, renameTable, renameField, changeField, addButton, addField.",
+    "Read revision, revisionSha256, and tableId from describe first. Supported change.kind values: renameCollection, renameTable, renameField, changeField, removeField, addButton, addField.",
   prepareRelationChoices:
     "Read revision, revisionSha256, tableId, fieldId, and labelFieldId from describe first.",
   createForm:

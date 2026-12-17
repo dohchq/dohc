@@ -302,6 +302,10 @@ export function world() {
     control,
     recount,
     head: () => head,
+    setHead: (next: DatasetRevision) => {
+      head = next;
+      saved.set(next.revisionSha256, next);
+    },
     actions: () => calls.map((call) => call.action),
   };
 }

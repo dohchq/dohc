@@ -63,6 +63,25 @@ export function generateFieldMigration(input: {
     refusals.push(
       `SELECT ${literal(`Cannot make ${field.name} required: `)} || ${records("has", "have")} || ${literal(` no ${field.name}. Fill them in, then review again.`)} FROM ${tableName} WHERE ${name} IS NULL HAVING count(*) > 0`,
     );
+  const removedOptions =
+    field.type === "select" || field.type === "multi-select"
+      ? (field.options ?? []).filter((option) => !(next.options ?? []).includes(option))
+      : [];
+  if (removedOptions.length > 0 && next.options?.length) {
+    const allowed = next.options.map(literal).join(",");
+    if (field.type === "select") {
+      const invalid = `${name} IS NOT NULL AND ${name} NOT IN (${allowed})`;
+      refusals.push(
+        `SELECT ${literal(`Cannot remove options from ${field.name}: `)} || ${records("uses", "use")} || ' a removed option, such as ' || (SELECT group_concat(shown, ', ') FROM (SELECT DISTINCT '"' || substr(${name}, 1, 40) || '"' AS shown FROM ${tableName} WHERE ${invalid} LIMIT 3)) || ${literal(`. Update those values in ${field.name}, then review again.`)} FROM ${tableName} WHERE ${invalid} HAVING count(*) > 0`,
+      );
+    } else {
+      const invalidElement = `EXISTS (WITH RECURSIVE positions(n) AS (SELECT 0 WHERE json_array_length(${name}) > 0 UNION ALL SELECT n+1 FROM positions WHERE n+1 < json_array_length(${name})) SELECT 1 FROM positions WHERE json_extract(${name}, '$[' || n || ']') NOT IN (${allowed}))`;
+      const invalid = `${name} IS NOT NULL AND ${invalidElement}`;
+      refusals.push(
+        `SELECT ${literal(`Cannot remove options from ${field.name}: `)} || ${records("uses", "use")} || ${literal(` a removed option. Update those values in ${field.name}, then review again.`)} FROM ${tableName} WHERE ${invalid} HAVING count(*) > 0`,
+      );
+    }
+  }
   if (refusals.length) {
     const guard = temporary();
     sql.push(
@@ -93,6 +112,38 @@ export function generateFieldMigration(input: {
     );
     sql.push(
       `INSERT INTO ${quote(old.sqlName)} (${columns.map(quote).join(",")}) SELECT ${expressions.join(",")} FROM ${quote(copy)};`,
+      `DROP TABLE ${quote(copy)};`,
+    );
+  }
+  if (triggerStart >= 0) sql.push(schemaSql.slice(triggerStart));
+  return { schemaSql, migrationSql: sql.join("\n") };
+}
+
+export function generateRemoveFieldMigration(input: {
+  previous: DatasetDefinition;
+  next: DatasetDefinition;
+  schemaSql: string;
+}) {
+  if (!hasGeneratedDatasetSchema(input.schemaSql, input.previous))
+    throw new Error(
+      "This field uses custom SQL constraints. Edit the schema source, then choose Review source change.",
+    );
+  const sql: string[] = [];
+  const copies = input.previous.tables.map((table) => ({ table, copy: temporary() }));
+  for (const { table, copy } of copies)
+    sql.push(`CREATE TABLE ${quote(copy)} AS SELECT * FROM ${quote(table.sqlName)};`);
+  for (const { table } of copies) sql.push(`DROP TABLE ${quote(table.sqlName)};`);
+  const schemaSql = generateDatasetSchema(input.next);
+  const triggerStart = schemaSql.indexOf("CREATE TRIGGER ");
+  sql.push(triggerStart < 0 ? schemaSql : schemaSql.slice(0, triggerStart));
+  for (const { table: old, copy } of copies) {
+    const nextTable = input.next.tables.find((candidate) => candidate.tableId === old.tableId)!;
+    const columns = [
+      ...datasetColumnFields(nextTable).map((field) => field.sqlColumn),
+      "_record_version",
+    ];
+    sql.push(
+      `INSERT INTO ${quote(nextTable.sqlName)} (${columns.map(quote).join(",")}) SELECT ${columns.map(quote).join(",")} FROM ${quote(copy)};`,
       `DROP TABLE ${quote(copy)};`,
     );
   }
