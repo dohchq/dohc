@@ -1,5 +1,6 @@
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
+import type { CreateCanvas } from "@dohc/workspace-contracts/canvas";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
 import { isFields, okAnswer, segment, text } from "./api";
 import type { ServerClient } from "./client";
@@ -116,6 +117,7 @@ export function fileWriteOperations(client: ServerClient, workspaceId: string) {
       },
     );
   return {
+    createCanvas: (input: CreateCanvas, signal?: AbortSignal) => run("createCanvas", input, signal),
     createPage: (input: { path: string; requestId: string }, signal?: AbortSignal) =>
       run("createPage", input, signal),
     renameFile: (

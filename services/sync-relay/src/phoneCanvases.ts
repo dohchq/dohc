@@ -1,0 +1,140 @@
+import { randomUUID } from "node:crypto";
+import {
+  canvasFolder,
+  createdRoomId,
+  Layout,
+  newCanvas,
+  print,
+  roomSize,
+  type CreateCanvas,
+} from "@dohc/workspace-contracts/canvas";
+import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
+import { nameSlug } from "@dohc/workspace-contracts/names";
+import {
+  CHATS_METHOD,
+  ChatsLiveAdapter,
+  type VersionedLiveAdapter,
+} from "@dohc/workspace-engine-client";
+import type { AutomationReplica } from "./automationReplicas";
+import { RelayError } from "./errors";
+import type { SyncRelayStorage } from "./storage";
+
+// A locally created channel's wire ID is its channel ID. Reserve the folder with
+// the complete layout so a retry never has to overwrite a later desktop edit.
+export async function createPhoneCanvas(
+  replica: AutomationReplica,
+  files: VersionedLiveAdapter,
+  storage: SyncRelayStorage,
+  { requestId: id, title, path }: CreateCanvas & { path: string },
+  authorize: () => Promise<void>,
+  signal: AbortSignal,
+) {
+  const { workspaceId } = replica;
+  const target = { workspaceId, versionId: "main", path };
+  const folderPath = canvasFolder(id);
+  const chats = new ChatsLiveAdapter(replica.client, replica.workspace, { workspaceId });
+  const roomId = createdRoomId(id);
+  const correlationId = "phone-canvas:" + id;
+  const momentId = "moment-phone-canvas-" + id;
+  const layout = newCanvas(title, id);
+  // The engine keeps the My agent prefix for agent chats.
+  if (/^my-agent(?:-|$)/u.test(nameSlug(layout.channelName)))
+    layout.channelName = newCanvas("Canvas", id).channelName;
+  const name = layout.channelName;
+  const [width, height] = roomSize;
+  const [current, receipt, channels] = await Promise.all([
+    files.readTextFile({ ...target, maxBytes: LIVE_MARKDOWN_MAX_BYTES }),
+    files.getMoment({ workspaceId, momentId }),
+    chats.listChannels({ workspaceId }),
+  ]);
+  const slug = nameSlug(name);
+  const occupants = channels.filter(
+    (c) => c.folderPath === folderPath || c.slug === slug || c.channelId === roomId,
+  );
+  const channel = occupants[0];
+  if (
+    channel &&
+    (!current ||
+      occupants.length !== 1 ||
+      channel.folderPath !== folderPath ||
+      channel.name !== name ||
+      channel.kind !== "channel" ||
+      channel.type !== "chat" ||
+      (await chats.getChannelWireId({ workspaceId, channelId: channel.channelId })) !== roomId)
+  )
+    return null;
+
+  let objectId: string;
+  if (current || receipt) {
+    if (
+      !current?.text ||
+      !receipt?.afterText ||
+      receipt.path !== path ||
+      receipt.metadataCorrelationId !== correlationId ||
+      receipt.objectId !== current.objectId ||
+      receipt.versionId !== "main"
+    )
+      return null;
+    const original = Layout.parse(JSON.parse(receipt.afterText));
+    const saved = Layout.parse(JSON.parse(current.text));
+    if (
+      original.title !== title ||
+      saved.id !== id ||
+      saved.channelName !== name ||
+      saved.roomId !== roomId ||
+      saved.deleted
+    )
+      return null;
+    objectId = current.objectId;
+  } else {
+    if (
+      (await files.listTextFilePage({ ...target, under: folderPath, limit: 1 })).files.length ||
+      (await files.readTextFile({ ...target, path: folderPath, maxBytes: 0 }))
+    )
+      return null;
+    await authorize();
+    const created = await files.writeTextFile({
+      ...target,
+      text: print({
+        ...layout,
+        roomId,
+        cards: [
+          {
+            id: randomUUID(),
+            reference: "room",
+            z: 1,
+            bounds: { x: -width / 2, y: -height / 2, width, height },
+          },
+        ],
+      }),
+      publish: true,
+      createOnly: true,
+      momentId,
+      requestId: correlationId,
+      metadata: { origin: "api", correlationId },
+      author: { kind: "human", humanId: replica.ownerUserId },
+    });
+    objectId = created.object.id;
+  }
+  if (!channel) {
+    await authorize();
+    await chats.request(
+      CHATS_METHOD.channelCreate,
+      { channelId: roomId, name, kind: "channel", type: "chat", folderPath },
+      { idempotencyKey: roomId },
+    );
+  }
+  await replica.sync(signal);
+  const conflicts = await files.listTextConflicts({ workspaceId, status: "open" });
+  if (
+    storage.objectIdAtPathInVersion(target) !== objectId ||
+    storage.findChannelCreateFolderPath(workspaceId, roomId) !== folderPath ||
+    conflicts.conflicts.some((c) => c.targetVersionId === "main" && c.path === path)
+  )
+    throw new RelayError(
+      "server_busy",
+      "Your server could not confirm the new canvas yet. Try again.",
+      503,
+    );
+  return { ok: true, path, objectId } as const;
+}

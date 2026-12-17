@@ -1,9 +1,5 @@
 import type { WorkReferenceOpen } from "@dohc/workspace-contracts/links";
-import {
-  Layout,
-  type BrowserCard,
-  type CollectionTableView,
-} from "@dohc/workspace-contracts/canvas";
+import type { BrowserCard, CollectionTableView } from "@dohc/workspace-contracts/canvas";
 export {
   Layout,
   canvasFolder,
@@ -11,13 +7,13 @@ export {
   isKnownCard,
   isWorkCard,
   marker,
+  print,
   workReferences,
   type BrowserCard,
   type Card,
   type KnownCard,
   type WorkCard,
 } from "@dohc/workspace-contracts/canvas";
-export const print = (layout: Layout) => JSON.stringify(Layout.parse(layout), null, 2) + "\n";
 export type CanvasView = Pick<CollectionTableView, "kind"> &
   Partial<Pick<CollectionTableView, "search" | "filters" | "sort">> & { field?: string };
 export type Source =

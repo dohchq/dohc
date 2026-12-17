@@ -1,5 +1,6 @@
 import {
   canvasFolder,
+  createdRoomId,
   marker,
   type Layout,
   type KnownCard,
@@ -18,6 +19,7 @@ import {
 } from "../../server/workspaceData";
 import { FEED_HOLD_MS } from "../../server/workspaceReads";
 import { roomBinding } from "../overview";
+import { canvasCreation } from "./create";
 import { connectedCanvases, shownCards } from "./model";
 
 const id = crypto.randomUUID();
@@ -433,4 +435,52 @@ it("shows every known placement and leaves future cards opaque", async () => {
   await expect.poll(() => rows()[0]).toMatchObject({ status: "ready", layout: newer });
   const ready = rows()[0]!;
   expect(ready.status === "ready" && shownCards(ready.layout)).toEqual([...layout.cards, browser]);
+});
+
+it("retries the same intent after losing a reply, then only rereads until the exact marker and Room arrive", async () => {
+  const { server, open, signIn } = fixture();
+  const { data, close, rows } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const args = { title: "Fair", requestId: id };
+  const create = canvasCreation(data, signIn, args);
+  const route = prefix + "createCanvas";
+  server.on("POST", route, "offline", op({ ok: true, path, objectId: "b" }));
+  expect(await create()).toBe("failed");
+  expect(await create()).toBe("waiting");
+  server.on("POST", prefix + "listFiles", files("b"));
+  server.on(
+    "POST",
+    prefix + "groupsFull",
+    chats(),
+    chats(group),
+    chats({ ...group, channelWireId: createdRoomId(id) }),
+  );
+  expect(await create()).toBe("waiting");
+  expect(await create()).toBe("waiting");
+  server.on("POST", prefix + "readText", read({ ...layout, roomId: createdRoomId(id) }));
+  expect(await create()).toBe("ready");
+  expect(server.calls.filter((c) => c.path === route).map((c) => c.body)).toEqual([args, args]);
+  close();
+  data.stop();
+});
+
+it("does not create in a joined workspace or follow a reply into another home", async () => {
+  const { server, open, signIn, current } = fixture();
+  const member = open("member");
+  const args = { title: "Fair", requestId: id };
+  const route = prefix + "createCanvas";
+  expect(await canvasCreation(member.data, signIn, args)()).toBe("closed");
+  expect(server.calls.some((c) => c.path === route)).toBe(false);
+  member.close();
+  member.data.stop();
+  const { data, close } = open();
+  const reply = deferred<Answer>();
+  server.on("POST", route, () => reply.promise);
+  const creating = canvasCreation(data, signIn, args)();
+  await expect.poll(() => server.calls.some((c) => c.path === route)).toBe(true);
+  current.mockReturnValue(false);
+  reply.resolve(op({ ok: true, path, objectId: "a" }));
+  expect(await creating).toBe("closed");
+  close();
+  data.stop();
 });

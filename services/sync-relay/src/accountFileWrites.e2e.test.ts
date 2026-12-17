@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer as createHttpsServer } from "node:https";
 import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -16,9 +16,17 @@ import {
   type ResolveActor,
   type StoredAccountSession,
 } from "@dohc/workspace-auth/session";
+import { canvasFolder, Layout, marker } from "@dohc/workspace-contracts/canvas";
 import { ChatsLiveAdapter, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { documentEditUpdate } from "@dohc/ydoc-projection";
 
+import { canvasCreation } from "../../../apps/mobile/src/canvas/connected/create";
+import { connectedCanvases } from "../../../apps/mobile/src/canvas/connected/model";
+import { createServerClient } from "../../../apps/mobile/src/server/client";
+import {
+  createReadCache,
+  createWorkspaceData,
+} from "../../../apps/mobile/src/server/workspaceData";
 import { createNamedLiveProvider } from "@dohc/ydoc-projection/named-live-provider";
 import { mintLocalhostCa } from "../../share-web/src/testing/localhostCa";
 import { openLiveDaemonWorkspace } from "../../../apps/desktop/e2e/helpers/daemonSeed";
@@ -408,15 +416,17 @@ async function startRealStack(
     streamIdentity: "stream-1",
   });
 
-  const phoneOp = async <T = unknown>(operation: string, args: Record<string, unknown>) => {
-    const response = await fetch(`${origin}/sync/${WORKSPACE}/ops/${operation}`, {
+  const requestOp = (operation: string, args: Record<string, unknown>, userId = OWNER) =>
+    fetch(`${origin}/sync/${WORKSPACE}/ops/${operation}`, {
       method: "POST",
       headers: {
-        authorization: `Bearer session:${OWNER}:phone-1`,
+        authorization: `Bearer session:${userId}:phone-1`,
         "content-type": "application/json",
       },
       body: JSON.stringify(args),
     });
+  const phoneOp = async <T = unknown>(operation: string, args: Record<string, unknown>) => {
+    const response = await requestOp(operation, args);
     const text = await response.text();
     expect(response.status, `${operation}: ${text}`).toBe(200);
     return (JSON.parse(text) as { ok: true; result: T }).result;
@@ -553,15 +563,180 @@ async function startRealStack(
     selfHost: () => selfHost!,
     rooms: () => rooms!,
     phoneOp,
+    requestOp,
     openPhoneLive,
     restartCopies,
     relayConnection: { baseUrl: origin, token: `test:${OWNER}` },
   };
 }
 
+async function openDesktop(stack: Awaited<ReturnType<typeof startRealStack>>) {
+  const desktopRoot = join(stack.root, "desktop");
+  await mkdir(desktopRoot, { recursive: true });
+  const desktop = await openLiveDaemonWorkspace(
+    { workspaceId: WORKSPACE, rootPath: desktopRoot },
+    { maxRestarts: 0, allowInsecureLoopbackForTests: false },
+  );
+  cleanup.push(() => desktop.close());
+  const relay = desktop.relay.bind({ ...desktop.workspace, relay: stack.relayConnection });
+  const probe = await probeRelayWorkspace({
+    workspaceId: WORKSPACE,
+    relay: stack.relayConnection,
+  });
+  await bootstrapJoinedWorkspace({
+    workspaceId: WORKSPACE,
+    identity: probe.identity,
+    transport: relay,
+    installDataKey: async (key) => await installWorkspaceDataKey(desktopRoot, key),
+  });
+  const desktopCapture = createWorkspaceEngineCapture({
+    ...desktop.workspace,
+    rustEngineSessions: desktop.sessions,
+  });
+  cleanup.push(() => desktopCapture.stop());
+  return { desktop, desktopRoot, relay, desktopCapture };
+}
+
 describe.skipIf(engine.missing)(
   "owner file lifecycle E2E with real engine, live host, and desktop",
   () => {
+    it(
+      "resumes an interrupted phone canvas without adopting an occupied folder or bypassing access",
+      async () => {
+        const stack = await startRealStack();
+        const requestId = randomUUID();
+        const args = { requestId, title: "My agent notes" };
+        const create = () => stack.requestOp("createCanvas", args);
+        expect((await stack.requestOp("createCanvas", args, "other")).status).toBe(404);
+        const show = (showOnPhone: boolean) =>
+          stack.storage.setShowOnPhone({ workspaceId: WORKSPACE, userId: OWNER, showOnPhone });
+        show(false);
+        expect((await create()).status).toBe(404);
+        show(true);
+        const other = randomUUID();
+        await stack.phoneOp("uploadFile", {
+          path: canvasFolder(other) + "/existing.txt",
+          bytesBase64: "eA==",
+          requestId: randomUUID(),
+        });
+        expect(await stack.phoneOp("createCanvas", { ...args, requestId: other })).toMatchObject({
+          ok: false,
+          refusal: "path-exists",
+        });
+
+        let reserved: string | undefined;
+        const write = VersionedLiveAdapter.prototype.writeTextFile;
+        const interrupted = vi
+          .spyOn(VersionedLiveAdapter.prototype, "writeTextFile")
+          .mockImplementationOnce(async function (this: VersionedLiveAdapter, input) {
+            const result = await write.call(this, input);
+            reserved = result.object.id;
+            show(false);
+            return result;
+          });
+        try {
+          expect((await create()).status).toBe(404);
+          expect(interrupted).toHaveBeenCalledOnce();
+        } finally {
+          interrupted.mockRestore();
+          show(true);
+        }
+        await stack.restartCopies();
+        const result = await stack.phoneOp("createCanvas", args);
+        expect(result).toMatchObject({ ok: true, path: marker(requestId), objectId: reserved });
+        expect(await stack.phoneOp("createCanvas", args)).toEqual(result);
+      },
+      2 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it(
+      "creates one phone canvas and Room, survives a lost reply, and opens on desktop",
+      async () => {
+        const stack = await startRealStack();
+        const requestId = randomUUID();
+        const args = { requestId, title: "Plan a trip" };
+        const path = marker(requestId);
+        const create = () =>
+          stack.phoneOp<{ ok: true; path: string; objectId: string }>("createCanvas", args);
+        const client = createServerClient({
+          origin: stack.origin,
+          token: `session:${OWNER}:phone-1`,
+          fetch,
+          signal: new AbortController().signal,
+        });
+        const signIn = { origin: stack.origin, userId: OWNER, client, isCurrent: () => true };
+        const data = createWorkspaceData({
+          workspaceId: WORKSPACE,
+          signIn,
+          role: "owner",
+          cache: createReadCache(),
+        });
+        const model = connectedCanvases(data, signIn);
+        const stop = model.subscribe(() => {});
+        cleanup.push(() => {
+          stop();
+          data.stop();
+        });
+        expect(await canvasCreation(data, signIn, args)()).toBe("ready");
+        expect(model.snapshot().canvases).toMatchObject([
+          { id: requestId, status: "ready", layout: { title: args.title } },
+        ]);
+        const first = await create();
+        expect(first).toMatchObject({ ok: true, path });
+        await stack.restartCopies();
+        expect(await create()).toEqual(first);
+        expect(
+          await stack.phoneOp("createCanvas", { ...args, title: "Another trip" }),
+        ).toMatchObject({ ok: false });
+        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
+        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const layout = Layout.parse(JSON.parse(await readFile(join(desktopRoot, path), "utf8")));
+        expect(layout).toMatchObject({
+          id: requestId,
+          title: args.title,
+          cards: [{ reference: "room" }],
+        });
+        const workspaceId = WORKSPACE;
+        await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
+          const chats = new ChatsLiveAdapter(client, workspace, { workspaceId });
+          const rooms = (await chats.listChannels({ workspaceId })).filter(
+            (c) => c.folderPath === canvasFolder(requestId),
+          );
+          expect(rooms).toMatchObject([
+            { kind: "channel", type: "chat", name: layout.channelName },
+          ]);
+          expect(
+            await chats.getChannelWireId({ workspaceId, channelId: rooms[0]!.channelId }),
+          ).toBe(layout.roomId);
+        });
+        const changeTitle = async (deleted = false) => {
+          await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
+            const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
+            await files.writeTextFile({
+              workspaceId,
+              versionId: "main",
+              path,
+              text: JSON.stringify({ ...layout, title: "Revised", ...(deleted && { deleted }) }),
+              publish: true,
+              metadata: { origin: "api" },
+            });
+          });
+          for (let more = true; more;) more = (await relay.push()).hasMore;
+        };
+        await changeTitle();
+        expect(await create()).toEqual(first);
+        await model.refresh();
+        expect(model.snapshot().canvases).toMatchObject([
+          { id: requestId, status: "ready", layout: { title: "Revised" } },
+        ]);
+        await changeTitle(true);
+        expect(await create()).toMatchObject({ ok: false });
+        await model.refresh();
+        expect(model.snapshot().canvases).toEqual([]);
+      },
+      2 * REAL_DAEMON_DEADLINE_MS,
+    );
+
     it(
       "Proof 1 (Ice 4A): creates a page on the phone with zero desktop online, edits it live immediately, and desktop adopts cleanly in both arrival orders",
       async () => {
@@ -806,29 +981,7 @@ describe.skipIf(engine.missing)(
       "Proofs 3-4 (PR 8c): restoreDeletedFile preserves objectId, re-seeds live lineage for immediate live editing, restores sketches, is idempotent, and maps occupied/unavailable refusals",
       async () => {
         const stack = await startRealStack();
-        const desktopRoot = join(stack.root, "desktop-restore");
-        await mkdir(desktopRoot, { recursive: true });
-        const desktop = await openLiveDaemonWorkspace(
-          { workspaceId: WORKSPACE, rootPath: desktopRoot },
-          { maxRestarts: 0, allowInsecureLoopbackForTests: false },
-        );
-        cleanup.push(() => desktop.close());
-        const relay = desktop.relay.bind({ ...desktop.workspace, relay: stack.relayConnection });
-        const probe = await probeRelayWorkspace({
-          workspaceId: WORKSPACE,
-          relay: stack.relayConnection,
-        });
-        await bootstrapJoinedWorkspace({
-          workspaceId: WORKSPACE,
-          identity: probe.identity,
-          transport: relay,
-          installDataKey: async (key) => await installWorkspaceDataKey(desktopRoot, key),
-        });
-        const desktopCapture = createWorkspaceEngineCapture({
-          ...desktop.workspace,
-          rustEngineSessions: desktop.sessions,
-        });
-        cleanup.push(() => desktopCapture.stop());
+        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
         const pushDesktop = async () => {
           for (let more = true; more;) more = (await relay.push()).hasMore;
         };

@@ -1,4 +1,4 @@
-import type { CollectionTableView } from "@dohc/workspace-contracts/canvas";
+import { roomSize, type CollectionTableView } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   isWorkCard,
@@ -107,7 +107,7 @@ export function changeView(layout: Layout, id: string, view: CanvasView): Layout
 }
 
 const sizes = {
-  room: [434, 610],
+  room: roomSize,
   app: [540, 560],
   table: [748, 470],
   file: [530, 490],
