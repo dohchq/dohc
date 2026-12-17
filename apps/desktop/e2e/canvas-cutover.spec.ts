@@ -213,12 +213,23 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
     await expect(card).toHaveAttribute("data-cv-kind", "file");
     const id = await card.getAttribute("data-cv-id");
     const widget = page.locator(`[data-cv-id="${id}"]`);
+    // The widget goes straight to Unavailable, without first failing to read the old name.
+    await widget.evaluate((element) => {
+      const seen = window as Window & { sawReadError?: boolean };
+      seen.sawReadError = false;
+      new MutationObserver(() => {
+        if (/could not read/i.test(element.textContent ?? "")) seen.sawReadError = true;
+      }).observe(element, { subtree: true, childList: true, characterData: true });
+    });
 
     await rename(
       join(workspace.rootPath, "Price list.txt"),
       join(workspace.rootPath, "Prices.txt"),
     );
     await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
+    expect(
+      await page.evaluate(() => (window as Window & { sawReadError?: boolean }).sawReadError),
+    ).toBe(false);
     await widget.getByRole("button", { name: "Choose again", exact: true }).click();
     await placeFromFiles("Prices.txt");
 
@@ -227,6 +238,9 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
     await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(1);
     const notice = page.getByTestId("workspace-shell-notice");
     await expect(notice).toContainText("Changed the widget to Prices.txt.");
+    // An edit outside dohc still shows on the widget.
+    await writeFile(join(workspace.rootPath, "Prices.txt"), "Tote bag 14\n");
+    await expect(widget).toContainText("Tote bag 14");
     await notice.getByRole("button", { name: "Undo" }).click();
     await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
   } finally {
