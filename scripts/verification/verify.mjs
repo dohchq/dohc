@@ -324,6 +324,19 @@ export async function postgres(
   const checkCancellation = () => {
     if (cancellation) throw cancellation;
   };
+  const wait = async (ms) => {
+    await new Promise((done) => {
+      const timer = setTimeout(finish, ms);
+      function finish() {
+        clearTimeout(timer);
+        wake = undefined;
+        done();
+      }
+      wake = finish;
+      if (cancellation) finish();
+    });
+    checkCancellation();
+  };
   const stop = async () => {
     // Also protect cleanup when the successfully started database is stopped later.
     unlisten();
@@ -343,38 +356,51 @@ export async function postgres(
   listen();
   try {
     // A fresh postgres:17-alpine needed 54 s for its first initdb on Windows. Failed checks inside the start period do not count toward the retries.
-    const result = await command(
-      "docker",
-      [
-        "run",
-        "--detach",
-        "--name",
-        name,
-        "--label",
-        `dohc.verification=${label}`,
-        "--publish",
-        "127.0.0.1::5432",
-        "--env",
-        "POSTGRES_USER=dohc",
-        "--env",
-        "POSTGRES_PASSWORD=dohc",
-        "--env",
-        "POSTGRES_DB=dohc",
-        "--health-cmd",
-        "pg_isready -h 127.0.0.1 -U dohc -d dohc",
-        "--health-interval",
-        "1s",
-        "--health-retries",
-        "30",
-        "--health-start-period",
-        "90s",
-        "--health-start-interval",
-        "1s",
-        // Pull the Docker Official Image from ECR so parallel workers don't share Docker Hub limits.
-        "public.ecr.aws/docker/library/postgres:17-alpine",
-      ],
-      { log: join(output, "postgres-start.log"), timeoutMs: 300_000 },
-    );
+    const start = (log) =>
+      command(
+        "docker",
+        [
+          "run",
+          "--detach",
+          "--name",
+          name,
+          "--label",
+          `dohc.verification=${label}`,
+          "--publish",
+          "127.0.0.1::5432",
+          "--env",
+          "POSTGRES_USER=dohc",
+          "--env",
+          "POSTGRES_PASSWORD=dohc",
+          "--env",
+          "POSTGRES_DB=dohc",
+          "--health-cmd",
+          "pg_isready -h 127.0.0.1 -U dohc -d dohc",
+          "--health-interval",
+          "1s",
+          "--health-retries",
+          "30",
+          "--health-start-period",
+          "90s",
+          "--health-start-interval",
+          "1s",
+          // Pull the Docker Official Image from ECR so parallel workers don't share Docker Hub limits.
+          "public.ecr.aws/docker/library/postgres:17-alpine",
+        ],
+        { log: join(output, log), timeoutMs: 300_000 },
+      );
+    const result = await start("postgres-start.log").catch(async (error) => {
+      if (
+        !error.commandExitFailure ||
+        error.exitCode !== 125 ||
+        !error.stderr?.includes("toomanyrequests: Rate exceeded")
+      )
+        throw error;
+      // Spread concurrent cold pulls over different seconds after ECR throttles a worker.
+      console.warn("Postgres image pull rate limited. Retrying once.");
+      await wait(3000 + Math.random() * 7000);
+      return start("postgres-retry.log");
+    });
     const returnedId = result.stdout.trim();
     if (!/^[a-f0-9]{64}$/.test(returnedId))
       throw new Error(`Docker returned no container ID. Inspect container ${name}.`);
@@ -393,17 +419,7 @@ export async function postgres(
       if (health.stdout.trim() === "healthy") break;
       if (Date.now() > deadline || health.stdout.trim() === "unhealthy")
         throw new Error("Verification Postgres did not become healthy.");
-      await new Promise((done) => {
-        const timer = setTimeout(finish, 1000);
-        function finish() {
-          clearTimeout(timer);
-          wake = undefined;
-          done();
-        }
-        wake = finish;
-        if (cancellation) finish();
-      });
-      checkCancellation();
+      await wait(1000);
     }
     const port = (await command("docker", ["port", id, "5432/tcp"], { timeoutMs: 30_000 })).stdout
       .trim()

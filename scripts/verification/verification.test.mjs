@@ -902,6 +902,35 @@ test("a docs-only PR records clean provenance without code tools, while dirty he
   }
 });
 
+test("Postgres retries a throttled image pull once and propagates the last failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [stderr, attempts] of [
+    ["docker: toomanyrequests: Rate exceeded", 2],
+    ["docker: access denied", 1],
+  ]) {
+    const failures = [];
+    const command = async (_docker, args) => {
+      if (args[0] === "rm") return;
+      assert.equal(args[0], "run");
+      const error = Object.assign(new Error(stderr), {
+        commandExitFailure: true,
+        exitCode: 125,
+        stderr,
+      });
+      failures.push(error);
+      throw error;
+    };
+    const rejected = assert.rejects(
+      postgres("unused-output", command),
+      (error) => error === failures.at(-1),
+    );
+    await new Promise(setImmediate);
+    t.mock.timers.runAll();
+    await rejected;
+    assert.equal(failures.length, attempts);
+  }
+});
+
 test("Postgres startup rejection cleans its created container and preserves startup and cleanup failures", async () => {
   for (const cleanupFails of [false, true]) {
     const startupError = new Error("docker run timed out after creating its container");
