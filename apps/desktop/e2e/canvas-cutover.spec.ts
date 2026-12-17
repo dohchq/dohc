@@ -207,7 +207,10 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
-    await writeWorkspaceFiles(workspace, [{ path: "Price list.txt", contents: "Tote bag 12\n" }]);
+    await writeWorkspaceFiles(workspace, [
+      { path: "Price list.txt", contents: "Tote bag 12\n" },
+      { path: "Notes.txt", contents: "Bring tape\n" },
+    ]);
     await writeFile(
       join(workspace.rootPath, "Flyer.pdf"),
       "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
@@ -248,6 +251,7 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
     };
     const sawReadError = () =>
       page.evaluate(() => (window as Window & { sawReadError?: string }).sawReadError);
+    const notes = await placed("Notes.txt", "Notes");
     const widget = await placed("Price list.txt", "Price list");
     const flyer = await placed("Flyer.pdf", "Flyer");
     await expect(flyer).toContainText("1 / 1");
@@ -262,6 +266,9 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
     await page.waitForTimeout(1800);
     await rename(join(workspace.rootPath, "Flyer.pdf"), join(workspace.rootPath, "Poster.pdf"));
     await expect(flyer).toHaveAttribute("data-cv-kind", "unavailable");
+    // A file deleted while other widgets are Unavailable goes the same way.
+    await rm(join(workspace.rootPath, "Notes.txt"));
+    await expect(notes).toHaveAttribute("data-cv-kind", "unavailable");
     expect(await sawReadError()).toBeUndefined();
     await widget.getByRole("button", { name: "Choose again", exact: true }).click();
     await placeFromFiles("Prices.txt");
