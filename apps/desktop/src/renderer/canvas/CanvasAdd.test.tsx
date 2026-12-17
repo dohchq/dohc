@@ -455,6 +455,32 @@ it("searches across folders, previews files and jumps to a canvas from the same 
   expect(jump).toHaveBeenCalledWith("canvas-shop");
 });
 
+it("finds accented names however they are spelled, with or without the accent", async () => {
+  const ctx = context();
+  // "Café" as older Mac disks and Mac-made zips spell it: e plus a combining accent.
+  ctx.files = [
+    ...ctx.files,
+    { path: "orders/Cafe\u0301.md", kind: "file" },
+    { path: "orders/Cr\u00e8me.md", kind: "file" },
+  ];
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} search close={vi.fn()} preview={(path) => <p>Viewing {path}</p>} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Items");
+  const input = screen.getByRole("textbox");
+  for (const typed of ["caf\u00e9", "cafe", "CAFE\u0301"]) {
+    fireEvent.change(input, { target: { value: typed } });
+    expect(screen.getByText("Cafe\u0301.md")).toBeTruthy();
+    expect(screen.queryByText("Cr\u00e8me.md")).toBeNull();
+  }
+  for (const typed of ["creme", "cr\u00e8me", "cre\u0300me"]) {
+    fireEvent.change(input, { target: { value: typed } });
+    expect(screen.getByText("Cr\u00e8me.md")).toBeTruthy();
+  }
+});
+
 it("keeps Add to canvas and its search open during and after a sidebar import", async () => {
   const work = deferred<ImportWorkspaceFilesResult>();
   api.importWorkspaceFiles.mockReturnValueOnce(work.promise);

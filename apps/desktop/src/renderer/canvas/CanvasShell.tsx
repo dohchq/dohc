@@ -73,6 +73,7 @@ import { useFocusReturn } from "../ui/focusReturn";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import type { PageEditor } from "../MarkdownView";
 import { basenameOf } from "../path";
+import { foldCase } from "../workbench/quick-open-rank";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "../WorkspaceOpenFailure";
@@ -1125,9 +1126,8 @@ function Desk({
   if (!current && menu) setMenu(false);
   const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
   const group = archive ? ordered.filter((tab) => tab.archive === archive) : tabs;
-  const filtered = group.filter((tab) =>
-    tab.title.toLowerCase().includes(filter.trim().toLowerCase()),
-  );
+  const needle = foldCase(filter.trim());
+  const filtered = group.filter((tab) => foldCase(tab.title).includes(needle));
   function moveCanvas(from: string, to: string) {
     const order = ordered.map((tab) => tab.id);
     const fromIndex = order.indexOf(from);
