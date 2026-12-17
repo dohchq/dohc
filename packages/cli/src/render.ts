@@ -1007,8 +1007,6 @@ ${rotated.endpointUrl}`;
           app.publicationId,
           lineSafe(app.name),
           app.kind === "workspace" ? "official" : `by ${lineSafe(app.authorName ?? "a member")}`,
-          ...(app.consent === "none" ? ["not allowed yet"] : []),
-          ...(app.consent === "changed" ? ["changed since you allowed it"] : []),
           ...(app.url ? [app.url] : []),
         ].join(" · "),
       );

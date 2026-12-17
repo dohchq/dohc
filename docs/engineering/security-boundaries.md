@@ -363,26 +363,20 @@ environment. [App compiler containment](app-compiler.md) states what each
 platform bounds. Arbitrary build scripts need a separate, credential-free sandbox before
 they can run.
 
-## A person allows a Member app in their browser or on their phone
+## A Member app runs within both its author's and viewer's reach
 
 A Member app runs within both its author's and its viewer's reach
-([ADR 0018](adr/0018-member-apps-cap-every-viewer-to-both-reaches.md)). Before
-it runs for anyone but its author, that person allows the operations it uses.
-The relay records that choice only from a browser sign-in that came through the
-viewer, with the viewer's origin and exchange key, or from the person's paired
-phone. The relay looks up the session's kind itself, so a request can't claim to
-be a person.
+([ADR 0018](adr/0018-member-apps-cap-every-viewer-to-both-reaches.md),
+[ADR 0022](adr/0022-member-apps-open-without-viewer-consent.md)). It opens
+directly for any workspace member whose intersection with the author is non-empty,
+without a per-viewer consent screen or browser-only review detour.
 
-The desktop's sign-in serves the person and their local agents alike, and the
-relay can't tell them apart. So the desktop, the CLI and MCP never allow a
-Member app. The desktop sends the person to the review page in their browser.
-The `agent` label on a share records provenance and grants nothing.
-
-This stops an agent that holds only the desktop's sign-in. It doesn't stop
-software that drives the person's signed-in browser or reads its cookies.
-
-The author's reach already bounds their own app, so it opens for them without
-review, even when their agent shared it.
+To protect per-person private records without a viewer consent gate, any operation
+with a `rowFilter` is excluded whenever the viewer is not the app's author.
+The Owner never runs a Member app with `owner` authority, Admins never get
+automatic read-all on Member apps, and Member apps cannot declare outside calls
+(`external`), `workSummary`, `agent`, or `owner`-only operations. The `agent` label
+on a share records provenance and grants nothing.
 
 A Member app's source comes with its upload and never from the synced tree
 ([ADR 0019](adr/0019-member-app-source-stays-off-the-synced-tree.md)). The
@@ -392,10 +386,10 @@ not a workspace folder.
 
 The desktop checks every file's digest twice: before it uploads a share, and
 before it writes a copy into the person's Personal apps. A copy never replaces
-a folder that already exists. Members share apps only while the Owner or an
-Admin turns on "Members can share apps", which is off by default. Turning it off
-pauses the apps members already shared. The Owner and
-Admins can withdraw any Member app, and the author can withdraw their own.
+a folder that already exists. "Members can share apps" starts on by default.
+Turning it off stops members from sharing new apps while leaving already-shared
+Member apps running until withdrawn. The Owner and Admins can withdraw any
+Member app, and the author can withdraw their own.
 
 Only the Owner can promote a Member app into an official app, and only on Main
 of a synced workspace they own. Promote copies the source into a new workspace

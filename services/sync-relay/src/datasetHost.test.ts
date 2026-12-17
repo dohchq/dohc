@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { type AppDatasetBinding, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { fixture as appFixture, limits, owner, pushFile } from "./datasetTestFixture";
@@ -1463,7 +1464,6 @@ async function memberAppFixture() {
   grant("ben-grant", [id(6), id(7)]);
   const share = (membersCanShare: boolean) =>
     setMemberAppSetting(f.storage, { workspaceId: "w", actorUserId: "owner", membersCanShare });
-  share(true);
   const base = f.storage.readAppPublication({
     ...scope,
     publicationId: f.publicationId,
@@ -1546,53 +1546,164 @@ async function memberAppFixture() {
     }).publicationId;
   const review = (auth: AppBackendAuth, publicationId: string) =>
     f.host.servedPublication(auth, publicationId, true)!.member!;
-  const allow = (auth: AppBackendAuth, publicationId: string) =>
-    f.host.consentMemberApp(
-      { ...auth, person: true } as AppBackendAuth,
-      publicationId,
-      review(auth, publicationId).digest,
-    );
-  return { ...f, grant, share, candidate, blobs, publish, review, allow };
+  return { ...f, grant, share, candidate, blobs, publish, review };
 }
 
-const reviewRequired = { code: "member_app_review_required", status: 409 };
-const reviewChanged = { code: "member_app_review_changed", status: 409 };
-
-it("shares a Member app only while members may, never as the owner, and runs it within both the author's and the viewer's reach", async () => {
+it("defaults Member app sharing ON, stops only new shares when OFF, runs within author∩viewer reach without consent, and excludes other viewers from rowFilter ops", async () => {
   const f = await memberAppFixture();
-  f.share(false);
-  expect(() => f.publish()).toThrow(expect.objectContaining({ code: "members_forbidden" }));
-  f.share(true);
   expect(() => f.publish(undefined, owner)).toThrow(
     expect.objectContaining({ code: "members_forbidden" }),
   );
+  // Default ON: Ana can share immediately without the owner toggling sharing on first.
   const app = f.publish();
-  await expect(f.invoke(ben, id(6), {}, app, "unreviewed")).rejects.toMatchObject(reviewRequired);
+  // Ben and the owner open the app directly with zero viewer consent step.
   expect(f.review(ben, app)).toMatchObject({
-    consent: "none",
+    consent: "current",
     scope: [{ datasetId: id(1), operationIds: [id(6), id(7)].sort(), access: "edit" }],
   });
+  expect((await f.invoke(ben, id(6), {}, app, "ben-no-consent")).result).toBe("edit");
 
   expect(f.review(owner, app).scope[0]!.operationIds).toEqual([id(6), id(7)].sort());
-  f.allow(owner, app);
   await expect(f.invoke(owner, id(5), { name: "Owner" }, app, "escalate")).rejects.toMatchObject(
     refused,
   );
   expect((await f.invoke(owner, id(6), {}, app, "owner-read")).result).toBe("edit");
 
   f.grant("ben-grant", [id(6)]);
-  f.allow(ben, app);
   expect((await f.invoke(ben, id(6), {}, app, "ben-read")).result).toBe("edit");
   await expect(f.invoke(ben, id(7), { id: "x", name: "y" }, app, "ben-edit")).rejects.toMatchObject(
     refused,
   );
   expect((await f.invoke(ana, id(6), {}, app, "author-read")).result).toBe("edit");
+
+  // Turning sharing OFF stops new Member shares while keeping already-shared apps running.
+  f.share(false);
+  expect(() => f.publish([id(6)])).toThrow(expect.objectContaining({ code: "members_forbidden" }));
+  expect((await f.invoke(ben, id(6), {}, app, "ben-still-works")).result).toBe("edit");
+  f.share(true);
+
+  // Row-filtered operations run for the author on their own app, and are excluded for other viewers (including the Owner).
+  const privateDatasetId = id(21);
+  const ownerFieldId = id(22);
+  const privateReadId = id(23);
+  const sharedReadId = id(24);
+  const privateDefinition: DatasetDefinition = {
+    formatVersion: 1,
+    datasetId: privateDatasetId,
+    name: "PrivateRows",
+    schemaPath: "private-rows/schema.sql",
+    operationsPath: "private-rows/operations.js",
+    tables: [
+      {
+        tableId: id(25),
+        name: "Rows",
+        sqlName: "rows",
+        primaryKey: "id",
+        fields: [
+          {
+            fieldId: id(26),
+            name: "ID",
+            sqlColumn: "id",
+            type: "text",
+            required: true,
+            unique: true,
+          },
+          {
+            fieldId: ownerFieldId,
+            name: "Owner",
+            sqlColumn: "owner_id",
+            type: "text",
+            required: false,
+            unique: false,
+          },
+        ],
+      },
+    ],
+    operations: [
+      {
+        operationId: privateReadId,
+        name: "readMine",
+        label: "Read mine",
+        tableId: id(25),
+        kind: "read",
+        access: "helper",
+        readOnly: true,
+        fieldIds: [id(26)],
+        rowFilter: { fieldId: ownerFieldId, equals: "caller.id" },
+      },
+      {
+        operationId: sharedReadId,
+        name: "readShared",
+        label: "Read shared",
+        tableId: id(25),
+        kind: "read",
+        access: "helper",
+        readOnly: true,
+        fieldIds: [id(26)],
+      },
+    ],
+  };
+  const privateSchemaSql =
+    "CREATE TABLE rows(id TEXT PRIMARY KEY NOT NULL,owner_id TEXT,_record_version INTEGER NOT NULL DEFAULT 1);";
+  const privateOperationSource = generateDatasetOperations(privateDefinition);
+  const privateRevision = describeDatasetRevision({
+    definition: privateDefinition,
+    revision: 1,
+    schemaSql: privateSchemaSql,
+    operationSource: privateOperationSource,
+  });
+  await f.host.activate(owner, {
+    workspaceId: "w",
+    revision: privateRevision,
+    schemaSql: privateSchemaSql,
+    operationSource: privateOperationSource,
+    capacityBytes: 1024 * 1024,
+  });
+  pushFile(f.storage, "dataset-private-rows", null, {
+    path: "private-rows/dataset.json",
+    text: JSON.stringify({ datasetId: privateDatasetId }),
+  });
+  for (const [grantId, ops] of [
+    ["ana-grant", [privateReadId, sharedReadId]],
+    ["ben-grant", [privateReadId, sharedReadId]],
+  ] as const) {
+    f.host.setDataGrant(owner, {
+      workspaceId: "w",
+      datasetId: privateDatasetId,
+      grantId,
+      grant: { ...anaGrant(privateRevision.revisionSha256), operationIds: [...ops] },
+    });
+  }
+  const mixedApp = f.publish([privateReadId, sharedReadId], ana, [privateRevision]);
+  expect(f.review(ana, mixedApp).scope[0]!.operationIds).toEqual(
+    [privateReadId, sharedReadId].sort(),
+  );
+  expect(f.review(ben, mixedApp).scope[0]!.operationIds).toEqual([sharedReadId]);
+  expect(f.review(owner, mixedApp).scope[0]!.operationIds).toEqual([sharedReadId]);
+  const invokePrivate = (auth: AppBackendAuth, operationId: string, idempotencyKey: string) =>
+    f.host.invoke(auth, {
+      workspaceId: "w",
+      datasetId: privateDatasetId,
+      revision: privateRevision.revision,
+      revisionSha256: privateRevision.revisionSha256,
+      operationId,
+      input: {},
+      idempotencyKey,
+      access: { kind: "app", appId: mixedApp },
+    });
+  await expect(invokePrivate(ben, privateReadId, "ben-private")).rejects.toMatchObject(refused);
+  await expect(invokePrivate(owner, privateReadId, "owner-private")).rejects.toMatchObject(refused);
+  expect((await invokePrivate(ben, sharedReadId, "ben-shared")).result).toMatchObject({
+    rows: [],
+  });
+  expect((await invokePrivate(ana, privateReadId, "ana-private")).result).toMatchObject({
+    rows: [],
+  });
 });
 
 it("refuses a Member app's running write, and every later call, once its author loses reach", async () => {
   const f = await memberAppFixture();
   const app = f.publish();
-  f.allow(ben, app);
   const original = f.storage.memberReach.bind(f.storage);
   let lower: (() => unknown) | null = null;
   const dispatched = () => {
@@ -1617,10 +1728,7 @@ it("refuses a Member app's running write, and every later call, once its author 
   expect(lower).toBeNull();
   await expect(edit("edit-2")).rejects.toMatchObject(refused);
   expect((await f.invoke(ben, id(6), {}, app, "read")).result).toBe("edit");
-  f.allow(ben, app);
   f.grant("ana-grant", [id(6), id(7)]);
-  await expect(edit("widened")).rejects.toMatchObject(reviewChanged);
-  f.allow(ben, app);
   expect((await edit("edit-3")).revision).toBe(revision + 1);
   expect(
     f.storage.members.remove({
@@ -1717,7 +1825,6 @@ function ownerPhone(f: Pick<Awaited<ReturnType<typeof memberFixture>>, "storage"
   };
   return { phone, run, open, ended };
 }
-const changed = { code: "conflict" };
 
 it("tells a member which of a workspace app's Collections changed only where they can read, and nothing once one is hidden", async () => {
   const f = await memberFixture();
@@ -1753,7 +1860,7 @@ it("tells a member which of a workspace app's Collections changed only where the
   expect(f.host.appEventRevisions(owner, shared, 1).collections).toEqual(both);
 });
 
-it("refuses a phone launch of a Member app once it is withdrawn, taken down, or sharing stops, and revokes everywhere", async () => {
+it("refuses a phone launch of a Member app once it is withdrawn or taken down, while keeping it running when new sharing turns off", async () => {
   const f = await memberAppFixture();
   const { run, open, ended } = ownerPhone(f);
   const allow = async (publicationId: string) => {
@@ -1761,48 +1868,33 @@ it("refuses a phone launch of a Member app once it is withdrawn, taken down, or 
     await run("appApprove", { publicationId, authorityRevision: 1, scopeDigest });
   };
   const app = f.publish();
+  expect((await run("appReview", { publicationId: app })).revocable).toBe(false);
   await allow(app);
+  expect((await run("appReview", { publicationId: app })).revocable).toBe(true);
   const auth = await open(app);
   const read = (key: string) => f.invoke(auth, id(6), {}, app, key);
   expect((await read("allowed")).result).toBe("edit");
 
+  // Turning sharing off stops new Member shares without killing existing Member apps.
   f.share(false);
-  await expect(read("sharing-off")).rejects.toMatchObject({ code: "not_found" });
+  expect((await read("sharing-off")).result).toBe("edit");
   f.share(true);
-  expect((await read("sharing-on")).result).toBe("edit");
 
-  // Revoke ends the phone's launch and the owner's allowing on every device.
+  // Revoke ends the phone's launch and device approval without blocking desktop/browser access.
   expect(await run("appRevoke", { publicationId: app })).toEqual({ revoked: true });
   expect(ended).toHaveLength(1);
   await expect(read("revoked")).rejects.toThrow();
-  expect(f.review(owner, app).consent).toBe("none");
-  await expect(f.invoke(owner, id(6), {}, app, "desktop")).rejects.toMatchObject(reviewRequired);
+  expect((await f.invoke(owner, id(6), {}, app, "desktop")).result).toBe("edit");
 
   await allow(app);
-  const allowed = await open(app);
-  // Ana gains add and the owner allows it in the browser: the phone's launch from before never resumes.
-  f.grant("ana-grant", [id(5), id(6), id(7)]);
-  f.allow(owner, app);
-  await expect(f.invoke(allowed, id(6), {}, app, "allowed-in-browser")).rejects.toMatchObject({
-    code: "not_found",
-  });
-  f.grant("ana-grant", [id(6), id(7)]);
   const reopened = await open(app);
   withdrawMemberApp(f.storage, { workspaceId: "w", actorUserId: "owner", publicationId: app });
   await expect(f.invoke(reopened, id(6), {}, app, "withdrawn")).rejects.toThrow();
   await expect(
     run("appLaunch", { publicationId: app, authorityRevision: 1 }),
   ).rejects.toMatchObject({ code: "not_found" });
-  // Shared again, the same version is a new publication with the same ID: the old approval doesn't carry over.
+  // Shared again, the same version is immediately ready on the phone without a duplicate approval.
   expect(f.publish()).toBe(app);
-  expect((await run("memberApps", {})).memberApps).toMatchObject([
-    { approved: false, consent: "none" },
-  ]);
-  await expect(
-    run("appLaunch", { publicationId: app, authorityRevision: 1 }),
-  ).rejects.toMatchObject(changed);
-  // Allowed again in the browser, it is already ready on the phone without a duplicate approval.
-  f.allow(owner, app);
   expect((await run("memberApps", {})).memberApps).toMatchObject([
     { approved: true, consent: "current" },
   ]);
@@ -1850,7 +1942,6 @@ it("lets every member read the sharing switch and only the Owner and Admins chan
     membersCanShare: false,
   });
   f.share(true);
-  f.allow(ben, app);
   expect(await (await call("apps", "ben")).json()).toMatchObject({
     apps: [{ kind: "workspace", publicationId: official, authorName: "Olive" }],
     nextCursor: "m",

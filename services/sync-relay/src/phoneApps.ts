@@ -13,13 +13,7 @@ import { badRequest, notFound, RelayError, relayError } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
-import {
-  memberAppPage,
-  memberAppRow,
-  MemberAppRefusal,
-  recordMemberAppConsent,
-  workspaceAppPage,
-} from "./storage/memberApps";
+import { memberAppPage, memberAppRow, workspaceAppPage } from "./storage/memberApps";
 import {
   approvePhoneApp,
   currentOwnerApp,
@@ -140,7 +134,6 @@ export function createPhoneApps(options: {
         reviewing,
       );
     } catch (error) {
-      if (error instanceof MemberAppRefusal) throw relayError("conflict", error.message);
       if (storage.unavailable.aborted) throw error;
       throw notFound();
     }
@@ -598,7 +591,7 @@ export function createPhoneApps(options: {
             .filter((file) => !hiddenFile(file.path))
             .map(({ path, byteLength }) => ({ path, byteLength })),
           approved,
-          revocable: "member" in row ? approved || row.member.consent !== "none" : false,
+          revocable: "member" in row ? approval !== null : false,
           approval:
             approved && approval && approval.authorityRevision === row.authorityRevision
               ? { approvalId: approval.approvalId, approvedAtMs: approval.approvedAtMs }
@@ -654,12 +647,12 @@ export function createPhoneApps(options: {
           throw "ownerState" in row
             ? relayError("conflict", "This app changed. Review it again.")
             : badRequest("Invalid app arguments.");
-        if ("member" in row && body.scopeDigest !== row.member.digest)
-          throw "scopeDigest" in body
-            ? relayError("conflict", "This app changed. Review it again.")
-            : badRequest("Invalid app arguments.");
-        if ("member" in row && row.member.consent !== "current")
-          end({ userId, workspaceId, publicationId: id });
+        if (
+          "member" in row &&
+          body.scopeDigest !== undefined &&
+          body.scopeDigest !== row.member.digest
+        )
+          throw relayError("conflict", "This app changed. Review it again.");
         const now = options.nowMs();
         const { approval, launchHashes } = context.tx(() => {
           if (restorable) {
@@ -667,18 +660,6 @@ export function createPhoneApps(options: {
             if (!readRestorable(userId, workspaceId, id, true))
               throw relayError("conflict", "This app changed. Review it again.");
           }
-          if ("member" in row)
-            recordMemberAppConsent(context, {
-              workspaceId,
-              viewerUserId: userId,
-              publicationId: id,
-              scopeDigest: row.member.digest,
-              scope: row.member.scope.map(({ datasetId, operationIds }) => ({
-                datasetId,
-                operationIds,
-              })),
-              nowMs: now,
-            });
           const result = approvePhoneApp(storage, {
             userId,
             workspaceId,

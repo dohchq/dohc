@@ -226,11 +226,7 @@ function Review({
       () => failed,
       async (app) => {
         if (!approved) {
-          failed = app.restorable
-            ? appWords.restoreFailed
-            : app.member
-              ? appWords.allowFailed
-              : appWords.approveFailed;
+          failed = app.restorable ? appWords.restoreFailed : appWords.approveFailed;
           await apps.approve(app);
           approved = true;
           if (here()) haptics.landed();
@@ -251,7 +247,7 @@ function Review({
     if (
       await confirm({
         title: appWords.revokeTitle(name),
-        message: review?.member ? appWords.memberRevokeBody : appWords.revokeBody,
+        message: appWords.revokeBody,
         confirm: appWords.revoke,
         destructive: true,
       })

@@ -55,13 +55,13 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
           text: "Name the app keeps in the workspace (default: the folder name).",
         },
       ],
-      notes: ["Sharing again under the same name updates the app. Members allow it again."],
+      notes: ["Sharing again under the same name updates the app in place."],
       example: ["trip-board"],
     },
     mcp: {
       tool: "dohc_share_member_app",
       description:
-        "Share a Personal app (a folder in the Personal app folder) with the members of a workspace you joined, or update the one you shared under the same slug. Members review and allow it in their browser before it runs. It can do only what both its author and each viewer can do.",
+        "Share a Personal app (a folder in the Personal app folder) with the members of a workspace you joined, or update the one you shared under the same slug. Members open it directly without a review screen. It can do only what both its author and each viewer can do, and never reaches another person's private rows.",
       levels: EVERY_MCP_LEVEL,
       hints: "change-server",
       group: "sharing-and-agents",
@@ -190,14 +190,14 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
       summary: "Turn members' app sharing on or off.",
       operands: "<on|off>",
       notes: [
-        "Only the owner and admins can change it. Off pauses the apps members shared until it is on again. Apps admins shared keep working.",
+        "Only the owner and admins can change it. Off stops members from sharing new apps; existing Member apps keep working until withdrawn.",
       ],
       example: ["on"],
     },
     mcp: {
       tool: "dohc_set_member_app_sharing",
       description:
-        "Turn on or off whether members of a workspace can share apps with each other. Only its owner and admins can change it. Off pauses the apps members shared until it is on again; apps admins shared keep working. Ask the person you work for first.",
+        "Turn on or off whether members of a workspace can share new apps. Only its owner and admins can change it. Off stops new shares from members while existing Member apps keep working until withdrawn; admins can still share apps. Ask the person you work for first.",
       levels: EVERY_MCP_LEVEL,
       hints: "change-server",
       group: "sharing-and-agents",

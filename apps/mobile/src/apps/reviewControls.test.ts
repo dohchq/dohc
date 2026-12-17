@@ -21,17 +21,17 @@ const update = (unchanged: boolean) => ({
   },
 });
 describe("an app review's controls", () => {
-  it("offers Approve and open for the owner's app and Allow and open for a Member app", () => {
+  it("offers Approve and open for both official and Member apps on phone", () => {
     expect(reviewControls(owner)).toEqual({
       open: false,
       approve: appWords.approveAndOpen,
       approving: appWords.approving,
       revoke: false,
     });
-    expect(reviewControls(member("none"))).toEqual({
+    expect(reviewControls(member("current"))).toEqual({
       open: false,
-      approve: appWords.allowAndOpen,
-      approving: appWords.allowing,
+      approve: appWords.approveAndOpen,
+      approving: appWords.approving,
       revoke: false,
     });
   });
@@ -45,22 +45,22 @@ describe("an app review's controls", () => {
     expect(reviewControls({ ...update(true), approved: true }).approving).toBeNull();
   });
 
-  it("opens an app only once it is approved", () => {
+  it("opens an app only once it is approved on the phone", () => {
     expect(reviewControls({ ...owner, approved: true, revocable: true })).toMatchObject({
       open: true,
       approve: null,
     });
     expect(reviewControls(owner).open).toBe(false);
-    expect(reviewControls(member("changed", false, true)).open).toBe(false);
+    expect(reviewControls(member("current", false, false)).open).toBe(false);
     expect(reviewControls(member("current", true, true)).open).toBe(true);
   });
 
-  it("keeps Revoke for a Member app that needs another review", () => {
+  it("offers Revoke only when a phone approval stands", () => {
     expect(reviewControls({ ...owner, approved: true, revocable: true }).revoke).toBe(true);
-    expect(reviewControls(member("changed", false, true))).toEqual({
-      open: false,
-      approve: appWords.allowAndOpen,
-      approving: appWords.allowing,
+    expect(reviewControls(member("current", true, true))).toEqual({
+      open: true,
+      approve: null,
+      approving: null,
       revoke: true,
     });
   });
@@ -68,9 +68,8 @@ describe("an app review's controls", () => {
   it("says what a review waits for", () => {
     expect(reviewStatus(owner)).toBe(appWords.approveToOpen);
     expect(reviewStatus({ ...owner, approved: true })).toBe(appWords.approvedOnPhones);
-    expect(reviewStatus(member("none"))).toBe(appWords.reviewToOpen);
-    expect(reviewStatus(member("changed"))).toBe(appWords.changedToOpen);
-    expect(reviewStatus(member("current", true))).toBe(appWords.allowedEverywhere);
+    expect(reviewStatus(member("current"))).toBe(appWords.approveToOpen);
+    expect(reviewStatus(member("current", true))).toBe(appWords.approvedOnPhones);
   });
 
   it("uses restore controls and earlier-version status for a restorable version and hides Revoke", () => {
@@ -84,9 +83,8 @@ describe("an app review's controls", () => {
     expect(reviewStatus(restorable)).toBe(appWords.earlierVersion);
   });
 
-  it("marks a Member app in the list until it's allowed, and a changed one as updated", () => {
-    expect(appState(member("none"), true)).toBe(appWords.toReview);
-    expect(appState(member("changed"), false)).toBe(appWords.update);
+  it("marks an unapproved Member app in the list until approved on phone", () => {
+    expect(appState(member("current"), true)).toBe(appWords.toReview);
     expect(appState(member("current", true), false)).toBeNull();
   });
 

@@ -3021,9 +3021,9 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
   },
   "member-apps": {
     summary:
-      "List the apps you can open in this workspace, review Member apps, and share or copy your Personal apps.",
+      "List the apps you can open in this workspace, inspect Member apps, and share or copy your Personal apps.",
     notes: [
-      "Members allow a Member app in their browser. Agents can list, review, share, and copy apps, but never allow one.",
+      "Member apps open directly within both the author's and viewer's reach, excluding other people's private rows.",
     ],
     verbs: {
       share: declaredWrite("memberAppShare", (input) => {

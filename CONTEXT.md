@@ -47,5 +47,5 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Share / Grant / Share access** | Shared workspace scope; per-recipient or per-link authority at View, Comment, or Edit (or read-only/read-write for chat). | export, publish, permission level, role |
 | **Share link / Link holder** | Credentialed URL usable without an account by a browser or MCP agent connection. | public link, web share, guest, anonymous user |
 | **Change proposal** | Bulk or file-tree changes submitted by a named Edit recipient for the owner to accept or decline. | pull request, patch, suggestion |
-| **App / Publication / Personal app / Member app** | Source-backed sandboxed web app; owner-approved bundle; local-only app; member-shared immutable app requiring viewer permission review. | site, dashboard, artifact, deploy, plugin |
+| **App / Publication / Personal app / Member app** | Source-backed sandboxed web app; owner-approved bundle; local-only app; member-shared immutable app capped to both author's and viewer's reach. | site, dashboard, artifact, deploy, plugin |
 | **Dataset / Dataset operation** | Workspace-owned transactional data domain and its approved typed operations. | app backend, private app database |

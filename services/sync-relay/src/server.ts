@@ -1757,13 +1757,8 @@ export function createSyncRelayHandler({
             if (launchId !== null) throw notFound();
             return await phoneApps.redeem(request, scope);
           }
-          // A phone launch reaches its own app's bundle and backend, never activation, the share summary or consent.
-          if (
-            route.action === "activate" ||
-            route.action === "summary" ||
-            route.action === "consent"
-          )
-            throw notFound();
+          // A phone launch reaches its own app's bundle and backend, never activation or the share summary.
+          if (route.action === "activate" || route.action === "summary") throw notFound();
           const { userId, guard } = await phoneApps.authorizeLaunch(launchId!, scope);
           limitAppEvents(route, userId);
           // The guard goes with the request: rechecked after its body, and inside each commit.
@@ -1811,19 +1806,6 @@ export function createSyncRelayHandler({
           request.signal.throwIfAborted();
         }
         limitAppEvents(route, actor.userId);
-        const person =
-          route.action === "consent" &&
-          actorRequest === request &&
-          resolveAccountSession !== undefined &&
-          (await resolveAccountSession(
-            new Request(request.url, {
-              headers: { cookie: request.headers.get("cookie")! },
-              signal: request.signal,
-            }),
-          ).then(
-            (session) => session.clientKind === "browser" && session.userId === actor.userId,
-            () => false,
-          ));
         const sessionResolver = resolvePhoneCapableAccountSession ?? resolveAccountSession;
         const desktop =
           route.action === "activate" &&
@@ -1836,7 +1818,6 @@ export function createSyncRelayHandler({
           kind: "named" as const,
           workspaceId: route.workspaceId,
           userId: actor.userId,
-          ...(person ? { person: true as const } : {}),
           ...(desktop ? { device: "desktop" as const } : {}),
         };
         const signedIn = async () => {

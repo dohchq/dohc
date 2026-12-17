@@ -34,7 +34,6 @@ import { CHAIN_STOPPED_PRESS } from "@dohc/automation-executor/automation-failed
 import type { DatasetServerPress } from "./datasetAutomations";
 import type { CollectionAutomations } from "@dohc/automation-executor/collection-automations";
 import type { RelayDatasetHost } from "./datasetHost";
-import { MemberAppRefusal } from "./storage/memberApps";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { AppBackendRoute } from "./appBackendRoutes";
 import { createAppBackendAdmission, type AppBackendAdmissionLimits } from "./appBackendAdmission";
@@ -1147,8 +1146,7 @@ export function createDatasetAppRoutes(
         : null;
     if (successor)
       return serve(request, { ...route, publicationId: successor }, auth, publishedOnly, signedIn);
-    const reviewing =
-      route.action === "summary" || route.action === "consent" || route.action === "blob";
+    const reviewing = route.action === "summary" || route.action === "blob";
     const published = host.servedPublication(auth, route.publicationId, reviewing);
     const get =
       route.action === "descriptor" || route.action === "summary" || route.action === "blob";
@@ -1157,7 +1155,7 @@ export function createDatasetAppRoutes(
       (!options.publications && !published.local) ||
       (publishedOnly && published.local) ||
       // An app with no dataset serves only its files.
-      (!published.capabilities.length && !get && route.action !== "consent")
+      (!published.capabilities.length && !get)
     )
       throw notFound();
     const { authority, workspaceId, authorityRevision, capabilities } = published;
@@ -1188,12 +1186,7 @@ export function createDatasetAppRoutes(
     if (raw !== undefined && auth.kind === "named") await auth.launch?.recheck();
     let targetCapability = published.capability;
     let targetDatasetAlias: string | undefined;
-    if (
-      !get &&
-      route.action !== "activate" &&
-      route.action !== "consent" &&
-      capabilities.length > 0
-    ) {
+    if (!get && route.action !== "activate" && capabilities.length > 0) {
       if (raw && typeof raw === "object" && !Array.isArray(raw) && Object.hasOwn(raw, "dataset")) {
         const value = (raw as Record<string, unknown>).dataset;
         if (
@@ -1264,9 +1257,7 @@ export function createDatasetAppRoutes(
           throw notFound();
         const { member } = published;
         const file =
-          (!member || member.consent === "current"
-            ? published.candidate.files.find((file) => file.sha256 === route.sha256)
-            : undefined) ??
+          published.candidate.files.find((file) => file.sha256 === route.sha256) ??
           (member
             ? published.candidate.inputs
                 .map((input) => ({ ...input, contentType: "application/octet-stream" }))
@@ -1320,14 +1311,6 @@ export function createDatasetAppRoutes(
               source: published.candidate.inputs,
             },
           };
-        }
-        if (route.action === "consent") {
-          if (!published.member || auth.kind !== "named") throw notFound();
-          if (!auth.person) throw new MemberAppRefusal("browser");
-          const body = record(raw, ["scopeDigest"]);
-          if (typeof body.scopeDigest !== "string" || !/^[0-9a-f]{64}$/.test(body.scopeDigest))
-            throw badRequest("Invalid Member app review.");
-          return host.consentMemberApp(auth, route.publicationId, body.scopeDigest);
         }
         if (route.action === "summary") {
           if (auth.kind !== "named") throw notFound();
@@ -1486,15 +1469,5 @@ export function createDatasetAppRoutes(
       if (!streamed) release();
     }
   };
-  return async (...args: Parameters<typeof serve>) => {
-    try {
-      return await serve(...args);
-    } catch (error) {
-      if (!(error instanceof MemberAppRefusal)) throw error;
-      return Response.json(
-        { code: error.code, message: error.message },
-        { status: error.status, headers },
-      );
-    }
-  };
+  return serve;
 }

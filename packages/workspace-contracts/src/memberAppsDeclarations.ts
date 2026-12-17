@@ -35,7 +35,7 @@ export const MEMBER_APPS_DECLARATIONS = {
       levels: EVERY_MCP_LEVEL,
       group: "sharing-and-agents",
       description:
-        "List the apps you can open in this workspace: official apps its owner published (kind workspace), then apps members shared (kind member). Continue with nextCursor until it is null; a page can be empty and still have a next page. url opens the app in a browser. consent says whether the person you work for allowed a Member app: none, current, or changed (allowed an earlier version). Only that person can allow a Member app, in their browser. membersCanShare, on the first page, says whether members may share apps.",
+        "List the apps you can open in this workspace: official apps its owner published (kind workspace), then apps members shared (kind member). Continue with nextCursor until it is null; a page can be empty and still have a next page. url opens the app in a browser. Member apps open directly within both the author's and viewer's reach. membersCanShare, on the first page, says whether members may share new apps.",
     },
   },
   memberAppInspect: {
@@ -61,7 +61,7 @@ export const MEMBER_APPS_DECLARATIONS = {
       levels: EVERY_MCP_LEVEL,
       group: "sharing-and-agents",
       description:
-        "Show what a Member app can do before anyone allows it: its author, each Collection with the access and actions it uses (readOnly false changes data), and its source files. dohc_read_member_app_source reads one file. dohc_fork_member_app copies the source into a Personal app.",
+        "Show what a Member app can do: its author, each Collection with the access and actions it uses (readOnly false changes data), and its source files. dohc_read_member_app_source reads one file. dohc_fork_member_app copies the source into a Personal app.",
     },
   },
   memberAppSource: {

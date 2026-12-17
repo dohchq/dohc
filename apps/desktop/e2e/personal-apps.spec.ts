@@ -307,16 +307,7 @@ test("@two-client a member builds, approves, opens, and shares a Personal app on
     });
     await browserPage.screenshot({ path: shot("app-in-browser") });
 
-    // --- Ana can share it only once the owner lets members share apps -------
-    const share = dialog.getByRole("button", { name: "Share", exact: true });
-    await share.click();
-    await expect(dialog.getByRole("heading", { name: "Share trip-board" })).toBeVisible();
-    await expect(dialog.getByTestId("app-access")).toContainText("Trips");
-    await dialog.screenshot({ path: shot("share-review-light") });
-    await share.click();
-    await expect(dialog.getByRole("alert")).toContainText(
-      "Members can't share apps in this workspace",
-    );
+    // --- Sharing defaults ON; turning it off stops new Member shares until turned back on ---
     const openWorkspaceApps = async (target: typeof page) => {
       await target.keyboard.press("ControlOrMeta+k");
       await target
@@ -325,13 +316,24 @@ test("@two-client a member builds, approves, opens, and shares a Personal app on
         .click();
       return target.getByTestId("workspace-apps");
     };
+    const share = dialog.getByRole("button", { name: "Share", exact: true });
     await openSettings(page);
     await page.getByTestId(settingsNavPin("general")).click();
     await page.getByTestId(settingsNavPin("members")).click();
     const allow = page
       .getByTestId("settings-members-app-sharing")
       .getByRole("switch", { name: "Members can share apps" });
+    await expect(allow).toHaveAttribute("aria-checked", "true");
+    await allow.click();
     await expect(allow).toHaveAttribute("aria-checked", "false");
+    await share.click();
+    await expect(dialog.getByRole("heading", { name: "Share trip-board" })).toBeVisible();
+    await expect(dialog.getByTestId("app-access")).toContainText("Trips");
+    await dialog.screenshot({ path: shot("share-review-light") });
+    await share.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "Members can't share apps in this workspace",
+    );
     await allow.click();
     await expect(allow).toHaveAttribute("aria-checked", "true");
     await page.getByRole("button", { name: "Close settings", exact: true }).click();
@@ -392,7 +394,7 @@ test("@two-client a member builds, approves, opens, and shares a Personal app on
         body: JSON.stringify({ scopeDigest: "0".repeat(64) }),
       },
     );
-    expect(consent.status).toBe(403);
+    expect(consent.status).toBe(404);
 
     // --- The owner reads its source, promotes it, and publishes it for members --
     const themed = async (name: string, target: typeof apps) => {
