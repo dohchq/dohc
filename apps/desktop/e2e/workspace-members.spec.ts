@@ -497,17 +497,24 @@ test("@two-client a member opens the workspace from Sharing and keeps a readable
     // joined copy, with Sam's session.
     await waitForCliEndpoint(memberTemp.homeDir);
     const samCli = { homeDir: memberTemp.homeDir, rootPath: await joinedRoot(memberTemp) };
+    // A refused call reads as nothing, so only a real answer can pass.
     const cli = (args: string[]) =>
       runDohcCli(samCli, args).then(
         (run) => run.stdout,
-        (error: unknown) => String(error),
+        () => "",
       );
-    await expect
-      .poll(() => cli(["--json", "history", "list", "notes/plan.md"]), { timeout: 60_000 })
-      .toContain("notes/plan.md");
+    // A path lists only that file's own changes.
+    const planChanges = async () => {
+      const listed = await cli(["--json", "history", "list", "notes/plan.md"]);
+      return listed ? (JSON.parse(listed) as { count: number }).count : 0;
+    };
+    await expect.poll(planChanges, { timeout: 60_000 }).toBeGreaterThan(0);
     await expect
       .poll(() => cli(["chat", "threads", "Launch team"]), { timeout: 60_000 })
       .toContain("Kickoff: read the plan.");
+    await expect
+      .poll(() => cli(["workspace", "search", "lighthouse"]), { timeout: 60_000 })
+      .toContain("notes/plan.md");
     for (const theme of ["light", "dark"] as const) {
       await sharedViewTheme(mine, theme);
       await mine.screenshot({ path: shot(`opened-${theme}`) });
@@ -563,12 +570,19 @@ test("@two-client a member opens the workspace from Sharing and keeps a readable
           (await relayJson(relay!.baseUrl, MEMBER.token, `/sync/${workspaceId}/members`)).status,
       )
       .not.toBe(200);
+    expect(
+      (await membersView(relay, OWNER.token, workspaceId)).people.find(
+        (person) => person.email === MEMBER.email,
+      )?.state,
+    ).toBe("removed");
 
     // The held pull hears it: the ended band, and the copy stays readable.
     await expect(band).toContainText("Your membership ended. This copy stays on this computer.", {
       timeout: 60_000,
     });
     await expect(band).toHaveAttribute("data-ended", "true");
+    // The Group's earlier messages stay in the copy too.
+    expect(await cli(["chat", "threads", "Launch team"])).toContain("Kickoff: read the plan.");
     await sharedFile(mine, "notes/plan.md").click();
     await expect(mine.getByText("The lighthouse memo.")).toBeVisible({ timeout: 30_000 });
     for (const theme of ["light", "dark"] as const) {
