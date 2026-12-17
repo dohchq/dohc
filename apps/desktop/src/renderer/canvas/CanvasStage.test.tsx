@@ -4,6 +4,7 @@ import { createRef, Profiler, useState, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { Overlay, dialogPanel } from "../Overlay";
+import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
 import { beside, fitCamera, world } from "./stageGeometry";
 import type { Placement } from "./types";
@@ -192,6 +193,38 @@ it("composes wheel inputs immediately, paints once per frame, and keeps the last
   });
   expect(camera.current).toEqual(saved);
   expect(zoomLabel.current.textContent).toBe(`${Math.round(c.zoom * 100)}%`);
+});
+
+it("tells open note menus when a pan or zoom moves the notes under them", () => {
+  vi.useFakeTimers();
+  const { stage } = setup(undefined, false);
+  const moved = vi.fn();
+  window.addEventListener(CANVAS_MOVED, moved);
+  fireEvent.wheel(stage, { deltaY: 12 });
+  act(() => {
+    vi.advanceTimersToNextFrame();
+  });
+  expect(moved).toHaveBeenCalledTimes(1);
+  fireEvent.wheel(stage, { ...press, ctrlKey: true, deltaY: -120 });
+  act(() => {
+    vi.advanceTimersToNextFrame();
+  });
+  expect(moved).toHaveBeenCalledTimes(2);
+  window.removeEventListener(CANVAS_MOVED, moved);
+});
+
+it("tells open note menus when a card moves under them, and when it settles", () => {
+  const { grip, stage } = setup();
+  const moved = vi.fn();
+  window.addEventListener(CANVAS_MOVED, moved);
+  fireEvent.pointerDown(grip, press);
+  moved.mockClear();
+  fireEvent.pointerMove(stage, next);
+  expect(moved).toHaveBeenCalled();
+  moved.mockClear();
+  fireEvent.pointerUp(stage, next);
+  expect(moved).toHaveBeenCalled();
+  window.removeEventListener(CANVAS_MOVED, moved);
 });
 
 it("brings a tabbed-to grip back within reach after panning away", () => {

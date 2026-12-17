@@ -27,6 +27,7 @@ import { widgetSize } from "./canvasPlacement";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry } from "../ui/Menu";
 import { CanvasInk, type InkProps } from "./CanvasInkLayer";
+import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import "./stage.css";
 
 export type CanvasPosition = { center: Point; zoom: number };
@@ -192,6 +193,7 @@ export function CanvasStage(props: Props) {
       const label = zoomLabel?.current;
       const percent = `${Math.round(c.zoom * 100)}%`;
       if (label && label.textContent !== percent) label.textContent = percent;
+      window.dispatchEvent(new Event(CANVAS_MOVED));
     },
     [expandedId, zoomLabel],
   );
@@ -273,15 +275,10 @@ export function CanvasStage(props: Props) {
   function applyCardStyle(id: string, bounds: Bounds | null) {
     const el = cardElements.current.get(id);
     if (!el) return;
-    if (!bounds) {
-      el.style.transform = "";
-      el.style.width = "";
-      el.style.height = "";
-      return;
-    }
-    el.style.transform = `translate(${bounds.x}px, ${bounds.y}px)`;
-    el.style.width = `${bounds.width}px`;
-    el.style.height = `${bounds.height}px`;
+    el.style.transform = bounds ? `translate(${bounds.x}px, ${bounds.y}px)` : "";
+    el.style.width = bounds ? `${bounds.width}px` : "";
+    el.style.height = bounds ? `${bounds.height}px` : "";
+    window.dispatchEvent(new Event(CANVAS_MOVED));
   }
 
   function applyPreview(g: Gesture, point: Point) {

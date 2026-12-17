@@ -31,6 +31,7 @@ import {
   type SlashCommandState,
 } from "./slashCommands";
 import { insertBlockAfter } from "./blockControls";
+import { CANVAS_MOVED } from "./floatingMenuPosition";
 
 // Same Range stubs the other picker tests use — the plugin calls
 // view.coordsAtPos, which reaches into DOM Range measurement under jsdom.
@@ -301,6 +302,21 @@ describe("SlashCommandMenu — a scroll around the caret", () => {
     tops.line = -10;
     tops.next = 12;
     act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    editor.destroy();
+  });
+
+  it("follows the caret when the canvas pans the note, and closes when it pans away", () => {
+    const { mounted, editor, onDismiss, menu } = mountMenu();
+    act(() => void editor.commands.insertContent(" /"));
+
+    mounted.caret = at(200);
+    act(() => void window.dispatchEvent(new Event(CANVAS_MOVED)));
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(menu().style.top).toBe("222px");
+
+    mounted.caret = at(-100);
+    act(() => void window.dispatchEvent(new Event(CANVAS_MOVED)));
     expect(onDismiss).toHaveBeenCalledTimes(1);
     editor.destroy();
   });
