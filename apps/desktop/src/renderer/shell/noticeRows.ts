@@ -7,7 +7,7 @@ import type { ShellError } from "./useShellError";
 // row may open, stay with the window.
 export type NoticeWindow =
   // An owned home: a local workspace or a connected one.
-  | { kind: "home"; workspace: string; folder: string; dohc: string | null }
+  | { kind: "home"; workspace: string; folder: string; dohc: string | null; stopped?: boolean }
   // A received share, in the isolated shared view.
   | { kind: "shared"; shareId: string | null }
   // No workspace open: the workspace manager, first run, or a window that
@@ -80,6 +80,9 @@ export function noticeRows(
     ...copyOf(error, facts, platform),
     atMs: error.atMs,
     canRetry: error.retry !== null,
+    ...(error.kind === "document-save" && window.kind === "home" && window.stopped
+      ? { retryBlocked: "Reopen the workspace before trying to save again." }
+      : {}),
     ...(error.retryBusy ? { retryBusy: true } : {}),
     ...(error.retryStays ? { retryStays: true } : {}),
     ...(error.action ? { actionLabel: error.action.label } : {}),

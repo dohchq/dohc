@@ -250,6 +250,35 @@ describe("document save notices", () => {
     expect(await rows(user)).toHaveLength(1);
   });
 
+  it.each(["closed", "settled"] as const)(
+    "keeps a failed note in Notices and the title bar until its save arrives after a %s retry",
+    async (outcome) => {
+      const user = userEvent.setup();
+      const retry = deferred<RetryEngineYDocSaveResult>();
+      retryEngineYDocSave.mockReturnValueOnce(retry.promise);
+      render(<Shell />);
+      emit({ ...failed(), closing: outcome === "closed" });
+      await user.click(screen.getByTestId("notice-center-toggle"));
+      const row = screen.getByRole("dialog", { name: "Notices" });
+      await user.click(within(row).getByRole("button", { name: "Try again" }));
+      expect(retryEngineYDocSave).toHaveBeenCalledOnce();
+      await user.keyboard("{Escape}");
+      expect(await rows(user)).toHaveLength(1);
+
+      await act(async () => retry.resolve(outcome));
+      expect(open).toHaveBeenCalledTimes(outcome === "closed" ? 1 : 0);
+      expect(titleBar().textContent).toBe("Could not save 1 file");
+      expect(await rows(user)).toHaveLength(1);
+
+      const sessionId = outcome === "closed" ? "reopened" : "session-1";
+      emit({ sessionId, state: { kind: "saving" } });
+      expect(await rows(user)).toHaveLength(1);
+      emit({ sessionId, state: { kind: "saved-here" } });
+      expect(titleBar().textContent).toBe("Saved on this computer");
+      expect(screen.queryByTestId("connection-notices")).toBeNull();
+    },
+  );
+
   it("files one toast and one row with Try again and the cause in Copy, keeps one row, and clears it on a save", async () => {
     const user = userEvent.setup();
     const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();

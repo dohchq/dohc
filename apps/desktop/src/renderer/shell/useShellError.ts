@@ -71,6 +71,7 @@ export interface MergeRemovalNotice {
 
 export type SettingsFileKind = "user-settings-file" | "workspace-settings-file";
 export type ShellErrorKind =
+  | "document-save"
   | "typing-checkpoint"
   | "typing-import"
   | "capture-recovery"

@@ -27,6 +27,7 @@ export interface DocumentSaveFailure {
   cause?: unknown;
   details?: ReadonlyArray<ErrorDetailField>;
   retry?: (() => void) | null;
+  retryStays?: true;
   action?: ShellError["action"];
   target?: ShellError["target"];
   onDismiss?: () => void;
@@ -241,8 +242,8 @@ export function useDocumentSaveNotices(input: {
     const fileNotice = (path: string, failed: FailedFile, cause?: unknown): void => {
       failed.reported = true;
       const reason = (failed.shown = shownReason(failed));
-      // Try again, or Save it again, removes the row. The failure of a save
-      // it starts files the row again.
+      // Report a fresh failure even if the reason is unchanged, so the
+      // retry stops showing as busy.
       const retry = (recreateFile: boolean) => () => {
         failed.reported = false;
         for (const failure of [...failed.writers.values()]) failure.retry(failure, recreateFile);
@@ -272,7 +273,7 @@ export function useDocumentSaveNotices(input: {
                   reads: true,
                 },
               }
-            : { retry: retry(false) }),
+            : { kind: "document-save", retry: retry(false), retryStays: true }),
         onDismiss: () => {
           failed.reported = false;
         },
@@ -307,7 +308,9 @@ export function useDocumentSaveNotices(input: {
     };
     const reopen = (path: string, writer: Writer, failure: WriterFailure): void => {
       if (!current() || files.get(path)?.writers.get(writer) !== failure) return;
-      forget(path, writer);
+      // A text editor hands off to its set-aside draft. A live note still
+      // owes a save, even if the window accepts the request to open it.
+      if (writer === "text") forget(path, writer);
       latest.current.open(path);
     };
     // Main settles whichever session is open for the document when Try
