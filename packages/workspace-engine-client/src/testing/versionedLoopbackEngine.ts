@@ -1761,8 +1761,14 @@ export class VersionedLoopbackEngine implements EngineTransport {
     ) {
       throw new Error("invalid-input");
     }
+    // An object renamed since the moment keeps living elsewhere; restore a copy.
+    const revivedObjectId =
+      historySource &&
+      ![...version.files.values()].some((file) => file.objectId === historySource.wire.objectId)
+        ? historySource.wire.objectId
+        : undefined;
     const objectId =
-      historySource?.wire.objectId ??
+      revivedObjectId ??
       parsed.objectId ??
       (requestId !== undefined
         ? this.generatedWriteId("object", requestId, parsed.path)

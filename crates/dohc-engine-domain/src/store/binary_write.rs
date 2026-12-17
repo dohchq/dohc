@@ -9,7 +9,7 @@ use crate::conflicts::{WriteBinaryFile, write_binary_file_with_reuse_in_tx};
 use crate::error::DomainError;
 use crate::records::{BinaryWriteResult, MomentOp, WriteBinary};
 use dohc_engine_storage::{FaultInjector, Preimage, put_binary_blob};
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 impl<'a> VersionedTextStore<'a> {
     /// Write a binary head and, for an active-version change, enqueue its
@@ -180,25 +180,33 @@ pub fn write_published_binary_in_tx(
         });
     }
 
-    // A restore to a free path brings the file back under its own object id.
-    let revived = existing_object.is_none() && history_source.is_some();
-    if revived {
+    // A restore to a free path brings the file back under its own object id,
+    // unless that object still lives at another path in this version (renamed
+    // after the moment). Then the restore writes a copy under a new id.
+    let revived_object = match (&existing_object, &history_source) {
+        (None, Some(source)) => tx
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM path_aliases WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3) AND NOT EXISTS (SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
+                params![input.workspace_id, input.version_id, source.object_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(DomainError::sql_corrupt)?
+            .then(|| source.object_id.clone()),
+        _ => None,
+    };
+    if let Some(object_id) = &revived_object {
         crate::synced_deletion::refuse_synced_deletion_revival(
             tx,
             &input.workspace_id,
             &input.version_id,
-            &history_source
-                .as_ref()
-                .expect("revived has a source")
-                .object_id,
+            object_id,
             None,
         )?;
     }
-    let object_id = match (&existing_object, &history_source) {
-        (Some(existing), _) => existing.clone(),
-        (None, Some(source)) => source.object_id.clone(),
-        (None, None) => input.object_id.clone(),
-    };
+    let revived = revived_object.is_some();
+    let object_id = existing_object
+        .or(revived_object)
+        .unwrap_or_else(|| input.object_id.clone());
     let preimage = before.as_ref().map_or(Preimage::Absent, |snapshot| {
         if snapshot.content_kind == "binary" {
             Preimage::Present(snapshot.binary_sha256.clone().unwrap_or_default())
