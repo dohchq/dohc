@@ -141,4 +141,30 @@ describe("useProtectedCopyNotices", () => {
     );
     expect(h.bridge.discardProtectedCopy).toHaveBeenCalledWith({ workspaceId: "ws-a", id: ID });
   });
+  it("says the folder can't be read when permission is lost, and takes that back once it reads", async () => {
+    let errors!: ReturnType<typeof useShellError>;
+    function Shell(props: { readError: string | null }) {
+      errors = useShellError("ws-a");
+      return useProtectedCopyNotices({
+        workspaceId: "ws-a",
+        copies: [],
+        readError: props.readError,
+        retryRead: () => undefined,
+        reportShellFailure: errors.reportShellFailure,
+        showSuccessNotice: errors.showSuccessNotice,
+        clearIdentity: errors.clearIdentity,
+      });
+    }
+    const cause =
+      "/Users/me/Notes/.dohc/local/protected-copies\nEACCES: permission denied, lstat '/Users/me/Notes/.dohc'";
+    const view = render(<Shell readError={cause} />);
+    await waitFor(() => expect(errors.shellErrors).toHaveLength(1));
+    expect(errors.shellErrors[0]).toMatchObject({
+      title: "dohc can't read this workspace's folder",
+      message:
+        "dohc does not have permission to read it. Give dohc access to the folder, then Try again.",
+    });
+    view.rerender(<Shell readError={null} />);
+    await waitFor(() => expect(errors.shellErrors).toHaveLength(0));
+  });
 });
