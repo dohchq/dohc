@@ -152,12 +152,12 @@ export function Overlay(props: {
         // An IME's Escape cancels its composition, not the dialog.
         if (isComposingKey(event)) return;
         // One Escape closes one surface: a menu, an open combobox list, a
-        // control's tooltip or an edit in place inside the dialog takes this
-        // one, and the next reaches the dialog.
+        // control's tooltip or an edit in place inside the dialog, such as a
+        // table cell's, takes this one, and the next reaches the dialog.
         if (
           event.target instanceof Element &&
           event.target.closest(
-            "[role='menu'], [role='combobox'][aria-expanded='true'], [data-tooltip-open], [data-edit-in-place]",
+            "[role='menu'], [role='combobox'][aria-expanded='true'], [data-tooltip-open], [data-edit-in-place], [data-cell-editor]",
           )
         )
           return;
