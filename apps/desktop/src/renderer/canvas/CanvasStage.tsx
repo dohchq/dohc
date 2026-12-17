@@ -507,7 +507,7 @@ export function CanvasStage(props: Props) {
           const expanded = expandedId === p.id;
           const b = draft?.id === p.id ? draft.bounds : p.bounds;
           const actions: MenuEntry[] = [];
-          if (p.source.kind === "app" && props.onPublish) {
+          if (p.source?.kind === "app" && props.onPublish) {
             const appRoot = p.source.path;
             actions.push({
               id: "publish",
@@ -516,35 +516,36 @@ export function CanvasStage(props: Props) {
               onSelect: () => props.onPublish?.(appRoot),
             });
           }
-          if (p.source.kind === "app" && props.onShowRecords)
+          if (p.source?.kind === "app" && props.onShowRecords)
             actions.push({
               id: "tables",
               label: "Connected tables",
               icon: <Table2 size={15} />,
               onSelect: () => props.onShowRecords?.(p.id),
             });
-          if (p.source.kind === "room" && props.onRoomSettings)
+          if (p.source?.kind === "room" && props.onRoomSettings)
             actions.push({
               id: "agents",
               label: "Agent settings",
               icon: <Bot size={15} />,
               onSelect: props.onRoomSettings,
             });
+          const source = p.source;
           if (!expanded)
-            actions.push(
-              {
-                id: "fit",
-                label: "Zoom to widget",
-                icon: <Scan size={15} />,
-                onSelect: () => fitWidget(p),
-              },
-              {
-                id: "reset",
-                label: "Reset size",
-                icon: <RotateCcw size={15} />,
-                onSelect: () => props.onMove(p.id, { ...p.bounds, ...widgetSize(p.source) }),
-              },
-            );
+            actions.push({
+              id: "fit",
+              label: "Zoom to widget",
+              icon: <Scan size={15} />,
+              onSelect: () => fitWidget(p),
+            });
+          // An unavailable widget has no kind to size to until its source opens again.
+          if (!expanded && source)
+            actions.push({
+              id: "reset",
+              label: "Reset size",
+              icon: <RotateCcw size={15} />,
+              onSelect: () => props.onMove(p.id, { ...p.bounds, ...widgetSize(source) }),
+            });
           if (actions.length) actions.push("separator");
           actions.push({
             id: "remove",
@@ -557,7 +558,7 @@ export function CanvasStage(props: Props) {
               key={p.id}
               className="cv-card"
               data-cv-id={p.id}
-              data-cv-kind={p.source.kind}
+              data-cv-kind={p.source?.kind ?? "unavailable"}
               aria-labelledby={`cv-title-${p.id}`}
               tabIndex={-1}
               inert={!!expandedId && !expanded}

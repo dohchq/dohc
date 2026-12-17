@@ -1,6 +1,15 @@
 import { expect, it } from "vitest";
-import { newCanvas } from "./canvasStore";
-import { placeCards } from "./canvasPlacement";
+import { CollectionTableView } from "@dohc/workspace-contracts/canvas";
+import { Layout, newCanvas } from "./canvasStore";
+import {
+  changeView,
+  placeCards,
+  placement,
+  removeCard,
+  restoreCard,
+  savedView,
+  tableView,
+} from "./canvasPlacement";
 import { viewport } from "./stageGeometry";
 
 const center = { x: 700, y: 400 };
@@ -114,4 +123,131 @@ it("keeps a room unique and lets independent views reuse records", () => {
   expect(opened.layout).toBe(layout);
   expect(opened.focus?.id).toBe(layout.cards[0]?.id);
   expect(layout.cards).toHaveLength(3);
+});
+
+const list = {
+  kind: "table" as const,
+  path: "stock/dataset.json",
+  datasetId: "stock",
+  tableId: "items",
+};
+const stock = "s".repeat(43);
+const field = "00000000-0000-4000-8000-000000000001";
+const sizeField = "00000000-0000-4000-8000-000000000002";
+function shopWithTwoTables() {
+  const { layout } = placeCards(
+    newCanvas("Shop"),
+    [
+      { source: list, reference: stock },
+      { source: { ...list, view: { kind: "board" as const, field } }, reference: stock },
+    ],
+    center,
+    size,
+  );
+  const [a, b] = layout.cards;
+  // A keeps a saved search. B was added as a Board, then switched to Table.
+  const searched = changeView(layout, a!.id, { kind: "table", search: "blue" });
+  const switched = savedView({ ...tableView(b!.id, b!.view), kind: "table" });
+  return { layout: changeView(searched, b!.id, switched) };
+}
+
+it("brings back a removed table that another table of the same list doesn't replace", () => {
+  const { layout } = shopWithTwoTables();
+  const a = layout.cards[0]!;
+  expect(a.view).toEqual({ kind: "table", search: "blue" });
+  expect(layout.cards[1]!.view).toEqual({ kind: "table" });
+  const removed = removeCard(layout, a.id);
+  expect(removed.cards.map((c) => c.id)).toEqual([layout.cards[1]!.id]);
+  const restored = restoreCard(removed, a);
+  expect(restored.cards.find((c) => c.id === a.id)).toEqual(a);
+  expect(restoreCard(restored, a)).toBe(restored);
+});
+
+it("doesn't restore a widget that is already back with the same settings", () => {
+  const room = placeCards(
+    newCanvas("Shop"),
+    [{ source: { kind: "room" }, reference: "room" }],
+    center,
+    size,
+  ).layout;
+  const first = room.cards[0]!;
+  const again = placeCards(
+    removeCard(room, first.id),
+    [{ source: { kind: "room" }, reference: "room" }],
+    center,
+    size,
+  ).layout;
+  expect(restoreCard(again, first)).toBe(again);
+
+  const table = placeCards(newCanvas("Shop"), [{ source: list, reference: stock }], center, size);
+  const card = table.layout.cards[0]!;
+  const readded = placeCards(
+    removeCard(table.layout, card.id),
+    [{ source: { ...list, view: { kind: "table" } }, reference: stock }],
+    center,
+    size,
+  ).layout;
+  expect(restoreCard(readded, card)).toBe(readded);
+});
+
+it("leaves a layout alone when the card to remove isn't there", () => {
+  const { layout } = shopWithTwoTables();
+  expect(removeCard(layout, crypto.randomUUID())).toBe(layout);
+});
+
+it("changes one card's view and keeps the others", () => {
+  const { layout } = shopWithTwoTables();
+  const [a, b] = layout.cards;
+  const view = { kind: "calendar" as const, field: sizeField };
+  const next = changeView(layout, b!.id, view);
+  expect(next.cards).toEqual([a, { ...b, view }]);
+  expect(Layout.parse(next)).toEqual(next);
+});
+
+it.each([
+  [undefined, { kind: "table" }],
+  [
+    { kind: "board" as const, field },
+    { kind: "board", field },
+  ],
+  [
+    { kind: "calendar" as const, field: sizeField },
+    { kind: "calendar", field: sizeField },
+  ],
+  [
+    {
+      kind: "table" as const,
+      search: "blue",
+      filters: [{ fieldId: field, value: "M" }],
+      sort: { fieldId: sizeField, direction: "desc" as const },
+    },
+    {
+      kind: "table",
+      search: "blue",
+      filters: [{ fieldId: field, value: "M" }],
+      sort: { fieldId: sizeField, direction: "desc" },
+    },
+  ],
+])("converts saved view %j to the table's view and back", (saved, back) => {
+  const id = crypto.randomUUID();
+  const view = tableView(id, saved);
+  expect(CollectionTableView.parse(view)).toMatchObject({ viewId: id, name: view.kind });
+  expect(savedView(view)).toEqual(back);
+});
+
+it("drops a board's field when the view becomes a table", () => {
+  const board = tableView("x", { kind: "board", field });
+  expect(board.groupBy).toBe(field);
+  expect(savedView({ ...board, kind: "table" })).toEqual({ kind: "table" });
+});
+
+it("marks a card whose source can't be opened as unavailable", () => {
+  const { layout } = shopWithTwoTables();
+  const card = layout.cards[0]!;
+  expect(placement(card, undefined).source).toBeNull();
+  expect(placement(card, list).source).toEqual({ ...list, view: card.view });
+  expect(placement(card, { kind: "app", path: "orders" }).source).toEqual({
+    kind: "app",
+    path: "orders",
+  });
 });

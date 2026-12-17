@@ -1,5 +1,79 @@
+import type { CollectionTableView } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import type { Layout, Bounds, Point, Source } from "./canvasLayout";
+import type { Layout, Bounds, CanvasView, Point, Source } from "./canvasLayout";
+
+type Card = Layout["cards"][number];
+type Shown = Pick<Card, "reference" | "view">;
+
+/** A Widget on the stage. `source` is null while its reference can't be opened. */
+export type Placement = Pick<Card, "id" | "bounds" | "z"> & { source: Source | null };
+
+export function placement(card: Card, source: Source | undefined): Placement & Card {
+  if (!source) return { ...card, source: null };
+  return { ...card, source: source.kind === "table" ? { ...source, view: card.view } : source };
+}
+
+/** The key a running App is kept under. Card ids are unique only within one canvas. */
+export const appKey = (canvas: string, cardId: string) => canvas + "/" + cardId;
+
+/**
+ * Two cards are the same Widget when they show one source in the same kind of view, grouped or
+ * dated by the same field. A missing view is a table. Saved search, filters and sort don't count.
+ */
+export const sameWidget = (a: Shown, b: Shown) =>
+  a.reference === b.reference &&
+  (a.view?.kind ?? "table") === (b.view?.kind ?? "table") &&
+  a.view?.field === b.view?.field;
+
+/** The table's view of a card's saved view settings. */
+export function tableView(viewId: string, view: CanvasView | undefined): CollectionTableView {
+  const { kind = "table", field, search = "", filters = [], sort = null } = view ?? {};
+  return {
+    viewId,
+    name: kind,
+    kind,
+    search,
+    filters,
+    sort,
+    ...(kind === "board" && { groupBy: field }),
+    ...(kind === "calendar" && { dateField: field }),
+  };
+}
+
+/** The view settings a card saves for the table's view. Defaults are left out. */
+export function savedView(view: CollectionTableView): CanvasView {
+  const field =
+    view.kind === "board" ? view.groupBy : view.kind === "calendar" ? view.dateField : undefined;
+  return {
+    kind: view.kind,
+    ...(field && { field }),
+    ...(view.search && { search: view.search }),
+    ...(view.filters.length && { filters: view.filters }),
+    ...(view.sort && { sort: view.sort }),
+  };
+}
+
+export function removeCard(layout: Layout, id: string): Layout {
+  const cards = layout.cards.filter((c) => c.id !== id);
+  return cards.length === layout.cards.length ? layout : { ...layout, cards };
+}
+
+const settings = (view: CanvasView | undefined) => JSON.stringify(tableView("", view));
+
+/**
+ * Put a removed card back, unless it is already there or the same Widget is there with the same
+ * saved search, filters and sort. Skipping for any other match would lose what this card saved.
+ */
+export function restoreCard(layout: Layout, card: Card): Layout {
+  const back = layout.cards.some(
+    (c) => c.id === card.id || (sameWidget(c, card) && settings(c.view) === settings(card.view)),
+  );
+  return back ? layout : { ...layout, cards: [...layout.cards, card] };
+}
+
+export function changeView(layout: Layout, id: string, view: CanvasView): Layout {
+  return { ...layout, cards: layout.cards.map((c) => (c.id === id ? { ...c, view } : c)) };
+}
 
 const sizes = {
   room: [434, 610],
@@ -85,11 +159,8 @@ export function placeCards(
   let z = nextZ(cards);
   for (const [i, { reference, source }] of items.entries()) {
     const view = source.kind === "table" ? source.view : undefined;
-    const present = cards.find(
-      (c) =>
-        c.reference === reference &&
-        (match === "reference" ||
-          ((c.view?.kind ?? "table") === (view?.kind ?? "table") && c.view?.field === view?.field)),
+    const present = cards.find((c) =>
+      match === "reference" ? c.reference === reference : sameWidget(c, { reference, view }),
     );
     if (present) {
       focus = present;
