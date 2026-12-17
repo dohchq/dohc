@@ -34,7 +34,6 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Moment** | Recorded file change inside a workspace version (writes, renames, deletes, restores). | version, snapshot, checkpoint |
 | **Automation / Personal step** | Collection rule (trigger, conditions, steps). Personal steps run under one person's reach. | workflow, zap, private step |
 | **Group** | Named chat space in the workspace UI (posts, chat, or both). Distinct from an editor split group. | channel, space, calling every Group a Room |
-| **Direct message** | Account-scoped one-to-one conversation between two people on one server; belongs to no workspace. | workspace DM, private channel |
 | **Posts** | Chats' feed of posts from the Groups, people, agents, and threads a person follows. | Home (for the feed), timeline, all posts |
 | **Comment** | File-attached chat started from About. Distinct from a share's discussion. | linked chat, file chat (in UI) |
 | **Agent / Agent run / Connected agent** | AI program acting for one owner; a recorded work span in History; a CLI/MCP agent dohc did not start. | bot, assistant, job, session, external agent |

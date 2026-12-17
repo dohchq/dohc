@@ -805,12 +805,29 @@ node scripts/self-host/recovery.mjs usage
 ```
 
 It reads the relay database read-only, without network access or secrets, and stops nothing.
-It reports what owners, direct messages, and file contents store, beside the database's own size.
+It reports what owners and file contents store, beside the database's own size.
 An owner's bytes are those counted toward its storage limit, the same figure the account deletion preview shows.
 
 The report names no account. Add `--top N` to list the account IDs of the N largest owners.
 Keep those IDs in your own notes, not in issues or chat.
 The command refuses a stopped relay, because a read-only mount cannot create the database's write-ahead log index.
+
+### Direct messages left on an upgraded server
+
+dohc no longer has Direct messages between two accounts. Chats with people in a workspace are unaffected.
+A server that ran an earlier release keeps what its accounts sent each other; the upgrade deletes nothing, and no one can read it through dohc.
+The rows stay in the relay database (`relay.sqlite`), in these tables:
+
+- `sync_relay_direct_conversations`, `sync_relay_direct_people`, `sync_relay_direct_messages`
+- `sync_relay_direct_attachments`, which holds the attachment bytes themselves, and `sync_relay_direct_message_attachment_receipts`
+- `sync_relay_direct_blocks`, `sync_relay_direct_revisions`, `sync_relay_direct_usage`, `sync_relay_direct_attachment_usage`, `sync_relay_direct_upload_events`
+- `sync_relay_direct_push_deliveries`, alerts that were queued and are never sent
+
+`sync_relay_migrations` keeps the rows `direct-messages-v1`, `direct-messages-v2`, and `push-direct-deliveries-v1`.
+Attachments that were uploaded but never sent stay too, until their account is deleted.
+Deleting an account still removes its own rows there, and every conversation nobody holds any more.
+A server first set up with this release has none of these tables.
+`recovery.mjs usage` no longer reports these bytes; they still count in the database's size.
 
 ## Delete a server account
 
