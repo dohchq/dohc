@@ -14,3 +14,17 @@ addEventListener(
   },
   { capture: true, passive: false },
 );
+
+// Alt or Option with a click opens a link beside the page, where Chromium would download it.
+addEventListener(
+  "click",
+  (event) => {
+    const link = event.composedPath().find((node) => node instanceof HTMLAnchorElement);
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.button) return;
+    if (!event.isTrusted || !(link instanceof HTMLAnchorElement) || !link.href) return;
+    event.preventDefault();
+    event.stopPropagation();
+    ipcRenderer.send("dohc:browser-view-link", link.href);
+  },
+  { capture: true },
+);

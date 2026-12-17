@@ -25,6 +25,22 @@ export function placement(card: Card, source: Source | undefined): Placement & C
 /** The key a running App is kept under. Card ids are unique only within one canvas. */
 export const appKey = (canvas: string, cardId: string) => canvas + "/" + cardId;
 
+// Running apps and web pages share one limit. To make room, close another canvas's least recent view, else one on
+// this canvas that isn't `inUse`.
+export function startView<View extends { key: string; canvas: string }>(
+  before: View[],
+  target: View,
+  limit: number,
+  inUse: string | null,
+): View[] {
+  if (limit <= 0 || before.some((v) => v.key === target.key)) return before;
+  if (before.length < limit) return [...before, target];
+  let victim = before.findIndex((v) => v.canvas !== target.canvas);
+  if (victim === -1 && inUse) victim = before.findIndex((v) => v.key !== inUse);
+  if (victim === -1) victim = 0;
+  return [...before.slice(0, victim), ...before.slice(victim + 1), target];
+}
+
 /**
  * Two cards are the same Widget when they show one source in the same kind of view, grouped or
  * dated by the same field. A missing view is a table. Saved search, filters and sort don't count.

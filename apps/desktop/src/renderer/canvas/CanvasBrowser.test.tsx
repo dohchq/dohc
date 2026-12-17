@@ -1,0 +1,374 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { appViewLimitError, type BrowserViewEvent } from "../../ipc/bridgeContract";
+import type { MenuEntry, MenuItem } from "../ui/Menu";
+import { CanvasBrowser } from "./CanvasBrowser";
+import type { CanvasContext } from "./types";
+import { WidgetFrame } from "./WidgetSettings";
+
+const menu = vi.hoisted(() => ({ items: [] as readonly MenuEntry[] }));
+vi.mock(import("../ui/Menu"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  Menu: ({ items }: { items: readonly MenuEntry[] }) => {
+    menu.items = items;
+    return <></>;
+  },
+}));
+
+let emit: (event: BrowserViewEvent) => void = () => {};
+const browserView = vi.fn();
+const createWorkspaceFile = vi.fn();
+beforeEach(() => {
+  localStorage.clear();
+  browserView
+    .mockReset()
+    .mockImplementation(async (request: { action: string; viewId: string }) =>
+      request.action === "open"
+        ? { kind: "opened", viewId: request.viewId, partition: "dohc-launch:token" }
+        : { kind: "done", viewId: request.viewId },
+    );
+  createWorkspaceFile.mockReset().mockImplementation(async ({ relativePath }) => ({
+    path: relativePath,
+  }));
+  vi.stubGlobal("dohcDesktop", {
+    platform: "win32",
+    browserView,
+    createWorkspaceFile,
+    onBrowserViewEvent: (listener: typeof emit) => {
+      emit = listener;
+      return () => {};
+    },
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function context(): CanvasContext {
+  return {
+    workspaceId: "home",
+    channel: { id: "shop", type: "chat" } as CanvasContext["channel"],
+    folder: "Shop",
+    files: [],
+    folders: [],
+    title: "Shop",
+    settings: null,
+    revision: 0,
+    open: vi.fn(),
+    report: vi.fn(),
+    notice: vi.fn(),
+    refresh: vi.fn(),
+    openSettings: vi.fn(),
+  };
+}
+const placement = {
+  id: "11111111-1111-4111-8111-111111111111",
+  bounds: { x: 100, y: 50, width: 700, height: 500 },
+  z: 1,
+  source: null,
+};
+type Overrides = Partial<Parameters<typeof CanvasBrowser>[0]>;
+function browser(ctx: CanvasContext, overrides: Overrides = {}) {
+  return (
+    <WidgetFrame title="Docs" actions={[]}>
+      <CanvasBrowser
+        ctx={ctx}
+        placement={placement}
+        source={{ kind: "browser", url: "https://example.com/", profile: "default" }}
+        running={false}
+        onOpen={vi.fn()}
+        onPause={vi.fn()}
+        onSaveStart={vi.fn()}
+        {...overrides}
+      />
+    </WidgetFrame>
+  );
+}
+const row = (id: string) =>
+  menu.items.find(
+    (item): item is MenuItem => typeof item === "object" && "id" in item && item.id === id,
+  );
+const viewId = () => browserView.mock.calls[0]![0].viewId as string;
+const state = (url: string, more: Partial<Extract<BrowserViewEvent, { kind: "state" }>> = {}) =>
+  emit({
+    kind: "state",
+    viewId: viewId(),
+    url,
+    title: "",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+    failed: null,
+    crashed: false,
+    profile: "default",
+    ...more,
+  });
+
+it("waits behind its address and opens nothing until someone asks", () => {
+  const onOpen = vi.fn();
+  const ctx = context();
+  render(
+    browser(ctx, {
+      onOpen,
+      source: {
+        kind: "browser",
+        url: "https://example.com/a",
+        title: "Docs",
+        profile: "incognito",
+      },
+    }),
+  );
+  expect(screen.getByText("Incognito")).toBeTruthy();
+  expect(screen.getByText("https://example.com/a")).toBeTruthy();
+  expect(browserView).not.toHaveBeenCalled();
+  expect(document.querySelector("webview")).toBeNull();
+  expect(row("start")).toBeUndefined();
+  expect(row("pause")).toBeUndefined();
+  fireEvent.click(screen.getByTestId("browser-open"));
+  expect(onOpen).toHaveBeenCalledOnce();
+});
+
+it("keeps a running page on its first address and profile, and closes it when it goes", async () => {
+  const ctx = context();
+  const view = render(browser(ctx, { running: true }));
+  await act(async () => {});
+  expect(browserView).toHaveBeenCalledWith({
+    action: "open",
+    workspaceId: "home",
+    viewId: viewId(),
+    placementId: placement.id,
+    url: "https://example.com/",
+    profile: "default",
+  });
+  const page = document.querySelector("webview")!;
+  expect(page.getAttribute("src")).toBe("about:blank");
+  expect(page.getAttribute("partition")).toBe("dohc-launch:token");
+  view.rerender(
+    browser(ctx, {
+      running: true,
+      source: { kind: "browser", url: "https://elsewhere.example/", profile: "incognito" },
+    }),
+  );
+  await act(async () => {});
+  expect(browserView).toHaveBeenCalledOnce();
+  view.unmount();
+  expect(browserView).toHaveBeenLastCalledWith({
+    action: "close",
+    workspaceId: "home",
+    viewId: viewId(),
+  });
+});
+
+it("follows the page and navigates only to an address it can open", async () => {
+  const onTitle = vi.fn();
+  render(browser(context(), { running: true, onTitle }));
+  await act(async () => {});
+  act(() =>
+    state("https://example.com/docs", { title: "Docs\nhome", canGoBack: true, loading: true }),
+  );
+  expect(onTitle).toHaveBeenLastCalledWith("Docs home");
+  const address = screen.getByRole<HTMLInputElement>("textbox", { name: "Web address" });
+  expect(address.value).toBe("https://example.com/docs");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Forward" }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(browserView).toHaveBeenLastCalledWith(expect.objectContaining({ action: "stop" }));
+
+  act(() => address.focus());
+  fireEvent.change(address, { target: { value: "javascript:alert(1)" } });
+  fireEvent.submit(address.form!);
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Use an address that starts with http:// or https://.",
+  );
+  expect(browserView).not.toHaveBeenLastCalledWith(expect.objectContaining({ action: "navigate" }));
+  fireEvent.keyDown(address, { key: "Escape" });
+  expect(address.value).toBe("https://example.com/docs");
+
+  act(() => address.focus());
+  fireEvent.change(address, { target: { value: "localhost:3000/app" } });
+  fireEvent.submit(address.form!);
+  expect(browserView).toHaveBeenLastCalledWith({
+    action: "navigate",
+    workspaceId: "home",
+    viewId: viewId(),
+    url: "http://localhost:3000/app",
+  });
+});
+
+it("opens links beside itself in its own profile, in the background when asked", async () => {
+  const ctx = context();
+  render(
+    browser(ctx, {
+      running: true,
+      source: { kind: "browser", url: "https://example.com/", profile: "incognito" },
+    }),
+  );
+  await act(async () => {});
+  act(() =>
+    emit({
+      kind: "open-link-beside",
+      viewId: viewId(),
+      url: "https://b.example/",
+      background: true,
+    }),
+  );
+  expect(ctx.open).toHaveBeenCalledWith(
+    { kind: "browser", url: "https://b.example/", profile: "incognito" },
+    { x: 820, y: 50 },
+    "background",
+  );
+  act(() =>
+    emit({
+      kind: "open-link-beside",
+      viewId: viewId(),
+      url: "https://c.example/",
+      background: false,
+    }),
+  );
+  expect(ctx.open).toHaveBeenLastCalledWith(
+    expect.objectContaining({ url: "https://c.example/" }),
+    { x: 820, y: 50 },
+    undefined,
+  );
+});
+
+it("offers to save a clean start page, and pauses on request", async () => {
+  const onSaveStart = vi.fn();
+  const onPause = vi.fn();
+  render(browser(context(), { running: true, onSaveStart, onPause }));
+  await act(async () => {});
+  act(() => state("https://example.com/"));
+  expect(row("start")).toBeUndefined();
+  act(() => state("https://example.com/next?token=1&page=2#x", { title: " Next " }));
+  act(() => row("start")!.onSelect());
+  // The canvas saves it without its sign-in details.
+  expect(onSaveStart).toHaveBeenCalledWith("https://example.com/next?token=1&page=2#x", "Next");
+  act(() => row("devtools")!.onSelect());
+  expect(browserView).toHaveBeenLastCalledWith(
+    expect.objectContaining({ action: "toggleDevTools" }),
+  );
+  act(() => row("pause")!.onSelect());
+  expect(onPause).toHaveBeenCalledOnce();
+});
+
+it("says why a page could not open, keeping the window's limit", async () => {
+  browserView.mockRejectedValueOnce(new Error(appViewLimitError(8, 8)));
+  render(browser(context(), { running: true }));
+  await act(async () => {});
+  expect(screen.getByRole("alert").textContent).toContain(
+    "This window can keep 8 open apps or web pages (8 open).",
+  );
+  expect(document.querySelector("webview")).toBeNull();
+});
+
+it("relaunches a crashed page at the address it had reached", async () => {
+  render(browser(context(), { running: true }));
+  await act(async () => {});
+  act(() => state("https://example.com/deep", { crashed: true }));
+  // The toolbar and the banner both relaunch it.
+  fireEvent.click(screen.getAllByRole("button", { name: "Reload" })[0]!);
+  await act(async () => {});
+  expect(browserView).toHaveBeenLastCalledWith(
+    expect.objectContaining({ action: "open", url: "https://example.com/deep" }),
+  );
+});
+
+it("opens once at the full first address and shows no title made from it", async () => {
+  const onTitle = vi.fn();
+  const takeLaunch = vi.fn(() => "http://127.0.0.1:1234/untitled?token=secret#private");
+  const onSaveStart = vi.fn();
+  const view = render(
+    browser(context(), {
+      running: true,
+      onTitle,
+      takeLaunch,
+      onSaveStart,
+      source: { kind: "browser", url: "http://127.0.0.1:1234/untitled", profile: "incognito" },
+    }),
+  );
+  await act(async () => {});
+  expect(takeLaunch).toHaveBeenCalledOnce();
+  expect(browserView).toHaveBeenCalledWith(
+    expect.objectContaining({
+      action: "open",
+      url: "http://127.0.0.1:1234/untitled?token=secret#private",
+    }),
+  );
+  // Before the page commits, the address is still about:blank.
+  act(() => state("about:blank"));
+  expect(onTitle).toHaveBeenLastCalledWith("127.0.0.1:1234");
+  act(() =>
+    state("http://127.0.0.1:1234/untitled?token=secret#private", {
+      title: "127.0.0.1:1234/untitled?token=secret#private",
+    }),
+  );
+  expect(onTitle).toHaveBeenLastCalledWith("127.0.0.1:1234");
+  // Its address is already the saved start page.
+  expect(row("start")).toBeUndefined();
+  act(() =>
+    state("http://127.0.0.1:1234/next?sig=abcd", { title: "127.0.0.1:1234/next?sig=abcd" }),
+  );
+  act(() => row("start")!.onSelect());
+  expect(onSaveStart).toHaveBeenCalledWith("http://127.0.0.1:1234/next?sig=abcd", "");
+  view.unmount();
+  expect(onTitle).toHaveBeenLastCalledWith("");
+});
+
+it("can be paused and opened elsewhere when its page could not open or stopped working", async () => {
+  const onPause = vi.fn();
+  browserView.mockRejectedValueOnce(new Error("gone"));
+  render(browser(context(), { running: true, onPause }));
+  await act(async () => {});
+  expect(screen.getByRole("alert").textContent).toContain("dohc could not open this page.");
+  expect(row("devtools")).toBeUndefined();
+  act(() => row("pause")!.onSelect());
+  expect(onPause).toHaveBeenCalledOnce();
+  // A typed address opens a new page rather than steering the one that failed.
+  const address = screen.getByRole<HTMLInputElement>("textbox", { name: "Web address" });
+  act(() => address.focus());
+  fireEvent.change(address, { target: { value: "example.org/next" } });
+  fireEvent.submit(address.form!);
+  await act(async () => {});
+  expect(browserView).toHaveBeenLastCalledWith(
+    expect.objectContaining({ action: "open", url: "https://example.org/next" }),
+  );
+  expect(browserView).not.toHaveBeenCalledWith(expect.objectContaining({ action: "navigate" }));
+
+  act(() => state("https://example.org/next", { crashed: true }));
+  act(() =>
+    emit({
+      kind: "shortcut",
+      viewId: viewId(),
+      key: "F5",
+      code: "F5",
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      metaKey: false,
+    }),
+  );
+  await act(async () => {});
+  expect(browserView).toHaveBeenLastCalledWith(
+    expect.objectContaining({ action: "open", url: "https://example.org/next" }),
+  );
+  expect(browserView).not.toHaveBeenCalledWith(expect.objectContaining({ action: "reload" }));
+});
+
+it("says a page could not navigate, and keeps an IME's Escape for the IME", async () => {
+  const ctx = context();
+  render(browser(ctx, { running: true }));
+  await act(async () => {});
+  act(() => state("https://example.com/", { canGoBack: true }));
+  browserView.mockRejectedValueOnce(new Error("gone"));
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  await act(async () => {});
+  expect(ctx.report).toHaveBeenCalledWith("dohc could not navigate this page.", expect.any(Error));
+  const address = screen.getByRole<HTMLInputElement>("textbox", { name: "Web address" });
+  act(() => address.focus());
+  fireEvent.change(address, { target: { value: "example.org" } });
+  fireEvent.keyDown(address, { key: "Escape", isComposing: true });
+  expect(address.value).toBe("example.org");
+  expect(document.activeElement).toBe(address);
+});

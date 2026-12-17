@@ -12,13 +12,22 @@ vi.mock("electron", async () => {
     }),
     screen: { getCursorScreenPoint: () => ({ x: 300, y: 180 }) },
     BrowserWindow: { fromWebContents: vi.fn() },
+    Menu: { buildFromTemplate: vi.fn(() => ({ popup: vi.fn() })) },
+    clipboard: { writeText: vi.fn() },
     session: {
       defaultSession: { setUserAgent: vi.fn() },
       fromPartition: vi.fn(),
     },
   };
 });
-import { app, BrowserWindow, session, type IpcMainInvokeEvent, type WebContents } from "electron";
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  session,
+  type IpcMainInvokeEvent,
+  type WebContents,
+} from "electron";
 import {
   appViewLimitError,
   BrowserViewRequest,
@@ -27,7 +36,9 @@ import {
 import { CHANNELS } from "../ipc/channels";
 import {
   BROWSER_DEFAULT_PARTITION,
+  BROWSER_LINK_CHANNEL,
   BROWSER_WHEEL_CHANNEL,
+  browserContextMenuTemplate,
   browserPermissionAllowed,
   browserViewNavigable,
   chromeUserAgent,
@@ -886,4 +897,121 @@ it("closes a window's views when its page reloads, its workspace closes or its l
     f.mount((await f.open("four").catch(() => ({ partition: "dohc-launch:x" }))).partition).event
       .preventDefault,
   ).toHaveBeenCalledOnce();
+});
+
+it("builds a page's right-click menu from what Chromium reported, and edits a field as it allows", () => {
+  const actions = {
+    link: vi.fn(),
+    edit: vi.fn(),
+    history: vi.fn(),
+    inspect: vi.fn(),
+  };
+  const flags = {
+    canUndo: false,
+    canRedo: false,
+    canCut: false,
+    canCopy: true,
+    canPaste: false,
+    canDelete: false,
+    canSelectAll: true,
+    canEditRichly: false,
+  };
+  const menu = (params: Partial<Parameters<typeof browserContextMenuTemplate>[0]>) =>
+    browserContextMenuTemplate(
+      {
+        linkURL: "",
+        selectionText: "",
+        isEditable: false,
+        editFlags: flags,
+        ...params,
+      },
+      { canGoBack: true, canGoForward: false },
+      actions,
+    );
+  const labels = (items: ReturnType<typeof menu>) => items.map((i) => i.label ?? "—");
+  const click = (items: ReturnType<typeof menu>, label: string) =>
+    (items.find((i) => i.label === label)!.click as () => void)();
+
+  const page = menu({
+    linkURL: "https://example.com/next",
+    selectionText: `  ${"a".repeat(9000)} `,
+  });
+  expect(labels(page)).toEqual([
+    "Open link beside",
+    "Open link in external browser",
+    "Copy link address",
+    "—",
+    "Copy",
+    "—",
+    "Back",
+    "Forward",
+    "Reload",
+    "—",
+    "Inspect element",
+  ]);
+  expect(page.find((i) => i.label === "Forward")!.enabled).toBe(false);
+  click(page, "Open link beside");
+  expect(actions.link).toHaveBeenCalledWith("beside", "https://example.com/next");
+
+  // A link the canvas browser won't open is left out.
+  const field = menu({
+    linkURL: "javascript:alert(1)",
+    selectionText: "hunter2",
+    isEditable: true,
+  });
+  expect(labels(field).slice(0, 4)).toEqual(["Cut", "Copy", "Paste", "Select All"]);
+  expect(field.find((i) => i.label === "Paste")!.enabled).toBe(false);
+  click(field, "Inspect element");
+  expect(actions.inspect).toHaveBeenCalledOnce();
+});
+
+it("opens a pressed Alt or Option click's link beside the page, and only a web address", async () => {
+  const f = fixture();
+  const { guest } = f.mount((await f.open()).partition);
+  const link = (url: unknown) => guest!.ipc.emit(BROWSER_LINK_CHANNEL, {}, url);
+  // Without a press, a page's own script can't open anything.
+  link("https://example.com/unpressed");
+  press(guest!);
+  link("javascript:alert(1)");
+  press(guest!);
+  link(42);
+  press(guest!);
+  link("https://user:pass@example.com/");
+  press(guest!);
+  link("https://example.com/next");
+  link("https://example.com/again");
+  expect(sent(f.owner).filter((event) => event.kind === "open-link-beside")).toEqual([
+    { kind: "open-link-beside", viewId: "one", url: "https://example.com/next", background: false },
+  ]);
+});
+
+it("leaves a closed page alone when its right-click menu outlasts it", async () => {
+  const f = fixture();
+  const { guest } = f.mount((await f.open()).partition);
+  const build = vi.mocked(Menu.buildFromTemplate);
+  build.mockClear();
+  guest!.emit(
+    "context-menu",
+    {},
+    {
+      x: 1,
+      y: 2,
+      linkURL: "",
+      selectionText: "",
+      isEditable: true,
+      formControlType: "input-text",
+      editFlags: { canCut: true, canCopy: true, canPaste: true, canSelectAll: true },
+    },
+  );
+  const template = build.mock.calls[0]![0] as Electron.MenuItemConstructorOptions[];
+  const click = (label: string) => (template.find((i) => i.label === label)!.click as () => void)();
+  const paste = vi.fn();
+  const inspectElement = vi.fn();
+  Object.assign(guest!, { paste, inspectElement });
+  await f.call({ action: "close", workspaceId: "w", viewId: "one" });
+  for (const label of ["Paste", "Back", "Reload", "Inspect element"]) click(label);
+  expect(paste).not.toHaveBeenCalled();
+  expect(guest!.navigationHistory.goBack).not.toHaveBeenCalled();
+  expect(guest!.reload).not.toHaveBeenCalled();
+  expect(inspectElement).not.toHaveBeenCalled();
 });

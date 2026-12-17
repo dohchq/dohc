@@ -98,6 +98,8 @@ import {
 } from "../collections/recordFieldWrites";
 import { useCanvasListChanges } from "./canvasListChanges";
 import { CanvasLive } from "./CanvasLive";
+import { CanvasBrowser } from "./CanvasBrowser";
+import { cleanStartPageUrl } from "./browserUrl";
 import { CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
@@ -140,6 +142,7 @@ import {
   placement,
   removeCard,
   restoreCard,
+  startView,
 } from "./canvasPlacement";
 import { beside, viewport, world } from "./stageGeometry";
 import { takeTypeAhead, type TypeAheadHold } from "./typeAhead";
@@ -197,7 +200,7 @@ const CameraState = z.object({
   center: z.object({ x: z.number(), y: z.number() }),
   zoom: z.number().min(0.1).max(3),
 });
-type View = { key: string; canvas: string; title: string };
+type View = { key: string; canvas: string; title: string; kind: "app" | "browser" };
 const widgetCount = ({ cards }: Layout) =>
   cards.length === 1 ? "1 widget" : cards.length + " widgets";
 const toggle = (ids: string[], id: string) =>
@@ -229,6 +232,7 @@ function starterLayout(records: CanvasRecord[], source?: Layout) {
     area,
   ).layout;
 }
+const LIMIT = "A canvas browser keeps http and https addresses up to 2048 characters.";
 function Panel({
   title,
   close,
@@ -496,6 +500,8 @@ function Desk({
     () => readLocal(localKey, Preferences) ?? { pinned: [], settled: [] },
   );
   const [running, setRunning] = useState<View[]>([]);
+  // Unsaved work lives in apps. A web page closes with its widget without holding the layout.
+  const runningApps = useMemo(() => running.filter((v) => v.kind === "app"), [running]);
   const {
     records: allRecords,
     setDeleted,
@@ -513,7 +519,7 @@ function Desk({
     initial.records,
     report,
     initial.unavailable,
-    running,
+    runningApps,
     clearReport,
   );
   const records = useMemo(() => allRecords.filter((r) => !r.layout.deleted), [allRecords]);
@@ -607,6 +613,8 @@ function Desk({
     if (expanded && !current?.layout.cards.some((c) => c.id === expanded)) setExpanded(null);
   }, [current, active, expanded]);
   const [names, setNames] = useState<Record<string, string>>({});
+  // A card saves a web address without sign-in details. Its page first opens at the full one, kept only here.
+  const launches = useRef(new Map<string, string>());
   const namesFor = useRef(new Map<string, (title: string) => void>());
   // Per-canvas actions keep one identity so memoized widgets skip unrelated desk renders.
   const actionsFor = useRef(new Map<string, { latest: CanvasActions; stable: CanvasActions }>());
@@ -719,12 +727,21 @@ function Desk({
         const source = lookup.value?.get(c.reference);
         const canvas = layout.id;
         return source?.kind === "app"
-          ? [{ canvas, key: appKey(canvas, c.id), title: sourceName(source) }]
+          ? [{ canvas, key: appKey(canvas, c.id), title: sourceName(source), kind: "app" as const }]
           : [];
       }),
     );
+    // A web page opens only when someone asks, and stays open while its widget is on a canvas here.
+    const browsers = new Set(
+      visited.flatMap(({ layout }) =>
+        layout.cards.filter(isBrowserCard).map((c) => appKey(layout.id, c.id)),
+      ),
+    );
+    for (const key of launches.current.keys()) if (!browsers.has(key)) launches.current.delete(key);
     setRunning((before) => {
-      const keep = before.filter((v) => apps.some((a) => a.key === v.key));
+      const keep = before.filter((v) =>
+        v.kind === "browser" ? browsers.has(v.key) : apps.some((a) => a.key === v.key),
+      );
       // Keep running apps in recency order (LRU first, active canvas last) without evicting on switch.
       const background = keep.filter((v) => v.canvas !== id);
       const foreground = keep.filter((v) => v.canvas === id);
@@ -739,6 +756,10 @@ function Desk({
         : next;
     });
   }, [lookup.value, records, id, limit]);
+  function startRunning(target: View) {
+    const inUse = active && target.canvas === id ? appKey(target.canvas, active) : null;
+    setRunning((before) => startView(before, target, limit, inUse));
+  }
   // A widget's file rereads once the lookup says where the file is now, so a
   // widget whose file moved shows Unavailable without a read error first. The
   // held paths outlive the effect, which restarts when the widgets change.
@@ -1184,7 +1205,7 @@ function Desk({
     const open = async (
       input: Source | Source[],
       at?: Point,
-      intent?: "reference" | "edit",
+      intent?: "reference" | "edit" | "background",
       hold?: TypeAheadHold,
     ) => {
       // A new note that ends up with no editor to wait for lets go of typing.
@@ -1197,10 +1218,17 @@ function Desk({
     const place = async (
       input: Source | Source[],
       at: Point | undefined,
-      intent: "reference" | "edit" | undefined,
+      intent: "reference" | "edit" | "background" | undefined,
       hold: TypeAheadHold | undefined,
     ) => {
-      const pending = Array.isArray(input) ? input : [input];
+      const fullUrls: string[] = [];
+      const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
+        if (source.kind !== "browser") return [source];
+        const url = cleanStartPageUrl(source.url);
+        if (!url) report(`dohc can’t place this web address. ${LIMIT}`);
+        else fullUrls.push(source.url);
+        return url ? [{ ...source, url }] : [];
+      });
       const camera = cameraFor(canvas);
       const area = viewport({ width: window.innerWidth, height: window.innerHeight });
       const center =
@@ -1238,13 +1266,20 @@ function Desk({
           items.push({ source, reference: result.value });
         }
       }
-      edit(canvas, (now) => {
+      const pages: View[] = [];
+      const placedAll = edit(canvas, (now) => {
         const match = intent === "reference" ? intent : "view";
         const placed = placeCards(now, items, center, size, at, match);
-        for (const added of placed.layout.cards.slice(now.cards.length))
+        for (const added of placed.layout.cards.slice(now.cards.length)) {
           placedHere.current.add(added.id);
+          if (isBrowserCard(added)) {
+            const key = appKey(canvas, added.id);
+            const title = sourceName(browserCardSource(added));
+            pages.push({ key, canvas, title, kind: "browser" });
+          }
+        }
         const focus = placed.focus;
-        if (focus && selected.current === canvas) {
+        if (focus && selected.current === canvas && intent !== "background") {
           // A newer note took over, and its editor takes focus.
           if (!hold?.replaced) setActive(focus.id);
           if (intent === "edit" && placed.layout !== now && !hold?.replaced) {
@@ -1276,11 +1311,16 @@ function Desk({
             x + width > center.x + size.width / 2 ||
             y < center.y - size.height / 2 ||
             y + height > center.y + size.height / 2;
-          if (clipped && (existing || (!at && items.length === 1)))
-            stage.current?.centerOn(focus.bounds);
+          if (clipped && (existing || items.length === 1)) stage.current?.centerOn(focus.bounds);
         }
         return placed.layout;
       });
+      // A web page someone just placed opens right away.
+      if (placedAll && limit > 0)
+        pages.forEach((page, i) => {
+          launches.current.set(page.key, fullUrls[i]!);
+          startRunning(page);
+        });
     };
     const latest: CanvasActions = {
       open,
@@ -1785,7 +1825,9 @@ function Desk({
                 const name =
                   source.kind === "file"
                     ? fileDisplayName(source.path)
-                    : (names[keyOf(p)] ?? sourceName(source));
+                    : ((source.kind !== "browser" || running.some((v) => v.key === keyOf(p))) &&
+                        names[keyOf(p)]) ||
+                      sourceName(source);
                 return (
                   <span className="cv-heading">
                     {source.kind === "file" ? (
@@ -1836,25 +1878,9 @@ function Desk({
                       <p>App paused</p>
                       <button
                         className="cv-btn"
-                        onClick={() => {
-                          const target = { key, canvas, title: sourceName(source) };
-                          setRunning((before) => {
-                            if (limit <= 0) return before;
-                            if (before.some((v) => v.key === target.key)) return before;
-                            if (before.length < limit) return [...before, target];
-                            const activeAppKey = active ? appKey(canvas, active) : null;
-                            let victimIndex = before.findIndex((v) => v.canvas !== canvas);
-                            if (victimIndex === -1 && activeAppKey) {
-                              victimIndex = before.findIndex((v) => v.key !== activeAppKey);
-                            }
-                            if (victimIndex === -1) victimIndex = 0;
-                            return [
-                              ...before.slice(0, victimIndex),
-                              ...before.slice(victimIndex + 1),
-                              target,
-                            ];
-                          });
-                        }}
+                        onClick={() =>
+                          startRunning({ key, canvas, title: sourceName(source), kind: "app" })
+                        }
                       >
                         Open
                       </button>
@@ -1898,17 +1924,43 @@ function Desk({
                     </div>
                   );
                 }
-                // A saved browser shows its address until the live page can open here.
-                if (source.kind === "browser")
-                  return (
-                    <div className="cv-empty">
-                      <Globe />
-                      <p className="select-text break-all">{source.url}</p>
-                    </div>
-                  );
                 if (!namesFor.current.has(key))
                   namesFor.current.set(key, (title) =>
                     setNames((old) => (old[key] === title ? old : { ...old, [key]: title })),
+                  );
+                if (source.kind === "browser")
+                  return (
+                    <CanvasBrowser
+                      ctx={contextForCard}
+                      placement={p}
+                      source={source}
+                      running={running.some((v) => v.key === key)}
+                      onOpen={() =>
+                        startRunning({ key, canvas, title: sourceName(source), kind: "browser" })
+                      }
+                      onPause={() => setRunning((all) => all.filter((v) => v.key !== key))}
+                      onSaveStart={(raw, title) => {
+                        const url = cleanStartPageUrl(raw);
+                        const start = (c: Card) =>
+                          url && c.id === p.id && isBrowserCard(c)
+                            ? { ...c, browser: { ...c.browser, url, title: title || undefined } }
+                            : c;
+                        if (url && edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) })))
+                          notice("Start page updated.");
+                        else
+                          report(
+                            url
+                              ? "Couldn’t update the start page."
+                              : `dohc can’t save this start page. ${LIMIT}`,
+                          );
+                      }}
+                      onTitle={namesFor.current.get(key)}
+                      takeLaunch={() => {
+                        const full = launches.current.get(key);
+                        launches.current.delete(key);
+                        return full;
+                      }}
+                    />
                   );
                 return (
                   <CanvasLive
@@ -2509,8 +2561,8 @@ function Desk({
               )}
               {running.some((v) => v.canvas === id) && (
                 <p>
-                  Save unfinished forms before changing layouts. Apps removed from the canvas will
-                  close.
+                  Save unfinished forms before changing layouts. Apps and web pages removed from the
+                  canvas will close.
                 </p>
               )}
               <footer>

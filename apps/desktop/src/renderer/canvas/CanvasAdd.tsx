@@ -11,6 +11,7 @@ import {
   Files,
   Folder,
   FolderPlus,
+  Globe,
   HardDrive,
   PanelsTopLeft,
   Plus,
@@ -35,6 +36,7 @@ import { basenameOf, dirnameOf } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
+import { normalizeBrowserUrl } from "./browserUrl";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { importCanvasFiles } from "./canvasImport";
@@ -56,7 +58,65 @@ const sections = [
   { name: "Table", icon: Table2 },
   { name: "Board", icon: SquareKanban },
   { name: "Calendar", icon: CalendarDays },
+  { name: "Browser", icon: Globe },
 ] as const;
+const profiles = [
+  ["default", "Default", "Signed in, saved on this device"],
+  ["incognito", "Incognito", "Clears when closed"],
+] as const;
+
+function NewBrowser({ ctx, close }: { ctx: CanvasContext; close: () => void }) {
+  const [address, setAddress] = useState("");
+  const [profile, setProfile] = useState<(typeof profiles)[number][0]>("default");
+  const [error, setError] = useState("");
+  return (
+    <form
+      className="cv-list-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const result = normalizeBrowserUrl(address);
+        if (!result.ok) return setError(result.error);
+        ctx.open({ kind: "browser", url: result.url, profile });
+        close();
+      }}
+    >
+      <label>
+        Web address
+        <input
+          autoFocus
+          placeholder="https://example.com or localhost:3000"
+          value={address}
+          onChange={(event) => {
+            setAddress(event.target.value);
+            setError("");
+          }}
+        />
+      </label>
+      {error && <p role="alert">{error}</p>}
+      <fieldset className="cv-browser-profiles">
+        <legend>Profile</legend>
+        {profiles.map(([value, label, detail]) => (
+          <label key={value}>
+            <input
+              type="radio"
+              name="browser-profile"
+              checked={profile === value}
+              onChange={() => setProfile(value)}
+            />
+            {label}
+            <small>{detail}</small>
+          </label>
+        ))}
+      </fieldset>
+      <footer>
+        <small>Opens on {ctx.title}</small>
+        <button type="submit" disabled={!address.trim()}>
+          Open
+        </button>
+      </footer>
+    </form>
+  );
+}
 
 type Section = (typeof sections)[number]["name"] | "Library";
 type PickerProps = {
@@ -625,6 +685,10 @@ export function CanvasAdd({
             onKept={tables.retry}
             done={close}
           />
+        </div>
+      ) : section === "Browser" ? (
+        <div className="cv-add-body">
+          <NewBrowser ctx={ctx} close={close} />
         </div>
       ) : (
         <>
