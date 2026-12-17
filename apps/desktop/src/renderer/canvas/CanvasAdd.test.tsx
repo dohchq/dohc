@@ -298,6 +298,23 @@ it("offers the live app and addressed tables, hiding shared apps and unavailable
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("places an existing note before offering a new Markdown file in search", async () => {
+  const ctx = context();
+  const path = "Shop/Market notes.md";
+  ctx.files = [{ path, kind: "file" }];
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "note" } });
+  expect(screen.getByText("Markdown")).toBeTruthy();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path });
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
 it("uses the current search to place an app by keyboard", async () => {
   const { ctx } = picker();
   await screen.findByText("Place order");
