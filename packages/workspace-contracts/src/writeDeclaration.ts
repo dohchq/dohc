@@ -82,7 +82,7 @@ export interface WriteDeclaration {
     // Each rule is required and comes from its list above.
     readonly admission: SocketAdmission;
     // How long the CLI and MCP wait for the desktop's answer, in milliseconds,
-    // when not their own default (CLI 30 s, MCP none). "until-answered" means
+    // when not their default (responseWaitMs in the CLI client). "until-answered" means
     // the desktop bounds its own server calls, so neither door stops waiting.
     readonly wait?: number | "until-answered";
   };

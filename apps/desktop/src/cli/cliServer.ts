@@ -1503,7 +1503,7 @@ function chatsHost(context: CliWorkspaceContext, options: CliServerOptions): Cha
   };
 }
 
-// The CLI client gives up after its DEFAULT_RESPONSE_TIMEOUT_MS; cliServer.test.ts
+// The CLI client gives up after its 30 s responseWaitMs; cliServer.test.ts
 // keeps this budget below it. An unbounded await of the sync pass (up to
 // SHARED_CHANNEL_SYNC_PASS_ROWS rows, each up to its own relay timeout) can
 // outlast that timeout and kill the read entirely, which is worse than the

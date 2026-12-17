@@ -26,20 +26,31 @@ vi.mock("node:net", () => ({
 }));
 
 it.each([
-  { argv: ["chat", "groups"], timeoutMs: 30_000, stderr: "dohc: desktop app did not respond\n" },
+  {
+    argv: ["chat", "groups"],
+    timeoutMs: 30_000,
+    stderr:
+      "dohc: desktop app did not respond within 30 seconds. If you asked for a change, check whether it happened before you try again.\n",
+  },
   // A paced refresh waits for the next roster check, up to a minute away.
-  { argv: ["access", "refresh"], timeoutMs: 90_000, stderr: "dohc: desktop app did not respond\n" },
+  {
+    argv: ["access", "refresh"],
+    timeoutMs: 90_000,
+    stderr:
+      "dohc: desktop app did not respond within 90 seconds. If you asked for a change, check whether it happened before you try again.\n",
+  },
   {
     argv: ["history", "undo", "dohc-operation:11111111-1111-4111-8111-111111111111"],
     timeoutMs: 90_000,
-    stderr: "dohc: Undo may still be finishing. Run the same command again to get its result.\n",
+    stderr:
+      "dohc: desktop app did not respond within 90 seconds. Undo may still be finishing. Run the same command again to get its result.\n",
   },
   // The windows may take 30 s to save before the change runs.
   {
     argv: ["version", "switch", "Draft"],
     timeoutMs: 90_000,
     stderr:
-      "dohc: The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again.\n",
+      "dohc: desktop app did not respond within 90 seconds. The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again.\n",
   },
 ])(
   "reports a socket deadline accurately ($argv.0 $argv.1)",
