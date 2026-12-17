@@ -186,8 +186,14 @@ function position(
   const candidates = offsets.map(candidate);
   const clear = candidates.filter(clearOfRoom);
   if (!clear.length && room) {
-    const beside = candidate(room.x + room.width + 20);
-    if (clearOfRoom(beside)) clear.push(beside);
+    const right = room.x + room.width + 20;
+    const leftSide = room.x - width - 20;
+    const visible = (x: number) =>
+      Math.max(
+        0,
+        Math.min(x + width, center.x + size.width / 2) - Math.max(x, center.x - size.width / 2),
+      );
+    clear.push(candidate(visible(leftSide) > visible(right) ? leftSide : right));
   }
   return (clear.length ? clear : candidates).reduce((best, b) => (b.y < best.y ? b : best));
 }

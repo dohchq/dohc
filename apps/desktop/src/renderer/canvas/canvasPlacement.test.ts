@@ -145,6 +145,29 @@ it("keeps a multi-file import clear of the Room's body", () => {
   }
 });
 
+it("picks the visible side of a wide Room so a multi-file import stays on screen", () => {
+  const room = {
+    id: crypto.randomUUID(),
+    reference: "room",
+    bounds: { x: -217, y: -305, width: 920, height: 610 },
+    z: 1,
+  };
+  const before = Layout.parse({ ...newCanvas("Notes"), cards: [room] });
+  const batch = ["one.pdf", "two.pdf"].map((path, i) => ({
+    source: { kind: "file" as const, path },
+    reference: String(i + 1).repeat(43),
+  }));
+  const area = viewport({ width: 1440, height: 880 });
+  const { layout } = placeCards(before, batch, { x: 0, y: 0 }, area);
+  const viewLeft = -area.width / 2;
+  const viewRight = area.width / 2;
+  for (const card of layout.cards.slice(1)) {
+    const b = card.bounds;
+    expect(b.x + b.width).toBeLessThanOrEqual(room.bounds.x);
+    expect(Math.min(b.x + b.width, viewRight) - Math.max(b.x, viewLeft)).toBeGreaterThan(0);
+  }
+});
+
 it("keeps widgets in a panned viewport instead of pulling them back beside a distant Room", () => {
   const room = {
     id: crypto.randomUUID(),
