@@ -9664,11 +9664,6 @@ mod workspace_origins_tests {
 }
 
 #[cfg(test)]
-mod push_budget_tests {
-    use super::*;
-}
-
-#[cfg(test)]
 mod pull_page_validation_tests {
     use super::{PullResponse, ReplicationEnvelope, validate_pull_page};
     use crate::RelayError;
@@ -9910,9 +9905,4 @@ mod conflict_resolve_blob_ref_tests {
         ]);
         assert_eq!(refs, expected);
     }
-}
-
-#[cfg(test)]
-mod refusal_tests {
-    use super::*;
 }

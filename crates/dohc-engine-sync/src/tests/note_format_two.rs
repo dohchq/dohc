@@ -356,14 +356,6 @@ fn read_at(store: &mut EngineStore, path: &str) -> Option<String> {
         .map(|snapshot| snapshot.text)
 }
 
-struct OpenNote(&'static str);
-
-impl LeaseProbe for OpenNote {
-    fn is_live(&self, key: &DocKey) -> bool {
-        key.object_id == self.0
-    }
-}
-
 fn relay(ops: Vec<ReplicationEnvelope>) -> RelaySyncClient<FakeRelay> {
     let next_cursor = i64::try_from(ops.len()).unwrap();
     RelaySyncClient::new(FakeRelay {

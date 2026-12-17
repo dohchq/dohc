@@ -299,12 +299,6 @@ impl Fixture {
                 .is_none()
         );
     }
-
-    fn pending(&self) -> Vec<obligations::Obligation> {
-        self.store
-            .read_with(|conn| obligations::pending_in(conn, "ws"))
-            .unwrap()
-    }
 }
 
 #[test]

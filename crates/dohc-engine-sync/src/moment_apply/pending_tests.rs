@@ -1,6 +1,3 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use dohc_engine_collab::DocKey;
 use dohc_engine_domain::{
     CollectionFieldChangeFact, CollectionRecordApplyFacts, VersionedTextStore,
 };
@@ -10,9 +7,7 @@ use rusqlite::params;
 use serde_json::json;
 
 use super::{MomentMaterializationChange, pending::drain_to_end, record_materialization_changes};
-use crate::{
-    LeaseProbe, NoLiveLeases, RelayCursor, ReplicationEnvelope, SyncError, commit_relay_cursor,
-};
+use crate::{NoLiveLeases, RelayCursor, ReplicationEnvelope, SyncError, commit_relay_cursor};
 
 fn test_store() -> (ScratchDir, EngineStore) {
     let scratch = ScratchDir::new().expect("scratch");
@@ -109,17 +104,6 @@ fn queued(store: &EngineStore) -> i64 {
             )
         })
         .unwrap()
-}
-
-struct FirstPageLive {
-    probes: AtomicUsize,
-}
-
-impl LeaseProbe for FirstPageLive {
-    fn is_live(&self, key: &DocKey) -> bool {
-        self.probes.fetch_add(1, Ordering::Relaxed);
-        key.workspace_id == "ws" && key.version_id == "main" && key.object_id != "object-64"
-    }
 }
 
 #[test]

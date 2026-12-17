@@ -10,10 +10,11 @@ use dohc_engine_domain::{
     AUTOMATION_CHAIN_DEPTH_CAP, AUTOMATION_CHAIN_STOPPED, AUTOMATION_RECLAIM_EXHAUSTED,
     AutomationChangeKind, AutomationClaim, AutomationClaimState, AutomationRetry, AutomationSettle,
     AutomationSubscription, AutomationTrigger, ChangeActorKind, ChangeAttribution, ChatActorKind,
-    ChatMessageAutomation, CollectionFieldChangeFact, CollectionRecordApplyFacts, DispatchClaim,
-    LinkedChatStore, NoFaults, StartChannelThread, TxnOutcome, claim_automation_triggers_in_tx,
-    claim_next_pending_automation, list_automation_failures, reclaim_running_automations,
-    retry_automation_claim, settle_automation_claim, subscribe_automation,
+    ChatMessageAutomation, ChatThreadLane, CollectionFieldChangeFact, CollectionRecordApplyFacts,
+    DispatchClaim, LinkedChatStore, NoFaults, StartChannelThread, TxnOutcome,
+    claim_automation_triggers_in_tx, claim_next_pending_automation, list_automation_failures,
+    reclaim_running_automations, retry_automation_claim, settle_automation_claim,
+    subscribe_automation,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -280,9 +281,30 @@ fn ask_agent(
     now_ms: i64,
 ) -> DispatchClaim {
     let mut request = StartChannelThread {
+        workspace_id: WS.to_owned(),
         channel_id: MY_AGENT.to_owned(),
+        thread_id: format!("t-{message_id}"),
+        message_id: message_id.to_owned(),
+        title: None,
+        lane: ChatThreadLane::Posts,
+        own_thread: false,
+        author_kind: ChatActorKind::Human,
+        author_display_name: "Ada".to_owned(),
+        author_owner_display_name: None,
         author_user_id: None,
-        ..post(message_id, "Plan the trip", now_ms)
+        origin: None,
+        body: "Plan the trip".to_owned(),
+        needs_decision: false,
+        options: Vec::new(),
+        option_details: Vec::new(),
+        attachments: Vec::new(),
+        automation: None,
+        now_ms,
+        request_id: None,
+        author_agent_id: None,
+        author_reported: None,
+        work: None,
+        wake_agent_ids: Vec::new(),
     };
     if let Some(chain_depth) = wake_depth {
         request.own_thread = true;

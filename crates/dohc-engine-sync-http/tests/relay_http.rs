@@ -92,17 +92,6 @@ struct FakeServer {
 
 impl FakeServer {
     fn start(handler: impl Fn(TestRequest) -> TestResponse + Send + Sync + 'static) -> Self {
-        Self::start_with_workers(handler, false)
-    }
-
-    fn concurrent(handler: impl Fn(TestRequest) -> TestResponse + Send + Sync + 'static) -> Self {
-        Self::start_with_workers(handler, true)
-    }
-
-    fn start_with_workers(
-        handler: impl Fn(TestRequest) -> TestResponse + Send + Sync + 'static,
-        concurrent: bool,
-    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake relay");
         listener
             .set_nonblocking(true)
@@ -112,7 +101,6 @@ impl FakeServer {
         let thread_stop = Arc::clone(&stop);
         let handler = Arc::new(handler);
         let thread = thread::spawn(move || {
-            let mut workers = Vec::new();
             while !thread_stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
@@ -120,16 +108,8 @@ impl FakeServer {
                             continue;
                         }
                         if let Ok(request) = read_request(&mut stream) {
-                            let handler = Arc::clone(&handler);
-                            let serve = move || {
-                                let response = handler(request);
-                                let _ = write_response(&mut stream, response);
-                            };
-                            if concurrent {
-                                workers.push(thread::spawn(serve));
-                            } else {
-                                serve();
-                            }
+                            let response = handler(request);
+                            let _ = write_response(&mut stream, response);
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -137,9 +117,6 @@ impl FakeServer {
                     }
                     Err(_) => break,
                 }
-            }
-            for worker in workers {
-                worker.join().expect("join fake relay worker");
             }
         });
         Self {

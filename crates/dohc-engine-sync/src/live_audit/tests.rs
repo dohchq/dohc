@@ -1379,7 +1379,6 @@ fn import_projection(
 }
 
 const DEVICE: &str = "owner-origin";
-const HOST: &str = "service-host:host";
 
 fn personal_authority(agent_id: &str) -> ServerDerivedLiveUpdateAuthority {
     ServerDerivedLiveUpdateAuthority::Personal {

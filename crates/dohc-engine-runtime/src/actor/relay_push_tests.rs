@@ -1,4 +1,5 @@
 use super::*;
+use crate::WorkspaceSupervisor;
 use dohc_engine_domain::{VersionedTextStore, WriteBinary};
 use dohc_engine_storage::{StorageError, hex_sha256};
 use dohc_engine_sync::{ReplicationEnvelope, journal_moment_append_in_tx, read_pushed_seq};

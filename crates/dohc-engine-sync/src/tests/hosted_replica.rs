@@ -731,34 +731,6 @@ fn is_parked(store: &EngineStore, object_id: &str) -> bool {
     ) == 1
 }
 
-/// The tables with an `object_id` column that still hold a row of
-/// `object_id`, so a table added later is checked too.
-fn holding(store: &EngineStore, object_id: &str) -> Vec<String> {
-    store
-        .read_with(|conn| {
-            let tables = conn
-                .prepare(
-                    "SELECT name FROM sqlite_schema s WHERE type='table' \
-                     AND EXISTS(SELECT 1 FROM pragma_table_info(s.name) WHERE name='object_id')",
-                )?
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut holding = Vec::new();
-            for table in tables {
-                let rows: i64 = conn.query_row(
-                    &format!("SELECT COUNT(*) FROM \"{table}\" WHERE object_id=?1"),
-                    [object_id],
-                    |row| row.get(0),
-                )?;
-                if rows > 0 {
-                    holding.push(table);
-                }
-            }
-            Ok::<_, rusqlite::Error>(holding)
-        })
-        .unwrap()
-}
-
 fn has_blob(store: &EngineStore, sha256: &str) -> bool {
     count(
         store,
