@@ -122,11 +122,15 @@ async function agentChats(adapter: ChatsLiveAdapter) {
   return { channel: channel.channelId, terminal: chat.channelId, research: research.channelId };
 }
 
+// Sorted: posts in the same millisecond tie, and these tests check which
+// requests an agent sees, not their order.
 async function requestIds(
   adapter: ChatsLiveAdapter,
   reader: typeof UNNAMED | ReturnType<typeof terminal>,
 ) {
-  return (await adapter.listAgentUnreadRequests("workspace", reader)).map((row) => row.messageId);
+  return (await adapter.listAgentUnreadRequests("workspace", reader))
+    .map((row) => row.messageId)
+    .sort();
 }
 
 describe("ChatsLiveAdapter", () => {
@@ -148,10 +152,10 @@ describe("ChatsLiveAdapter", () => {
       await post(channel, "group", "plain");
 
       expect(await requestIds(adapter, terminal(["ada"], false))).toEqual([
-        "dm-ask",
         "ask @terminal",
-        "reply",
+        "dm-ask",
         "other @terminal",
+        "reply",
       ]);
       expect(await requestIds(adapter, UNNAMED)).toEqual([]);
     },
