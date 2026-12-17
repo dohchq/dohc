@@ -70,18 +70,26 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     const first = layout.cards.find((c) => c.reference !== "room")!;
     expect(first.sticky).toBeUndefined();
     first.sticky = true;
-    // A card type from a newer dohc must not block the lookup for the others or be dropped.
+    // A card type from a newer dohc must not block the lookup for the others or be dropped,
+    // and an inline browser card renders without going through work-reference lookup.
+    const newer = {
+      id: crypto.randomUUID(),
+      reference: "map",
+      z: 9,
+      bounds: { x: 2000, y: 0, width: 540, height: 560 },
+      map: { zoom: 3 },
+    };
     const browser = {
       id: crypto.randomUUID(),
       reference: "browser",
-      z: 9,
-      bounds: { x: 2000, y: 0, width: 540, height: 560 },
+      z: 10,
+      bounds: { x: 2600, y: 0, width: 540, height: 560 },
       browser: { url: "https://example.com", profile: "default" },
     };
     const known = layout.cards.length;
     await writeFile(
       path("canvas.dohc.json"),
-      JSON.stringify({ ...layout, cards: [...layout.cards, browser] }),
+      JSON.stringify({ ...layout, cards: [...layout.cards, newer, browser] }),
     );
     desktop = await launchDesktopApp({ workspace });
     const restored = desktop.page.locator(`[data-cv-id="${first.id}"]`);
@@ -89,15 +97,19 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await expect(restored).toHaveCSS("width", first.bounds.width + "px");
     await expect(restored.getByTestId("markdown-editor")).not.toBeFocused();
     await expect(desktop.page.getByText("Bring envelopes")).toBeVisible();
-    await expect(desktop.page.locator("[data-cv-id]")).toHaveCount(known);
+    await expect(
+      desktop.page.locator(`[data-cv-id="${browser.id}"][data-cv-kind="browser"]`),
+    ).toContainText("https://example.com");
+    await expect(desktop.page.locator("[data-cv-id]")).toHaveCount(known + 1);
     const note = desktop.page.locator('[data-cv-kind="file"]', { hasText: "Bring envelopes" });
     await note.getByRole("button", { name: "Widget settings" }).click();
     await desktop.page.getByRole("menuitem", { name: "Remove from canvas" }).click();
-    await expect(desktop.page.locator("[data-cv-id]")).toHaveCount(known - 1);
+    await expect(desktop.page.locator("[data-cv-id]")).toHaveCount(known);
     await expect
       .poll(async () => JSON.parse(await readFile(path("canvas.dohc.json"), "utf8")).cards)
-      .toHaveLength(known);
+      .toHaveLength(known + 1);
     const saved = JSON.parse(await readFile(path("canvas.dohc.json"), "utf8"));
+    expect(saved.cards).toContainEqual(newer);
     expect(saved.cards).toContainEqual(browser);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

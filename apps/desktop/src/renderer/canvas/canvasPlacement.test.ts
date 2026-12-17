@@ -297,14 +297,13 @@ it("places each browser as its own widget and brings back the one removed", () =
     profile: "default" as const,
   };
   const item = { source, reference: "browser" };
-  const first = placeCards(newCanvas("Research"), [item], center, size).layout;
+  const { layout: first, focus: a } = placeCards(newCanvas("Research"), [item], center, size);
   const { layout, focus } = placeCards(first, [item], center, size, undefined, "reference");
   expect(layout.cards).toHaveLength(2);
-  const [a, b] = layout.cards;
-  expect(a!.id).not.toBe(b!.id);
-  expect(focus).toEqual({ ...b, browser: { url: "https://example.com/" } });
+  expect(a!.id).not.toBe(focus!.id);
+  expect(focus).toEqual({ ...layout.cards[1], browser: { url: "https://example.com/" } });
   expect(Layout.parse(layout)).toEqual(layout);
 
-  const restored = restoreCard(removeCard(layout, a!.id), a as typeof focus & {});
-  expect(restored.cards.map((c) => c.id)).toEqual([b!.id, a!.id]);
+  const restored = restoreCard(removeCard(layout, a!.id), a!);
+  expect(restored.cards.map((c) => c.id)).toEqual([focus!.id, a!.id]);
 });
