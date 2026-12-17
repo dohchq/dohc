@@ -685,3 +685,38 @@ export async function createCanvas(page: Page) {
   ).toBeVisible();
   return (await current.getAttribute("aria-label"))!;
 }
+
+// --- Canvas lists and apps (e2e port batch 5) ------------------------------
+
+/** A widget on the current canvas, by its title. */
+export function canvasWidget(page: Page, name: string): Locator {
+  return page.getByRole("article", { name, exact: true });
+}
+
+/** Makes a new list from the Library and returns its widget on the current canvas. */
+export async function createCanvasList(
+  page: Page,
+  name: string,
+  view: "Table" | "Board" | "Calendar" = "Table",
+): Promise<Locator> {
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Add to canvas" });
+  await picker.getByRole("button", { name: view, exact: true }).click();
+  await picker.getByRole("button", { name: `New ${view.toLowerCase()}`, exact: true }).click();
+  const input = picker.getByRole("textbox", { name: "Name", exact: true });
+  await expect(input).toBeFocused();
+  await input.fill(name);
+  await input.press("Enter");
+  await expect(picker).toBeHidden();
+  const list = canvasWidget(page, name);
+  await expect(list).toBeVisible();
+  return list;
+}
+
+/** Picks an item from a widget's Widget settings menu. */
+export async function widgetMenu(widget: Locator, item: string): Promise<void> {
+  await widget.getByRole("button", { name: "Widget settings", exact: true }).click();
+  const entry = widget.page().getByRole("menuitem", { name: item, exact: true });
+  await expect(entry).toBeEnabled();
+  await entry.click();
+}

@@ -4,19 +4,22 @@ import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
-import { collectionCommand, createRecord } from "./helpers/dataCollection";
+import { createRecord } from "./helpers/dataCollection";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
+  createCanvas,
+  createCanvasList,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  widgetMenu,
   type TempWorkspace,
 } from "./helpers/workspace";
 
-// A person makes a Collection, adds a File field, adds a record, attaches a
+// A person makes a list on a canvas, adds a File field, adds a record, attaches a
 // file of binary bytes, and downloads it back. The bytes travel unencoded from
 // the window to main, and on to the Collection's host: the local store for a
 // workspace kept on this computer, and the relay's owner routes for a
@@ -32,19 +35,10 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 async function attachAndDownload(page: Page, shot: string): Promise<number> {
   const bytes = randomBytes(384 * 1024);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.keyboard.press("ControlOrMeta+k");
-  await page
-    .getByTestId("command-palette")
-    .getByRole("option", { name: "New Collection", exact: true })
-    .click();
-  const create = page.getByTestId("new-collection-dialog");
-  await create.getByLabel("Collection name").fill("Scans");
-  await create.getByTestId("new-collection-create").click();
-  await expect(create).toBeHidden();
-  const scans = page.getByRole("region", { name: "Scans", exact: true });
-  await expect(scans).toBeVisible({ timeout: 30_000 });
+  await createCanvas(page);
+  const scans = await createCanvasList(page, "Scans");
 
-  await (await collectionCommand(scans, "Fields and names")).click();
+  await widgetMenu(scans, "Fields and names");
   const fields = page.getByRole("dialog", { name: "Fields and names" });
   await fields.getByLabel("Name", { exact: true }).fill("Scan");
   await fields.getByLabel("Type", { exact: true }).selectOption({ label: "File" });
