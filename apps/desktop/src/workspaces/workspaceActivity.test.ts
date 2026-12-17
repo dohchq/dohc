@@ -1097,14 +1097,14 @@ describe("workspaceActivity cloud sync nudge", () => {
     // The overtaken catch-up ends late and must not lift the cover.
     folder.hooks().onCaptureOutcome(null);
     restarted();
-    await vi.waitFor(() => expect(folder.retryWatching).toHaveBeenCalledOnce());
     expect(folder.activity.getStatus("activity-test").workspaceFolderMissing).toBe(true);
 
     await mkdir(root);
     await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(2));
     folder.expectQuiet();
+    expect(folder.retryWatching).not.toHaveBeenCalled();
     restarted();
-    await folder.expectCaughtUp(2);
+    await folder.expectCaughtUp(1);
     await folder.activity.stopAll();
   });
 

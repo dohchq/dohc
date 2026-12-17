@@ -44,7 +44,7 @@ interface WatchedWorkspace {
   // Set while the root is back after a problem and History, the kept-copy
   // lists and file watching have not all read again. A renewed problem
   // replaces it, so a catch-up it overtook ends without effect.
-  catchUp: object | null;
+  folderRecovery: { running: boolean; checks: number } | null;
   // True when this workspace is a shared view: no recorder by design.
   // Same rule as above — the cause travels with the decision so no consumer
   // has to guess it.
@@ -363,7 +363,7 @@ export function createWorkspaceActivity(
     // Notices, as do their failures left from it until dohc caught up. A store
     // this build can't open still shows once the folder is back.
     let shown: SyncStatusResult = baseStatus;
-    if (w && (w.folderProblem || w.catchUp)) {
+    if (w && (w.folderProblem || w.folderRecovery)) {
       const { fileObservationFailure: _, ...rest } = baseStatus;
       shown = {
         ...rest,
@@ -459,7 +459,7 @@ export function createWorkspaceActivity(
         historyRecordingUnavailable: false,
         fileObservationFailure: null,
         folderProblem: null,
-        catchUp: null,
+        folderRecovery: null,
         historyShareView: false,
         historyCaptureFailure: null,
         historyCaptureDetail: null,
@@ -614,44 +614,31 @@ export function createWorkspaceActivity(
       // The folder itself can go (deleted, moved to the Trash, or renamed
       // outside dohc) without a watcher event, so a timer checks it. The next
       // check waits for this one, so a hung network folder piles none up.
-      // Once the folder is back, History, the kept-copy lists and file
-      // watching read again beside these checks, so a renewed problem shows
-      // at once, and their failures from the outage stay hidden until then.
-      // A missing folder's cover can reload meanwhile. An unreadable one's
-      // stays until History records again, or a note made meanwhile waits out
-      // capture's backoff and can't be found. After RECOVERY_CHECKS tries,
-      // the rows say what is still wrong.
-      const folderCheckMs = options.folderCheckMs ?? 2_000;
-      const catchUp = async (run: object): Promise<void> => {
-        for (let tries = 1; ; tries += 1) {
-          const restart = await Promise.resolve()
-            .then(() => entry.capture?.retryHistoryCapture())
-            .then(
-              () => null,
-              (error: unknown) => error,
-            );
-          await Promise.resolve()
-            .then(() => entry.capture?.listKeptCopies())
-            .catch(() => undefined);
-          await Promise.resolve()
-            .then(() => entry.handle.retry())
-            .catch(() => undefined);
-          if (state.entry !== entry || entry.catchUp !== run) return;
-          const waiting =
-            (restart != null &&
-              !(restart instanceof HistoryStillPausedError && restart.paths.length > 0)) ||
-            entry.fileObservationFailure !== null ||
-            !!entry.outsideWriteCopyReadError ||
-            !!entry.protectedCopyReadError;
-          if (!waiting) break;
-          if (tries >= RECOVERY_CHECKS) {
-            console.error("[desktop] History did not restart once the folder opened:", restart);
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, folderCheckMs).unref?.());
-          if (state.entry !== entry || entry.catchUp !== run) return;
-        }
-        entry.catchUp = null;
+      // A returned folder can reload immediately. Keep the unreadable cover
+      // until History runs again so a new note is visible to capture. In both
+      // cases refresh the outage reports before showing any that still apply.
+      const refresh = async (run: NonNullable<WatchedWorkspace["folderRecovery"]>) => {
+        run.running = true;
+        const current = () => state.entry === entry && entry.folderRecovery === run;
+        const restart = await entry.capture?.retryHistoryCapture().then(
+          () => null,
+          (error: unknown) => error,
+        );
+        if (!current()) return;
+        await entry.capture?.listKeptCopies().catch(() => undefined);
+        if (!current()) return;
+        await entry.handle.retry().catch(() => undefined);
+        if (!current()) return;
+        run.running = false;
+        const waiting =
+          (restart != null &&
+            !(restart instanceof HistoryStillPausedError && restart.paths.length > 0)) ||
+          entry.fileObservationFailure !== null ||
+          !!entry.outsideWriteCopyReadError ||
+          !!entry.protectedCopyReadError;
+        if (waiting && ++run.checks < RECOVERY_CHECKS) return;
+        if (waiting) console.error("[desktop] Workspace recovery still reports failures:", restart);
+        entry.folderRecovery = null;
         entry.folderProblem = null;
         notify({ workspaceId: workspace.workspaceId });
       };
@@ -660,22 +647,20 @@ export function createWorkspaceActivity(
           if (state.entry !== entry) return;
           void folderProblemAt(workspace.rootPath).then((problem) => {
             if (state.entry !== entry) return;
-            if (problem !== null) entry.catchUp = null;
-            else if (entry.folderProblem !== null && entry.catchUp === null) {
-              const run = {};
-              entry.catchUp = run;
-              void catchUp(run);
-            }
-            const next =
-              problem ??
-              (entry.catchUp && entry.folderProblem === "unreadable" ? "unreadable" : null);
+            if (problem !== null) entry.folderRecovery = null;
+            else if (entry.folderProblem !== null)
+              entry.folderRecovery ??= { running: false, checks: 0 };
+            const next = problem ?? (entry.folderProblem === "unreadable" ? "unreadable" : null);
             if (entry.folderProblem !== next) {
               entry.folderProblem = next;
               notify({ workspaceId: workspace.workspaceId });
             }
+            // Keep checking for a second outage even during a long History scan.
+            if (entry.folderRecovery && !entry.folderRecovery.running)
+              void refresh(entry.folderRecovery);
             checkFolderLater();
           });
-        }, folderCheckMs);
+        }, options.folderCheckMs ?? 2_000);
         timer.unref?.();
       };
       entry.handle = options.observationFor(workspace, {
@@ -1180,7 +1165,7 @@ export function createWorkspaceActivity(
     const problem = await folderProblemAt(entry.workspace.rootPath);
     if (problem === null || state.entry !== entry || entry.folderProblem !== null) return;
     entry.folderProblem = problem;
-    entry.catchUp = null;
+    entry.folderRecovery = null;
     notify({ workspaceId: entry.workspace.workspaceId });
   }
   function retryFileObservation(state: WorkspaceActivityState): Promise<void> {
