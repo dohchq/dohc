@@ -257,10 +257,70 @@ describe("ProposalReviewDialog", () => {
       releaseRefresh();
     });
     await waitFor(() => expect(screen.getAllByTestId("proposal-review-file")).toHaveLength(2));
+    // Unchecked files stay unchecked across refreshes so Accept stays disabled
+    // until the owner explicitly selects them, while Decline/Finish later re-enable.
     await waitFor(() =>
-      expect((screen.getByTestId("proposal-review-accept") as HTMLButtonElement).disabled).toBe(
+      expect((screen.getByTestId("proposal-review-decline") as HTMLButtonElement).disabled).toBe(
         false,
       ),
+    );
+    expect((screen.getByTestId("proposal-review-accept") as HTMLButtonElement).disabled).toBe(true);
+    const refreshedBoxes = screen.getAllByTestId("proposal-review-file-select");
+    expect((refreshedBoxes[0] as HTMLInputElement).checked).toBe(false);
+    expect((refreshedBoxes[1] as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("preserves deselected files across failure refreshes so retry never accepts excluded files", async () => {
+    const user = userEvent.setup();
+    const makeTwoFiles = () =>
+      changes({
+        files: [
+          fileRow({ opIndex: 0, path: "docs/a.md" }),
+          fileRow({ opIndex: 1, path: "docs/b.md" }),
+        ],
+      });
+    bridgeMock.readShareProposalChanges
+      .mockResolvedValueOnce(makeTwoFiles())
+      .mockResolvedValueOnce(makeTwoFiles())
+      .mockResolvedValueOnce(changes({ files: [fileRow({ opIndex: 1, path: "docs/b.md" })] }));
+    bridgeMock.settleShareProposal
+      .mockRejectedValueOnce(new Error("Temporary conflict"))
+      .mockRejectedValueOnce(new Error("Network dropped"));
+
+    renderDialog();
+    const boxes = await screen.findAllByTestId("proposal-review-file-select");
+    // Uncheck B so only A is selected.
+    await user.click(boxes[1]!);
+    expect(screen.getByTestId("proposal-review-accept").textContent).toBe("Accept 1 of 2 files");
+
+    // 1. Refusal refreshes the list, B stays unchecked, and retrying submits only A.
+    await user.click(screen.getByTestId("proposal-review-accept"));
+    expect((await screen.findByTestId("proposal-review-error")).textContent).toBe(
+      "Temporary conflict",
+    );
+    await waitFor(() => expect(bridgeMock.readShareProposalChanges).toHaveBeenCalledTimes(2));
+    const afterRefusal = screen.getAllByTestId("proposal-review-file-select");
+    expect((afterRefusal[0] as HTMLInputElement).checked).toBe(true);
+    expect((afterRefusal[1] as HTMLInputElement).checked).toBe(false);
+
+    // 2. Retry drops after A committed on the server -> refresh leaves only excluded B -> Accept disabled.
+    await user.click(screen.getByTestId("proposal-review-accept"));
+    await waitFor(() =>
+      expect(bridgeMock.settleShareProposal).toHaveBeenLastCalledWith({
+        workspaceId: "ws-1",
+        proposalId: "proposal-1",
+        decision: "accept",
+        opIndices: [0],
+      }),
+    );
+    await waitFor(() => expect(screen.getAllByTestId("proposal-review-file")).toHaveLength(1));
+    expect((screen.getByTestId("proposal-review-accept") as HTMLButtonElement).disabled).toBe(true);
+    // And the checkbox stays reachable so the owner can explicitly opt back in to B.
+    const remainingBox = screen.getByTestId("proposal-review-file-select") as HTMLInputElement;
+    expect(remainingBox.checked).toBe(false);
+    await user.click(remainingBox);
+    expect((screen.getByTestId("proposal-review-accept") as HTMLButtonElement).disabled).toBe(
+      false,
     );
   });
 

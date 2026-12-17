@@ -1062,7 +1062,7 @@ function View(props: SharedWorkspaceViewProps) {
                               readOnly={!allows.editable}
                               receivedShare={allows.received}
                               accessEnded={ended}
-                              writeRefusal={refusal}
+                              writeRefusal={selectedRefusal}
                               activeViewName={collectionViews[collectionFolder] ?? null}
                               onActiveViewChange={(viewName) =>
                                 setCollectionViews((current) => ({

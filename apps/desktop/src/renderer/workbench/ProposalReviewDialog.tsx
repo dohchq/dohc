@@ -157,8 +157,9 @@ function ProposalFileSection(props: {
           type="button"
           data-testid="proposal-review-file-toggle"
           aria-expanded={open}
+          disabled={disabled}
           onClick={toggle}
-          className="dohc-focus-row flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-hover"
+          className="dohc-focus-row flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-hover disabled:cursor-default disabled:opacity-60"
         >
           <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{file.path}</span>
           {groupedCollectionFolder !== null ? (
@@ -234,29 +235,33 @@ export function ProposalReviewDialog(props: {
         ? { status: "ready", changes: read.value }
         : { status: "loading" };
 
+  const proposalKey = JSON.stringify([workspaceId, proposalId]);
   const sender = proposerName(load.status === "ready" ? load.changes : null);
   const files = load.status === "ready" ? load.changes.files : [];
   const [selection, setSelection] = useState<{
-    forValue: ReadShareProposalChangesResult | undefined;
+    forKey: string;
     deselected: ReadonlySet<number>;
-  }>({ forValue: undefined, deselected: EMPTY_OP_SET });
-  const deselected = selection.forValue === read.value ? selection.deselected : EMPTY_OP_SET;
+  }>({ forKey: proposalKey, deselected: EMPTY_OP_SET });
+  // Keyed by (workspaceId, proposalId) rather than `read.value`, so a refresh
+  // after a partial accept or failed accept never re-selects files the owner
+  // explicitly unchecked.
+  const deselected = selection.forKey === proposalKey ? selection.deselected : EMPTY_OP_SET;
   const { groupForOp, folderForOp } = useMemo(() => buildCollectionCreateLookup(files), [files]);
   const toggleOp = useCallback(
     (opIndex: number) => {
       const members = groupForOp.get(opIndex) ?? [opIndex];
       setSelection((current) => {
-        const base = current.forValue === read.value ? current.deselected : EMPTY_OP_SET;
+        const base = current.forKey === proposalKey ? current.deselected : EMPTY_OP_SET;
         const next = new Set(base);
         const unselect = !base.has(opIndex);
         for (const index of members) {
           if (unselect) next.add(index);
           else next.delete(index);
         }
-        return { forValue: read.value, deselected: next };
+        return { forKey: proposalKey, deselected: next };
       });
     },
-    [groupForOp, read.value],
+    [groupForOp, proposalKey],
   );
   const selectedIndices = useMemo(
     () => files.filter((file) => !deselected.has(file.opIndex)).map((file) => file.opIndex),
@@ -265,10 +270,10 @@ export function ProposalReviewDialog(props: {
   const allSelected = files.length > 0 && selectedIndices.length === files.length;
   const toggleAll = useCallback(() => {
     setSelection({
-      forValue: read.value,
+      forKey: proposalKey,
       deselected: allSelected ? new Set(files.map((file) => file.opIndex)) : EMPTY_OP_SET,
     });
-  }, [allSelected, files, read.value]);
+  }, [allSelected, files, proposalKey]);
   const drifted = files.filter((file) => file.drifted).length;
 
   const settle = useCallback(
@@ -365,7 +370,7 @@ export function ProposalReviewDialog(props: {
                   workspaceId={workspaceId}
                   proposalId={proposalId}
                   file={file}
-                  selectable={files.length > 1}
+                  selectable={files.length > 1 || selectedIndices.length < files.length}
                   selected={!deselected.has(file.opIndex)}
                   disabled={busy}
                   groupedCollectionFolder={folderForOp.get(file.opIndex) ?? null}
