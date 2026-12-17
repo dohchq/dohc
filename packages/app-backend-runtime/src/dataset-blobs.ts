@@ -397,10 +397,11 @@ export function stageDatasetFile(
 
 /**
  * The Collection files a write's input names that its caller may attach, and
- * the commit step that attaches them. Call both in the host's transaction.
+ * the commit step that attaches them. Call it before the write runs, and call
+ * `attach` inside the host's commit transaction.
  */
 export function operationFiles(
-  files: StagedDatasetFiles,
+  files: Pick<StagedDatasetFiles, "get" | "attach">,
   authority: Pick<DatasetAuthority, "caller" | "appId">,
   input: unknown,
   now: () => number,

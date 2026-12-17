@@ -257,7 +257,7 @@ function attachable(
   rows: Record<string, { own: boolean; attached?: number; expiresAtMs: number }>,
 ) {
   const attached: Array<[string, number]> = [];
-  const files: StagedDatasetFiles = {
+  const files: Pick<StagedDatasetFiles, "get" | "attach"> = {
     get(fileId) {
       const row = rows[fileId];
       return (
@@ -282,10 +282,6 @@ function attachable(
       attached.push([fileId, revision]);
       return true;
     },
-    removeExpired: () => [],
-    find: () => undefined,
-    pending: () => ({ count: 0, bytes: 0 }),
-    insert: () => undefined,
   };
   return { files, attached };
 }

@@ -1039,7 +1039,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           staged(request.datasetId, request.authority.principalKey),
           request.authority,
           request.input,
-          Date.now,
+          () => Date.now(),
           (_reason, message) => new Error(message),
         );
         return {
