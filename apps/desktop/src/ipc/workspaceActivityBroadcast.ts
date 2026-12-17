@@ -8,6 +8,7 @@ import { CHANNELS } from "./channels";
 export interface WorkspaceActivityScope {
   workspaceId: string;
   paths?: readonly string[];
+  namedPaths?: readonly string[];
   pathSetChanged?: boolean;
   summaryChanged?: true;
   chatChanged?: true;
@@ -25,6 +26,7 @@ export function coalesceWorkspaceActivity(
     string,
     Omit<WorkspaceActivityScope, "workspaceId" | "paths"> & {
       paths: Set<string> | null;
+      unnamed: boolean;
       chatOnly: boolean;
     }
   >();
@@ -37,14 +39,22 @@ export function coalesceWorkspaceActivity(
       send();
       return;
     }
-    for (const [workspaceId, entry] of scopes)
+    for (const [workspaceId, entry] of scopes) {
+      const paths = entry.paths?.size ? [...entry.paths] : undefined;
       send({
         workspaceId,
-        ...(entry.chatOnly ? { paths: [] } : entry.paths?.size ? { paths: [...entry.paths] } : {}),
+        ...(entry.chatOnly
+          ? { paths: [] }
+          : !paths
+            ? {}
+            : entry.unnamed
+              ? { namedPaths: paths }
+              : { paths }),
         ...(entry.pathSetChanged !== undefined ? { pathSetChanged: entry.pathSetChanged } : {}),
         ...(entry.summaryChanged ? { summaryChanged: true } : {}),
         ...(entry.chatChanged ? { chatChanged: true } : {}),
       });
+    }
   };
   return (scope?: WorkspaceActivityScope): void => {
     if (!scope) global = true;
@@ -52,7 +62,12 @@ export function coalesceWorkspaceActivity(
       const affectsFiles = activityAffectsFiles(scope);
       let entry = pending.get(scope.workspaceId);
       if (!entry) {
-        entry = { paths: new Set(), pathSetChanged: scope.pathSetChanged, chatOnly: !affectsFiles };
+        entry = {
+          paths: new Set(),
+          unnamed: false,
+          pathSetChanged: scope.pathSetChanged,
+          chatOnly: !affectsFiles,
+        };
         pending.set(scope.workspaceId, entry);
       } else if (affectsFiles && entry.chatOnly) {
         entry.chatOnly = false;
@@ -66,12 +81,15 @@ export function coalesceWorkspaceActivity(
       }
       if (scope.summaryChanged) entry.summaryChanged = true;
       if (scope.chatChanged) entry.chatChanged = true;
-      if (affectsFiles && !scope.paths?.length) entry.paths = null;
+      // Activity without paths makes the batch broad, but the paths other
+      // activity named still travel as `namedPaths`.
+      if (affectsFiles && !scope.paths?.length) entry.unnamed = true;
       if (entry.paths && scope.paths)
         for (const path of scope.paths) {
           entry.paths.add(path);
           if (entry.paths.size > MAX_ACTIVITY_EVENT_PATHS) {
             entry.paths = null;
+            entry.unnamed = true;
             break;
           }
         }
@@ -100,6 +118,9 @@ export function workspaceActivityPayload(scope?: WorkspaceActivityScope): Worksp
   return {
     workspaceId: scope.workspaceId,
     ...(paths ? { paths } : {}),
+    ...(scope.namedPaths?.length && scope.namedPaths.length <= MAX_ACTIVITY_EVENT_PATHS
+      ? { namedPaths: [...scope.namedPaths] }
+      : {}),
     ...(scope.pathSetChanged !== undefined ? { pathSetChanged: scope.pathSetChanged } : {}),
     ...(scope.summaryChanged ? { summaryChanged: true } : {}),
     ...(scope.chatChanged ? { chatChanged: true } : {}),

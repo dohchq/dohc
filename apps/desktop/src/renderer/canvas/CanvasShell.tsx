@@ -918,15 +918,14 @@ function Desk({
       if (!activityAffectsFiles(e)) return;
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
-      const shown = new Set<string>();
-      for (const s of sources.current.values()) if (s.kind === "file") shown.add(s.path);
-      if (paths?.length) {
-        reread(paths.filter((p) => !shown.has(p)));
-        held.current.push(...paths.filter((p) => shown.has(p)));
+      // A sync notice in the same batch as a save leaves the save's paths in namedPaths.
+      const named = paths ?? e.namedPaths?.filter((p) => !markerId(p));
+      if (named?.length) {
+        const shown = new Set<string>();
+        for (const s of sources.current.values()) if (s.kind === "file") shown.add(s.path);
+        reread(named.filter((p) => !shown.has(p)));
+        held.current.push(...named.filter((p) => shown.has(p)));
       }
-      // A notice without paths, as when a sync shares a batch with a save, can
-      // hide a change to any placed file.
-      if (!paths) held.current.push(...shown);
       if (!paths || e.pathSetChanged || paths.length) listing.schedule();
       if (
         activityMovesSources(

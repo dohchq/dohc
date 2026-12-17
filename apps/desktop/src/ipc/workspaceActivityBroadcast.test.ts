@@ -4,6 +4,7 @@ import {
   coalesceWorkspaceActivity,
   type WorkspaceActivityScope,
 } from "./workspaceActivityBroadcast";
+import { parseWorkspaceActivityEventForIpc } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 
 function fakeWindow(id: number) {
@@ -35,7 +36,7 @@ describe("broadcastWorkspaceActivity", () => {
         notify(summaryFirst ? summary : file);
         notify(summaryFirst ? file : summary);
         await vi.advanceTimersByTimeAsync(100);
-        expect(send).toHaveBeenCalledExactlyOnceWith(summary);
+        expect(send).toHaveBeenCalledExactlyOnceWith({ ...summary, namedPaths: ["note.md"] });
         const win = fakeWindow(1);
         broadcastWorkspaceActivity({
           windows: [win],
@@ -63,14 +64,18 @@ describe("broadcastWorkspaceActivity", () => {
         notify(chatFirst ? chat : file);
         notify(chatFirst ? file : chat);
         await vi.advanceTimersByTimeAsync(100);
-        expect(send).toHaveBeenCalledExactlyOnceWith(chat);
+        expect(send).toHaveBeenCalledExactlyOnceWith({ ...chat, namedPaths: ["note.md"] });
 
-        // A synced-workspace file save emits queueSync() pathless activity + paths, with no chatChanged.
+        // A synced-workspace file save emits queueSync() pathless activity + paths, with no
+        // chatChanged. The batch stays broad and still names the saved file.
         send.mockClear();
         notify({ workspaceId: "ws-a" });
         notify(file);
         await vi.advanceTimersByTimeAsync(100);
-        expect(send).toHaveBeenCalledExactlyOnceWith({ workspaceId: "ws-a" });
+        expect(send).toHaveBeenCalledExactlyOnceWith({
+          workspaceId: "ws-a",
+          namedPaths: ["note.md"],
+        });
       } finally {
         vi.useRealTimers();
       }
@@ -88,7 +93,8 @@ describe("broadcastWorkspaceActivity", () => {
         notify(captureFirst ? capture : observation);
         notify(captureFirst ? observation : capture);
         await vi.advanceTimersByTimeAsync(100);
-        expect(send).toHaveBeenCalledExactlyOnceWith(capture);
+        expect(send).toHaveBeenCalledExactlyOnceWith({ ...capture, namedPaths: ["note.md"] });
+        // Past the cap the batch names nothing.
         notify({ ...capture, paths: Array.from({ length: 40 }, (_, n) => `${n}.md`) });
         await vi.advanceTimersByTimeAsync(100);
         expect(send).toHaveBeenLastCalledWith(capture);
@@ -244,6 +250,17 @@ describe("broadcastWorkspaceActivity", () => {
     expect(win.webContents.send).toHaveBeenNthCalledWith(2, CHANNELS.workspaceActivity, {
       workspaceId: "ws",
     });
+  });
+  it("delivers the files a broad batch named", () => {
+    const win = fakeWindow(1);
+    broadcastWorkspaceActivity({
+      windows: [win],
+      activeWorkspaceIdOf: () => "ws",
+      scope: { workspaceId: "ws", namedPaths: ["Flyer.pdf"] },
+    });
+    const sent = { workspaceId: "ws", namedPaths: ["Flyer.pdf"] };
+    expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.workspaceActivity, sent);
+    expect(parseWorkspaceActivityEventForIpc(sent)).toEqual(sent);
   });
 });
 
