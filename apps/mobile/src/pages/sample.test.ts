@@ -5,13 +5,13 @@ import { createLiveAdapter } from "../../editor/liveAdapter";
 import { createSampleClient } from "../server/sample";
 import { fromBase64, toBase64 } from "./liveBridge";
 import { createPageLive, liveMark, type PageLive } from "./pageLive";
+import { sampleFiles } from "../canvas/sample";
 import { resolvePageLink } from "./pageLinks";
 import {
   createSampleRelay,
   LIVE_PAGE,
   PACKING_DOC,
   packing,
-  sampleFiles,
   samplePageOps,
   samplePageReads,
 } from "./sample";

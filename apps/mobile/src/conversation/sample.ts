@@ -4,7 +4,7 @@ import { sampleCanvases, sampleFiles } from "../canvas/sample";
 import { views } from "../server/workspaceData";
 import { sampleWorkspaces } from "../chats/sample";
 import type { ChatKind } from "../chats/types";
-import { sampleFiles, samplePageReads } from "../pages/sample";
+import { samplePageReads } from "../pages/sample";
 import type { WakeTarget } from "../server/chatWakes";
 import type { ChatWrite } from "../server/chatWrites";
 import { OutboxError, type OutboxState } from "../server/outbox";
@@ -549,10 +549,7 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData {
       if (!state) {
         const missing = /^(stream|lanes|thread|page):/u.test(view.id) ? { kind: "missing" } : null;
         state = {
-          value:
-            reads.get(view.id) ??
-            samplePageReads.get(view.id) ??
-            (view.id === "files" ? sampleFiles : missing),
+          value: reads.get(view.id) ?? samplePageReads.get(view.id) ?? missing,
           loading: false,
           problem: null,
           failures: 0,

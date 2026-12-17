@@ -467,7 +467,7 @@ function Files({
   useEffect(() => {
     if (focused) void apps?.check(30_000);
   }, [focused, apps]);
-  // Each time Home shows, and again once a read on its way ends.
+  // Each time All work shows, and again once a read on its way ends.
   const collectionsLoading = collectionsState.loading;
   useEffect(() => {
     if (focused && data) checkCollections(data);

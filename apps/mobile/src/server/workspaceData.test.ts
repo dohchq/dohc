@@ -705,7 +705,7 @@ describe("what a relaunch restores from cache.db", () => {
       expect(reads()).toBe(2);
     });
 
-    it("reads a list Chats fetched ahead a minute before Home first shows", async () => {
+    it("reads a list fetched ahead a minute before Home first shows", async () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       const server = testServer();
       server.on("POST", LIST, ok("Registrations"), ok("Sign-ups"));
