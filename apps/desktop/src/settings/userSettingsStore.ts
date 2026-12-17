@@ -126,6 +126,8 @@ function snapshotOfText(path: string, text: string): UserSettingsSnapshot {
     parse: parseUserSettings,
     reportIgnored: (path) =>
       !(
+        // The retired switch for CLI and MCP direct messages, quietly dropped.
+        path[0] === "allowDirectMessageTools" ||
         (path[0] === "appearance" && path[1] === "agentColors") ||
         (path[0] === "sidebar" && (path[1] === "order" || path[1] === "hidden"))
       ),

@@ -1,6 +1,7 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { advertisedCapabilityTools } from "./capabilityExposure.fixture";
 import mainTools from "./toolsList.main.json";
+import { parseArgs } from "./server";
 
 it.each(["owner", "view", "comment", "edit"] as const)(
   "preserves main tools/list output for %s",
@@ -40,30 +41,24 @@ it("offers workspace setup only to the owner's own agents", async () => {
     expect((await names(level)).filter((name) => setup.includes(name))).toEqual([]);
 });
 
-it("omits opt-in direct message tools by default and exposes them only with --account-dms", async () => {
-  const directTools = [
+it("ignores the retired --account-dms flag and offers no direct message tools", async () => {
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    const ctx = parseArgs(["--workspace", "/capability-snapshot", "--account-dms"]);
+    expect(stderr).toHaveBeenCalledWith(
+      "dohc-mcp: ignoring --account-dms; account direct messages were removed from dohc.\n",
+    );
+    expect(Object.keys(ctx)).not.toContain("accountDms");
+  } finally {
+    stderr.mockRestore();
+  }
+  const retired = [
     "dohc_list_direct_conversations",
     "dohc_read_direct_messages",
     "dohc_send_direct_message",
     "dohc_download_direct_attachment",
     "dohc_mark_direct_read",
   ];
-  for (const level of [undefined, "view", "comment", "edit"] as const) {
-    const names = (await advertisedCapabilityTools(level)).map((tool) => tool.name);
-    expect(names.filter((name) => directTools.includes(name))).toEqual([]);
-  }
-  const optedIn = (await advertisedCapabilityTools(undefined, { accountDms: true })).map(
-    (tool) => tool.name,
-  );
-  expect(optedIn).toEqual(expect.arrayContaining(directTools));
-  for (const level of ["view", "comment", "edit"] as const) {
-    const shareOptIn = (await advertisedCapabilityTools(level, { accountDms: true })).map(
-      (tool) => tool.name,
-    );
-    expect(shareOptIn.filter((name) => directTools.includes(name))).toEqual([]);
-  }
-  const runOptIn = (
-    await advertisedCapabilityTools(undefined, { accountDms: true, runId: "run_1" })
-  ).map((tool) => tool.name);
-  expect(runOptIn.filter((name) => directTools.includes(name))).toEqual([]);
+  const names = (await advertisedCapabilityTools()).map((tool) => tool.name);
+  expect(names.filter((name) => retired.includes(name))).toEqual([]);
 });

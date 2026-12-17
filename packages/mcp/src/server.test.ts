@@ -425,6 +425,28 @@ describe("share-level tool profiles", () => {
     );
   });
 
+  it("starts an old config that names a retired direct message tool, with only the named tools that remain", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const retired = "dohc_send_direct_message";
+      const mixed = parseArgs(["--tool", retired, "--tool", "dohc_reply_to_chat"]);
+      expect(mixed.tools).toEqual(new Set(["dohc_reply_to_chat"]));
+      expect(stderr).toHaveBeenCalledWith(
+        `dohc-mcp: ignoring --tool ${retired}; account direct messages were removed from dohc.\n`,
+      );
+      expect((await connectedToolNames(mixed)).names).toEqual(["dohc_reply_to_chat"]);
+      // Naming only retired tools refuses to start, never offers every tool.
+      expect(() => parseArgs(["--tool", retired])).toThrow(
+        "Every tool named with --tool was removed with account direct messages.",
+      );
+      expect(() => parseArgs(["--tool", "dohc_send_direct_messages"])).toThrow(
+        "--tool must name a dohc tool",
+      );
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("offers only the tools named with --tool", async () => {
     const ctx = parseArgs(["--workspace", "/w", "--home", "/h", "--tool", "dohc_reply_to_chat"]);
     expect(ctx.tools).toEqual(new Set(["dohc_reply_to_chat"]));
