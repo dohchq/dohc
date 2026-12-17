@@ -286,7 +286,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
               )}
               {files && (
                 <CollectionList
-                  grantId={files.grantId}
+                  target={{ grantId: files.grantId }}
                   selected={collection?.datasetId ?? null}
                   disabled={busy}
                   onOpen={openCollection}
@@ -322,7 +322,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
           ) : collection && files ? (
             <CollectionTable
               key={collection.datasetId}
-              grantId={files.grantId}
+              target={{ grantId: files.grantId }}
               collection={collection}
               onDirty={(dirty) => {
                 tableDirty.current = dirty;

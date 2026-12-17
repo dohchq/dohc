@@ -10,8 +10,16 @@ import {
 } from "react";
 import type { Ended } from "./ChatChannel";
 import { createPortal } from "react-dom";
+import { DiscardDraft } from "./DiscardDraft";
 import { DohcMark, Icon } from "./icons";
 import { MemberChats, MemberComments, useMemberListing, LISTING_FAILED } from "./MemberChats";
+import { NamedAppsList } from "./NamedAppsList";
+import {
+  CollectionList,
+  CollectionTable,
+  type Collection,
+  type CollectionTarget,
+} from "./NamedCollections";
 import { Toast } from "./Toast";
 import { UnsentEditsRow } from "./UnsentEdits";
 import { LaunchFailure } from "./OpenSharedApp";
@@ -745,6 +753,9 @@ function MemberWorkspace({
   // The owner's page reads, posts and edits as a member's does. The owner edits every page.
   const owner = target.kind === "owner",
     grantId = target.kind === "member" ? target.grantId : null;
+  const collectionTarget: CollectionTarget = owner
+    ? { workspaceId: target.workspaceId }
+    : { grantId: grantId! };
   const place = String(
     new URLSearchParams(owner ? { workspaceId: target.workspaceId } : { grantId: grantId ?? "" }),
   );
@@ -761,6 +772,9 @@ function MemberWorkspace({
     if (failures === 0) setBehindDismissed(false);
   }, [failures]);
   const [selectedPath, setSelectedPath] = useState("");
+  const [selectedCollection, setSelectedCollection] = useState<Collection | null>(null);
+  const [leavingCollection, setLeavingCollection] = useState<(() => void) | null>(null);
+  const tableDirty = useRef(false);
   const [tab, setTab] = useState<Tab>("page"),
     [side, setSide] = useState<Side>("chats"),
     [unread, setUnread] = useState(0);
@@ -963,13 +977,29 @@ function MemberWorkspace({
     selected !== undefined &&
     selected.contentKind === "text" &&
     isMarkdown(selected.path);
+  const guardLeave = (action: () => void) => {
+    if (selectedCollection && tableDirty.current) {
+      setLeavingCollection(() => action);
+      return;
+    }
+    (leave.current ?? ((run) => run()))(action);
+  };
   const choose = (path: string) => {
     const go = () => {
+      setSelectedCollection(null);
       setSelectedPath(path);
       if (narrow) setTab("page");
     };
-    if (path === selected?.path) go();
-    else (leave.current ?? ((action) => action()))(go);
+    if (!selectedCollection && path === selected?.path) go();
+    else guardLeave(go);
+  };
+  const openCollection = (collection: Collection) => {
+    const go = () => {
+      setSelectedCollection(collection);
+      if (narrow) setTab("page");
+    };
+    if (selectedCollection?.datasetId === collection.datasetId) go();
+    else guardLeave(go);
   };
   const readView = selected ? (
     <FileView
@@ -1052,12 +1082,19 @@ function MemberWorkspace({
           <FileTree
             tree={tree}
             label="Workspace files"
-            selected={selected?.path ?? ""}
+            selected={selectedCollection ? "" : (selected?.path ?? "")}
             onSelect={(file) => choose(file.path)}
           />
         ) : (
           <p className="workspace-empty">No files in this workspace yet.</p>
         )}
+        <CollectionList
+          target={collectionTarget}
+          selected={selectedCollection?.datasetId ?? null}
+          disabled={signingOut}
+          onOpen={openCollection}
+        />
+        <NamedAppsList target={collectionTarget} disabled={signingOut} />
         <div className="workspace-account">
           <span title={account.name}>{account.name}</span>
           <button
@@ -1077,13 +1114,19 @@ function MemberWorkspace({
             <span className="bar-mark narrow-mark">
               <DohcMark />
             </span>
-            {selected && (
+            {selectedCollection ? (
               <div className="crumbs">
-                {segments.slice(0, -1).map((folder, index) => (
-                  <span key={index}>{folder}</span>
-                ))}
-                <b>{segments.at(-1)}</b>
+                <b>{selectedCollection.name}</b>
               </div>
+            ) : (
+              selected && (
+                <div className="crumbs">
+                  {segments.slice(0, -1).map((folder, index) => (
+                    <span key={index}>{folder}</span>
+                  ))}
+                  <b>{segments.at(-1)}</b>
+                </div>
+              )
             )}
           </div>
           <div className="header-actions">
@@ -1103,7 +1146,16 @@ function MemberWorkspace({
         <div className="layout">
           <div className="scroller">
             <div className="column">
-              {selected ? (
+              {selectedCollection ? (
+                <CollectionTable
+                  key={selectedCollection.datasetId}
+                  target={collectionTarget}
+                  collection={selectedCollection}
+                  onDirty={(dirty) => {
+                    tableDirty.current = dirty;
+                  }}
+                />
+              ) : selected ? (
                 <>
                   <h1 className="page-title">{fileTitle(selected.path)}</h1>
                   <main className="content">
@@ -1268,6 +1320,17 @@ function MemberWorkspace({
           />,
           toastSlot,
         )}
+      {leavingCollection && (
+        <DiscardDraft
+          cancel={() => setLeavingCollection(null)}
+          confirm={() => {
+            const action = leavingCollection;
+            tableDirty.current = false;
+            setLeavingCollection(null);
+            action();
+          }}
+        />
+      )}
     </div>
   );
 }

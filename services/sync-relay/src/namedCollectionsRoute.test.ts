@@ -327,11 +327,72 @@ it("lets a person invited by name read the table and change one field, and nothi
       values: { [KEY]: hotel.id, [ITEM]: "Hotel", [AMOUNT]: 1010 },
     },
   ]);
-  for (const operation of ["collectionCreate", "collectionDelete", "invoke", "changes"])
+  for (const operation of ["invoke", "changes", "collectionAction", "collectionAttachmentUpload"])
     expect(
       await f.call(operation, { datasetId: DATASET, tableId: TABLE }),
       operation,
     ).toMatchObject(notFound);
+});
+
+it("lets a workspace owner list, create, edit, and delete Collection records via workspaceId, while refusing non-owners and fenced owners", async () => {
+  const f = await trip();
+  const ownerCall = (operation: string, args: unknown, as = "owner:s-owner:browser") =>
+    f.call(operation, args, {
+      as,
+      body: { workspaceId: scope.workspaceId, operation, args },
+    });
+
+  // Owner can list collections, create a new record, and delete it.
+  expect((await ownerCall("collections", {})).body).toEqual({
+    ok: true,
+    result: { collections: [{ datasetId: DATASET, name: "Trip budget" }], nextCursor: null },
+  });
+  const created = await ownerCall("collectionCreate", {
+    datasetId: DATASET,
+    tableId: TABLE,
+    values: { [ITEM]: "Train", [AMOUNT]: 120 },
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    idempotencyKey: id(120),
+  });
+  expect(created.status).toBe(200);
+  const saved = (created.body.result as { saved?: { id: string; version: number } }).saved;
+  expect(saved?.id).toBeTypeOf("string");
+
+  const deleted = await ownerCall("collectionDelete", {
+    datasetId: DATASET,
+    tableId: TABLE,
+    recordId: saved!.id,
+    expectedVersion: saved!.version,
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    idempotencyKey: id(121),
+  });
+  expect(deleted.status).toBe(200);
+  expect(deleted.body.result).toEqual({ saved: {} });
+  expect((await f.rows()).some((row) => row.id === saved!.id)).toBe(false);
+
+  // Non-owner and combined grantId+workspaceId payloads are refused with 404.
+  expect(await ownerCall("collections", {}, "ben:s1:browser")).toMatchObject(notFound);
+  expect(
+    await f.call(
+      "collections",
+      {},
+      {
+        as: "owner:s-owner:browser",
+        body: {
+          workspaceId: scope.workspaceId,
+          grantId: "ben-grant",
+          operation: "collections",
+          args: {},
+        },
+      },
+    ),
+  ).toMatchObject(notFound);
+
+  // Fenced owner loses browser Collection access immediately.
+  fenceAccount(f.storage, "k".repeat(32), "owner", "owner@dohc.test");
+  expect(await ownerCall("collections", {})).toMatchObject(notFound);
 });
 
 it("answers only share-web's browser sign-in for the person's own invitation by name", async () => {

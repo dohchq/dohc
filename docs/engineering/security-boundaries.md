@@ -46,7 +46,12 @@ A member or link holder gets the 404 an unknown share gets. The owner's browser
 edits a page live as the owner's phone does, through the page open and the
 one-use ticket for `/sync/workspaces/<id>/live/owner`, without the phone's Show
 on phone switch. Its edits are the owner's own and never an agent's, and the
-relay checks its sign-in every minute. The other account
+relay checks its sign-in every minute. The owner's browser also reads and edits
+the workspace's transactional Collections through `/sync/live/named-collections`
+(standard table read, edit, create, delete, and relation lookups only — never
+custom actions, bulk operations, webhooks, or raw SQL) and lists reachable
+workspace and Member apps through `/sync/live/named-apps`, re-checking ownership
+and account fence standing on every read and commit. The other account
 routes, member management, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already
@@ -58,11 +63,17 @@ changes made during its wait. A member's browser behaves the same way.
 `/sync/live/named-collections` takes a `browser` session's cookie only from
 share-web, with its origin and the relay exchange key. It refuses a request that
 also sends `Authorization`, and a phone or desktop session. The request names
-one invitation. The relay accepts it only when that grant is the caller's own,
-made to them by name, and not one they joined through a link. The relay checks
-the grant again inside each read and write, and after the write.
-The Collection authority is the dataset host's for that grant: the owner's data
-grant for it plus the workspace's defaults. A link, a redeemed link, or a form
+either one invitation (`grantId`) or, for a workspace owner, one owned workspace
+(`workspaceId`). For an invitation, the relay accepts it only when that grant is
+the caller's own, made to them by name, and not one they joined through a link.
+For an owner, it verifies ownership and fence standing on admission and again
+inside every read and commit. The relay checks the grant or ownership again
+inside each read and write, and after the write.
+The Collection authority is the dataset host's for that grant (or owner): the
+owner's data grant for it plus the workspace's defaults, limited to standard
+table reads, field edits, record creation, record deletion, and relation option
+lookups (excluding `bulk` operations, custom actions, webhooks, and raw SQL). A
+link, a redeemed link, or a form
 gains nothing here. The route answers only four operations: listing
 Collections, describing one, reading records, and changing one field of one
 record. It reads and changes records only through the operations the

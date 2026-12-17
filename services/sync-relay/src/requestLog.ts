@@ -13,6 +13,7 @@ export const RELAY_ENTRY_PATTERNS = [
   "/health",
   "/sync/live/named-documents",
   "/sync/live/named-collections",
+  "/sync/live/named-apps",
   "/sync/named-chat/*",
   "/sync/push/*",
   // Service-to-service replication, which a bearer kind selects.

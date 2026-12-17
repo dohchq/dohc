@@ -1,0 +1,209 @@
+import { TokenBucketLimiter } from "@dohc/service-http";
+import type { AccountSession } from "@dohc/workspace-auth/session";
+import { afterEach, describe, expect, it } from "vitest";
+import { createNamedAppsRoute, NAMED_APPS_PATH } from "./namedAppsRoute";
+import { errorResponse, RelayError } from "./errors";
+import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
+import type { StorageContext } from "./storage/context";
+import { closeTestStorages, testStorage } from "./testing";
+import { insertShareGrant } from "./storage/shares";
+
+const VIEWER = "https://share.test";
+const EXCHANGE = "named-apps-exchange-key-of-32-chars";
+const WORKSPACE = "ws-apps";
+
+afterEach(closeTestStorages);
+
+function makeSession(raw: string): AccountSession {
+  const [userId, sessionId, clientKind] = raw.split(":");
+  return {
+    userId: userId!,
+    sessionId: sessionId!,
+    clientKind: clientKind as AccountSession["clientKind"],
+    expiresAtMs: 100_000,
+  };
+}
+
+describe("namedAppsRoute", () => {
+  it("lists reachable official and Member apps across w and m pages, omits unreachable ones, and enforces owner/member boundaries", async () => {
+    const storage = (await testStorage()) as StorageContext;
+    initializeAccountDeletion(storage, "k".repeat(32));
+    storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: "ana", createdAtMs: 1 });
+    const shareId = "share-ws";
+    const invited = storage.members.invite({
+      workspaceId: WORKSPACE,
+      actorUserId: "ana",
+      workspaceName: "Apps WS",
+      email: "ben@dohc.test",
+      recipientUserId: "ben",
+      newMemberId: () => "member-ben",
+      newGrantId: () => "ben-member-grant",
+      newShareId: () => shareId,
+      nowMs: 2,
+    });
+    expect(invited.ok).toBe(true);
+    for (const h of ["1", "2", "3", "4"]) {
+      storage.putBlob({
+        workspaceId: WORKSPACE,
+        sha256: h.repeat(64),
+        content: Buffer.from("{}"),
+        createdAtMs: 10,
+      });
+    }
+    storage.tx(() => {
+      storage.db
+        .prepare(
+          `INSERT INTO sync_relay_shares (share_id, workspace_id, granter_user_id, selector_json, created_at_ms)
+           VALUES (?, ?, ?, ?, 1)`,
+        )
+        .run(
+          "share-file",
+          WORKSPACE,
+          "ana",
+          JSON.stringify({ paths: ["notes.md"], versionId: null }),
+        );
+      insertShareGrant(storage, {
+        grantId: "link-grant",
+        shareId: "share-file",
+        principalKind: "link",
+        principalUserId: null,
+        principalEmail: null,
+        access: "view",
+        generation: 1,
+        status: "active",
+        createdAtMs: 2,
+        revokedAtMs: null,
+        parentGrantId: null,
+      });
+      insertShareGrant(storage, {
+        grantId: "redeemed-link-grant",
+        shareId: "share-file",
+        principalKind: "user",
+        principalUserId: "ben",
+        principalEmail: null,
+        access: "view",
+        generation: 1,
+        status: "active",
+        createdAtMs: 3,
+        revokedAtMs: null,
+        parentGrantId: "link-grant",
+      });
+      const officialId = "a".repeat(64);
+      const hiddenOfficialId = "b".repeat(64);
+      const memberAppId = "c".repeat(64);
+      const unreachableMemberId = "d".repeat(64);
+      const insertPub = storage.db.prepare(
+        `INSERT INTO sync_relay_app_publications (
+           publication_id, workspace_id, share_id, grant_id, grant_generation,
+           owner_user_id, manifest_sha256, created_at_ms, active, authority_revision, audience
+         ) VALUES (?, ?, ?, NULL, NULL, ?, ?, 10, 1, 1, 'workspace')`,
+      );
+      insertPub.run(officialId, WORKSPACE, shareId, "ana", "1".repeat(64));
+      insertPub.run(hiddenOfficialId, WORKSPACE, shareId, "ana", "2".repeat(64));
+      insertPub.run(memberAppId, WORKSPACE, shareId, "ben", "3".repeat(64));
+      insertPub.run(unreachableMemberId, WORKSPACE, shareId, "cara", "4".repeat(64));
+      const insertMemberApp = storage.db.prepare(
+        `INSERT INTO sync_relay_member_apps VALUES (?, ?, ?, 'member', ?, 10)`,
+      );
+      insertMemberApp.run(memberAppId, WORKSPACE, "ben", "calc");
+      insertMemberApp.run(unreachableMemberId, WORKSPACE, "cara", "secret");
+    });
+
+    const servedByPub: Record<string, { appRoot: string; local?: boolean }> = {
+      ["a".repeat(64)]: { appRoot: "apps/tracker" },
+      ["b".repeat(64)]: { appRoot: ".dohc/hidden" },
+      ["c".repeat(64)]: { appRoot: "member/calc" },
+    };
+
+    const route = createNamedAppsRoute({
+      storage,
+      datasetHost: {
+        servedPublication: (_auth, publicationId) => {
+          const hit = servedByPub[publicationId];
+          if (!hit) throw new RelayError("not_found", "unreachable");
+          return {
+            candidate: { appRoot: hit.appRoot },
+            local: hit.local ?? false,
+          } as never;
+        },
+      },
+      resolveAccountSession: async (req) => {
+        const raw = req.headers.get("cookie")?.replace(/^session=/, "") ?? "";
+        if (!raw) throw new Error("missing");
+        return makeSession(raw);
+      },
+      lookupUserDisplayName: async (userId) => (userId === "ben" ? "Ben" : null),
+      publicOrigin: VIEWER,
+      hasExchangeKey: (req) => req.headers.get("x-dohc-relay-exchange-key") === EXCHANGE,
+      limiter: new TokenBucketLimiter(50, 50, 100),
+      nowMs: () => 50,
+    });
+
+    const call = async (
+      body: unknown,
+      options: { as?: string; headers?: Record<string, string | null> } = {},
+    ) => {
+      const headers = new Headers({
+        cookie: `session=${options.as ?? "ana:s1:browser"}`,
+        origin: VIEWER,
+        "x-dohc-relay-exchange-key": EXCHANGE,
+        "content-type": "application/json",
+      });
+      for (const [k, v] of Object.entries(options.headers ?? {})) {
+        if (v === null) headers.delete(k);
+        else headers.set(k, v);
+      }
+      const res = await route(
+        new Request(`http://relay.test${NAMED_APPS_PATH}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+        }),
+      ).catch((err) => errorResponse(err));
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+
+    // Owner gets official tracker + reachable Member app calc, omitting hidden & unreachable apps.
+    const ownerRes = await call({ workspaceId: WORKSPACE });
+    expect(ownerRes).toEqual({
+      status: 200,
+      body: {
+        ok: true,
+        workspaceId: WORKSPACE,
+        apps: [
+          {
+            publicationId: "a".repeat(64),
+            name: "tracker",
+            kind: "workspace",
+            authorName: null,
+            url: `/s/apps/${WORKSPACE}/${"a".repeat(64)}`,
+          },
+          {
+            publicationId: "c".repeat(64),
+            name: "calc",
+            kind: "member",
+            authorName: "Ben",
+            url: `/s/apps/${WORKSPACE}/${"c".repeat(64)}`,
+          },
+        ],
+      },
+    });
+
+    // Member with whole-workspace grant gets the same reachable apps.
+    const memberRes = await call({ grantId: "ben-member-grant" }, { as: "ben:s2:browser" });
+    expect(memberRes.status).toBe(200);
+    expect(memberRes.body.apps).toEqual(ownerRes.body.apps);
+
+    // Non-owner using workspaceId, redeemed link grant, phone session, wrong origin, or fenced account -> 404.
+    expect((await call({ workspaceId: WORKSPACE }, { as: "ben:s2:browser" })).status).toBe(404);
+    expect((await call({ grantId: "redeemed-link-grant" }, { as: "ben:s2:browser" })).status).toBe(
+      404,
+    );
+    expect((await call({ workspaceId: WORKSPACE }, { as: "ana:s1:phone" })).status).toBe(404);
+    expect(
+      (await call({ workspaceId: WORKSPACE }, { headers: { origin: "https://evil.test" } })).status,
+    ).toBe(404);
+    fenceAccount(storage, "k".repeat(32), "ana", "ana@dohc.test");
+    expect((await call({ workspaceId: WORKSPACE })).status).toBe(404);
+  });
+});

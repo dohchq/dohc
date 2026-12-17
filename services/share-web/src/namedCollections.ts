@@ -10,7 +10,15 @@ import { createNamedRelayCalls } from "./namedRelayCalls";
 export const NAMED_COLLECTIONS_API = "/api/named/collections";
 export const NAMED_COLLECTIONS_REQUEST_BYTES = APP_BACKEND_REQUEST_BYTES;
 const RESPONSE_BYTES = 1024 * 1024;
-const OPERATIONS = ["collections", "collection", "collectionRecords", "collectionEdit"];
+const OPERATIONS = [
+  "collections",
+  "collection",
+  "collectionRecords",
+  "collectionEdit",
+  "collectionCreate",
+  "collectionDelete",
+  "collectionRelationOptions",
+];
 const cacheHeaders = { "cache-control": "private, no-store" };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -74,10 +82,13 @@ export function createNamedCollectionsClient(options: {
       );
     return calls.run(request, async (signal, relay) => {
       const input = await readBoundedJson(request, NAMED_COLLECTIONS_REQUEST_BYTES, signal);
+      const keyShape = record(input) ? Object.keys(input).sort().join() : "";
       if (
         !record(input) ||
-        Object.keys(input).sort().join() !== "args,grantId,operation" ||
-        typeof input.grantId !== "string" ||
+        (keyShape !== "args,grantId,operation" && keyShape !== "args,operation,workspaceId") ||
+        (keyShape === "args,grantId,operation"
+          ? typeof input.grantId !== "string"
+          : typeof input.workspaceId !== "string") ||
         !OPERATIONS.includes(String(input.operation)) ||
         !record(input.args)
       )

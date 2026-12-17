@@ -13,6 +13,7 @@ import { createNamedAppMaterialResolver, createPhoneAppMaterialResolver } from "
 import { createAppDiscovery } from "./appDiscovery";
 import type { AppLaunchConfig } from "./appLaunchConfig";
 import { parsePublicEditRelease, type PublicEditRelease } from "@dohc/security-contract";
+import { createNamedAppsClient, NAMED_APPS_API } from "./namedApps";
 import { createNamedCollectionsClient, NAMED_COLLECTIONS_API } from "./namedCollections";
 import { createNamedRecipientChatClient } from "./namedRecipientChat";
 import { createPushClient } from "./pushClient";
@@ -1395,6 +1396,15 @@ export function createShareWebApplication({
         fetchRelay,
       })
     : undefined;
+  const namedApps = namedBrowserSessionLimits
+    ? createNamedAppsClient({
+        relayUrl,
+        publicOrigin: accountAuth!.publicOrigin,
+        exchangeKey: relayExchangeKey!,
+        limits: namedBrowserSessionLimits,
+        fetchRelay,
+      })
+    : undefined;
   const memberLive = namedBrowserSessionLimits
     ? createMemberLiveClient({
         relayUrl,
@@ -2737,6 +2747,13 @@ export function createShareWebApplication({
       mark(pathname);
       if (!namedCollections) return refused();
       const result = await namedCollections(request);
+      return response(result.body, { status: result.status, headers: result.headers });
+    }
+
+    if (pathname === NAMED_APPS_API) {
+      mark(pathname);
+      if (!namedApps) return refused();
+      const result = await namedApps(request);
       return response(result.body, { status: result.status, headers: result.headers });
     }
 

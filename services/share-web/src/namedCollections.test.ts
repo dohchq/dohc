@@ -65,6 +65,15 @@ it("forwards the account sign-in alone and passes the relay's answer back", asyn
     "content-type": "application/json",
   });
   expect(await sent!.json()).toEqual(body);
+
+  // Supports workspaceId (owner) as well as create, delete, and relation option ops.
+  for (const allowed of [
+    { workspaceId: "ws-1", operation: "collectionCreate", args: { datasetId: "d" } },
+    { grantId: "grant", operation: "collectionDelete", args: { datasetId: "d" } },
+    { grantId: "grant", operation: "collectionRelationOptions", args: { datasetId: "d" } },
+  ]) {
+    expect((await f.call(allowed)).status).toBe(200);
+  }
 });
 
 it("refuses a request from elsewhere or of another shape before the relay hears of it", async () => {
@@ -76,8 +85,8 @@ it("refuses a request from elsewhere or of another shape before the relay hears 
     ["not JSON", body, { "content-type": "text/plain" }],
     ["a query", body, {}, "/api/named/collections?x=1"],
     ["an extra field", { ...body, as: "owner" }, {}],
-    ["a create", { ...body, operation: "collectionCreate" }, {}],
-    ["a delete", { ...body, operation: "collectionDelete" }, {}],
+    ["both grantId and workspaceId", { ...body, workspaceId: "ws-1" }, {}],
+    ["a custom action", { ...body, operation: "collectionAction" }, {}],
     ["arguments that aren't an object", { ...body, args: [] }, {}],
     ["too large", { ...body, args: { value: "x".repeat(128 * 1024) } }, {}],
   ] as const)
