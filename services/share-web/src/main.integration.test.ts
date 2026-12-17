@@ -171,6 +171,7 @@ describe("share-web Node request adapter", () => {
     expect(Buffer.byteLength(maximumText)).toBeGreaterThan(8_000);
     const headers = {
       host: PUBLIC_HOST,
+      origin: `https://${PUBLIC_HOST}`,
       cookie: `${session.cookie}; ${session.profileCookie}`,
       "x-dohc-link-session": session.discriminator,
       "content-type": "application/json",

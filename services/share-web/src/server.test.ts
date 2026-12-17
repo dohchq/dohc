@@ -677,6 +677,59 @@ describe("share-web sessions", () => {
     expect(relayCalls).toBe(1);
   });
 
+  it("exchanges a link secret only from a JSON request that no other site sent", async () => {
+    let exchanges = 0;
+    const handler = createShareWebHandler({
+      relayUrl: "http://relay.test",
+      publicHosts: new Set([HOST]),
+      nowMs: () => 1_000,
+      fetchRelay: async () => {
+        exchanges += 1;
+        return Response.json({
+          ok: true,
+          grantId: "grant-exchange-transport",
+          capabilityToken: CAP_ALPHA_1,
+          capabilityExpiresAtMs: 2_701_000,
+        });
+      },
+    });
+    const send = (headers: Record<string, string>) =>
+      handler(
+        request("/api/exchange", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ secret: SECRET_ALPHA }),
+        }),
+      );
+
+    for (const headers of [
+      {},
+      { "content-type": "text/plain" },
+      { "content-type": "application/x-www-form-urlencoded" },
+      { "content-type": "application/json", "sec-fetch-site": "cross-site" },
+      { "content-type": "application/json", "sec-fetch-site": "same-site" },
+    ] as Array<Record<string, string>>) {
+      const refusal = await send(headers);
+      expect(
+        {
+          status: refusal.status,
+          body: await refusal.text(),
+          cookies: refusal.headers.getSetCookie(),
+        },
+        JSON.stringify(headers),
+      ).toEqual({ status: 404, body: shareWebRefusalBody, cookies: [] });
+    }
+    expect(exchanges).toBe(0);
+
+    for (const headers of [
+      { "content-type": "application/json" },
+      { "content-type": "application/json; charset=utf-8", "sec-fetch-site": "same-origin" },
+    ] as Array<Record<string, string>>) {
+      expect((await send(headers)).status, JSON.stringify(headers)).toBe(200);
+    }
+    expect(exchanges).toBe(2);
+  });
+
   it("preserves relay exchange admission without exposing relay details", async () => {
     const handler = createShareWebHandler({
       relayUrl: "http://relay.test",
@@ -862,7 +915,12 @@ describe("share-web relay call", () => {
         handler(
           request(target.path, {
             method: target.method ?? "GET",
-            headers: { cookie, "x-dohc-link-session": session },
+            headers: {
+              cookie,
+              origin: `https://${HOST}`,
+              "x-dohc-link-session": session,
+              ...(target.body === undefined ? {} : { "content-type": "application/json" }),
+            },
             body: target.body,
             signal,
           }),
@@ -941,6 +999,7 @@ describe("share-web protected discussion proxy", () => {
   function sessionHeaders(discriminator: string, cookies: string): HeadersInit {
     return {
       cookie: cookies,
+      origin: `https://${HOST}`,
       "x-dohc-link-session": discriminator,
     };
   }
@@ -1430,6 +1489,76 @@ describe("share-web protected discussion proxy", () => {
       body: shareWebRefusalBody,
     });
     expect(discussionCalls).toBe(1);
+  });
+
+  it("posts only from the viewer page with the link's session header", async () => {
+    const forwarded: string[] = [];
+    const handler = createShareWebHandler({
+      relayUrl: "http://relay.test",
+      relayExchangeKey: "discussion-relay-key",
+      publicHosts: new Set([HOST]),
+      nowMs: () => 1_000,
+      newSessionToken: () => Buffer.alloc(32, 52).toString("base64url"),
+      newProfileSecret: () => PROFILE_ALPHA,
+      fetchRelay: async (relayRequest) => {
+        if (new URL(relayRequest.url).pathname === "/sync/link-exchange") {
+          return Response.json({
+            ok: true,
+            grantId: "grant-viewer-origin",
+            capabilityToken: CAP_ALPHA_1,
+            capabilityExpiresAtMs: 2_701_000,
+          });
+        }
+        forwarded.push(await relayRequest.clone().text());
+        return Response.json(publicMessage("accepted"));
+      },
+    });
+    const { session, cookies } = await discussionSession(handler);
+    const post = (changed: Record<string, string | null>, query = "") => {
+      const headers = new Headers({
+        ...sessionHeaders(session, cookies),
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+      });
+      for (const [name, value] of Object.entries(changed)) {
+        if (value === null) headers.delete(name);
+        else headers.set(name, value);
+      }
+      return handler(
+        request(`/api/view/discussion${query}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ body: "Hi", idempotencyKey: "viewer-origin" }),
+        }),
+      );
+    };
+
+    for (const [changed, query] of [
+      [{ origin: "https://other.test" }, ""],
+      [{ origin: `https://sibling.${HOST}` }, ""],
+      [{ origin: null }, ""],
+      [{ "sec-fetch-site": "cross-site" }, ""],
+      [{ "sec-fetch-site": "same-site" }, ""],
+      [{ "content-type": "text/plain" }, ""],
+      [{ "content-type": null }, ""],
+      [{ "x-dohc-link-session": null }, `?session=${session}`],
+      [{}, `?session=${session}`],
+    ] as Array<[Record<string, string | null>, string]>) {
+      const refusal = await post(changed, query);
+      expect(
+        { status: refusal.status, body: await refusal.text() },
+        JSON.stringify({ changed, query }),
+      ).toEqual({ status: 404, body: shareWebRefusalBody });
+    }
+    expect(forwarded).toEqual([]);
+
+    // The viewer page sends its own origin; an older browser may send no fetch-site header.
+    for (const changed of [{}, { "sec-fetch-site": null }] as Array<
+      Record<string, string | null>
+    >) {
+      expect((await post(changed)).status, JSON.stringify(changed)).toBe(200);
+    }
+    expect(forwarded).toHaveLength(2);
   });
 });
 
