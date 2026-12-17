@@ -8,7 +8,7 @@ import type { McpConfigResult } from "../../src/ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../../src/settings/userSettingsStore";
 import { desktopRoot, testSearchPath } from "./desktopApp";
-import { createCanvas, openChatsView, type TempWorkspace } from "./workspace";
+import { createCanvas, type TempWorkspace } from "./workspace";
 
 export async function installFakeAgentTools(
   temp: Pick<TempWorkspace, "baseDir">,
@@ -65,47 +65,6 @@ export async function openAgentRoom(page: Page, name = "Nova"): Promise<Locator>
   ).toBeVisible();
   await expect(room.getByTestId("chats-lane-composer")).toBeVisible();
   return room;
-}
-
-// Opens the chat with the agent the settings call "default".
-export async function openMyAgent(page: Page): Promise<void> {
-  await openAgentChat(page, "default", "Nova");
-}
-
-// Opens the chat with one agent from Settings, by its id and name.
-export async function openAgentChat(page: Page, agentId: string, name: string): Promise<void> {
-  // Workspace open starts the UI-independent dispatch scan, which provisions
-  // each agent's owner-only channel. Wait on that real main-process result before
-  // mounting Chats so its one-shot overview load cannot race provisioning.
-  await expect
-    .poll(() =>
-      page.evaluate(async (id) => {
-        const api = (
-          window as unknown as {
-            dohcDesktop: {
-              getWorkspaceRegistry(): Promise<{
-                workspaces: Array<{ workspaceId: string }>;
-              }>;
-              listChatChannels(payload: { workspaceId: string }): Promise<{
-                channels: Array<{ kind: string; agentId?: string }>;
-              }>;
-            };
-          }
-        ).dohcDesktop;
-        const registry = await api.getWorkspaceRegistry();
-        const workspace = registry.workspaces[0];
-        if (!workspace) return false;
-        const result = await api.listChatChannels({ workspaceId: workspace.workspaceId });
-        return result.channels.some(
-          (channel) => channel.kind === "agent" && channel.agentId === id,
-        );
-      }, agentId),
-    )
-    .toBe(true);
-
-  await openChatsView(page);
-  await page.locator(`[data-testid="chats-my-agent"][data-agent-id="${agentId}"]`).click();
-  await expect(page.getByTestId("chats-channel-title")).toHaveText(name);
 }
 
 // Starts e2e/fixtures/agentYouRun.mjs as the agent you run with this id. It
