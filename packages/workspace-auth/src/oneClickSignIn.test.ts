@@ -413,6 +413,98 @@ describeWithPostgres("emailed sign-in links", () => {
     );
     expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
   });
+
+  it("refuses a device poll that began before ownership was assigned when magic-link verification runs before session creation", async () => {
+    const auth = authWith();
+    const email = unique();
+    const squatter = await auth.api.signUpEmail({
+      body: { email, password: "squatter-password-1", name: "Squatter" },
+      returnHeaders: true,
+    });
+    const squatterCookie = squatter.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const device = await auth.api.deviceCode({ body: { client_id: "dohc-desktop" } });
+    await post(auth, "/sign-in/magic-link", { email });
+
+    const ctx = await auth.$context;
+    const origFindOne = ctx.adapter.findOne.bind(ctx.adapter);
+    const origConsumeOne = ctx.adapter.consumeOne.bind(ctx.adapter);
+    let initialReadDone!: () => void;
+    let releaseAfterInitialRead!: () => void;
+    let consumedDone!: () => void;
+    let releaseAfterConsume!: () => void;
+    const initialRead = new Promise<void>((resolve) => {
+      initialReadDone = resolve;
+    });
+    const holdAfterInitialRead = new Promise<void>((resolve) => {
+      releaseAfterInitialRead = resolve;
+    });
+    const consumed = new Promise<void>((resolve) => {
+      consumedDone = resolve;
+    });
+    const holdAfterConsume = new Promise<void>((resolve) => {
+      releaseAfterConsume = resolve;
+    });
+    let pausedInitialRead = false;
+    let pausedConsume = false;
+    ctx.adapter.findOne = (async (query) => {
+      const result = await origFindOne(query);
+      if (
+        !pausedInitialRead &&
+        query.model === "deviceCode" &&
+        query.where.some((w) => w.field === "deviceCode" && w.value === device.device_code)
+      ) {
+        pausedInitialRead = true;
+        initialReadDone();
+        await holdAfterInitialRead;
+      }
+      return result;
+    }) as typeof ctx.adapter.findOne;
+    ctx.adapter.consumeOne = (async (query) => {
+      const result = await origConsumeOne(query);
+      if (!pausedConsume && query.model === "deviceCode") {
+        pausedConsume = true;
+        consumedDone();
+        await holdAfterConsume;
+      }
+      return result;
+    }) as typeof ctx.adapter.consumeOne;
+
+    try {
+      // Poll begins before device ownership is assigned (userId is still null).
+      const exchangePromise = post(auth, "/device/token", {
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: device.device_code,
+        client_id: "dohc-desktop",
+      });
+      await initialRead;
+      const claimed = await auth.handler(
+        new Request(`${BASE}/api/auth/device?user_code=${encodeURIComponent(device.user_code)}`, {
+          headers: { cookie: squatterCookie, [CLIENT_IP_HEADER]: clientIp() },
+        }),
+      );
+      expect(claimed.status).toBe(200);
+      expect(
+        (await post(auth, "/device/approve", { userCode: device.user_code }, squatterCookie))
+          .status,
+      ).toBe(200);
+      releaseAfterInitialRead();
+      await consumed;
+      expect((await openLink(auth, email)).status).toBe(302);
+      releaseAfterConsume();
+      const exchanged = await exchangePromise;
+      expect(exchanged.status).toBeGreaterThanOrEqual(400);
+    } finally {
+      ctx.adapter.findOne = origFindOne;
+      ctx.adapter.consumeOne = origConsumeOne;
+    }
+
+    const owner = await user(email);
+    const kinds = await pool.query<{ clientKind: string }>(
+      'SELECT "clientKind" FROM session WHERE "userId" = $1',
+      [owner!.id],
+    );
+    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
+  });
 });
 
 describeWithPostgres("emailed sign-in links on a closed server", () => {

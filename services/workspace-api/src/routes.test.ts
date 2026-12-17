@@ -223,7 +223,7 @@ describe("one-step sign-in", () => {
     expect(seen[0]!.headers.get("cookie")).toBe("existing=1");
   });
 
-  it("preserves next when Better Auth redirects an invalid emailed link to sign-in", async () => {
+  it("preserves next when Better Auth redirects an invalid emailed link to sign-in, including behind HTTPS termination", async () => {
     const handler = async () =>
       new Response(null, {
         status: 302,
@@ -233,6 +233,24 @@ describe("one-step sign-in", () => {
     const failed = await route(confirm({ token: "spent", next: "/device?user_code=ABCD-EFGH" }));
     expect(failed.status).toBe(302);
     expect(failed.headers.get("location")).toBe(
+      "/account/sign-in?error=1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
+    );
+    const proxied = await route(
+      new Request("http://workspace-api:3001/account/magic-link", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: ORIGIN,
+          "sec-fetch-site": "same-origin",
+        },
+        body: new URLSearchParams({
+          token: "spent",
+          next: "/device?user_code=ABCD-EFGH",
+        }).toString(),
+      }),
+    );
+    expect(proxied.status).toBe(302);
+    expect(proxied.headers.get("location")).toBe(
       "/account/sign-in?error=1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
     );
   });

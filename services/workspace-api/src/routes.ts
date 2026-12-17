@@ -285,7 +285,7 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     if (!token) return redirect(failed);
     const headers = new Headers(request.headers);
     for (const name of ["content-type", "content-length", "origin"]) headers.delete(name);
-    const verify = new URL("/api/auth/magic-link/verify", url);
+    const verify = new URL("/api/auth/magic-link/verify", ownOrigin);
     verify.search = new URLSearchParams({
       token,
       callbackURL: next ?? "/account",
@@ -304,8 +304,11 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     const location = response.headers.get("location");
     if (location) {
       try {
-        const target = new URL(location, url);
-        if (target.origin === url.origin && target.pathname === "/account/sign-in") {
+        const target = new URL(location, ownOrigin);
+        if (
+          (target.origin === ownOrigin || target.origin === url.origin) &&
+          target.pathname === "/account/sign-in"
+        ) {
           await response.body?.cancel();
           return redirect(failed);
         }

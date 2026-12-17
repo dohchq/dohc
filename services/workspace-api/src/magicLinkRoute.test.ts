@@ -132,5 +132,25 @@ describe.skipIf(!available)("emailed sign-in link confirmation", () => {
     expect(failed.pathname).toBe("/account/sign-in");
     expect(failed.searchParams.get("next")).toBe(next);
     expect(again.headers.getSetCookie().join()).not.toContain("session_token=");
+    // Behind HTTPS termination, the upstream HTTP request URL differs from
+    // `descriptor.authUrl` (`ownOrigin`), yet spent-link redirects still keep `next`.
+    const proxiedAgain = await route(
+      new Request("http://workspace-api:3001/account/magic-link", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: ORIGIN,
+          "sec-fetch-site": "same-origin",
+          [CLIENT_IP_HEADER]: "192.0.2.12",
+        },
+        body: new URLSearchParams({
+          token: link.searchParams.get("token")!,
+          next: link.searchParams.get("next")!,
+        }).toString(),
+      }),
+    );
+    const proxiedFailed = new URL(proxiedAgain.headers.get("location")!, ORIGIN);
+    expect(proxiedFailed.pathname).toBe("/account/sign-in");
+    expect(proxiedFailed.searchParams.get("next")).toBe(next);
   });
 });

@@ -108,7 +108,7 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
   // approval or token exchange started before an account proved its mailbox
   // cannot outrace email-link verification and leave an extra session behind.
   const magicLinkPromotions = new WeakSet<object>();
-  const unverifiedDeviceExchanges = new WeakSet<object>();
+  const verifiedDeviceExchanges = new WeakSet<object>();
   const unverifiedDeviceApprovals = new WeakMap<object, { codeId: string; userId: string }>();
   const auth = betterAuth({
     hooks: {
@@ -157,6 +157,7 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
           if (deviceCode) {
             const record = await ctx.context.adapter.findOne<{
               id: string;
+              status?: string | null;
               userId?: string | null;
               scope?: string | null;
             }>({
@@ -173,11 +174,15 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
               });
               refuseInvalidDeviceGrant();
             }
+            // Guard device exchanges by default unless the initial read
+            // already establishes verified ownership, so a poll starting before
+            // ownership assignment cannot skip session verification checks.
             if (
-              record?.userId &&
-              (record.scope === UNVERIFIED_DEVICE_SCOPE || (owner && !owner.emailVerified))
+              record?.status === "approved" &&
+              record.scope !== UNVERIFIED_DEVICE_SCOPE &&
+              owner?.emailVerified === true
             ) {
-              unverifiedDeviceExchanges.add(ctx.context);
+              verifiedDeviceExchanges.add(ctx.context);
             }
           }
         }
@@ -300,7 +305,7 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
             }
             if (
               context?.path === "/device/token" &&
-              unverifiedDeviceExchanges.has(context.context)
+              !verifiedDeviceExchanges.has(context.context)
             ) {
               const owner = await context.context.internalAdapter.findUserById(session.userId);
               if (!owner || owner.emailVerified) refuseInvalidDeviceGrant();
@@ -312,7 +317,7 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
             // cannot survive a concurrent magic-link cleanup.
             if (
               context?.path === "/device/token" &&
-              unverifiedDeviceExchanges.has(context.context)
+              !verifiedDeviceExchanges.has(context.context)
             ) {
               const owner = await context.context.internalAdapter.findUserById(session.userId);
               if (!owner || owner.emailVerified) {
