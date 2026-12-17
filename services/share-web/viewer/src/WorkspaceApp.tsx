@@ -10,7 +10,6 @@ import {
 } from "react";
 import type { Ended } from "./ChatChannel";
 import { createPortal } from "react-dom";
-import { DiscardDraft } from "./DiscardDraft";
 import { DohcMark, Icon } from "./icons";
 import { MemberChats, MemberComments, useMemberListing, LISTING_FAILED } from "./MemberChats";
 import { NamedAppsList } from "./NamedAppsList";
@@ -62,6 +61,9 @@ import "./workspace.css";
 
 // The live editor loads only once a page opens for editing.
 const MemberLivePage = lazy(() => import("./MemberLivePage"));
+const DiscardDraft = lazy(() =>
+  import("./DiscardDraft").then((module) => ({ default: module.DiscardDraft })),
+);
 
 type Account = { id: string; name: string };
 type Files = {
@@ -1354,17 +1356,19 @@ function MemberWorkspace({
           toastSlot,
         )}
       {leavingCollection && (
-        <DiscardDraft
-          cancel={() => setLeavingCollection(null)}
-          confirm={() => {
-            const action = leavingCollection;
-            tableDirty.current = false;
-            onCollectionDirty(false);
-            setTableReset((n) => n + 1);
-            setLeavingCollection(null);
-            action();
-          }}
-        />
+        <Suspense fallback={null}>
+          <DiscardDraft
+            cancel={() => setLeavingCollection(null)}
+            confirm={() => {
+              const action = leavingCollection;
+              tableDirty.current = false;
+              onCollectionDirty(false);
+              setTableReset((n) => n + 1);
+              setLeavingCollection(null);
+              action();
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

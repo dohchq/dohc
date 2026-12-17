@@ -962,11 +962,11 @@ export function createSyncRelayHandler({
       : undefined;
   const phoneCollections = createPhoneCollections({ storage, host: datasetHost });
   const namedCollections =
-    resolveAccountSession && shareWebOrigin && relayExchangeKeyHash
+    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
       ? createNamedCollectionsRoute({
           storage,
           collections: phoneCollections,
-          resolveAccountSession,
+          resolveAccountSession: accountUsageSessions,
           publicOrigin: shareWebOrigin,
           hasExchangeKey: hasValidRelayExchangeKey,
           limiter: accountOperationRateLimiter,
@@ -974,11 +974,11 @@ export function createSyncRelayHandler({
         })
       : undefined;
   const namedApps =
-    resolveAccountSession && shareWebOrigin && relayExchangeKeyHash
+    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
       ? createNamedAppsRoute({
           storage,
           datasetHost,
-          resolveAccountSession,
+          resolveAccountSession: accountUsageSessions,
           lookupUserDisplayName,
           publicOrigin: shareWebOrigin,
           hasExchangeKey: hasValidRelayExchangeKey,
