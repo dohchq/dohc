@@ -98,7 +98,7 @@ type FakeSession = ReturnType<typeof fakeSession>;
 function fakeOwner() {
   const owner = Object.assign(new EventEmitter(), {
     id: nextId++,
-    isDestroyed: () => false,
+    isDestroyed: (): boolean => false,
     send: vi.fn(),
     getZoomFactor: () => 2,
   });
@@ -1196,4 +1196,85 @@ it("turns a page and its frames away from an address the automation driver refus
   expect(guest!.stop).toHaveBeenCalledOnce();
   expect(entry.lastRequestedUrl).toBe("https://example.com/back");
   expect(sent(f.owner).filter((event) => event.kind === "external-link")).toEqual([]);
+});
+
+it("asks the window that shows the workspace to place or show a page, and takes only its answer", async () => {
+  const f = fixture();
+  const other = f.addOwner();
+  const owner = f.owner as unknown as WebContents;
+  const request = {
+    kind: "host-open",
+    workspaceId: "w",
+    canvasId: "canvas",
+    url: "https://example.com/",
+    profile: "default",
+  } as const;
+  const ask = (signal = new AbortController().signal) => {
+    const answer = f.manager.automation.ask(owner, request, signal);
+    return { answer, requestId: sent(f.owner).at(-1)!.requestId };
+  };
+  const ack = (requestId: unknown, more: object, sender: unknown = f.owner) =>
+    f.call({ action: "hostAck", workspaceId: "w", requestId, ...more }, sender);
+  const placed = ask();
+  expect(sent(f.owner).at(-1)).toEqual({ ...request, requestId: placed.requestId });
+  expect(await ack(placed.requestId, { placementId: "card" }, other.owner)).toEqual({
+    kind: "done",
+    viewId: "",
+  });
+  expect(await ack(placed.requestId, { placementId: "card" })).toEqual({
+    kind: "done",
+    viewId: placed.requestId,
+  });
+  await expect(placed.answer).resolves.toBe("card");
+  // A window showing another workspace by now turns the request down at once.
+  const moved = ask();
+  await ack(moved.requestId, { placementId: "card", workspaceId: "elsewhere" });
+  await expect(moved.answer).rejects.toThrow(
+    "The workspace window closed before showing this page.",
+  );
+  const refused = ask();
+  await ack(refused.requestId, { error: "Switch to this canvas before automating its browser." });
+  await expect(refused.answer).rejects.toThrow(
+    "Switch to this canvas before automating its browser.",
+  );
+  const gone = new AbortController();
+  const abandoned = ask(gone.signal);
+  gone.abort(new Error("timed out"));
+  await expect(abandoned.answer).rejects.toThrow("timed out");
+  expect(await ack(abandoned.requestId, { placementId: "late" })).toEqual({
+    kind: "done",
+    viewId: "",
+  });
+});
+
+it("turns down an agent's request once its window reloads or closes, or its workspace closes", async () => {
+  const f = fixture();
+  const request = {
+    kind: "host-focus",
+    workspaceId: "w",
+    canvasId: "canvas",
+    placementId: "card",
+    viewId: "one",
+    focus: true,
+  } as const;
+  const closed = "The workspace window closed before showing this page.";
+  const ask = (owner: unknown) =>
+    f.manager.automation.ask(owner as WebContents, request, new AbortController().signal);
+  const reloaded = ask(f.owner);
+  f.owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+  await expect(reloaded).rejects.toThrow(closed);
+  const workspace = ask(f.owner);
+  f.manager.closeWorkspace("other");
+  f.manager.closeWorkspace("w");
+  await expect(workspace).rejects.toThrow(closed);
+  const window = f.addOwner();
+  const destroyed = ask(window.owner);
+  const kept = ask(f.owner);
+  window.owner.emit("destroyed");
+  await expect(destroyed).rejects.toThrow(closed);
+  const requestId = sent(f.owner).at(-1)!.requestId;
+  await f.call({ action: "hostAck", workspaceId: "w", requestId, placementId: "card" });
+  await expect(kept).resolves.toBe("card");
+  window.owner.isDestroyed = () => true;
+  await expect(ask(window.owner)).rejects.toThrow(closed);
 });

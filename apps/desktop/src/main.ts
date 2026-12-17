@@ -263,6 +263,8 @@ import {
 import { createSharedAppVerifier } from "./workspaces/sharedAppVerifier";
 import { appFileInside, LIVE_RELOAD_UNAVAILABLE, registerAppViews } from "./window/appViews";
 import { registerBrowserViews } from "./window/browserViews";
+import { createBrowserAutomation } from "./window/browserAutomation";
+import { collectBlockedDohcOrigins } from "./security/dohcOrigins";
 import { appNetworkTestSeam } from "./security/appNetworkGuard";
 import { prepareLocalAppPublication } from "./workspaces/ownerAppPublication";
 import type { LocalAppPrepared } from "./workspaces/localAppStore";
@@ -1726,6 +1728,9 @@ const {
 // status handler path is hot). Refreshed at ready, login, and logout.
 type CloudSessionCredentials = NonNullable<Awaited<ReturnType<CloudLogin["credentials"]>>>;
 let cachedCredentials: CloudSessionCredentials | null = null;
+// The account an agent's canvas browser stays away from. A refresh shows no account while it reads the store, so
+// this changes only once the store answers.
+let browserBlockedCredentials: CloudSessionCredentials | null = null;
 let clearButtonInspections: (() => void) | undefined;
 let retryStopAndRestoreReleases: (() => void) | undefined;
 // The folders an account change has not removed yet, and the accounts that
@@ -2030,6 +2035,7 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
     const buttonAccountChanged =
       chatShareSessionKey(cachedCredentials) !== chatShareSessionKey(snapshot.credentials);
     cachedCredentials = snapshot.credentials;
+    if (snapshot.credentials || settled) browserBlockedCredentials = snapshot.credentials;
     credentialCacheGeneration = snapshot.generation;
     if (snapshot.credentials !== null) sessionEndedByServer = false;
     chatWakes.credentialsChanged(
@@ -12642,6 +12648,26 @@ function registerIpcHandlers(): AgentDoors {
   registerOperations(operationBoundary, browserViewOperations, {
     browserView: browserViews.browserView,
   });
+  // Agents reach canvas browsers only through a workspace window, and never a dohc server.
+  const browserAutomation = createBrowserAutomation({
+    views: browserViews.automation,
+    findWorkspaceWindow: (workspaceId) =>
+      desktopWindows.workspaceWindows
+        .answering()
+        .find(
+          (window) =>
+            sharedViewOf(workspaceId) === null &&
+            rendererWorkspaceSessions.current(window.webContents)?.workspaceId === workspaceId,
+        )?.webContents,
+    blockedOrigins: () =>
+      collectBlockedDohcOrigins({
+        credentials: browserBlockedCredentials,
+        workspaces: listWorkspaces(),
+      }),
+  });
+  // Test builds only, until the CLI and MCP reach it.
+  if (process.env.DOHC_DESKTOP_TEST === "1" && !app.isPackaged)
+    Object.assign(globalThis, { dohcBrowserAutomation: browserAutomation });
   registerOperations(
     operationBoundary,
     visualPreviewOperations,

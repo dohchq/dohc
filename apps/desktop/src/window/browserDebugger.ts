@@ -65,7 +65,13 @@ export function leaseDebugger(
     const to = (event as { url?: unknown }).url ?? url;
     if ((typeof to === "string" && onServer(to)) || onServer(guest.getURL())) dispose();
   };
-  const navigations = ["will-navigate", "will-redirect", "will-frame-navigate", "did-navigate"];
+  const navigations = [
+    "will-navigate",
+    "will-redirect",
+    "will-frame-navigate",
+    "did-start-navigation",
+    "did-navigate",
+  ];
   const dispose = () => {
     if (leases.get(guest) !== held) return;
     leases.delete(guest);
