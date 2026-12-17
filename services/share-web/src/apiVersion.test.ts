@@ -64,7 +64,6 @@ const routes = [
   ["POST", "/api/apps/launch"],
   ["POST", "/api/apps/sign-in"],
   ["POST", "/api/apps/summary"],
-  ["POST", "/api/apps/consent"],
   ["POST", "/api/apps/source"],
   // Refused before share-web redeems the phone's one-use grant: no upstream call.
   ["POST", "/api/apps/phone-launch"],

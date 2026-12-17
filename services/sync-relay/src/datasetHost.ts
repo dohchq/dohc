@@ -72,19 +72,14 @@ import {
 } from "./shareFilter";
 import { badRequest, notFound, relayError, RelayError } from "./errors";
 import {
-  memberAppConsent,
   workspaceAppPage,
   memberAppIdOf,
   memberAppRow,
   memberAppScopeDigest,
-  memberAppSetting,
-  MemberAppRefusal,
-  recordMemberAppConsent,
   writeMemberApp,
   type WriteMemberAppInput,
   type MemberAppScopeCollection,
 } from "./storage/memberApps";
-import { deletePhoneAppLaunches } from "./storage/phoneApps";
 import { createDatasetFiles } from "./storage/datasetFiles";
 import {
   createDatasetBlobStore,
@@ -709,13 +704,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     viewerUserId: string,
   ) {
     const author = workspaceRoleOf(storage, workspaceId, authorUserId)?.role;
-    const setting = memberAppSetting(storage, workspaceId);
-    if (
-      !workspaceRoleOf(storage, workspaceId, viewerUserId) ||
-      !author ||
-      author === "owner" ||
-      (author === "member" && !setting.membersCanShare)
-    )
+    if (!workspaceRoleOf(storage, workspaceId, viewerUserId) || !author || author === "owner")
       return null;
     if (
       outsideAppRoot(candidate) ||
@@ -724,7 +713,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     )
       return null;
     const scope: Array<MemberAppScopeCollection & { access: ShareAccess }> = [];
-    const tokens: unknown[] = [author, setting.generation, authorityRevision];
+    const tokens: unknown[] = [author, authorityRevision];
     for (const declared of candidate.capabilities) {
       if (declared.kind !== "dataset") return null;
       const reaches = [
@@ -732,8 +721,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         memberReach(workspaceId, viewerUserId, declared.datasetId),
       ];
       let verified: AppDatasetCapability;
+      let revision: DatasetRevision;
       try {
         requireDatasetActiveForApproval(workspaceId, declared.datasetId);
+        revision = resolveCompatibleDatasetRevision(
+          storage.db,
+          { workspaceId, datasetId: declared.datasetId },
+          declared,
+        );
         verified = capability(candidate, workspaceId, declared.datasetId);
       } catch (error) {
         if (error instanceof RelayError || error instanceof DatasetHostError) return null;
@@ -741,11 +736,17 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       }
       if (!reaches[0] || !reaches[1]) return null;
       const access = lowerAccess(reaches[0].access, reaches[1].access);
+      const rowFiltered = new Set(
+        revision.definition.operations
+          .filter((operation) => operation.rowFilter !== undefined)
+          .map((operation) => operation.operationId),
+      );
       const operationIds = verified.operations
         .filter(
           (operation) =>
             operation.access !== "owner" &&
             (access === "edit" || operation.readOnly) &&
+            (authorUserId === viewerUserId || !rowFiltered.has(operation.operationId)) &&
             reaches.every(
               (reach) => !reach!.operationIds || reach!.operationIds.has(operation.operationId),
             ),
@@ -754,7 +755,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         .sort();
       if (!operationIds.length) return null;
       scope.push({ datasetId: declared.datasetId, operationIds, access });
-      tokens.push(reaches[0].token, reaches[1].token);
+      tokens.push(revision.revisionSha256, reaches[0].token, reaches[1].token);
     }
     const digest = memberAppScopeDigest(publicationId, scope);
     return { scope, digest, token: hash(JSON.stringify([...tokens, digest])) };
@@ -764,7 +765,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     publicationId: string,
     row: Record<string, unknown>,
     candidate: AppPublicationCandidate,
-    reviewing: boolean,
   ) {
     const { workspaceId } = auth,
       authorUserId = String(row.owner_user_id),
@@ -779,9 +779,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     )
       throw notFound();
     let reviewed:
-      | (NonNullable<ReturnType<typeof memberScope>> & {
-          consent: ReturnType<typeof memberAppConsent>;
-        })
+      | (NonNullable<ReturnType<typeof memberScope>> & { consent: "current" })
       | undefined;
     const review = () => (reviewed ??= check());
     const check = () => {
@@ -794,16 +792,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         auth.userId,
       );
       if (!current) throw notFound();
-      const consent =
-        auth.userId === authorUserId
-          ? ("current" as const)
-          : memberAppConsent(
-              storage,
-              { workspaceId, viewerUserId: auth.userId, publicationId },
-              current.scope,
-            );
-      if (!reviewing && consent !== "current") throw new MemberAppRefusal(consent);
-      return { ...current, consent };
+      return { ...current, consent: "current" as const };
     };
     const resolve = (datasetId?: string): DatasetAuthority => {
       const current = review();
@@ -873,8 +862,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       JSON.parse(Buffer.from(bytes).toString("utf8")),
       limits,
     );
-    if (row.member_slug !== null)
-      return memberPublication(auth, publicationId, row, candidate, reviewing);
+    if (row.member_slug !== null) return memberPublication(auth, publicationId, row, candidate);
     if (row.audience === "workspace")
       return workspacePublication(auth, publicationId, row, candidate);
     if (row.audience === "owner") return ownPublication(auth, publicationId, row, candidate);
@@ -2757,33 +2745,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             ];
           });
           return { apps, nextCursor: page.nextCursor };
-        });
-      },
-      /** Records that this person allowed the operations they reviewed. Only a person allows, never an agent. */
-      consentMemberApp(auth: AppBackendAuth, publicationId: string, scopeDigest: string) {
-        current();
-        if (auth.kind !== "named" || auth.launch) throw notFound();
-        if (!auth.person) throw new MemberAppRefusal("browser");
-        return storage.tx(() => {
-          const published = namedPublication(auth, publicationId, true);
-          if (!published.member) throw notFound();
-          const { scope, digest, consent } = published.member;
-          if (digest !== scopeDigest) throw new MemberAppRefusal("changed");
-          if (consent !== "current")
-            deletePhoneAppLaunches(storage, {
-              userId: auth.userId,
-              workspaceId: auth.workspaceId,
-              publicationId,
-            });
-          recordMemberAppConsent(storage, {
-            workspaceId: auth.workspaceId,
-            viewerUserId: auth.userId,
-            publicationId,
-            scopeDigest,
-            scope,
-            nowMs: nowMs(),
-          });
-          return { publicationId, scopeDigest, consent: "current" as const };
         });
       },
       unbindPublication(

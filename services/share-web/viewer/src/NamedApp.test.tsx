@@ -98,13 +98,11 @@ it("signs in, launches with only the workspace and publication ids, and submits 
   expect(button("Open app")).toBeUndefined();
   await fillSignIn();
   await click("Sign in");
+  await settle(() => submitted.length === 1);
   expect(container.textContent).toContain("Alice");
-  expect(container.textContent).toContain("external services");
   expect(container.textContent).toContain("Trip planner");
   expect(container.textContent).toContain("Shared by Ana (ana@example.test)");
   expect(container.textContent).toContain("Comment access");
-  await click("Open app");
-  await settle(() => submitted.length === 1);
   expect(submitted[0]).toEqual({
     action: `https://${"b".repeat(48)}.apps.example/bootstrap`,
     fields: [`handoff=${"c".repeat(43)}`],
@@ -153,26 +151,7 @@ it("drops a launch issued for a previous route after the target changes", async 
   expect(button("Open app")?.disabled).toBe(false);
 });
 
-it("asks a viewer to review a Member app's reach and source, then opens it once they allow it", async () => {
-  const review = {
-    authorityRevision: 2,
-    consent: "changed",
-    scopeDigest: "d".repeat(64),
-    collections: [
-      {
-        name: "Registrations",
-        access: "edit",
-        operations: [
-          { name: "read", readOnly: true },
-          { name: "edit", readOnly: false },
-        ],
-      },
-    ],
-    source: [
-      { path: "app/index.ts", sha256: "e".repeat(64), byteLength: 12 },
-      { path: "app/data.json", sha256: "f".repeat(64), byteLength: 300 * 1024 },
-    ],
-  };
+it("opens a Member app directly without a viewer review screen", async () => {
   const sent: Array<[string, unknown]> = [];
   vi.stubGlobal(
     "fetch",
@@ -186,40 +165,32 @@ it("asks a viewer to review a Member app's reach and source, then opens it once 
           subjectName: "tracker",
           sharerName: "Ana",
           access: "member",
-          review,
+          review: {
+            authorityRevision: 2,
+            consent: "current",
+            scopeDigest: "d".repeat(64),
+            collections: [],
+            source: [],
+          },
         });
-      if (path === "/api/apps/source") return jsonResponse({ text: "export const x = 1;" });
-      if (path === "/api/apps/consent") return jsonResponse({ consent: "current" });
       if (path === "/api/apps/launch") return jsonResponse(launch());
       throw Error(path);
     }),
   );
   await render();
-  expect(container.textContent).toContain("This app changed");
   expect(container.textContent).toContain("Made by Ana");
+  expect(container.textContent).not.toContain("Review this app");
   expect(container.textContent).not.toContain("Member access");
-  expect(container.textContent).toContain("edit (changes data)");
-  expect(button("Open app")).toBeUndefined();
-  expect(container.querySelectorAll(".member-review li button")).toHaveLength(1);
-  await click("View");
-  expect(container.querySelector(".member-review pre")?.textContent).toBe("export const x = 1;");
-  await click("Allow and open");
+  expect(button("Allow and open")).toBeUndefined();
+  await click("Open app");
   await settle(() => submitted.length === 1);
   expect(sent.filter(([path]) => path !== "/api/apps/summary")).toEqual([
-    ["/api/apps/source", { ...target, sha256: "e".repeat(64), authorityRevision: 2 }],
-    ["/api/apps/consent", { ...target, scopeDigest: "d".repeat(64) }],
     ["/api/apps/launch", target],
   ]);
 });
-it("brings back the review when a Member app changed after the viewer allowed it", async () => {
-  let consent = "current";
-  const review = () => ({
-    authorityRevision: 3,
-    consent,
-    scopeDigest: "d".repeat(64),
-    collections: [],
-    source: [],
-  });
+
+it("auto-launches when navigated from inside share-web and consumes the flag so reloads do not loop", async () => {
+  history.replaceState({ autoOpen: true }, "");
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -231,18 +202,19 @@ it("brings back the review when a Member app changed after the viewer allowed it
           subjectName: "tracker",
           sharerName: "Ana",
           access: "member",
-          review: review(),
+          review: {
+            authorityRevision: 2,
+            consent: "current",
+            scopeDigest: "d".repeat(64),
+            collections: [],
+            source: [],
+          },
         });
-      if (path === "/api/apps/launch") {
-        consent = "changed";
-        return jsonResponse({ ok: false, error: "not found" }, 404);
-      }
+      if (path === "/api/apps/launch") return jsonResponse(launch());
       throw Error(path);
     }),
   );
   await render();
-  await click("Open app");
-  expect(container.textContent).toContain("This app changed");
-  expect(button("Allow and open")).toBeDefined();
-  expect(container.querySelector('[role="alert"]')).toBeNull();
+  await settle(() => submitted.length === 1);
+  expect((history.state as Record<string, unknown> | null)?.autoOpen).toBe(false);
 });

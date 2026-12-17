@@ -180,7 +180,7 @@ const memberSummary = {
   access: "member",
   review: {
     authorityRevision: 1,
-    consent: "none",
+    consent: "current",
     scopeDigest: "c".repeat(64),
     collections: [
       {
@@ -192,7 +192,7 @@ const memberSummary = {
   },
 };
 
-it("shows a Member app's review and source, and records the viewer's consent only for the digest shown", async () => {
+it("shows a Member app's summary and source without a consent step", async () => {
   const f = fixture(),
     file = f.becomeMemberApp();
   const viewer = (path: string, body: unknown) =>
@@ -212,19 +212,15 @@ it("shows a Member app's review and source, and records the viewer's consent onl
   });
   expect(await source.json()).toEqual({ text: expect.stringContaining("Admin app") });
   expect(f.requests.at(-1)!.url).toContain(`/blobs/${file.sha256}?authorityRevision=1`);
-  const consent = (scopeDigest: string) =>
-    viewer("/api/apps/consent", { workspaceId, publicationId, scopeDigest });
-  expect(await (await consent(memberSummary.review.scopeDigest)).json()).toEqual({
-    consent: "current",
-  });
-  const changed = await consent("d".repeat(64));
-  expect(changed.status).toBe(409);
-  expect(await changed.json()).toEqual({ code: "member_app_review_changed" });
-  for (const body of [
-    { workspaceId, publicationId, scopeDigest: "not-a-digest" },
-    { workspaceId, publicationId, scopeDigest: memberSummary.review.scopeDigest, agent: {} },
-  ])
-    expect((await viewer("/api/apps/consent", body)).status).toBe(404);
+  expect(
+    (
+      await viewer("/api/apps/consent", {
+        workspaceId,
+        publicationId,
+        scopeDigest: memberSummary.review.scopeDigest,
+      })
+    ).status,
+  ).toBe(404);
   expect(
     (
       await viewer("/api/apps/source", {

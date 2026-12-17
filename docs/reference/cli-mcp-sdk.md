@@ -1019,7 +1019,7 @@ Returns what that verb returns, listed under [`dohc dataset`](#dohc-dataset). Th
 
 ### `dohc_list_member_apps`
 
-List the apps you can open in this workspace: official apps its owner published (kind workspace), then apps members shared (kind member). Continue with nextCursor until it is null; a page can be empty and still have a next page. url opens the app in a browser. consent says whether the person you work for allowed a Member app: none, current, or changed (allowed an earlier version). Only that person can allow a Member app, in their browser. membersCanShare, on the first page, says whether members may share apps.
+List the apps you can open in this workspace: official apps its owner published (kind workspace), then apps members shared (kind member). Continue with nextCursor until it is null; a page can be empty and still have a next page. url opens the app in a browser. Member apps open directly within both the author's and viewer's reach. membersCanShare, on the first page, says whether members may share new apps.
 
 - `cursor`: `string`
 
@@ -1027,7 +1027,7 @@ Returns `{ apps: { kind, publicationId, name, authorName, createdAtMs, reachable
 
 ### `dohc_inspect_member_app`
 
-Show what a Member app can do before anyone allows it: its author, each Collection with the access and actions it uses (readOnly false changes data), and its source files. dohc_read_member_app_source reads one file. dohc_fork_member_app copies the source into a Personal app.
+Show what a Member app can do: its author, each Collection with the access and actions it uses (readOnly false changes data), and its source files. dohc_read_member_app_source reads one file. dohc_fork_member_app copies the source into a Personal app.
 
 - `publicationId`: `string`. Required.
 
@@ -1044,7 +1044,7 @@ Returns `{ path, byteLength, text }`.
 
 ### `dohc_share_member_app`
 
-Share a Personal app (a folder in the Personal app folder) with the members of a workspace you joined, or update the one you shared under the same slug. Members review and allow it in their browser before it runs. It can do only what both its author and each viewer can do.
+Share a Personal app (a folder in the Personal app folder) with the members of a workspace you joined, or update the one you shared under the same slug. Members open it directly without a review screen. It can do only what both its author and each viewer can do, and never reaches another person's private rows.
 
 - `personalApp`: `string`. Required.
 - `slug`: `string`
@@ -1081,7 +1081,7 @@ Returns `{ ok: true, publicationId } | { ok: false, reason }`.
 
 ### `dohc_set_member_app_sharing`
 
-Turn on or off whether members of a workspace can share apps with each other. Only its owner and admins can change it. Off pauses the apps members shared until it is on again; apps admins shared keep working. Ask the person you work for first.
+Turn on or off whether members of a workspace can share new apps. Only its owner and admins can change it. Off stops new shares from members while existing Member apps keep working until withdrawn; admins can still share apps. Ask the person you work for first.
 
 - `membersCanShare`: `boolean`. Required.
 
@@ -1666,7 +1666,7 @@ dohc member-apps share <app-folder> [options]
 
 Share a Personal app with the workspace's members, or update it.
 
-Sharing again under the same name updates the app. Members allow it again.
+Sharing again under the same name updates the app in place.
 
 - `--slug <<name>>`: Name the app keeps in the workspace (default: the folder name).
 
@@ -1714,7 +1714,7 @@ dohc member-apps sharing <on|off> [options]
 
 Turn members' app sharing on or off.
 
-Only the owner and admins can change it. Off pauses the apps members shared until it is on again. Apps admins shared keep working.
+Only the owner and admins can change it. Off stops members from sharing new apps; existing Member apps keep working until withdrawn.
 
 With `--json`, prints `{ schemaVersion, ok: true, membersCanShare }` or `{ schemaVersion, ok: false, reason }`.
 

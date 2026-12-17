@@ -39,7 +39,6 @@ const METHODS: Readonly<Record<string, readonly string[]>> = {
   "/api/apps/launch": ["POST"],
   "/api/apps/sign-in": ["POST"],
   "/api/apps/summary": ["POST"],
-  "/api/apps/consent": ["POST"],
   "/api/apps/source": ["POST"],
   "/api/apps/phone-launch": ["POST"],
 };

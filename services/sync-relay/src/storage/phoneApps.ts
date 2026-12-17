@@ -312,10 +312,7 @@ function prepareRestore(
   return launchHashes;
 }
 
-/**
- * Deletes the account's approval of a publication, with every grant and launch, and the account's allowing of it
- * as a Member app, which holds on every device.
- */
+/** Deletes the account's approval of a publication, with every grant and launch. */
 export function revokePhoneApp(
   storage: SyncRelayStorage,
   input: PhoneAppTarget,
@@ -323,12 +320,7 @@ export function revokePhoneApp(
   return context(storage).tx(() => {
     const ended = deletePhoneAppLaunches(storage, input);
     const revoked = deletePhoneAppApproval(storage, input);
-    const consent = db(storage)
-      .prepare(
-        `DELETE FROM sync_relay_app_viewer_consents WHERE viewer_user_id=? AND workspace_id=? AND publication_id=?`,
-      )
-      .run(input.userId, input.workspaceId, input.publicationId);
-    return { revoked: revoked || consent.changes > 0, launchHashes: ended };
+    return { revoked, launchHashes: ended };
   });
 }
 

@@ -589,7 +589,6 @@ export function createAppLaunchHandler(options: {
         [
           "/api/apps/launch",
           "/api/apps/summary",
-          "/api/apps/consent",
           "/api/apps/source",
           "/api/apps/phone-launch",
           "/api/apps/sign-in",
@@ -615,7 +614,6 @@ export function createAppLaunchHandler(options: {
       )
         return refusal();
       const summaryRequest = url.pathname === "/api/apps/summary";
-      const consentRequest = url.pathname === "/api/apps/consent";
       const sourceRequest = url.pathname === "/api/apps/source";
       const phoneIssue = host === viewerHost && url.pathname === "/api/apps/phone-launch";
       const signInRequest = host === viewerHost && url.pathname === "/api/apps/sign-in";
@@ -623,10 +621,7 @@ export function createAppLaunchHandler(options: {
         phoneIssue ||
         signInRequest ||
         (host === viewerHost &&
-          (url.pathname === "/api/apps/launch" ||
-            summaryRequest ||
-            consentRequest ||
-            sourceRequest));
+          (url.pathname === "/api/apps/launch" || summaryRequest || sourceRequest));
       if (!issue && !appHost(host)) return refusal();
       const address = request.headers.get("x-dohc-share-web-client-ip") ?? "unknown";
       if (issue) {
@@ -770,11 +765,9 @@ export function createAppLaunchHandler(options: {
             !signInRequest &&
             exact(
               issueBody,
-              consentRequest
-                ? "publicationId,scopeDigest,workspaceId"
-                : sourceRequest
-                  ? "authorityRevision,publicationId,sha256,workspaceId"
-                  : "publicationId,workspaceId",
+              sourceRequest
+                ? "authorityRevision,publicationId,sha256,workspaceId"
+                : "publicationId,workspaceId",
             ) &&
             typeof issueBody.workspaceId === "string" &&
             /^[A-Za-z0-9_-]{1,128}$/.test(issueBody.workspaceId) &&
@@ -868,51 +861,27 @@ export function createAppLaunchHandler(options: {
               await response.body?.cancel().catch(() => {});
             }
           }
-          if (consentRequest || sourceRequest) {
+          if (sourceRequest) {
             if (
               !namedMaterial(material) ||
-              !PUBLICATION.test(String(issueBody.scopeDigest ?? issueBody.sha256)) ||
-              (sourceRequest &&
-                (!Number.isSafeInteger(issueBody.authorityRevision) ||
-                  (issueBody.authorityRevision as number) < 1))
+              !PUBLICATION.test(String(issueBody.sha256)) ||
+              !Number.isSafeInteger(issueBody.authorityRevision) ||
+              (issueBody.authorityRevision as number) < 1
             )
               return refusal();
-            const response = consentRequest
-              ? await fetchForLaunch(
-                  { material },
-                  new Request(
-                    new URL(
-                      `/sync/link/app-publications/${body.publicationId}/consent`,
-                      options.relayUrl,
-                    ),
-                    {
-                      method: "POST",
-                      headers: { "content-type": "application/json" },
-                      body: JSON.stringify({ scopeDigest: issueBody.scopeDigest }),
-                      signal,
-                      redirect: "manual",
-                    },
-                  ),
-                )
-              : await relay(
-                  { publicationId: body.publicationId, material },
-                  `/blobs/${String(issueBody.sha256)}?authorityRevision=${String(issueBody.authorityRevision)}`,
-                  signal,
-                );
+            const response = await relay(
+              { publicationId: body.publicationId, material },
+              `/blobs/${String(issueBody.sha256)}?authorityRevision=${String(issueBody.authorityRevision)}`,
+              signal,
+            );
             try {
               if (response.status >= 500) throw new RelayUnavailable();
-              if (consentRequest && response.status === 409)
-                return Response.json(
-                  { code: "member_app_review_changed" },
-                  { status: 409, headers },
-                );
               if (
                 response.status !== 200 ||
                 response.redirected ||
                 response.headers.has("location")
               )
                 return refusal();
-              if (consentRequest) return Response.json({ consent: "current" }, { headers });
               const bytes = await boundedBytes(response, MAX_SOURCE_BYTES, signal);
               return Response.json({ text: new TextDecoder().decode(bytes) }, { headers });
             } finally {

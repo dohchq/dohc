@@ -14,11 +14,6 @@ export type AppBackendAuth =
       /** The owner's agent making this change, as the owner's computer reports it. Provenance only. */
       agent?: { depth: number; agentId?: string };
       /**
-       * Set only by the relay, for a browser sign-in that came through the viewer. Agents reach the relay through the
-       * desktop's sign-in, so only this lane can allow a Member app.
-       */
-      person?: true;
-      /**
        * Set only by the relay: the owner's phone account operation, or the desktop sign-in activating an app. With a
        * phone launch, only these reach an Owner Publication.
        */

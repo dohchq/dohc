@@ -98,7 +98,7 @@ export function memberAppSetting(storage: StorageContext, workspaceId: string) {
     .prepare(`SELECT members_can_share,generation FROM ${SETTINGS} WHERE workspace_id=?`)
     .get(workspaceId);
   return {
-    membersCanShare: row?.members_can_share === 1,
+    membersCanShare: row ? row.members_can_share === 1 : true,
     generation: Number(row?.generation ?? 0),
   };
 }
@@ -132,49 +132,6 @@ export function setMemberAppSetting(
 }
 
 export type MemberAppConsent = "none" | "current" | "changed";
-/** Current when the viewer allowed every operation the app now reaches; narrowing never asks again. */
-export function memberAppConsent(
-  storage: StorageContext,
-  input: { workspaceId: string; viewerUserId: string; publicationId: string },
-  scope: MemberAppScopeCollection[],
-): MemberAppConsent {
-  const row = storage.db
-    .prepare(
-      `SELECT scope_digest,operations_json FROM ${CONSENTS} WHERE workspace_id=? AND viewer_user_id=? AND publication_id=?`,
-    )
-    .get(input.workspaceId, input.viewerUserId, input.publicationId);
-  if (!row) return "none";
-  const allowed = new Map(JSON.parse(String(row.operations_json)) as [string, string[]][]);
-  return row.scope_digest !== "" &&
-    scope.every((entry) =>
-      entry.operationIds.every((id) => allowed.get(entry.datasetId)?.includes(id)),
-    )
-    ? "current"
-    : "changed";
-}
-
-export function recordMemberAppConsent(
-  storage: StorageContext,
-  input: {
-    workspaceId: string;
-    viewerUserId: string;
-    publicationId: string;
-    scopeDigest: string;
-    scope: MemberAppScopeCollection[];
-    nowMs: number;
-  },
-): void {
-  storage.db
-    .prepare(`INSERT OR REPLACE INTO ${CONSENTS} VALUES(?,?,?,?,?,?)`)
-    .run(
-      input.workspaceId,
-      input.viewerUserId,
-      input.publicationId,
-      input.scopeDigest,
-      JSON.stringify(input.scope.map((entry) => [entry.datasetId, entry.operationIds])),
-      input.nowMs,
-    );
-}
 
 export interface WriteMemberAppInput {
   workspaceId: string;
@@ -238,11 +195,6 @@ export function writeMemberApp(storage: StorageContext, input: WriteMemberAppInp
     .all(workspaceId, publisherUserId, input.slug, publicationId)
     .map((row) => String(row.publication_id));
   for (const old of previous) {
-    storage.db
-      .prepare(
-        `UPDATE ${CONSENTS} SET publication_id=?,scope_digest='',operations_json='[]' WHERE publication_id=?`,
-      )
-      .run(publicationId, old);
     retirePublication(storage, old);
   }
   const used = Number(
@@ -321,25 +273,4 @@ export function retireMemberAppsOf(storage: StorageContext, userId: string): voi
     .prepare(`UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1
     WHERE active=1 AND publication_id IN (SELECT publication_id FROM ${MEMBER_APPS} WHERE publisher_user_id=?)`)
     .run(userId);
-}
-
-const REFUSALS = {
-  none: [409, "member_app_review_required", "Review this app before you open it."],
-  changed: [
-    409,
-    "member_app_review_changed",
-    "This app changed. Review it again before you open it.",
-  ],
-  browser: [403, "member_app_person_only", "Allow Member apps in your browser."],
-} as const;
-/** A Member app refusal the viewer acts on: review it, review it again, or allow it themselves. */
-export class MemberAppRefusal extends Error {
-  readonly status: number;
-  readonly code: string;
-  constructor(kind: keyof typeof REFUSALS) {
-    const [status, code, message] = REFUSALS[kind];
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
 }
