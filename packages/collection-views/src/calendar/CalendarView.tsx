@@ -94,6 +94,10 @@ const localizer = dateFnsLocalizer({
 const textButtonClass =
   "rounded-md border border-line bg-transparent px-3 py-1.5 text-xs text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
 const DAY_FORMATS = { dateFormat: "d", dayFormat: "d eee" };
+// The library drills into a Day view this calendar does not offer, so +N more did nothing.
+// In month view, open that day's week instead.
+const drillToWeek = (_date: Date, currentView: string) =>
+  currentView === "month" ? ("week" as const) : null;
 const iconButtonClass =
   "grid size-6 place-items-center rounded-md text-subtle transition-colors duration-75 hover:bg-hover hover:text-ink";
 
@@ -184,14 +188,18 @@ export function CalendarView({
     const onPointerDown = (event: PointerEvent) => {
       if (!undatedRef.current?.contains(event.target as Node)) setUndatedOpen(false);
     };
+    // Capture, so this Escape closes only the list and no ancestor, such as an expanded canvas card, sees it.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setUndatedOpen(false);
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setUndatedOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [undatedOpen]);
   const [ownDate, setOwnDate] = useState(() => defaultDate ?? new Date());
@@ -392,6 +400,7 @@ export function CalendarView({
           formats={DAY_FORMATS}
           defaultView="month"
           views={["month", "week"]}
+          getDrilldownView={drillToWeek}
           resizable={false}
           components={components}
           draggableAccessor={() => !!onCellChange}

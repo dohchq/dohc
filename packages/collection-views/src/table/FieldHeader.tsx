@@ -31,6 +31,8 @@ function ResizeHandle(props: {
     pointerId: number;
     startX: number;
     startWidth: number;
+    /** Rendered pixels per layout pixel, as under a zoomed canvas, so the column follows the pointer. */
+    scale: number;
     preview?: number;
   } | null>(null);
   return (
@@ -47,16 +49,20 @@ function ResizeHandle(props: {
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.stopPropagation();
+        const header = event.currentTarget.parentElement;
+        const rendered = header?.getBoundingClientRect().width ?? 0;
+        const layoutWidth = header?.offsetWidth ?? 0;
         drag.current = {
           pointerId: event.pointerId,
           startX: event.clientX,
           startWidth: props.width,
+          scale: rendered > 0 && layoutWidth > 0 ? rendered / layoutWidth : 1,
         };
         event.currentTarget.setPointerCapture?.(event.pointerId);
       }}
       onPointerMove={(event) => {
         if (!drag.current || drag.current.pointerId !== event.pointerId) return;
-        const delta = event.clientX - drag.current.startX;
+        const delta = (event.clientX - drag.current.startX) / drag.current.scale;
         drag.current.preview = clampWidth(drag.current.startWidth + delta);
         props.onPreview(drag.current.preview);
       }}

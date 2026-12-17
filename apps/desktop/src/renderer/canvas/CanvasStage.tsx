@@ -117,6 +117,8 @@ export function CanvasStage(props: Props) {
   const gesture = useRef<Gesture | null>(null);
   // Whether the wheel gesture under way zooms, and when its last event came.
   const wheelGesture = useRef<{ at: number; zoom: boolean } | null>(null);
+  // The farthest a gesture strayed, so a quick drag isn't read as a double-click.
+  const travel = useRef(0);
   const [draft, setDraft] = useState<ReturnType<typeof preview> | null>(null);
   const [hand, setHand] = useState(false);
   const [drop, setDrop] = useState<Point | null>(null);
@@ -217,6 +219,7 @@ export function CanvasStage(props: Props) {
 
   function begin(g: Gesture) {
     gesture.current = g;
+    travel.current = 0;
     setDraft(preview(g, g.start));
   }
 
@@ -255,11 +258,13 @@ export function CanvasStage(props: Props) {
     const card = target.closest<HTMLElement>(".cv-card");
     const p = card && placements.find((item) => item.id === card.dataset.cvId);
     if (target.closest('[role="menu"]')) return;
-    if (!hand && event.button === 0 && p && p.id !== activeId) props.onFocus(p.id);
+    if (!hand && event.button === 0 && p && target !== card && p.id !== activeId)
+      props.onFocus(p.id);
     if (expandedId || (event.button !== 0 && event.button !== 1)) return;
     const grip = target.closest<HTMLElement>(".cv-grip");
     const edge = target.closest<HTMLElement>("[data-cv-edge]")?.dataset.cvEdge as Edge | undefined;
-    const pan = hand || event.button === 1 || !p;
+    // The paper showing between a card's header and body pans like the canvas around it.
+    const pan = hand || event.button === 1 || !p || target === card;
     if (!pan && !grip && !edge) return;
     event.preventDefault();
     if (pan) event.stopPropagation();
@@ -288,7 +293,9 @@ export function CanvasStage(props: Props) {
         g.handle = event.currentTarget;
         g.pointerId = event.pointerId;
       }
-      setDraft(preview(g, client(event)));
+      const pt = client(event);
+      travel.current = Math.max(travel.current, Math.hypot(pt.x - g.start.x, pt.y - g.start.y));
+      setDraft(preview(g, pt));
     }
   }
 
@@ -617,7 +624,9 @@ export function CanvasStage(props: Props) {
                         ? "Double-click or press Enter to restore"
                         : "Drag or use arrows to move · Alt + arrows to resize · Double-click or press Enter to expand"
                     }
-                    onDoubleClick={() => props.onExpand(p.id)}
+                    onDoubleClick={() => {
+                      if (expanded || travel.current <= 4) props.onExpand(p.id);
+                    }}
                   >
                     <div className="cv-title" id={`cv-title-${p.id}`}>
                       {title}

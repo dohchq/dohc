@@ -1949,6 +1949,9 @@ export function TableView({
     if (key === "Escape") {
       // While the host shows a record open, Escape closes that record first. The next one clears the selection.
       if (openRecordId !== null && openRecordId !== undefined) return;
+      // Clearing the selection uses this Escape, so an ancestor such as an expanded canvas card stays open.
+      event.preventDefault();
+      event.stopPropagation();
       return setSelected(null);
     }
     if (key === " ") {

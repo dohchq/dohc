@@ -110,13 +110,9 @@ function RegistryRetryButton(props: { retry: () => Promise<void> }) {
   );
 }
 
-// A joined workspace whose copy the engine closed because the owner changed
-// what this member can see. The shell would read the closed copy, so it is
-// not mounted; this says why and offers another workspace.
-function UpdatingAccess(props: { workspace: Workspace }) {
+function useOpenWorkspaceManager() {
   const reportFailure = useContext(ShellErrorReporter);
-  const clearNotice = useContext(ShellNoticeClear);
-  const manageWorkspaces = (): void => {
+  return function manageWorkspaces(): void {
     void bridge()
       .openWorkspaceManager()
       .catch((error: unknown) =>
@@ -127,6 +123,24 @@ function UpdatingAccess(props: { workspace: Workspace }) {
         }),
       );
   };
+}
+
+function UnsupportedMode(props: { workspace: Workspace }) {
+  return (
+    <UnsupportedWorkspaceModeScreen
+      workspace={props.workspace}
+      onManageWorkspaces={useOpenWorkspaceManager()}
+    />
+  );
+}
+
+// A joined workspace whose copy the engine closed because the owner changed
+// what this member can see. The shell would read the closed copy, so it is
+// not mounted; this says why and offers another workspace.
+function UpdatingAccess(props: { workspace: Workspace }) {
+  const reportFailure = useContext(ShellErrorReporter);
+  const clearNotice = useContext(ShellNoticeClear);
+  const manageWorkspaces = useOpenWorkspaceManager();
   const workspaceId = props.workspace.workspaceId;
   const showFolder = (): void => {
     void bridge()
@@ -721,10 +735,12 @@ export function DesktopRoot() {
                 <RegistryErrorTitlebar />
                 <OldWindowScreen workspace={workspace} oldWindow={oldWindow} />
               </div>
+              {linksOverlay}
             </StandaloneNotices>
           ) : workspace.shareView?.updatingAccess ? (
             <StandaloneNotices>
               <UpdatingAccess key={workspace.workspaceId} workspace={workspace} />
+              {linksOverlay}
             </StandaloneNotices>
           ) : workspace.shareView ? (
             <Suspense fallback={null}>
@@ -742,11 +758,9 @@ export function DesktopRoot() {
             <StandaloneNotices>
               <div className="relative">
                 <RegistryErrorTitlebar />
-                <UnsupportedWorkspaceModeScreen
-                  workspace={workspace}
-                  onManageWorkspaces={() => void bridge().openWorkspaceManager()}
-                />
+                <UnsupportedMode workspace={workspace} />
               </div>
+              {linksOverlay}
             </StandaloneNotices>
           ) : (
             <Suspense fallback={null}>

@@ -16,7 +16,7 @@ interface Props {
 }
 
 export function DocumentPreview({ workspaceId, path, revision }: Props) {
-  const key = JSON.stringify([workspaceId, path, revision]);
+  const key = JSON.stringify([workspaceId, path]);
   const {
     value: lastRead,
     pending,
@@ -40,13 +40,28 @@ export function DocumentPreview({ workspaceId, path, revision }: Props) {
   });
   // A retry can lose access. Never display the previous answer in that case.
   const value = error === null ? lastRead : undefined;
+  // A saved change reads again behind the shown preview, so its page, zoom and
+  // sheet stay. Try again shows Opening… until the new answer arrives.
+  const [quiet, setQuiet] = useState(false);
+  const readRevision = useRef(revision);
+  const shown = value !== undefined;
+  useEffect(() => {
+    if (readRevision.current === revision) return;
+    readRevision.current = revision;
+    setQuiet(shown);
+    void retry();
+  }, [revision, retry, shown]);
+  const again = () => {
+    setQuiet(false);
+    void retry();
+  };
   const open = <OpenOriginal workspaceId={workspaceId} path={path} />;
   function failure(message: string) {
     return (
       <div className="cv-doc-state" role="alert">
         {message}
         <div>
-          <button type="button" onClick={retry}>
+          <button type="button" onClick={again}>
             Try again
           </button>
           {(value?.kind === "error" || value?.kind === "pdf") && open}
@@ -55,7 +70,7 @@ export function DocumentPreview({ workspaceId, path, revision }: Props) {
     );
   }
   function content() {
-    if (pending || (!error && !value))
+    if ((pending && !(quiet && value)) || (!error && !value))
       return (
         <div className="cv-doc-state" role="status">
           Opening…
@@ -173,10 +188,13 @@ function columnName(column: number): string {
 }
 
 function Workbook({ sheets }: { sheets: Sheet[] }) {
-  const [selected, select] = useState(0);
-  const [page, turn] = useState(1);
+  const [chosen, select] = useState(0);
+  const [turned, turn] = useState(1);
+  // A revised file can have fewer sheets or rows than the one on screen.
+  const selected = Math.min(chosen, sheets.length - 1);
   const { name, rows, columns } = sheets[selected];
   const count = Math.min(100, Math.floor(3000 / Math.max(1, columns)));
+  const page = Math.min(turned, Math.max(1, Math.ceil(rows.length / count)));
   const start = (page - 1) * count;
   const letters = Array.from({ length: columns }, (_, i) => columnName(i));
   return (
@@ -244,7 +262,11 @@ function Pdf({ bytes, failure }: { bytes: Uint8Array; failure: (message: string)
   const [page, turn] = useState(1);
   const [pages, ready] = useState(0);
   const [zoom, setZoom] = useState(100);
-  const [error, fail] = useState("");
+  // A revised file keeps the page and zoom, but not the last file's error.
+  const [failed, setFailed] = useState<{ bytes: Uint8Array; message: string }>();
+  const error = failed?.bytes === bytes ? failed.message : "";
+  // The worker can render only once it has read these bytes.
+  const [loaded, load] = useState<Uint8Array>();
   const [pending, busy] = useState(true);
   const area = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -254,7 +276,8 @@ function Pdf({ bytes, failure }: { bytes: Uint8Array; failure: (message: string)
   const [width, resize] = useState(0);
 
   useLayoutEffect(() => {
-    const element = area.current!;
+    const element = area.current;
+    if (!element) return;
     resize(element.clientWidth);
     let timer: ReturnType<typeof setTimeout>;
     const observer = new ResizeObserver(() => {
@@ -266,17 +289,23 @@ function Pdf({ bytes, failure }: { bytes: Uint8Array; failure: (message: string)
       clearTimeout(timer);
       observer.disconnect();
     };
-  }, []);
+  }, [error]);
 
   useEffect(() => {
     const instance = new Worker(new URL("./documentPdf.worker.ts", import.meta.url), {
       type: "module",
     });
     worker.current = instance;
+    const fail = (message: string) => setFailed({ bytes, message });
     instance.onerror = () => fail("The PDF reader could not start.");
     instance.onmessage = ({ data }: MessageEvent<Reply>) => {
       if ("error" in data) return fail(data.error);
-      if ("pages" in data) return ready(data.pages);
+      if ("pages" in data) {
+        ready(data.pages);
+        turn((page) => Math.min(page, data.pages));
+        load(bytes);
+        return;
+      }
       const target = canvas.current;
       if (!target || request.current !== data.id) {
         data.bitmap.close();
@@ -306,8 +335,11 @@ function Pdf({ bytes, failure }: { bytes: Uint8Array; failure: (message: string)
       return;
     }
     if (!width) return;
-    deadline.current = setTimeout(() => fail("Preview took more than 15 seconds."), 15000);
-    if (pages) {
+    deadline.current = setTimeout(
+      () => setFailed({ bytes, message: "Preview took more than 15 seconds." }),
+      15000,
+    );
+    if (pages && loaded === bytes) {
       busy(true);
       worker.current?.postMessage({
         page,
@@ -316,7 +348,7 @@ function Pdf({ bytes, failure }: { bytes: Uint8Array; failure: (message: string)
       });
     }
     return () => clearTimeout(deadline.current);
-  }, [pages, page, width, zoom, error]);
+  }, [pages, page, width, zoom, error, loaded, bytes]);
 
   useLayoutEffect(() => {
     area.current?.scrollTo(0, 0);

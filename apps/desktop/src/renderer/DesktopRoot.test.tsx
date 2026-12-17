@@ -359,6 +359,18 @@ describe("DesktopRoot routing and links", () => {
     expect(h.openWorkspaceManager).toHaveBeenCalledTimes(1);
   });
 
+  it("says when Open another workspace fails from an unsupported workspace", async () => {
+    const h = setup();
+    h.replace([{ ...workspace("legacy-cloud"), mode: "cloud-only" }]);
+    h.openWorkspaceManager.mockRejectedValueOnce(new Error("Manager window failed."));
+    render(<DesktopRoot />);
+    const refused = await screen.findByTestId("workspace-unsupported-mode");
+    fireEvent.click(within(refused).getByRole("button", { name: "Open another workspace" }));
+    expect(
+      (await screen.findAllByText(/dohc could not open the workspace manager/)).length,
+    ).toBeGreaterThan(0);
+  });
+
   it("routes oldWindow state to OldWindowScreen without mounting CanvasShell", async () => {
     setup();
     vi.stubGlobal("dohcDesktop", {

@@ -19,7 +19,7 @@ import {
   Table2,
   X,
 } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import {
   HELD_COLLECTIONS_REFUSALS,
@@ -117,6 +117,13 @@ function NewFolder({
   return (
     <form
       className="cv-folder-form"
+      // Escape cancels the new folder, not the whole Library.
+      data-edit-in-place
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing || busy) return;
+        event.preventDefault();
+        done();
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         void create();
@@ -318,18 +325,32 @@ export function CanvasAdd({
   const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const apps = useWorkspaceQuery(session, {
-    key: `apps:${ctx.revision}`,
+    key: "apps",
     load: () => readApps(ctx.workspaceId),
   });
   const tables = useWorkspaceQuery(session, {
-    key: `tables:${ctx.revision}`,
+    key: "tables",
     load: (signal) => readTables(ctx.workspaceId, signal),
   });
+  // A workspace change reads again but keeps what is shown, so the open
+  // Library does not empty and refill while someone browses it.
+  const readRevision = useRef(ctx.revision);
+  const { retry: retryApps } = apps;
+  const { retry: retryTables } = tables;
+  useEffect(() => {
+    if (readRevision.current === ctx.revision) return;
+    readRevision.current = ctx.revision;
+    void retryApps();
+    void retryTables();
+  }, [ctx.revision, retryApps, retryTables]);
   const covers = useMemo(
     () => new Set(ctx.files.filter((f) => f.path.endsWith("/cover.png")).map((f) => f.path)),
     [ctx.files],
   );
   const needle = filter.trim().toLowerCase();
+  useLayoutEffect(() => {
+    if (results.current) results.current.scrollTop = 0;
+  }, [needle]);
   const browsing = section === "Files";
   const library = section === "Library";
   const showMarkdown = library && !spotlight && "markdown md note".includes(needle);
@@ -349,13 +370,17 @@ export function CanvasAdd({
     (folder === ctx.folder ? ctx.title : basenameOf(folder) || "All files");
   const list = useMemo(() => {
     const items: (LibraryItem | { folder: string; title: string; canvas?: boolean })[] = [];
+    // A deleted canvas stays out of Search, with everything in its folder.
+    const hidden = (path: string) =>
+      !!deletedFolders?.size &&
+      [...deletedFolders].some((gone) => path === gone || path.startsWith(`${gone}/`));
     const matches = (path: string, label: string) =>
       (!browsing ||
         (needle ? !folder || path.startsWith(`${folder}/`) : dirnameOf(path) === folder)) &&
       (!needle || `${label} ${path}`.toLowerCase().includes(needle));
     if (spotlight && onOpenCanvas) {
       for (const [path, title] of ctx.canvasTitles ?? []) {
-        if (!deletedFolders?.has(path) && matches(path, title))
+        if (!hidden(path) && matches(path, title))
           items.push({ folder: path, title, canvas: true });
       }
     }
@@ -372,6 +397,7 @@ export function CanvasAdd({
       );
     }
     for (const item of [...(apps.value ?? []), ...(tables.value ?? [])]) {
+      if (spotlight && hidden(item.source.path)) continue;
       if (section === "Apps" && item.source.kind !== "app") continue;
       if ((section === "Table" || layout) && item.source.kind !== "table") continue;
       if (layout && item.source.kind === "table") {
@@ -418,6 +444,7 @@ export function CanvasAdd({
         const title = basenameOf(path);
         const parent = dirnameOf(path);
         if (title === "canvas.dohc.json" && isCanvasFolder(parent)) continue;
+        if (spotlight && hidden(path)) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
         const detail =
           ctx.canvasTitles?.get(parent) ?? (parent === ctx.folder ? ctx.title : parent);
@@ -480,7 +507,8 @@ export function CanvasAdd({
     ...(section === "Table" || layout ? [] : [apps]),
     ...(section === "Apps" && !canKeep ? [] : [tables]),
   ];
-  const pending = queries.some((query) => query.pending);
+  // A read again after a change keeps its list, so only a first read says Loading.
+  const pending = queries.some((query) => query.pending && query.value === undefined);
   const drafted = drafting && listKind;
   const fresh = listKind && !choosingFor && tables.value && tables.error === null && (
     <button
@@ -522,7 +550,7 @@ export function CanvasAdd({
       onClose={savingList ? undefined : close}
       panelProps={{
         ...dialogPanel(spotlight ? "Search" : "Add to canvas"),
-        className: spotlight || selected ? "cv-add" : "cv-add cv-library",
+        className: selected ? "cv-add" : spotlight ? "cv-add cv-search" : "cv-add cv-library",
       }}
     >
       {(!spotlight || selected) && (
@@ -616,7 +644,7 @@ export function CanvasAdd({
                     event.preventDefault();
                     first?.focus();
                   }
-                  if (event.key === "Enter" && first && (needle || spotlight)) {
+                  if (event.key === "Enter" && first && needle) {
                     event.preventDefault();
                     first.click();
                   }
@@ -682,7 +710,7 @@ export function CanvasAdd({
             <div
               ref={results}
               className="cv-add-results"
-              key={JSON.stringify([section, folder, needle])}
+              key={JSON.stringify([section, folder])}
               onKeyDown={(event) => {
                 if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
                 const entries = [
@@ -805,11 +833,7 @@ export function CanvasAdd({
                       <button
                         aria-label={`Preview ${title}`}
                         title="Preview"
-                        onClick={() => {
-                          setSection("Files");
-                          setFolder(dirnameOf(source.path));
-                          select(source.path);
-                        }}
+                        onClick={() => select(source.path)}
                       >
                         <Eye size={15} />
                       </button>

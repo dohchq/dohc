@@ -39,10 +39,15 @@ export function useRangeDrag(
   // virtual rows that only mount as the selection reaches the viewport edge.
   function followEdge(grid: HTMLElement, x: number, y: number) {
     stop();
+    // Compare in screen pixels: a zoomed canvas scales the rect but not clientWidth or clientHeight.
     const rect = grid.getBoundingClientRect();
-    const header = grid.querySelector(".dohc-grid-head")?.clientHeight ?? 0;
-    const dy = y >= rect.top + grid.clientHeight - 8 ? 1 : y <= rect.top + header ? -1 : 0;
-    const dx = x >= rect.left + grid.clientWidth - 6 ? 1 : x <= rect.left + 8 ? -1 : 0;
+    const scaleX = rect.width > 0 && grid.offsetWidth > 0 ? rect.width / grid.offsetWidth : 1;
+    const scaleY = rect.height > 0 && grid.offsetHeight > 0 ? rect.height / grid.offsetHeight : 1;
+    const header = grid.querySelector(".dohc-grid-head")?.getBoundingClientRect().height ?? 0;
+    const bottom = rect.top + grid.clientHeight * scaleY;
+    const right = rect.left + grid.clientWidth * scaleX;
+    const dy = y >= bottom - 8 ? 1 : y <= rect.top + header ? -1 : 0;
+    const dx = x >= right - 6 ? 1 : x <= rect.left + 8 ? -1 : 0;
     if (!dy && !dx) return;
     timer.current = window.setInterval(() => {
       const state = drag.current;

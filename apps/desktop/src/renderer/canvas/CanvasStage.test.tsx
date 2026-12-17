@@ -102,6 +102,13 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
 const press = { pointerId: 3, button: 0, clientX: 130, clientY: 200 };
 const next = { ...press, clientX: 180, clientY: 164 };
 
+// A real double-click lands after two stationary presses on the same spot.
+function doubleClick(grip: HTMLElement, stage: HTMLElement) {
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerUp(stage, press);
+  fireEvent.doubleClick(grip);
+}
+
 it("can share the initial view with another widget without shifting the original", () => {
   const table = { x: 0, y: 0, width: 748, height: 470 };
   expect(beside(stock, table, { width: 1300, height: 600 })).toEqual({ ...table, x: 440, y: 95 });
@@ -239,13 +246,39 @@ it("raises without reparenting the guest, previews in world units, and saves onl
   expect(move).toHaveBeenCalledTimes(1);
   expect(move).toHaveBeenCalledWith("stock", { ...stock, x: 20, y: 108 });
   expect(app.style.transform).toBe(saved);
-  fireEvent.doubleClick(grip);
+  doubleClick(grip, stage);
   expect(input.closest("[inert]")).toBeTruthy();
   expect(app.querySelector("webview")).toBe(view);
   fireEvent.keyDown(grip, { key: "Escape" });
   expect(screen.getByRole("textbox")).toBe(input);
   expect((input as HTMLTextAreaElement).value).toBe("draft");
   expect(app.querySelector("webview")).toBe(view);
+});
+
+it("expands on a stationary double-click, ignores one after a quick drag, and still restores after keyboard expand", () => {
+  const { app, grip, stage, move } = setup();
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, next);
+  fireEvent.pointerUp(stage, next);
+  fireEvent.doubleClick(grip);
+  expect(move).toHaveBeenCalledOnce();
+  expect(app.hasAttribute("data-cv-expanded")).toBe(false);
+  fireEvent.keyDown(grip, { key: "Enter" });
+  expect(app.hasAttribute("data-cv-expanded")).toBe(true);
+  fireEvent.doubleClick(grip);
+  expect(app.hasAttribute("data-cv-expanded")).toBe(false);
+  doubleClick(grip, stage);
+  expect(app.hasAttribute("data-cv-expanded")).toBe(true);
+});
+
+it("pans from the paper showing inside a card without raising it", () => {
+  const { app, stage, move, onCamera, onFocus } = setup();
+  fireEvent.pointerDown(app, press);
+  expect(stage.hasAttribute("data-cv-panning")).toBe(true);
+  fireEvent.pointerUp(stage, next);
+  expect(move).not.toHaveBeenCalled();
+  expect(onFocus).not.toHaveBeenCalled();
+  expect(onCamera).toHaveBeenLastCalledWith({ ...initial, x: 130, y: -96 });
 });
 
 it("holds the opposite corner when clamped and discards interrupted moves", () => {
@@ -475,7 +508,7 @@ it("accepts gestures only from the mounted guest in the active canvas and hands 
   expect(onCamera.mock.lastCall![0].zoom).toBeGreaterThan(initial.zoom);
 
   const cancel = { ...event, phase: "cancel" } as const;
-  fireEvent.doubleClick(grip);
+  doubleClick(grip, stage);
   act(() => emit(cancel));
   expect(app.hasAttribute("data-cv-expanded")).toBe(false);
   act(() => emit({ ...event, phase: "start" }));

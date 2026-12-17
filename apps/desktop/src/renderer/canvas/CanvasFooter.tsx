@@ -51,6 +51,20 @@ export function CanvasStyle({
   );
 }
 
+// A mouse wheel only scrolls vertically, so let it move a long row of tabs. React wheel
+// handlers are passive and can't stop the page scrolling too.
+function scrollTabsWithWheel(nav: HTMLElement | null) {
+  if (!nav) return;
+  const wheel = (event: WheelEvent) => {
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX) || nav.scrollWidth <= nav.clientWidth)
+      return;
+    event.preventDefault();
+    nav.scrollLeft += event.deltaY;
+  };
+  nav.addEventListener("wheel", wheel, { passive: false });
+  return () => nav.removeEventListener("wheel", wheel);
+}
+
 // The note opens ready to type. What is typed while it is created and loads
 // lands in it (focusCreatedFile in CanvasShell).
 export async function createMarkdown(ctx: CanvasContext) {
@@ -114,6 +128,7 @@ export function CanvasFooter({
   add: (section?: QuickSection) => void;
   children: ReactNode;
 }) {
+  const strip = useRef<HTMLDivElement>(null);
   const current = useRef<HTMLButtonElement>(null);
   const currentIndex = tabs.findIndex((tab) => tab.id === id);
   const plus = useRef<HTMLButtonElement>(null);
@@ -160,12 +175,47 @@ export function CanvasFooter({
     { label: "Table", icon: Table2, run: () => add("Table") },
     { label: "From device", icon: FileUp, run: () => void importCanvasFiles(ctx) },
   ];
+  function revealCurrent(focus: Node | null) {
+    if (!focusMode || !strip.current) return;
+    if (menu || strip.current.querySelector('[aria-expanded="true"]')) return;
+    if (
+      focus instanceof Element &&
+      focus !== current.current &&
+      strip.current.contains(focus) &&
+      focus.matches(":focus-visible")
+    )
+      return;
+    current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  const expandedControl = useRef(false);
+  useLayoutEffect(() => {
+    const isExpanded = !!menu || !!strip.current?.querySelector('[aria-expanded="true"]');
+    const wasExpanded = expandedControl.current;
+    expandedControl.current = isExpanded;
+    if (!wasExpanded || isExpanded) return;
+    let cancelled = false;
+    // Run after useFocusReturn restores focus when a menu or popover unmounts.
+    queueMicrotask(() => {
+      if (!cancelled && !strip.current?.matches(":hover")) revealCurrent(document.activeElement);
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
   function renderStrip() {
     if (tabs.length < 2) return null;
     return (
-      <div className="cv-strip">
+      <div
+        ref={strip}
+        className="cv-strip"
+        onPointerLeave={() => revealCurrent(document.activeElement)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget) && !e.currentTarget.matches(":hover"))
+            revealCurrent(e.relatedTarget);
+        }}
+      >
         {picker}
-        <nav className="cv-tabs" aria-label="Open canvases">
+        <nav className="cv-tabs" aria-label="Open canvases" ref={scrollTabsWithWheel}>
           {tabs.map((tab, index) => {
             const canDrop = source !== index && tabs[source]?.pinned === tab.pinned;
             const movable =
@@ -190,7 +240,10 @@ export function CanvasFooter({
                   event.preventDefault();
                   setOver(tab.id);
                 }}
-                onDragLeave={() => setOver(undefined)}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+                    setOver(undefined);
+                }}
                 onDragEnd={endDrag}
                 onDrop={(event) => {
                   if (!canDrop) return;

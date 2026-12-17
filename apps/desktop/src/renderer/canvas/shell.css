@@ -36,9 +36,13 @@
   display:flex;align-items:center;padding:0 20px;gap:10px;
   -webkit-app-region:drag;
 }
-.cv-shell[data-platform=win32] .cv-top {padding-right:156px}
+.cv-shell[data-platform=win32] {
+  /* The window controls' width follows app zoom, like the Titlebar's right inset. */
+  --cv-caption:calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)));
+}
+.cv-shell[data-platform=win32] .cv-top {padding-right:calc(var(--cv-caption) + 16px)}
 .cv-shell[data-platform=win32] .cv-top::after {
-  content:"";position:absolute;right:0;top:0;width:140px;height:40px;
+  content:"";position:absolute;right:0;top:0;width:var(--cv-caption);height:env(titlebar-area-height, 40px);
   border-bottom-left-radius:15px;background:var(--cv-paper);
 }
 .cv-shell[data-platform=win32] [data-cv-paper]:is([data-cv-paper=Lakeside],[data-cv-paper=Dusk]) .cv-top::after {
@@ -46,7 +50,7 @@
 }
 .cv-shell[data-platform=darwin]:not([data-full-screen]) .cv-top {padding-left:84px}
 .cv-top :is(button,input,.cv-pop),.cv-panel { -webkit-app-region:no-drag; }
-:root[data-menu-open] .cv-top,.cv-shell:has([aria-modal=true]) .cv-top { -webkit-app-region:no-drag; }
+:root[data-menu-open] .cv-top,:root:has([aria-modal=true]) .cv-top { -webkit-app-region:no-drag; }
 .cv-bar,.cv-tools,.cv-dock,.cv-icon,.cv-primary,.cv-add-button,.cv-heading,.cv-btn,.cv-row,.cv-choice,.cv-option,.cv-form,.cv-panel>header,.cv-panel>footer {
   display:flex;align-items:center;gap:8px;
 }
@@ -61,7 +65,9 @@
   backdrop-filter:blur(16px) saturate(125%);
 }
 [data-cv-paper=Lakeside] .cv-bar {padding:6px 8px 6px 13px}
-[data-cv-paper=Dusk] :is(.cv-bar,.cv-saving) {color-scheme:dark;color:var(--cv-ink)}
+/* Not .cv-bar itself: the Workspace menu opens inside it and follows the app's scheme. */
+[data-cv-paper=Dusk] :is(.cv-brand,.cv-single-title,.cv-saving) {color-scheme:dark}
+[data-cv-paper=Dusk] :is(.cv-brand,.cv-saving) {color:var(--cv-ink)}
 [data-cv-paper=Dusk] .cv-add-button {color-scheme:dark}
 [data-cv-paper=Lakeside] .cv-saving:not(:empty) {background:var(--cv-glass);border-radius:12px;padding:5px 9px}
 [data-cv-paper=Lakeside] .cv-welcome {background:var(--cv-glass);inset:50% auto auto 50%;transform:translate(-50%,-50%);padding:24px;width:max-content;max-width:90%;height:auto;border-radius:20px}
@@ -104,7 +110,7 @@
 }
 .cv-shell .cv-new {height:34px;width:35px;margin-left:1px}
 .cv-new::before {content:"";height:18px;width:1px;background:var(--cv-line);position:absolute;margin-right:44px}
-.cv-tabs {gap:3px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--cv-line) transparent}
+.cv-tabs {gap:3px;overflow-x:auto;scrollbar-width:none}
 .cv-tabs .cv-btn:focus-visible {outline-offset:-2px}
 .cv-actions {grid-column:3;justify-self:end;gap:13px}
 @media (max-width:1100px) {
@@ -135,13 +141,19 @@
 .cv-more-tabs {display:none}
 [data-cv-focus] {
   & .cv-top:not(:hover,:has(:focus-visible,.cv-pop,[aria-expanded=true])) > :is(.cv-bar,.cv-tools) {opacity:0}
+  & .cv-more-tabs {display:block}
+  /* Only the current tab shows, as its own pill. The others keep their places,
+     so revealing them on hover never moves the tab under the pointer. */
   & .cv-strip:not(:hover,:has(:focus-visible,[aria-expanded=true])) {
-    padding:4px;
-    & .cv-btn[aria-current] {background:transparent}
-    & .cv-more-tabs {display:block}
+    background:transparent;box-shadow:none;backdrop-filter:none;pointer-events:none;
+    & .cv-btn[aria-current] {
+      pointer-events:auto;background:var(--cv-glass);
+      box-shadow:0 1px 2px #5039110b,0 7px 18px -8px light-dark(#50391125,#0007),0 0 0 1px var(--cv-line);
+    }
+    /* Keep these in the tab order while focus moves between controls. */
+    & :is(.cv-btn:not([aria-current]),.cv-new,.cv-all) {opacity:0;pointer-events:none}
   }
-  /* Keep these in the tab order while focus moves between controls. */
-  & .cv-strip:not(:hover,:has(:focus-visible,[aria-expanded=true])) :is(.cv-btn:not([aria-current]),.cv-new,.cv-all),
+  & .cv-strip:is(:hover,:has(:focus-visible,[aria-expanded=true])) .cv-more-tabs {opacity:0}
   & .cv-dock:not(:hover,:has(:focus-visible)) .cv-zoom:not(:has(.cv-btn)) {
     position:absolute;top:0;left:0;opacity:0;pointer-events:none;
   }
@@ -209,7 +221,7 @@
 .cv-welcome strong {font-size:16px;color:var(--cv-ink)}
 .cv-file {display:flex;flex:1;flex-direction:column;min-width:0;height:100%;min-height:0;overflow:hidden;user-select:text}
 .cv-shell [data-dohc-modal]:has(> .cv-panel) {
-  justify-content:center;padding-block:16px;z-index:120;background:light-dark(#25231b20,#0005);
+  justify-content:center;padding-block:16px calc(var(--dohc-toast-room, 0px) + 16px);z-index:120;background:light-dark(#25231b20,#0005);
   & > [aria-hidden] {display:none}
 }
 .cv-panel {

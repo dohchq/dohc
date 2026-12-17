@@ -903,7 +903,8 @@ function View(props: SharedWorkspaceViewProps) {
                   aria-label="Shared files"
                   className="flex w-64 shrink-0 flex-col border-r border-line"
                 >
-                  {allFiles.length > 15 ? (
+                  {/* An active filter keeps its input, even when fewer files remain. */}
+                  {allFiles.length > 15 || filter !== "" ? (
                     <input
                       type="search"
                       aria-label="Filter files"

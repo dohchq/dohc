@@ -1,8 +1,13 @@
 [data-dohc-modal]:has(> .cv-add) {
   justify-content: center;
   z-index: 110;
-  padding-block: 16px;
+  padding-block: 16px calc(var(--dohc-toast-room, 0px) + 16px);
   background: color-mix(in srgb, var(--cv-ink) 9%, transparent);
+}
+/* Search grows downward as results arrive, so its input stays put while typing. */
+[data-dohc-modal]:has(> .cv-add.cv-search) {
+  justify-content: flex-start;
+  padding-top: min(12vh, 96px);
 }
 [data-dohc-modal]:has(> .cv-add) > [aria-hidden] {
   display: none;
