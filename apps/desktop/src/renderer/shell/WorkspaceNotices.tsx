@@ -546,9 +546,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
                   ...(nav.focusMessageId ? { message: nav.focusMessageId } : {}),
                 }
               : { to: "chat-channel", channel: nav.channel.id }
-            : nav.level === "direct"
-              ? { to: "direct", conversationId: nav.conversationId }
-              : null;
+            : null;
       if (!target) return;
       const controller = new AbortController();
       activeChatNavControllers.current.add(controller);

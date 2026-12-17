@@ -40,8 +40,6 @@ import {
   messageOnScreen,
   watchChatsOnScreen,
 } from "../workbench/chatsOnScreen";
-import { directScreenKey } from "../workbench/directConversations";
-import { DIRECT_NOTICE_KIND } from "../../notices/directNotices";
 
 export const NOT_HERE_NOTE =
   "This workspace is not on this computer. Join it from Manage workspaces, then open this Notice again.";
@@ -292,11 +290,6 @@ export function useSentNoticeProps(input: {
   const viewShareId = here?.shareView?.shareId;
   const seenMessage = useCallback(
     (notice: NoticeRow): boolean => {
-      // A direct message's row is about its conversation, wherever it shows.
-      if (notice.kind === DIRECT_NOTICE_KIND)
-        return (
-          notice.target?.thread !== undefined && chatOnScreen(directScreenKey(notice.target.thread))
-        );
       if (notice.kind === "agent-run" && notice.target?.run === undefined)
         return (
           notice.workspaceId === workspaceId &&
@@ -447,8 +440,6 @@ export function useSentNoticeProps(input: {
             return ACCESS_ENDED_NOTE;
           case "not-here":
             return NOT_HERE_NOTE;
-          case "direct":
-            return await openTarget({ to: "direct", conversationId: place.conversationId }, signal);
           case "agents-settings":
             return await openTarget(
               place.agent === null

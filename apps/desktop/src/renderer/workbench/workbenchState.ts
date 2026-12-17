@@ -52,11 +52,10 @@ export function siteTabPath(siteRoot: string): string {
   return `${APP_TAB_PREFIX}${encodeURIComponent(siteRoot)}`;
 }
 
-type ChatTabTarget = { kind: "home" } | { kind: "new" } | { kind: "channel" | "dm"; id: string };
+type ChatTabTarget = { kind: "home" } | { kind: "channel"; id: string };
 
 export function chatTabPath(target: ChatTabTarget): string {
   if (target.kind === "home") return CHATS_TAB_PATH;
-  if (target.kind === "new") return `${CHATS_TAB_PATH}/new`;
   return `${CHATS_TAB_PATH}/${target.kind}/${encodeURIComponent(target.id)}`;
 }
 
@@ -103,12 +102,11 @@ export function parseTab(path: string | null): ParsedTab | null {
   if (path === VERSIONS_TAB_PATH) return { kind: "versions", path };
   if (path === WHATS_NEW_TAB_PATH) return { kind: "whatsNew", path };
   if (path === CHATS_TAB_PATH) return { kind: "chat", path, target: { kind: "home" } };
-  if (path === CHATS_TAB_PATH + "/new") return { kind: "chat", path, target: { kind: "new" } };
   if (path.startsWith(CHATS_TAB_PATH + "/")) {
     const parts = path.slice(CHATS_TAB_PATH.length + 1).split("/");
     const id = parts.length === 2 ? decodedTabField(parts[1]!) : null;
-    if (id && (parts[0] === "channel" || parts[0] === "dm")) {
-      return { kind: "chat", path, target: { kind: parts[0], id } };
+    if (id && parts[0] === "channel") {
+      return { kind: "chat", path, target: { kind: "channel", id } };
     }
   }
   if (path.startsWith(APP_TAB_PREFIX))
@@ -215,7 +213,7 @@ const chatGlyph: TabGlyphRule = (tab) =>
 const chatTitle: TabTitle = (tab, label) => {
   if (label !== undefined) return label;
   if (tab.kind !== "chat") return "Chat";
-  return tab.target.kind === "home" ? "Chats" : tab.target.kind === "new" ? "New message" : "Chat";
+  return tab.target.kind === "home" ? "Chats" : "Chat";
 };
 const diffTitle: TabTitle = (_tab, label) => {
   const name = label === undefined ? undefined : fileDisplayName(label);

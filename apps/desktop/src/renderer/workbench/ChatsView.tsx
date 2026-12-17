@@ -256,12 +256,7 @@ export type ChatsNav =
       thread: ChannelThreadRecord;
       focusMessageId?: string;
       answer?: string;
-    }
-  // A direct conversation on the account's server. `title` is its people's
-  // names once known, for the tab.
-  | { level: "direct"; conversationId: string; title?: string }
-  // New message, with the members it starts with.
-  | { level: "direct-new"; memberId?: string };
+    };
 
 // Unsent input, one field per composer surface, plus the composer's MODE
 // (replying to a message / resolving a decision) — without the mode a reply

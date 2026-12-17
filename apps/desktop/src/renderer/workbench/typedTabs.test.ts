@@ -26,19 +26,7 @@ const rows = [
   ],
   [
     "chat",
-    "tab://chats/new",
-    ["New message", "New message", "New message"],
-    ["folder/Label", "folder/Label", "folder/Label"],
-  ],
-  [
-    "chat",
     "tab://chats/channel/team%2Fone",
-    ["Chat", "Chat", "Chat"],
-    ["folder/Label", "folder/Label", "folder/Label"],
-  ],
-  [
-    "chat",
-    "tab://chats/dm/person%20one",
     ["Chat", "Chat", "Chat"],
     ["folder/Label", "folder/Label", "folder/Label"],
   ],
@@ -90,6 +78,9 @@ describe("typed tab parity with the persisted ids and surface strings on main", 
     expect(TAB_KINDS[tab.kind].singleton).toBe(kind === "chat" || kind === "site");
   });
   it.each([
+    // Direct messages are gone; an old tab for one or for a new one closes like any retired tab.
+    "tab://chats/dm/person%20one",
+    "tab://chats/new",
     "tab://chats/dm/%ZZ",
     "tab://data-collection/bad/bad",
     "tab://retired/x",

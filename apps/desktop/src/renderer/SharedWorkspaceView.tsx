@@ -695,8 +695,7 @@ function View(props: SharedWorkspaceViewProps) {
       } else if (
         activationTarget.to === "chat" ||
         activationTarget.to === "chat-channel" ||
-        activationTarget.to === "chats-invitation" ||
-        activationTarget.to === "direct"
+        activationTarget.to === "chats-invitation"
       ) {
         showUnavailableChat();
       } else {
