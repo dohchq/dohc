@@ -29,18 +29,17 @@ export function useCover(store = false): Cover | null {
   );
 }
 
-/** Reads again what failed: the open workspace's views and feed, Notices, Apps and Collections, and its outbox. */
+/** Reads again what failed: the open workspace's views and feed, Notices, Apps, and its outbox. */
 export function useReconnect(): () => void {
-  const { data, notices, apps, collections, outbox } = useAccountStores();
+  const { data, notices, apps, outbox } = useAccountStores();
   const signIn = useSignIn();
   return useCallback(() => {
     data?.retryFailed();
     void notices?.refresh();
     if (apps?.state().problem) void apps.refresh();
-    if (collections?.state().problem) void collections.refresh();
     const scope = { origin: signIn.origin, accountId: signIn.userId };
     if (data) outbox.wake({ ...scope, workspaceId: data.workspaceId });
-  }, [data, notices, apps, collections, outbox, signIn]);
+  }, [data, notices, apps, outbox, signIn]);
 }
 
 /** While the open workspace's server doesn't answer, on iOS: Try again. Else null. */

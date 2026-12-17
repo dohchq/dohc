@@ -442,6 +442,64 @@ describe("the change feed", () => {
   });
 });
 
+describe("the Collections list", () => {
+  const D = "00000000-0000-4000-8000-000000000001";
+  const listed = (...collections: [string, string][]) => ({
+    collections: collections.map(([datasetId, name]) => ({ datasetId, name })),
+  });
+
+  it("pages through the list, reads it again on a file change, and its readers all show the new names", async () => {
+    const server = testServer();
+    server.on("POST", "/sync/ws-a/ops/listFiles", () =>
+      ops(files(["shop/dataset.json", "object-a"]), "0.5.2"),
+    );
+    server.on("POST", "/sync/ws-a/ops/groupsFull", () => ops(groups(), "0.5.2"));
+    let renamed = false;
+    server.on("POST", "/sync/ws-a/ops/collections", ({ body }) => {
+      const after = (body as { cursor?: string }).cursor;
+      if (renamed) return ops({ ...listed([D, "Sign-ups"]), nextCursor: null }, "0.6.2");
+      return after === D
+        ? ops({ ...listed(["d-2", "Stock"]), nextCursor: null }, "0.5.2")
+        : ops({ ...listed([D, "Registrations"]), nextCursor: D }, "0.5.2");
+    });
+    const first = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.5.2"), () => first.promise);
+    const { data } = open(server);
+    const shown: (string | undefined)[] = [];
+    data.subscribe(views.files, () => {});
+    data.subscribe(views.chats, () => {});
+    // Home, and a chip in a chat that links to the Collection.
+    for (let reader = 0; reader < 2; reader += 1)
+      data.subscribe(views.collections, () =>
+        shown.push(data.state(views.collections).value?.[0]?.name),
+      );
+    await vi.waitFor(() =>
+      expect(data.state(views.collections).value).toEqual([
+        { datasetId: D, name: "Registrations" },
+        { datasetId: "d-2", name: "Stock" },
+      ]),
+    );
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.5.2"))).toBe(1));
+    const lists = () => count(server, "/sync/ws-a/ops/collections");
+    expect(lists()).toBe(2);
+
+    const second = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.6.2"), () => second.promise);
+    first.resolve(feed({ cursor: "0.6.2", changed: { chats: ["thread-1"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.6.2"))).toBe(1));
+    expect(lists()).toBe(2);
+
+    renamed = true;
+    server.on("GET", feedPath("ws-a", "0.7.3"), held);
+    second.resolve(feed({ cursor: "0.7.3", changed: { files: ["object-a"] } }));
+    await vi.waitFor(() =>
+      expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Sign-ups" }]),
+    );
+    expect(lists()).toBe(3);
+    expect(shown.filter((name) => name === "Sign-ups").length).toBeGreaterThanOrEqual(2);
+  });
+});
+
 describe("a failing feed", () => {
   const busy: Answer = { status: 503 };
 

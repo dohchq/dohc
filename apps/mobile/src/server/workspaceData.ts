@@ -246,7 +246,9 @@ export const views = {
       collectionOperations(client, workspaceId, signal)
         .list()
         .then((value) => ({ value, cursor: null })),
-    affectedBy: () => false,
+    // The list shows a Collection whose dataset.json is on main, so a file change can add one or take one away. A
+    // rename, an archive or a restore changes no file: Home reads the list again when it shows.
+    affectedBy: (changes) => changes.files !== undefined,
   } satisfies View<readonly PhoneCollection[]>,
   documentCollections: {
     id: "documentCollections",

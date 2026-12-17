@@ -1,4 +1,3 @@
-import type { WorkspaceRole } from "../server/api";
 import type { ScopedEnds } from "../pages/pageLive";
 import type { SignIn } from "../server/account";
 import { requestGenerations, ServerError, shownProblem } from "../server/client";
@@ -11,7 +10,6 @@ import {
   type CollectionRecord,
   type CollectionTable,
   type FieldChange,
-  type PhoneCollection,
   type RecordCreate,
   type RecordCursor,
   type RecordDelete,
@@ -23,13 +21,14 @@ import {
   type UploadAnswer,
   type WriteRefusal,
 } from "../server/phoneCollections";
-import { cachedList, views, type ReadCache, type ReadProblem } from "../server/workspaceData";
+import type { ReadProblem } from "../server/workspaceData";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { supportsSearch } from "./collectionFields";
 
-// The open workspace's transactional Collections, and the one Collection on screen. The list is kept in the read
-// cache with the workspace's views. Each Collection opened stays in memory, so opening it again shows it at once while
-// it reads again, its tables first whatever table is chosen meanwhile. One the server refuses shows as refused.
+// The open workspace's transactional Collections on screen: the one shown, and its records. The list of Collections is a
+// view of the workspace (`views.collections`). Each Collection opened stays in memory, so opening it again shows it at
+// once while it reads again, its tables first whatever table is chosen meanwhile. One the server refuses shows as
+// refused.
 //
 // One store per sign-in and workspace. Its answers land only while its sign-in is current and it hasn't stopped, and
 // each read only while it is the latest of its kind, so a late answer never paints another workspace or table. The
@@ -94,12 +93,6 @@ export function undoChange(last: RecordChange): FieldChange | null {
   };
 }
 
-export interface CollectionsState {
-  readonly collections: readonly PhoneCollection[] | null;
-  readonly problem: ReadProblem | null;
-  readonly failures: number;
-}
-
 const mergeRelations = (base: RelationLabels, added: RelationLabels): RelationLabels => {
   if (!Object.keys(added).length) return base;
   const out: Record<string, Readonly<Record<string, string>>> = { ...base };
@@ -142,15 +135,8 @@ export type TableTarget = { tableId: string; search?: string; sort?: RecordSort 
 export interface WorkspaceCollections {
   readonly signIn: object;
   readonly workspaceId: string;
-  state(): CollectionsState;
   view(): CollectionView | null;
   subscribe(listener: () => void): () => void;
-  /** Reads the list again. Only the latest read lands. */
-  refresh(): Promise<void>;
-  /** Joins a list read still running, or starts one unless read within `maxAgeMs`. */
-  check(maxAgeMs?: number): Promise<void>;
-  /** Reads the list quietly in the background when empty, without reporting failures unless `check` joins it. */
-  warm(): Promise<void>;
   /** Starts reading `datasetId` before it opens, so `open` joins it. */
   prefetch(datasetId: string): Promise<void>;
   /** Puts `datasetId` on screen and reads it, replacing the last one. */
@@ -210,8 +196,6 @@ export interface WorkspaceCollections {
   stop(): void;
 }
 
-const NO_LIST: CollectionsState = { collections: null, problem: null, failures: 0 };
-
 interface PrefetchedCollection {
   readonly datasetId: string;
   readonly signal: AbortSignal;
@@ -228,22 +212,14 @@ export function createWorkspaceCollections(
   signIn: Pick<SignIn, "client" | "isCurrent" | "origin" | "userId">,
   workspaceId: string,
   ends: Pick<ScopedEnds, "add">,
-  cache: ReadCache,
-  role: WorkspaceRole = "owner",
   open: () => boolean = () => true,
 ): WorkspaceCollections {
   let controller = new AbortController();
   let operations = collectionOperations(signIn.client, workspaceId, controller.signal);
   let stopped = false;
-  const listReads = requestGenerations();
   const viewReads = requestGenerations();
   const recordReads = requestGenerations();
   const listeners = new Set<() => void>();
-  const listed = cachedList(cache, signIn, workspaceId, views.collections, role);
-  let list: CollectionsState = { ...NO_LIST, collections: listed.value() };
-  let listReading: { promise: Promise<void>; report: boolean } | null = null;
-  let lastListFreshAt: number | null = null;
-  let warmed = false;
   let view: CollectionView | null = null;
   const held = new Map<string, CollectionView | Pick<CollectionView, "tableId">>();
   const latestRead = new Map<string, number>();
@@ -273,13 +249,8 @@ export function createWorkspaceCollections(
     controller.abort();
     controller = new AbortController();
     operations = collectionOperations(signIn.client, workspaceId, controller.signal);
-    listReads.next();
     viewReads.next();
     recordReads.next();
-    list = NO_LIST;
-    listReading = null;
-    lastListFreshAt = null;
-    warmed = false;
     view = null;
     held.clear();
     latestRead.clear();
@@ -290,12 +261,6 @@ export function createWorkspaceCollections(
     emit();
   };
   const remove = ends.add({ signIn, workspaceId }, { end: clear });
-  void listed.restored.then(() => {
-    const collections = listed.value();
-    if (!isLive() || list.collections !== null || !collections) return;
-    list = { ...list, collections };
-    emit();
-  });
 
   const setChange = (key: string, next: RecordChange | null) => {
     const copy = new Map(changes);
@@ -437,34 +402,6 @@ export function createWorkspaceCollections(
       return false;
     }
   }
-
-  const loadList = (report: boolean) => {
-    if (!isLive()) return Promise.resolve();
-    const request = listReads.next();
-    const lands = () => isLive() && listReads.isLatest(request);
-    const active = { promise: Promise.resolve(), report };
-    const promise = Promise.all([operations.list(), listed.restored]).then(
-      ([collections]) => {
-        if (listReads.isLatest(request)) listReading = null;
-        if (!lands()) return;
-        listed.save(collections);
-        lastListFreshAt = Date.now();
-        list = { collections, problem: null, failures: list.failures };
-        emit();
-      },
-      (error: unknown) => {
-        if (listReads.isLatest(request)) listReading = null;
-        const problem = shownProblem(error);
-        if (!lands() || !active.report || problem === null) return;
-        list = { ...list, problem, failures: list.failures + 1 };
-        emit();
-      },
-    );
-    active.promise = promise;
-    listReading = active;
-    return promise;
-  };
-  const refresh = () => loadList(true);
 
   // A page of the table on screen, after the Collection's tables when `describe` is set or none are known yet: from the
   // table's start, replacing what shows once it lands, or for `more` after the last, adding to it.
@@ -617,27 +554,10 @@ export function createWorkspaceCollections(
   return {
     signIn,
     workspaceId,
-    state: () => list,
     view: () => view,
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
-    },
-    refresh,
-    check(maxAgeMs = 0) {
-      if (listReading) {
-        listReading.report = true;
-        return listReading.promise;
-      }
-      if (maxAgeMs > 0 && lastListFreshAt !== null && Date.now() - lastListFreshAt < maxAgeMs)
-        return Promise.resolve();
-      return refresh();
-    },
-    warm() {
-      if (warmed || !isLive() || list.collections !== null || listReading !== null)
-        return Promise.resolve();
-      warmed = true;
-      return loadList(false);
     },
     prefetch(datasetId) {
       if (!isLive() || view?.datasetId === datasetId) return Promise.resolve();

@@ -587,13 +587,20 @@ function imageElement(doc: Document, node: ProseMirrorNode, images: ImageSource)
   return dom;
 }
 
-/** The link or shown image a tap landed on, and what it opens. */
-function tapped(target: EventTarget | null): { href: string | null } | null {
+/** What a tapped link names: a Markdown link's `href` or a shown image's source, or a `[[wikilink]]`'s target. */
+export type LinkTap = (href: string, kind: "markdown" | "wikilink") => void;
+
+/** The link, wikilink or shown image a tap landed on, and what it opens. */
+function tapped(
+  target: EventTarget | null,
+): { href: string | null; kind: "markdown" | "wikilink" } | null {
   if (!(target instanceof Element)) return null;
   const link = target.closest("a");
-  if (link) return { href: link.getAttribute("href") };
+  if (link) return { href: link.getAttribute("href"), kind: "markdown" };
+  const wikilink = target.closest("[data-dohc-wikilink]");
+  if (wikilink) return { href: wikilink.getAttribute("data-dohc-wikilink"), kind: "wikilink" };
   const image = target.closest(".dohc-image > img");
-  return image ? { href: image.getAttribute("data-src") } : null;
+  return image ? { href: image.getAttribute("data-src"), kind: "markdown" } : null;
 }
 
 /** A to-do's elements as the editor draws them: its box and marker in a label, then its text. */
@@ -617,14 +624,14 @@ function showTaskItem(dom: HTMLElement, box: HTMLInputElement, node: ProseMirror
 /**
  * Draws a note's body read-only, as `mountLiveBodyEditor` draws it when it can't edit, without an editor or a Y.Doc:
  * the same elements and attributes, following ProseMirror's view in WebKit and Chrome, where pages run. A tap on a
- * to-do box does nothing, and a tap on a link or a shown image goes to `onLinkTap` instead of navigating.
+ * to-do box does nothing, and a tap on a link, a wikilink or a shown image goes to `onLinkTap` instead of navigating.
  */
 export function renderReadOnlyBody(
   element: HTMLElement,
   body: ProseMirrorNode,
   input: ImageSource & {
     label: string;
-    onLinkTap?: (href: string) => void;
+    onLinkTap?: LinkTap;
   },
 ): void {
   const doc = element.ownerDocument;
@@ -702,7 +709,7 @@ export function renderReadOnlyBody(
     const target = tapped(event.target);
     if (target) {
       event.preventDefault();
-      if (target.href) input.onLinkTap?.(target.href);
+      if (target.href) input.onLinkTap?.(target.href, target.kind);
     } else if (event.target instanceof Element && event.target.closest("input"))
       event.preventDefault();
   });
@@ -718,7 +725,7 @@ export function mountLiveBodyEditor(
     label: string;
     unwritten?: (why: BodySequenceUnwritten) => void;
     phone?: boolean;
-    onLinkTap?: (href: string) => void;
+    onLinkTap?: LinkTap;
   } & ImageSource,
 ) {
   if (!readsBodySequence(input.doc))
@@ -921,8 +928,8 @@ export function mountLiveBodyEditor(
         event.preventDefault();
         return true;
       },
-      // A link never navigates the page. A tap on a link or a shown image while reading opens it without focusing the
-      // editor, so no keyboard comes up; while typing, it places the caret, unless Cmd or Ctrl is held.
+      // A link never navigates the page. A tap on a link, a wikilink or a shown image while reading opens it without
+      // focusing the editor, so no keyboard comes up; while typing, it places the caret, unless Cmd or Ctrl is held.
       mousedown(pressed, event) {
         if (!input.onLinkTap || !tapped(event.target) || pressed.hasFocus()) return false;
         event.preventDefault();
@@ -933,7 +940,7 @@ export function mountLiveBodyEditor(
         if (!target) return false;
         event.preventDefault();
         if (input.canEdit() && clicked.hasFocus() && !event.metaKey && !event.ctrlKey) return false;
-        if (target.href) input.onLinkTap?.(target.href);
+        if (target.href) input.onLinkTap?.(target.href, target.kind);
         return true;
       },
     },

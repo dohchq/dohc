@@ -4,7 +4,7 @@ import { exceedsLiveMarkdownLimit } from "@dohc/live-session-contract/limits";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import { validateFieldValue } from "@dohc/workspace-contracts/collection-values";
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
-import { mountLiveBodyEditor } from "@dohc/ydoc-projection/browser-editor";
+import { mountLiveBodyEditor, type LinkTap } from "@dohc/ydoc-projection/browser-editor";
 import { frontmatterEditsRefused } from "@dohc/ydoc-projection/frontmatter";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import * as Y from "yjs";
@@ -65,7 +65,7 @@ export function followLive(input: {
   readonly body: HTMLElement;
   readonly readOnly: { destroy(): void };
   readonly label: string;
-  readonly onLinkTap?: (href: string) => void;
+  readonly onLinkTap?: LinkTap;
   readonly loadImage?: (src: string, holder: HTMLElement) => Promise<string | null>;
   /** The live document has replaced the read text. */
   readonly onShown?: () => void;

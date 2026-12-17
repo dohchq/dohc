@@ -5,6 +5,7 @@ import { documentWords } from "@dohc/interface-words/documents";
 import { noticesWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
+import type { LinkKind } from "@dohc/workspace-contracts/link-resolution";
 import { File } from "expo-file-system";
 import {
   Stack,
@@ -602,7 +603,8 @@ function PageScreen(props: {
         : "readOnlyPhone";
   const [explaining, setExplaining] = useState(false);
   useBackCloses(explaining, () => setExplaining(false));
-  // A link tapped in the page: a heading here, a web or mail link, or a file the workspace lists. Nothing else opens.
+  // A link or wikilink tapped in the page: a heading here, a web or mail link, or a file the workspace lists. Nothing
+  // else opens.
   // Reads the cached file list on demand so workspace file churn doesn't re-render the page screen, and loads it once
   // when a workspace link is tapped before Home has fetched `views.files` (or while it is stale).
   const linkRequest = useRef(0);
@@ -638,10 +640,16 @@ function PageScreen(props: {
         params: { path: link.path },
       });
   };
-  const openLink = (href: string) => {
+  const openLink = (href: string, linkKind: LinkKind) => {
     const token = (linkRequest.current += 1);
     const filesState = data?.state(views.files);
-    const immediate = resolvePageLink(href, path, filesState?.value ?? null, data?.joined ?? true);
+    const immediate = resolvePageLink(
+      href,
+      path,
+      filesState?.value ?? null,
+      data?.joined ?? true,
+      linkKind,
+    );
     if (immediate) {
       navigateLink(immediate, path);
       return;
@@ -666,6 +674,7 @@ function PageScreen(props: {
           targetPath,
           targetData.state(views.files).value ?? null,
           targetData.joined,
+          linkKind,
         );
         if (loaded) navigateLink(loaded, targetPath);
       })
@@ -773,7 +782,7 @@ function PageScreen(props: {
         );
     }
     if (current && data.kind === "link" && "href" in data && typeof data.href === "string")
-      openLink(data.href);
+      openLink(data.href, "wikilink" in data && data.wikilink === true ? "wikilink" : "markdown");
     if (
       current &&
       data.kind === "image" &&
