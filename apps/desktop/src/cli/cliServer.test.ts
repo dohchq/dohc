@@ -989,11 +989,16 @@ describe("CLI socket server", () => {
     });
     expect(await readFile(target, "utf8")).toBe(deleted);
     await writeFile(target, JSON.stringify(layout));
+    const drawing = folder + "/Drawing-" + id + ".excalidraw";
+    // Only the canvas's own Sketch file counts, and dohc does not open it.
+    await mkdir(join(workspaceRoot, drawing));
     await expect(requestDeclaredTool(mcp, "dohc_read_canvas", {})).resolves.toEqual({
       title: "Requests",
       folder,
       references: [],
+      widgets: [],
     });
+    await rm(join(workspaceRoot, drawing), { recursive: true });
     await expect(
       invokeAny("canvasPlace", { ...reader, reference: "B".repeat(43) }),
     ).rejects.toThrow(/available app or list/);
@@ -1014,11 +1019,24 @@ describe("CLI socket server", () => {
       ...placed,
       status: "already-present",
     });
+    await writeFile(join(workspaceRoot, drawing), "not JSON");
+    const [card] = JSON.parse(await readFile(target, "utf8")).cards;
     await expect(invokeAny("canvasRead", reader)).resolves.toEqual({
       title: "Renamed",
       folder,
       references: [reference],
+      widgets: [{ id: card.id, bounds: card.bounds, reference }],
+      drawing,
     });
+    expect(placed).toMatchObject({ widgetId: card.id });
+    expect(card.bounds).toMatchObject({ x: 0, y: 0 });
+    const room = { ...card, id: "5d0c3e44-1c11-4a56-9d43-1d2f0e8a7b10", reference: "room" };
+    const renamed = JSON.parse(await readFile(target, "utf8"));
+    await writeFile(target, JSON.stringify({ ...renamed, cards: [room, card] }));
+    expect(await requestDeclaredTool(mcp, "dohc_read_canvas", {})).toMatchObject({
+      widgets: [{ id: card.id, bounds: card.bounds, reference }],
+    });
+    await writeFile(target, JSON.stringify(renamed));
     expect(written).toHaveLength(2);
     expect(written[1]).toMatchObject({
       actorOriginId: "default",

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { type Layout, marker, print, widgetSource } from "../canvasLayout";
-import { isCanvasFolder } from "../canvasFolder";
+import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { placeCards, widgetSize } from "../canvasPlacement";
 import { awaitingTitle, readRoomLayout } from "../workspaces/roomLayout";
 import { roomChannel, roomOf } from "../workspaces/room";
@@ -173,14 +173,24 @@ export async function roomCanvas(
   const { workspaceId } = context;
   return withRoomLayout<CanvasResult>(context, options, async (layout, folder, check) => {
     const { title, cards } = layout;
-    if (!reference)
+    if (!reference) {
+      const widgets = cards.flatMap(({ id, bounds, reference }) =>
+        reference === "room" ? [] : [{ id, bounds, reference }],
+      );
+      // lstat leaves a symlinked Sketch out and reads nothing from it.
+      const drawing = inkPath(folder);
+      const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
+      check();
       return {
         result: {
           title,
           folder,
-          references: cards.flatMap((c) => (c.reference === "room" ? [] : [c.reference])),
+          references: widgets.map((w) => w.reference),
+          widgets,
+          ...(drawn ? { drawing } : {}),
         },
       };
+    }
 
     const result = await options.reads?.linksWork?.(context, { references: [reference] });
     const link = result?.links[0];

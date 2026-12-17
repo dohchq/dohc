@@ -282,14 +282,14 @@ Returns `{ versionId, results: { kind, id, title, path?, objectId?, collectionKi
 
 ### `dohc_read_drawing`
 
-Read an .excalidraw drawing as a compact element list: id, type, version, position, size, text, colors, links, groups, frames, text containers, and arrow bindings, plus its app state. An open canvas answers with what it holds now (live: true). Line, arrow, and freehand points are left out unless points is true; pointCount says how many there are. Pass each element's version as expectedVersion to dohc_edit_drawing. Owner workspace only.
+Read an .excalidraw drawing as a compact element list: id, type, version, position, size, text, colors, links, groups, frames, text containers, and arrow bindings, plus its app state. An open canvas answers with what it holds now (live: true). For an anchored arrow, canvas.start and canvas.end give widget placement IDs and fractional u,v coordinates within the current widget bounds from dohc_read_canvas. Use those over stored endpoints after a widget moves. Line, arrow, and freehand points are left out unless points is true; pointCount says how many there are. Pass each element's version as expectedVersion to dohc_edit_drawing. Owner workspace only.
 
 Only the original workspace opens drawings live. Shared profiles do not offer this read.
 
 - `path`: `string`. Required.
 - `points`: `boolean`
 
-Returns `{ path, live, elements: { id, type, version, x, y, width, height, angle?, text?, strokeColor?, backgroundColor?, link?, groupIds?, frameId?, containerId?, startBinding?, endBinding?, boundElements?, points?, pointCount? }[], appState }`.
+Returns `{ path, live, elements: { id, type, version, x, y, width, height, angle?, text?, strokeColor?, backgroundColor?, link?, groupIds?, frameId?, containerId?, canvas?, startBinding?, endBinding?, boundElements?, points?, pointCount? }[], appState }`.
 
 ### `dohc_create_drawing`
 
@@ -305,7 +305,7 @@ Returns `{ ok: true, path, elements: { id, version }[], warning? } | { ok: false
 
 ### `dohc_edit_drawing`
 
-Change an .excalidraw drawing: add elements, update fields of existing ones, or delete them. An open canvas shows the change at once and keeps what the person draws meanwhile. update and delete need each element's id and the version from dohc_read_drawing as expectedVersion; the whole edit is refused if someone changed one of those elements since, so read again and retry. Deleting a shape deletes its text too. Each element is { type: rectangle|ellipse|diamond|text|arrow|line|frame, x, y } with optional id, width, height, text, strokeColor, backgroundColor, points, link, groupIds, and frameId. A text element with containerId sits inside that shape or arrow. An arrow takes start and end element ids to bind its ends. Send requestId to retry safely: the same id answers again without applying twice. Undo Run in History skips a drawing an agent created, because removing a drawing can also remove linked assets: delete it individually from History. It also skips a drawing open in an editor until it closes. Owner workspace only.
+Change an .excalidraw drawing: add elements, update fields of existing ones, or delete them. On a canvas's own Sketch, each edit can only add suggestions. Use new shapes, lines, arrows and labels together in one edit and bind only within that edit. Other Sketch files support all edits. update and delete need each element's id and the version from dohc_read_drawing as expectedVersion; the whole edit is refused if someone changed one of those elements since, so read again and retry. Deleting a shape deletes its text too. Each element is { type: rectangle|ellipse|diamond|text|arrow|line|frame, x, y } with optional id, width, height, text, strokeColor, backgroundColor, points, link, groupIds, and frameId. A text element with containerId sits inside that shape or arrow. An arrow takes start and end element ids to bind its ends. Send requestId to retry safely: the same id answers again without applying twice. Undo Run in History skips a drawing an agent created, because removing a drawing can also remove linked assets: delete it individually from History. It also skips a drawing open in an editor until it closes. Owner workspace only.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -483,13 +483,13 @@ Returns `{ links: { kind, reference, label, open, versionId? }[] }`.
 
 ### `dohc_read_canvas`
 
-Inspect the canvas that started this private Room run. Returns the title, folder for attachments and work references. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.
+Inspect the canvas that started this private Room run. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.
 
 Only the local agent running in the owning home's private Room can inspect this canvas.
 
 No arguments.
 
-Returns `{ title, folder, references }`.
+Returns `{ title, folder, references, widgets: { id, bounds, reference }[], drawing? }`.
 
 ---
 
@@ -1347,9 +1347,9 @@ With `--json`, prints `{ schemaVersion, title, widgetId, status, link }`.
 dohc canvas show [options]
 ```
 
-Show this canvas and its work references.
+Show this canvas, its Sketch and widget placements.
 
-With `--json`, prints `{ schemaVersion, title, folder, references }`.
+With `--json`, prints `{ schemaVersion, title, folder, references, widgets: { id, bounds, reference }[], drawing? }`.
 
 ### `dohc links`
 
@@ -1453,7 +1453,7 @@ Read a drawing's elements, as an open canvas holds them.
 
 - `--points`: Include line, arrow, and freehand points.
 
-With `--json`, prints `{ schemaVersion, path, live, elements: { id, type, version, x, y, width, height, angle?, text?, strokeColor?, backgroundColor?, link?, groupIds?, frameId?, containerId?, startBinding?, endBinding?, boundElements?, points?, pointCount? }[], appState }`.
+With `--json`, prints `{ schemaVersion, path, live, elements: { id, type, version, x, y, width, height, angle?, text?, strokeColor?, backgroundColor?, link?, groupIds?, frameId?, containerId?, canvas?, startBinding?, endBinding?, boundElements?, points?, pointCount? }[], appState }`.
 
 ### `dohc update`
 

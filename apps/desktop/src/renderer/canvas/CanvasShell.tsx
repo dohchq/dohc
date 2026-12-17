@@ -100,6 +100,7 @@ import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
 import { ReportsPrivacyContent } from "../settings/ReportsPrivacyDialog";
+import { inkPath } from "../../canvasFolder";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile } from "./CanvasFile";
@@ -513,6 +514,13 @@ function Desk({
     records.find((r) => r.layout.id === prefs.current && !prefs.settled.includes(r.layout.id)) ??
     records.find((r) => !prefs.settled.includes(r.layout.id));
   const id = current?.layout.id;
+  const [drawing, setDrawing] = useState<string>();
+  const drawHere =
+    workspace.mode === "local-first" && !workspace.shareView && !runtime.workspaceStopped;
+  const canAsk = drawHere && !workspace.sync && current?.channel.fileLinks?.kind !== "shared";
+  useLayoutEffect(() => {
+    setDrawing(undefined);
+  }, [id]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   // A remounted overlay takes focus. Wait for sign-in or review to close before restoring Sync.
   if (!sheet && runtime.syncSettings && !runtime.syncSettings.covered) setSheet("settings");
@@ -1275,6 +1283,8 @@ function Desk({
     [allRecords],
   );
   const ctx = current && context(current);
+  const path = ctx && inkPath(ctx.folder);
+  const hasInk = !!path && files.some((f) => f.kind === "file" && f.path === path);
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
   function settingsTitle() {
@@ -1606,6 +1616,21 @@ function Desk({
             <CanvasStage
               ref={visible ? stage : null}
               placements={placements}
+              ink={
+                visible && drawHere && (hasInk || drawing === canvas)
+                  ? {
+                      ctx: contextForCard,
+                      active: drawing === canvas && !expanded,
+                      exists: hasInk,
+                      canAsk,
+                      onReady: () => {
+                        if (!position.current && !expanded) stage.current?.fit();
+                      },
+                      close: () => setDrawing(undefined),
+                      cards,
+                    }
+                  : undefined
+              }
               camera={cameraFor(canvas)}
               wheelZoom={prefs.wheelZoom}
               activeId={visible ? active : null}
@@ -1764,7 +1789,7 @@ function Desk({
                 );
               }}
             />
-            {!cards.length && (
+            {!cards.length && drawing !== canvas && (
               <div className="cv-welcome">
                 <h2>{record.layout.title}</h2>
                 <p>
@@ -1937,6 +1962,17 @@ function Desk({
             setQuick(section);
           }}
         >
+          {drawHere && (
+            <button
+              className="cv-icon"
+              aria-label="Draw on canvas"
+              title="Draw on canvas"
+              aria-pressed={drawing === id}
+              onClick={() => setDrawing(drawing === id ? undefined : id)}
+            >
+              <PenLine size={16} />
+            </button>
+          )}
           <button
             className="cv-icon"
             aria-label="Zoom out"

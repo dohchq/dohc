@@ -28,7 +28,7 @@ export const DRAWING_DECLARATIONS = {
       notShared:
         "Only the original workspace opens drawings live. Shared profiles do not offer this read.",
       description:
-        "Read an .excalidraw drawing as a compact element list: id, type, version, position, size, text, colors, links, groups, frames, text containers, and arrow bindings, plus its app state. An open canvas answers with what it holds now (live: true). Line, arrow, and freehand points are left out unless points is true; pointCount says how many there are. Pass each element's version as expectedVersion to dohc_edit_drawing. Owner workspace only.",
+        "Read an .excalidraw drawing as a compact element list: id, type, version, position, size, text, colors, links, groups, frames, text containers, and arrow bindings, plus its app state. An open canvas answers with what it holds now (live: true). For an anchored arrow, canvas.start and canvas.end give widget placement IDs and fractional u,v coordinates within the current widget bounds from dohc_read_canvas. Use those over stored endpoints after a widget moves. Line, arrow, and freehand points are left out unless points is true; pointCount says how many there are. Pass each element's version as expectedVersion to dohc_edit_drawing. Owner workspace only.",
     },
   },
 } as const satisfies OperationFamily;

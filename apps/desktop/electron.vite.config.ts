@@ -3,10 +3,10 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, externalizeDepsPlugin } from "electron-vite";
 import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import type { Plugin } from "vite";
 import { singleReact } from "../../tools/single-react";
-import { EXCALIDRAW_ASSET_FOLDER } from "./src/renderer/excalidrawFonts";
+import { CANVAS_HAND_FONT_FILE, EXCALIDRAW_ASSET_FOLDER } from "./src/renderer/excalidrawFonts";
 
 // Electron 43.3.0 ships Chromium 150 and Node 24.18. electron-vite 5.0.0
 // maps Electron targets only through major 39, so keep these explicit until
@@ -50,6 +50,35 @@ export const excalidrawFontsSource = join(
 );
 const excalidrawFontsOutput = `${EXCALIDRAW_ASSET_FOLDER}fonts`;
 
+// Excalidraw's bundle lists each Excalifont file with the characters it
+// covers. The one starting at U+20 covers basic Latin. Fail the build rather
+// than ship canvas ink without its hand font when a package upgrade moves it.
+export function basicLatinExcalifont(bundle: string): string {
+  const files = new Map(
+    [...bundle.matchAll(/([\w$]+)\s*=\s*"\.\/fonts\/(Excalifont\/[\w-]+\.woff2)"/gu)].map(
+      (match) => [match[1], match[2]],
+    ),
+  );
+  const basicLatin = /uri:\s*([\w$]+),\s*descriptors:\s*\{\s*unicodeRange:\s*"U\+20-7e\b/gu;
+  const found = [...bundle.matchAll(basicLatin)]
+    .map((match) => files.get(match[1]!))
+    .filter((file) => file !== undefined);
+  if (found.length !== 1)
+    throw new Error(`Expected one basic Latin Excalifont, found ${found.length}.`);
+  return found[0]!;
+}
+
+async function canvasHandFontSource(): Promise<string> {
+  const directory = dirname(excalidrawFontsSource);
+  const scripts = (await readdir(directory)).filter((name) => name.endsWith(".js"));
+  for (const name of scripts) {
+    const bundle = await readFile(join(directory, name), "utf8");
+    if (bundle.includes("./fonts/Excalifont/"))
+      return join(excalidrawFontsSource, basicLatinExcalifont(bundle));
+  }
+  throw new Error("Expected an Excalidraw script that lists the Excalifont files.");
+}
+
 export async function excalidrawFontAssets(): Promise<{ fileName: string; source: string }[]> {
   const entries = await readdir(excalidrawFontsSource, { recursive: true, withFileTypes: true });
   return entries
@@ -59,6 +88,7 @@ export async function excalidrawFontAssets(): Promise<{ fileName: string; source
       const name = relative(excalidrawFontsSource, source).split(sep).join("/");
       return { fileName: `${excalidrawFontsOutput}/${name}`, source };
     })
+    .concat({ fileName: CANVAS_HAND_FONT_FILE, source: await canvasHandFontSource() })
     .sort((left, right) => left.fileName.localeCompare(right.fileName));
 }
 
@@ -85,22 +115,22 @@ function excalidrawFonts(): Plugin {
       return { code: withoutExcalidrawCdnFallback(code), map: null };
     },
     configureServer(server) {
+      let assets: ReturnType<typeof excalidrawFontAssets> | undefined;
       server.middlewares.use(`/${excalidrawFontsOutput}`, (request, response, next) => {
-        const file = resolve(
-          excalidrawFontsSource,
-          `.${new URL(request.url ?? "/", "http://renderer").pathname}`,
-        );
-        if (!file.startsWith(excalidrawFontsSource + sep)) {
-          next();
-          return;
-        }
-        readFile(file).then(
-          (bytes) => {
-            response.setHeader("Content-Type", "font/woff2");
-            response.end(bytes);
-          },
-          () => next(),
-        );
+        const fileName = `${excalidrawFontsOutput}${new URL(request.url ?? "/", "http://renderer").pathname}`;
+        (assets ??= excalidrawFontAssets())
+          .then((list) => {
+            const match = list.find((asset) => asset.fileName === fileName);
+            return match ? readFile(match.source) : null;
+          })
+          .then(
+            (bytes) => {
+              if (!bytes) return next();
+              response.setHeader("Content-Type", "font/woff2");
+              response.end(bytes);
+            },
+            () => next(),
+          );
       });
     },
     async generateBundle() {

@@ -24,6 +24,7 @@ import type { Bounds, Camera, Placement, Point } from "./types";
 import { widgetSize } from "./canvasPlacement";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry } from "../ui/Menu";
+import { CanvasInk, type InkProps } from "./CanvasInkLayer";
 import "./stage.css";
 
 export type CanvasPosition = { center: Point; zoom: number };
@@ -39,6 +40,7 @@ export interface CanvasStageHandle {
 
 interface Props {
   ref?: Ref<CanvasStageHandle>;
+  ink?: InkProps;
   onExitFocus?(): void;
   wheelZoom?: boolean;
   onShowRecords?(id: string): void;
@@ -135,6 +137,7 @@ export function CanvasStage(props: Props) {
       plane.current!.style.transform = expandedId
         ? "none"
         : `translate(${c.x}px, ${c.y}px) scale(${c.zoom})`;
+      paper.setProperty("--cv-ink-transform", plane.current!.style.transform);
       plane.current!.style.setProperty(
         "--cv-handle",
         Math.min(2.5, Math.max(1, 1 / c.zoom)).toString(),
@@ -192,7 +195,10 @@ export function CanvasStage(props: Props) {
   }
   const zoomBy = (factor: number) => change(zoomAt(live.current, center(), factor));
   const reset = () => change({ ...zoomAt(live.current, center(), 1 / live.current.zoom), zoom: 1 });
-  const fit = () => change(fitCamera(rect(), placements), true);
+  const drawingBounds = useRef<Bounds | undefined>(undefined);
+  const allBounds = () =>
+    drawingBounds.current ? [...placements, { bounds: drawingBounds.current }] : placements;
+  const fit = () => change(fitCamera(rect(), allBounds()), true);
   const fitWidget = (p: Placement) => change(fitCamera(rect(), [p], 3));
   useImperativeHandle(props.ref, () => ({
     restore(position) {
@@ -205,7 +211,7 @@ export function CanvasStage(props: Props) {
             y: center.y - position.center.y * position.zoom,
             zoom: position.zoom,
           }
-        : fitCamera(area, placements);
+        : fitCamera(area, allBounds());
       live.current = next;
       props.onCamera(next, position);
       paint(next);
@@ -255,6 +261,11 @@ export function CanvasStage(props: Props) {
   function press(event: PointerEvent<HTMLDivElement>) {
     const target = event.target as Element;
     if (!event.currentTarget.contains(target) || gesture.current || !active()) return;
+    if (
+      target.closest(".cv-ink-tools") ||
+      (!hand && event.button === 0 && target.closest(".cv-ink-surface"))
+    )
+      return;
     const card = target.closest<HTMLElement>(".cv-card");
     const p = card && placements.find((item) => item.id === card.dataset.cvId);
     if (target.closest('[role="menu"]')) return;
@@ -651,6 +662,18 @@ export function CanvasStage(props: Props) {
           );
         })}
       </div>
+      {props.ink && (
+        <CanvasInk
+          key={props.ink.ctx.versionEpoch}
+          {...props.ink}
+          boundsRef={drawingBounds}
+          placements={
+            draft?.bounds
+              ? placements.map((p) => (p.id === draft.id ? { ...p, bounds: draft.bounds! } : p))
+              : placements
+          }
+        />
+      )}
       {drop && (
         <div className="cv-drop" style={{ left: drop.x, top: drop.y }}>
           <span

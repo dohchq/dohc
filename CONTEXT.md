@@ -7,7 +7,9 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | Term | Meaning |
 | --- | --- |
 | **Workspace** | The folder that holds a person’s canvases and reusable work. Call it a folder during setup. |
-| **Canvas** | A named arrangement of widgets with its own Room. Switch canvases along the bottom. |
+| **Canvas** | A named arrangement of widgets with its own Room and optional Sketch. Switch canvases along the bottom. |
+| **Draw on canvas** | Sketch across widgets on the desktop. An arrow attached to a widget follows that placement. The first mark creates an Excalidraw file in the canvas folder. |
+| **Ask in Room** | Prepare an editable message with a picture of the selected marks and a file describing the selection. The person chooses when to send it. |
 | **Widget** | A note, file, app, Room or list view placed on a canvas. Removing it leaves the underlying work intact. |
 | **Library** | Open **+** to browse widgets and work you can reuse. Adding an existing item keeps it linked to the original. Importing a file from a device copies it into the canvas folder. |
 | **Room** | The canvas conversation. Open it through **+**. Reopening it brings back the same conversation and draft. The underlying chat uses a Group. |

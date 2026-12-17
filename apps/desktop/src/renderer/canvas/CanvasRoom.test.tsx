@@ -10,7 +10,7 @@ import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
+import { appendDrawingDraft, CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
 
 const nova = {
   settings: settingsWithAgent({
@@ -67,6 +67,21 @@ beforeEach(() => {
   localStorage.clear();
   chat = inMemoryChat("home");
   vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port });
+});
+
+it("keeps the Room draft intact when a drawing would exceed the file limit", () => {
+  const ctx = {
+    workspaceId: "home",
+    channel: channel({ id: "Shop", type: "chat" }),
+    report: vi.fn(),
+    open: vi.fn(),
+  };
+  for (let i = 0; i < 10; i++) appendDrawingDraft(ctx, [i + ".png", i + ".json"]);
+  const before = JSON.stringify(localStorage);
+  appendDrawingDraft(ctx, ["extra.png", "extra.json"]);
+  expect(JSON.stringify(localStorage)).toBe(before);
+  expect(ctx.open).toHaveBeenCalledTimes(10);
+  expect(ctx.report).toHaveBeenCalledWith(expect.stringMatching(/22 files.*20/));
 });
 
 it("starts a new Room with the chosen agent, sends only on Enter, and never follows a replacement", async () => {
