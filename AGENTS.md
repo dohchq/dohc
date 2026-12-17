@@ -40,7 +40,7 @@ Start with a concrete job. Let people do it directly, delegate it to their agent
 Get human approval before breaking a boundary or invariant.
 
 - Local work needs no account or network. Keep data inspectable and exportable without dohc.
-- Keep dohc open source and fully self-hostable, including sync, sharing, and app publishing. dohc Drive manages those services for people. Separate tools for operating Drive at scale may be proprietary where the [licenses](README.md#license) allow. Self-hosting must work without them.
+- Keep dohc open source and fully self-hostable, including sync, sharing, and app publishing.
 - Pages, Collections, and chat work without code or agents. Controls perform their named action without opening an agent prompt. Keep fixed workflows, mandatory templates, and business apps out of the core. Users choose their agents.
 - Route UI, CLI, and MCP through one operation with the same storage, permissions, and history. Enforce ownership, sync, and isolation in the runtime. Derive access server-side. Never trust client-supplied identity.
 - Keep app source editable. Let apps work on the same records through operations approved for each app. Sandbox apps and previews. Design the contract so apps cannot request unexposed data or capabilities.

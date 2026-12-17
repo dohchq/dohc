@@ -8,7 +8,7 @@ description: Run or triage nightly verification, or investigate the week's flaky
 Use the host's [queue root](../../../docs/engineering/verification-queue.md#how-it-works) for paths below.
 Leave other agents' runs, files, and locks alone. Follow [queue ordering](../../../docs/engineering/verification-queue.md#move-a-waiting-request) for priority changes.
 
-For fixes, use `~/dev/garage/tools/worktree.mjs`. Keep one concern per PR. Get independent review. Use passing PR checks on the head or verify missing coverage with `pnpm verify:pr --base origin/main`. Clean up your processes and worktrees afterward.
+For fixes, work in an isolated worktree. Keep one concern per PR. Get independent review. Use passing PR checks on the head or verify missing coverage with `pnpm verify:pr --base origin/main`. Clean up your processes and worktrees afterward.
 
 ## Start a nightly
 
