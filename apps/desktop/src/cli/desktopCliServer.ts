@@ -442,7 +442,6 @@ interface DesktopCliServerDependencies<State> {
   /** Settings' automation host and incoming webhooks, without a workspace lease (main.ts). */
   agentSetup?: CliServerOptions["agentSetup"];
   updates?: CliServerOptions["updates"];
-  direct?: CliServerOptions["direct"];
   syncSharedChannelsForChatTarget(
     workspaceId: string,
     target?: ChatRelayIdentityTarget,
@@ -1682,7 +1681,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       anyAgentRun: dependencies.anyAgentRun,
       ...(dependencies.agentSetup ? { agentSetup: dependencies.agentSetup } : {}),
       ...(dependencies.updates ? { updates: dependencies.updates } : {}),
-      ...(dependencies.direct ? { direct: dependencies.direct } : {}),
       // Each declared read runs in the workspace the request resolved to.
       reads: mapNamed(
         dependencies.reads,

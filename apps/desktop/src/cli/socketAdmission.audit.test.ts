@@ -150,7 +150,6 @@ const OPTIONAL_PORTS = [
   "notices",
   "agentSetup",
   "updates",
-  "direct",
   "reads",
   "chatRuns",
   "agentWaiting",

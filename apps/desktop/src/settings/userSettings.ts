@@ -599,7 +599,6 @@ export const DesktopUserSettings = z
       })
       .strict(),
     agents: AgentsSettings.default({}),
-    allowDirectMessageTools: z.boolean().default(false),
     chats: z
       .object({ openIn: z.enum(["tab", "side-pane"]).default("tab") })
       .strict()
@@ -628,7 +627,6 @@ export const DEFAULT_USER_SETTINGS: DesktopUserSettings = {
     spellcheck: true,
   },
   agents: {},
-  allowDirectMessageTools: false,
   chats: { openIn: "tab" },
   sidebar: DEFAULT_SIDEBAR_SETTINGS,
   privacy: DEFAULT_PRIVACY_SETTINGS,

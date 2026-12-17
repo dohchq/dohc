@@ -122,12 +122,6 @@ export const SOCKET_SAMPLES: {
   accountDelete: [{ server: "https://example.test", previewToken: "preview-1", password: "pw" }],
 
   // Direct messages.
-  directList: [{}],
-  directRead: [{ conversationId: "conv-1" }],
-  directSend: [{ conversationId: "conv-1", body: "hi" }],
-  directAttachment: [{ conversationId: "conv-1", attachmentId: "att-1", outPath: ABS }],
-  directMarkRead: [{ conversationId: "conv-1", seq: 1 }],
-  directBlock: [{ conversationId: "conv-1", blocked: true }],
 
   // Access.
   accessRefresh: [{}],

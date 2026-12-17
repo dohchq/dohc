@@ -258,24 +258,6 @@
     "accountDelete": [
       "account.delete"
     ],
-    "directList": [
-      "direct.list"
-    ],
-    "directRead": [
-      "direct.read"
-    ],
-    "directSend": [
-      "direct.send"
-    ],
-    "directAttachment": [
-      "direct.read"
-    ],
-    "directMarkRead": [
-      "direct.read"
-    ],
-    "directBlock": [
-      "direct.block"
-    ],
     "historyOperation": [
       "history.operation.read"
     ],
@@ -637,12 +619,6 @@
     "update download": "device.update.download",
     "update restart": "device.update.install",
     "automation apply": "automation.run.apply",
-    "direct list": "direct.list",
-    "direct read": "direct.read",
-    "direct send": "direct.send",
-    "direct attachment": "direct.read",
-    "direct mark-read": "direct.read",
-    "direct block": "direct.block",
     "links work": "work.reference.describe",
     "canvas show": "canvas.read",
     "canvas place": "canvas.widget.place"

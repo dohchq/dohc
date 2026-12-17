@@ -25,15 +25,10 @@ import { MCP_TOOL_LEVELS } from "./mcpAdvertisement";
 import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { AgentMembersRequest } from "@dohc/cli/members";
 import { DATASET_CLI_BASE64_CHARS, DatasetAdminRequest, DatasetRequest } from "@dohc/cli/dataset";
-import { isDirectMessageBody } from "@dohc/security-contract/direct-messages";
 import {
   chatWorkReportSchema,
   chatWatchInputSchema,
   cliAgentIdSchema,
-  directBodyOptionalSchema,
-  directFilesSchema,
-  directIdSchema,
-  directLimitSchema,
   LIVE_DOCUMENT_REASON_STEPS,
   MAX_VERSION_NAME_LENGTH,
   documentAgentNameSchema,
@@ -48,11 +43,8 @@ import {
   type ShareAccess,
 } from "@dohc/security-contract/share-selector";
 import {
-  DIRECT_MCP_TOOL_CAPABILITIES,
   MCP_TOOL_CAPABILITIES,
-  type AnyMcpToolName,
-  requestDirectTool,
-  resolveDirectAttachmentPath,
+  type McpToolName,
   heldNoteChange,
   DECLARED_TOOLS,
   DECLARED_WRITE_TOOLS,
@@ -148,7 +140,6 @@ export const MCP_USAGE = [
   "  --home <path>            dohc desktop state directory (copy from Settings › Agents; required for desktop-backed tools).",
   "  --agent-id <id>          Connected agent id from Settings › Agents.",
   "  --share-access <level>   Restrict tools to a share level: view, comment, or edit.",
-  "  --account-dms            Expose opt-in account direct message tools (requires Settings › Agents opt-in; refused with --share-access or DOHC_RUN_ID).",
   "  --tool <name>            Expose only this MCP tool. Repeat for more tools.",
   "  --help, -h               Show this help and exit.",
 ].join("\n");
@@ -158,8 +149,7 @@ export function parseArgs(argv: string[]): ToolContext {
   let home = nonEmptyArg(process.env.HOME ?? process.cwd(), "home path");
   let shareAccess: ShareAccess | undefined;
   let agentId: string | undefined;
-  let accountDms = false;
-  const tools = new Set<AnyMcpToolName>();
+  const tools = new Set<McpToolName>();
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
     if (flag === "--workspace") root = pathArg(argv[++i], "--workspace");
@@ -167,22 +157,20 @@ export function parseArgs(argv: string[]): ToolContext {
     else if (flag === "--share-access") shareAccess = shareAccessArg(argv[++i]);
     else if (flag === "--tool") tools.add(toolArg(argv[++i]));
     else if (flag === "--agent-id") agentId = agentIdArg(argv[++i]);
-    else if (flag === "--account-dms") accountDms = true;
+    // dohc no longer has Direct messages. An old config that still passes this
+    // flag keeps every other tool instead of failing to start.
+    else if (flag === "--account-dms")
+      process.stderr.write(
+        "dohc-mcp: ignoring --account-dms; dohc no longer has direct messages.\n",
+      );
     else
       throw new Error(`Unknown argument ${JSON.stringify(flag)}. Run dohc-mcp --help for usage.`);
   }
   const runId = process.env.DOHC_RUN_ID?.trim();
-  if (accountDms && shareAccess !== undefined) {
-    throw new Error("--account-dms cannot be combined with --share-access.");
-  }
-  if (accountDms && runId) {
-    throw new Error("--account-dms cannot be used inside a dohc agent run.");
-  }
   return {
     root,
     home,
     ...(shareAccess ? { shareAccess } : {}),
-    ...(accountDms ? { accountDms: true } : {}),
     ...(tools.size > 0 ? { tools } : {}),
     ...(runId ? { runId } : {}),
     ...(agentId ? { agentId } : {}),
@@ -223,16 +211,12 @@ function shareAccessArg(value: string | undefined): ShareAccess {
   );
 }
 
-function isToolName(value: string | undefined): value is AnyMcpToolName {
-  return (
-    value !== undefined &&
-    (Object.hasOwn(MCP_TOOL_CAPABILITIES, value) ||
-      Object.hasOwn(DIRECT_MCP_TOOL_CAPABILITIES, value))
-  );
+function isToolName(value: string | undefined): value is McpToolName {
+  return value !== undefined && Object.hasOwn(MCP_TOOL_CAPABILITIES, value);
 }
 
 // A misspelled tool is refused, never read as offering every tool.
-function toolArg(value: string | undefined): AnyMcpToolName {
+function toolArg(value: string | undefined): McpToolName {
   if (isToolName(value)) return value;
   const received = value === undefined ? "no value" : JSON.stringify(value);
   throw new Error(
@@ -367,14 +351,8 @@ async function inServedWorkspace<Result>(
 
 function toolExposure(ctx: ToolContext) {
   const level = ctx.shareAccess ?? "owner";
-  return (name: AnyMcpToolName) =>
-    Object.hasOwn(DIRECT_MCP_TOOL_CAPABILITIES, name)
-      ? ctx.accountDms === true &&
-        ctx.shareAccess === undefined &&
-        !ctx.runId &&
-        (ctx.tools?.has(name) ?? true)
-      : MCP_TOOL_LEVELS[name as keyof typeof MCP_TOOL_CAPABILITIES].includes(level) &&
-        (ctx.tools?.has(name) ?? true);
+  return (name: McpToolName) =>
+    MCP_TOOL_LEVELS[name].includes(level) && (ctx.tools?.has(name) ?? true);
 }
 
 export function createDohcMcpServer(ctx: ToolContext): McpServer {
@@ -418,7 +396,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
 
   let waits = 0;
   function register<InputArgs extends z.ZodRawShape>(
-    name: AnyMcpToolName,
+    name: McpToolName,
     config: { description: string; inputSchema: InputArgs; annotations: ToolAnnotations },
     handler: ToolCallback<ReturnType<typeof strictArguments<InputArgs>>>,
   ) {
@@ -1585,114 +1563,6 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       annotations: READ_SERVER,
     },
     async (args) => text(await inspectButtons(ctx, args)),
-  );
-
-  register(
-    "dohc_list_direct_conversations",
-    {
-      description:
-        "List the signed-in desktop account's direct message conversations. Opt-in only: requires launching dohc-mcp with --account-dms and enabling Allow CLI and MCP direct messages in Settings › Agents.",
-      inputSchema: {},
-      annotations: READ_SERVER,
-    },
-    async () => text(await requestDirectTool(ctx, "directList", {})),
-  );
-  register(
-    "dohc_read_direct_messages",
-    {
-      description:
-        "Read messages from one account direct conversation. Pass before to page older messages and limit (1-200) to bound the page. Opt-in only: requires --account-dms and Settings › Agents opt-in.",
-      inputSchema: {
-        conversationId: directIdSchema,
-        before: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
-        limit: directLimitSchema.optional(),
-      },
-      annotations: READ_SERVER,
-    },
-    async (args) => text(await requestDirectTool(ctx, "directRead", args)),
-  );
-  register(
-    "dohc_send_direct_message",
-    {
-      description:
-        "Send a direct message in an existing account conversation as the signed-in desktop account. Pass files (up to 10 workspace-relative paths inside the served workspace) to attach files, optionally with an empty body. Pass a stable messageId to retry text-only messages safely (messageId cannot be combined with files). Opt-in only: requires --account-dms and Settings › Agents opt-in.",
-      inputSchema: {
-        conversationId: directIdSchema,
-        body: directBodyOptionalSchema.optional(),
-        files: directFilesSchema.optional(),
-        messageId: directIdSchema.optional(),
-      },
-      annotations: ADD_SERVER,
-    },
-    async (args) => {
-      const body = args.body ?? "";
-      if (args.files?.length && args.messageId !== undefined) {
-        return text({
-          ok: false,
-          reason:
-            "messageId cannot be combined with files; omit messageId when sending attachments.",
-        });
-      }
-      if (!args.files?.length && !isDirectMessageBody(body)) {
-        return text({
-          ok: false,
-          reason: "Direct message requires non-empty body or at least one file.",
-        });
-      }
-      let safeFiles: string[] | undefined;
-      if (args.files?.length) {
-        safeFiles = [];
-        for (const file of args.files) {
-          const resolved = await resolveDirectAttachmentPath(ctx, file, "read");
-          if (!resolved.ok) return text({ ok: false, reason: resolved.reason });
-          safeFiles.push(resolved.normalized);
-        }
-      }
-      return text(
-        await requestDirectTool(ctx, "directSend", {
-          conversationId: args.conversationId,
-          body,
-          ...(safeFiles ? { files: safeFiles } : {}),
-          ...(args.messageId ? { messageId: args.messageId } : {}),
-        }),
-      );
-    },
-  );
-  register(
-    "dohc_download_direct_attachment",
-    {
-      description:
-        "Download one direct message attachment to a workspace-relative file path inside the served workspace (refusing symlink destinations, symlinked parent directories, secret files, and live documents). Opt-in only: requires --account-dms and Settings › Agents opt-in.",
-      inputSchema: {
-        conversationId: directIdSchema,
-        attachmentId: directIdSchema,
-        outPath: z.string().min(1).max(4096),
-      },
-      annotations: CHANGE,
-    },
-    async (args) => {
-      const resolved = await resolveDirectAttachmentPath(ctx, args.outPath, "write");
-      if (!resolved.ok) return text({ ok: false, reason: resolved.reason });
-      return text(
-        await requestDirectTool(ctx, "directAttachment", {
-          ...args,
-          outPath: resolved.normalized,
-        }),
-      );
-    },
-  );
-  register(
-    "dohc_mark_direct_read",
-    {
-      description:
-        "Mark an account direct conversation read through a message sequence number. Opt-in only: requires --account-dms and Settings › Agents opt-in.",
-      inputSchema: {
-        conversationId: directIdSchema,
-        seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-      },
-      annotations: CHANGE_SERVER,
-    },
-    async (args) => text(await requestDirectTool(ctx, "directMarkRead", args)),
   );
 
   return server;

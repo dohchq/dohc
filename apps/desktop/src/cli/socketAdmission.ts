@@ -117,31 +117,16 @@ export function isUpdateRequest(request: CliRequest): request is UpdateRequest {
   return (UPDATE_VERBS as readonly string[]).includes(request.verb);
 }
 
-const DIRECT_VERBS = [
-  "directList",
-  "directRead",
-  "directSend",
-  "directAttachment",
-  "directMarkRead",
-  "directBlock",
-] as const;
-export type DirectRequest = Extract<CliRequest, { verb: (typeof DIRECT_VERBS)[number] }>;
-export function isDirectRequest(request: CliRequest): request is DirectRequest {
-  return (DIRECT_VERBS as readonly string[]).includes(request.verb);
-}
-
 type DeclaredRequest = Extract<CliRequest, { verb: DeclaredVerb }>;
 function isDeclaredRequest(request: CliRequest): request is DeclaredRequest {
   return isDeclaredVerb(request.verb);
 }
 
 type DeviceRequest =
-  | DirectRequest
   | UpdateRequest
   | Extract<CliRequest, { verb: "accountDeletePreview" | "accountDelete" | "workspaceStatus" }>;
 function isDeviceRequest(request: CliRequest): request is DeviceRequest {
   return (
-    isDirectRequest(request) ||
     isUpdateRequest(request) ||
     request.verb === "accountDeletePreview" ||
     request.verb === "accountDelete" ||
@@ -159,8 +144,7 @@ const CHAT_IN_RECEIVED_SHARE =
 
 // What a verb does from a received share's folder: it runs ("anywhere"), is
 // refused with one of the sentences above, or gives its own refusal as its
-// answer. Direct messages also count a read-only view, and the caller's own
-// folder before it named a workspace, as a received share.
+// answer.
 type ReceivedShareRule = "anywhere" | "owner" | "chat" | { readonly answer: unknown };
 
 // The sentence a read-only shared view answers a write of each kind.
@@ -216,25 +200,12 @@ const historyInOwner = {
 };
 // A Collection request with one of these names the Collection by its path.
 const DATASET_PATH_FIELDS = ["datasetPath", "descriptorPath", "definition"] as const;
-const DIRECT_SHARE_REFUSED = {
-  answer: {
-    ok: false,
-    reason: "Direct message tools can't run from a shared folder or received share.",
-  },
-};
-
 // The type refuses a declared verb here, so a record left behind cannot
 // replace the declared one.
 const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | DeclaredWriteVerb>> = {
   // Reads. Account deletion is the account's, not a workspace's.
   accountDeletePreview: { share: "anywhere" },
   accountDelete: { share: "anywhere" },
-  directList: { share: DIRECT_SHARE_REFUSED },
-  directRead: { share: DIRECT_SHARE_REFUSED },
-  directSend: { share: DIRECT_SHARE_REFUSED },
-  directAttachment: { share: DIRECT_SHARE_REFUSED },
-  directMarkRead: { share: DIRECT_SHARE_REFUSED },
-  directBlock: { share: DIRECT_SHARE_REFUSED },
   accessRefresh: { share: "anywhere" },
   accessObject: { share: "anywhere" },
   accessSharing: { share: "anywhere" },
@@ -400,7 +371,7 @@ export type AdmittedCall =
   // The verb's own answer from a received share, given instead of running it.
   | { at: "refused"; answer: unknown }
   // `workspace` is the caller's registry entry when the received-share rule
-  // looked it up (update and direct-message verbs), else null.
+  // looked it up (update verbs), else null.
   | { at: "device"; request: DeviceRequest; workspace: CliRegistryWorkspace | null }
   // `open` checks the caller and opens the workspace, for a read that needs it.
   | {
@@ -424,7 +395,6 @@ export async function admitSocketCall(
   caller: { runSecret?: string; workspaceId?: string; signal?: AbortSignal },
   options: CliServerOptions,
 ): Promise<AdmittedCall> {
-  const callerCwd = request.args.cwd;
   // Undefined until looked up; null outside every workspace.
   let workspace: CliRegistryWorkspace | null | undefined;
   if (caller.workspaceId !== undefined) {
@@ -434,17 +404,7 @@ export async function admitSocketCall(
   const admission = admissionOf(request);
   if (admission.share !== "anywhere") {
     workspace ??= await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
-    const direct = isDirectRequest(request);
-    const inShare =
-      (await isInReceivedShare(request.args.cwd, workspace, direct)) ||
-      (direct &&
-        callerCwd !== request.args.cwd &&
-        (await isInReceivedShare(
-          callerCwd,
-          await resolveCliWorkspace(callerCwd, options.listWorkspaces()),
-          true,
-        )));
-    if (inShare) {
+    if (await isInReceivedShare(request.args.cwd, workspace)) {
       if (admission.share === "owner") throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
       if (admission.share === "chat") throw new CliCommandError(CHAT_IN_RECEIVED_SHARE);
       return { at: "refused", answer: admission.share.answer };
@@ -501,10 +461,8 @@ async function namedWorkspace(
 async function isInReceivedShare(
   cwd: string,
   workspace: CliRegistryWorkspace | null,
-  includeReadOnly: boolean,
 ): Promise<boolean> {
   if (!workspace) return false;
-  if (includeReadOnly && workspace.readOnly) return true;
   // Needs the native realpath: the folder's real name, as the system reports it.
   const root = await realpath(workspace.rootPath);
   const folder = await pathUnderRoot(root, await realpath(cwd));
@@ -1061,31 +1019,25 @@ export async function withCallerPaths(
 
 // What a running agent may not do, side by side. The rules differ for now, and
 // making them one is a product call: owner setup refuses a run proven here or
-// any run on this computer; updates and direct messages refuse a request that
-// carries a run secret, or any run on this computer, and direct messages also
-// one that names a run; applying or undoing a run refuses a run proven here,
+// any run on this computer; updates refuse a request that carries a run
+// secret, or any run on this computer; applying or undoing a run refuses a run proven here,
 // or one still writing in this workspace.
 export const AGENT_RUN_REFUSED = {
   ownerSetup:
     "Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first.",
   update: "Agent runs can't update dohc. Finish the active agent run first.",
-  direct:
-    "Direct message tools can't run while a workspace agent run is active or from an agent run context.",
   applyRun: "Finish the active agent run before applying a run's changes.",
   undoRun: "Finish the active agent run before undoing an agent run.",
 } as const;
 
 export function agentRunActive(
   rule: keyof typeof AGENT_RUN_REFUSED,
-  caller: { run?: CliRunCaller; workspaceId?: string; runSecret?: string; runId?: string },
+  caller: { run?: CliRunCaller; workspaceId?: string; runSecret?: string },
   options: CliServerOptions,
 ): boolean {
-  const { run, workspaceId, runSecret, runId } = caller;
+  const { run, workspaceId, runSecret } = caller;
   if (rule === "ownerSetup") return run !== undefined || options.anyAgentRun();
-  if (rule === "update" || rule === "direct")
-    return (
-      runSecret !== undefined || (rule === "direct" && runId !== undefined) || options.anyAgentRun()
-    );
+  if (rule === "update") return runSecret !== undefined || options.anyAgentRun();
   if (run !== undefined) return true;
   // Any run in the slot but the runner's self-test outside a chain.
   const slot = workspaceId === undefined ? null : options.agentRunSlot(workspaceId);

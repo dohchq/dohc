@@ -8632,23 +8632,6 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
     download: () => updateActions.download(),
     install: () => updateActions.install(),
   },
-  direct: {
-    allowed: async () =>
-      (await readCachedUserSettingsFile(stateDir())).settings.allowDirectMessageTools,
-    activeViewer: () => directMessages.activeViewer(),
-    list: () => directMessages.list(),
-    history: (viewer, conversationId, before, limit) =>
-      directMessages.history(viewer, conversationId, before, limit),
-    send: (input) => directMessages.send(input),
-    uploadAttachment: (viewer, input) => directMessages.uploadAttachment(viewer, input),
-    deleteStagedAttachment: (viewer, attachmentId) =>
-      directMessages.deleteStagedAttachment(viewer, attachmentId),
-    downloadAttachment: (viewer, conversationId, attachmentId) =>
-      directMessages.downloadAttachment(viewer, conversationId, attachmentId),
-    read: (viewer, conversationId, seq) => directMessages.read(viewer, conversationId, seq),
-    block: (viewer, conversationId, blocked) =>
-      directMessages.block(viewer, conversationId, blocked),
-  },
   ownerLiveRecovery: {
     keptEdits: (workspaceId) => ownerLive.ownerLiveQuarantines(workspaceId),
     pendingShare: (workspaceId) => ownerPendingShare.paths(workspaceId),

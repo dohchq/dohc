@@ -605,7 +605,6 @@ const DEMO_DEFAULT_USER_SETTINGS: DesktopUserSettings = {
     spellcheck: true,
   },
   agents: {},
-  allowDirectMessageTools: false,
   chats: { openIn: "tab" },
   sidebar: {
     pinnedApps: {},

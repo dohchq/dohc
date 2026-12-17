@@ -1066,17 +1066,8 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   files for other accounts once credentials settle, and explicit sign-out, account deletion,
   session invalidation, and account switch wipe the cache directory (disabling cache reads fail
   closed if cleanup fails). While offline, desktop serves cached conversations and message pages
-  marked offline and suppresses stale cached unread counts from Notices. Local CLI (`dohc direct
-  ...`) and MCP (`dohc-mcp --account-dms`) access to direct messages is off by default and
-  requires three gates on every desktop socket request: (1) the positive
-  `allowDirectMessageTools` toggle in Settings › Agents is enabled, (2) no workspace agent run
-  started by dohc is active and the request carries no run secret, run id, or shared folder
-  context, and (3) desktop holds an active signed-in server account. Default MCP servers never
-  register direct message tools; `--account-dms` is refused when `--share-access` or `DOHC_RUN_ID`
-  is set. As with agent setup and update doors, the local CLI socket trusts the OS user account:
-  enabling `allowDirectMessageTools` allows any process running as the same OS user to read and
-  send direct messages through the running desktop app whenever no dohc workspace agent run is
-  active.
+  marked offline and suppresses stale cached unread counts from Notices. The CLI and MCP
+  have no door to direct messages.
 - **Public ingress defenses.** `POST /sync/hooks/:token` rejects non-`POST` methods with
   `405` and self-loop headers (`X-Dohc-Chain-Depth >= 4`) with `422`. Token lookup runs
   before rate limiting: unknown, malformed, paused, deleted, or fenced endpoints return an

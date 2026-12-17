@@ -5,13 +5,12 @@ import { createDohcMcpServer } from "./server";
 // Test-only transport. Listing tools performs no workspace reads or writes.
 export async function advertisedCapabilityTools(
   shareAccess?: "view" | "comment" | "edit",
-  options?: { accountDms?: boolean; runId?: string },
+  options?: { runId?: string },
 ) {
   const server = createDohcMcpServer({
     root: "/capability-snapshot",
     home: "/capability-home",
     shareAccess,
-    ...(options?.accountDms ? { accountDms: true } : {}),
     ...(options?.runId ? { runId: options.runId } : {}),
   });
   const client = new Client({ name: "capability-snapshot", version: "1" });

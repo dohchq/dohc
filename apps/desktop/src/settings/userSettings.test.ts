@@ -265,6 +265,18 @@ describe("desktop user settings store", () => {
     });
   });
 
+  it("drops the retired direct message switch without reporting it", async () => {
+    const root = await createTestScratch("dohc-user-settings-");
+    await writeFile(
+      join(root, USER_SETTINGS_FILE),
+      JSON.stringify({ version: 2, allowDirectMessageTools: true }),
+    );
+    expect(await readUserSettingsFile(root)).toEqual({
+      settings: DEFAULT_USER_SETTINGS,
+      source: "stored",
+    });
+  });
+
   it("saves only what changed, so keys dohc does not use stay in the file", async () => {
     const root = await createTestScratch("dohc-user-settings-");
     const path = join(root, USER_SETTINGS_FILE);

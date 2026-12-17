@@ -1,7 +1,3 @@
-import {
-  DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
-  DIRECT_MESSAGE_BODY_MAX_BYTES,
-} from "@dohc/security-contract/direct-messages";
 import { ChatFileMentionsInput } from "@dohc/workspace-contracts/chat-file-mentions";
 import {
   InboxAddInput,
@@ -51,10 +47,6 @@ import {
   CHAT_WATCH_MAX_TIMEOUT_MS,
   cliAgentIdSchema,
   cliWorkspaceIdSchema,
-  directBodyOptionalSchema,
-  directBodySchema,
-  directIdSchema,
-  directLimitSchema,
   APP_PUBLICATION_CAPABILITIES,
   APP_RESPONSE_CAPABILITIES,
   MAX_VERSION_NAME_LENGTH,
@@ -130,24 +122,6 @@ type CliCommandBody =
   | { verb: "members"; request: AgentMembersRequest }
   | { verb: "accountDeletePreview" }
   | { verb: "accountDelete"; server: string; previewToken: string }
-  | { verb: "directList" }
-  | { verb: "directRead"; conversationId: string; before?: number; limit?: number }
-  | {
-      verb: "directSend";
-      conversationId: string;
-      body: string;
-      stdin: boolean;
-      messageId?: string;
-      files?: string[];
-    }
-  | {
-      verb: "directAttachment";
-      conversationId: string;
-      attachmentId: string;
-      outPath: string;
-    }
-  | { verb: "directMarkRead"; conversationId: string; seq: number }
-  | { verb: "directBlock"; conversationId: string; blocked: boolean }
   | { verb: "accessObject"; ref: AccessObjectRef; cursor?: string }
   | { verb: "accessRefresh" }
   | { verb: "accessSharing"; lane: "granted" | "received"; cursor?: string }
@@ -2080,167 +2054,6 @@ const ACCOUNT_VERBS = {
   },
 } satisfies Record<string, CliVerbSpec>;
 
-function directIdOperand(value: string | undefined, command: string): string {
-  return value && directIdSchema.safeParse(value).success
-    ? value
-    : fail(`${command} requires a valid conversationId`);
-}
-
-function directWholeNumber(value: string, name: string, min: number): number {
-  const parsed = /^\d{1,15}$/u.test(value) ? Number(value) : Number.NaN;
-  return Number.isSafeInteger(parsed) && parsed >= min
-    ? parsed
-    : fail(`${name} must be an integer >= ${min}`);
-}
-
-const DIRECT_VERBS = {
-  list: {
-    verb: "directList",
-    capabilityId: "direct.list",
-    summary: "List the signed-in account's direct conversations.",
-    operands: "",
-    parse: ({ operands }) => {
-      noExtraArgs(operands, "direct list");
-      return { verb: "directList" };
-    },
-  },
-  read: {
-    verb: "directRead",
-    capabilityId: "direct.read",
-    summary: "Read messages in one direct conversation.",
-    operands: "<conversationId>",
-    flags: [
-      { name: "--before", value: "seq", text: "Read messages older than this sequence number." },
-      { name: "--limit", value: "n", text: "Maximum messages to return (1-200)." },
-    ],
-    parse: (input) => {
-      const [id, ...extra] = input.operands;
-      noExtraArgs(extra, "direct read");
-      const beforeRaw = lastValue(input, "--before");
-      const limitRaw = lastValue(input, "--limit");
-      const before =
-        beforeRaw !== undefined ? directWholeNumber(beforeRaw, "--before", 1) : undefined;
-      const limit = limitRaw !== undefined ? directWholeNumber(limitRaw, "--limit", 1) : undefined;
-      if (limit !== undefined && !directLimitSchema.safeParse(limit).success)
-        fail("--limit must be between 1 and 200");
-      return {
-        verb: "directRead",
-        conversationId: directIdOperand(id, "direct read"),
-        ...(before !== undefined ? { before } : {}),
-        ...(limit !== undefined ? { limit } : {}),
-      };
-    },
-  },
-  send: {
-    verb: "directSend",
-    capabilityId: "direct.send",
-    summary: "Send a direct message in an existing conversation.",
-    operands: "<conversationId> [body...]",
-    flags: [
-      { name: "--stdin", text: "Read the message body from stdin instead of arguments." },
-      {
-        name: "--file",
-        value: "path",
-        text: `Attach a local file. Repeat up to ${DIRECT_ATTACHMENTS_MAX_PER_MESSAGE} times.`,
-      },
-      {
-        name: "--message-id",
-        value: "id",
-        text: "Stable message id for safe retries of text-only messages (cannot be combined with --file).",
-      },
-    ],
-    freeText: true,
-    parse: (input) => {
-      const [id, ...words] = input.operands;
-      const conversationId = directIdOperand(id, "direct send");
-      const stdin = input.flags.has("--stdin");
-      const files = allValues(input, "--file");
-      if (files.length > DIRECT_ATTACHMENTS_MAX_PER_MESSAGE)
-        fail(`direct send accepts at most ${DIRECT_ATTACHMENTS_MAX_PER_MESSAGE} --file paths`);
-      if (files.some((entry) => entry.trim() === "")) fail("--file requires a non-empty file path");
-      const messageId = lastValue(input, "--message-id");
-      if (messageId !== undefined && !directIdSchema.safeParse(messageId).success)
-        fail("--message-id must be 1-128 letters, digits, _ or -");
-      if (files.length > 0 && messageId !== undefined)
-        fail(
-          "--message-id cannot be combined with --file; omit --message-id when sending attachments.",
-        );
-      if (stdin && words.length > 0)
-        fail("direct send takes either message text or --stdin, not both");
-      const body = stdin ? "" : words.join(" ");
-      if (files.length > 0) {
-        if (!stdin && !directBodyOptionalSchema.safeParse(body).success)
-          fail(`direct send body must be at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes`);
-      } else if (!stdin && !directBodySchema.safeParse(body).success) {
-        fail("direct send requires non-empty message text, --stdin, or --file");
-      }
-      return {
-        verb: "directSend",
-        conversationId,
-        body,
-        stdin,
-        ...(messageId ? { messageId } : {}),
-        ...(files.length > 0 ? { files } : {}),
-      };
-    },
-  },
-  attachment: {
-    verb: "directAttachment",
-    capabilityId: "direct.read",
-    summary: "Download a direct message attachment to a local file.",
-    operands: "<conversationId> <attachmentId>",
-    flags: [
-      { name: "--out", value: "path", text: "Local file path to write the downloaded attachment." },
-    ],
-    parse: (input) => {
-      const [conversationRaw, attachmentRaw, ...extra] = input.operands;
-      noExtraArgs(extra, "direct attachment");
-      const conversationId = directIdOperand(conversationRaw, "direct attachment");
-      if (!attachmentRaw || !directIdSchema.safeParse(attachmentRaw).success)
-        fail("direct attachment requires a valid <attachmentId>");
-      const outPath = lastValue(input, "--out");
-      if (!outPath || outPath.trim() === "") fail("direct attachment requires --out <path>");
-      return {
-        verb: "directAttachment",
-        conversationId,
-        attachmentId: attachmentRaw,
-        outPath,
-      };
-    },
-  },
-  "mark-read": {
-    verb: "directMarkRead",
-    capabilityId: "direct.read",
-    summary: "Mark a direct conversation read through a sequence number.",
-    operands: "<conversationId> <seq>",
-    parse: ({ operands: [id, seqRaw, ...extra] }) => {
-      noExtraArgs(extra, "direct mark-read");
-      if (seqRaw === undefined) fail("direct mark-read requires <seq>");
-      return {
-        verb: "directMarkRead",
-        conversationId: directIdOperand(id, "direct mark-read"),
-        seq: directWholeNumber(seqRaw, "seq", 0),
-      };
-    },
-  },
-  block: {
-    verb: "directBlock",
-    capabilityId: "direct.block",
-    summary: "Block or unblock the other person in a direct conversation.",
-    operands: "<conversationId>",
-    flags: [{ name: "--unblock", text: "Unblock the person instead of blocking them." }],
-    parse: (input) => {
-      const [id, ...extra] = input.operands;
-      noExtraArgs(extra, "direct block");
-      return {
-        verb: "directBlock",
-        conversationId: directIdOperand(id, "direct block"),
-        blocked: !input.flags.has("--unblock"),
-      };
-    },
-  },
-} satisfies Record<string, CliVerbSpec>;
-
 interface JsonVerbHelp {
   summary: string;
   notes?: readonly string[];
@@ -3854,13 +3667,6 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     summary: "Review and delete the server account the dohc app is connected to.",
     notes: ["Unlike other commands, account verbs also work outside a workspace folder."],
     verbs: ACCOUNT_VERBS,
-  },
-  direct: {
-    summary: "List, read, send, mark read, and block account-scoped direct messages.",
-    notes: [
-      'Works outside a workspace folder. Requires turning on "Allow CLI and MCP direct messages" in Settings › Agents, no active workspace agent run, and a signed-in server account.',
-    ],
-    verbs: DIRECT_VERBS,
   },
   workspace: {
     summary:

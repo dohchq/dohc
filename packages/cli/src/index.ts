@@ -8,8 +8,6 @@ import { renderCliHelp } from "./help";
 import {
   CLI_JSON_SCHEMA_VERSION,
   CLI_PROTOCOL_VERSION,
-  directBodyOptionalSchema,
-  directBodySchema,
   documentEditTextSchema,
   versionResolutionSchema,
   parseCliResult,
@@ -31,7 +29,6 @@ import {
   MAX_CHAT_MESSAGE_BODY_BYTES,
   normalizeChatMessageBody,
 } from "@dohc/workspace-contracts/chat-message-body";
-import { DIRECT_MESSAGE_BODY_MAX_BYTES } from "@dohc/security-contract/direct-messages";
 
 const DEFAULT_RESPONSE_TIMEOUT_MS = 30_000;
 
@@ -83,20 +80,6 @@ async function bodyForCommand(
     } catch (error) {
       throw new DohcCliError(error instanceof Error ? error.message : String(error));
     }
-    return body;
-  }
-  if (command.verb === "directSend") {
-    const body = command.stdin ? await readStdin() : command.body;
-    const hasFiles = Boolean(command.files && command.files.length > 0);
-    const valid = hasFiles
-      ? directBodyOptionalSchema.safeParse(body).success
-      : directBodySchema.safeParse(body).success;
-    if (!valid)
-      throw new DohcCliError(
-        hasFiles
-          ? `direct message body must be at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes`
-          : `direct message body must be non-empty and at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes`,
-      );
     return body;
   }
   if (command.verb !== "post" && command.verb !== "reply") return undefined;
@@ -347,35 +330,6 @@ function buildCliRequest(
           password: password ?? "",
         },
       };
-    case "directList":
-    case "directRead":
-    case "directSend":
-    case "directAttachment":
-    case "directMarkRead":
-    case "directBlock": {
-      const {
-        verb,
-        actor: _actor,
-        agentId: _agentId,
-        workspaceId: _workspaceId,
-        json: _json,
-        ...rest
-      } = command;
-      const fields =
-        verb === "directSend"
-          ? {
-              conversationId: command.conversationId,
-              body: stdinBody ?? command.body,
-              ...(command.messageId ? { messageId: command.messageId } : {}),
-              ...(command.files?.length ? { files: command.files } : {}),
-            }
-          : rest;
-      return {
-        verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor, ...(runId ? { runId } : {}), ...fields },
-      } as CliRequestWithoutToken;
-    }
     case "accessRefresh":
       return {
         protocolVersion: common.protocolVersion,
@@ -846,12 +800,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
           process.stdin,
           parsedCommand.verb === "fileChatStart"
             ? { bytes: MAX_CHAT_MESSAGE_BODY_BYTES, message: CHAT_MESSAGE_TOO_LONG }
-            : parsedCommand.verb === "directSend"
-              ? {
-                  bytes: DIRECT_MESSAGE_BODY_MAX_BYTES,
-                  message: `direct message body is at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes`,
-                }
-              : undefined,
+            : undefined,
         ));
     const command: ResolvedCliCommand =
       "stdinJson" in parsedCommand

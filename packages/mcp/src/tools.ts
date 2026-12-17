@@ -226,19 +226,7 @@ export const MCP_TOOL_CAPABILITIES = distinct(
   } as const,
 ) satisfies Record<string, readonly CapabilityId[]>;
 
-// Opt-in account-scoped direct message tools, registered only with --account-dms
-// and never advertised in default MCP tool lists.
-export const DIRECT_MCP_TOOL_CAPABILITIES = {
-  dohc_list_direct_conversations: ["direct.list"],
-  dohc_read_direct_messages: ["direct.read"],
-  dohc_send_direct_message: ["direct.send"],
-  dohc_download_direct_attachment: ["direct.read"],
-  dohc_mark_direct_read: ["direct.read"],
-} as const satisfies Record<string, readonly CapabilityId[]>;
-
-export type AnyMcpToolName =
-  | keyof typeof MCP_TOOL_CAPABILITIES
-  | keyof typeof DIRECT_MCP_TOOL_CAPABILITIES;
+export type McpToolName = keyof typeof MCP_TOOL_CAPABILITIES;
 
 export interface ToolContext {
   // Workspace root the server is scoped to (the --workspace arg). All file
@@ -250,13 +238,10 @@ export interface ToolContext {
   // --share-access flag. Absent means a local workspace at the Owner level.
   // The capability table decides the levels at which each tool registers.
   shareAccess?: ShareAccess;
-  // Explicit opt-in from --account-dms to expose account-scoped direct message
-  // tools. Refused under --share-access or DOHC_RUN_ID.
-  accountDms?: boolean;
   // The only tools to offer, from repeated --tool flags, within the share
   // level's. Absent offers all of the level's tools. The self-test of a dohc
   // agent run offers only the reply tool.
-  tools?: ReadonlySet<AnyMcpToolName>;
+  tools?: ReadonlySet<McpToolName>;
   // The local agent run this server works for, from DOHC_RUN_ID. A chat
   // write that names no run names this one.
   runId?: string;
@@ -3332,42 +3317,6 @@ export async function startFileChat(
     ...(agent === undefined ? {} : { agent }),
     ...(reported === undefined ? {} : { reported }),
   });
-}
-
-type DirectMcpVerb =
-  | "directList"
-  | "directRead"
-  | "directSend"
-  | "directAttachment"
-  | "directMarkRead";
-type DirectMcpArgs<Verb extends DirectMcpVerb> = Omit<
-  Extract<CliRequestWithoutToken, { verb: Verb }>["args"],
-  "cwd" | "actor" | "agentId" | "runId"
->;
-
-export async function resolveDirectAttachmentPath(
-  ctx: ToolContext,
-  rawPath: string,
-  access: "read" | "write",
-): Promise<{ ok: true; normalized: string } | { ok: false; reason: string }> {
-  const resolved = await safeResolve(ctx, rawPath, access);
-  if (!resolved.ok) return resolved;
-  if (isSecretResolvedPath(resolved)) {
-    return { ok: false, reason: SECRET_READ_DENIED_REASON };
-  }
-  if (access === "write") {
-    const liveRefusal = liveDocumentWriteRefusal(resolved);
-    if (liveRefusal) return { ok: false, reason: liveRefusal };
-  }
-  return { ok: true, normalized: resolved.normalized };
-}
-
-export async function requestDirectTool<Verb extends DirectMcpVerb>(
-  ctx: ToolContext,
-  verb: Verb,
-  args: DirectMcpArgs<Verb>,
-) {
-  return requestCli(ctx, verb, args as never);
 }
 
 export { safeResolve };

@@ -1,4 +1,3 @@
-import { directDisplayBody, directMessagePreview } from "@dohc/security-contract/direct-messages";
 import {
   AGENT_RUN_SCAN_MAX_PAGES,
   isReversibleRestoreBatchCorrelationId,
@@ -27,16 +26,6 @@ type ExportResult = CliResultByVerb["export"];
 
 function lineSafe(value: string): string {
   return value.replace(/\s+/g, " ").trim();
-}
-
-const ANSI_ESCAPE_RE = new RegExp(
-  `${"\u001b"}(?:\\][^${"\u0007"}${"\u001b"}]*(?:${"\u0007"}|${"\u001b"}\\\\)|\\[[0-?]*[ -/]*[@-~]|[@-Z\\\\-_])|${"\u009b"}[0-?]*[ -/]*[@-~]`,
-  "gu",
-);
-const CONTROL_CHAR_RE = new RegExp("[\\u0000-\\u001f\\u007f-\\u009f]", "gu");
-
-function terminalSafe(value: string): string {
-  return lineSafe(value.replace(ANSI_ESCAPE_RE, "").replace(CONTROL_CHAR_RE, " "));
 }
 
 function counted(count: number, one: string, many: string): string {
@@ -602,63 +591,6 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
   switch (verb) {
     case "accountDeletePreview":
       return renderAccountDeletionPreview(result as CliResultByVerb["accountDeletePreview"]);
-    case "directList": {
-      const listed = result as CliResultByVerb["directList"];
-      if (!listed.ok) throw new DohcCliError(listed.reason);
-      const header = listed.offline ? ["Offline (showing saved direct messages)"] : [];
-      if (listed.conversations.length === 0)
-        return [...header, "No direct messages yet."].join("\n");
-      return [
-        ...header,
-        ...listed.conversations.map(({ conversationId, person, last, unread }) => {
-          const tags = [
-            ...(person.blocked ? ["blocked"] : []),
-            ...(unread > 0 && !person.blocked ? [`${unread} unread`] : []),
-          ];
-          const suffix = tags.length > 0 ? ` (${tags.join(", ")})` : "";
-          return `${conversationId}  ${terminalSafe(person.name ?? person.personId)}${suffix}  ${terminalSafe(directMessagePreview(last))}`;
-        }),
-      ].join("\n");
-    }
-    case "directRead": {
-      const page = result as CliResultByVerb["directRead"];
-      if (!page.ok) throw new DohcCliError(page.reason);
-      const header = page.offline ? ["Offline (showing saved messages)"] : [];
-      const lines = page.messages.map((m) => {
-        const attachments = m.attachments ?? [];
-        const body = directDisplayBody(m);
-        const suffix =
-          attachments.length > 0
-            ? ` [${attachments.map((a) => `${a.attachmentId}: ${terminalSafe(a.filename)}`).join(", ")}]`
-            : "";
-        return `#${m.seq} ${terminalSafe(m.authorName ?? m.authorId)}:${body ? ` ${terminalSafe(body)}` : ""}${suffix}`;
-      });
-      const tail =
-        page.more && !page.offline && page.messages.length > 0
-          ? [`More messages; use --before ${page.messages[0]!.seq}`]
-          : [];
-      return [...header, ...(lines.length > 0 ? lines : ["No messages."]), ...tail].join("\n");
-    }
-    case "directSend": {
-      const sent = result as CliResultByVerb["directSend"];
-      if (!sent.ok) throw new DohcCliError(sent.reason);
-      return `Sent #${sent.seq} in ${sent.conversationId}.`;
-    }
-    case "directAttachment": {
-      const saved = result as CliResultByVerb["directAttachment"];
-      if (!saved.ok) throw new DohcCliError(saved.reason);
-      return `Saved ${saved.attachmentId} (${saved.byteLength} bytes) to ${terminalSafe(saved.outPath)}.`;
-    }
-    case "directMarkRead": {
-      const marked = result as CliResultByVerb["directMarkRead"];
-      if (!marked.ok) throw new DohcCliError(marked.reason);
-      return `Marked ${marked.conversationId} read through #${marked.seq}.`;
-    }
-    case "directBlock": {
-      const updated = result as CliResultByVerb["directBlock"];
-      if (!updated.ok) throw new DohcCliError(updated.reason);
-      return `${updated.blocked ? "Blocked" : "Unblocked"} ${updated.conversationId}.`;
-    }
     case "accountDelete": {
       const deleted = result as CliResultByVerb["accountDelete"];
       if (!deleted.ok) throw new DohcCliError(deleted.reason);
