@@ -1,18 +1,20 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { sendCliRequest } from "@dohc/cli/client";
 import { CLI_PROTOCOL_VERSION, type CliActor } from "@dohc/cli/protocol";
 import type { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
-import { collectionCommand } from "./helpers/dataCollection";
 import {
   cleanupDesktopWorkspace,
+  createCanvas,
   createTempWorkspace,
-  explorerAppRow,
-  openExplorerView,
+  manageList,
   openWorkspaceFromFirstRun,
+  placeCanvasApp,
+  placeCanvasTable,
   waitForWorkspaceFile,
+  widgetMenu,
 } from "./helpers/workspace";
 
 const appRoot = "personal-control-tower";
@@ -37,6 +39,8 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
     for (const path of [`${appRoot}/app.publish.json`, `${appRoot}/index.tsx`, datasetPath])
       await waitForWorkspaceFile(page, workspaceId, path);
+    await createCanvas(page);
+    const widget = await placeCanvasApp(page, appRoot);
     const cli = (verb: "appPublication" | "dataset", request: object, actor: CliActor = "human") =>
       sendCliRequest(
         {
@@ -53,9 +57,7 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
         "agent",
       );
       expect(staged.kind).toBe("staged");
-      await openExplorerView(page);
-      await explorerAppRow(page, appRoot).click();
-      await page.getByTestId("app-view-review").click();
+      await widgetMenu(widget, "App access");
       const dialog = page.getByTestId("app-publication-dialog");
       await dialog.getByTestId("staged-app-approve").click();
       await expect(dialog).toBeHidden({ timeout: 30_000 });
@@ -107,16 +109,9 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
     };
     await update();
 
-    // Undo from the desktop: History, then the earlier app version.
-    await openExplorerView(page);
-    const tray = page.getByTestId("sidebar-app-collections-toggle").first();
-    if ((await tray.getAttribute("aria-expanded")) !== "true") await tray.click();
-    await page
-      .locator(`[data-testid="collection-row"][data-dataset-path="${datasetPath}"]`)
-      .first()
-      .click();
-    const collection = page.getByRole("region", { name: "Expenses", exact: true });
-    await (await collectionCommand(collection, "History")).click();
+    // Undo from the desktop: the list's History, then the earlier app version.
+    const expenses = await placeCanvasTable(page, "Expenses");
+    await manageList(expenses, "History");
     const history = page.getByTestId("collection-history-panel");
     const change = history
       .locator("details")
@@ -125,7 +120,7 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
     await change.locator("summary").first().click();
     await change.getByRole("button", { name: "Compare change", exact: true }).click();
     await history.getByRole("button", { name: "Review reversal", exact: true }).click();
-    const review = page.getByRole("dialog", { name: "Undo Collection change", exact: true });
+    const review = page.getByRole("dialog", { name: "Undo list change", exact: true });
     await expect(review.getByTestId("migration-undo-summary")).toContainText(
       "Records go back to how they were just before this change.",
     );
@@ -149,7 +144,7 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
     ).toHaveCount(0);
     await review.getByRole("button", { name: "Undo change", exact: true }).click();
     await expect(review).toBeHidden({ timeout: 30_000 });
-    await restoreEarlierVersion(page);
+    await restoreEarlierVersion(page, widget);
     await expect.poll(appText, { timeout: 20_000 }).toContain("Blue Bottle");
     expect(await appText()).not.toContain("Control Tower 2");
     if (shotDir) await page.screenshot({ path: join(shotDir, "after-undo-desktop.png") });
@@ -255,10 +250,8 @@ async function activeAppText(browser: Browser, page: Page, workspaceId: string) 
   }
 }
 
-async function restoreEarlierVersion(page: Page) {
-  await openExplorerView(page);
-  await explorerAppRow(page, appRoot).click();
-  await page.getByTestId("app-view-review").click();
+async function restoreEarlierVersion(page: Page, widget: Locator) {
+  await widgetMenu(widget, "App access");
   const dialog = page.getByTestId("app-publication-dialog");
   await dialog
     .getByTestId("app-earlier-versions")

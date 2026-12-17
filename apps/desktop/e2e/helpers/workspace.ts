@@ -740,3 +740,42 @@ export async function widgetMenu(widget: Locator, item: string): Promise<void> {
   await expect(entry).toBeEnabled();
   await entry.click();
 }
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Searches the Library and places the one entry the pattern names, returning its widget. */
+async function placeFromLibrary(page: Page, search: string, entry: RegExp): Promise<Locator> {
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Add to canvas" });
+  await picker.getByRole("textbox", { name: "Search library", exact: true }).fill(search);
+  const button = picker.getByRole("button", { name: entry });
+  const title = entry.exec((await button.getAttribute("aria-label")) ?? "")?.[1];
+  if (!title) throw new Error(`No Library entry matches ${entry}.`);
+  await button.click();
+  await expect(picker).toBeHidden();
+  const widget = canvasWidget(page, title);
+  await expect(widget).toBeVisible();
+  return widget;
+}
+
+/** Places the app at this root from the Library and returns its widget on the current canvas. */
+export function placeCanvasApp(page: Page, appRoot: string): Promise<Locator> {
+  return placeFromLibrary(page, appRoot, new RegExp(`^Add (.+), app, ${escapeRegExp(appRoot)}$`));
+}
+
+/** Places a list's table, by its name and its list's name, from the Library on the current canvas. */
+export function placeCanvasTable(page: Page, name: string, list = name): Promise<Locator> {
+  return placeFromLibrary(
+    page,
+    name,
+    new RegExp(`^Add (${escapeRegExp(name)}), table, ${escapeRegExp(list)}$`),
+  );
+}
+
+/** Picks an item from a list widget's Manage list menu. */
+export async function manageList(list: Locator, item: string): Promise<void> {
+  await list.getByRole("button", { name: "Manage list", exact: true }).click();
+  const entry = list.page().getByRole("menuitem", { name: item, exact: true });
+  await expect(entry).not.toHaveAttribute("aria-disabled", "true");
+  await entry.click();
+}
