@@ -1240,8 +1240,6 @@ export function changePersonalAgent(
       }
       case "sign-out":
       case "remove":
-        if (input.change.kind === "remove" && agent.status !== "signed_out")
-          return { ok: false, reason: "conflict" };
         endAgentCredentials(storage, agent.agentId);
         storage.db
           .prepare(

@@ -117,4 +117,51 @@ describe("an agent change", () => {
       changeAgent(client(server), "p-1", { kind: "reach", reach: [], revision: 1 }),
     ).rejects.toMatchObject({ problem: "refused", status: 409, code: "conflict" });
   });
+
+  it("falls back to sign-out then remove when an older relay refuses removing an active agent", async () => {
+    const server = testServer();
+    let signedOut = false;
+    server.on("POST", "/sync/personal-agents/p-1/remove", () =>
+      signedOut
+        ? {
+            status: 200,
+            body: {
+              ok: true,
+              revision: 9,
+              agent: {
+                agentId: "p-1",
+                name: "Helper",
+                hue: "olive",
+                status: "removed",
+                reach: [],
+              },
+            },
+          }
+        : { status: 409, body: { ok: false, error: "conflict", code: "conflict" } },
+    );
+    server.on("POST", "/sync/personal-agents/p-1/sign-out", () => {
+      signedOut = true;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          revision: 8,
+          agent: {
+            agentId: "p-1",
+            name: "Helper",
+            hue: "olive",
+            status: "signed_out",
+            reach: [],
+          },
+        },
+      };
+    });
+    const result = await changeAgent(client(server), "p-1", { kind: "remove" });
+    expect(result.agent.status).toBe("removed");
+    expect(server.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      "POST /sync/personal-agents/p-1/remove",
+      "POST /sync/personal-agents/p-1/sign-out",
+      "POST /sync/personal-agents/p-1/remove",
+    ]);
+  });
 });

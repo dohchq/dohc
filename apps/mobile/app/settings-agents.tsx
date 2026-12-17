@@ -73,6 +73,18 @@ function AgentsScreen() {
           !signIn.isCurrent())
       )
         return;
+      if (
+        change === "remove" &&
+        agent.status === "active" &&
+        (!(await confirm({
+          title: accountWords.removeActiveAgentTitle(agent.name),
+          message: accountWords.removeActiveAgentBody,
+          confirm: accountWords.removeAgent,
+          destructive: true,
+        })) ||
+          !signIn.isCurrent())
+      )
+        return;
       await apply(agent.agentId, { kind: change }).catch(agents.fail);
     });
 
@@ -137,6 +149,10 @@ function AgentsScreen() {
           server={server}
           apply={apply}
           reload={agents.reload}
+          onRemove={() => {
+            setEditing(null);
+            void changeStatus(edited, "remove");
+          }}
           onClose={() => setEditing(null)}
         />
       ) : null}

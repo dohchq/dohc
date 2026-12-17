@@ -85,10 +85,17 @@ async function stack() {
       request(OWNER, `/sync/${WORKSPACE}/shares/${shareId}/links`, jsonBody({ access: "view" })),
     );
     expect(created.status).toBe(200);
-    return linkSecret((await json(created)).url);
+    const createdBody = await json(created);
+    return {
+      secret: linkSecret(createdBody.url),
+      shareId,
+      grantId: String(createdBody.grantId),
+    };
   };
-  const secret = await link(["docs"]),
-    otherSecret = await link(["notes"]);
+  const firstLink = await link(["docs"]),
+    otherLink = await link(["notes"]);
+  const secret = firstLink.secret,
+    otherSecret = otherLink.secret;
   const application = () =>
     createShareWebApplication({
       relayUrl: "https://relay.example.test",
@@ -99,8 +106,11 @@ async function stack() {
       fetchRelay,
     });
   let app = application();
-  const send: ShareWebSend = (path, init = {}) =>
-    app.handle(new Request(ORIGIN + path, { ...init, headers: { host: HOST, ...init.headers } }));
+  const send: ShareWebSend = (path, init = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("host", HOST);
+    return app.handle(new Request(ORIGIN + path, { ...init, headers }));
+  };
   const mcp = (linkSecretValue: string, headers: Record<string, string> = {}) =>
     send(`/mcp/s/${linkSecretValue}`, {
       method: "POST",
@@ -148,11 +158,15 @@ async function stack() {
     return { code: value, verifier };
   }
   return {
+    storage,
+    relay,
     send,
     mcp,
     connect,
     code,
     secret,
+    firstShareId: firstLink.shareId,
+    firstGrantId: firstLink.grantId,
     otherSecret,
     blob,
     restart() {
@@ -161,14 +175,12 @@ async function stack() {
   };
 }
 
-it("challenges an MCP request without a token, and publishes both metadata documents to any origin", async () => {
+it("authenticates a direct share-link MCP request without OAuth, and still publishes OAuth metadata to any origin", async () => {
   const s = await stack();
-  const challenged = await s.mcp(s.secret, { origin: "https://inspector.example.test" });
-  expect(challenged.status).toBe(401);
-  expect(challenged.headers.get("www-authenticate")).toBe(
-    `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp/s/${s.secret}"`,
-  );
-  expectCors(challenged);
+  const direct = await s.mcp(s.secret, { origin: "https://inspector.example.test" });
+  expect(direct.status).toBe(200);
+  expect(direct.headers.get("mcp-session-id")).toBeTruthy();
+  expectCors(direct);
 
   const resource = await s.send(`/.well-known/oauth-protected-resource/mcp/s/${s.secret}`);
   expect(resource.status).toBe(200);
@@ -447,4 +459,63 @@ it("keeps a signed-in agent working after share-web restarts", async () => {
     resource: agent.resource,
   });
   expect(refreshed.status).toBe(200);
+});
+
+it("connects directly to /mcp/s/<secret> without OAuth, isolates sessions per link, and ends access when the link ends", async () => {
+  const s = await stack();
+  const seenSessions: string[] = [];
+  const client = new Client({ name: "direct-agent", version: "1" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(resourceOf(s.secret)), {
+      fetch: async (input, init) => {
+        const forwarded = new Request(input, init);
+        forwarded.headers.set("host", HOST);
+        const res = await s.send(new URL(forwarded.url).pathname, {
+          method: forwarded.method,
+          headers: forwarded.headers,
+          body: forwarded.body,
+          // @ts-expect-error duplex required by undici for RequestInit with ReadableStream
+          duplex: forwarded.body ? "half" : undefined,
+        });
+        const sid = res.headers.get("mcp-session-id");
+        if (sid) seenSessions.push(sid);
+        return res;
+      },
+    }),
+  );
+  clients.push(client);
+  expect(await client.callTool({ name: "dohc_list_files", arguments: {} })).toMatchObject({
+    structuredContent: { files: [expect.objectContaining({ blobSha256: s.blob })] },
+  });
+  expect(seenSessions.length).toBeGreaterThanOrEqual(2);
+  // Every call in the session reuses the same Mcp-Session-Id.
+  expect(new Set(seenSessions).size).toBe(1);
+  const sid = seenSessions[0]!;
+
+  // Passing link A's Mcp-Session-Id to link B never returns link A's files.
+  const cross = await s.mcp(s.otherSecret, { "mcp-session-id": sid });
+  expect(cross.status).toBe(200);
+  expect(cross.headers.get("mcp-session-id")).not.toBe(sid);
+
+  // DELETE closes the direct session cleanly.
+  const closed = await s.send(`/mcp/s/${s.secret}`, {
+    method: "DELETE",
+    headers: { "mcp-session-id": sid },
+  });
+  expect(closed.status).toBe(204);
+
+  // Ending the share link revokes direct access immediately.
+  const revoked = await s.relay(
+    request(
+      OWNER,
+      `/sync/shares/${s.firstShareId}/revoke`,
+      jsonBody({
+        workspaceId: WORKSPACE,
+        grantId: s.firstGrantId,
+        expectedDependentGrantIds: [],
+      }),
+    ),
+  );
+  expect(revoked.status).toBe(200);
+  expect((await s.mcp(s.secret)).status).toBe(404);
 });

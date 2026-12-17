@@ -674,7 +674,12 @@ function buildServer(
         async ({ body, idempotencyKey, threadId }) => {
           const response = await sentPost(() =>
             agentChat.post(
-              { body, idempotencyKey, ...(threadId === undefined ? {} : { threadId }) },
+              {
+                channelWireId: channel.channelWireId,
+                body,
+                idempotencyKey,
+                ...(threadId === undefined ? {} : { threadId }),
+              },
               options.signal,
             ),
           );
@@ -722,18 +727,21 @@ function buildServer(
           ),
         );
         try {
-          const answer = waitAnswerSchema.parse(
-            await jsonResponse(
-              await agentChat.wait(
-                {
-                  ...(seq === undefined ? {} : { cursor: seq }),
-                  ...(thread === undefined ? {} : { threadId: thread }),
-                  timeoutMs: hold,
-                },
-                options.signal,
-              ),
-            ),
+          const waitResponse = await agentChat.wait(
+            {
+              ...(seq === undefined ? {} : { cursor: seq }),
+              ...(thread === undefined ? {} : { threadId: thread }),
+              timeoutMs: hold,
+            },
+            options.signal,
           );
+          if (waitResponse.status === 403) {
+            const refused = asRecord(
+              await readBoundedJson(waitResponse.clone(), 4096, options.signal).catch(() => null),
+            );
+            if (refused?.ok === false && refused.code === "oauth_required") return text(refused);
+          }
+          const answer = waitAnswerSchema.parse(await jsonResponse(waitResponse));
           const group = {
             id: answer.group.channelWireId,
             name: answer.group.name,

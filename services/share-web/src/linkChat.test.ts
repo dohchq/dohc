@@ -449,3 +449,96 @@ it("says what to do when the link's messages run out, or the owner blocks or pau
     },
   });
 });
+
+it("gives two direct share-link MCP clients separate principals for Group posts and requires OAuth for wait", async () => {
+  const s = await stack();
+  const link = await s.link("read-write");
+  const connectDirect = async () => {
+    const sessionIds: string[] = [];
+    const client = new Client({ name: "direct-group-agent", version: "1" });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${ORIGIN}/mcp/s/${link.secret}`), {
+        fetch: async (input, init) => {
+          const forwarded = new Request(input, init);
+          const res = await s.send(new URL(forwarded.url).pathname, {
+            method: forwarded.method,
+            headers: forwarded.headers,
+            body: forwarded.body,
+            // @ts-expect-error duplex required for streaming RequestInit in undici
+            duplex: forwarded.body ? "half" : undefined,
+          });
+          const sid = res.headers.get("mcp-session-id");
+          if (sid) sessionIds.push(sid);
+          return res;
+        },
+      }),
+    );
+    clients.push(client);
+    return { client, sessionIds };
+  };
+
+  const first = await connectDirect();
+  const second = await connectDirect();
+  expect(new Set(first.sessionIds).size).toBe(1);
+  expect(new Set(second.sessionIds).size).toBe(1);
+  expect(first.sessionIds[0]).not.toBe(second.sessionIds[0]);
+
+  const posted1 = await first.client.callTool({
+    name: "dohc_post_group",
+    arguments: { body: "From first direct client", idempotencyKey: "shared-key" },
+  });
+  expect(posted1.structuredContent).toMatchObject({
+    ok: true,
+    message: { body: "From first direct client", authorKind: "link" },
+  });
+
+  // Same idempotencyKey from a second independent direct client does not collide because principals differ.
+  const posted2 = await second.client.callTool({
+    name: "dohc_post_group",
+    arguments: { body: "From second direct client", idempotencyKey: "shared-key" },
+  });
+  expect(posted2.structuredContent).toMatchObject({
+    ok: true,
+    message: { body: "From second direct client", authorKind: "link" },
+  });
+
+  const posts = (await s.linkPosts()).filter((op) => op.payload.linkGrantId === link.grantId);
+  expect(posts).toHaveLength(2);
+  const principals = posts.map((op) => String(op.payload.linkPrincipalId));
+  expect(principals[0]).not.toBe(principals[1]);
+
+  // Blocking the first direct client leaves the second able to post.
+  expect(
+    s.storage.setLinkPrincipalBlocked({
+      shareId: s.shareId,
+      workspaceId: WORKSPACE,
+      principalId: principals[0]!,
+      actorUserId: OWNER,
+      blockedAtMs: Date.now(),
+    }),
+  ).toBe(true);
+  const blocked = await first.client.callTool({
+    name: "dohc_post_group",
+    arguments: { body: "Blocked", idempotencyKey: "after-block" },
+  });
+  expect(blocked.structuredContent).toMatchObject({
+    ok: false,
+    code: "link_discussion_blocked",
+  });
+  const allowed = await second.client.callTool({
+    name: "dohc_post_group",
+    arguments: { body: "Still allowed", idempotencyKey: "after-block" },
+  });
+  expect(allowed.structuredContent).toMatchObject({ ok: true });
+
+  // Waiting for mentions requires OAuth so the relay can assign a persistent handle.
+  const waited = await first.client.callTool({
+    name: "dohc_wait_for_messages",
+    arguments: { timeoutMs: 0 },
+  });
+  expect(waited.isError).toBe(true);
+  expect(waited.structuredContent).toMatchObject({
+    ok: false,
+    code: "oauth_required",
+  });
+});

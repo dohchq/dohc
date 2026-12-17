@@ -454,3 +454,32 @@ it("lists joined workspaces after owned ones, marked Member or Admin, with no Ed
     what: "change what Grok Bot can reach",
   });
 });
+
+it("removes a signed-in personal agent in one step with confirmation and Undo", async () => {
+  const onNotice = vi.fn();
+  bridgeMock.readPersonalAgents.mockResolvedValueOnce({ accounts: [account([GROK, NOVA])] });
+  renderList({ onNotice });
+  await waitFor(() => expect(personalIds()).toContain(GROK_ID));
+  await openAgent("Grok Bot");
+
+  await userEvent.click(page().getByTestId("agent-menu"));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+  const dialog = screen.getByTestId("personal-agent-remove-dialog");
+  expect(dialog.textContent).toContain("signs out right away");
+  expect(dialog.textContent).toContain("Undo brings it back signed out");
+  expect(bridgeMock.changePersonalAgent).not.toHaveBeenCalled();
+
+  await userEvent.click(screen.getByTestId("personal-agent-remove-confirm"));
+  await waitFor(() =>
+    expect(bridgeMock.changePersonalAgent).toHaveBeenCalledExactlyOnceWith({
+      accountKey: ACCOUNT_KEY,
+      agentId: GROK_ID,
+      change: { kind: "remove" },
+      what: "remove Grok Bot",
+    }),
+  );
+  expect(onNotice).toHaveBeenCalledWith(
+    "Removed Grok Bot. Undo brings it back signed out.",
+    expect.any(Function),
+  );
+});

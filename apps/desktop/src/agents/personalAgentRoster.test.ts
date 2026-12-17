@@ -278,4 +278,32 @@ describe("the personal agents roster in main", () => {
     });
     expect(relay.requests).toEqual([]);
   });
+
+  it("removes an active agent directly and falls back to sign-out then remove on an older relay", async () => {
+    const relay = fakeRelay();
+    const { roster } = setup(relay);
+    await roster.read(false);
+    relay.requests.length = 0;
+
+    // Older relay rejects remove while active with 409 conflict.
+    const originalFetch = relay.fetch;
+    relay.fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const path = new URL(req.url).pathname;
+      if (path.endsWith("/remove") && relay.agents[0]?.status === "active") {
+        relay.requests.push(`${req.method} ${path}`);
+        return Response.json({ ok: false, error: "conflict" }, { status: 409 });
+      }
+      return originalFetch(input, init);
+    };
+
+    const result = await roster.change(KEY, AGENT_ID, { kind: "remove" }, "remove Grok Bot");
+    expect(result.ok).toBe(true);
+    expect(relay.requests).toEqual([
+      `POST /sync/personal-agents/${AGENT_ID}/remove`,
+      `POST /sync/personal-agents/${AGENT_ID}/sign-out`,
+      `POST /sync/personal-agents/${AGENT_ID}/remove`,
+    ]);
+    expect(names(roster.view())).toEqual([]);
+  });
 });

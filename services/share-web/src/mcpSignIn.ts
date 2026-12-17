@@ -658,8 +658,8 @@ function startingChoice(
       name: agent.name,
       reach: new Map([...agent.reach].filter(([workspaceId]) => listed.has(workspaceId))),
     };
-  // A first sign-in starts at the lowest level this workspace offers.
-  const initialLevel = offeredIn(consent, consent.workspaceId)[0];
+  // A first sign-in starts at the highest level this workspace offers (Edit in owned workspaces, Comment in joined ones).
+  const initialLevel = offeredIn(consent, consent.workspaceId).at(-1);
   return {
     name: consent.reportedClientName ?? "",
     reach: new Map(initialLevel ? [[consent.workspaceId, initialLevel]] : []),

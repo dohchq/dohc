@@ -303,13 +303,13 @@ async function stack(options: { account?: boolean; live?: boolean } = {}) {
   };
 }
 
-it("starts the address's workspace at View and every other at None, and offers None, View, Comment and Edit", async () => {
+it("starts the address's workspace at Edit and every other at None, and offers None, View, Comment and Edit", async () => {
   const s = await stack();
   const { page, html } = await s.open(new CookieJar(), FUNDRAISER);
   expect(page.status).toBe(200);
   expect(reachOf(html)).toEqual({
     [TRIP]: { offered: ["none", "view", "comment", "edit"], selected: "none" },
-    [FUNDRAISER]: { offered: ["none", "view", "comment", "edit"], selected: "view" },
+    [FUNDRAISER]: { offered: ["none", "view", "comment", "edit"], selected: "edit" },
   });
   expect(html).toContain("Edit also changes Collections, but no other files.");
   expect(html).not.toContain(GARDEN);
@@ -325,7 +325,7 @@ it("offers None, View and Comment in a workspace its person joined, marked Membe
   expect(reachOf(html)).toEqual({
     [TRIP]: { offered: ["none", "view", "comment", "edit"], selected: "none" },
     [FUNDRAISER]: { offered: ["none", "view", "comment", "edit"], selected: "none" },
-    [GARDEN]: { offered: ["none", "view", "comment"], selected: "view" },
+    [GARDEN]: { offered: ["none", "view", "comment"], selected: "comment" },
   });
   expect(html).toContain(
     '<span class="k"><bdi id="w-2">Garden</bdi><span class="pill">Member</span></span>',
@@ -357,7 +357,7 @@ it("describes open pages in Edit reach when live hosting is enabled, and include
   expect(html).toContain(
     "Edit also changes Collections, and pages you have opened in dohc, but no other files.",
   );
-  expect(selected(html)).toEqual({ [TRIP]: "view", [FUNDRAISER]: "none" });
+  expect(selected(html)).toEqual({ [TRIP]: "edit", [FUNDRAISER]: "none" });
 
   const cancelled = await liveStack.choose(as, html, { decision: "cancel" });
   expect(cancelled.status).toBe(303);
@@ -381,7 +381,7 @@ it("accepts an optional scope parameter on personal authorize requests", async (
     })}&scope=openid%20mcp:tools`,
   );
   expect(scoped.status).toBe(200);
-  expect(selected(await scoped.text())).toEqual({ [TRIP]: "view", [FUNDRAISER]: "none" });
+  expect(selected(await scoped.text())).toEqual({ [TRIP]: "edit", [FUNDRAISER]: "none" });
 });
 
 it("asks a browser that signed in before the password last changed to sign in again before it allows", async () => {
@@ -432,7 +432,7 @@ it("signs an agent in again from its current reach", async () => {
     `name="as" value="${agentId}" class="opt" aria-pressed="false"><span class="tick" aria-hidden="true"></span>` +
       `<span class="av agent hue-olive" aria-hidden="true">H</span><span class="k"><bdi>Helper</bdi> <span class="sub">@${handleForName("Helper")}`,
   );
-  expect(selected(opened.html)).toEqual({ [TRIP]: "none", [FUNDRAISER]: "view" });
+  expect(selected(opened.html)).toEqual({ [TRIP]: "none", [FUNDRAISER]: "edit" });
 
   const chosen = await s.choose(opened.as, opened.html, { as: agentId, decision: "choose" });
   expect(chosen.status).toBe(200);

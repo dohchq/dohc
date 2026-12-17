@@ -309,18 +309,18 @@ export function createPersonalAgentRoster(deps: {
         cached?.key === accountKey
           ? (cached.roster?.agents.find((agent) => agent.agentId === agentId)?.name ?? "this agent")
           : "this agent";
-      const { path, init } = requestFor(agentId, change);
-      try {
+      const sendChange = async (next: PersonalAgentChange) => {
+        const { path, init } = requestFor(agentId, next);
         const response = await relayRequest({
           relay: session.relay,
           path,
           init,
           errors: {
-            400: () => new Refusal(invalidWords(change, host), change.kind === "reach"),
+            400: () => new Refusal(invalidWords(next, host), next.kind === "reach"),
             404: () => new Refusal(`dohc could not find ${name} on ${host}.`, true),
             409: () =>
               new Refusal(
-                change.kind === "reach"
+                next.kind === "reach"
                   ? `What ${name} can reach changed. Check it and try again.`
                   : `Sign out ${name} before you remove it.`,
                 true,
@@ -330,7 +330,26 @@ export function createPersonalAgentRoster(deps: {
           },
           label: "Personal agent change",
         });
-        const answer = RelayChange.parse(await response.json());
+        return RelayChange.parse(await response.json());
+      };
+      try {
+        let answer: z.infer<typeof RelayChange>;
+        try {
+          answer = await sendChange(change);
+        } catch (error) {
+          // Older self-hosted relays require sign-out before remove; fall back transparently.
+          if (
+            change.kind === "remove" &&
+            error instanceof Refusal &&
+            error.message === `Sign out ${name} before you remove it.`
+          ) {
+            const signedOut = await sendChange({ kind: "sign-out" });
+            if (session.isCurrent()) apply(session.key, signedOut);
+            answer = await sendChange(change);
+          } else {
+            throw error;
+          }
+        }
         if (session.isCurrent()) apply(session.key, answer);
         return { ok: true, personalAgents: view() };
       } catch (error) {

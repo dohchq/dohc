@@ -1134,10 +1134,13 @@ export function AgentList(props: {
   };
   const removePersonal = async (entry: PersonalEntry) => {
     const { agent } = entry;
+    const wasActive = agent.status === "active";
     if (!(await changePersonal(entry, { kind: "remove" }, `remove ${agent.name}`))) return;
     setRenaming((current) => (current === agent.agentId ? null : current));
     onNotice?.(
-      `Removed ${agent.name}.`,
+      wasActive
+        ? `Removed ${agent.name}. Undo brings it back signed out.`
+        : `Removed ${agent.name}.`,
       () => void changePersonal(entry, { kind: "restore" }, `bring back ${agent.name}`),
     );
   };

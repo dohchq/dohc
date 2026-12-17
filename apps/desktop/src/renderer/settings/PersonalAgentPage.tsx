@@ -42,7 +42,7 @@ import { formatChatTime } from "../time";
 import { ConfirmDialog, FOCUS_RING } from "../ui/ConfirmDialog";
 import { Pill, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { CopyButton } from "../ui/CopyButton";
-import { Menu, MENU_SEPARATOR, type MenuEntry } from "../ui/Menu";
+import { Menu, MENU_SEPARATOR } from "../ui/Menu";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { ChatAvatar } from "../workbench/ChatAvatar";
 import { BOX, PageRow, ROW, SECTION, VALUE } from "./AgentPage";
@@ -429,6 +429,7 @@ export function PersonalAgentPage(props: {
   const [menuOpen, setMenuOpen] = useState(false);
   const [reaching, setReaching] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const signedOut = agent.status === "signed_out";
   const handle = agentHandle(agent.name);
   const reported = reportedWords(agent);
@@ -504,19 +505,17 @@ export function PersonalAgentPage(props: {
               icon: <Pencil size={14} aria-hidden />,
               onSelect: props.onRename,
             },
-            // Remove waits for sign-out, so an agent at work never just goes.
-            ...(signedOut
-              ? ([
-                  MENU_SEPARATOR,
-                  {
-                    id: "remove",
-                    label: "Remove",
-                    icon: <Trash2 size={14} aria-hidden />,
-                    danger: true,
-                    onSelect: props.onRemove,
-                  },
-                ] satisfies MenuEntry[])
-              : []),
+            MENU_SEPARATOR,
+            {
+              id: "remove",
+              label: "Remove",
+              icon: <Trash2 size={14} aria-hidden />,
+              danger: true,
+              onSelect: () => {
+                if (signedOut) props.onRemove();
+                else setConfirmingRemove(true);
+              },
+            },
           ]}
         />
       </div>
@@ -723,6 +722,27 @@ export function PersonalAgentPage(props: {
           }}
         >
           <p className="m-0">Its posts and changes stay in History.</p>
+        </ConfirmDialog>
+      ) : null}
+      {confirmingRemove ? (
+        <ConfirmDialog
+          title={`Remove ${agent.name}?`}
+          icon={Trash2}
+          confirmLabel="Remove"
+          intent="danger"
+          testId="personal-agent-remove-dialog"
+          cancelTestId="personal-agent-remove-cancel"
+          confirmTestId="personal-agent-remove-confirm"
+          onCancel={() => setConfirmingRemove(false)}
+          onConfirm={() => {
+            setConfirmingRemove(false);
+            props.onRemove();
+          }}
+        >
+          <p className="m-0">
+            It signs out right away and stops reaching your workspaces. Its posts and changes stay
+            in History. Undo brings it back signed out.
+          </p>
         </ConfirmDialog>
       ) : null}
     </section>
