@@ -14,6 +14,8 @@ import {
 import { CollectionAffectedApps } from "./CollectionAffectedApps";
 
 interface Props {
+  /** On a canvas, where a Collection is a list. */
+  canvas?: boolean;
   workspaceId: string;
   datasetId: string;
   datasetPath: string;
@@ -104,8 +106,8 @@ function Archive(props: Props) {
             title={`Archive ${props.name}?`}
           >
             <p>
-              Apps can no longer read or change this Collection. Records and files stay saved, and
-              you can restore it from archived Collections.
+              Apps can no longer read or change this {props.canvas ? "list" : "Collection"}. Records
+              and files stay saved, and you can restore it from archived Collections.
             </p>
           </ConfirmationHead>
           <CollectionAffectedApps

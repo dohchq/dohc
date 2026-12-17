@@ -801,9 +801,7 @@ describe("owner app publication", () => {
         const onCollectionsChange = vi.fn();
         renderLocal({ onCollectionsChange });
         await openLocal();
-        expect(
-          await screen.findByText("Review 1 new Collection and approve this app."),
-        ).toBeTruthy();
+        expect(await screen.findByText("Review 1 new list and approve this app.")).toBeTruthy();
         expect(
           within(screen.getByTestId("staged-app-collections")).getByText("Trips"),
         ).toBeTruthy();

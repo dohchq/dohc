@@ -30,6 +30,8 @@ const OUTCOMES: Record<CsvOutcome, [row: string, count: string]> = {
   invalid: ["Not sent", "with input errors"],
 };
 export interface DatasetCsvTransferDialogProps {
+  /** On a canvas, where a Collection is a list. */
+  canvas?: boolean;
   workspaceId: string;
   dataset: TransactionalDatasetDescription;
   tableId: string;
@@ -263,7 +265,9 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
       panelProps={{
         role: "dialog",
         "aria-modal": true,
-        "aria-label": pasted ? "Paste as new records" : "Import or export Collection",
+        "aria-label": pasted
+          ? "Paste as new records"
+          : `Import or export ${props.canvas ? "list" : "Collection"}`,
         className:
           "dohc-elevated dohc-pop-in flex max-h-[90vh] w-[min(760px,92vw)] flex-col gap-4 overflow-auto rounded-xl border border-line bg-panel p-5 text-ink",
       }}

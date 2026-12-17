@@ -158,13 +158,15 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
       panelProps={{
         role: "dialog",
         "aria-modal": true,
-        "aria-label": "Import or export Collection",
+        "aria-label": `Import or export ${props.canvas ? "list" : "Collection"}`,
         className:
           "dohc-elevated dohc-pop-in flex max-h-[90vh] w-[min(560px,92vw)] flex-col gap-4 overflow-auto rounded-xl border border-line bg-panel p-5 text-ink",
       }}
     >
       <div className="flex items-center justify-between gap-3">
-        <h2 className="m-0 text-base font-semibold">Import or export Collection</h2>
+        <h2 className="m-0 text-base font-semibold">
+          Import or export {props.canvas ? "list" : "Collection"}
+        </h2>
         <SecondaryButton onClick={props.onClose}>Close</SecondaryButton>
       </div>
       <SecondaryButton

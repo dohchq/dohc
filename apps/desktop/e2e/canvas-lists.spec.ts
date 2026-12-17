@@ -75,7 +75,7 @@ async function reviewField(page: Page, name: string) {
   const fields = page.getByRole("dialog", { name: "Fields and names" });
   await expect(fields.getByLabel("Name", { exact: true })).toHaveValue(name);
   await button(fields, "Review change").click();
-  return page.getByRole("dialog", { name: "Review Collection change" });
+  return page.getByRole("dialog", { name: "Review list change" });
 }
 async function approveField(page: Page, name: string) {
   const review = await reviewField(page, name);
