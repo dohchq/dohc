@@ -515,10 +515,8 @@ export type BlockMenuState =
   | {
       open: true;
       pos: number;
-      x: number;
-      y: number;
-      maxHeight: number;
-      placement: FloatingMenuPlacement;
+      /** Where the handle was when the menu opened. The menu opens beside it. */
+      anchor: { left: number; top: number; bottom: number };
       current: BlockMenuTurnIntoId | null;
       /** The handle that opened the menu, where focus goes back. */
       trigger?: HTMLElement | null;
@@ -565,18 +563,10 @@ export function resolveBlockMenuState(
   doc?: ProseMirrorNode,
 ): BlockMenuState {
   const rect = trigger.getBoundingClientRect();
-  const position = resolveFloatingMenuPosition({
-    cursorRect: { left: rect.right + 6, top: rect.top, bottom: rect.bottom },
-    menuWidth: 240,
-    menuMaxHeight: FLOATING_MENU_MAX_HEIGHT,
-  });
   return {
     open: true,
     pos,
-    x: position.x,
-    y: position.y,
-    maxHeight: position.maxHeight,
-    placement: position.placement,
+    anchor: { left: rect.right + 6, top: rect.top, bottom: rect.bottom },
     current: blockMenuCurrent(doc, pos),
     trigger,
   };
@@ -832,6 +822,18 @@ export function BlockMenu({
 
   if (!state.open) return null;
 
+  // Placed again from where the handle is now, so the menu stays in the window.
+  const { anchor } = state;
+  const position = resolveFloatingMenuPosition({
+    cursorRect: {
+      left: anchor.left + shiftX,
+      top: anchor.top + shiftY,
+      bottom: anchor.bottom + shiftY,
+    },
+    menuWidth: 240,
+    menuMaxHeight: FLOATING_MENU_MAX_HEIGHT,
+  });
+
   const shortcut = shortcutHint("menu-delete", window.dohcDesktop?.platform);
   const labels = BLOCK_MENU_ENTRIES.map((entry) => entry.label);
   // Focus goes back to the handle first, as the Menu part does, and the
@@ -889,12 +891,12 @@ export function BlockMenu({
       aria-label="Block actions"
       aria-activedescendant={rowId(active)}
       tabIndex={-1}
-      data-placement={state.placement}
+      data-placement={position.placement}
       style={{
-        left: state.x + shiftX,
-        top: state.y + shiftY,
-        maxHeight: state.maxHeight,
-        ...menuEnterFrom(state.placement),
+        left: position.x,
+        top: position.y,
+        maxHeight: position.maxHeight,
+        ...menuEnterFrom(position.placement),
       }}
       onMouseDown={(event) => event.preventDefault()}
       onKeyDown={(event) => {
