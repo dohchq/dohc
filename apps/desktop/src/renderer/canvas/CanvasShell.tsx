@@ -109,6 +109,7 @@ import { CanvasPublish, IntakeDeliveryMonitor } from "./CanvasPublish";
 import {
   canvasFolder,
   createCanvas,
+  isKnownCard,
   loadHome,
   markerId,
   newCanvas,
@@ -116,6 +117,7 @@ import {
   resolveCards,
   OccupiedFolder,
   Layout,
+  workReferences,
   type CanvasRecord,
 } from "./canvasStore";
 import type { CanvasContext, Camera, Placement, Point, Source } from "./types";
@@ -665,10 +667,8 @@ function Desk({
     (r) => r.layout.id === id || running.some((v) => v.canvas === r.layout.id),
   );
   const references = Array.from(
-    new Set(visited.flatMap((r) => r.layout.cards.map((c) => c.reference))),
-  )
-    .filter((r) => r !== "room")
-    .sort();
+    new Set(workReferences(visited.flatMap((r) => r.layout.cards))),
+  ).sort();
   const lookup = useWorkspaceQuery(session, {
     key: references.join(","),
     load: () => resolveCards(workspaceId, references),
@@ -878,7 +878,11 @@ function Desk({
     knownCards.current.set(id, new Set(cards.map((card) => card.id)));
     const added = cards.filter(
       (c) =>
-        !placedHere.current.delete(c.id) && before && !before.has(c.id) && c.reference !== "room",
+        !placedHere.current.delete(c.id) &&
+        before &&
+        !before.has(c.id) &&
+        isKnownCard(c) &&
+        c.reference !== "room",
     );
     const last = added.at(-1);
     if (!last || !stage.current) return;
@@ -1579,8 +1583,9 @@ function Desk({
         const canvas = record.layout.id;
         const visible = canvas === id;
         const contextForCard = context(record);
-        const { cards } = record.layout;
-        const front = nextZ(cards);
+        // Cards from a newer dohc stay in the layout without a widget here.
+        const cards = record.layout.cards.filter(isKnownCard);
+        const front = nextZ(record.layout.cards);
         const placements = cards.map((c) => ({
           ...placement(c, sourceFor(c.reference)),
           z: visible && c.id === active ? front : c.z,
@@ -2041,6 +2046,7 @@ function Desk({
                   const card = current.layout.cards.find((c) => {
                     const s = sourceFor(c.reference);
                     return (
+                      isKnownCard(c) &&
                       s?.kind === "table" &&
                       s.datasetId === source.datasetId &&
                       s.tableId === source.tableId &&

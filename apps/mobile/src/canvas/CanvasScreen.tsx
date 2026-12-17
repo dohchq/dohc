@@ -27,7 +27,7 @@ import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useLatest } from "../useLatest";
 import { HoldScreen, NoWorkspace } from "../workspace/ListStates";
 import { useCanvasSession } from "./CanvasSession";
-import type { ConnectedCanvas } from "./connected";
+import { shownCards, type ConnectedCanvas } from "./connected";
 import { canvasRows, gap, selectedCanvas } from "./overview";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
@@ -162,12 +162,13 @@ function Overview() {
     if (selectedId) setSelection(selectedId);
   }, [selectedId]);
   const latest = useLatest(layout);
+  const cards = useMemo(() => (layout ? shownCards(layout) : []), [layout]);
   const input = useMemo(
     () =>
       visible && layout && workspaceId && instance !== null
-        ? { workspaceId, instance, cards: layout.cards }
+        ? { workspaceId, instance, cards }
         : null,
-    [visible, layout, workspaceId, instance],
+    [visible, layout, cards, workspaceId, instance],
   );
   const sources = useCanvasSources(input);
   // Subscribing opens a cold inventory. Recheck it on every return to the overview.
@@ -208,8 +209,8 @@ function Overview() {
       });
   };
   const rows = useMemo(
-    () => canvasRows(layout?.cards ?? [], width - 36 - insets.left - insets.right, fontScale),
-    [layout, width, insets.left, insets.right, fontScale],
+    () => canvasRows(cards, width - 36 - insets.left - insets.right, fontScale),
+    [cards, width, insets.left, insets.right, fontScale],
   );
   const colors = { backgroundColor: theme.raised, borderColor: theme.line };
   const more = entries.length > 1;
@@ -400,7 +401,7 @@ function Overview() {
               {layout ? (
                 <>
                   <Widget compact source={{ kind: "room" }} onPress={() => open()} />
-                  {layout.cards
+                  {cards
                     .filter((c) => c.reference !== "room")
                     .map((c) => (
                       <Widget

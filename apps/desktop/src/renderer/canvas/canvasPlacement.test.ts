@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { CollectionTableView } from "@dohc/workspace-contracts/canvas";
-import { Layout, newCanvas } from "./canvasStore";
+import { isKnownCard, Layout, newCanvas } from "./canvasStore";
 import {
   changeView,
   placeCards,
@@ -161,7 +161,7 @@ function shopWithTwoTables() {
     center,
     size,
   );
-  const [a, b] = layout.cards;
+  const [a, b] = layout.cards.filter(isKnownCard);
   // A keeps a saved search. B was added as a Board, then switched to Table.
   const searched = changeView(layout, a!.id, { kind: "table", search: "blue" });
   const switched = savedView({ ...tableView(b!.id, b!.view), kind: "table" });
@@ -267,4 +267,25 @@ it("marks a card whose source can't be opened as unavailable", () => {
     kind: "app",
     path: "orders",
   });
+});
+
+it("places around a newer card type without matching or replacing it", () => {
+  const browser = {
+    id: crypto.randomUUID(),
+    reference: "browser",
+    z: 4,
+    bounds: { x: 0, y: 0, width: 540, height: 560 },
+    browser: { url: "https://example.com" },
+  };
+  const layout = Layout.parse({ ...newCanvas("Shop"), cards: [browser] });
+  const app = { source: { kind: "app" as const, path: "orders" }, reference: "o".repeat(43) };
+  const at = { x: 0, y: 0 };
+  const { layout: placed, focus } = placeCards(layout, [app], center, size, at, "reference");
+  expect(placed.cards[0]).toBe(layout.cards[0]);
+  expect(layout.cards).toEqual([browser]);
+  expect(focus).toMatchObject({ reference: app.reference, z: 5 });
+  expect(focus!.bounds).not.toMatchObject(at);
+  const removed = removeCard(placed, focus!.id);
+  expect(removed.cards).toEqual([browser]);
+  expect(restoreCard(removed, focus!).cards).toEqual([browser, focus]);
 });

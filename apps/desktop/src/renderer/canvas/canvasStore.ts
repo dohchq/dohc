@@ -1,6 +1,14 @@
 import { z } from "zod";
-import { Layout, canvasFolder, marker, print, widgetSource } from "../../canvasLayout";
-export { Layout, canvasFolder, marker } from "../../canvasLayout";
+import {
+  Layout,
+  canvasFolder,
+  isKnownCard,
+  marker,
+  print,
+  widgetSource,
+  type Card,
+} from "../../canvasLayout";
+export { Layout, canvasFolder, isKnownCard, marker, workReferences } from "../../canvasLayout";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
 import { isCanvasFolder } from "../../canvasFolder";
 import { bridge } from "../bridge";
@@ -88,12 +96,15 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
   const [before, mine, theirs] = [
     index(Layout.parse(base)),
     index(Layout.parse(local)),
-    index(disk),
+    index(Layout.parse(disk)),
   ] as const;
   // Equivalent concurrent placements can differ only in generated identity.
   // Preserve the local widget and its mounted guest.
-  const placement = ({ reference, bounds, view, sticky }: Layout["cards"][number]) =>
-    JSON.stringify([reference, bounds, view ?? { kind: "table" }, sticky]);
+  // A newer card type is the same only when every field it saved matches.
+  const placement = (c: Card) =>
+    isKnownCard(c)
+      ? JSON.stringify([c.reference, c.bounds, c.view ?? { kind: "table" }, c.sticky])
+      : JSON.stringify({ ...c, id: undefined, z: undefined });
   const added = new Set([...mine.values()].filter((c) => !before.has(c.id)).map(placement));
   for (const c of theirs.values()) {
     if (!mine.has(c.id) && !before.has(c.id) && added.has(placement(c))) theirs.delete(c.id);

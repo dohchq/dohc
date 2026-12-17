@@ -1,6 +1,14 @@
 import type { WorkReferenceOpen } from "@dohc/workspace-contracts/links";
 import { Layout, type CollectionTableView } from "@dohc/workspace-contracts/canvas";
-export { Layout, canvasFolder, marker } from "@dohc/workspace-contracts/canvas";
+export {
+  Layout,
+  canvasFolder,
+  isKnownCard,
+  marker,
+  workReferences,
+  type Card,
+  type KnownCard,
+} from "@dohc/workspace-contracts/canvas";
 export const print = (layout: Layout) => JSON.stringify(Layout.parse(layout), null, 2) + "\n";
 export type CanvasView = Pick<CollectionTableView, "kind"> &
   Partial<Pick<CollectionTableView, "search" | "filters" | "sort">> & { field?: string };

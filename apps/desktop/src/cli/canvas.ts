@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
-import { type Layout, marker, print, widgetSource } from "../canvasLayout";
+import { isKnownCard, type Layout, marker, print, widgetSource } from "../canvasLayout";
 import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { placeCards, widgetSize } from "../canvasPlacement";
 import { awaitingTitle, readRoomLayout } from "../workspaces/roomLayout";
@@ -174,8 +174,10 @@ export async function roomCanvas(
   return withRoomLayout<CanvasResult>(context, options, async (layout, folder, check) => {
     const { title, cards } = layout;
     if (!reference) {
-      const widgets = cards.flatMap(({ id, bounds, reference }) =>
-        reference === "room" ? [] : [{ id, bounds, reference }],
+      const widgets = cards.flatMap((c) =>
+        isKnownCard(c) && c.reference !== "room"
+          ? [{ id: c.id, bounds: c.bounds, reference: c.reference }]
+          : [],
       );
       // lstat leaves a symlinked Sketch out and reads nothing from it.
       const drawing = inkPath(folder);

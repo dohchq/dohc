@@ -27,14 +27,7 @@ export const CollectionTableView = z.strictObject({
 export type CollectionTableView = z.infer<typeof CollectionTableView>;
 
 const coordinate = z.number().min(-1_000_000).max(1_000_000);
-const placement = z.strictObject({
-  sticky: z.literal(true).optional(),
-  view: z
-    .strictObject({ ...view, field: fieldId.optional() })
-    .partial({ search: true, filters: true, sort: true })
-    .optional(),
-  id: z.uuid(),
-  reference: z.union([z.literal("room"), WorkReference]),
+const placed = {
   z: z.int().nonnegative(),
   bounds: z.strictObject({
     x: coordinate,
@@ -42,7 +35,38 @@ const placement = z.strictObject({
     width: z.number().min(240).max(8000),
     height: z.number().min(160).max(8000),
   }),
+};
+export const KnownCard = z.strictObject({
+  sticky: z.literal(true).optional(),
+  view: z
+    .strictObject({ ...view, field: fieldId.optional() })
+    .partial({ search: true, filters: true, sort: true })
+    .optional(),
+  id: z.uuid(),
+  reference: z.union([z.literal("room"), WorkReference]),
+  ...placed,
 });
+export const isKnownReference = (reference: string) =>
+  reference === "room" || WorkReference.safeParse(reference).success;
+// A card type from a newer dohc. Keep every field it saved and show no widget for it.
+const opaque = z.looseObject({
+  id: z.uuid(),
+  reference: z
+    .string()
+    .min(1)
+    .max(128)
+    .refine((reference) => !isKnownReference(reference)),
+  ...placed,
+});
+const placement = z.union([KnownCard, opaque]);
+export type KnownCard = z.infer<typeof KnownCard>;
+export type Card = z.infer<typeof placement>;
+export const isKnownCard = (card: Card): card is KnownCard => isKnownReference(card.reference);
+/** The work references a canvas's widgets show. The Room and newer card types have none. */
+export const workReferences = (cards: readonly Card[]) =>
+  cards.flatMap((card) =>
+    WorkReference.safeParse(card.reference).success ? [card.reference] : [],
+  );
 
 export const Layout = z.strictObject({
   version: z.literal(1),
