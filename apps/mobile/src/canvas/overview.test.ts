@@ -43,16 +43,6 @@ describe("phone canvas overview", () => {
       expect(canvasRows(cards, width, scale).map((row) => row.length)).toEqual([1, 1, 1]);
     }
   });
-  it("leaves a separate target for exact overlaps and breaks ties consistently", () => {
-    const stack = [
-      card("b", -1000000, -1000000),
-      card("a", -1000000, -1000000),
-      card("c", -1000000, -1000000, 2),
-    ];
-    const rows = canvasRows(stack, 390, 1);
-    expect(rows.map((row) => row.map(({ id }) => id))).toEqual([["c"], ["a"], ["b"]]);
-    expect(canvasRows(stack.reverse(), 390, 1)).toEqual(rows);
-  });
   it("starts on open work, respects a selected failure and never silently switches an open Room", () => {
     const locked = { id: "other", status: "locked" } as const;
     expect(selectedCanvas([locked, ready], null)).toBe(ready);

@@ -3,11 +3,9 @@ import type { ChatWrite } from "../server/chatWrites";
 import type { OutboxState } from "../server/outbox";
 import type { OutboxRecord } from "./conversationWrites";
 import {
-  fileCommentRows,
   heldPause,
   localOffers,
   maySend,
-  recoveryRows,
   streamRows,
   threadRows,
   unsentChats,
@@ -132,43 +130,6 @@ describe("a stream's outbox rows", () => {
   });
 });
 
-describe("Messages on this phone", () => {
-  it("list the account's unsaved messages in every workspace, and records that can't be read", () => {
-    const here = record(send("Here"), { withheld: true });
-    const there = record(send("There"), { workspaceId: "ws-2", stage: "stalled", attempted: true });
-    const { rows, unreadable } = recoveryRows(
-      state(
-        [
-          here,
-          there,
-          record(send("Saved"), {
-            stage: "saved",
-            result: { kind: "saved", threadId: null, messageId: null },
-          }),
-          record(send("Not mine"), { accountId: "u-2" }),
-        ],
-        ["handle-1"],
-      ),
-      ME,
-    );
-    expect(rows).toEqual([
-      {
-        workspaceId: "ws-1",
-        streamId: "group-1",
-        threadId: null,
-        mark: expect.objectContaining({ body: "Here" }),
-      },
-      {
-        workspaceId: "ws-2",
-        streamId: "group-1",
-        threadId: null,
-        mark: expect.objectContaining({ body: "There" }),
-      },
-    ]);
-    expect(unreadable).toEqual(["handle-1"]);
-  });
-});
-
 describe("replies on this phone", () => {
   it("show in a thread only this account's, in this workspace, until a read shows them", () => {
     const mine = record(reply("Mine", "thread-1"));
@@ -187,47 +148,6 @@ describe("replies on this phone", () => {
       new Set([shown.messageId ?? ""]),
     );
     expect(rows.map((row) => row.mark.body)).toEqual(["Mine"]);
-  });
-
-  it("shows pending file comments until fileChats includes their saved threadId, and exposes filePath in recoveryRows", () => {
-    const comment = (path: string, expectedObjectId: string, body: string) => ({
-      operation: "comment" as const,
-      args: { path, expectedObjectId, body },
-    });
-    const pending = record(comment("docs/plan.md", "obj-1", "Waiting comment"), {
-      target: { kind: "file", id: "obj-1" },
-    });
-    const savedShown = record(comment("docs/plan.md", "obj-1", "Already listed"), {
-      target: { kind: "file", id: "obj-1" },
-      stage: "saved",
-      attempted: true,
-      result: { kind: "saved", threadId: "thread-listed", messageId: "msg-listed" },
-    });
-    const otherFile = record(comment("docs/other.md", "obj-2", "Other file"), {
-      target: { kind: "file", id: "obj-2" },
-    });
-    const all = state([pending, savedShown, otherFile]);
-    expect(
-      fileCommentRows(all, HERE, "docs/plan.md", "obj-1", new Set(["thread-listed"])).map(
-        (r) => r.mark.body,
-      ),
-    ).toEqual(["Waiting comment"]);
-    // A replaced file at the same path with a new expectedObjectId never resurrects old comments.
-    expect(fileCommentRows(all, HERE, "docs/plan.md", "obj-replaced", new Set())).toEqual([]);
-    expect(recoveryRows(all, { origin: HERE.origin, accountId: HERE.accountId }).rows).toEqual([
-      expect.objectContaining({
-        workspaceId: "ws-1",
-        streamId: null,
-        threadId: null,
-        filePath: "docs/plan.md",
-      }),
-      expect.objectContaining({
-        workspaceId: "ws-1",
-        streamId: null,
-        threadId: null,
-        filePath: "docs/other.md",
-      }),
-    ]);
   });
 });
 

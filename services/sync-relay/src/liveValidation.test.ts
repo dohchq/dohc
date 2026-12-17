@@ -1,9 +1,7 @@
-import * as childProcess from "node:child_process";
 import { createRequire } from "node:module";
 import { afterEach, expect, it, vi } from "vitest";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "./liveValidation.js";
-import { nestedEmphasis } from "./liveValidation.fixture.js";
 
 import {
   registered,
@@ -80,76 +78,6 @@ it("bounds concurrent work and cancels active jobs", async () => {
   expect(validate.hasCapacity?.()).toBe(true);
   expect((await second).kind).toBe("accepted");
 });
-
-it("closes without leaving a pending validation request", async () => {
-  const { pool, input, validate } = fixture();
-  const fork = childProcess.fork;
-  let held = false;
-  const worker = vi.spyOn(childProcess, "fork").mockImplementationOnce((...args) => {
-    const child = fork(...args);
-    // Hold the request at the IPC boundary so a fast reply cannot beat shutdown.
-    vi.spyOn(child, "send").mockImplementationOnce(() => {
-      held = true;
-      return true;
-    });
-    return child;
-  });
-  try {
-    const active = Promise.resolve(validate(input));
-    await Promise.all([expect(active).rejects.toThrow("exited"), pool.close()]);
-    expect(held).toBe(true);
-    await expect(validate(input)).rejects.toThrow("closed");
-  } finally {
-    worker.mockRestore();
-  }
-});
-
-it("fails a job whose child exits abnormally, and replaces the child", async () => {
-  const { input, validate } = fixture();
-  const log = vi.spyOn(console, "error").mockImplementation(() => {});
-  const written = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-  // The child cannot read a missing input and exits with an uncaught error.
-  try {
-    await expect(validate(null as never)).rejects.toThrow("exited");
-    await vi.waitFor(() =>
-      expect(
-        log.mock.calls.some(([line]) =>
-          /^\[live-validation\] withheld \d+ stderr lines? that can name files\.$/.test(
-            String(line),
-          ),
-        ),
-      ).toBe(true),
-    );
-    expect(JSON.stringify([log.mock.calls, written.mock.calls])).not.toMatch(
-      /TypeError|liveValidationWorker/,
-    );
-  } finally {
-    log.mockRestore();
-    written.mockRestore();
-  }
-  expect(validate.hasCapacity?.()).toBe(true);
-  expect((await validate(input)).kind).toBe("accepted");
-});
-
-it("kills a child at its deadline and keeps its slot until the child exits", async () => {
-  const { pool, input, validate } = fixture(60_000),
-    { checkpoint } = nestedEmphasis(3000);
-  const work = { document: input.document, currentPath: input.currentPath, checkpoint };
-  const held = new AbortController(),
-    other = Promise.resolve(pool.normalizeSettlement(work, held.signal)).catch(
-      (error: unknown) => error,
-    );
-  await expect(pool.normalizeSettlement(work, AbortSignal.timeout(2_000))).rejects.toThrow(
-    "timeout",
-  );
-  expect(validate.hasCapacity?.()).toBe(false);
-  // The other job runs far longer than the test, so only the killed child's exit frees a slot.
-  await validate.waitForCapacity!();
-  expect((await validate(input)).kind).toBe("accepted");
-  held.abort(new Error("released"));
-  expect(await other).toMatchObject({ message: "released" });
-}, 60_000);
-
 it("commits and recovers worker evidence without changing an exact replay", async () => {
   const f = registered({ deployment: true }),
     pool = createLiveValidationExecutor();

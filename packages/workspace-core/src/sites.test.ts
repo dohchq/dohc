@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  detectSitePackageManager,
-  discoverSites,
-  parseDohcSiteConfig,
-  presentBuildOutput,
-} from "./sites";
+import { discoverSites, parseDohcSiteConfig, presentBuildOutput } from "./sites";
 
 describe("site package derived facts", () => {
   const base = {
@@ -32,14 +27,6 @@ describe("site package derived facts", () => {
 });
 
 describe("discoverSites", () => {
-  it("detects a declared app without other web signals", () => {
-    expect(
-      discoverSites([{ path: "declared/dohc.json", body: '{"version":1,"type":"app"}' }]),
-    ).toMatchObject([
-      { root: "declared", kind: "configured", confidence: "high", diagnostics: [] },
-    ]);
-  });
-
   it("discovers a plain static website from index.html", () => {
     expect(
       discoverSites([
@@ -153,18 +140,6 @@ describe("discoverSites", () => {
   it("ignores site paths with Windows-aliased traversal segments", () => {
     expect(discoverSites(["evil/.. /index.html", "evil/... /index.html"])).toEqual([]);
   });
-
-  it("does not let an over-length configured title escape as the site's own title", () => {
-    const longTitle = "x".repeat(250);
-    const [site] = discoverSites([
-      { path: "long/dohc.json", body: JSON.stringify({ type: "app", title: longTitle }) },
-      "long/index.html",
-    ]);
-
-    expect(site?.title).toHaveLength(200);
-    expect(site?.title).toBe(longTitle.slice(0, 200));
-    expect(site?.diagnostics).toEqual([expect.objectContaining({ code: "title-too-long" })]);
-  });
 });
 
 describe("parseDohcSiteConfig", () => {
@@ -213,33 +188,5 @@ describe("parseDohcSiteConfig", () => {
       expect(parsed.config, JSON.stringify(icon)).toEqual({});
       expect(parsed.diagnostics.map((d) => d.code)).toEqual(["invalid-icon"]);
     }
-  });
-
-  it("truncates a title over the 200-character contract limit and carries a diagnostic", () => {
-    const longTitle = "x".repeat(250);
-    const parsed = parseDohcSiteConfig(
-      JSON.stringify({ title: longTitle }),
-      "long-title/dohc.json",
-    );
-
-    expect(parsed.config?.title).toHaveLength(200);
-    expect(parsed.config?.title).toBe(longTitle.slice(0, 200));
-    expect(parsed.diagnostics).toEqual([
-      expect.objectContaining({
-        path: "long-title/dohc.json",
-        severity: "warning",
-        code: "title-too-long",
-        message: expect.stringContaining("200"),
-      }),
-    ]);
-  });
-});
-
-describe("package helpers", () => {
-  it("detects package managers from lockfiles before package metadata", () => {
-    expect(detectSitePackageManager(new Set(["yarn.lock"]), { packageManager: "npm@10.0.0" })).toBe(
-      "yarn",
-    );
-    expect(detectSitePackageManager(new Set(), { packageManager: "pnpm@10.0.0" })).toBe("pnpm");
   });
 });

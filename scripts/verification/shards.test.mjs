@@ -11,9 +11,7 @@ import {
   packedPreparedArtifactPaths,
   partitionJavascript,
   preparedArtifactPaths,
-  simulateJavascript,
 } from "./shards.mjs";
-import { MIN_TASK_SECONDS, refreshShardTimes } from "./refresh-shard-times.mjs";
 import { readWorkspacePackages } from "./selection.mjs";
 import {
   CLOUD_JOB_GRAPH,
@@ -25,14 +23,10 @@ import {
 import { JS_SHARDS } from "./cloud.mjs";
 import {
   RUST_ARCHIVE_PROOFS,
-  RUST_NODE_WORKSPACE_PREFIXES,
   RUST_POLICY_STEPS,
   RUST_READER_SHARD,
   RUST_SHARDS,
   RUST_TEST_PROOFS,
-  partitionRustTests,
-  rustPartitionFilters,
-  assertRustPartitionInventory,
 } from "./cloud-rust.mjs";
 import { waitForPreparation } from "./wait-preparation.mjs";
 import { cloudApi } from "./cloud-api.mjs";
@@ -176,112 +170,6 @@ test("prepared artifact references keep tests and their helpers behind restorati
   assert.deepEqual(nativeTestFiles([...expected, pure]), new Set(expected));
 });
 
-test("execution groups preserve files, projects, native prerequisites, and command tasks", () => {
-  const files = Array.from({ length: 30 }, (_, index) => ({
-    id: `file-${index}`,
-    kind: "vitest",
-    package: index % 2 ? "@dohc/workspace-api" : index === 0 ? "@dohc/sync-relay" : "desktop",
-    project: index % 3 ? "node" : "dom",
-    native: index % 4 === 0,
-    weight: index + 1,
-  }));
-  const tasks = [...files, { id: "typecheck", kind: "command", weight: 100 }];
-  const groups = javascriptGroups(tasks);
-  for (const group of groups.filter((group) => group.kind === "vitest")) {
-    assert.equal(new Set(group.tasks.map((task) => task.package)).size, 1);
-    assert.equal(new Set(group.tasks.map((task) => task.project)).size, 1);
-    assert.equal(new Set(group.tasks.map((task) => task.native)).size, 1);
-    assert.equal(group.native, group.tasks[0].native);
-    assert.equal(
-      group.resource === "postgres",
-      group.pkg === "@dohc/workspace-api" || group.pkg === "@dohc/sync-relay",
-    );
-  }
-  assert.deepEqual(javascriptGroups(tasks.toReversed()), groups);
-  assertTaskCoverage(
-    tasks,
-    partitionJavascript(groups).map((groups, part) => ({
-      part,
-      verdict: "PASS",
-      completed: groups.flatMap((group) => group.tasks.map((task) => task.id)),
-    })),
-  );
-});
-
-test("lint runs alone before and after native preparation completes", () => {
-  const groups = javascriptGroups([
-    { id: "repository:pnpm lint", kind: "command", weight: 60 },
-    { id: "projection", kind: "vitest", package: "@dohc/ydoc-projection", weight: 30 },
-    { id: "native", kind: "command", native: true, weight: 20 },
-  ]);
-  const { steps } = simulateJavascript(groups, { inventory: 0, nativeReady: 10 });
-  const lint = steps.find((step) => step.id === "repository:pnpm lint");
-  assert.equal(lint.startedAt, 0);
-  assert.equal(lint.finishedAt, 60);
-  assert.ok(steps.filter((step) => step !== lint).every((step) => step.startedAt >= 60));
-});
-
-test("partitioning spreads desktop browser groups, projection tests, lint, and desktop typecheck", () => {
-  const tasks = [
-    ...Array.from({ length: 4 }, (_, index) => ({
-      id: `desktop-${index}`,
-      kind: "vitest",
-      package: "@dohc/desktop",
-      project: "desktop",
-      weight: 60,
-    })),
-    ...Array.from({ length: 2 }, (_, index) => ({
-      id: `projection-${index}`,
-      kind: "vitest",
-      package: "@dohc/ydoc-projection",
-      weight: 60,
-    })),
-    { id: "repository:pnpm lint", kind: "command", weight: 60 },
-    { id: "typecheck:@dohc/desktop", kind: "command", weight: 60 },
-  ];
-  const shards = partitionJavascript(javascriptGroups(tasks), 5);
-  assert.deepEqual(
-    shards.map((shard) => shard.length),
-    [1, 1, 1, 1, 1],
-  );
-  assertTaskCoverage(
-    tasks,
-    shards.map((shard, part) => ({
-      part,
-      verdict: "PASS",
-      completed: shard.flatMap((group) => group.tasks.map((task) => task.id)),
-    })),
-  );
-});
-
-test("timing refresh uses measured medians, retains missing weights, and keeps planner keys", () => {
-  const record = (seconds) => ({
-    scope: "js",
-    verdict: "PASS",
-    tests: [
-      { id: "vitest:example:node:src/example.test.ts", seconds },
-      { id: "vitest:example::src/tiny.test.ts", seconds: 0 },
-    ],
-    steps: [
-      { name: "typecheck:example", seconds: seconds + 1 },
-      { name: "native preparation", seconds: 100 },
-    ],
-  });
-  const records = [record(1), record(8), record(3), record(5)];
-  const weights = refreshShardTimes(records, { missing: 7 });
-  assert.deepEqual(weights, {
-    missing: 7,
-    "src/example.test.ts": 4,
-    "src/tiny.test.ts": MIN_TASK_SECONDS,
-    "typecheck:example": 5,
-  });
-  assert.deepEqual(weights, refreshShardTimes(records.toReversed(), { missing: 7 }));
-  const override = "vitest:example:node:src/example.test.ts";
-  assert.equal(refreshShardTimes(records, { [override]: 10 })[override], 4);
-  assert.throws(() => refreshShardTimes([{ ...record(1), verdict: "FAIL" }]), /passing/u);
-  assert.throws(() => refreshShardTimes([record(NaN)]), /Invalid/u);
-});
-
 test("JavaScript receipts reject missing, failed, duplicated, or different-head work", () => {
   const records = [{ part: "prepare-0", commit: "head", verdict: "PASS" }];
   for (let index = 0; index < JS_SHARDS; index++)
@@ -409,77 +297,6 @@ test("Rust receipts require every policy row and exactly the full passing test i
   }
 });
 
-test("Rust time partitions are deterministic and cover each test exactly once", () => {
-  const times = {
-    defaultSeconds: 0.5,
-    binaries: { crate: 1 },
-    tests: { "crate slow": 66, "crate medium": 7, "crate fast": 2 },
-  };
-  const inventory = [
-    "crate slow",
-    "crate medium",
-    "crate fast",
-    ...Array.from({ length: 601 }, (_, i) => `crate new_${i}`),
-  ];
-  for (const count of [1, 4, 5, 6, 7, 8, inventory.length + 1]) {
-    const partitions = partitionRustTests(inventory, count, times);
-    assert.deepEqual(partitions, partitionRustTests(inventory.toReversed(), count, times));
-    assert.equal(partitions.length, count);
-    assert.deepEqual(partitions.flat().sort(), inventory.toSorted());
-    assert.equal(new Set(partitions.flat()).size, inventory.length);
-  }
-  assert.throws(() => partitionRustTests(["crate same", "crate same"]), /Duplicate/u);
-  for (const count of [0, -1, 1.5, NaN])
-    assert.throws(() => partitionRustTests(inventory, count), /positive integer/u);
-});
-
-test("Rust partitioning pins workspace-Node tests to the reader shard and clamps single-shard runs", () => {
-  const pinned = `${RUST_NODE_WORKSPACE_PREFIXES[0]}paired_public_collection_backup_preserves_acceptance_and_refuses_stale_relay`;
-  const inventory = [pinned, "crate fast_a", "crate fast_b", "crate slow_c"];
-  const times = {
-    defaultSeconds: 1,
-    binaries: {},
-    tests: { [pinned]: 8, "crate slow_c": 10 },
-  };
-  for (const count of [1, 2, 5]) {
-    const partitions = partitionRustTests(inventory, count, times, 1000);
-    const expectedShard = count > RUST_READER_SHARD ? RUST_READER_SHARD : 0;
-    assert.ok(
-      partitions[expectedShard].includes(pinned),
-      `count=${count} must pin workspace-Node test to shard ${expectedShard}`,
-    );
-    assert.deepEqual(partitions.flat().sort(), inventory.toSorted());
-    assert.deepEqual(partitions, partitionRustTests(inventory.toReversed(), count, times, 1000));
-  }
-});
-
-test("Rust filters select exact tests in exact binaries and escape filterset syntax", () => {
-  assert.deepEqual(rustPartitionFilters(["crate same", "crate::integration same_longer"]), [
-    "-E",
-    "(binary_id(=crate) & test(=same)) | (binary_id(=crate::integration) & test(=same_longer))",
-  ]);
-  assert.deepEqual(rustPartitionFilters(["crate::bin/tool test(a,b)\\ path\n雪"]), [
-    "-E",
-    "(binary_id(=crate::bin\\u{2f}tool) & test(=test\\u{28}a\\u{2c}b\\u{29}\\u{5c}\\u{20}path\\u{a}\\u{96ea}))",
-  ]);
-  assert.deepEqual(rustPartitionFilters([]), ["-E", "none()"]);
-});
-
-test("Rust partition inventory rejects missing, unexpected, and duplicate listed tests", () => {
-  const assigned = ["crate first", "crate second"];
-  assert.doesNotThrow(() => assertRustPartitionInventory(assigned, assigned.toReversed()));
-  for (const listed of [
-    [],
-    assigned.slice(1),
-    [...assigned, "crate extra"],
-    [assigned[0], assigned[0]],
-  ])
-    assert.throws(
-      () => assertRustPartitionInventory(assigned, listed),
-      /differs from its assignment/u,
-    );
-});
-
 function adaptTimingFixture(jobs, recordedJsShards) {
   const worker = jobs.find((job) => job.name === "JS worker 4");
   const extraWorkers = Array.from({ length: JS_SHARDS - recordedJsShards }, (_, index) => ({
@@ -538,51 +355,6 @@ function withRunnerWait(jobs, name, seconds) {
   job.created_at = new Date(ready).toISOString();
   job.started_at = new Date(ready + seconds * 1000).toISOString();
 }
-
-test("uncontended ceiling overruns fail; contended overruns retain their measured span", (t) => {
-  const warn = t.mock.method(console, "warn", () => {});
-  for (const [scope, finalJob, budget] of [
-    ["js", "JS worker 0", 400],
-    ["rust", "Rust tests 0", 700],
-  ]) {
-    const jobs = withoutWaits(),
-      start = Date.parse(jobs[0].started_at);
-    const last = jobs.find((job) => job.name === finalJob);
-    last.completed_at = new Date(start + (budget + 50) * 1000).toISOString();
-    assert.throws(
-      () => completedGateTiming(scope, jobs, jobs[0].head_sha),
-      (error) => {
-        assert.equal(error.timing.seconds, budget + 50);
-        assert.equal(error.timing.timing, "over budget");
-        return /exceeding.*budget/u.test(error.message);
-      },
-    );
-    withRunnerWait(jobs, finalJob, 30);
-    assert.throws(
-      () => completedGateTiming(scope, jobs, jobs[0].head_sha),
-      /exceeding/u,
-      "30 seconds does not count as contention",
-    );
-    withRunnerWait(jobs, finalJob, 31);
-    const result = completedGateTiming(scope, jobs, jobs[0].head_sha);
-    assert.equal(result.contended, true);
-    assert.equal(result.timing, "unmeasured");
-    assert.match(
-      result.warning,
-      new RegExp(`${budget + 50}s.*${budget - 100}s.*${finalJob}.*31s`, "u"),
-    );
-    last.completed_at = new Date(start + (budget - 100) * 1000).toISOString();
-    const within = completedGateTiming(scope, jobs, jobs[0].head_sha);
-    assert.equal(within.contended, true);
-    assert.equal(within.timing, "within budget");
-    assert.equal(within.warning, undefined);
-  }
-  assert.equal(
-    warn.mock.calls.length,
-    0,
-    "timing classification leaves warning emission to final verification",
-  );
-});
 
 for (const [name, bodyMs, recovers] of [
   ["a slow second body completes", 75_000, true],

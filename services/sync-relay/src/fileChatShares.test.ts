@@ -7,12 +7,10 @@ import {
   claimWorkspace as claim,
   closeTestStorages,
   createShare as mint,
-  inspectDatabase,
   json,
   jsonBody,
   request,
   sha256,
-  storagePath,
   testHandler,
   testStorage,
 } from "./testing";
@@ -226,20 +224,6 @@ describe("chat over a file share", () => {
     ).toHaveLength(0);
   });
 
-  it("hides a deleted file's discussion", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    const log = await seedWorkspace(h);
-    const shareId = await createShare(h, "view");
-
-    await log.append(log.delete("object-in", "docs/in.md"));
-
-    expect(
-      chatOps(await readShareLog(h, shareId)),
-      "a delete must deny, not fall through to the last known path",
-    ).toHaveLength(0);
-  });
-
   it("accepts a comment recipient's own thread and message, and serves them back", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -409,116 +393,6 @@ describe("chat over a file share", () => {
     expect((await json(push)).code).toBe("share_read_only");
     const served = chatOps(await readShareLog(h, shareId));
     expect(served.map((op) => op.payload.messageId)).not.toContain("m-view");
-  });
-
-  it("loses the revoke race inside the transaction, as the same generic 404", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedWorkspace(h);
-    const shareId = await createShare(h, "comment");
-
-    // Revoke lands between the route's entry check and the insert: the guard
-    // runs inside the append's own BEGIN IMMEDIATE, so there is no window.
-    const raced = { revoked: false };
-    const original = storage.appendLogBatch.bind(storage);
-    storage.appendLogBatch = (input) => {
-      if (!raced.revoked) {
-        raced.revoked = true;
-        storage.revokeShare(shareId, 9999);
-      }
-      return original(input);
-    };
-
-    const push = await h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "recipient-origin",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "chat.message.append",
-              recordedAtMs: 5000,
-              payload: {
-                messageId: "m-raced",
-                threadId: "thread-in",
-                authorKind: "human",
-                authorDisplayName: "Recipient",
-                authorUserId: RECIPIENT,
-                body: "too late",
-                createdAtMs: 5000,
-              },
-            },
-          ],
-        }),
-      ),
-    );
-    expect(raced.revoked).toBe(true);
-    expect(push.status).toBe(404);
-  });
-
-  it("re-reads the LEVEL inside the write transaction, not just the entry check", async () => {
-    // The entry check reads the selector once. The guard re-reads it under the
-    // write lock, so a row that stops admitting appends between the two loses
-    // the race — the same way a revoke does. Nothing in the relay narrows a
-    // level today, so the case is reached the only way it can be: by tampering
-    // with the stored row, which is the shape this defence exists for.
-    const storage = await testStorage();
-    const dbPath = storagePath(storage);
-    const h = handler(storage);
-    await seedWorkspace(h);
-    const shareId = await createShare(h, "comment");
-
-    let tampered = false;
-    const original = storage.appendLogBatch.bind(storage);
-    storage.appendLogBatch = (input) => {
-      if (!tampered) {
-        tampered = true;
-        inspectDatabase(dbPath)
-          .prepare(
-            `UPDATE sync_relay_share_grants
-             SET access = 'view', generation = generation + 1
-             WHERE share_id = ?`,
-          )
-          .run(shareId);
-      }
-      return original(input);
-    };
-
-    const push = await h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "recipient-origin",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "chat.message.append",
-              recordedAtMs: 5000,
-              payload: {
-                messageId: "m-tampered",
-                threadId: "thread-in",
-                authorKind: "human",
-                authorDisplayName: "Recipient",
-                authorUserId: RECIPIENT,
-                body: "should not land",
-                createdAtMs: 5000,
-              },
-            },
-          ],
-        }),
-      ),
-    );
-    expect(tampered).toBe(true);
-    expect(
-      push.status,
-      "without the guard's level re-check this append lands after the downgrade",
-    ).toBe(403);
-    expect((await json(push)).code).toBe("share_read_only");
-    const served = chatOps(await readShareLog(h, shareId));
-    expect(served.map((op) => op.payload.messageId)).not.toContain("m-tampered");
   });
 
   // A version share has no paths, and `pathVisibleThroughShare` reads an

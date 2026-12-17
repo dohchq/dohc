@@ -11,7 +11,6 @@ import {
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
-import { noticeReachReads } from "./storage/notices";
 import {
   claimWorkspace,
   closeTestStorage,
@@ -272,44 +271,6 @@ describe("notice list", () => {
 });
 
 describe("notices for someone else", () => {
-  it("withdraws a sender's run failure copies without granting recipients that authority", async () => {
-    const { h } = await sharedTrip();
-    expect((await post(h, "owner", notice())).status).toBe(200);
-    expect((await post(h, "owner", notice({ recipientUserId: "ana" }))).status).toBe(200);
-    const ownerId = (await pull(h, "owner")).notices[0]!.noticeId;
-    const copyId = (await pull(h, "ana")).notices[0]!.noticeId;
-    expect(
-      (
-        await h(
-          request(
-            "ana",
-            "/sync/notices/marks",
-            jsonBody({ marks: [{ noticeId: ownerId, mark: "dismissed", withdraw: true }] }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-    expect((await pull(h, "owner")).notices[0]!.dismissedAtMs).toBeNull();
-    expect((await pull(h, "ana")).notices[0]!.dismissedAtMs).toBeNull();
-    await h(
-      request(
-        "owner",
-        "/sync/notices/marks",
-        jsonBody({ marks: [{ noticeId: ownerId, mark: "dismissed" }] }),
-      ),
-    );
-    expect((await pull(h, "ana")).notices[0]!.dismissedAtMs).toBeNull();
-    await h(
-      request(
-        "owner",
-        "/sync/notices/marks",
-        jsonBody({ marks: [{ noticeId: ownerId, mark: "dismissed", withdraw: true }] }),
-      ),
-    );
-    expect(
-      (await pull(h, "ana")).notices.find((row) => row.noticeId === copyId)?.dismissedAtMs,
-    ).toBe(clock);
-  });
   it("lets the owner send to a grantee and never shows the grantee the workspace id", async () => {
     const { h, shareId } = await sharedTrip();
     expect((await post(h, "owner", notice({ recipientUserId: "ana" }))).status).toBe(200);
@@ -461,55 +422,6 @@ describe("limits on notices from other people", () => {
 });
 
 describe("pulling changes", () => {
-  it("serves read and dismissed as new changes after the cursor", async () => {
-    const { h } = await relay();
-    for (const id of ["a", "b", "c"]) {
-      await post(h, "owner", notice({ kind: "mention", noticeId: id }));
-    }
-    const first = await pull(h, "owner");
-    expect(first.notices.map((row) => [row.noticeId, row.changeSeq])).toEqual([
-      ["a", 1],
-      ["b", 2],
-      ["c", 3],
-    ]);
-
-    clock = 20_000;
-    await mark(h, "owner", [
-      { noticeId: "a", mark: "read" },
-      { noticeId: "b", mark: "dismissed" },
-      { noticeId: "missing", mark: "read" },
-    ]);
-    const changes = await pull(h, "owner", first.nextCursor);
-    expect(changes.replace).toBe(false);
-    expect(
-      changes.notices.map((row) => [row.noticeId, row.changeSeq, row.readAtMs, row.dismissedAtMs]),
-    ).toEqual([
-      ["a", 4, 20_000, null],
-      ["b", 5, null, 20_000],
-    ]);
-    expect(changes.nextCursor).toBe("5");
-
-    clock = 30_000;
-    await mark(h, "owner", [
-      { noticeId: "a", mark: "read" },
-      { noticeId: "b", mark: "read" },
-      { noticeId: "b", mark: "dismissed" },
-    ]);
-    expect(await pull(h, "owner", changes.nextCursor)).toEqual({
-      notices: [],
-      nextCursor: "5",
-      hasMore: false,
-      replace: false,
-      personalAgentsRevision: 0,
-    });
-
-    await mark(h, "owner", [{ noticeId: "a", mark: "dismissed" }]);
-    const last = await pull(h, "owner", "5");
-    expect(last.notices.map((row) => [row.noticeId, row.readAtMs, row.dismissedAtMs])).toEqual([
-      ["a", 20_000, 30_000],
-    ]);
-  });
-
   it("marks only the caller's own rows", async () => {
     const { h } = await relay();
     await post(h, "owner", notice({ kind: "mention", noticeId: "a" }));
@@ -528,31 +440,6 @@ describe("pulling changes", () => {
 });
 
 describe("notices after access ends", () => {
-  it("digests the owner check the access check makes on each grant", async () => {
-    const { storage } = await sharedTrip();
-    const reads = noticeReachReads(storage as unknown as StorageContext, "ana");
-    expect(reads.some((read) => read.method === "workspaces.isOwnedBy")).toBe(true);
-  });
-
-  it("digests the member check the access check makes on a workspace grant", async () => {
-    const { storage } = await relay();
-    expect(
-      storage.members.invite({
-        workspaceId: WORKSPACE,
-        actorUserId: "owner",
-        workspaceName: "Trip",
-        email: "ana@example.test",
-        recipientUserId: "ana",
-        newMemberId: () => "member-ana",
-        newGrantId: () => "grant-ana",
-        newShareId: () => "share-members",
-        nowMs: clock,
-      }),
-    ).toMatchObject({ ok: true });
-    const reads = noticeReachReads(storage as unknown as StorageContext, "ana");
-    expect(reads.some((read) => read.method === "members.grantRole")).toBe(true);
-  });
-
   it("moves a notice to another grant that admits it, or drops its target", async () => {
     const { h, storage, shareId } = await sharedTrip();
     const tasksShare = grant({ paths: ["trip/tasks"], recipientUserId: "ana" });

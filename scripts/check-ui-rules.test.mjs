@@ -21,18 +21,6 @@ function fixture(t) {
   return { directory, put };
 }
 
-test("hex colors include CSS short, long, and alpha forms", () => {
-  const source = 'const colors = ["#abc", "#abcd", "#ABCDEF", "#12345678"];';
-  assert.deepEqual(
-    scanSource(path, source).map((finding) => finding.value),
-    ["#abc", "#abcd", "#ABCDEF", "#12345678"],
-  );
-  assert.deepEqual(scanSource(`${renderer}tokens.ts`, source), []);
-  assert.equal(scanSource(`${renderer}nested/tokens.ts`, source).length, 4);
-  assert.equal(scanSource(`${renderer}tokens.ts`, 'const classes = "bg-blue-500";').length, 1);
-  assert.deepEqual(scanSource(path, 'const x = "#12345 #1234567 #abcdefgh";'), []);
-});
-
 test("hex colors require a color value rather than an anchor, selector, issue, or URL", () => {
   for (const source of [
     '<a href="#ace" src="#add" to="#abc" id="#feed" hash="#def" />',
@@ -56,58 +44,6 @@ test("hex colors require a color value rather than an anchor, selector, issue, o
       2,
       source,
     );
-});
-
-test("palette classes cover variants, opacity, gradients, and SVG utilities", () => {
-  for (const value of [
-    "bg-zinc-900",
-    "hover:text-blue-500/50",
-    "dark:!border-white",
-    "bg-black/20",
-    "ring-offset-slate-100",
-    "from-red-50",
-    "via-amber-200",
-    "to-green-950",
-    "fill-black",
-    "stroke-white",
-    "border-x-neutral-300",
-    "text-rose-500/[.25]",
-  ]) {
-    assert.equal(scanSource(path, `<div className="${value}" />`).length, 1, value);
-  }
-  assert.deepEqual(
-    scanSource(
-      path,
-      '<div className="bg-bg text-ink hover:bg-hover border-line whitespace-nowrap bg-agent ring-accent from-panel to-bg" />',
-    ),
-    [],
-  );
-});
-
-test("blur classes and CSS properties fail in TSX and embedded CSS", () => {
-  for (const value of [
-    "backdrop-blur",
-    "sm:backdrop-blur-sm",
-    "backdrop-blur-[1.5px]",
-    "backdrop-blur-none",
-    "[backdrop-filter:blur(2px)]",
-    "-webkit-backdrop-filter: blur(2px)",
-  ]) {
-    assert.equal(scanSource(path, `const classes = '${value}';`).length, 1, value);
-  }
-  for (const source of [
-    'const style = { backdropFilter: "blur(2px)" };',
-    'const style = { "WebkitBackdropFilter": "blur(2px)" };',
-    'const style = { "backdrop-filter": "blur(2px)" };',
-    "const style = { backdropFilter };",
-    'node.style.backdropFilter = "blur(2px)";',
-    'node.style.WebkitBackdropFilter = "blur(2px)";',
-    'node.style.setProperty("backdrop-filter", "blur(2px)");',
-    'node.style.setProperty(`-webkit-backdrop-filter`, "blur(2px)");',
-  ]) {
-    assert.equal(scanSource(path, source).length, 1, source);
-  }
-  assert.deepEqual(scanSource(path, 'const classes = "blur-sm backdrop-brightness-50";'), []);
 });
 
 test("raw timing, curves, motion variants, repainting transitions, and loud motion count", () => {

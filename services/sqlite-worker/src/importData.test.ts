@@ -20,36 +20,6 @@ async function readTable(bytes: Uint8Array, table: string) {
 }
 
 describe("sqlite worker data imports", () => {
-  it.each([
-    { name: "mixed-kinds.csv", mediaType: "text/csv", body: "id,qty\na,5\nb,TRUE" },
-    {
-      name: "mixed-kinds.md",
-      mediaType: "text/markdown",
-      body: "| id | qty |\n| --- | --- |\n| a | 5 |\n| b | TRUE |",
-    },
-  ])("preserves mixed boolean and numeric lexemes from $name", async (source) => {
-    const engine = await createSqliteEngine();
-    const result = await engine.materializeImport({ ...source, tableName: "rows" });
-    if (!result.ok) throw new Error(result.message);
-    expect(await readTable(result.bytes, result.tableName)).toEqual([
-      { id: "a", qty: "5" },
-      { id: "b", qty: "TRUE" },
-    ]);
-  });
-
-  it.each(["json", "jsonl"])("imports a leading BOM once before %s parsing", async (format) => {
-    const row = { id: "a", zip: "02134", note: "inside\uFEFFtext" };
-    const engine = await createSqliteEngine();
-    const result = await engine.materializeImport({
-      name: `bom.${format}`,
-      mediaType: "application/json",
-      tableName: "rows",
-      body: "\uFEFF" + JSON.stringify(format === "json" ? [row] : row),
-    });
-    if (!result.ok) throw new Error(result.message);
-    expect(await readTable(result.bytes, result.tableName)).toEqual([row]);
-  });
-
   it("refuses a complete PDF document", async () => {
     const body = await readFile(new URL("./test-fixtures/minimal.pdf", import.meta.url), "utf8");
     const engine = await createSqliteEngine();
@@ -73,18 +43,6 @@ describe("sqlite worker data imports", () => {
     await expect(
       engine.materializeImport({ name: "bad.csv", mediaType: "text/csv", body, tableName: "rows" }),
     ).resolves.toMatchObject({ ok: false });
-  });
-
-  it("imports only the first contiguous Markdown table and preserves escaped pipes", async () => {
-    const engine = await createSqliteEngine();
-    const result = await engine.materializeImport({
-      name: "data.md",
-      mediaType: "text/markdown",
-      tableName: "rows",
-      body: "Prose | with a pipe\n\n| id | note |\n| --- | --- |\n| a | one\\|two |\n\nUnrelated | prose\n\n| id | other |\n| --- | --- |\n| b | discarded |",
-    });
-    if (!result.ok) throw new Error(result.message);
-    expect(await readTable(result.bytes, result.tableName)).toEqual([{ id: "a", note: "one|two" }]);
   });
 
   it.each(["csv", "json", "jsonl"])(

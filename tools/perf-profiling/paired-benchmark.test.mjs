@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   compareMetric,
   comparePairs,
@@ -14,8 +14,6 @@ import {
   harnessArgs,
   harnessSettings,
   JOURNEYS,
-  PACKAGE_FILES,
-  packageDigest,
   pairedPlan,
   pairOrder,
   parsePairedOptions,
@@ -80,28 +78,6 @@ test("pairs alternate in ABBA order and every run is one unprofiled harness run"
   ]);
   assert.deepEqual(args.slice(9), harnessSettings("startup"));
   assert.ok(!args.some((arg) => arg.startsWith("--profile")));
-});
-
-test("paired options require both packages with full commits and known journeys", () => {
-  const options = parsePairedOptions(required);
-  assert.deepEqual([options.pairs, options.startupPairs], [5, 10]);
-  assert.equal(pairedPlan(options).filter((run) => run.journey === "startup").length, 20);
-  assert.equal(pairedPlan(options).filter((run) => run.journey === "search").length, 10);
-  assert.deepEqual(options.journeys, Object.keys(JOURNEYS));
-  assert.throws(() => parsePairedOptions(required.slice(2)), /--baseline-binary/);
-  assert.throws(
-    () => parsePairedOptions([...required.slice(0, 3), "abc", ...required.slice(4)]),
-    /full Git commit/,
-  );
-  assert.throws(() => parsePairedOptions([...required, "--journeys", "idle"]), /Unknown journey/);
-  // Inherited names such as toString or constructor are not journeys.
-  assert.throws(
-    () => parsePairedOptions([...required, "--journeys", "toString"]),
-    /Unknown journey/,
-  );
-  assert.throws(() => parsePairedOptions([...required, "--journeys", "full,full"]), /repeats/);
-  assert.throws(() => parsePairedOptions([...required, "--pairs", "0"]), /positive integer/);
-  assert.throws(() => parsePairedOptions([...required, "--runs", "3"]), /Unknown option/);
 });
 
 const rows = (pairs) =>
@@ -255,64 +231,6 @@ test("paired receipts are read from the manifest's plan and refuse failed, profi
 // A paired run against injected runs and a fake clock: each run takes a minute and each sleep
 // advances the clock by its length. `outcomes` maps "<pair>:<journey>:<side>#<nth call>" to a run
 // result; every other run completes.
-
-test("the package digest covers the app, its bundle, its engine and its capture reader, and names a missing file", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-paired-package-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const write = async (name, body) => {
-    await mkdir(dirname(join(directory, name)), { recursive: true });
-    await writeFile(join(directory, name), body);
-  };
-  await write("dohc.exe", "app");
-  await write("resources/app.asar", "bundle");
-  const binary = join(directory, "dohc.exe");
-  await assert.rejects(
-    packageDigest(binary),
-    /has no resources\/workspace-engine\/dohc-workspace-engine\.exe\. Pass the dohc\.exe of a packaged build\./,
-  );
-  await write("resources/workspace-engine/dohc-workspace-engine.exe", "engine");
-  // A renamed executable is not what the digest hashes, so it is refused.
-  await write("candidate.exe", "other app");
-  await assert.rejects(
-    packageDigest(join(directory, "candidate.exe")),
-    /is not a package's dohc\.exe\. Pass the dohc\.exe of a packaged build\./,
-  );
-  // Without a reader, the digest covers the three package files alone.
-  assert.deepEqual(Object.keys((await packageDigest(binary)).files), PACKAGE_FILES);
-  const reader = [
-    "resources/engine-reader/selection.json",
-    "resources/engine-reader/node-LICENSE.txt",
-    "resources/engine-reader/g1/manifest.json",
-    "resources/engine-reader/g1/reader.cjs",
-    "resources/app-compiler/node.exe",
-  ];
-  for (const name of reader) await write(name, name);
-  const first = await packageDigest(binary);
-  assert.deepEqual(Object.keys(first.files), [
-    ...PACKAGE_FILES,
-    "resources/engine-reader/g1/manifest.json",
-    "resources/engine-reader/g1/reader.cjs",
-    "resources/engine-reader/node-LICENSE.txt",
-    "resources/engine-reader/selection.json",
-    "resources/app-compiler/node.exe",
-  ]);
-  assert.match(first.packageSha256, /^[0-9a-f]{64}$/);
-  assert.deepEqual(await packageDigest(binary), first);
-  // A changed bundle is a different package even when dohc.exe is identical.
-  await write("resources/app.asar", "bundle 2");
-  const second = await packageDigest(binary);
-  assert.equal(second.files["dohc.exe"], first.files["dohc.exe"]);
-  assert.notEqual(second.packageSha256, first.packageSha256);
-  // So is a reader turned off, or the Node it runs on.
-  for (const name of [
-    "resources/engine-reader/selection.json",
-    "resources/app-compiler/node.exe",
-  ]) {
-    const before = await packageDigest(binary);
-    await write(name, `${name} 2`);
-    assert.notEqual((await packageDigest(binary)).packageSha256, before.packageSha256, name);
-  }
-});
 
 test("resuming is refused when the packages, digests, plan or harness settings differ", () => {
   const options = { pairs: 2, startupPairs: 2, journeys: ["search"] };

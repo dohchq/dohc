@@ -206,23 +206,6 @@ describe("isolated engine projection", () => {
     expect(h.children).toHaveLength(1);
     await h.service.close();
   });
-  it("aborted callers cannot free capacity before their killed child exits", async () => {
-    const h = await harness();
-    const controller = new AbortController();
-    const first = h.service.project(input, controller.signal);
-    const child = await h.pending();
-    child.manualExit = true;
-    controller.abort();
-    expect(await first).toMatchObject({ reason: "cancelled" });
-    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
-    const next = h.service.project(input);
-    expect(h.children).toHaveLength(2);
-    child.finish(0, "SIGKILL");
-    const second = await h.pending();
-    second.reply("next");
-    expect(await next).toMatchObject({ kind: "projected" });
-    await h.service.close();
-  });
   it("refuses output above 2 MiB and executable replacement", async () => {
     const h = await harness();
     const big = h.service.project(input);

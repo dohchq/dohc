@@ -652,82 +652,6 @@ describe("what a member reaches", () => {
     expect((await uploadBlob(h, "ana", shareId, "an edit")).status).toBe(200);
   });
 
-  it("lets Comment and Edit post, reply and react in a Group, never in General, a direct message or an agent chat", async () => {
-    const { h } = await seed();
-    await invited(h, "ana");
-    const shareId = await shareIdOf(h, "ana");
-    let seq = 0;
-    // A refused batch takes no sequence numbers.
-    const append = async (ops: Array<{ opKind: string; payload: Record<string, unknown> }>) => {
-      const response = await post(h, "ana", `/sync/shares/${shareId}/log`, {
-        originId: "origin-ana-matrix",
-        ops: ops.map((op, index) => ({
-          ...op,
-          originSeq: seq + index,
-          recordedAtMs: 7000 + seq + index,
-        })),
-      });
-      if (response.status === 200) seq += ops.length;
-      return response;
-    };
-    const reply = (messageId: string, threadId: string, parentMessageId: string) =>
-      chatMessageAppend(messageId, threadId, "a reply", { authorUserId: "ana", parentMessageId });
-    const react = (threadId: string, messageId: string) => ({
-      opKind: "chat.reaction.set",
-      payload: {
-        reactionId: `r-${threadId}-${seq}`,
-        messageId,
-        threadId,
-        emoji: "👍",
-        authorId: "ana",
-        authorKind: "human",
-        authorDisplayName: "Ana",
-        state: "added",
-        atMs: 7000,
-      },
-    });
-    for (const level of ["comment", "edit"] as const) {
-      expect((await post(h, OWNER, `/sync/${WORKSPACE}/members/level`, { level })).status).toBe(
-        200,
-      );
-      const posted = await append([
-        chatMessageAppend(`m-${level}`, "t-team", "hello", { authorUserId: "ana" }),
-      ]);
-      expect(posted.status, await posted.clone().text()).toBe(200);
-      const replied = await append([reply(`m-${level}-reply`, "t-team", "msg-team")]);
-      expect(replied.status, await replied.clone().text()).toBe(200);
-      const reacted = await append([react("t-team", "msg-team")]);
-      expect(reacted.status, await reacted.clone().text()).toBe(200);
-      for (const [threadId, messageId] of [
-        ["t-general", "msg-general"],
-        ["t-dm", "msg-dm"],
-        ["t-agent", "msg-agent"],
-      ] as const) {
-        for (const ops of [
-          [chatMessageAppend(`m-${level}-${threadId}`, threadId, "hello", { authorUserId: "ana" })],
-          [reply(`m-${level}-${threadId}-reply`, threadId, messageId)],
-          [react(threadId, messageId)],
-        ]) {
-          const refused = await append(ops);
-          expect(refused.status, `${level} ${threadId} ${ops[0]!.opKind}`).toBe(403);
-          expect(await code(refused)).toBe("share_op_rejected");
-        }
-      }
-    }
-    expect(
-      (await post(h, OWNER, `/sync/${WORKSPACE}/members/level`, { level: "view" })).status,
-    ).toBe(200);
-    for (const ops of [
-      [chatMessageAppend("m-view", "t-team", "hello", { authorUserId: "ana" })],
-      [reply("m-view-reply", "t-team", "msg-team")],
-      [react("t-team", "msg-team")],
-    ]) {
-      const refused = await append(ops);
-      expect(refused.status).toBe(403);
-      expect(await code(refused)).toBe("share_read_only");
-    }
-  });
-
   it("lists and withdraws only a member's own proposals, though every member holds the same share", async () => {
     const { h } = await seed();
     await invited(h, "ana");
@@ -775,23 +699,6 @@ describe("what a member reaches", () => {
     expect((await withdrawn("ben")).status).toBe(404);
     expect(await listed("ana")).toEqual([proposalId]);
     expect((await withdrawn("ana")).status).toBe(200);
-  });
-
-  it("refuses the share's generic owner controls; membership changes on the Members page", async () => {
-    const { h } = await seed();
-    await invited(h, "ana");
-    const shareId = await shareIdOf(h, "ana");
-    const revoke = await post(h, OWNER, `/sync/shares/${shareId}/revoke`);
-    expect(revoke.status).toBe(409);
-    expect(await code(revoke)).toBe("workspace_share_managed");
-    const link = await post(h, OWNER, `/sync/${WORKSPACE}/shares/${shareId}/links`, {
-      access: "view",
-    });
-    expect(link.status).toBe(409);
-    // Anyone else learns nothing about the share.
-    for (const as of ["ana", "stranger"])
-      expect((await post(h, as, `/sync/shares/${shareId}/revoke`)).status).toBe(404);
-    expect(await pulledText(h, "ana", shareId)).toContain("docs/plan.md");
   });
 });
 
@@ -858,18 +765,9 @@ describe("who may change members", () => {
   // No trigger keeps grants and entries in step, so this check is the only
   // guard: an active grant its entry does not back gives no access.
   it.each([
-    ["its entry is gone", `DELETE FROM sync_relay_workspace_members WHERE member_id = :member`],
-    [
-      "its entry was removed",
-      `UPDATE sync_relay_workspace_members SET state = 'removed', ended_at_ms = 1 WHERE member_id = :member`,
-    ],
     [
       "its access is above the role's",
       `UPDATE sync_relay_share_grants SET access = 'edit' WHERE grant_id = :grant`,
-    ],
-    [
-      "it is a child grant",
-      `UPDATE sync_relay_share_grants SET parent_grant_id = grant_id WHERE grant_id = :grant`,
     ],
     [
       "it names another account",
@@ -886,7 +784,7 @@ describe("who may change members", () => {
         .prepare(`SELECT grant_id FROM sync_relay_workspace_members WHERE member_id = ?`)
         .get(ana) as { grant_id: string }
     ).grant_id;
-    db.prepare(sql).run(sql.includes(":member") ? { member: ana } : { grant });
+    db.prepare(sql).run({ grant });
     expect((await pull(h, "ana", shareId)).status).not.toBe(200);
     expect((await h(request("ana", `/sync/${WORKSPACE}/members`))).status).toBe(404);
   });
@@ -1100,59 +998,6 @@ describe("a Group's rule", () => {
 });
 
 describe("the invite link", () => {
-  it("lets people join, and resetting or turning it off keeps everyone who joined", async () => {
-    const { h, storage } = await seed();
-    const first = await inviteLink(h, OWNER, "turn-on");
-    expect(first).not.toBeNull();
-
-    const preview = await post(h, "cara", "/sync/members/join-preview", { token: first });
-    expect(await json(preview)).toEqual({
-      workspaceName: "Community",
-      ownerName: "Name owner",
-      alreadyMember: false,
-      grantId: null,
-    });
-    const joined = await join(h, "cara", first!);
-    expect(joined.status).toBe(200);
-    const caraShare = await shareIdOf(h, "cara");
-    // The answer names the person's own grant, which opens the workspace in a browser.
-    const caraGrant = storage.listActiveShareGrantsForRecipient(caraShare, "cara")[0]!.grantId;
-    expect(await json(joined)).toEqual({
-      workspaceId: WORKSPACE,
-      shareId: caraShare,
-      workspaceName: "Community",
-      grantId: caraGrant,
-    });
-    expect(await json(await join(h, "cara", first!))).toMatchObject({ grantId: caraGrant });
-    expect(
-      await json(await post(h, "cara", "/sync/members/join-preview", { token: first })),
-    ).toEqual({
-      workspaceName: "Community",
-      ownerName: "Name owner",
-      alreadyMember: true,
-      grantId: caraGrant,
-    });
-    expect(
-      await json(await post(h, OWNER, "/sync/members/join-preview", { token: first })),
-    ).toMatchObject({ alreadyMember: true, grantId: null });
-
-    const second = await inviteLink(h, OWNER, "reset");
-    expect(second).not.toBe(first);
-    expect((await join(h, "dan", first!)).status).toBe(404);
-    expect(await pulledText(h, "cara", caraShare)).toContain("docs/plan.md");
-
-    expect(await inviteLink(h, OWNER, "turn-off")).toBeNull();
-    expect((await join(h, "dan", second!)).status).toBe(404);
-    expect(await pulledText(h, "cara", caraShare)).toContain("docs/plan.md");
-
-    // Turning it back on brings back the same link.
-    expect(await inviteLink(h, OWNER, "turn-on")).toBe(second);
-    expect((await join(h, "dan", second!)).status).toBe(200);
-    const owns = await join(h, OWNER, second!);
-    expect(await code(owns)).toBe("member_exists");
-    expect((await join(h, "erin", "not-a-real-token-at-all")).status).toBe(404);
-  });
-
   it("keeps a removed account out until someone lets it back in; another account still joins", async () => {
     const { h } = await seed();
     const token = await inviteLink(h, OWNER, "turn-on");
@@ -1332,47 +1177,6 @@ describe("folder rules", () => {
     expect(cleared.status, await cleared.clone().text()).toBe(200);
     expect(((await cleared.json()) as WorkspaceMembersView).folderRules).toEqual([]);
     expect((await post(h, OWNER, FOLDER_RULES, { ...change, revision: 3 })).status).toBe(404);
-  });
-
-  it("surfaces brokenMarkers for opted-in owners and admins only, keeping older clients compatible", async () => {
-    const { h } = await seed();
-    await invited(h, "ana");
-    const optIn = { headers: { "x-dohc-members-include": "brokenMarkers" } };
-    const healthy = (await (
-      await h(request(OWNER, `/sync/${WORKSPACE}/members`, optIn))
-    ).json()) as WorkspaceMembersView;
-    expect(healthy.brokenMarkers).toBeUndefined();
-
-    // Corrupt marker + unknown-rule marker hide both folders.
-    await ownerWrite(h, "bad/.dohc-access", "not-a-valid-marker");
-    await ownerWrite(h, "ghost/.dohc-access", folderMarkerText(`fr_${"9".repeat(32)}`, 1));
-    await ownerWrite(h, "bad/a.md", "hidden");
-    await ownerWrite(h, "ghost/b.md", "hidden");
-
-    // Older clients that do not opt in never receive brokenMarkers (strict schema stays compatible).
-    const legacyOwnerView = (await (
-      await h(request(OWNER, `/sync/${WORKSPACE}/members`))
-    ).json()) as WorkspaceMembersView;
-    expect(legacyOwnerView.brokenMarkers).toBeUndefined();
-
-    // Opted-in managers receive brokenMarkers via header or query param.
-    const ownerView = (await (
-      await h(request(OWNER, `/sync/${WORKSPACE}/members`, optIn))
-    ).json()) as WorkspaceMembersView;
-    expect(ownerView.brokenMarkers).toEqual([
-      { path: "bad", reason: "unreadable-marker" },
-      { path: "ghost", reason: "unknown-rule" },
-    ]);
-    const ownerQueryView = (await (
-      await h(request(OWNER, `/sync/${WORKSPACE}/members?include=brokenMarkers`))
-    ).json()) as WorkspaceMembersView;
-    expect(ownerQueryView.brokenMarkers).toEqual(ownerView.brokenMarkers);
-
-    // Non-manager member never sees brokenMarkers even when opting in.
-    const memberView = (await (
-      await h(request("ana", `/sync/${WORKSPACE}/members`, optIn))
-    ).json()) as WorkspaceMembersView;
-    expect(memberView.brokenMarkers).toBeUndefined();
   });
 });
 

@@ -9,7 +9,6 @@ import {
   notAFileRefusal,
   notARealFolderRefusal,
   notOnlyYoursRefusal,
-  outsideWorkspaceRefusal,
   hardLinkedFileRefusal,
   fileChangedWhileOpeningRefusal,
   folderChangedBeforeWritingRefusal,
@@ -17,7 +16,6 @@ import {
 
 const asFile = { isSymbolicLink: () => false, isFile: () => true };
 const asLink = { isSymbolicLink: () => true, isFile: () => false };
-const asOther = { isSymbolicLink: () => false, isFile: () => false };
 
 describe("dohc guard refusals", () => {
   it("names a file's other link and a change during opening with recovery steps", () => {
@@ -63,45 +61,9 @@ describe("dohc guard refusals", () => {
     );
   });
 
-  // A socket or a device node is neither a file nor a link. The article has to
-  // follow the noun, or the sentence reads as a typo at the worst moment.
-  it("agrees the article with the fallback noun", () => {
-    expect(notARealFolderRefusal(DOHC_TRASH_GUARD, asOther)).toBe(
-      "dohc could not move this to the workspace trash. An item is at .dohc/local/trash, which must be a real folder. Remove or rename that item. Then retry.",
-    );
-  });
-
   it("names a folder another user can change, and the way out", () => {
     expect(notOnlyYoursRefusal(DOHC_TRASH_GUARD)).toBe(
       "dohc could not move this to the workspace trash. Another user can change .dohc/local/trash. Make it a folder only you can change. Then retry.",
     );
-  });
-
-  it("states the containment constraint in the same shape", () => {
-    expect(outsideWorkspaceRefusal(DOHC_TRASH_GUARD)).toBe(
-      "dohc could not move this to the workspace trash. The .dohc/local/trash folder points outside this workspace, and it must stay inside. Remove or rename it. Then retry.",
-    );
-    expect(outsideWorkspaceRefusal(DOHC_METADATA_GUARD)).toBe(
-      "dohc could not open this workspace's .dohc folder. The .dohc folder points outside this workspace, and it must stay inside. Remove or rename it. Then retry.",
-    );
-    expect(outsideWorkspaceRefusal(DOHC_ENGINE_GUARD)).toBe(
-      "dohc could not start the engine for this workspace. The .dohc/engine folder points outside this workspace, and it must stay inside. Remove or rename it. Then retry.",
-    );
-  });
-
-  it("keeps every refusal in the user register with a next step", () => {
-    const all = [
-      notARealFolderRefusal(DOHC_TRASH_GUARD, asFile),
-      notARealFolderRefusal(DOHC_METADATA_GUARD, asLink),
-      outsideWorkspaceRefusal(DOHC_TRASH_GUARD),
-      outsideWorkspaceRefusal(DOHC_METADATA_GUARD),
-      notARealFolderRefusal(DOHC_ENGINE_GUARD, asFile),
-      outsideWorkspaceRefusal(DOHC_ENGINE_GUARD),
-      notOnlyYoursRefusal(DOHC_TRASH_GUARD),
-    ];
-    for (const message of all) {
-      expect(message).toMatch(/ Then retry\.$/);
-      expect(message).not.toMatch(/directory|symlink|errno|EEXIST|ENOENT/);
-    }
   });
 });

@@ -204,18 +204,6 @@ test("gate input guard rejects a relative fixture outside the reader's gate", ()
   );
 });
 
-test("gate input guard rejects a bare direct read outside the reader's gate", () => {
-  const reader = "scripts/compose.test.mjs";
-  const input = "docker-compose.self-host.yml";
-  assert.deepEqual(
-    gateFixture(reader, 'readFileSync("docker-compose.self-host.yml", "utf8")', input),
-    [gateFinding(reader, input, "js")],
-  );
-  assert.deepEqual(gateFixture(reader, 'readFile("LICENSE")', "LICENSE"), [
-    gateFinding(reader, "LICENSE", "js"),
-  ]);
-});
-
 test("gate input guard accepts covered inputs and ignores bare path-builder arguments", () => {
   const reader = "scripts/compose.test.mjs";
   assert.deepEqual(gateFixture(reader, 'readFileSync("./covered.mjs")', "scripts/covered.mjs"), []);

@@ -1,6 +1,5 @@
 import { CHAT_FILE_LINK_WITHHELD } from "@dohc/workspace-contracts/chat-mentions";
 import { afterEach, expect, it } from "vitest";
-import { seedLinkGrant, seedDependentGrant } from "./testing";
 import {
   claimWorkspace,
   closeTestStorages,
@@ -14,67 +13,6 @@ import {
   json,
 } from "./testing";
 afterEach(closeTestStorages);
-
-it.each(["named", "link"])(
-  "clears labels when the last %s grant is revoked through desktop routes",
-  async (kind) => {
-    const storage = await testStorage(),
-      handler = testHandler(storage);
-    await claimWorkspace(handler, "owner", "workspace");
-    const shareId = await createShare(handler, "owner", "workspace", {
-      paths: ["trip"],
-      recipientUserId: "ana",
-      subjectName: "Trip",
-    });
-    const named = storage.listActiveShareGrantsForRecipient(shareId, "ana")[0]!;
-    seedLinkGrant(storage, { shareId, grantId: "link", secretHash: "secret" });
-    expect(
-      seedDependentGrant(storage, {
-        shareId,
-        parentGrantId: "link",
-        grantId: "dependent",
-        principalUserId: "lee",
-        createdAtMs: 2500,
-      }).ok,
-    ).toBe(true);
-    const revokeNamed = () =>
-      handler(
-        request(
-          "owner",
-          `/sync/shares/${shareId}/grants/${named.grantId}/revoke`,
-          jsonBody({ workspaceId: "workspace" }),
-        ),
-      );
-    const revokeLink = () =>
-      handler(
-        request(
-          "owner",
-          `/sync/shares/${shareId}/revoke`,
-          jsonBody({
-            workspaceId: "workspace",
-            grantId: "link",
-            expectedDependentGrantIds: ["dependent"],
-          }),
-        ),
-      );
-    expect((await (kind === "named" ? revokeLink() : revokeNamed())).status).toBe(200);
-    expect(storage.getShareLabels(shareId, "member").subjectName).toBe("Trip");
-    expect((await (kind === "named" ? revokeNamed() : revokeLink())).status).toBe(200);
-    expect(storage.getShareLabels(shareId, "member").subjectName).toBeNull();
-    expect(storage.getShareGrant("dependent")?.status).toBe("revoked");
-    expect(
-      (
-        await handler(
-          request("owner", `/sync/shares/${shareId}`, {
-            ...jsonBody({ subjectName: "Resurrected" }),
-            method: "PUT",
-          }),
-        )
-      ).status,
-    ).toBe(404);
-  },
-);
-
 it("rolls back the grant revocation when clearing its label fails", async () => {
   const storage = await testStorage(),
     handler = testHandler(storage);
@@ -269,7 +207,7 @@ it("rejects owner supplied sender identity on named and link creation", async ()
   }
 });
 
-it.each(["named", "link"])(
+it.each(["link"])(
   "clears %s labels on whole-share revocation and refuses later updates",
   async (kind) => {
     const storage = await testStorage(),

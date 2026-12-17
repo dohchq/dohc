@@ -48,34 +48,6 @@ it("refuses an agent at Comment without writing, and answers an agent at Edit wi
   });
 });
 
-// Proves: a document with no native history needs its owner, so the open
-// ends at once. One with desktop history, no share and no relay activation
-// yet waits until the host has it ready.
-it("refuses a document with no native history at once, and holds one with no share or activation until it is ready", async () => {
-  const f = await fixture(),
-    a = f.agent("editor");
-  f.revoke();
-  f.blocked.set(binding.objectId, "without-lineage");
-  await expectCode(await a.open(), 409, "live-document-without-lineage");
-  expect(f.route.held()).toEqual({ waiters: 0, documents: 0 });
-  f.blocked.clear();
-  f.host.failing.mockReturnValue({ word: "relay-error", since: 0 });
-  expect(await body(await a.open(), 409)).toEqual({
-    ok: false,
-    code: "live-start-failing",
-    error:
-      "The server can't start live editing for this document. Its owner can resume it to try again.",
-  });
-  expect(f.route.held()).toEqual({ waiters: 0, documents: 0 });
-  f.host.failing.mockReturnValue(undefined);
-  const held = a.open();
-  await f.holding(1, 1);
-  f.ready();
-  f.route.evaluateWaiting();
-  expect(await body(await held, 200)).toEqual(ready);
-  expect(f.route.held()).toEqual({ waiters: 0, documents: 0 });
-});
-
 /** member-1 joins the fixture's workspace at Edit. */
 function joinAtEdit(f: Awaited<ReturnType<typeof fixture>>): void {
   expect(

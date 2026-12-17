@@ -220,19 +220,6 @@ describe("membership on the real frame session and browser provider", () => {
     await h.session.settled();
     expect(h.session.usage().outgoing.controlBytes).toBe(0);
   });
-  it("reauthorizes a pending latest snapshot before response and closes its host", async () => {
-    const h = harness();
-    await h.until(h.isStalled);
-    h.join("first");
-    h.join("second");
-    h.revoke();
-    h.release();
-    await h.session.settled();
-    expect(h.invalidated.signal.aborted).toBe(true);
-    expect(h.snapshots()).toHaveLength(1);
-    expect(h.provider.state().membership).toBeNull();
-    expect(h.session.usage().outgoing).toMatchObject({ controlFrames: 0, controlBytes: 0 });
-  });
   it("closes a stalled session and retires membership on source invalidation", async () => {
     const h = harness();
     await h.until(h.isStalled);

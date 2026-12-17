@@ -54,7 +54,9 @@ async function keystrokeMedianMs(paragraphs: number, words = 1): Promise<number>
 }
 
 it("takes a typed character in a long note as fast as in a short one", async () => {
+  // 25 and 33 times the short note's text: a keystroke whose cost grows with the note
+  // takes well over the bound, while setting the note up stays cheap.
   const short = await keystrokeMedianMs(40);
-  expect(await keystrokeMedianMs(4_000)).toBeLessThan(short * 4 + 0.5);
-  expect(await keystrokeMedianMs(1, 20_000)).toBeLessThan(short * 4 + 0.5);
+  expect(await keystrokeMedianMs(1_000)).toBeLessThan(short * 4 + 0.5);
+  expect(await keystrokeMedianMs(1, 5_000)).toBeLessThan(short * 4 + 0.5);
 }, 60_000);

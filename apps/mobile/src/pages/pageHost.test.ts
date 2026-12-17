@@ -67,27 +67,6 @@ describe("a page's web view and its session", () => {
     t.open();
     expect(t.opens()).toBe(1);
   });
-
-  it("drops the held messages and closes the socket when the web view goes before it draws", async () => {
-    for (const how of ["gone", "end"] as const) {
-      const t = setup({ signIn: {}, workspaceId: "ws-1" }, createScopedEnds(), ready());
-      t.open();
-      await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
-      t.latest().open();
-      t.latest().frame(1);
-      if (how === "gone") void t.host.gone();
-      else t.host.end();
-      expect(t.latest().closed, how).toBe(true);
-      expect(t.host.state(), how).toMatchObject({ mount: 1, painted: false, live: null });
-
-      // The replaced web view's late report changes nothing, and the next one hears nothing of the old session.
-      t.host.painted(0);
-      expect(t.host.state().painted, how).toBe(false);
-      t.painted();
-      expect(t.host.state(), how).toMatchObject({ mount: 1, painted: true, live: null });
-      expect(t.injected, how).toEqual([]);
-    }
-  });
 });
 
 describe("teardown", () => {

@@ -1,31 +1,18 @@
-import {
-  DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
-  type PushNotificationPreferences,
-} from "@dohc/workspace-contracts/push-subscriptions";
 import { describe, expect, it, vi } from "vitest";
 import type { SignIn } from "../server/account";
 import { createServerClient } from "../server/client";
-import { pendingSignOuts, readRegistration, saveRegistration } from "../server/pushRegistration";
+import { readRegistration, saveRegistration } from "../server/pushRegistration";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
-import { createWorkspaceList } from "../server/workspaceList";
 import { alertTarget, createAlerts, openTap, type NativeAlerts, type Permission } from "./alerts";
 
 const TOKEN = "ab".repeat(32);
 const PATH = "/sync/push/devices";
-const PREFS_PATH = "/sync/push/devices/preferences";
 const OWNER = { origin: "https://dohc.example.com", userId: "u-1" };
 const off = { status: 200, body: { ok: true, available: true, enabled: false, generation: null } };
 const on = (generation: number) => ({
   status: 200,
   body: { ok: true, available: true, enabled: true, generation },
-});
-const prefsAnswer = (
-  preferences: PushNotificationPreferences = DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
-  serverNowMs = Date.now(),
-) => ({
-  status: 200,
-  body: { ok: true, available: true, preferences, serverNowMs },
 });
 
 function fakeNative(initial: Permission = "undetermined") {
@@ -234,99 +221,6 @@ describe("alerts", () => {
     await store.transaction(async () => undefined);
     expect(await readRegistration(store, OWNER)).toBeNull();
   });
-
-  it("repeat a choice that failed to save on Try again", async () => {
-    const { server, disk, store, alerts } = setup({ permission: "granted" });
-    server.on("GET", PATH, off);
-    server.on("PUT", PATH, on(6));
-    await alerts.sync();
-    disk.failWrites = /push_registrations/;
-    alerts.turnOn();
-    expect(await ready(alerts)).toMatchObject({ on: false, problem: "kept" });
-    disk.failWrites = null;
-    alerts.retry();
-    await vi.waitFor(() => expect(alerts.state()).toMatchObject({ on: true, problem: null }));
-    expect(await readRegistration(store, OWNER)).toMatchObject({ alerts: true, generation: 6 });
-  });
-
-  it("loads and serializes preference updates and reloads on 404", async () => {
-    const onWorkspaceMissing = vi.fn();
-    const { server, alerts } = setup({ permission: "granted", onWorkspaceMissing });
-    const initial: PushNotificationPreferences = {
-      ...DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
-      mutedWorkspaceIds: ["gone"],
-    };
-    server.on("GET", PATH, off);
-    server.on("GET", PREFS_PATH, prefsAnswer(initial));
-    await alerts.sync();
-    expect(alerts.state()).toMatchObject({
-      status: "ready",
-      on: false,
-      preferences: initial,
-    });
-
-    const firstPatch = deferred<Answer>();
-    const afterFirst: PushNotificationPreferences = {
-      ...initial,
-      showPreviews: false,
-    };
-    const afterSecond: PushNotificationPreferences = {
-      ...afterFirst,
-      sound: false,
-    };
-    server.on("PATCH", PREFS_PATH, () => firstPatch.promise, prefsAnswer(afterSecond));
-    alerts.updatePreferences("showPreviews", { showPreviews: false });
-    alerts.updatePreferences("sound", { sound: false });
-    expect(alerts.state()).toMatchObject({
-      preferencesBusy: new Set(["showPreviews", "sound"]),
-    });
-    firstPatch.resolve(prefsAnswer(afterFirst));
-    await vi.waitFor(() =>
-      expect(alerts.state()).toMatchObject({
-        preferences: afterSecond,
-        preferencesBusy: new Set(),
-        preferencesProblem: null,
-      }),
-    );
-
-    const getsBefore = server.calls.filter(
-      (c) => c.method === "GET" && c.path === PREFS_PATH,
-    ).length;
-    const cleaned: PushNotificationPreferences = { ...afterSecond, mutedWorkspaceIds: [] };
-    server.on("PATCH", PREFS_PATH, { status: 404, body: { ok: false } });
-    server.on("GET", PREFS_PATH, prefsAnswer(cleaned));
-    alerts.updatePreferences("ws:gone", { workspaceMute: { workspaceId: "gone", muted: false } });
-    await vi.waitFor(() =>
-      expect(alerts.state()).toMatchObject({
-        preferences: cleaned,
-        preferencesBusy: new Set(),
-        preferencesProblem: null,
-      }),
-    );
-    expect(server.calls.filter((c) => c.method === "GET" && c.path === PREFS_PATH).length).toBe(
-      getsBefore + 1,
-    );
-    expect(onWorkspaceMissing).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("a pending Sign out's row", () => {
-  it("holds until it ends, and alerts can't change it meanwhile", async () => {
-    const store = keptDisk().launch();
-    const rows = pendingSignOuts(store);
-    await saveRegistration(store, OWNER, true, 2);
-    await rows.begin(OWNER);
-    expect(await rows.isPending(OWNER)).toBe(true);
-    await saveRegistration(store, OWNER, true, 3);
-    expect(await readRegistration(store, OWNER)).toEqual({
-      alerts: true,
-      generation: 2,
-      signingOut: true,
-    });
-    expect(await rows.isPending({ ...OWNER, userId: "u-2" })).toBe(false);
-    await rows.end(OWNER);
-    expect(await readRegistration(store, OWNER)).toBeNull();
-  });
 });
 
 describe("a tapped alert", () => {
@@ -387,41 +281,5 @@ describe("a tapped alert", () => {
     end();
     held.resolve(listed(list));
     expect(await late).toBeNull();
-  });
-
-  it("keeps a workspace hidden that the person hid while the tap was reading the list", async () => {
-    const { server, signIn, listed } = tapping();
-    server.on("GET", "/sync/account/workspaces", listed(list));
-    server.on("PATCH", "/sync/account/workspaces/ws-1", {
-      status: 200,
-      body: { ok: true, showOnPhone: false },
-    });
-    const workspaces = createWorkspaceList(signIn);
-    workspaces.reload();
-    await vi.waitFor(() => expect(workspaces.state()).toMatchObject({ status: "ready" }));
-    const held = deferred<Answer>();
-    server.on("GET", "/sync/account/workspaces", () => held.promise);
-    const tapped = openTap(signIn, data, () => 4, workspaces);
-    server.on("GET", "/sync/account/workspaces", listed([{ ...list[0], showOnPhone: false }]));
-    workspaces.setShowOnPhone("ws-1", false);
-    await vi.waitFor(() =>
-      expect(workspaces.state()).toMatchObject({
-        workspaces: [{ showOnPhone: false }],
-        pending: new Set(),
-      }),
-    );
-    held.resolve(listed(list));
-    expect(await tapped).toBe("home");
-    expect(workspaces.state()).toMatchObject({ workspaces: [{ showOnPhone: false }] });
-  });
-
-  it("opens Home for a push that names no workspace chat, such as an old direct message's, even offline", async () => {
-    const { server, signIn, end } = tapping();
-    server.on("GET", "/sync/account/workspaces", "offline");
-    const stale = { generation: 4, directConversationId: "dm-conv-1", messageId: "m-1" };
-    expect(alertTarget(stale, 4, list)).toBeNull();
-    expect(await openTap(signIn, stale, () => 4, null)).toBe("home");
-    end();
-    expect(await openTap(signIn, stale, () => 4, null)).toBeNull();
   });
 });

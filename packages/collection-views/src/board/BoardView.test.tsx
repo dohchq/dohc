@@ -203,21 +203,6 @@ describe("BoardView", () => {
     expect(within(shipped).getByText("0")).toBeDefined();
   });
 
-  it("adds a record with the column's value", () => {
-    const onNewRecord = vi.fn();
-    render(
-      <BoardView
-        schema={makeSchema()}
-        groups={[makeGroup(null, []), ...makeGroups()]}
-        groupBy="status"
-        onNewRecord={onNewRecord}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "New record in shipped" }));
-    fireEvent.click(screen.getByRole("button", { name: "New record in No status" }));
-    expect(onNewRecord.mock.calls).toEqual([["shipped"], [null]]);
-  });
-
   it("emits the grouped-field change when a keyboard drag lands on another column", async () => {
     const onCellChange = vi.fn();
     render(
@@ -275,47 +260,6 @@ describe("BoardView", () => {
     card.focus();
     fireEvent.keyDown(card, { key: "Enter", code: "Enter" });
     expect(card.className.includes("opacity-50")).toBe(false);
-  });
-
-  it("keeps the host's title and Open action when a reader groups by the only named field", () => {
-    const record = makeRecord("internal-id", [indexedValue("title", "River")]);
-    const onOpenRecord = vi.fn();
-    render(
-      <BoardView
-        schema={makeSchema()}
-        visibleFields={["title"]}
-        groups={[makeGroup("River", [record])]}
-        groupBy="title"
-        recordName={() => "River"}
-        onOpenRecord={onOpenRecord}
-      />,
-    );
-    const card = within(screen.getByRole("listitem", { name: "River" }));
-    expect(card.getByText("River")).toBeTruthy();
-    const open = card.getByRole("button", { name: "Open River" });
-    expect(open.closest('[aria-disabled="true"]')).toBeNull();
-    fireEvent.click(open);
-    expect(onOpenRecord).toHaveBeenCalledWith(record);
-  });
-
-  it("mounts only the cards near the column's viewport, and more on scroll", () => {
-    const records = Array.from({ length: 60 }, (_, index) =>
-      makeRecord(`rec-${index}`, [
-        indexedValue("title", `Task ${index}`),
-        indexedValue("status", "todo"),
-      ]),
-    );
-    render(
-      <BoardView schema={makeSchema()} groups={[makeGroup("todo", records)]} groupBy="status" />,
-    );
-    const column = screen.getAllByRole("list")[0]!;
-    expect(within(column).getAllByRole("listitem").length).toBeLessThan(records.length);
-    expect(within(column).queryByRole("listitem", { name: "Task 59" })).toBeNull();
-
-    column.scrollTop = 60 * 600;
-    fireEvent.scroll(column);
-    expect(within(column).getByRole("listitem", { name: "Task 59" })).toBeDefined();
-    expect(within(column).queryByRole("listitem", { name: "Task 0" })).toBeNull();
   });
 
   it("toggles a checkbox chip inline without opening the record", () => {

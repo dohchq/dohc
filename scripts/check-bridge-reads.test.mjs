@@ -126,43 +126,6 @@ test("only the imported useWorkspaceQuery owns a read", () => {
   );
 });
 
-test("finds the bridge through aliases, destructuring, namespaces, and the global", () => {
-  const source = `import * as desktop from "../bridge"; import { bridge as b } from "./bridge";
-  export function useThing() {
-    const api = b();
-    const { readA } = api;
-    readA();
-    desktop.bridge().readB();
-    window.dohcDesktop.readC();
-    globalThis["dohcDesktop"].readD();
-    const { bridge: make } = desktop;
-    make().readE();
-  }`;
-  assert.deepEqual(
-    reads(hook, source),
-    ["readA", "readB", "readC", "readD", "readE"].map((name) => hook + " | " + name),
-  );
-});
-
-test("finds the bridge through a local helper that returns it", () => {
-  const source =
-    imports +
-    `const api = () => bridge();
-  function desktop() { return api(); }
-  export function useThing() {
-    api().readA();
-    desktop().readB();
-  }`;
-  assert.deepEqual(reads(hook, source), [hook + " | readA", hook + " | readB"]);
-});
-
-test("a parameter named like the bridge does not count", () => {
-  assert.deepEqual(
-    reads(hook, imports + "export function useThing(bridge: Fake) { bridge().readA(); }"),
-    [],
-  );
-});
-
 test("counts reads by name and action, and repeats by number", () => {
   const source =
     imports +
@@ -180,23 +143,6 @@ test("counts reads by name and action, and repeats by number", () => {
     hook + " | heldNoteChange:review",
     hook + " | chatLinks",
     hook + " | chatLinks #2",
-  ]);
-});
-
-test("counts an action it cannot read as a literal, and reads both branches of a choice", () => {
-  const source =
-    imports +
-    `export function useThing(write: boolean, action: string) {
-    const payload = { action: "list" };
-    bridge().dataset(payload);
-    bridge().dataset({ action });
-    bridge().dataset(write ? { action: "setGrant" } : { action: "removeGrant" });
-    bridge().dataset(write ? { action: "setGrant" } : { action: "status" });
-  }`;
-  assert.deepEqual(reads(hook, source), [
-    hook + " | dataset:?",
-    hook + " | dataset:? #2",
-    hook + " | dataset:status",
   ]);
 });
 

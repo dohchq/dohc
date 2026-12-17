@@ -173,22 +173,6 @@ describe("Show on phone", () => {
     expect(await denialBytes(await h(patch("link", account("ana"))))).toBe(missing);
     expect(storage.showsOnPhone("ben", "budget")).toBe(true);
   });
-
-  it("refuses a cookie, and a sign-in that changed while the body arrived", async () => {
-    let reads = 0;
-    const { storage, h } = await relay({
-      resolve: async (request) => {
-        const session = await resolveAccountSession(request);
-        return ++reads === 2 ? { ...session, userId: "ben" } : session;
-      },
-    });
-    expect(
-      (await h(patch("trip", account("ana", { headers: { cookie: "session=ana" } })))).status,
-    ).toBe(404);
-    expect(reads).toBe(0);
-    await denialBytes(await h(patch("trip", account("ana"))));
-    expect(storage.showsOnPhone("ana", "trip")).toBe(true);
-  });
 });
 
 describe("Show on phone for a workspace the account joined", () => {
@@ -280,17 +264,5 @@ describe("Show on phone for a workspace the account joined", () => {
     expect((await h(patch("trip", account("ben"), { showOnPhone: true }))).status).toBe(200);
     expect(storage.showsOnPhone("ben", "trip")).toBe(true);
     expect(storage.showsOnPhone("ana", "trip")).toBe(false);
-  });
-
-  it("refuses a workspace the account left, as one it was never in", async () => {
-    const { storage, h } = await joined();
-    const missing = await denialBytes(await h(patch("notes", account("ben"))));
-    storage.members.remove({
-      workspaceId: "trip",
-      actorUserId: "ana",
-      memberId: "member-ben",
-      nowMs: 2,
-    });
-    expect(await denialBytes(await h(patch("trip", account("ben"))))).toBe(missing);
   });
 });

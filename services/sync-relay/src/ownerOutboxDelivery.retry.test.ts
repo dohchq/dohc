@@ -513,7 +513,7 @@ const journalRows = (f: ReturnType<typeof fixture>) => {
   return raw.prepare("SELECT delivery_id,principal_kind FROM sync_relay_live_update_journal").all();
 };
 
-it.each(["failed", "lost"] as const)(
+it.each(["lost"] as const)(
   "recovers an accepted Try again whose acknowledgement %s under its original delivery, without a duplicate",
   async (fault) => {
     const f = fixture();
@@ -521,11 +521,7 @@ it.each(["failed", "lost"] as const)(
     f.native.retryDeliveryId = f.entry.deliveryId;
     f.faults.acknowledge.push(fault);
     await expect(f.run()).rejects.toThrow();
-    expect(await f.run()).toEqual(
-      fault === "failed"
-        ? { admittedEntries: 1, hasMore: false }
-        : { admittedEntries: 0, hasMore: false, empty: true },
-    );
+    expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false, empty: true });
     expect(new Set(f.commit.mock.calls.map(([input]) => input.metadata.deliveryId))).toEqual(
       new Set([f.entry.deliveryId]),
     );

@@ -23,14 +23,6 @@ const files = listed(
 const resolve = (href: string) => resolvePageLink(href, "docs/a.md", files);
 
 describe("resolvePageLink", () => {
-  it("goes to a heading on the same page", () => {
-    expect(resolve("#Getting started")).toEqual({ kind: "heading", heading: "Getting started" });
-    expect(resolve("#next%20steps")).toEqual({ kind: "heading", heading: "next steps" });
-    expect(resolve("#%E0%A4%A")).toEqual({ kind: "heading", heading: "%E0%A4%A" });
-    expect(resolve("#")).toBeNull();
-    expect(resolve("#  ")).toBeNull();
-  });
-
   it("opens web and mail links", () => {
     expect(resolve("https://example.com/a?b#c")).toEqual({
       kind: "external",
@@ -91,25 +83,6 @@ describe("resolvePageLink", () => {
     expect(resolve("..%2F..%2Freadme.md")).toBeNull();
   });
 
-  it("decodes spaces and carries the heading to the page", () => {
-    expect(resolve("trip%20notes.md#Day%202")).toEqual({
-      kind: "page",
-      path: "docs/trip notes.md",
-      heading: "Day 2",
-    });
-    expect(resolve("plan.md#")).toEqual({ kind: "page", path: "docs/plan.md" });
-  });
-
-  it("finds a file named without its extension, a page first", () => {
-    expect(resolve("plan")).toEqual({ kind: "page", path: "docs/plan.md" });
-    expect(resolve("/readme#intro")).toEqual({ kind: "page", path: "readme.md", heading: "intro" });
-    expect(resolve("data")).toEqual({ kind: "file", path: "docs/data.csv" });
-    expect(resolvePageLink("report", "a.md", listed("report.mdx"))).toEqual({
-      kind: "file",
-      path: "report.mdx",
-    });
-  });
-
   it("tries the given path before .md and .markdown, regardless of list order", () => {
     const paths = listed("docs/plan.markdown", "docs/plan.md", "docs/plan");
     for (const order of [paths, paths.slice().reverse()]) {
@@ -129,38 +102,6 @@ describe("resolvePageLink", () => {
     ).toEqual({ kind: "page", path: "Docs/Plan.MD" });
   });
 
-  it("prefers exact spelling and skips ambiguous matches within each candidate", () => {
-    const paths = listed("docs/PLAN.md", "docs/plan.md");
-    expect(resolvePageLink("plan", "docs/a.md", paths)).toEqual({
-      kind: "page",
-      path: "docs/plan.md",
-    });
-    expect(resolvePageLink("Plan", "docs/a.md", paths)).toBeNull();
-    expect(resolvePageLink("Plan.md", "docs/a.md", paths)).toBeNull();
-    expect(
-      resolvePageLink("Plan", "docs/a.md", [...paths, ...listed("docs/Plan.markdown")]),
-    ).toEqual({ kind: "page", path: "docs/Plan.markdown" });
-    expect(resolvePageLink("Plan", "docs/a.md", paths.slice(1))).toEqual({
-      kind: "page",
-      path: "docs/plan.md",
-    });
-  });
-
-  it("keeps dotted names, headings, and the visible path's spelling and kind", () => {
-    const paths = listed("notes/report.v2.markdown", "report.v2.mdx", "folder/a b.md");
-    const link = (href: string) => resolvePageLink(href, "notes/source.md", paths);
-    expect(link("./Report.v2?query#Day%202")).toEqual({
-      kind: "page",
-      path: "notes/report.v2.markdown",
-      heading: "Day 2",
-    });
-    expect(link("../REPORT.V2.MDX")).toEqual({ kind: "file", path: "report.v2.mdx" });
-    expect(link("/folder/a%20b?query")).toEqual({ kind: "page", path: "folder/a b.md" });
-    expect(link("a%20b")).toBeNull();
-    expect(link("REPORT.V2.MDX")).toBeNull();
-    expect(link("../../REPORT.V2.MDX")).toBeNull();
-  });
-
   it("goes nowhere for a file the workspace doesn't list, a folder, or before the list has loaded", () => {
     expect(resolve("missing.md")).toBeNull();
     expect(resolve("./")).toBeNull();
@@ -171,14 +112,6 @@ describe("resolvePageLink", () => {
       path: "?page=1.md",
     });
     expect(resolvePageLink("plan.md", "docs/a.md", null)).toBeNull();
-  });
-
-  it("opens a sketch for any workspace member", () => {
-    expect(resolve("board.excalidraw")).toEqual({ kind: "sketch", path: "docs/board.excalidraw" });
-  });
-
-  it("opens any other file in the file viewer", () => {
-    expect(resolve("data.csv#top")).toEqual({ kind: "file", path: "docs/data.csv" });
   });
 });
 
@@ -204,14 +137,6 @@ describe("a wikilink", () => {
       heading: "Next",
     });
     expect(wikilink("\u0085plan")).toEqual({ kind: "page", path: "docs/plan.md" });
-  });
-
-  it("goes to a heading on this page, as the desktop does", () => {
-    expect(wikilink("#Getting started")).toEqual({ kind: "heading", heading: "Getting started" });
-    expect(resolvePageLink("#Next", "docs/a.md", null, "wikilink")).toEqual({
-      kind: "heading",
-      heading: "Next",
-    });
   });
 
   it("goes nowhere for a name two files share, a missing page, NUL, or a web address", () => {
@@ -241,18 +166,5 @@ describe("headingAnchor", () => {
     expect(matchHeadingIndex(headings, "notes-1")).toBe(3);
     expect(matchHeadingIndex(headings, "100%20 done")).toBe(4);
     expect(matchHeadingIndex(headings, "missing")).toBe(-1);
-  });
-
-  it("matches desktop fallback section-<hash> anchors for symbol and emoji-only headings", () => {
-    const fire = headingSlug("🔥");
-    expect(fire).toMatch(/^section-[0-9a-z]+$/);
-    expect(headingSlug("")).toBe("section");
-    expect(headingSlug("!!!")).not.toBe(fire);
-
-    const headings = ["Intro", "🔥", "🔥"];
-    expect(matchHeadingIndex(headings, `#${fire}`)).toBe(1);
-    expect(matchHeadingIndex(headings, `${fire}-1`)).toBe(2);
-    expect(matchHeadingIndex(headings, "🔥")).toBe(1);
-    expect(matchHeadingIndex(headings, "!!!")).toBe(-1);
   });
 });

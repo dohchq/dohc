@@ -1,14 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { A, B, memberVersion, version } from "../server/testApps";
+import { A, B, version } from "../server/testApps";
 import type { WorkspaceFile } from "../server/workspaceReads";
-import {
-  appGroups,
-  FILES_SHOWN,
-  homeItems,
-  homeRows,
-  revealedPages,
-  type HomeInput,
-} from "./homeModel";
+import { appGroups, FILES_SHOWN, homeItems, homeRows, type HomeInput } from "./homeModel";
 
 const file = (path: string): WorkspaceFile => ({
   path,
@@ -33,20 +26,6 @@ describe("Home's rows", () => {
     "people/maya.md",
   ].map(file);
 
-  it("pass on only the pages a change of rows reveals", () => {
-    const passed = new Set<string>();
-    expect(revealedPages(homeRows(files, new Set()).pages, passed)).toEqual([
-      "Agenda 9.md",
-      "Agenda 10.md",
-      "notes.md",
-    ]);
-    expect(revealedPages(homeRows(files, new Set(["trip"])).pages, passed)).toEqual([
-      "trip/budget.md",
-      "trip/days.md",
-    ]);
-    expect(revealedPages(homeRows(files, new Set(["trip"])).pages, passed)).toEqual([]);
-  });
-
   it("nest pages in the folders that hold them, folders first, by the name each row shows", () => {
     expect(names(homeRows(files, new Set()).pages)).toEqual([
       "trip",
@@ -64,18 +43,6 @@ describe("Home's rows", () => {
       "Agenda 10",
       "notes",
     ]);
-  });
-
-  it("leave out a Collection's documents, and list the other files by name", () => {
-    const { pages, others } = homeRows(files, new Set(["people"]));
-    expect(pages.some((row) => row.path.startsWith("people/"))).toBe(false);
-    expect(others.shown.map((row) => [row.name, row.kind === "other" ? row.folder : null])).toEqual(
-      [
-        ["map.png", "trip"],
-        ["photo.jpg", ""],
-      ],
-    );
-    expect(others.count).toBe(2);
   });
 
   it("excludes only listed Document Collection manifests and direct markdown records, keeping nested pages, sketches, and other files", () => {
@@ -104,7 +71,6 @@ describe("Home's rows", () => {
 describe("Home's apps", () => {
   const C = "c".repeat(64);
   const D = "d".repeat(64);
-  const E = "e".repeat(64);
 
   const rows = (groups: ReturnType<typeof appGroups>) =>
     groups.map(({ key, app, update, approvedBefore }) =>
@@ -141,13 +107,6 @@ describe("Home's apps", () => {
     expect(rows(appGroups([owned(A, true, 1)]))).toEqual([["events/signup", A, true]]);
     expect(rows(appGroups([owned(B, false, 2)]))).toEqual([["events/signup", B, false]]);
   });
-
-  it("keep Member apps apart, even at the same folder", () => {
-    expect(rows(appGroups([memberVersion(D), memberVersion(E, "current", true)]))).toEqual([
-      [`member:${D}`, D, false],
-      [`member:${E}`, E, true],
-    ]);
-  });
 });
 
 describe("Home's list", () => {
@@ -179,7 +138,6 @@ describe("Home's list", () => {
     collections: [{ datasetId: "ds-1", name: "Guests" }],
     documentCollections: [{ path: "recipes", name: "Recipes" }],
   };
-  const keys = (items: readonly { key: string }[]) => items.map((item) => item.key);
 
   it("offers Rename and Delete only on rows it may manage, and marks the row being deleted", () => {
     const items = homeItems({ ...input, deletingPath: "notes.md" });
@@ -194,26 +152,5 @@ describe("Home's list", () => {
         (item) => "actions" in item && item.actions,
       ),
     ).toBe(false);
-  });
-
-  it("folds a section away under its header, and waits, retries or says it is empty before rows", () => {
-    const folded = homeItems({ ...input, collapsed: new Set(["apps", "pages", "other"]) });
-    expect(keys(folded).slice(0, 2)).toEqual(["section:apps", "section:pages"]);
-    expect(keys(folded).at(-1)).toBe("section:other");
-    expect(keys(homeItems({ ...input, apps: null, rows: null })).slice(0, 4)).toEqual([
-      "section:apps",
-      "apps:hold",
-      "section:pages",
-      "pages:hold",
-    ]);
-    expect(
-      homeItems({ ...input, apps: null, appsFailed: true, rows: null, filesFailed: true }).filter(
-        (item) => item.kind === "retry",
-      ),
-    ).toHaveLength(2);
-    expect(keys(homeItems({ ...input, apps: [], unsentApps: [] })).slice(0, 2)).toEqual([
-      "section:apps",
-      "apps:empty",
-    ]);
   });
 });

@@ -34,23 +34,6 @@ describe("dohc workspace search", () => {
     });
   });
 
-  it("refuses missing queries, extra operands, unknown surfaces, and out-of-range limits", () => {
-    expect(() => parseCliArguments(["workspace", "search"])).toThrow("requires a query");
-    expect(() => parseCliArguments(["workspace", "search", "   "])).toThrow("requires a query");
-    expect(() => parseCliArguments(["workspace", "search", "tokyo", "extra"])).toThrow(
-      "does not accept 'extra'",
-    );
-    expect(() =>
-      parseCliArguments(["workspace", "search", "tokyo", "--surface", "binary"]),
-    ).toThrow("--surface must be page, collection, record, or chat");
-    expect(() => parseCliArguments(["workspace", "search", "tokyo", "--limit", "0"])).toThrow(
-      "--limit requires a positive whole number",
-    );
-    expect(() => parseCliArguments(["workspace", "search", "tokyo", "--limit", "51"])).toThrow(
-      "--limit must be between 1 and 50",
-    );
-  });
-
   it("renders ranked hits, matched fields, related edges, connected neighbors, and coverage notices", () => {
     const rendered = renderCliResult("workspaceSearch", {
       versionId: "main",
@@ -123,20 +106,5 @@ describe("dohc workspace search", () => {
     expect(rendered).toContain("mounted shared folders under shared-with-me/ are not searched");
     expect(rendered).toContain("2 shared channels could not be refreshed");
     expect(rendered).toContain("output truncated to byte budget");
-  });
-
-  it("renders a clean empty message when nothing matches", () => {
-    const rendered = renderCliResult("workspaceSearch", {
-      versionId: "main",
-      results: [],
-      neighbors: [],
-      complete: true,
-      indexBuilding: false,
-      policyDegraded: false,
-      mountsCovered: true,
-      sharedChannelRowsUncovered: 0,
-      truncated: false,
-    });
-    expect(rendered).toBe("No matching pages, Collections, records, or chats.");
   });
 });

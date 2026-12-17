@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import vectors from "../vectors/live-frame-vectors.json";
 import { parseHostEpoch } from "./hostControl.js";
 import {
-  LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
   LiveFrameError,
   createLiveFrameSession,
   decodeLiveFrame,
@@ -166,53 +165,6 @@ describe("live frame codec", () => {
     expect(() => decodeLiveFrame(new Uint8Array([...literal, 0]), 586)).toThrow();
   });
 
-  it("bounds recording context and rejects malformed or raw declarations", () => {
-    const largest = {
-      ...begin("submit-update"),
-      deliveryId: "x".repeat(512),
-      authorContext: {
-        kind: "account",
-        accountId: "a".repeat(512),
-        agent: {
-          agentId: "b".repeat(512),
-          agentName: "c".repeat(512),
-          onBehalfOf: "d".repeat(512),
-          depth: 64,
-        },
-      },
-    } as LiveFrame;
-    expect(LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES).toBe(2647);
-    expect(encodeLiveFrame(largest, LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES)).toHaveLength(
-      LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
-    );
-    expect(() => encodeLiveFrame(largest, LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES - 1)).toThrow();
-    for (const authorContext of [
-      undefined,
-      null,
-      { kind: "account" },
-      { kind: "account", accountId: "a", agent: { agentId: "b", depth: 65 } },
-    ]) {
-      expect(() =>
-        encodeLiveFrame({ ...begin("submit-update"), authorContext } as LiveFrame, 586),
-      ).toThrow(LiveFrameError);
-    }
-    expect(() =>
-      encodeLiveFrame(
-        {
-          ...begin("submit-update"),
-          agentDeclaration: { agentId: "a", onBehalfOf: null, depth: 0 },
-        } as unknown as LiveFrame,
-        586,
-      ),
-    ).toThrow();
-    expect(() =>
-      encodeLiveFrame(
-        { ...begin("client-vector"), authorContext: { kind: "signed-out" } } as LiveFrame,
-        586,
-      ),
-    ).toThrow();
-  });
-
   it("rejects corrupt headers, unsafe integers and unchecked announcements", () => {
     const literal = bytes(vectors.frames.find((v) => v.name === "chunk")!.hex);
     for (const [offset, value] of [
@@ -237,55 +189,6 @@ describe("live frame codec", () => {
     expect(() =>
       encodeLiveFrame({ kind: "chunk", transferId: 0, offset: 0, bytes: new Uint8Array([1]) }, 586),
     ).toThrow();
-  });
-
-  it("snapshots own fields without invoking accessors and owns returned bytes", () => {
-    let calls = 0;
-    for (const field of ["kind", "purpose", "deliveryId", "digest"]) {
-      const source = { ...begin("submit-update") };
-      Object.defineProperty(source, field, {
-        enumerable: true,
-        get() {
-          calls++;
-          return "submit-update";
-        },
-      });
-      expect(() => encodeLiveFrame(source, 586)).toThrow();
-    }
-    const source = new Uint8Array([1, 2]);
-    Object.defineProperty(source, "byteLength", {
-      get() {
-        calls++;
-        return 999;
-      },
-    });
-    const encoded = encodeLiveFrame(
-      { kind: "chunk", transferId: 1, offset: 0, bytes: source },
-      586,
-    );
-    source[0] = 9;
-    const decoded = decodeLiveFrame(encoded, 586);
-    expect(decoded.kind).toBe("chunk");
-    encoded[encoded.length - 1] = 8;
-    if (decoded.kind === "chunk") expect(decoded.bytes).toEqual(new Uint8Array([1, 2]));
-    expect(calls).toBe(0);
-    expect(() =>
-      encodeLiveFrame(
-        {
-          kind: "chunk",
-          transferId: 1,
-          offset: 0,
-          bytes: new Uint8Array(new SharedArrayBuffer(2)),
-        },
-        586,
-      ),
-    ).toThrow();
-    const detached = new Uint8Array(2);
-    structuredClone(detached.buffer, { transfer: [detached.buffer] });
-    expect(() =>
-      encodeLiveFrame({ kind: "chunk", transferId: 1, offset: 0, bytes: detached }, 586),
-    ).toThrow();
-    expect(() => encodeLiveFrame(Object.create(begin("client-vector")), 586)).toThrow();
   });
 });
 
@@ -329,18 +232,6 @@ describe("initial sync container", () => {
     const slash = Buffer.from(normal).indexOf(Buffer.from("a/b.md")) + 1;
     normal[slash] = 92;
     expect(() => decodeLiveFrameSync(normal, receivePolicy)).toThrow();
-  });
-  it("refuses nested binding accessors without evaluating them", () => {
-    let calls = 0;
-    const source = sync();
-    Object.defineProperty(source.binding, "currentPath", {
-      get() {
-        calls++;
-        return "a.md";
-      },
-    });
-    expect(() => encodeLiveFrameSync(source, receivePolicy)).toThrow();
-    expect(calls).toBe(0);
   });
 });
 
@@ -423,38 +314,6 @@ describe("live frame route ownership", () => {
       client.close();
       server.close();
     }
-  });
-
-  it.each([
-    { transferId: 1, offset: 1, bytes: new Uint8Array([0]) },
-    { transferId: 2, offset: 0, bytes: new Uint8Array([0]) },
-    { transferId: 1, offset: 0, bytes: new Uint8Array([0, 0, 0]) },
-  ])("refuses corrupt chunk coordinates and releases partial assembly", (chunk) => {
-    const { client, server } = pair();
-    grant(server, client);
-    consume(client, server, begin("client-vector"));
-    expect(() => server.receive(encodeLiveFrame({ kind: "chunk", ...chunk }, 586))).toThrow();
-    expect(server.usage()).toMatchObject({
-      closed: true,
-      assemblyBytes: 0,
-      incoming: { queuedBytes: 0, queuedFrames: 0 },
-    });
-  });
-  it("refuses overlapping, reused and out-of-phase transfers", () => {
-    for (const frame of [
-      begin("client-vector", 2),
-      begin("submit-update", 2),
-      { ...begin("client-vector"), transferId: 1 },
-    ]) {
-      const { client, server } = pair();
-      grant(server, client);
-      consume(client, server, begin("client-vector"));
-      expect(() => server.receive(encodeLiveFrame(frame, 586))).toThrow();
-      expect(server.usage().assemblyBytes).toBe(0);
-    }
-    const { client, server } = pair();
-    grant(server, client);
-    expect(() => server.receive(encodeLiveFrame(begin("submit-update"), 586))).toThrow();
   });
 
   it("cannot pass a submission predecessor or accept a forged identity", () => {

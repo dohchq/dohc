@@ -61,9 +61,8 @@ let id = 0;
 const ask = (client: EngineClient, method = "answer", deadlineMs = 100) =>
   client.sendRequest({ id: ++id, method, params: {}, deadlineMs });
 
-it.each(["immediate", "timer", "reply"] as const)(
-  "takes a reply the engine already sent when the thread was busy in a %s callback",
-  async (where) => {
+it("takes a reply the engine already sent when the thread was busy in a callback", async () => {
+  for (const where of ["immediate", "timer", "reply"] as const) {
     const client = await engine();
     await ask(client);
     for (let trial = 0; trial < 5; trial++) {
@@ -80,8 +79,8 @@ it.each(["immediate", "timer", "reply"] as const)(
       });
       await expect(reply).resolves.toMatchObject({ result: { answered: true } });
     }
-  },
-);
+  }
+});
 
 it("fails a request it could not write before its deadline as unsent", async () => {
   const client = await engine();

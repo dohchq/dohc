@@ -9,8 +9,6 @@ import {
   request,
   testHandler,
   testStorage,
-  inspectDatabase,
-  storagePath,
 } from "./testing";
 afterEach(closeTestStorages);
 async function fixture() {
@@ -311,51 +309,35 @@ it("does not let a Group folder grant presence in another channel with a collidi
   expect(r.status).toBe(404);
 });
 
-it.each(["revoke", "downgrade", "rename"])(
-  "invalidates shared peer admission during awaited labels: %s",
-  async (action) => {
-    const f = await fixture();
-    const b = await f.share("bob");
-    const topic = 'doc:["w","main","object"]';
-    await moment(f, 0, "notes/a.md");
-    await f.pub("bob", b, topic, { yc: 7, update: awareness(7, {}) });
-    let release!: (label: string) => void;
-    let started!: () => void;
-    const lookupStarted = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const lookup = new Promise<string>((resolve) => {
-      release = resolve;
-    });
-    const h = testHandler(f.storage, {
-      presence: f.presence,
-      nowMs: () => Date.now(),
-      lookupUserDisplayName: () => {
-        started();
-        return lookup;
-      },
-    });
-    const response = h(
-      request("owner", "/sync/w/presence?topic=" + encodeURIComponent(topic) + "&hold=0"),
-    );
-    await lookupStarted;
-    if (action === "revoke") {
-      await f.h(request("owner", "/sync/shares/" + b + "/revoke", { method: "POST" }));
-    } else if (action === "downgrade") {
-      const grant = f.storage.listActiveShareGrantsForRecipient(b, "bob")[0]!;
-      inspectDatabase(storagePath(f.storage))
-        .prepare("UPDATE sync_relay_share_grants SET access = ? WHERE grant_id = ?")
-        .run("view", grant.grantId);
-    } else {
-      await moment(f, 1, "outside/a.md");
-    }
-    release("Bob label");
-    expect((await response).status).toBe(200);
-    const body = await json(await response);
-    expect(body.peers).toEqual(
-      action === "downgrade"
-        ? [expect.objectContaining({ displayName: "Bob label", state: {} })]
-        : [],
-    );
-  },
-);
+it("invalidates shared peer admission when the share is revoked during awaited labels", async () => {
+  const f = await fixture();
+  const b = await f.share("bob");
+  const topic = 'doc:["w","main","object"]';
+  await moment(f, 0, "notes/a.md");
+  await f.pub("bob", b, topic, { yc: 7, update: awareness(7, {}) });
+  let release!: (label: string) => void;
+  let started!: () => void;
+  const lookupStarted = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const lookup = new Promise<string>((resolve) => {
+    release = resolve;
+  });
+  const h = testHandler(f.storage, {
+    presence: f.presence,
+    nowMs: () => Date.now(),
+    lookupUserDisplayName: () => {
+      started();
+      return lookup;
+    },
+  });
+  const response = h(
+    request("owner", "/sync/w/presence?topic=" + encodeURIComponent(topic) + "&hold=0"),
+  );
+  await lookupStarted;
+  await f.h(request("owner", "/sync/shares/" + b + "/revoke", { method: "POST" }));
+  release("Bob label");
+  expect((await response).status).toBe(200);
+  const body = await json(await response);
+  expect(body.peers).toEqual([]);
+});

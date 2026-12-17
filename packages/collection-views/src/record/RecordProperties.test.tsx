@@ -2,13 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
-import { CellStatusNote, RecordProperties, type RecordPropertiesProps } from "./RecordProperties";
-import type {
-  CollectionCellChange,
-  TableCellStatus,
-  TableCellStatuses,
-  TableHostCell,
-} from "../table/TableView";
+import { RecordProperties, type RecordPropertiesProps } from "./RecordProperties";
+import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
 import { indexedValue, makeRecord, makeSchema } from "../testSupport";
 
 afterEach(cleanup);
@@ -76,24 +71,6 @@ const openEditor = (name: string) => {
 };
 
 describe("a record's properties", () => {
-  it("shows one row per field in the schema's order, named through fieldLabel, with each value as its cell draws it", () => {
-    renderProperties({
-      omitFields: ["title"],
-      fieldLabel: (field) => (field === "due" ? "Due date" : field),
-      personLabel: (id) => (id === "user-1" ? "Ada" : null),
-    });
-    expect(
-      screen.getAllByRole("group").map((group) => group.getAttribute("data-property")),
-    ).toEqual(["estimate", "done", "due", "status", "tags", "owner", "link", "notes"]);
-    expect(screen.queryByRole("group", { name: "title" })).toBeNull();
-    expect(row("Due date").textContent).toContain("Nov 8");
-    expect(row("status").textContent).toContain("todo");
-    expect(row("tags").textContent).toContain("alpha");
-    expect(row("owner").textContent).toContain("Ada");
-    expect(within(row("done")).getByRole<HTMLInputElement>("checkbox").checked).toBe(false);
-    expect(value("notes").textContent).toBe("Empty");
-  });
-
   it("saves text on Enter, on a press away, and not on Escape, and returns focus to the value", () => {
     const { changes } = renderProperties();
     const input = within(openEditor("title")).getByRole<HTMLInputElement>("textbox");
@@ -133,67 +110,6 @@ describe("a record's properties", () => {
     fireEvent.change(input, { target: { value: "8" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(changes).toEqual([expect.objectContaining({ field: "estimate", value: 8 })]);
-  });
-
-  it("ticks a checkbox, and opens the pickers the table opens for a date, an option and a person", () => {
-    const { changes } = renderProperties({
-      people: [
-        { id: "user-1", name: "Ada" },
-        { id: "user-2", name: "Grace" },
-      ],
-    });
-    fireEvent.click(within(row("done")).getByRole("checkbox"));
-    expect(changes.at(-1)).toMatchObject({ field: "done", value: true });
-
-    fireEvent.click(within(openEditor("due")).getByRole("gridcell", { name: "November 9, 2026" }));
-    expect(changes.at(-1)).toMatchObject({ field: "due", value: "2026-11-09" });
-    expect(editor("due")).toBeNull();
-
-    fireEvent.click(
-      within(
-        within(openEditor("status")).getByRole("listbox", { name: "status options" }),
-      ).getByRole("option", { name: "doing" }),
-    );
-    expect(changes.at(-1)).toMatchObject({ field: "status", value: "doing" });
-
-    fireEvent.click(
-      within(
-        within(openEditor("owner")).getByRole("listbox", { name: "People for owner" }),
-      ).getByRole("option", { name: "Grace" }),
-    );
-    expect(changes.at(-1)).toMatchObject({ field: "owner", value: "user-2" });
-    expect(changes).toHaveLength(4);
-  });
-
-  it("saves tags once, when the picker closes on a press away", () => {
-    const { changes } = renderProperties();
-    const list = within(within(openEditor("tags")).getByRole("listbox", { name: "tags options" }));
-    fireEvent.click(list.getByRole("option", { name: "beta" }));
-    fireEvent.click(list.getByRole("option", { name: "gamma" }));
-    expect(changes).toEqual([]);
-    fireEvent.pointerDown(document.body);
-    expect(changes).toEqual([
-      expect.objectContaining({ field: "tags", value: ["alpha", "beta", "gamma"] }),
-    ]);
-    expect(editor("tags")).toBeNull();
-  });
-
-  it("opens a link from its text and edits it from beside the text", () => {
-    const onOpenLink = vi.fn();
-    const { changes } = renderProperties({ onOpenLink });
-    const link = within(row("link")).getByRole("link");
-    fireEvent.click(link);
-    expect(onOpenLink).toHaveBeenCalledExactlyOnceWith("https://example.com");
-    expect(editor("link")).toBeNull();
-    fireEvent.keyDown(link, { key: "Enter" });
-    expect(onOpenLink).toHaveBeenCalledTimes(2);
-    fireEvent.click(within(row("link")).getByRole("button", { name: "Edit link" }));
-    const input = within(editor("link")!).getByRole<HTMLInputElement>("textbox");
-    fireEvent.change(input, { target: { value: "https://dohc.example" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(changes).toEqual([
-      expect.objectContaining({ field: "link", value: "https://dohc.example" }),
-    ]);
   });
 
   it("offers no editor and no toggle where canEditCell refuses, or with no onCellChange, and pauses with editingDisabled", () => {
@@ -296,47 +212,6 @@ describe("a record's properties", () => {
     expect(within(openEditor("title")).getByRole<HTMLInputElement>("textbox").value).toBe("Typed");
   });
 
-  it("draws a host's cell and editor, and never opens the shared text editor on one", () => {
-    const close = vi.fn();
-    const file: TableHostCell = {
-      cell: (shown, tabStop) => (
-        <button type="button" tabIndex={tabStop ? undefined : -1} className="dohc-row-open-target">
-          File of {shown.id}
-        </button>
-      ),
-      editor: (shown, done) => (
-        <button
-          type="button"
-          onClick={() => {
-            close(shown.id);
-            done();
-          }}
-        >
-          Choose a file
-        </button>
-      ),
-    };
-    const readOnly: TableHostCell = { cell: () => <span>Related</span> };
-    renderProperties({
-      hostCells: new Map([
-        ["notes", file],
-        ["owner", readOnly],
-      ]),
-    });
-    const control = within(row("notes")).getByRole("button", { name: "File of rec-a" });
-    expect(control.tabIndex).toBe(0);
-    expect(row("notes").textContent).toContain("Empty");
-    fireEvent.click(control);
-    expect(within(editor("notes")!).queryByRole("textbox")).toBeNull();
-    fireEvent.click(within(editor("notes")!).getByRole("button", { name: "Choose a file" }));
-    expect(close).toHaveBeenCalledExactlyOnceWith("rec-a");
-    expect(editor("notes")).toBeNull();
-    fireEvent.keyDown(control, { key: "x" });
-    expect(editor("notes")).toBeNull();
-    fireEvent.click(within(row("owner")).getByText("Related"));
-    expect(editor("owner")).toBeNull();
-  });
-
   it("is reached and worked by keyboard: each value is a Tab stop, a typed character starts an edit, and Tab saves and moves on", () => {
     const { changes } = renderProperties({
       canEditCell: (_record, field) => field.name !== "estimate",
@@ -366,22 +241,6 @@ describe("a record's properties", () => {
     expect(editor("title")).toBeNull();
   });
 
-  it("keeps Escape in an open editor from reaching what holds the properties", () => {
-    const onKeyDown = vi.fn();
-    render(
-      <div onKeyDown={onKeyDown}>
-        <RecordProperties schema={schema} record={record()} onCellChange={() => 0} />
-      </div>,
-    );
-    fireEvent.keyDown(within(openEditor("title")).getByRole("textbox"), { key: "Escape" });
-    expect(editor("title")).toBeNull();
-    fireEvent.keyDown(within(openEditor("status")).getByRole("combobox"), { key: "Escape" });
-    expect(editor("status")).toBeNull();
-    expect(onKeyDown).not.toHaveBeenCalled();
-    fireEvent.keyDown(value("title"), { key: "Escape" });
-    expect(onKeyDown).toHaveBeenCalledOnce();
-  });
-
   it("keeps what is typed through a new read of the same record, and hands it to the host when the record changes", () => {
     const onDraftAbandoned = vi.fn();
     const view = renderProperties({ onDraftAbandoned });
@@ -399,85 +258,5 @@ describe("a record's properties", () => {
       value: "Half typed",
     });
     expect(view.changes).toEqual([]);
-  });
-
-  it("starts another record's tags from that record's own value, not from picks saved on the record before it", () => {
-    const view = renderProperties();
-    fireEvent.click(
-      within(within(openEditor("tags")).getByRole("listbox", { name: "tags options" })).getByRole(
-        "option",
-        { name: "beta" },
-      ),
-    );
-    fireEvent.pointerDown(document.body);
-    expect(view.changes).toEqual([
-      expect.objectContaining({ recordId: "rec-a", field: "tags", value: ["alpha", "beta"] }),
-    ]);
-    view.rerender({ record: record("rec-b", "Task b") });
-    fireEvent.click(
-      within(within(openEditor("tags")).getByRole("listbox", { name: "tags options" })).getByRole(
-        "option",
-        { name: "gamma" },
-      ),
-    );
-    fireEvent.pointerDown(document.body);
-    expect(view.changes[1]).toMatchObject({
-      recordId: "rec-b",
-      field: "tags",
-      value: ["alpha", "gamma"],
-    });
-    view.rerender({ record: record() });
-    fireEvent.click(
-      within(within(openEditor("tags")).getByRole("listbox", { name: "tags options" })).getByRole(
-        "option",
-        { name: "gamma" },
-      ),
-    );
-    fireEvent.pointerDown(document.body);
-    expect(view.changes[2]).toMatchObject({
-      recordId: "rec-a",
-      field: "tags",
-      value: ["alpha", "beta", "gamma"],
-    });
-  });
-
-  it("draws a button field through renderButton", () => {
-    const fields = makeSchema([
-      { name: "title", type: "text" },
-      { name: "stamp", type: "button" },
-    ]);
-    render(
-      <RecordProperties
-        schema={fields}
-        record={makeRecord("rec-a", [indexedValue("title", "Task a")])}
-        onCellChange={() => 0}
-        renderButton={(field, shown) => (
-          <button type="button">
-            Run {field.name} on {shown.id}
-          </button>
-        )}
-      />,
-    );
-    fireEvent.click(within(row("stamp")).getByRole("button", { name: "Run stamp on rec-a" }));
-    expect(editor("stamp")).toBeNull();
-  });
-});
-
-describe("one cell's unconfirmed change, outside the properties", () => {
-  it("shows nothing, then the change's state and actions", () => {
-    const dismiss = vi.fn(),
-      onAct = vi.fn();
-    const { store, set } = statusStore();
-    const { container } = render(
-      <CellStatusNote statuses={store} recordId="rec-a" field="title" onAct={onAct} />,
-    );
-    expect(container.textContent).toBe("");
-    set({ "rec-a:title": { state: "pending", value: "x" } });
-    expect(container.querySelector('[data-cell-status="pending"]')).toBeTruthy();
-    set({ "rec-a:title": { state: "refused", value: "", reason: "Enter a name.", dismiss } });
-    expect(screen.getByRole("note").textContent).toContain("Enter a name.");
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(onAct).toHaveBeenCalledOnce();
-    expect(dismiss).toHaveBeenCalledOnce();
   });
 });

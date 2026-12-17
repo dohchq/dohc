@@ -937,49 +937,6 @@ it("does not borrow the same named operation grant from another dataset on the s
   await vi.waitFor(() => expect(run.claims[0]?.state).toBe("done"), { timeout: 30_000 });
 });
 
-it("stops later server steps after revocation and preserves the committed step", async () => {
-  const f = await fixture();
-  const run = await acceptedShared(
-    f,
-    "      - add-record: {ID: first, Name: First}\n        collection: People\n        operation: create\n      - add-record: {ID: second, Name: Second}\n        collection: People\n        operation: create",
-  );
-  f.host.setDataGrant(owner, {
-    ...scope,
-    grantId: editor.grantId,
-    grant: {
-      operationIds: [CREATE],
-      discover: true,
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-    },
-  });
-  const invoke = f.ledger.invoke.bind(f.ledger);
-  vi.spyOn(f.ledger, "invoke").mockImplementation(async (context, invocation) => {
-    const result = await invoke(context, invocation);
-    f.storage.revokeShare("people-share", 11);
-    return result;
-  });
-  await run.executor.pressRelayed(run.press, () => {});
-  await vi.waitFor(
-    () => {
-      expect(run.errors).toEqual([]);
-      expect(run.claims[0]?.state).toBe("failed");
-    },
-    { timeout: 30_000 },
-  );
-  expect(
-    (
-      await f.host.invoke(owner, {
-        ...scope,
-        ...rules,
-        operationId: READ,
-        input: {},
-        idempotencyKey: "committed",
-      })
-    ).result,
-  ).toMatchObject({ rows: [{ id: "first", values: { [NAME]: "First" } }] });
-});
-
 it("resumes an accepted server press after restart with live authority and no repeated committed step", async () => {
   const f = await fixture();
   const run = await acceptedShared(

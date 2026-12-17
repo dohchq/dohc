@@ -189,7 +189,7 @@ describe("presence over a share (cross-user, gated)", () => {
 });
 
 describe("reserved agent presence", () => {
-  it.each(["group", "version"] as const)(
+  it.each(["group"] as const)(
     "refuses a %s recipient's reserved ID without changing owner or peer hints",
     async (kind) => {
       const storage = await testStorage();

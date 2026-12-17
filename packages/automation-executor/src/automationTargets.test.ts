@@ -95,9 +95,8 @@ function workspace() {
 }
 
 describe("automation destinations", () => {
-  it.each(["Acme Inc.", "Aux", "Notes: Q1", "Trailing "])(
-    "resolves the engine's exact document and dataset path %s",
-    async (path) => {
+  it("resolves the engine's exact document and dataset paths, including punctuation and trailing spaces", async () => {
+    for (const path of ["Acme Inc.", "Aux", "Notes: Q1", "Trailing "]) {
       const w = workspace();
       w.collections.add(path);
       w.schemas.set(path, new Set(["Name"]));
@@ -112,8 +111,8 @@ describe("automation destinations", () => {
         kind: "dataset",
         approved: { datasetId: "named" },
       });
-    },
-  );
+    }
+  });
 
   it("loads a destination without automations, including its generated status and current grants", async () => {
     const w = workspace();
@@ -137,9 +136,8 @@ describe("automation destinations", () => {
     });
   });
 
-  it.each(["budget", "Budget/", "Budget/../Tasks"])(
-    "rejects %s unless the engine lists that exact document path or approved rules name it",
-    async (path) => {
+  it("rejects a case, slash or dot variant unless the engine lists that exact path or approved rules name it", async () => {
+    for (const path of ["budget", "Budget/", "Budget/../Tasks"]) {
       const w = workspace();
       expect(await w.targets.resolve(path)).toMatchObject({ kind: "problem", code: "missing" });
       w.files.set(`${path}/dataset.json`, JSON.stringify({ datasetId: "Budget" }));
@@ -147,8 +145,8 @@ describe("automation destinations", () => {
         kind: "problem",
         code: "descriptor-mismatch",
       });
-    },
-  );
+    }
+  });
 
   it("distinguishes missing Collections, invalid descriptors and unavailable hosts, and propagates revision errors", async () => {
     const w = workspace();

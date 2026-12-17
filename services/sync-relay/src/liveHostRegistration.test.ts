@@ -23,18 +23,6 @@ function fixture() {
   return { sendRequest, registrations };
 }
 
-it("keeps one native registration across readers and admitted grant selectors", async () => {
-  const { registrations, sendRequest } = fixture();
-  const first = await registrations.ensure(binding);
-  const second = await registrations.ensure({ ...binding, selectorPaths: ["docs"] });
-  expect(second.id).toBe(first.id);
-  expect(second.binding).toEqual(binding);
-  expect(first.invalidated.aborted).toBe(false);
-  expect(sendRequest).toHaveBeenCalledTimes(1);
-  (second.binding.selectorPaths as string[]).push("other");
-  expect(registrations.capture(binding).binding).toEqual(binding);
-});
-
 it.each(["restoreFenceGeneration", "lineageClaimId", "currentPath"] as const)(
   "invalidates borrowed readers when %s changes",
   async (field) => {

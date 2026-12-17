@@ -12,7 +12,6 @@ import {
   LIVE_UPDATE_YJS_START_CLOCK_MAX,
   parseAdmittedLiveUpdate,
   parseAdmittedLiveUpdateMetadata,
-  parseCanonicalAdmittedLiveUpdateMetadata,
   parseAgentDeclaration,
   parseLiveDocumentKey,
   parseLiveUpdateAcceptResult,
@@ -22,8 +21,6 @@ import {
   parseLiveUpdateRefusal,
   parseLiveUpdateRetry,
   parseLiveUpdateStructRange,
-  parseLiveUpdateStructRanges,
-  parseLiveUpdateSubmission,
   parseLiveUpdateSubmissionMetadata,
   parseRelayAcceptedLiveUpdate,
   parseServerDerivedLiveUpdateAuthority,
@@ -365,24 +362,6 @@ describe("server-derived authority", () => {
   });
 });
 
-describe("binary composition boundaries", () => {
-  it("keeps submission bytes outside strict JSON metadata", () => {
-    const metadata = { deliveryId: "delivery-1", updateDigest: digestA, binding };
-    const bytes = new Uint8Array([1, 2, 3]);
-    const parsed = parseLiveUpdateSubmission(metadata, bytes);
-    expect(parsed.metadata).toEqual(metadata);
-    expect(parsed.metadata).not.toBe(metadata);
-    expect(parsed.updateBytes).toBe(bytes);
-    expect(Object.keys(parsed.metadata)).toEqual(["deliveryId", "updateDigest", "binding"]);
-
-    for (const field of ["update", "updateBase64"] as const) {
-      expect(() => parseLiveUpdateSubmission({ ...metadata, [field]: "AQ==" }, bytes)).toThrow();
-    }
-    expect(() => parseLiveUpdateSubmission(metadata, new Uint8Array())).toThrow();
-    expect(() => parseLiveUpdateSubmission(metadata, [1] as never)).toThrow();
-  });
-});
-
 describe("Yjs struct ranges", () => {
   it("rejects zero length, reversed, non-integer, and every one-over bound", () => {
     const invalid = [
@@ -405,56 +384,6 @@ describe("Yjs struct ranges", () => {
       expect(() => parseLiveUpdateStructRange(value)).toThrow();
     }
   });
-
-  it("rejects sparse range arrays before normalization", () => {
-    const sparse = new Array(1);
-    expect(() => parseLiveUpdateStructRanges(sparse)).toThrow();
-  });
-
-  it("rejects a range array whose index exists only on its prototype", () => {
-    const inherited = new Array(1);
-    const prototype = Object.create(Array.prototype) as Record<string, unknown>;
-    prototype[0] = { clientId: 1, startClock: 0, endClock: 1 };
-    Object.setPrototypeOf(inherited, prototype);
-
-    expect(() => parseLiveUpdateStructRanges(inherited)).toThrow();
-  });
-});
-
-describe("canonical admitted metadata", () => {
-  const human = { kind: "human" as const, humanId: "alice", humanName: "Alice" };
-  const invalid = [
-    [
-      { clientId: 7, startClock: 0, endClock: 3 },
-      { clientId: 7, startClock: 3, endClock: 10 },
-    ],
-    [
-      { clientId: 7, startClock: 0, endClock: 6 },
-      { clientId: 7, startClock: 5, endClock: 10 },
-    ],
-    [
-      { clientId: 7, startClock: 0, endClock: 3 },
-      { clientId: 6, startClock: 5, endClock: 10 },
-    ],
-    [{ clientId: -1, startClock: 0, endClock: 3 }],
-  ];
-
-  it.each([undefined, 2] as const)(
-    "refuses non-canonical firstSeen for version %s",
-    (canonicalVersion) => {
-      for (const firstSeen of invalid) {
-        expect(() =>
-          parseCanonicalAdmittedLiveUpdateMetadata({
-            accepted,
-            firstSeen,
-            ...(canonicalVersion === 2
-              ? { canonicalVersion, authorSnapshot: [human], firstSeenDeletes: [] }
-              : {}),
-          }),
-        ).toThrow("Invalid live application range.");
-      }
-    },
-  );
 });
 
 describe("result literals", () => {

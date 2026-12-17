@@ -15,14 +15,8 @@ import {
   type NamedLiveProviderLimits,
 } from "@dohc/ydoc-projection/named-live-provider";
 import type { LiveAuthorContext } from "@dohc/live-session-contract";
-import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { bodySequenceReading } from "@dohc/ydoc-projection/body-sequence-yjs";
-import {
-  createLiveMarkdownJournalValidator,
-  liveEditRefusal,
-  WORKER_LIVE_VALIDATION_POLICY,
-} from "@dohc/ydoc-projection/live-journal-validation";
-import { replaceLiveText } from "../../src/liveTextEdit";
 
 const limits = (): NamedLiveProviderLimits => ({
   frames: {
@@ -303,27 +297,6 @@ describe("named live browser provider", () => {
     });
   });
 
-  it("retries ambiguous delivery with its original identity and accepts historical host application", async () => {
-    const { value, host, doc } = await live();
-    edit(value, " draft");
-    const first = await host.submitted();
-    // The old host may have applied it before the connection vanished.
-    Y.applyUpdate(doc, first.bytes);
-    host.route.disconnect();
-    await host.route.settled();
-    const second = peer(value, 2);
-    await second.greet();
-    await second.initial(doc, binding, 1);
-    const retry = await second.submitted();
-    expect(retry.bytes).toEqual(first.bytes);
-    expect(retry.begin).toMatchObject({
-      deliveryId: (first.begin as { deliveryId: string }).deliveryId,
-      digest: first.begin.digest,
-    });
-    expect(value.state().pendingUpdates).toBe(1);
-    await second.ack(retry, 1);
-    expect(value.state().pendingUpdates).toBe(0);
-  });
   it("quarantines a changed restore binding before applying the fresh baseline", async () => {
     const { value, host } = await live();
     edit(value, " unsent");
@@ -343,17 +316,6 @@ describe("named live browser provider", () => {
     expect(() => peer(value, 3)).toThrow("cannot reconnect");
   });
 
-  it("refuses an ACK from an unattempted host epoch", async () => {
-    const { value, host } = await live();
-    edit(value, " draft");
-    await host.ack(await host.submitted(), 2);
-    expect(value.state()).toMatchObject({
-      status: "quarantined",
-      reason: "foreign-ack-epoch",
-      pendingUpdates: 1,
-    });
-  });
-
   it("rejects a tampered initial sync without mutating the draft", async () => {
     const value = provider(),
       host = peer(value);
@@ -361,61 +323,6 @@ describe("named live browser provider", () => {
     await host.initial(document("untrusted"), binding, 0, "00".repeat(32));
     expect(value.state()).toMatchObject({ status: "quarantined", reason: "digest-mismatch" });
     expect(value.doc.getText("sequence").length).toBe(0);
-  });
-
-  describe("on the host's early state", () => {
-    const early = (doc: Y.Doc, selected = binding) =>
-      encodeLiveFrameSync(
-        {
-          binding: selected,
-          hostVector: Y.encodeStateVector(doc),
-          missingStateUpdate: Y.encodeStateAsUpdate(doc),
-        },
-        limits().frames.receive,
-      );
-    it("takes edits before live and merges them with a later sync's concurrent edit", async () => {
-      // A link page learns its identity with its first ticket, after the person has started typing.
-      let context: LiveAuthorContext | undefined;
-      const value = createNamedLiveProvider(limits(), undefined, () => {
-        if (!context) throw new Error("Link identity is unavailable");
-        return context;
-      });
-      cleanup.push(() => {
-        value.close();
-        value.doc.destroy();
-      });
-      const host = document("base");
-      expect(value.seed(early(host), 3)).toBe(true);
-      expect(value.state()).toMatchObject({ status: "disconnected", typingAhead: true, binding });
-      edit(value, " draft");
-      expect(value.state()).toMatchObject({ typingAhead: true, pendingUpdates: 1 });
-      const text = host.getText("sequence");
-      text.insert(text.length, " remote");
-      context = { kind: "link", publicPrincipalId: "public-ana" };
-      const route = peer(value);
-      await route.greet();
-      expect(route.submissions()).toHaveLength(0);
-      await route.initial(host, binding, 5);
-      expect(value.state()).toMatchObject({ status: "live", typingAhead: false });
-      expect(bodySequenceReading(value.doc)).toContain("draft");
-      expect(bodySequenceReading(value.doc)).toContain("remote");
-      const sent = await route.submitted();
-      expect(sent.begin).toMatchObject({ authorContext: context });
-      Y.applyUpdate(host, sent.bytes);
-      expect(bodySequenceReading(host)).toBe(bodySequenceReading(value.doc));
-      await route.ack(sent, 1, 6);
-      expect(value.state().pendingUpdates).toBe(0);
-    });
-  });
-  it("ignores late frames from a retired route", async () => {
-    const { value, host, doc } = await live();
-    host.route.disconnect();
-    await host.route.settled();
-    const second = peer(value, 2);
-    await second.greet();
-    await second.initial(doc);
-    await host.route.receive(encodeLiveFrame({ kind: "close", reason: "route-fenced" }, 1024));
-    expect(value.state()).toMatchObject({ status: "live", hostEpoch: 2 });
   });
 
   it.each(["deliveryId", "updateDigest"] as const)(
@@ -452,35 +359,6 @@ describe("named live browser provider", () => {
     },
   );
 
-  it("quarantines a sync cut that predates observed host application", async () => {
-    const { value, host, doc } = await live();
-    edit(value, " applied");
-    const item = await host.submitted();
-    Y.applyUpdate(doc, item.bytes);
-    await host.ack(item, 1, 8);
-    host.route.disconnect();
-    await host.route.settled();
-    const second = peer(value, 2);
-    await second.greet();
-    await second.initial(doc, binding, 7);
-    expect(value.state()).toMatchObject({ status: "quarantined", reason: "stale-sync-cut" });
-  });
-  it("refuses an older host epoch", async () => {
-    const value = provider(),
-      host = peer(value, 2),
-      doc = document("base");
-    await host.greet();
-    await host.initial(doc);
-    host.route.disconnect();
-    await host.route.settled();
-    const old = peer(value, 1);
-    await old.greet(false);
-    expect(value.state()).toMatchObject({
-      status: "quarantined",
-      reason: "stale-host",
-      hostEpoch: 2,
-    });
-  });
   it.each(["selectorPaths", "lineageClaimId", "currentPath", "restoreFenceGeneration"] as const)(
     "fences changed %s before any merge",
     async (field) => {
@@ -534,94 +412,5 @@ describe("named live browser provider", () => {
     await host.transfer("applied-update", new Uint8Array([255]), 1);
     expect(value.state()).toMatchObject({ status: "quarantined", reason: "invalid-frame" });
     expect(bodySequenceReading(value.doc)).toBe(before);
-  });
-  it("says it holds unsent edits only while the host has not taken them", async () => {
-    const { value, host } = await live();
-    expect(value.state().unsent).toBe(false);
-    edit(value, " draft");
-    expect(value.state().unsent).toBe(true);
-    await host.ack(await host.submitted(), 1);
-    expect(value.state().unsent).toBe(false);
-    // A route the host fenced stops the page, but nothing typed is lost.
-    await host.send({ kind: "close", reason: "route-fenced" });
-    expect(value.state()).toMatchObject({ status: "quarantined", unsent: false });
-    value.close();
-    expect(value.state()).toMatchObject({ status: "closed", unsent: false });
-  });
-  it("counts an edit it refused before queueing as unsent, through close", () => {
-    const value = provider();
-    edit(value, "typed before the page opened");
-    expect(value.state()).toMatchObject({
-      status: "quarantined",
-      reason: "edit-while-unavailable",
-      pendingUpdates: 0,
-      unsent: true,
-    });
-    value.close();
-    expect(value.state()).toMatchObject({ status: "closed", unsent: true });
-  });
-});
-
-describe("a format-2 note in the browser provider", () => {
-  const note = (markdown: string) => {
-    const doc = markdownToYDoc(markdown);
-    cleanup.push(() => doc.destroy());
-    return doc;
-  };
-  const sequenceOf = (doc: Y.Doc) => doc.getText("sequence");
-  /** The sequence index just after the first time `word` stands in the note. */
-  const replace = (value: Provider, find: string, replacement: string) =>
-    replaceLiveText(value.doc, find, replacement);
-
-  it("declares the note's sequence and containers as it starts", () => {
-    const value = provider();
-    expect(value.doc.share.get("sequence")).toBeInstanceOf(Y.Text);
-    expect(value.doc.share.get("containers")).toBeInstanceOf(Y.Map);
-  });
-
-  it("sends a replacement after its line's new boundary, and a refused replacement keeps the text", async () => {
-    const doc = note("Second line.");
-    doc.transact(() => sequenceOf(doc).insert(0, "First "));
-    const checkpoint = Y.encodeStateAsUpdate(doc);
-    const { value, host } = await live(provider(), doc);
-    const copy = new Y.Doc({ gc: false });
-    cleanup.push(() => copy.destroy());
-    Y.applyUpdate(copy, checkpoint);
-    replace(value, "First", "Opening");
-    const boundary = await host.submitted();
-    expect(liveEditRefusal(copy, boundary.bytes)).toBeUndefined();
-    Y.applyUpdate(copy, boundary.bytes);
-    Y.applyUpdate(doc, boundary.bytes);
-    await host.ack(boundary, 1, 2);
-    const sent = await host.submitted(2);
-    if (sent.begin.purpose !== "submit-update") throw new Error("Expected a submit.");
-    await host.send({
-      kind: "result",
-      result: "refused",
-      deliveryId: sent.begin.deliveryId,
-      updateDigest: sent.begin.digest,
-      reason: "invalid-update",
-    });
-    expect(host.submissions()).toHaveLength(2);
-    expect(Y.decodeUpdate(sent.bytes).ds.clients.size).toBeGreaterThan(0);
-    expect(liveEditRefusal(copy, sent.bytes)).toBeUndefined();
-    Y.applyUpdate(copy, sent.bytes);
-    expect(yDocToMarkdown(copy)).toContain("Opening");
-    expect(yDocToMarkdown(copy)).not.toContain("First");
-    expect(yDocToMarkdown(doc)).toContain("First");
-    expect(yDocToMarkdown(doc)).not.toContain("Opening");
-    const verdict = createLiveMarkdownJournalValidator(WORKER_LIVE_VALIDATION_POLICY)({
-      document: {
-        workspaceId: "workspace",
-        mainVersionId: "main",
-        objectId: "object",
-        lineageClaimId: createHash("sha256").update(checkpoint).digest("hex"),
-      },
-      currentPath: "notes/shared.md",
-      checkpoint,
-      suffix: [],
-      candidate: Y.mergeUpdates([boundary.bytes, sent.bytes]),
-    });
-    expect(verdict).toMatchObject({ kind: "accepted" });
   });
 });

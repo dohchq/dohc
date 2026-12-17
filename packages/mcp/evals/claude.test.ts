@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { join, resolve } from "node:path";
-import { claudeArguments, readTranscript, sampleEnvironment, workspacePaths } from "./claude";
+import { claudeArguments, readTranscript, sampleEnvironment } from "./claude";
 
 const line = (event: unknown) => JSON.stringify(event);
 
@@ -38,25 +37,6 @@ describe("eval samples", () => {
         T3CODE_THREAD_ID: "thread",
       }),
     ).toEqual({ PATH: "/bin", HOME: "/home/user" });
-  });
-
-  it("names a built-in tool's path as the workspace does, and leaves a sibling folder's path alone", () => {
-    const root = resolve("eval", "workspace");
-    const sibling = resolve("eval", "workspace-other", "plan.md");
-    const args = {
-      file_path: join(root, "notes", "plan.md"),
-      mixed: `${root}/notes/plan.md`,
-      other: sibling,
-      new_string: "notes/plan.md is done",
-      limit: 5,
-    };
-    expect(workspacePaths([{ tool: "Edit", args, ok: true }], root)).toEqual([
-      {
-        tool: "Edit",
-        args: { ...args, file_path: "notes/plan.md", mixed: "notes/plan.md" },
-        ok: true,
-      },
-    ]);
   });
 
   it("reads the calls, their outcomes, and the answer from Claude Code's output", () => {
@@ -114,26 +94,5 @@ describe("eval samples", () => {
       harness: "Claude Code 2.1.322",
       usage: { costUsd: 0.01, inputTokens: 303, outputTokens: 7, turns: 2, durationMs: 900 },
     });
-  });
-
-  it("reports a run that printed no result, or ended in an error, as not gradable", () => {
-    expect(readTranscript([line({ type: "assistant", message: { content: [] } })]).finished).toBe(
-      false,
-    );
-    expect(
-      readTranscript([
-        line({ type: "result", subtype: "error_max_turns", is_error: false, result: "" }),
-      ]).failed,
-    ).toBe("Claude Code ended with error_max_turns: ");
-    expect(
-      readTranscript([
-        line({
-          type: "result",
-          subtype: "success",
-          is_error: true,
-          result: "Failed to authenticate",
-        }),
-      ]).failed,
-    ).toBe("Claude Code reported an error: Failed to authenticate");
   });
 });

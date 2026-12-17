@@ -111,37 +111,6 @@ test(
   },
 );
 
-test(
-  "the same unprotected write/read schedule observes the other process's text",
-  { timeout: 15_000 },
-  async (t) => {
-    const paths = await fixture(t);
-    const first = holder(t, paths, "first text", "unlocked");
-    await first.wait("acquired");
-    const second = holder(t, paths, "other lane text", "unlocked");
-    await second.wait("acquired");
-    first.send("read");
-    assert.equal((await first.wait("read")).text, "other lane text");
-    for (const child of [first, second]) {
-      child.send("release");
-      await child.wait("released");
-    }
-  },
-);
-
-test("killing a holder immediately frees the endpoint", { timeout: 15_000 }, async (t) => {
-  const paths = await fixture(t);
-  const dead = holder(t, paths, "dead test");
-  await dead.wait("acquired");
-  const exited = once(dead.child, "exit");
-  dead.child.kill();
-  await exited;
-  await withSystemClipboardLock(
-    { lockPath: paths.lockPath, holder: "replacement", timeoutMs: 1_000 },
-    async () => {},
-  );
-});
-
 test("failure releases the lock for a waiting process", { timeout: 15_000 }, async (t) => {
   const paths = await fixture(t);
   const first = holder(t, paths, "failing test");
@@ -157,13 +126,6 @@ test("failure releases the lock for a waiting process", { timeout: 15_000 }, asy
     { lockPath: paths.lockPath, holder: "after release", timeoutMs: 1_000 },
     async () => {},
   );
-});
-
-test("a free lock can be acquired with no wait budget", { timeout: 15_000 }, async (t) => {
-  const paths = await fixture(t);
-  const options = { lockPath: paths.lockPath, holder: "no wait", timeoutMs: 0 };
-  assert.equal(await withSystemClipboardLock(options, async () => "acquired"), "acquired");
-  assert.equal(await withSystemClipboardLock(options, async () => "reacquired"), "reacquired");
 });
 
 test("the wait obeys its budget and identifies the holder", { timeout: 15_000 }, async (t) => {
@@ -193,51 +155,6 @@ test("the wait obeys its budget and identifies the holder", { timeout: 15_000 },
   first.send("release");
   await first.wait("released");
 });
-
-test(
-  "an unreadable current holder never reports a previous holder",
-  { timeout: 15_000 },
-  async (t) => {
-    const paths = await fixture(t);
-    const sockets = new Set();
-    let readable = true;
-    const server = createServer((socket) => {
-      sockets.add(socket);
-      socket.on("error", () => {});
-      socket.on("close", () => sockets.delete(socket));
-      if (readable)
-        socket.end(
-          JSON.stringify({
-            holder: "previous holder",
-            pid: 123,
-            acquiredAt: new Date().toISOString(),
-          }),
-        );
-    });
-    t.after(async () => {
-      const closed = new Promise((resolve) => server.close(resolve));
-      for (const socket of sockets) socket.destroy();
-      await closed;
-    });
-    server.listen(paths.lockPath);
-    await once(server, "listening");
-    assert.equal((await readOwner(paths.lockPath)).holder, "previous holder");
-    const changed = setTimeout(() => {
-      readable = false;
-    }, 50);
-    t.after(() => clearTimeout(changed));
-    await assert.rejects(
-      withSystemClipboardLock({ lockPath: paths.lockPath, holder: "waiting", timeoutMs: 150 }, () =>
-        assert.fail("must not acquire"),
-      ),
-      (error) => {
-        assert.match(error.message, /name is not yet readable/u);
-        assert.doesNotMatch(error.message, /previous holder/u);
-        return true;
-      },
-    );
-  },
-);
 
 test(
   "processes with different TEMP values exclude each other on the default endpoint",

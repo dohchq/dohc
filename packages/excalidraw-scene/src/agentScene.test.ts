@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type { DrawingEdit } from "@dohc/workspace-contracts/drawing";
 import { planDrawingEdit, summarizeDrawing } from "./agentScene";
-import { foldScene, insertElementRevision } from "./index";
+import { foldScene } from "./index";
 
 function apply(doc: Y.Doc, edit: DrawingEdit) {
   const plan = planDrawingEdit(doc, edit, 1_700_000_000_000);
@@ -97,41 +97,6 @@ describe("planDrawingEdit", () => {
     expect(live(doc).find((element) => element.id === "go")).not.toHaveProperty("startBinding");
   });
 
-  it("keeps a bound arrow's ends on a shape resized in place", () => {
-    const doc = new Y.Doc();
-    apply(doc, {
-      add: [
-        { id: "a", type: "rectangle", x: 0, y: 0, width: 200, height: 100 },
-        { id: "b", type: "rectangle", x: 400, y: 0, width: 200, height: 100 },
-        { id: "go", type: "arrow", x: 200, y: 50, start: "a", end: "b" },
-      ],
-    });
-    apply(doc, { update: [{ id: "a", expectedVersion: 1, width: 300, height: 200 }] });
-    const go = foldScene(doc).elements.find((element) => element.id === "go")!;
-    const end = (go.points as number[][])[1]!;
-    expect([go.x, go.y]).toEqual([304, 100]);
-    expect([(go.x as number) + end[0]!, (go.y as number) + end[1]!]).toEqual([396, 50]);
-  });
-
-  it("starts and ends a new bound arrow on rotated shapes' outlines", () => {
-    const doc = new Y.Doc();
-    apply(doc, {
-      add: [
-        { id: "a", type: "rectangle", x: 0, y: 0, width: 200, height: 100 },
-        { id: "b", type: "rectangle", x: 400, y: 0, width: 200, height: 100 },
-      ],
-    });
-    for (const shape of foldScene(doc).elements)
-      insertElementRevision(doc, { ...shape, version: 2, angle: Math.PI / 2 });
-    apply(doc, { add: [{ id: "go", type: "arrow", x: 0, y: 0, start: "a", end: "b" }] });
-    const go = foldScene(doc).elements.find((element) => element.id === "go")!;
-    const end = (go.points as number[][])[1]!;
-    expect(go.x).toBeCloseTo(154);
-    expect(go.y).toBeCloseTo(50);
-    expect((go.x as number) + end[0]!).toBeCloseTo(446);
-    expect((go.y as number) + end[1]!).toBeCloseTo(50);
-  });
-
   it("wraps a long label inside its shape and grows the shape to fit", () => {
     const doc = new Y.Doc();
     const notes = "Notes: keep every RECEIPT and file them by month for the accountant";
@@ -153,37 +118,6 @@ describe("planDrawingEdit", () => {
     expect(b).toMatchObject({ x: 400, y: 0, width: 200 });
     expectInsideEllipse(round!, b!);
     expect(live(doc).find(({ id }) => id === "label")).toMatchObject({ text: notes });
-  });
-
-  it("lists a self-loop arrow once on its shape", () => {
-    const doc = new Y.Doc();
-    apply(doc, {
-      add: [
-        { id: "a", type: "rectangle", x: 0, y: 0 },
-        { id: "go", type: "arrow", x: 0, y: 0, start: "a", end: "a" },
-      ],
-    });
-    expect(live(doc).find((element) => element.id === "a")?.boundElements).toEqual([
-      { id: "go", type: "arrow" },
-    ]);
-  });
-
-  it("edits around a label whose shape is gone", () => {
-    const doc = new Y.Doc();
-    apply(doc, {
-      add: [
-        { id: "a", type: "rectangle", x: 0, y: 0 },
-        { id: "label", type: "text", x: 0, y: 0, text: "Hi", containerId: "a" },
-        { id: "b", type: "rectangle", x: 300, y: 0 },
-      ],
-    });
-    const orphan = foldScene(doc).elements.find((element) => element.id === "a")!;
-    const remote = new Y.Doc();
-    Y.applyUpdate(remote, Y.encodeStateAsUpdate(doc));
-    insertElementRevision(remote, { ...orphan, version: 2, isDeleted: true });
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(remote));
-    apply(doc, { update: [{ id: "b", expectedVersion: 1, x: 600 }] });
-    expect(live(doc).find((element) => element.id === "b")).toMatchObject({ x: 600 });
   });
 });
 

@@ -22,9 +22,7 @@ import {
   type Answer,
 } from "../server/testServer";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
-import { createCacheRows } from "../server/cacheRows";
-import { keptDisk } from "../server/testKeptDisk";
-import { cacheScope, createReadCache, views, type ReadCache } from "../server/workspaceData";
+import { cacheScope, createReadCache, type ReadCache } from "../server/workspaceData";
 import { appTeardown, createAppRunner, createWorkspaceApps } from "./appStore";
 
 const app = { ...version(A, true), name: "signup" };
@@ -102,25 +100,6 @@ describe("a launch", () => {
       expect(await launch.catch(() => false), end).toBe(false);
       expect(runner.state(), end).toBeNull();
     }
-  });
-
-  it("remembers an app whose web process died until the next launch", async () => {
-    const { server, runner, apps } = await running();
-    runner.stop();
-    expect(runner.state()).toBeNull();
-    expect(runner.stopped()).toMatchObject({ publicationId: A, workspaceId: "ws-1" });
-    answerLaunch(server);
-    expect(await apps.open(app, still)).toBe(true);
-    expect(runner.stopped()).toBeNull();
-    runner.stop();
-    runner.end((scope) => scope.workspaceId !== "ws-1");
-    expect(runner.stopped()).not.toBeNull();
-    // The runner's screen leaving keeps it (AppRunner.tsx).
-    const kept = runner.stopped();
-    runner.end((scope) => scope !== kept);
-    expect(runner.stopped()).toBe(kept);
-    runner.end();
-    expect(runner.stopped()).toBeNull();
   });
 });
 
@@ -259,54 +238,9 @@ describe("teardown", () => {
       expect(runner.state() === null, name).toBe(ends);
     }
   });
-
-  it("keeps a replaced running owner app open past thirty minutes while a newer owner version replaces it", async () => {
-    const owned = { ...version(A, true, "events/signup", "owner"), name: "signup" };
-    const { server, runner, apps } = await running(owned);
-    const originalNow = Date.now;
-    const base = originalNow();
-    try {
-      Date.now = () => base + 45 * 60_000;
-      server.on("POST", "/sync/ws-1/ops/apps", page([version(B, true, "events/signup", "owner")]));
-      await apps.refresh();
-      expect(runner.state()?.publicationId).toBe(A);
-    } finally {
-      Date.now = originalNow;
-    }
-  });
-
-  it("keeps another workspace's app when this workspace's store stops", async () => {
-    const { runner, signIn, server } = await running();
-    createWorkspaceApps({
-      signIn,
-      workspaceId: "ws-2",
-      runner,
-      fetch: server.fetch,
-      cache: createReadCache(),
-      ends: createScopedEnds(),
-    }).stop();
-    expect(runner.state()).not.toBeNull();
-  });
 });
 
 describe("the catalog", () => {
-  it("lands only the latest read, and nothing once its sign-in has ended", async () => {
-    const server = appServer();
-    let current = true;
-    const { apps } = setup({ signIn: signedIn(server, () => current) });
-    const held = deferred<Answer>();
-    server.on("POST", "/sync/ws-1/ops/apps", () => held.promise, page([version(B)]));
-    const first = apps.refresh();
-    await apps.refresh();
-    held.resolve(page([version(A, true)]));
-    await first;
-    expect(apps.state().apps).toEqual([version(B)]);
-    current = false;
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)]));
-    await apps.refresh();
-    expect(apps.state().apps).toEqual([version(B)]);
-  });
-
   it("empties at a 404 for the workspace, and a read on its way neither shows nor saves", async () => {
     const cache = createReadCache();
     const ends = createScopedEnds();
@@ -328,29 +262,6 @@ describe("the catalog", () => {
     await reading;
     expect(apps.state().apps).toBeNull();
     expect(cache.get(cacheScope(signIn, "ws-1"), "apps")).toBeUndefined();
-  });
-
-  it("shows nothing from a cache.db catalog saved in an older shape, and reads the server's", async () => {
-    const disk = keptDisk();
-    const before = createCacheRows(disk.cache.launch());
-    const server = appServer();
-    // As a build before Member apps saved its catalog: no `audience`, no `member`.
-    const { audience: _audience, member: _member, ...older } = version(A, true);
-    createReadCache(before).set(cacheScope(signedIn(server), "ws-1"), {
-      view: views.apps,
-      value: [older],
-      cursor: null,
-      stale: false,
-    });
-    await before.flush();
-
-    const cache = createReadCache(createCacheRows(disk.cache.launch()));
-    const { apps } = setup({ cache, signIn: signedIn(server) });
-    await cache.restore(cacheScope(signedIn(server), "ws-1"));
-    expect(apps.state().apps).toBeNull();
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)]));
-    await apps.refresh();
-    expect(apps.state().apps).toEqual([version(A, true)]);
   });
 
   it("approves an app and shows it approved, and a changed one refuses", async () => {

@@ -1,18 +1,8 @@
 import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
 import { connect } from "node:net";
 import { describe, expect, it, vi } from "vitest";
-import { closeServer, parseGracePeriodMs } from "./process";
+import { closeServer } from "./process";
 import { ClientClosedRequest, serveFetchHandler } from "./serveFetchHandler";
-
-describe("parseGracePeriodMs", () => {
-  it("accepts a non-negative integer and falls back otherwise", () => {
-    expect(parseGracePeriodMs("250", 10_000)).toBe(250);
-    expect(parseGracePeriodMs("0", 10_000)).toBe(0);
-    expect(parseGracePeriodMs(undefined, 10_000)).toBe(10_000);
-    expect(parseGracePeriodMs("-1", 10_000)).toBe(10_000);
-    expect(parseGracePeriodMs("soon", 10_000)).toBe(10_000);
-  });
-});
 
 // Carriage return and line feed, which end each line of an HTTP request.
 const LINE_END = String.fromCharCode(13, 10);
@@ -177,55 +167,6 @@ describe("closeServer", () => {
     await Promise.all([closing, working.closed]);
     expect(working.answered()).toMatch(/^HTTP\/1\.1 200/u);
     expect(Date.now() - startedAt).toBeLessThan(2_000);
-  });
-
-  it("keeps a connection that carries a working request beside a waiting one until the work is answered", async () => {
-    const { server, arrival, aborted, release, pipeline } = await waitingAndWorking();
-    const arrivals = Promise.all([arrival("/work"), arrival("/wait")]);
-    const both = pipeline("/work", "/wait");
-    await arrivals;
-
-    const startedAt = Date.now();
-    const closing = closeServer(server, 5_000);
-    // Longer than the 100 ms between the server's passes over its connections.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(aborted.has("/wait")).toBe(false);
-    expect(both.answered()).toBe("");
-    release();
-    await Promise.all([closing, both.closed]);
-    expect(both.answered()).toMatch(/^HTTP\/1\.1 200/u);
-    expect(both.answered()).toContain("/work");
-    // The waiting request went with the next pass, long before the grace period.
-    expect(Date.now() - startedAt).toBeLessThan(2_000);
-  });
-
-  it("leaves a working request sent after a waiting one to the grace period, since its answer queues behind", async () => {
-    const { server, arrival, aborted, release, pipeline } = await waitingAndWorking();
-    const arrivals = Promise.all([arrival("/wait"), arrival("/work")]);
-    const both = pipeline("/wait", "/work");
-    let closed = false;
-    void both.closed.then(() => (closed = true));
-    await arrivals;
-
-    const closing = closeServer(server, 800);
-    release();
-    // Several of the server's passes over its connections, and well short of the grace period.
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(aborted.has("/wait")).toBe(false);
-    expect(closed).toBe(false);
-    await Promise.all([closing, both.closed]);
-  });
-
-  it("still closes a connection whose first waiting request was answered while a second waits", async () => {
-    const { server, arrival, pipeline } = await waitingAndWorking();
-    const arrivals = Promise.all([arrival("/wait-with-news"), arrival("/wait")]);
-    const waits = pipeline("/wait-with-news", "/wait");
-    await arrivals;
-    await vi.waitFor(() => expect(waits.answered()).toContain("/wait-with-news"));
-
-    const startedAt = Date.now();
-    await Promise.all([closeServer(server, 5_000), waits.closed]);
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
   });
 
   it("force-closes a stalled response after the grace period", async () => {

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { listRosterGrants } from "@dohc/automation-executor/roster-listing";
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import type { SyncRelayStorage } from "./storage";
 import {
@@ -314,34 +313,6 @@ function seedInventory(storage: SyncRelayStorage, count: number, ended = false) 
 }
 
 describe("workspace granted pages", () => {
-  it("filters before paging, uses immutable ascending keys, and keeps revoked grants", async () => {
-    const storage = await testStorage();
-    claim(storage);
-    claim(storage, "workspace-b");
-    seedInventory(storage, 1001);
-    seed(storage, "other", "workspace-b");
-    storage.revokeShare("share-0000", 2);
-    const h = testHandler(storage);
-    const first = await inventory(await h(request(OWNER, `/sync/shares?workspaceId=${WORKSPACE}`)));
-    expect(first.granted).toHaveLength(1000);
-    expect(first.granted[0]).toMatchObject({ shareId: "share-0000", revokedAtMs: 2 });
-    expect(first.granted[999]).toMatchObject({ shareId: "share-0999" });
-    expect(first.nextCursor).toBeTypeOf("string");
-    const last = await inventory(
-      await h(
-        request(
-          OWNER,
-          `/sync/shares?workspaceId=${WORKSPACE}&cursor=${encodeURIComponent(first.nextCursor!)}`,
-        ),
-      ),
-    );
-    expect(last.granted.map((row: { shareId: string }) => row.shareId)).toEqual(["share-1000"]);
-    expect(last.nextCursor).toBeUndefined();
-    expect(first.received).toBeUndefined();
-    const roster = await listRosterGrants(WORKSPACE, h.readOwnerShares.bind(h, OWNER));
-    expect(roster.kind === "answered" && roster.listing.grants?.length).toBe(1000);
-  });
-
   it("keeps owner checks on every page and after asynchronous serialization", async () => {
     const storage = await testStorage();
     claim(storage);

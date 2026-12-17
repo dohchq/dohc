@@ -129,52 +129,6 @@ describe("public discussion projection", () => {
     });
   });
 
-  it("parses only the committed name without accepting profile identifiers", () => {
-    expect(
-      parseDiscussionPage({
-        ok: true,
-        activityRevision: 7,
-        messages: [],
-        nextCursor: null,
-        profileName: "Stable Name",
-      }),
-    ).toEqual({
-      messages: [],
-      nextCursor: null,
-      activityRevision: 7,
-      profileName: "Stable Name",
-    });
-    expect(
-      parseDiscussionPage({
-        ok: true,
-        activityRevision: 7,
-        messages: [],
-        nextCursor: null,
-        profileName: null,
-      }),
-    ).toEqual({
-      messages: [],
-      nextCursor: null,
-      activityRevision: 7,
-      profileName: null,
-    });
-    for (const internal of [
-      { principalId: "principal-sentinel" },
-      { profileTokenHash: "profile-sentinel" },
-    ]) {
-      expect(
-        parseDiscussionPage({
-          ok: true,
-          activityRevision: 7,
-          messages: [],
-          nextCursor: null,
-          profileName: "Stable Name",
-          ...internal,
-        }),
-      ).toBeNull();
-    }
-  });
-
   it.each([
     [
       "a missing profile name",

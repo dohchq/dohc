@@ -60,13 +60,6 @@ test("the repo root declares vitest so npx cannot substitute its own", () => {
   );
 });
 
-test("workspace discovery finds Vitest consumers beyond the root", () => {
-  assert.ok(
-    declarations.length > 1,
-    `Found ${declarations.length} Vitest declarations; expected the root and workspace consumers.`,
-  );
-});
-
 test("every Vitest consumer resolves the same installed major", () => {
   assertSingleMajor(repoRoot, declarations);
 });

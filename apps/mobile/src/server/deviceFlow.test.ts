@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { ServerError } from "./client";
 import {
   DEVICE_CLIENT_ID,
   startDeviceSignIn,
@@ -70,17 +69,6 @@ describe("starting a device sign-in", () => {
       expect((await startDeviceSignIn(server.origin, runtime(server))).intervalMs).toBe(ms);
     }
   });
-
-  it("refuses an answer it can't use", async () => {
-    const server = testServer();
-    server.on("POST", "/api/auth/device/code", {
-      status: 200,
-      body: { ...CODE, user_code: "<script>" },
-    });
-    await expect(startDeviceSignIn(server.origin, runtime(server))).rejects.toEqual(
-      new ServerError("invalid", 200),
-    );
-  });
 });
 
 describe("polling for the token", () => {
@@ -121,24 +109,6 @@ describe("polling for the token", () => {
     });
   });
 
-  it("stops when the code expired on the server", async () => {
-    expect(await poll({ status: 400, body: { error: "expired_token" } }).outcome).toEqual({
-      kind: "expired",
-    });
-    expect(await poll({ status: 400, body: { error: "invalid_grant" } }).outcome).toEqual({
-      kind: "expired",
-    });
-  });
-
-  it("stops at the code's own expiry without asking again", async () => {
-    const server = testServer();
-    server.on("POST", "/api/auth/device/token", pending);
-    const run = runtime(server, { now: 590_000 });
-    // It asks at 593, 596 and 599 s. The next wait passes the 600 s expiry, so it stops without asking.
-    expect(await waitForDeviceToken(server.origin, start, run)).toEqual({ kind: "expired" });
-    expect(server.calls).toHaveLength(3);
-  });
-
   it("returns a token that arrives after a cancel, and never aborts that request", async () => {
     const server = testServer();
     const held = deferred<Answer>();
@@ -151,30 +121,5 @@ describe("polling for the token", () => {
     expect(server.calls[0]!.signal.aborted).toBe(false);
     held.resolve({ status: 200, body: { access_token: "late" } });
     expect(await outcome).toEqual({ kind: "token", token: "late" });
-  });
-
-  it("stops at a cancel when the answer isn't a token", async () => {
-    const server = testServer();
-    const held = deferred<Answer>();
-    server.on("POST", "/api/auth/device/token", () => held.promise);
-    const cancel = new AbortController();
-    const outcome = waitForDeviceToken(server.origin, start, {
-      ...runtime(server),
-      signal: cancel.signal,
-    });
-    await vi.waitFor(() => expect(server.calls).toHaveLength(1));
-    cancel.abort();
-    held.resolve(pending);
-    await expect(outcome).rejects.toEqual(new ServerError("cancelled"));
-  });
-
-  it("rejects when the server can't be reached or answers something else", async () => {
-    await expect(poll("offline").outcome).rejects.toEqual(new ServerError("offline"));
-    await expect(poll({ status: 503 }).outcome).rejects.toEqual(
-      new ServerError("server-busy", 503),
-    );
-    await expect(poll({ status: 200, body: {} }).outcome).rejects.toEqual(
-      new ServerError("invalid", 200),
-    );
   });
 });

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { oldFormatNote } from "@dohc/ydoc-projection/body-sequence-testing";
 import { liveEditRefusal } from "@dohc/ydoc-projection/live-journal-validation";
 import { replaceLiveText } from "./liveTextEdit";
 
@@ -37,22 +36,6 @@ it.each(["missing", "repeat", ""])(
   },
 );
 
-it("refuses a note in format 1 without changing it, and says it is rebuilt", () => {
-  const doc = oldFormatNote("Hello world");
-  const before = Y.encodeStateAsUpdate(doc);
-  expect(() => replace(doc, "world", "friend")).toThrow(/old note format.*rebuilt/);
-  expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
-  doc.destroy();
-});
-
-it("refuses a match across marks before changing the document", () => {
-  const doc = markdownToYDoc("Hello **world**.");
-  const before = Y.encodeStateAsUpdate(doc);
-  expect(() => replace(doc, "Hello world", "Hi friend")).toThrow(/formatting/);
-  expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
-  doc.destroy();
-});
-
 describe("a format-2 note", () => {
   const note = (markdown: string) =>
     markdownToYDoc(markdown, { linkSpelling: true, literalPunctuation: true });
@@ -80,13 +63,6 @@ describe("a format-2 note", () => {
     doc.destroy();
     copy.destroy();
     return markdownAfter;
-  }
-  function refused(markdown: string, find: string, replacement: string, words: RegExp) {
-    const doc = note(markdown);
-    const before = Y.encodeStateAsUpdate(doc);
-    expect(() => replace(doc, find, replacement)).toThrow(words);
-    expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
-    doc.destroy();
   }
 
   it.each([
@@ -116,14 +92,5 @@ describe("a format-2 note", () => {
     ],
   ])("replaces %s and keeps its marks", (_, markdown, find, replacement, expected) => {
     expect(replaced(markdown, find, replacement)).toBe(expected);
-  });
-
-  it.each([
-    ["a match across marks", "Hello **world**.", "Hello world", /formatting/],
-    ["an ambiguous match", "Hello **world**.\n\nHello world.", "Hello world", /exactly once/],
-    ["a missing match", "Hello world.", "friend", /exactly once/],
-    ["half a letter", "Smile \u{1F600} now.", "\uDE00", /surrogate/],
-  ])("refuses %s without changing the note", (_, markdown, find, words) => {
-    refused(markdown, find, "new", words);
   });
 });

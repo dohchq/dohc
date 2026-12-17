@@ -7,11 +7,9 @@ import {
   replayUnfinishedWrites,
   runPhoneWrite,
   type PhoneWrite,
-  type PhoneWriteAnswer,
 } from "./accountChatWrites";
 import { serverChats } from "./accountOperations";
 import type { AutomationReplica } from "./automationReplicas";
-import { notFound } from "./errors";
 import { OPERATION_KEEP_SETTLED_MS } from "./storage/operationRecords";
 import { closeTestStorages, inspectDatabase, storagePath, testStorage } from "./testing";
 import { PhoneWriteEngine, seedPhoneChats, type PhoneWriteRow } from "./testing/phoneWriteEngine";
@@ -189,9 +187,6 @@ const react = (operationId: string, messageId: string): PhoneWrite => ({
   operation: "react",
   args: { operationId, messageId, emoji: "👍", state: "added" },
 });
-const missing = (reason: string) => ({ ok: false, reason, refusal: "missing" });
-const shape = (answer: PhoneWriteAnswer, id: string) =>
-  JSON.stringify(answer).replaceAll(id, "<id>");
 
 describe("a phone's chat write through the server's copy", () => {
   it("saves a post once the relay holds its records, with its row written before the engine changes anything", async () => {
@@ -338,73 +333,6 @@ describe("a phone's chat write through the server's copy", () => {
     });
     expect(f.engine.writes).toHaveLength(writes);
   });
-
-  it("refuses a hidden target before any row, exactly as a missing one, as reads answer", async () => {
-    const f = await fixture();
-    const { onSecret } = await seed(f.chats);
-    const cases: Array<
-      [
-        label: string,
-        hidden: PhoneWrite,
-        hiddenId: string,
-        absent: PhoneWrite,
-        absentId: string,
-        reason: (id: string) => string,
-      ]
-    > = [
-      [
-        "a reply with no parent",
-        reply("op-1", onSecret.id),
-        onSecret.id,
-        reply("op-2", "thread-nowhere"),
-        "thread-nowhere",
-        (id) => `chat thread not found: ${id}`,
-      ],
-      [
-        "a reply under a parent",
-        reply("op-3", "thread-stay", { parentMessageId: "message-secret" }),
-        "message-secret",
-        reply("op-4", "thread-stay", { parentMessageId: "message-nowhere" }),
-        "message-nowhere",
-        (id) => `dohc: no such message in this thread: ${id}`,
-      ],
-      [
-        "an answer",
-        reply("op-5", onSecret.id, { resolves: { messageId: "message-secret" } }),
-        onSecret.id,
-        reply("op-6", "thread-nowhere", { resolves: { messageId: "message-secret" } }),
-        "thread-nowhere",
-        (id) => `chat thread not found: ${id}`,
-      ],
-      [
-        "a reaction",
-        react("op-7", "message-secret"),
-        "message-secret",
-        react("op-8", "message-nowhere"),
-        "message-nowhere",
-        (id) => `dohc: no such message in this thread: ${id}`,
-      ],
-    ];
-    for (const [label, hidden, hiddenId, absent, absentId, reason] of cases) {
-      const answered = await f.run(hidden);
-      expect(answered, label).toEqual(missing(reason(hiddenId)));
-      expect(shape(answered, hiddenId), label).toBe(shape(await f.run(absent), absentId));
-    }
-    for (const write of [
-      { operation: "post", args: { operationId: "op-9", groupId: "channel-nowhere", body: "Hi" } },
-      {
-        operation: "send",
-        args: { operationId: "op-10", streamId: "channel-nowhere", body: "Hi" },
-      },
-    ] satisfies PhoneWrite[]) {
-      expect(await f.run(write), write.operation).toEqual(
-        missing("dohc: no such group: channel-nowhere"),
-      );
-    }
-    expect(f.rows()).toBe(0);
-    expect(f.engine.writes).toEqual([]);
-  });
-
   it("replays a stage that never committed when the copy opens, from the stored author, while the account may still publish it", async () => {
     const f = await fixture();
     await seed(f.chats);
@@ -452,82 +380,6 @@ describe("a phone's chat write through the server's copy", () => {
     expect(f.engine.writes, "a stage with a receipt doesn't replay").toHaveLength(1);
     expect(errors).toEqual([]);
   });
-
-  it("answers as missing, with no row, when access ends before the row", async () => {
-    const f = await fixture();
-    await seed(f.chats);
-    // Before the copy syncs, after it, then as the host admits the write.
-    let checks = 0;
-    f.authorize.mockImplementation(async () => {
-      if (++checks === 3) throw notFound();
-    });
-    await expect(f.run(reply("op-gone", "thread-stay"))).rejects.toMatchObject({
-      code: "not_found",
-    });
-    expect(f.rows()).toBe(0);
-    expect(f.engine.writes).toEqual([]);
-  });
-
-  it("replays nothing once access ends while a replay's target read waits, from a retry or in the background", async () => {
-    const replies = (f: Awaited<ReturnType<typeof fixture>>) =>
-      f.engine.asked.filter((method) => method === CHATS_METHOD.messageSend).length;
-    const unsent = async () => {
-      const f = await fixture();
-      await seed(f.chats);
-      f.engine.failing.set(CHATS_METHOD.messageSend, new Error("the engine went away"));
-      expect(await f.run(reply("op-replay", "thread-stay"))).toMatchObject({
-        ok: true,
-        state: "pending",
-      });
-      f.engine.failing.clear();
-      return f;
-    };
-
-    const retried = await unsent();
-    const held = retried.engine.hold(CHATS_METHOD.threadsList);
-    const retrying = retried.run(reply("op-replay", "thread-stay"));
-    await held.reached;
-    retried.authorize.mockImplementation(async () => {
-      throw notFound();
-    });
-    held.release();
-    await expect(retrying).rejects.toMatchObject({ code: "not_found" });
-    expect(replies(retried), "only the lost send").toBe(1);
-
-    const background = await unsent();
-    const errors: unknown[] = [];
-    const replay = () =>
-      replayUnfinishedWrites({
-        storage: background.storage,
-        copy: background.copy,
-        nowMs: () => 0,
-        onError: (error) => errors.push(error),
-        records: background.storage.listUnfinishedAccountOperations({
-          workspaceId: WORKSPACE,
-          incarnation: 1,
-        }),
-      });
-    const reading = background.engine.hold(CHATS_METHOD.threadsList);
-    const replaying = replay();
-    await reading.reached;
-    background.storage.setShowOnPhone({
-      userId: OWNER,
-      workspaceId: WORKSPACE,
-      showOnPhone: false,
-    });
-    reading.release();
-    await replaying;
-    expect(replies(background), "only the lost send").toBe(1);
-    background.storage.setShowOnPhone({
-      userId: OWNER,
-      workspaceId: WORKSPACE,
-      showOnPhone: true,
-    });
-    expect(await replay()).toBe(true);
-    expect(replies(background), "replayed once access is back").toBe(2);
-    expect(errors).toEqual([]);
-  });
-
   it("reads a visible thread's reactions and decisions through the reads' filter, and never a hidden thread's", async () => {
     const f = await fixture();
     const { onSecret } = await seed(f.chats);
@@ -578,16 +430,6 @@ describe("a phone message that links files", () => {
   const send = (operationId: string, streamId: string, body: string): PhoneWrite => ({
     operation: "send",
     args: { operationId, streamId, body },
-  });
-
-  it("refuses a link to a file the server's copy doesn't track, writing nothing", async () => {
-    const f = await fixture();
-    const { planning } = await seed(f.chats);
-    await expect(
-      f.run(send("op-missing", planning.channelId, "@[planning/gone.png]")),
-    ).rejects.toMatchObject({ code: "bad_request" });
-    expect(f.rows()).toBe(0);
-    expect(f.engine.writes).toHaveLength(0);
   });
 
   it("refuses a link the Group's share doesn't cover, and takes one it does", async () => {

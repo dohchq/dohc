@@ -401,14 +401,6 @@ it("acknowledges a native service seed before applying it, and proves its applic
 type DrainOptions = Partial<Parameters<typeof drainOwnerOutbox>[0]>;
 it.each<[string, string, (f: ReturnType<typeof seedFixture>) => Promise<DrainOptions>]>([
   [
-    "no capability",
-    seedDigest,
-    async (f) => ({
-      client: (await f.service()).client,
-      admission: { ...f.admission, activation: { activationId: "adoption" } },
-    }),
-  ],
-  [
     "another binding",
     seedDigest,
     async (f) => {

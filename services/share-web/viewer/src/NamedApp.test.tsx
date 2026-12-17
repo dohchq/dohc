@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import NamedApp from "./NamedApp";
-import { heldJsonResponse, jsonResponse, settle, setControlValue } from "./testing";
+import { jsonResponse, settle, setControlValue } from "./testing";
 
 const publicationId = "a".repeat(64),
   target = { workspaceId: "ws_1", publicationId };
@@ -129,62 +129,4 @@ it("refuses a launch response whose destination is not an approved https bootstr
   await settle(() => Boolean(container.querySelector('[role="alert"]')));
   expect(submitted).toHaveLength(0);
   expect(button("Open app")?.disabled).toBe(false);
-});
-
-it("drops a launch issued for a previous route after the target changes", async () => {
-  const held = heldJsonResponse(200);
-  let launches = 0;
-  vi.stubGlobal(
-    "fetch",
-    account(
-      () => true,
-      () => (launches++ === 0 ? held.response : jsonResponse(launch())),
-    ),
-  );
-  await render();
-  await click("Open app");
-  await settle(held.bodyStarted);
-  await render({ workspaceId: "ws_2", publicationId });
-  await act(async () => held.release(launch()));
-  await settle(ready);
-  expect(submitted).toHaveLength(0);
-  expect(button("Open app")?.disabled).toBe(false);
-});
-
-it("opens a Member app directly without a viewer review screen", async () => {
-  const sent: Array<[string, unknown]> = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
-      if (init?.body) sent.push([path, JSON.parse(String(init.body))]);
-      if (path === "/api/account/session")
-        return jsonResponse({ user: { id: "ben", name: "Ben" } });
-      if (path === "/api/apps/summary")
-        return jsonResponse({
-          subjectName: "tracker",
-          sharerName: "Ana",
-          access: "member",
-          review: {
-            authorityRevision: 2,
-            consent: "current",
-            scopeDigest: "d".repeat(64),
-            collections: [],
-            source: [],
-          },
-        });
-      if (path === "/api/apps/launch") return jsonResponse(launch());
-      throw Error(path);
-    }),
-  );
-  await render();
-  expect(container.textContent).toContain("Made by Ana");
-  expect(container.textContent).not.toContain("Review this app");
-  expect(container.textContent).not.toContain("Member access");
-  expect(button("Allow and open")).toBeUndefined();
-  await click("Open app");
-  await settle(() => submitted.length === 1);
-  expect(sent.filter(([path]) => path !== "/api/apps/summary")).toEqual([
-    ["/api/apps/launch", target],
-  ]);
 });

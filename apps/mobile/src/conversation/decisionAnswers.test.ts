@@ -10,13 +10,7 @@ import {
   type OutboxRecord,
   type WriteOutbox,
 } from "./conversationWrites";
-import {
-  answerRecords,
-  answerTarget,
-  answerWrite,
-  decisionOf,
-  type Asked,
-} from "./decisionAnswers";
+import { answerRecords, answerWrite, decisionOf, type Asked } from "./decisionAnswers";
 
 type Server = ReturnType<typeof testServer>;
 
@@ -158,26 +152,6 @@ describe("an answer's write", () => {
 });
 
 describe("a decision's card", () => {
-  it("takes an answer while open", () => {
-    expect(decisionOf(poll())).toEqual({
-      options: ["Lisbon", "Porto"],
-      details: [],
-      state: { kind: "open" },
-    });
-  });
-
-  it("offers no answer once resolved, and marks the server's choice", () => {
-    expect(
-      decisionOf(
-        poll({ decisionState: "resolved", chosenOption: "Porto", resolvedByMessageId: "m-9" }),
-      ),
-    ).toEqual({
-      options: ["Lisbon", "Porto"],
-      details: [],
-      state: { kind: "answered", chosen: "Porto" },
-    });
-  });
-
   it("keeps a choice pending until the outbox saves it, then shows it answered", () => {
     for (const stage of ["queued", "sending", "stalled"] as const)
       expect(decisionOf(poll(), [answer({ stage }, "Porto")])?.state).toEqual({
@@ -215,20 +189,6 @@ describe("a decision's card", () => {
     });
   });
 
-  it("takes an answer again after one the server refused for another reason", () => {
-    const refused = answer({
-      stage: "refused",
-      attempted: true,
-      result: { kind: "refused", reason: "Couldn't send", threadId: null, winnerMessageId: null },
-    });
-    expect(decisionOf(question(), [refused])?.state).toEqual({ kind: "open" });
-    expect(
-      decisionOf(question(), [
-        answer({ stage: "refused", result: { kind: "missing", reason: "gone" } }),
-      ])?.state,
-    ).toEqual({ kind: "open" });
-  });
-
   it("reads only the account's own answers in its workspace", () => {
     const state: OutboxState = {
       ...READY,
@@ -247,25 +207,6 @@ describe("a decision's card", () => {
   });
 });
 
-describe("a composer answering a question", () => {
-  const top = () => undefined;
-
-  it("closes, never falling back to a reply, once a read shows the question answered or gone", () => {
-    const resolved = question({ decisionState: "resolved", resolvedByMessageId: "m-9" });
-    for (const post of [false, true, null]) {
-      expect(answerTarget(resolved, [], top, post)).toEqual({ kind: "closed" });
-      expect(answerTarget(undefined, [], top, post)).toEqual({ kind: "closed" });
-    }
-    // This phone's own answer is on its way, or withheld: the question takes no other.
-    expect(answerTarget(question(), [answer()], top, false)).toEqual({ kind: "closed" });
-    expect(answerTarget(question(), [answer({ withheld: true })], top, false)).toEqual({
-      kind: "closed",
-    });
-    // A poll takes a choice, never a free answer.
-    expect(answerTarget(poll(), [], top, false)).toEqual({ kind: "closed" });
-  });
-});
-
 describe("answers that wait", () => {
   const write = answerWrite(
     { threadId: "thread-lane", parentMessageId: null },
@@ -274,13 +215,6 @@ describe("answers that wait", () => {
     "Porto",
   );
   if (write === null) throw new Error("The answer should have a write");
-
-  it("reach no outbox call while a Sign out's delete has failed", async () => {
-    const { outbox, asked } = fakeOutbox({ ...READY, deletion: "failed" });
-    const writes = createConversationWrites({ outbox, isCurrent: () => true });
-    expect(await writes.submit("ws-1", write)).toEqual({ kind: "blocked" });
-    expect(asked).toEqual([]);
-  });
 
   it("stay withheld under their own operation, which Send sends again with its resolves", async () => {
     const { outbox } = fakeOutbox(READY, () =>

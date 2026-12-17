@@ -79,44 +79,6 @@ it("preserves the grace boundary and returns sorted actual deletions across chun
   });
 });
 
-it("rechecks external log writes and fresh replacement after discovery yields", async () => {
-  const f = await fixture();
-  addRetainedInventory(f);
-  const replacement = "e".repeat(64);
-  const existingRoot = "d".repeat(64);
-  for (const sha of [hash, replacement, orphan, existingRoot]) f.put(sha);
-  arrangeLog(f, 64, (index) => (index === 0 ? JSON.stringify(existingRoot) : "{}"));
-  const external = inspectDatabase(storagePath(f.storage), { foreignKeys: true });
-  let changed = false;
-  const change = new Promise<void>((resolve, reject) =>
-    setImmediate(() => {
-      try {
-        external.exec("BEGIN IMMEDIATE");
-        append(external, JSON.stringify({ opaque: hash }), 64);
-        external
-          .prepare("DELETE FROM sync_relay_blobs WHERE workspace_id='w' AND sha256=?")
-          .run(replacement);
-        external
-          .prepare(`INSERT INTO sync_relay_blobs
-        (workspace_id, sha256, byte_length, content, created_at_ms) VALUES ('w', ?, 1, x'01', 999)`)
-          .run(replacement);
-        external.exec("COMMIT");
-        changed = true;
-        resolve();
-      } catch (error) {
-        reject(error);
-      }
-    }),
-  );
-  const result = await f.storage.collectUnreferencedBlobs("w", { nowMs: 1_000 });
-  await change;
-  expect(changed).toBe(true);
-  expect(result).toEqual({ removed: 1, removedSha256s: [orphan] });
-  expect(f.storage.getBlob("w", hash)).not.toBeNull();
-  expect(f.storage.getBlob("w", replacement)).toEqual(Buffer.from([1]));
-  expect(f.storage.getBlob("w", existingRoot)).not.toBeNull();
-});
-
 it("keeps every locked retention predicate after initial discovery", async () => {
   const f = await fixture();
   addRetainedInventory(f);

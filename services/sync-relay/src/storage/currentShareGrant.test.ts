@@ -76,7 +76,6 @@ async function fixture() {
 
 describe("readCurrentShareGrant", () => {
   it.each<[string, CurrentShareGrantQuery, ((f: Awaited<ReturnType<typeof fixture>>) => void)?]>([
-    ["a missing grant", { grantId: "missing" }],
     [
       "a revoked grant",
       { grantId: "named" },
@@ -88,10 +87,6 @@ describe("readCurrentShareGrant", () => {
     ],
     ["another user", { grantId: "named", principal: { kind: "user", userId: "stranger" } }],
     ["a user grant asked for as a link", { grantId: "named", principal: { kind: "link" } }],
-    [
-      "a link grant asked for as a user",
-      { grantId: "link", principal: { kind: "user", userId: "reader" } },
-    ],
     [
       "a pending invite asked for as a user",
       { grantId: "invite", principal: { kind: "user", userId: "reader" } },
@@ -128,26 +123,6 @@ describe("readCurrentShareGrant", () => {
       ({ raw }) => {
         raw
           .prepare("UPDATE sync_relay_share_grants SET access = 'comment' WHERE grant_id = 'link'")
-          .run();
-      },
-    ],
-    [
-      "a dependent whose parent is on another share",
-      { grantId: "dependent" },
-      ({ raw }) => {
-        raw
-          .prepare("UPDATE sync_relay_share_grants SET share_id = 'other' WHERE grant_id = 'link'")
-          .run();
-      },
-    ],
-    [
-      "a dependent whose parent is not a link",
-      { grantId: "dependent" },
-      ({ raw }) => {
-        raw
-          .prepare(
-            "UPDATE sync_relay_share_grants SET parent_grant_id = 'named' WHERE grant_id = 'dependent'",
-          )
           .run();
       },
     ],

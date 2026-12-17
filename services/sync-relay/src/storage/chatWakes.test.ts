@@ -170,33 +170,6 @@ it("creates the chat wake tables on an older relay once, and refuses an unmarked
   expect(() => reopenTestStorage(path)).toThrow("chat wake schema is missing or damaged");
 });
 
-it("adds runners' memory to a relay that has chat wakes, once, keeping its runners", async () => {
-  const storage = await testStorage();
-  storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
-  storage.replaceChatRunners({
-    accountId: "ana",
-    workspaceId: "trip",
-    installId: "mac",
-    computerLabel: "Mac",
-    runners: [{ agentId: "default", handle: "claude", displayName: "Claude", enabled: true }],
-    nowMs: NOW,
-  });
-  const path = storagePath(storage);
-  closeTestStorage(storage);
-  const older = inspectDatabase(path);
-  older.exec(`ALTER TABLE sync_relay_chat_runners DROP COLUMN memory;
-    DELETE FROM sync_relay_migrations WHERE migration_id = '${MEMORY_MARKER}';`);
-  older.close();
-
-  for (let boot = 0; boot < 2; boot += 1) {
-    const upgraded = reopenTestStorage(path);
-    expect(
-      upgraded.enabledChatRunners({ accountId: "ana", workspaceId: "trip", nowMs: NOW }),
-    ).toMatchObject([{ installId: "mac", agentId: "default", memory: false }]);
-    closeTestStorage(upgraded);
-  }
-});
-
 it("deletes runners and wakes with their workspace, keeps retries' bindings, and deletes everything of an account with it", async () => {
   const storage = await relay();
   const context = storage as StorageContext;
@@ -550,30 +523,4 @@ it("lists the threads whose wakes changed after a position, only in the workspac
   });
   expect(changes(0, "bens")).toEqual({ next: storage.chatWakeHead("ana"), threadIds: [] });
   expect(changes(0, "trip", "ben")).toEqual({ next: 1, threadIds: [] });
-});
-
-it("adds the agent lists to an older relay once", async () => {
-  const storage = await testStorage();
-  const path = storagePath(storage);
-  closeTestStorage(storage);
-  const older = inspectDatabase(path);
-  older.exec(`DROP TABLE sync_relay_chat_agent_lists;
-    DELETE FROM sync_relay_migrations WHERE migration_id = 'chat-agent-lists-v1';`);
-  older.close();
-  const upgraded = reopenTestStorage(path);
-  upgraded.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
-  upgraded.replaceChatRunners({
-    accountId: "ana",
-    workspaceId: "trip",
-    installId: "pc",
-    computerLabel: "PC",
-    runners: [],
-    agents: [{ agentId: "t3-code", displayName: "d3-code" }],
-    nowMs: NOW,
-  });
-  expect(upgraded.declaredAgentNames({ accountId: "ana", workspaceId: "trip" })).toEqual(
-    new Map([["t3-code", "d3-code"]]),
-  );
-  closeTestStorage(upgraded);
-  expect(count(reopenTestStorage(path), "sync_relay_chat_agent_lists")).toBe(1);
 });

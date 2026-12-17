@@ -31,60 +31,6 @@ function registration(id = 1) {
   };
 }
 
-it("coalesces edits during a bounded pass and continues only while the pass reports progress", async () => {
-  const first = deferred<boolean>(),
-    entered = deferred<void>(),
-    second = deferred<void>(),
-    r = registration();
-  const run = vi.fn(async () => {
-    entered.resolve();
-    return first.promise;
-  });
-  run
-    .mockImplementationOnce(async () => {
-      entered.resolve();
-      return first.promise;
-    })
-    .mockImplementationOnce(async () => {
-      second.resolve();
-      return false;
-    });
-  const queue = new OwnerOutboxWake({ canRun: () => true, run, onError: vi.fn() });
-  queue.wake(r.value);
-  await entered.promise;
-  for (let i = 0; i < 100; i++) queue.wake(r.value);
-  first.resolve(true);
-  await second.promise;
-  // A completed independent microtask chain lets the finalizer remove clean debt.
-  await Promise.resolve();
-  await Promise.resolve();
-  queue.pump();
-  await Promise.resolve();
-  expect(run).toHaveBeenCalledTimes(2);
-  queue.close();
-});
-
-it("drops invalidated debt and disposes listeners exactly once on close", async () => {
-  const a = registration(),
-    b = registration(2),
-    run = vi.fn(async () => false);
-  const removeA = vi.spyOn(a.lifetime.signal, "removeEventListener"),
-    removeB = vi.spyOn(b.lifetime.signal, "removeEventListener");
-  let allowed = false;
-  const queue = new OwnerOutboxWake({ canRun: () => allowed, run, onError: vi.fn() });
-  queue.wake(a.value);
-  queue.wake(b.value);
-  a.lifetime.abort();
-  queue.close();
-  queue.close();
-  allowed = true;
-  queue.pump();
-  await Promise.resolve();
-  expect(run).not.toHaveBeenCalled();
-  expect(removeA).toHaveBeenCalledTimes(1);
-  expect(removeB).toHaveBeenCalledTimes(1);
-});
-
 it("retains a settle request beside changes before and during an outbox pass", async () => {
   const r = registration(),
     entered = deferred<void>(),

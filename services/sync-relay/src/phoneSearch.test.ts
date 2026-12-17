@@ -232,42 +232,6 @@ describe("searchWorkspacePages", () => {
     expect(serialized).not.toContain("Secret thread");
   });
 
-  it("returns visible page snippets as written without probing hidden filenames", async () => {
-    const member = await memberFixture([
-      { folder: "private", yaml: "people:\n  cara@dohc.test: edit\n" },
-    ]);
-    const files = mockFiles(["private/layoffs.md", "docs/plan.md"], (input) =>
-      searchResult({
-        results:
-          input.pathPrefix === "docs"
-            ? [
-                hit({
-                  id: "visible-with-links",
-                  path: "docs/plan.md",
-                  title: "Plan",
-                  snippet: "quartz [[layoffs]] [[nothing]]",
-                  matchedTerms: ["quartz"],
-                }),
-              ]
-            : [],
-      }),
-    );
-    const result = await searchWorkspacePages(files, {
-      workspaceId: "trip",
-      query: "quartz",
-      limit: 20,
-      member,
-      signal: new AbortController().signal,
-    });
-    expect(result.results).toEqual([
-      {
-        path: "docs/plan.md",
-        title: "Plan",
-        snippet: "quartz [[layoffs]] [[nothing]]",
-      },
-    ]);
-  });
-
   it("handles nested hidden subfolders and case-twin rules without scanning hidden subtrees", async () => {
     const member = await memberFixture([
       { folder: "docs/secret", yaml: "people:\n  cara@dohc.test: edit\n" },

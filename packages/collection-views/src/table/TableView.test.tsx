@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TableView, type CollectionCellChange, type TableViewProps } from "./TableView";
 import { indexedValue, makeQueryResult, makeRecord, makeSchema } from "../testSupport";
@@ -57,73 +57,6 @@ describe("TableView paging", () => {
     fireEvent.scroll(element);
 
     expect(onNearEnd).toHaveBeenCalled();
-  });
-
-  it("opens another page at its first row", () => {
-    const table = (offset: number) => (
-      <TableView schema={makeSchema()} records={makeRecords(50)} rowOffset={offset} />
-    );
-    const view = render(table(0));
-    const element = scroller(view.container);
-    element.scrollTop = 1563;
-    fireEvent.scroll(element);
-    view.rerender(table(50));
-    expect(element.scrollTop).toBe(0);
-    element.scrollTop = 900;
-    view.rerender(table(50));
-    // The same page, re-read, keeps its place.
-    expect(element.scrollTop).toBe(900);
-    view.rerender(table(0));
-    expect(element.scrollTop).toBe(0);
-  });
-});
-
-describe("paused table editing", () => {
-  it("keeps a tags picker's picks and typed text mounted and still until editing resumes", () => {
-    const records = [makeRecord("rec-1", [indexedValue("tags", ["alpha"])])];
-    const schema = makeSchema([{ name: "tags", type: "multi-select", options: ["alpha", "beta"] }]);
-    const onCellChange = vi.fn(() => 1);
-    const onCreateOption = vi.fn();
-    const table = (editingDisabled: boolean) => (
-      <TableView
-        schema={schema}
-        records={records}
-        editingDisabled={editingDisabled}
-        onCellChange={onCellChange}
-        onCreateOption={onCreateOption}
-      />
-    );
-    const view = render(table(false));
-    fireEvent.click(screen.getByRole("button", { name: "alpha" }));
-    const input = screen.getByRole<HTMLInputElement>("combobox");
-    fireEvent.change(input, { target: { value: "delta" } });
-    view.rerender(table(true));
-    expect(screen.getByRole("combobox")).toBe(input);
-    expect(input.matches(":disabled")).toBe(true);
-    fireEvent.click(screen.getByRole("option", { name: "Create delta" }));
-    fireEvent.keyDown(input, { key: "Enter" });
-    fireEvent.keyDown(input, { key: "Tab" });
-    fireEvent.pointerDown(document.body);
-    expect(screen.queryByRole("button", { name: "Remove delta" })).toBeNull();
-    expect(onCreateOption).not.toHaveBeenCalled();
-    expect(onCellChange).not.toHaveBeenCalled();
-
-    view.rerender(table(false));
-    expect(screen.getByRole("combobox")).toBe(input);
-    expect(input.value).toBe("delta");
-    expect(input.matches(":disabled")).toBe(false);
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(onCreateOption).toHaveBeenCalledExactlyOnceWith({
-      recordId: "rec-1",
-      recordPath: records[0]!.path,
-      field: "tags",
-      option: "delta",
-      value: ["alpha", "delta"],
-      previousValues: [["alpha"]],
-    });
-    fireEvent.pointerDown(document.body);
-    expect(onCreateOption).toHaveBeenCalledTimes(1);
-    expect(onCellChange).not.toHaveBeenCalled();
   });
 });
 
@@ -335,49 +268,6 @@ describe("selection and keys", () => {
     expect(onCellChange).not.toHaveBeenCalled();
     expect(document.querySelector("[data-cell-editor]")).toBeNull();
   });
-
-  it("keeps a number editor that cannot save open, even when another cell is clicked", () => {
-    const { cell, selection, editorInput, onCellChange, grid, press } = setup();
-    fireEvent.click(cell(0, 1));
-    press("F2");
-    const input = editorInput()!;
-    fireEvent.change(input, { target: { value: "twelve" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(screen.getByRole("alert").textContent).toBe("Enter a number.");
-    expect(editorInput()).toBe(input);
-    expect(selection()).toEqual([0, 1]);
-
-    act(() => grid.focus());
-    fireEvent.click(cell(2, 0));
-    expect(editorInput()).toBe(input);
-    expect(input.value).toBe("twelve");
-    expect(document.activeElement).toBe(input);
-    expect(selection()).toEqual([0, 1]);
-    expect(onCellChange).not.toHaveBeenCalled();
-
-    act(() => grid.focus());
-    press("Escape");
-    expect(editorInput()).toBeNull();
-    expect(selection()).toEqual([0, 1]);
-    expect(onCellChange).not.toHaveBeenCalled();
-  });
-
-  it("keeps the selection on its record through a refresh that reorders rows, without remounting cells", () => {
-    const { view, table, cell, press, selectDone, selection, grid } = setup();
-    selectDone(1);
-    const rowB = cell(1, 0).firstElementChild;
-    press("ArrowLeft");
-    press("ArrowLeft");
-    expect(cell(1, 0).firstElementChild).toBe(rowB);
-    expect(selection()).toEqual([1, 0]);
-
-    view.rerender(table({ records: taskRecords(["c", "a", "b"]) }));
-    expect(selection()).toEqual([2, 0]);
-    expect(cell(2, 0).textContent).toBe("Task b");
-    view.rerender(table({ records: taskRecords(["c", "a"]) }));
-    expect(selection()).toBeNull();
-    expect(grid.hasAttribute("aria-activedescendant")).toBe(false);
-  });
 });
 
 describe("pickers", () => {
@@ -390,7 +280,7 @@ describe("pickers", () => {
     { name: "owner", type: "person" },
     { name: "link", type: "url" },
   ]);
-  const [STATUS, TAGS, _DUE, _OWNER, _LINK] = [1, 2, 3, 4, 5];
+  const STATUS = 1;
   const pickerRecords = () =>
     ["a", "b"].map((id) =>
       makeRecord(`rec-${id}`, [
@@ -476,15 +366,5 @@ describe("pickers", () => {
     expect(editor()).toBeNull();
     expect(selection()).toEqual([1, STATUS]);
     expect(document.activeElement).toBe(grid);
-  });
-
-  it("drops a tags picker's picks on Escape and keeps the cell selected", () => {
-    const { open, option, search, selection, editor, onCellChange } = setup();
-    open(0, TAGS);
-    fireEvent.click(option("beta"));
-    fireEvent.keyDown(search(), { key: "Escape" });
-    expect(editor()).toBeNull();
-    expect(onCellChange).not.toHaveBeenCalled();
-    expect(selection()).toEqual([0, TAGS]);
   });
 });

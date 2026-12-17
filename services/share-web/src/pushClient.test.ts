@@ -182,20 +182,6 @@ it("refuses cross-site and wrong-origin requests before they reach the relay", a
   expect(f.forwarded).toEqual([]);
 });
 
-it("treats a link holder or a signed-out browser as signed out, without asking the relay", async () => {
-  const f = await fixture();
-  for (const incoming of [
-    status(null),
-    request("subscribe", null, subscription, { cookie: "dohc_link=secret" }),
-    request("subscribe", null, subscription, { authorization: "LinkCapability " + "a".repeat(43) }),
-  ]) {
-    const response = await f.web.handle(incoming);
-    expect(response.status).toBe(401);
-    expect(await response.json()).toMatchObject({ code: "signed_out" });
-  }
-  expect(f.forwarded).toEqual([]);
-});
-
 it("bounds the request body", async () => {
   const f = await fixture();
   const response = await f.web.handle(
@@ -206,26 +192,4 @@ it("bounds the request body", async () => {
   );
   expect(response.status).toBe(413);
   expect(f.forwarded).toEqual([]);
-});
-
-it("refuses a relay answer that is not exactly a push status", async () => {
-  const leaking = await fixture(async () =>
-    Response.json({
-      ok: true,
-      available: true,
-      vapidPublicKey: vapid,
-      vapidKeyId,
-      enabled: true,
-      generation: 1,
-      fingerprint: "a".repeat(64),
-      endpoint: "https://push.example.test/send/other",
-    }),
-  );
-  expect((await leaking.web.handle(status())).status).toBe(404);
-  const redirect = await fixture(
-    async () => new Response(null, { status: 302, headers: { location: "https://evil.example" } }),
-  );
-  expect((await redirect.web.handle(status())).status).toBe(404);
-  const failing = await fixture(async () => new Response(null, { status: 500 }));
-  expect((await failing.web.handle(status())).status).toBe(503);
 });

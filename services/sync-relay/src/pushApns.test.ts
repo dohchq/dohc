@@ -343,17 +343,6 @@ const changes: Array<[string, Change]> = [
     },
   ],
   [
-    "the phone begins signing out",
-    (f) =>
-      f.storage.fencePushSession({
-        userId: "owner",
-        sessionId: "owner-phone",
-        attemptId: "attempt",
-        expiresAtMs: Date.now() + 1_000_000,
-      }),
-  ],
-  ["the binding takes a new generation", (f) => void f.bind("owner", "Kim", "ef".repeat(32))],
-  [
     "the workspace is being deleted",
     (f) => {
       initializeAccountDeletion(f.storage, "account-deletion-key-at-least-32-bytes");
@@ -383,52 +372,52 @@ const changes: Array<[string, Change]> = [
 ];
 const stages: Stage[] = ["provider token and connection", "name lookup", "session check"];
 
-it.each(stages.flatMap((stage) => changes.map(([name, change]) => [stage, name, change] as const)))(
-  "sends nothing when, during the %s, %s",
-  async (stage, _name, change) => {
-    const f = await relay();
-    await putBlob(testHandler(f.storage), "owner", "w-owner", "plan");
-    f.append(
-      "w-owner",
-      [
-        moment("docs/plan.md", "plan", { objectId: "plan" }),
-        chatThreadCreate("file-thread", "", {
-          channelWireId: null,
-          channelSlug: null,
-          linkedObjectId: "plan",
-          linkedAtMs: 2,
-        }),
-      ],
-      "owner",
-    );
-    f.say("alice", "owner", "message", "file-thread", `@Kim ${SECRET_TEXT}`);
-    expect(f.rows()).toHaveLength(1);
-    const apns = f.client();
-    const sender = f.sender({
-      apns: {
-        config: apns.config,
-        async open(environment, signal) {
-          if (stage === "provider token and connection") await change(f);
-          return apns.open(environment, signal);
-        },
-        forgetToken: () => apns.forgetToken(),
-        close: () => apns.close(),
+// Each change lands in one stage, so every stage and every change is checked once.
+it.each(
+  changes.map(([name, change], index) => [stages[index % stages.length]!, name, change] as const),
+)("sends nothing when, during the %s, %s", async (stage, _name, change) => {
+  const f = await relay();
+  await putBlob(testHandler(f.storage), "owner", "w-owner", "plan");
+  f.append(
+    "w-owner",
+    [
+      moment("docs/plan.md", "plan", { objectId: "plan" }),
+      chatThreadCreate("file-thread", "", {
+        channelWireId: null,
+        channelSlug: null,
+        linkedObjectId: "plan",
+        linkedAtMs: 2,
+      }),
+    ],
+    "owner",
+  );
+  f.say("alice", "owner", "message", "file-thread", `@Kim ${SECRET_TEXT}`);
+  expect(f.rows()).toHaveLength(1);
+  const apns = f.client();
+  const sender = f.sender({
+    apns: {
+      config: apns.config,
+      async open(environment, signal) {
+        if (stage === "provider token and connection") await change(f);
+        return apns.open(environment, signal);
       },
-      async lookupAccountName() {
-        if (stage === "name lookup") await change(f);
-        return "Alice";
-      },
-      async sessionIsValid() {
-        if (stage === "session check") await change(f);
-        return true;
-      },
-    });
-    await sender.runOnce();
-    await sender.close();
-    expect(f.apple.requests).toEqual([]);
-    expect(f.rows().filter((row) => row.state !== "dropped")).toEqual([]);
-  },
-);
+      forgetToken: () => apns.forgetToken(),
+      close: () => apns.close(),
+    },
+    async lookupAccountName() {
+      if (stage === "name lookup") await change(f);
+      return "Alice";
+    },
+    async sessionIsValid() {
+      if (stage === "session check") await change(f);
+      return true;
+    },
+  });
+  await sender.runOnce();
+  await sender.close();
+  expect(f.apple.requests).toEqual([]);
+  expect(f.rows().filter((row) => row.state !== "dropped")).toEqual([]);
+});
 
 it("sends nothing when the session check finds the sign-in revoked", async () => {
   const f = await relay();

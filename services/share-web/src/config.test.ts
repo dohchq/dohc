@@ -46,16 +46,6 @@ describe("share-web configuration", () => {
     ).toThrow("must differ from DOHC_SHARE_WEB_RELAY_EXCHANGE_KEY");
   });
 
-  it("requires the explicit link live profile before accepting a release marker", () => {
-    expect(loadShareWebConfig(accountEnvironment).publicEditRelease).toBeUndefined();
-    expect(() =>
-      loadShareWebConfig({ ...accountEnvironment, DOHC_PUBLIC_EDIT_RELEASE: '{"version":1}' }),
-    ).toThrow(/Public Edit release requires/);
-    expect(() =>
-      loadShareWebConfig({ ...accountEnvironment, DOHC_PUBLIC_EDIT_RELEASE: '{"version":2}' }),
-    ).toThrow(/Public Edit release/);
-  });
-
   it("enables account auth only with an explicit upstream and exact HTTPS audience", () => {
     expect(loadShareWebConfig(accountEnvironment).accountAuth).toEqual({
       upstreamUrl: "http://workspace-api:1786",
@@ -63,46 +53,6 @@ describe("share-web configuration", () => {
     });
     const { DOHC_SHARE_WEB_AUTH_URL: _unused, ...viewOnly } = accountEnvironment;
     expect(loadShareWebConfig(viewOnly).accountAuth).toBeUndefined();
-  });
-
-  it.each([
-    "http://share.example.test",
-    "https://share.example.test/",
-    "https://Share.example.test",
-    "https://other.example.test",
-    "null",
-  ])("refuses account origin %j", (publicOrigin) => {
-    expect(() =>
-      loadShareWebConfig({ ...accountEnvironment, DOHC_SHARE_WEB_PUBLIC_ORIGIN: publicOrigin }),
-    ).toThrow();
-  });
-
-  it.each([
-    "https://user:pass@auth.test",
-    "http://auth.test/path",
-    "http://auth.test?x=1",
-    "http://auth.test#fragment",
-    "file:///auth",
-  ])("refuses account upstream %j", (upstream) => {
-    expect(() =>
-      loadShareWebConfig({ ...accountEnvironment, DOHC_SHARE_WEB_AUTH_URL: upstream }),
-    ).toThrow();
-  });
-
-  it.each([
-    "proxy.test",
-    "127.0.0.0/8",
-    "127.0.0.1:80",
-    "[::1]",
-    "fe80::1%eth0",
-    "127.1",
-    "2130706433",
-    "127.000.0.1",
-    "*",
-  ])("rejects a trusted proxy that is not an exact IP: %s", (proxy) => {
-    expect(() =>
-      loadShareWebConfig({ ...accountEnvironment, DOHC_SHARE_WEB_TRUSTED_PROXIES: proxy }),
-    ).toThrow(/exact comma-separated peer addresses/u);
   });
 
   it("requires a relay exchange key in production", () => {

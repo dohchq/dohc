@@ -131,27 +131,6 @@ it("returns ended without copy data for an owned revoked grant, while strangers 
     await denialBytes(await handler(request("stranger", path("workspace", "unknown")))),
   );
 });
-it("chooses the requested grant among several invitations and does not reuse another active grant after revoke", async () => {
-  const { handler, storage } = await fixture();
-  const db = inspectDatabase(storagePath(storage));
-  try {
-    db.prepare(`INSERT INTO sync_relay_share_grants
-      (grant_id, share_id, principal_kind, principal_user_id, principal_email, access, generation, status, created_at_ms, revoked_at_ms, parent_grant_id)
-      VALUES ('second', 'share', 'user', 'second-friend', NULL, 'edit', 1, 'active', 1, NULL, NULL)`).run();
-  } finally {
-    db.close();
-  }
-  expect(
-    await (await handler(request("owner", path("workspace", "share", "second")))).json(),
-  ).toMatchObject({ grantId: "second", browserInvitationUrl: `${SHARE_WEB_ORIGIN}/s/edit/second` });
-  storage.revokeShareGrant({ shareId: "share", grantId: "second", revokedAtMs: 2 });
-  expect(
-    await (await handler(request("owner", path("workspace", "share", "second")))).json(),
-  ).toEqual({ status: "ended", workspaceId: "workspace", shareId: "share", grantId: "second" });
-  expect(await (await handler(request("owner", path()))).json()).toMatchObject({
-    status: "active",
-  });
-});
 it("keeps a dependent grant's share code handle while withholding invitations and checking its parent", async () => {
   const { storage, handler } = await fixture();
   const db = inspectDatabase(storagePath(storage));

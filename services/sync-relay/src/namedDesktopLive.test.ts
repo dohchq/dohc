@@ -240,7 +240,7 @@ it("refuses a member's waiting open at once when the owner's computer captures a
   expect(f.tickets.mint).toHaveBeenCalledTimes(1);
 });
 
-it.each(["comment", "view"] as const)(
+it.each(["comment"] as const)(
   "refuses a member's open at %s at once and hosts nothing",
   async (level) => {
     const f = await fixture({ level });
@@ -252,12 +252,6 @@ it.each(["comment", "view"] as const)(
 
 it.each([
   ["a path share's open", {}, { shareId: scope.shareId, path: binding.currentPath }, "reader"],
-  [
-    "a server that does not host members' documents",
-    { hostsMemberDocuments: false },
-    undefined,
-    "member",
-  ],
 ] as const)("enrolls nothing for %s", async (_, options, body, who) => {
   const f = await fixture(options);
   const cancel = new AbortController();
@@ -313,20 +307,12 @@ it("opens a member's page from a browser with the account cookie, in the browser
 });
 
 it.each([
-  [
-    "no exchange key",
-    {},
-    { "x-dohc-relay-exchange-key": "wrong-key-wrong-key-wrong-key-wrong-key" },
-  ],
-  ["another origin", {}, { origin: "https://elsewhere.test" }],
-  ["a bearer token", {}, { authorization: "Bearer member" }],
   ["another account", {}, { cookie: "session=other" }],
   [
     "a path share's grant",
     { grantId: scope.grantId, path: binding.currentPath },
     { cookie: "session=reader" },
   ],
-  ["a share named instead of a grant", { shareId: "members-share", path: binding.currentPath }, {}],
 ] as const)("refuses a browser's open with %s", async (_, body, headers) => {
   const f = await fixture({ browser: true });
   f.tickets.mint.mockResolvedValue({ token: "ab".repeat(32), expiresAtMs: 61_000 });

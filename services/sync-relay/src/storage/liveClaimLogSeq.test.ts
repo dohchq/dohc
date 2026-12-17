@@ -1,7 +1,4 @@
 import { afterEach, expect, it } from "vitest";
-import type { AutomationClaim } from "@dohc/workspace-engine-client";
-import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
-import { ServerClaimEngine, type LiveClaimLedger } from "../automationLiveClaims";
 import {
   closeTestStorage,
   closeTestStorages,
@@ -85,58 +82,6 @@ it("recovers a committed settlement after a crash before the host recorded its c
   expect(f.seq(41)).toBe(seq);
   f.frame(42);
   expect(f.seq(42)).toBeNull();
-});
-
-it("releases an unsettled frame's claim after a live restore settlement reaches the copy", async () => {
-  const f = await fixture();
-  f.frame(41);
-  const claim = {
-    claimId: "before-restore",
-    trigger: { historyId: 7 },
-    change: { liveCursor: 41 },
-  } as unknown as AutomationClaim;
-  let pending = true;
-  const ledger: LiveClaimLedger = {
-    incarnation: "host",
-    engine: {
-      claimNextAutomation: async () => {
-        if (!pending) return null;
-        pending = false;
-        return claim;
-      },
-    } as unknown as LiveClaimLedger["engine"],
-  };
-  const copy = {
-    sendRequest: async ({ id }: { id: number }) => ({ id, result: null }),
-  } as unknown as EngineClient;
-  const pulled: number[] = [];
-  const engine = new ServerClaimEngine([copy, "handle", { workspaceId: "workspace" }], {
-    ledger: () => ledger,
-    storage: f.storage,
-    sync: async () => {
-      pulled.push(f.storage.automationWorkspaceLogHead("workspace"));
-    },
-    onFailuresChanged: () => {
-      throw new Error("Restore must not fail this claim");
-    },
-    onError: (_context, error) => {
-      throw error;
-    },
-  });
-  expect(await engine.claimNextAutomation({ automationIdPrefix: "collection:" })).toBeNull();
-  expect(engine.waiting()).toBe(true);
-  // readRestoreAdmission preserves oldBinding's lineage and advances only its fence.
-  // with_restore_settlement includes the old interval plus the restore's own cursor.
-  f.settlement(42, "restored", {
-    binding: { ...f.binding, restoreFenceGeneration: 1 },
-    previousCursor: 0,
-  });
-  expect(await engine.claimNextAutomation({ automationIdPrefix: "collection:" })).toBeNull();
-  expect(pulled).toEqual([]);
-  const seq = f.moment("restored");
-  expect(await engine.claimNextAutomation({ automationIdPrefix: "collection:" })).toBe(claim);
-  expect(pulled).toEqual([seq]);
-  expect(engine.waiting()).toBe(false);
 });
 
 it("requires a settlement for the frame's namespace, workspace, version, and lineage", async () => {

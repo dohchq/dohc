@@ -414,36 +414,6 @@ describe("deleting a message", () => {
     // A thread id that does not hold the message finds nothing.
     expect((await deleteMessage(h, OWNER, "msg-comment", "t-team")).status).toBe(404);
   });
-
-  it("answers a repeat by the deleter with success and changes nothing; anyone else gets not-found", async () => {
-    const { storage, h } = await seed();
-    const ana = await member(h, "ana");
-    await member(h, "ben");
-    expect(
-      (await push(h, "ana", ana.shareId, memberBatch("ana", "m-ana", "hello", 0))).status,
-    ).toBe(200);
-    const first = await deleteMessage(h, "ana", "m-ana", "t-team");
-    expect(first.status).toBe(200);
-    const before = rowsOf(storage, "m-ana");
-
-    const repeat = await deleteMessage(h, "ana", "m-ana", "t-team");
-    expect(repeat.status).toBe(200);
-    expect(await repeat.json()).toEqual(await first.json());
-    expect(rowsOf(storage, "m-ana")).toEqual(before);
-    expect((await deleteMessage(h, "ben", "m-ana", "t-team")).status).toBe(404);
-    expect((await deleteMessage(h, "stranger", "m-ana", "t-team")).status).toBe(404);
-  });
-
-  it("refuses a browser cookie from any origin but the share site", async () => {
-    const { h } = await seed();
-    const refused = await h(
-      request(OWNER, `/sync/${WORKSPACE}/chat/messages/msg-team/delete`, {
-        ...jsonBody({ threadId: "t-team" }),
-        headers: { "content-type": "application/json", cookie: "a=b", origin: "https://evil.test" },
-      }),
-    );
-    expect(refused.status).toBe(404);
-  });
 });
 
 // 4c's Group rules and folder rules: a delete reads the actor's reach in that

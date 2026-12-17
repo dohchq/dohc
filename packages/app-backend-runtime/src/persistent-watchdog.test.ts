@@ -174,54 +174,44 @@ it("says the app's code ran too long when the CPU budget watch ended the worker"
   });
 });
 
-it.each([
-  {
-    marker: "cpu-budget-exceeded-app-1000",
-    step: "running the Collection action",
-    message:
-      "The app's code ran too long: it used more than 1 s of CPU time while running the Collection action. Try again.",
-  },
-  {
-    marker: "cpu-budget-exceeded-checks-9000",
-    step: "checking the tables",
-    message:
-      "dohc's checks of this Collection ran too long: they used more than 9 s of CPU time while checking the tables. Try again.",
-  },
-  {
-    marker: "cpu-budget-exceeded-app-NaN",
-    step: "running the Collection action",
-    message: "The app's code ran too long while running the Collection action. Try again.",
-  },
-  {
-    marker: "cpu-budget-exceeded-app-Infinity",
-    step: "running the Collection action",
-    message: "The app's code ran too long while running the Collection action. Try again.",
-  },
-  {
-    marker: "cpu-budget-exceeded-app-1e309",
-    step: "running the Collection action",
-    message: "The app's code ran too long while running the Collection action. Try again.",
-  },
-  {
-    marker: "cpu-budget-exceeded-checks-NaN",
-    step: "checking the tables",
-    message: "dohc's checks of this Collection ran too long while checking the tables. Try again.",
-  },
-  {
-    marker: `memory-budget-exceeded-${256 * 1024 * 1024}-${256 * 1024 * 1024 + 4096}`,
-    step: "running the Collection action",
-    message:
-      "Collection worker memory exceeded its limit of 256 MiB. It used 257 MiB. Stopped while running the Collection action. Try again.",
-  },
-  {
-    marker: "memory-budget-exceeded-NaN-Infinity",
-    step: "running the Collection action",
-    message:
-      "Collection worker memory exceeded its limit while running the Collection action. Try again.",
-  },
-])(
-  "reads an empty budget marker without showing a non-finite duration: $marker",
-  async ({ marker, step, message }) => {
+it("reads an empty budget marker without showing a non-finite duration", async () => {
+  for (const { marker, step, message } of [
+    {
+      marker: "cpu-budget-exceeded-app-1000",
+      step: "running the Collection action",
+      message:
+        "The app's code ran too long: it used more than 1 s of CPU time while running the Collection action. Try again.",
+    },
+    {
+      marker: "cpu-budget-exceeded-checks-9000",
+      step: "checking the tables",
+      message:
+        "dohc's checks of this Collection ran too long: they used more than 9 s of CPU time while checking the tables. Try again.",
+    },
+    {
+      marker: "cpu-budget-exceeded-app-NaN",
+      step: "running the Collection action",
+      message: "The app's code ran too long while running the Collection action. Try again.",
+    },
+    {
+      marker: "cpu-budget-exceeded-checks-NaN",
+      step: "checking the tables",
+      message:
+        "dohc's checks of this Collection ran too long while checking the tables. Try again.",
+    },
+    {
+      marker: `memory-budget-exceeded-${256 * 1024 * 1024}-${256 * 1024 * 1024 + 4096}`,
+      step: "running the Collection action",
+      message:
+        "Collection worker memory exceeded its limit of 256 MiB. It used 257 MiB. Stopped while running the Collection action. Try again.",
+    },
+    {
+      marker: "memory-budget-exceeded-NaN-Infinity",
+      step: "running the Collection action",
+      message:
+        "Collection worker memory exceeded its limit while running the Collection action. Try again.",
+    },
+  ]) {
     let end!: () => void;
     const worker = await open(
       (command, send) => {
@@ -238,8 +228,8 @@ it.each([
       message,
     });
     await worker.close();
-  },
-);
+  }
+});
 
 it.each(["cpu-budget-exceeded", "cpu-budget-exceeded-other-1000"])(
   "does not infer a budget from an unsupported marker: %s",

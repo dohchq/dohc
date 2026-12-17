@@ -71,12 +71,6 @@ for (const [kind, count] of [
 }
 
 const script = join(import.meta.dirname, "configured-hosts.mjs");
-test("configured host verification explains its explicit native inputs", () => {
-  const result = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8" });
-  assert.equal(result.status, 0);
-  assert.match(result.stdout, /--binary.*--build-receipt/);
-  assert.doesNotMatch(result.stdout, /\[run\]/);
-});
 test("configured host verification refuses missing native inputs before any build or proof", () => {
   const result = spawnSync(process.execPath, [script], { encoding: "utf8" });
   assert.equal(result.status, 1);

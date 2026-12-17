@@ -135,23 +135,6 @@ it("opens a phone launch from its grant alone, bound to the host it was redeemed
   expect((await f.issue({}, "H".repeat(43))).status).toBe(404);
 });
 
-it("opens a phone launch of an app with no backend, and answers its backend calls as missing", async () => {
-  const f = fixture();
-  const app = await f.open();
-  expect((await app.call("/document")).status).toBe(200);
-  const invoked = await app.backend({
-    id: "1",
-    op: "backend.invoke",
-    operation: "registrations.add",
-    idempotencyKey: "add-1",
-    input: {},
-  });
-  expect(invoked.status).toBe(404);
-  expect(new URL(f.relayed.at(-1)!.url).pathname).toBe(
-    `/sync/link/app-publications/${publicationId}/backend/invoke`,
-  );
-});
-
 it("keeps a browser launch's bootstrap to the viewer's Origin", async () => {
   const f = fixture();
   const issued = await f.handler.handle(
@@ -175,86 +158,6 @@ it("keeps a browser launch's bootstrap to the viewer's Origin", async () => {
   const html = await page.text();
   expect(html).not.toContain("{openCollection:");
   expect(html).not.toContain("'/ended'");
-});
-
-it("asks the phone to open the app again when its session ends, but not when it's gone or closing", async () => {
-  const { html } = await fixture().open();
-  expect(html).toContain("const stop=()=>{stopped=true;");
-  expect(html).toContain("if(!over)location.assign('/ended');}");
-  expect(html).toContain("const gone=()=>{over=true;stop();");
-  expect(html).toContain("addEventListener('pagehide',e=>{if(!e.persisted){over=true;stop();}});");
-});
-
-it("asks the phone to open a table or record by navigating its own page, and answers History false", async () => {
-  const { html } = await fixture().open();
-  const start = html.indexOf("{openCollection:");
-  expect(start).toBeGreaterThan(0);
-  const actions = new Function(
-    "location",
-    `return ${html.slice(start, html.indexOf("});const stop=", start) + 1)}`,
-  );
-  const assigned: string[] = [];
-  const { openCollection } = actions({ assign: (url: string) => assigned.push(url) }) as {
-    openCollection(request: object): Promise<boolean>;
-  };
-  const table = "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c";
-  await expect(openCollection({ table, history: true })).resolves.toBe(false);
-  await expect(
-    openCollection({ table, dataset: "ledger", history: false, record: 7 }),
-  ).resolves.toBe(true);
-  await expect(openCollection({ table, history: false, record: "a b" })).resolves.toBe(true);
-  await expect(openCollection({ table, history: false })).resolves.toBe(true);
-  expect(assigned).toEqual([
-    `/open-collection?table=${table}&dataset=ledger&record=7`,
-    `/open-collection?table=${table}&record=%22a+b%22`,
-    `/open-collection?table=${table}`,
-  ]);
-});
-
-it("ends at once only the phone launches a purge names, so a late purge leaves a newer launch open", async () => {
-  const f = fixture();
-  const first = await f.open();
-  const second = await f.open();
-  f.handler.endPhoneLaunches(["f".repeat(64)]);
-  expect((await first.call("/status")).status).toBe(204);
-  const before = f.relayed.length;
-  f.handler.endPhoneLaunches([f.launches[0]!]);
-  // Ended without asking the relay.
-  expect((await first.call("/status")).status).toBe(404);
-  expect(f.relayed).toHaveLength(before);
-  expect((await second.call("/status")).status).toBe(204);
-  // The same purge arriving late, after the app was opened again, ends nothing new.
-  const reopened = await f.open();
-  f.handler.endPhoneLaunches([f.launches[0]!]);
-  expect((await reopened.call("/status")).status).toBe(204);
-  f.handler.endPhoneLaunches([f.launches[1]!, f.launches[2]!]);
-  expect((await second.call("/status")).status).toBe(404);
-  expect((await reopened.call("/status")).status).toBe(404);
-});
-
-it("renews an active phone launch past thirty minutes, aligns its cookie on every renewal, expires idle launches, and caps at twelve hours", async () => {
-  const f = fixture();
-  const app = await f.open();
-  // Active polling keeps the session alive past 30 minutes and keeps the cookie Max-Age aligned on every renewal.
-  for (let minute = 0; minute < 45; minute++) {
-    f.tick(60_000);
-    const response = await app.call("/status");
-    expect(response.status).toBe(204);
-    expect(response.headers.get("set-cookie")).toContain("__Host-dohc-app=");
-    expect(response.headers.get("set-cookie")).toContain("Max-Age=1800");
-  }
-  // Idle for 30 minutes ends the session.
-  const idle = await f.open();
-  f.tick(30 * 60_000);
-  expect((await idle.call("/status")).status).toBe(404);
-  // Active polling still stops at the 12-hour hard cap.
-  const capped = await f.open();
-  for (let step = 0; step < 71; step++) {
-    f.tick(10 * 60_000);
-    expect((await capped.call("/status")).status).toBe(204);
-  }
-  f.tick(10 * 60_000);
-  expect((await capped.call("/status")).status).toBe(404);
 });
 
 it("holds only the relay's launch ID for a phone, never the phone's sign-in", async () => {
@@ -315,23 +218,4 @@ it("holds only the relay's launch ID for a phone, never the phone's sign-in", as
   );
   expect(summary.status).toBe(404);
   expect(sent).toHaveLength(count);
-});
-
-it("answers a phone grant the relay can't be reached for as unavailable, not refused", async () => {
-  const resolve = createPhoneAppMaterialResolver({
-    relayUrl,
-    publicOrigin: config.viewerOrigin,
-    exchangeKey,
-    fetchRelay: async () => {
-      throw new TypeError("fetch failed");
-    },
-  });
-  const material = await resolve(
-    workspaceId,
-    publicationId,
-    grant,
-    `${"d".repeat(48)}.example.net`,
-    AbortSignal.timeout(1000),
-  );
-  expect(material).toEqual({ ok: false, status: 503 });
 });

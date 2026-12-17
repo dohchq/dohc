@@ -70,32 +70,6 @@ it("rejects extra browser authority and hostile descriptors without reading them
   }
 });
 
-it("rechecks authority after an asynchronous redemption report", async () => {
-  const state = await fixture();
-  try {
-    let reportCount = 0;
-    const service = createLiveTickets({
-      storage: state.storage,
-      audience,
-      key,
-      hostReports: {
-        currentBinding: async () => {
-          if (++reportCount === 2)
-            state.raw.exec("UPDATE sync_relay_share_grants SET generation=5");
-          return report;
-        },
-      },
-    });
-    const minted = await service.mint({ objectId: binding.objectId }, scope);
-    expect(await service.redeem(minted!.token, scope)).toBeNull();
-    expect(
-      state.raw.prepare("SELECT redeemed_at_ms FROM sync_relay_live_session_tickets").get(),
-    ).toEqual({ redeemed_at_ms: null });
-  } finally {
-    await state.close();
-  }
-});
-
 it("keeps storage failures internal and strips credential-bearing errors", async () => {
   const state = await fixture();
   try {

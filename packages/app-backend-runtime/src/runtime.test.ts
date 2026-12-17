@@ -121,15 +121,17 @@ describe("app operation runtime", () => {
     ).rejects.toThrow();
   });
 
-  it.each([
-    "ATTACH DATABASE '/tmp/escape.db' AS other",
-    "COMMIT",
-    "SELECT load_extension('escape')",
-  ])("rejects SQL outside approved data: %s", async (sql) => {
-    const input = request({
-      source: `globalThis.operations={reserve(ctx){return ctx.db.execute(${JSON.stringify(sql)})}};`,
-    });
-    await expect(evaluateAppOperation(input)).rejects.toThrow();
+  it("rejects SQL outside approved data", async () => {
+    for (const sql of [
+      "ATTACH DATABASE '/tmp/escape.db' AS other",
+      "COMMIT",
+      "SELECT load_extension('escape')",
+    ]) {
+      const input = request({
+        source: `globalThis.operations={reserve(ctx){return ctx.db.execute(${JSON.stringify(sql)})}};`,
+      });
+      await expect(evaluateAppOperation(input)).rejects.toThrow();
+    }
   });
 
   it("refuses writes from reads, and rolls back candidates after exceptions", async () => {
@@ -146,19 +148,21 @@ describe("app operation runtime", () => {
     expect(read.result).toEqual([{ id: "item", remaining: 1 }]);
   });
 
-  it.each([
-    "while(true){}",
-    "return {get value(){while(true){}}}",
-    "const rows=[];while(true)rows.push('x'.repeat(10000));",
-  ])("bounds guest execution and serialization: %s", async (body) => {
-    const input = request({
-      source: `globalThis.operations={reserve(){${body}}}`,
-      limits: { evaluationMs: 100, memoryBytes: 16 * 1024 * 1024 },
-    });
-    // The guest limit must stop it. The worker deadline kill reports "exceeded its deadline" instead.
-    await expect(evaluateAppOperation(input)).rejects.toThrow(
-      /^App operation (?:took longer than its 0\.1-second time limit, so it stopped\.|needed more than its 16 MiB memory limit, so it stopped\.)$/,
-    );
+  it("bounds guest execution and serialization", async () => {
+    for (const body of [
+      "while(true){}",
+      "return {get value(){while(true){}}}",
+      "const rows=[];while(true)rows.push('x'.repeat(10000));",
+    ]) {
+      const input = request({
+        source: `globalThis.operations={reserve(){${body}}}`,
+        limits: { evaluationMs: 100, memoryBytes: 16 * 1024 * 1024 },
+      });
+      // The guest limit must stop it. The worker deadline kill reports "exceeded its deadline" instead.
+      await expect(evaluateAppOperation(input)).rejects.toThrow(
+        /^App operation (?:took longer than its 0\.1-second time limit, so it stopped\.|needed more than its 16 MiB memory limit, so it stopped\.)$/,
+      );
+    }
   });
 
   it("kills a native SQL runaway and accepts a following operation", async () => {

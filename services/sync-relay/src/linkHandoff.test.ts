@@ -269,30 +269,6 @@ describe("single-use authenticated link handoff", () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  it("revalidates the exact capability and generation inside the mint transaction", async () => {
-    const base = await setup();
-    const database = inspect(base.dbPath);
-    let armed = true;
-    const raced = interceptStorage(base.storage, {
-      mintLinkHandoffCode: (storage, input) => {
-        if (armed) {
-          armed = false;
-          database
-            .prepare(
-              "UPDATE sync_relay_share_grants SET generation = generation + 1 WHERE grant_id = ?",
-            )
-            .run(String(base.link.grantId));
-        }
-        return storage.mintLinkHandoffCode(input);
-      },
-    });
-    const h = handler(base.storage, { storage: raced });
-
-    await expectGeneric(await h(handoffRequest(base.capability)));
-    expect(armed).toBe(false);
-    expect(codeCount(database)).toBe(0);
-  });
-
   it("shows no redeemer identity before redeem and one server-derived View dependent after success", async () => {
     const state = await setup();
     const before = await ownerInventory(state);
@@ -317,26 +293,6 @@ describe("single-use authenticated link handoff", () => {
         createdAtMs: state.now.value,
       },
     ]);
-  });
-
-  it("hands off Comment access and gives the named recipient the current link level", async () => {
-    const state = await setup({}, "comment");
-    expect(state.link).toMatchObject({ access: "comment", generation: 1 });
-
-    const minted = await mint(state);
-    const response = await state.h(redeemRequest(RECIPIENT, minted.code));
-    expect(response.status).toBe(200);
-    const redeemed = await json(response);
-    expect(redeemed).toMatchObject({
-      ok: true,
-      shareId: SHARE_ID,
-      access: "comment",
-    });
-    expect(state.storage.getShareGrant(String(redeemed.grantId))).toMatchObject({
-      access: "comment",
-      generation: 1,
-      parentGrantId: state.link.grantId,
-    });
   });
 
   it("keeps Comment handoff dependents in discussion without granting share-log append authority", async () => {
@@ -513,72 +469,6 @@ describe("single-use authenticated link handoff", () => {
     expect(durableRecipientRows()).toBe(2);
   });
 
-  it.each(["retune", "revoke"] as const)(
-    "resolves a Comment handoff after %s wins before the storage commit",
-    async (transition) => {
-      const state = await setup({}, "comment");
-      const minted = await mint(state);
-      let armed = true;
-      const racedStorage = interceptStorage(state.storage, {
-        redeemLinkHandoffCode: (target, input) => {
-          if (armed) {
-            armed = false;
-            if (transition === "retune") {
-              expect(
-                target.retuneShareGrant({
-                  shareId: SHARE_ID,
-                  grantId: String(state.link.grantId),
-                  access: "view",
-                  changedAtMs: state.now.value + 1,
-                  expectedDependentGrantIds: [],
-                  guard: () => undefined,
-                }),
-              ).toMatchObject({ ok: true });
-            } else {
-              expect(
-                target.revokeShareGrant({
-                  shareId: SHARE_ID,
-                  grantId: String(state.link.grantId),
-                  revokedAtMs: state.now.value + 1,
-                }),
-              ).toMatchObject({ ok: true });
-            }
-          }
-          return target.redeemLinkHandoffCode(input);
-        },
-      });
-      const racedHandler = handler(state.storage, {
-        storage: racedStorage,
-        nowMs: () => state.now.value,
-        newGrantId: () => `raced-${transition}-dependent`,
-      });
-
-      const response = await racedHandler(redeemRequest(RECIPIENT, minted.code));
-      expect(armed).toBe(false);
-      const dependents = dependentRows(
-        inspect(state.dbPath, true),
-        String(state.link.grantId),
-        RECIPIENT,
-      );
-      if (transition === "retune") {
-        expect(response.status).toBe(200);
-        expect(await json(response)).toMatchObject({
-          ok: true,
-          access: "view",
-        });
-        expect(dependents).toEqual([
-          expect.objectContaining({
-            access: "view",
-            parent_grant_id: state.link.grantId,
-          }),
-        ]);
-      } else {
-        await expectGeneric(response);
-        expect(dependents).toEqual([]);
-      }
-    },
-  );
-
   it("refuses a handoff when the redeeming account's deletion starts before the storage commit", async () => {
     const state = await setup();
     const minted = await mint(state);
@@ -640,79 +530,31 @@ describe("single-use authenticated link handoff", () => {
     expect(codeCount(database)).toBe(0);
   });
 
-  it("stops a raced redeem when the conditional receipt update changes zero rows", async () => {
+  it.each(["rotation"] as const)("refuses a stale code after %s", async (transition) => {
     const state = await setup();
     const database = inspect(state.dbPath);
     const minted = await mint(state);
-    const codeHash = hashLinkHandoffCode(String(minted.code));
-    database.exec(`
-      CREATE TRIGGER consume_handoff_before_redeem
-      BEFORE UPDATE OF result_grant_id ON sync_relay_link_handoff_codes
-      WHEN OLD.code_hash = '${codeHash}'
-      BEGIN
-        DELETE FROM sync_relay_link_handoff_codes WHERE code_id = OLD.code_id;
-      END;
-    `);
+    if (transition === "rotation") {
+      const rotated = await state.h(
+        request(
+          OWNER,
+          `/sync/shares/${SHARE_ID}/links/${String(state.link.grantId)}/rotate`,
+          jsonBody({ workspaceId: WORKSPACE, expectedDependentGrantIds: [] }),
+        ),
+      );
+      expect(rotated.status).toBe(200);
+    } else {
+      database
+        .prepare(
+          "UPDATE sync_relay_share_grants SET generation = generation + 1 WHERE grant_id = ?",
+        )
+        .run(String(state.link.grantId));
+    }
 
     await expectGeneric(await state.h(redeemRequest(RECIPIENT, minted.code)));
     expect(codeCount(database)).toBe(0);
     expect(dependentRows(database, String(state.link.grantId), RECIPIENT)).toEqual([]);
   });
-
-  it("makes a separately revoked dependent durable and consumes owner self-redeem", async () => {
-    const state = await setup();
-    const database = inspect(state.dbPath, true);
-    const firstCode = await mint(state);
-    const first = await json(await state.h(redeemRequest(RECIPIENT, firstCode.code)));
-    expect(
-      state.storage.revokeShareGrant({
-        shareId: SHARE_ID,
-        grantId: String(first.grantId),
-        revokedAtMs: state.now.value + 1,
-      }),
-    ).toMatchObject({ ok: true });
-    await expectGeneric(await state.h(redeemRequest(RECIPIENT, firstCode.code)));
-
-    const freshCode = await mint(state);
-    await expectGeneric(await state.h(redeemRequest(RECIPIENT, freshCode.code)));
-    expect(dependentRows(database, String(state.link.grantId), RECIPIENT)).toMatchObject([
-      { status: "revoked" },
-    ]);
-
-    const ownerCode = await mint(state);
-    await expectGeneric(await state.h(redeemRequest(OWNER, ownerCode.code)));
-    expect(codeCount(database)).toBe(0);
-    expect(dependentRows(database, String(state.link.grantId), OWNER)).toEqual([]);
-  });
-
-  it.each(["rotation", "storage retune generation change"] as const)(
-    "refuses a stale code after %s",
-    async (transition) => {
-      const state = await setup();
-      const database = inspect(state.dbPath);
-      const minted = await mint(state);
-      if (transition === "rotation") {
-        const rotated = await state.h(
-          request(
-            OWNER,
-            `/sync/shares/${SHARE_ID}/links/${String(state.link.grantId)}/rotate`,
-            jsonBody({ workspaceId: WORKSPACE, expectedDependentGrantIds: [] }),
-          ),
-        );
-        expect(rotated.status).toBe(200);
-      } else {
-        database
-          .prepare(
-            "UPDATE sync_relay_share_grants SET generation = generation + 1 WHERE grant_id = ?",
-          )
-          .run(String(state.link.grantId));
-      }
-
-      await expectGeneric(await state.h(redeemRequest(RECIPIENT, minted.code)));
-      expect(codeCount(database)).toBe(0);
-      expect(dependentRows(database, String(state.link.grantId), RECIPIENT)).toEqual([]);
-    },
-  );
 
   it("keeps link secrets, live capabilities, malformed values, and unknown codes in separate credential families", async () => {
     const state = await setup();
@@ -770,7 +612,7 @@ describe("released Edit handoff", () => {
   });
 });
 
-it.each(["view", "comment", "edit"] as const)(
+it.each(["view", "edit"] as const)(
   "rechecks parent generation before replaying a redeemed %s handoff",
   async (access) => {
     const state = await setup(

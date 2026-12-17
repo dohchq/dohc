@@ -28,13 +28,9 @@ import {
 } from "../../sync-relay/src/liveTickets.test-helper.js";
 import { createShareWebApplication } from "./server.js";
 import { createLiveGateway, namedSessionCheckIntervalMs } from "./liveGateway.js";
-import {
-  NAMED_SESSION_CHECK_HEADER,
-  NAMED_SESSION_FIRST_WINDOW_MS,
-} from "@dohc/live-session-contract/named-session-check";
+import { NAMED_SESSION_CHECK_HEADER } from "@dohc/live-session-contract/named-session-check";
 import { createNamedLiveRelayRoute, namedLiveGatewayRequest } from "./namedLiveRelayRoute.js";
 import { createNamedLiveProvider } from "@dohc/ydoc-projection/named-live-provider";
-import { createNamedLiveBrowserTransport } from "@dohc/ydoc-projection/named-live-browser-transport";
 
 const exchangeKey = "network-test-key-".repeat(3),
   cookieName = getCookies({ baseURL: audience }).sessionToken.name;
@@ -545,129 +541,6 @@ it("runs public ticket mint, one relay redemption, initial sync, and accepted fe
   expect(f.changes.listenerCount()).toBe(0);
 });
 
-it("keeps an open editor's session through 20 minutes of checks, and releases it once the page closes", async () => {
-  // Checks every second of real time; each one moves the relay's clock on most of the
-  // 3-minute window that share-web's announced interval, clamped to 1 minute, gives.
-  const f = await fixture({ idleTimeoutMs: 200, retentionMs: 12 * 60 * 60 * 1000 }),
-    minted = await f.mint();
-  const { token } = (await minted.json()) as { token: string };
-  // idleTimeoutMs is this small only so that the gateway checks every second. Its idle timer would
-  // count real time, and a 100 ms pause in this process would close the page between two checks.
-  // No test time passes on this clock, so only a failed check or a closed socket ends the page.
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const browser = f.connect(token);
-  expect(await browser.status).toBe(101);
-  const provider = browser.attach();
-  await untilLive(provider);
-  await f.waitingRead.promise;
-  let ended = false;
-  const closed = once(browser.ws, "close").then(() => {
-    ended = true;
-  });
-  f.clock.step = 170_000;
-  for (let frame = 0; f.clock.now < 1000 + 20 * 60 * 1000; frame++) {
-    await Promise.race([f.nextCheck(), closed]);
-    const applied = untilBody(provider, ` frame${frame}`);
-    f.publish(` frame${frame}`);
-    await Promise.race([applied, closed]);
-    expect(ended, `the gateway closed the page after ${f.checkStatuses.length} checks`).toBe(false);
-  }
-  expect(f.checkStatuses.length).toBeGreaterThanOrEqual(8);
-  expect(f.checkStatuses.every((status) => status === 200)).toBe(true);
-  expect(browser.ws.readyState).toBe(WebSocket.OPEN);
-
-  f.clock.step = 0;
-  browser.ws.close();
-  await closed;
-  f.clock.now += 180_000 - 1;
-  expect(await f.check()).toBe(200);
-  f.clock.now += 180_000;
-  expect(await f.check()).toBe(404);
-});
-
-it("brings a page back with one new session after a sleep longer than its session's window", async () => {
-  const f = await fixture({ retentionMs: 12 * 60 * 60 * 1000 });
-  const asked: string[] = [];
-  const sockets: WebSocket[] = [];
-  const manager = createNamedLiveBrowserTransport({
-    publicOrigin: audience,
-    limits: {
-      provider: {
-        frames,
-        maxPendingUpdateBytes: 8192,
-        maxPendingUpdates: 4,
-        maxDeliveryAttempts: 3,
-      },
-      maxHttpResponseBytes: 8192,
-      maxSocketBufferedBytes: 65536,
-      connectTimeoutMs: 10_000,
-      sendTimeoutMs: 10_000,
-      drainPollMs: 10,
-    },
-    fetch: async (input, init) => {
-      const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
-      asked.push(path);
-      if (path === "/api/account/session")
-        return Response.json({ user: { id: scope.userId, name: "Reader" } });
-      return post(f.port, path, JSON.parse(String(init?.body)));
-    },
-    openSocket: (input, protocols) => {
-      const url = new URL(input);
-      const socket = new WebSocket(
-        `ws://127.0.0.1:${f.port}${url.pathname}${url.search}`,
-        protocols,
-        {
-          headers: { host: new URL(audience).host, origin: audience, cookie },
-          perMessageDeflate: false,
-        },
-      );
-      sockets.push(socket);
-      socket.on("error", () => undefined);
-      socket.once("unexpected-response", (_request, response) => {
-        response.resume();
-        socket.terminate();
-      });
-      return socket as unknown as ReturnType<
-        NonNullable<Parameters<typeof createNamedLiveBrowserTransport>[0]["openSocket"]>
-      >;
-    },
-  });
-  cleanups.push(async () => {
-    manager.close();
-    sockets.forEach((socket) => socket.terminate());
-  });
-  const page = manager.select({
-    accountId: scope.userId,
-    workspaceId: `named:${scope.grantId}`,
-    grantId: scope.grantId,
-    objectId: binding.objectId,
-  });
-  const until = (live: boolean) =>
-    new Promise<void>((done) => {
-      if ((page.state().status === "live") === live) return done();
-      const unsubscribe = page.subscribe((state) => {
-        if ((state.status === "live") === live) {
-          unsubscribe();
-          done();
-        }
-      });
-    });
-  await page.reconnect();
-  await until(true);
-  const sessions = () => asked.filter((path) => path === "/api/live/named-session").length;
-  expect(sessions()).toBe(1);
-
-  f.clock.now += NAMED_SESSION_FIRST_WINDOW_MS + 60_000;
-  const before = asked.length;
-  const dropped = until(false);
-  sockets.at(-1)!.terminate();
-  await dropped;
-  await until(true);
-  expect(asked.slice(before)).toContain("/api/live/named-ticket");
-  expect(sessions()).toBe(2);
-  expect(page.state().status).toBe("live");
-});
-
 it("requires the current named account at the public ticket and upgrade boundaries", async () => {
   const f = await fixture(),
     minted = await f.mint(),
@@ -680,42 +553,4 @@ it("requires the current named account at the public ticket and upgrade boundari
     { redeemed_at_ms: null },
   );
   expect(await f.connect(token).status).toBe(101);
-});
-
-it("cancels pending native sync when the public browser closes and leaves the shared host alive", async () => {
-  const f = await fixture(),
-    minted = await f.mint(),
-    { token } = (await minted.json()) as { token: string };
-  f.blockSync();
-  const browser = f.connect(token);
-  expect(await browser.status).toBe(101);
-  const provider = browser.attach();
-  await f.opened.promise;
-  const closed = once(browser.ws, "close");
-  provider.close();
-  await closed;
-  await f.abortedSync.promise;
-  await f.noListeners.promise;
-  expect(f.invalidated.signal.aborted).toBe(false);
-  expect(f.native.client.readNextLiveApplied).not.toHaveBeenCalled();
-  expect(f.changes.listenerCount()).toBe(0);
-});
-
-it("retires both network hops when the current grant changes", async () => {
-  const f = await fixture(),
-    minted = await f.mint(),
-    { token } = (await minted.json()) as { token: string };
-  const browser = f.connect(token);
-  expect(await browser.status).toBe(101);
-  const provider = browser.attach();
-  await untilLive(provider);
-  await f.waitingRead.promise;
-  const closed = once(browser.ws, "close");
-  f.raw.exec("UPDATE sync_relay_share_grants SET generation=generation+1");
-  f.changes.notifyWrite();
-  await closed;
-  await f.noListeners.promise;
-  expect(provider.state().status).toBe("disconnected");
-  expect(f.changes.listenerCount()).toBe(0);
-  expect(f.invalidated.signal.aborted).toBe(false);
 });

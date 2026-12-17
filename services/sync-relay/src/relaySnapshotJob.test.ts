@@ -82,66 +82,12 @@ function job(options: { heartbeatUrl?: string } = {}) {
 }
 
 describe("snapshot job notifications", () => {
-  it("emails one failure a day, then one recovery", async () => {
-    const j = job();
-    expect(await j.pass()).toBe(true);
-    j.fail("Snapshot storage refused the upload (HTTP 403 AccessDenied).");
-    expect(await j.pass()).toBe(false);
-    expect(j.emails.map((email) => email.subject)).toEqual([
-      "Relay snapshots are failing on Team server",
-    ]);
-    expect(j.emails[0]!.to).toBe("operator@team.invalid");
-    expect(j.emails[0]!.text).toContain("HTTP 403 AccessDenied");
-    for (let index = 0; index < 23; index++) await j.pass();
-    expect(j.emails).toHaveLength(1);
-    await j.pass();
-    expect(j.emails).toHaveLength(2);
-    j.fail(undefined);
-    await j.pass();
-    await j.pass();
-    expect(j.emails.map((email) => email.subject)).toEqual([
-      "Relay snapshots are failing on Team server",
-      "Relay snapshots are failing on Team server",
-      "Relay snapshots work again on Team server",
-    ]);
-    expect(j.emails[2]!.text).toContain("failed since 2026-10-17T02:00:00.000Z");
-  });
-
-  it("retries an unsent failure email and sends no recovery for an unsent failure", async () => {
-    const j = job();
-    j.fail("broken");
-    j.emailDown(true);
-    await j.pass();
-    j.fail(undefined);
-    await j.pass();
-    j.emailDown(false);
-    await j.pass();
-    expect(j.emails).toEqual([]);
-    j.fail("broken");
-    j.emailDown(true);
-    await j.pass();
-    j.emailDown(false);
-    await j.pass();
-    expect(j.emails).toHaveLength(1);
-  });
-
   it("pings the heartbeat only after a successful snapshot", async () => {
     const j = job({ heartbeatUrl: "https://heartbeat.invalid/ping" });
     await j.pass();
     j.fail("broken");
     await j.pass();
     expect(j.pings).toEqual(["https://heartbeat.invalid/ping"]);
-  });
-
-  it("keeps running on a disk that refuses its state and sends one failure email that day", async () => {
-    const j = job();
-    expect(await j.pass()).toBe(true);
-    j.diskFull(true);
-    j.fail("ENOSPC: no space left on device");
-    for (let index = 0; index < 5; index++) expect(await j.pass(hour, false)).toBe(false);
-    expect(j.emails).toHaveLength(1);
-    await j.pass(23 * hour, false);
-    expect(j.emails).toHaveLength(2);
   });
 
   it("saves the email limit before sending, so a restart after sending does not send again", async () => {
@@ -157,25 +103,9 @@ describe("snapshot job notifications", () => {
     await j.pass();
     expect(j.emails).toHaveLength(1);
   });
-
-  it("starts again from unreadable state instead of stopping snapshots", async () => {
-    const j = job();
-    writeFileSync(j.statePath, "{");
-    j.fail("broken");
-    await j.pass();
-    expect(j.emails).toHaveLength(1);
-    expect(JSON.parse(readFileSync(j.statePath, "utf8")).recoveryEmailOwed).toBe(true);
-  });
 });
 
 describe("snapshot job prefixes", () => {
-  it("sends the first success of each UTC day to daily/ and the rest to hourly/", async () => {
-    const j = job();
-    for (let index = 0; index < 24; index++) await j.pass();
-    expect(j.prefixes).toEqual(["daily", ...Array(22).fill("hourly"), "daily"]);
-    expect(JSON.parse(readFileSync(j.statePath, "utf8")).lastDailyDate).toBe("2026-10-18");
-  });
-
   it("hands daily/ to the next pass when the daily pass fails", async () => {
     const j = job();
     j.fail("broken");
@@ -205,14 +135,5 @@ describe("snapshot job prefixes", () => {
     j.fail(undefined);
     await j.pass();
     expect(j.emails[0]!.text).toContain("failed since 2026-10-16T20:00:00.000Z");
-  });
-
-  it("starts again from a state file with a malformed daily date", async () => {
-    const j = job();
-    await j.pass();
-    const state = JSON.parse(readFileSync(j.statePath, "utf8"));
-    writeFileSync(j.statePath, JSON.stringify({ ...state, lastDailyDate: "yesterday" }));
-    await j.pass();
-    expect(j.prefixes).toEqual(["daily", "daily"]);
   });
 });

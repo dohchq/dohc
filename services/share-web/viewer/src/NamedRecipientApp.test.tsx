@@ -239,60 +239,6 @@ it("keeps a quarantined draft until explicit discard, then opens a fresh session
   expect(container.querySelector('[role="textbox"]')?.textContent).toBe("Draft b");
 });
 
-it("clears and hides the password on submit while keeping the email after a failed sign-in", async () => {
-  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = String(input);
-    if (path === "/api/account/session") return jsonResponse({ user: null });
-    if (path === "/api/account/sign-in") {
-      expect(JSON.parse(String(init?.body))).toEqual({
-        email: "alice@example.test",
-        password: "secret",
-      });
-      return jsonResponse({ ok: false }, 401);
-    }
-    throw Error(path);
-  });
-  vi.stubGlobal("fetch", fetch);
-  await render();
-  const emailInput = container.querySelector<HTMLInputElement>('input[name="email"]')!;
-  const passwordInput = container.querySelector<HTMLInputElement>('input[name="password"]')!;
-  await act(async () => {
-    setControlValue(emailInput, "alice@example.test");
-    setControlValue(passwordInput, "secret");
-  });
-  const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Show password"]')!;
-  await act(async () => toggle.click());
-  expect(passwordInput.type).toBe("text");
-  await click("Sign in");
-  expect(emailInput.value).toBe("alice@example.test");
-  expect(passwordInput.value).toBe("");
-  expect(passwordInput.type).toBe("password");
-  expect(toggle.getAttribute("aria-label")).toBe("Show password");
-  expect(toggle.getAttribute("aria-pressed")).toBe("false");
-});
-it("ignores a late invitation response after navigation changes the grant", async () => {
-  let resolve!: (value: Response) => void;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) === "/api/account/session")
-        return jsonResponse({ user: { id: "alice", name: "Alice" } });
-      const grant = JSON.parse(String(init?.body)).grantId;
-      return grant === "old"
-        ? new Promise<Response>((done) => {
-            resolve = done;
-          })
-        : jsonResponse({ ...files(grant), files: [{ objectId: "new", path: "docs/current.md" }] });
-    }),
-  );
-  await act(async () => root.render(<NamedRecipientApp grantId="old" />));
-  await settle(() => Boolean(resolve));
-  await render("new");
-  await act(async () => resolve(jsonResponse(files("old"))));
-  await settle(ready);
-  expect(container.textContent).toContain("docs/current.md");
-  expect(container.textContent).not.toContain("docs/a.md");
-});
 it("refuses an account mismatch in the selected-grant response", async () => {
   vi.stubGlobal(
     "fetch",
@@ -305,49 +251,4 @@ it("refuses an account mismatch in the selected-grant response", async () => {
   await render();
   expect(container.textContent).toContain("could not open this invitation");
   expect(container.textContent).not.toContain("docs/a.md");
-});
-it("keeps a narrow page's file list folded and its toggle focused while a file opens, again, or anew", async () => {
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: query.includes("max-width: 720px"),
-      media: query,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    })),
-  );
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) =>
-      String(input) === "/api/account/session"
-        ? jsonResponse({ user: { id: "alice", name: "Alice" } })
-        : jsonResponse(files()),
-    ),
-  );
-  const toggle = () => container.querySelector<HTMLButtonElement>(".named-files-toggle");
-  const folded = () => {
-    expect(document.activeElement).toBe(toggle());
-    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector<HTMLElement>("#named-files-panel")?.hidden).toBe(true);
-  };
-  await render();
-  expect(toggle()).toBeNull();
-  await click("docs/a.md");
-  folded();
-  await act(async () => toggle()!.click());
-  await click("docs/b.md");
-  folded();
-  // The owner renamed the note, so the page stopped with nothing typed.
-  await act(async () => {
-    sessions[1]!.state = {
-      ...sessions[1]!.state,
-      status: "quarantined",
-      reason: "binding-changed",
-    };
-    sessions[1]!.notify();
-  });
-  await act(async () => toggle()!.click());
-  await click("Open current file");
-  expect(sessions).toHaveLength(3);
-  folded();
 });

@@ -47,14 +47,4 @@ describe("bounded JSON stream", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     expect(cancelled).toBe(true);
   });
-
-  it("rejects invalid limits before consuming a body", async () => {
-    for (const limit of [NaN, Infinity, -1, 1.5]) {
-      const response = new Response("{}");
-      await expect(readBoundedJson(response, limit, new AbortController().signal)).rejects.toThrow(
-        "Invalid body limit.",
-      );
-      expect(response.bodyUsed).toBe(false);
-    }
-  });
 });

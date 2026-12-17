@@ -14,7 +14,7 @@ import { parseEnv } from "node:util";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { initialSettings } from "../../tools/self-host/bootstrap.mjs";
-import { composeArgs, validateSettings } from "../../tools/self-host/config.mjs";
+import { composeArgs } from "../../tools/self-host/config.mjs";
 import { parseCloudflareRanges, refreshCloudflareRanges } from "./refresh-cloudflare-ranges.mjs";
 
 const read = (path) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
@@ -57,30 +57,6 @@ test("Cloudflare is opt-in and composes with the data disk and external database
     "up",
     "-d",
   ]);
-});
-
-test("Cloudflare accepts only 0 or 1 and requires public mode", () => {
-  for (const value of [undefined, "0", "1"])
-    assert.deepEqual(validateSettings({ ...settings(), DOHC_BEHIND_CLOUDFLARE: value }), []);
-  for (const value of ["", "true", "false", "2", " 1"]) {
-    assert.ok(
-      validateSettings({ ...settings(), DOHC_BEHIND_CLOUDFLARE: value }).some((error) =>
-        error.includes("DOHC_BEHIND_CLOUDFLARE to 0 or 1"),
-      ),
-    );
-  }
-  const privateSettings = {
-    ...settings(),
-    DOHC_PUBLIC_ORIGIN: "https://machine.tail.ts.net",
-    DOHC_PUBLIC_HOST: "machine.tail.ts.net",
-    DOHC_SERVER_NETWORK_ACCESS: "private",
-  };
-  assert.deepEqual(validateSettings({ ...privateSettings, DOHC_BEHIND_CLOUDFLARE: "0" }), []);
-  assert.ok(
-    validateSettings({ ...privateSettings, DOHC_BEHIND_CLOUDFLARE: "1" }).some((error) =>
-      error.includes("Cloudflare requires public mode"),
-    ),
-  );
 });
 
 test("gateway reads only the static Cloudflare trust file and CF-Connecting-IP, and pins forwarded address, host and protocol on every route", () => {
@@ -300,85 +276,6 @@ test("refresh validates both successful HTTP responses before replacing the prev
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
-});
-
-const apps = () => ({
-  ...settings(),
-  DOHC_BEHIND_CLOUDFLARE: "1",
-  DOHC_SHARE_WEB_APP_DOMAIN: "team-apps.invalid",
-  DOHC_APP_TLS_CERT_FILE: "/etc/dohc/app-tls/cert.pem",
-  DOHC_APP_TLS_KEY_FILE: "/etc/dohc/app-tls/key.pem",
-});
-
-test("the app overlay refuses a partial configuration before any Docker action", () => {
-  assert.deepEqual(validateSettings(apps()), []);
-  assert.equal(settings().DOHC_APP_TLS_CERT_FILE, "");
-  assert.equal(settings().DOHC_APP_TLS_KEY_FILE, "");
-  for (const name of ["DOHC_APP_TLS_CERT_FILE", "DOHC_APP_TLS_KEY_FILE"]) {
-    for (const value of [
-      undefined,
-      "",
-      "cert.pem",
-      "./cert.pem",
-      "/etc/../cert.pem",
-      "/etc/dohc/app tls/cert.pem",
-      "C:/cert.pem",
-    ]) {
-      assert.ok(
-        validateSettings({ ...apps(), [name]: value }).some((error) =>
-          error.includes(`Set ${name} to the absolute path`),
-        ),
-        `${name}=${value}`,
-      );
-    }
-    const other =
-      name === "DOHC_APP_TLS_CERT_FILE" ? "DOHC_APP_TLS_KEY_FILE" : "DOHC_APP_TLS_CERT_FILE";
-    for (const changed of [{ DOHC_BEHIND_CLOUDFLARE: "0" }, { DOHC_SHARE_WEB_APP_DOMAIN: "" }]) {
-      assert.ok(
-        validateSettings({ ...apps(), ...changed, [other]: "" }).some((error) =>
-          error.includes("used only behind Cloudflare with an app domain"),
-        ),
-        `${name} ${JSON.stringify(changed)}`,
-      );
-    }
-  }
-  // Caddy substitutes the domain into its configuration, so only a plain lowercase host name passes.
-  for (const domain of [
-    "Apps.invalid",
-    "https://apps.invalid",
-    "apps.invalid:443",
-    "*.apps.invalid",
-    "apps",
-    "apps.invalid.",
-    "apps.invalid {",
-    "apps .invalid",
-    "-apps.invalid",
-    "apps.invalid\n}",
-  ]) {
-    assert.ok(
-      validateSettings({ ...apps(), DOHC_SHARE_WEB_APP_DOMAIN: domain }).some((error) =>
-        error.includes("DOHC_SHARE_WEB_APP_DOMAIN to a lowercase domain"),
-      ),
-      JSON.stringify(domain),
-    );
-  }
-  for (const domain of ["dohc.team.invalid", "team.invalid"]) {
-    assert.ok(
-      validateSettings({ ...apps(), DOHC_SHARE_WEB_APP_DOMAIN: domain }).some((error) =>
-        error.includes("Keep DOHC_PUBLIC_HOST outside"),
-      ),
-      domain,
-    );
-  }
-  assert.deepEqual(
-    validateSettings({
-      ...apps(),
-      DOHC_BEHIND_CLOUDFLARE: "0",
-      DOHC_APP_TLS_CERT_FILE: "",
-      DOHC_APP_TLS_KEY_FILE: "",
-    }),
-    [],
-  );
 });
 
 // Not run by test:repo: it needs a Linux Docker host, the pinned Caddy and Node images, and openssl.

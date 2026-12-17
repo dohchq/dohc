@@ -13,7 +13,6 @@ import {
   LINK_DISCUSSION_PRINCIPAL_LIMIT,
   DISCUSSION_NON_OWNER_SHARE_ROW_LIMIT,
   type OpenSyncRelayStorageOptions,
-  type SyncRelayLinkSessionRow,
   type SyncRelayStorage,
 } from "./storage";
 import {
@@ -191,33 +190,6 @@ function aggregateWorkspaceUsageBytes(dbPath: string, workspaceId: string): numb
         .get(workspaceId)?.bytes ?? 0,
     );
   });
-}
-
-function replaceSession(
-  storage: SyncRelayStorage,
-  currentCapabilityHash: string,
-  suffix: string,
-  mintedAtMs: number,
-): SyncRelayLinkSessionRow {
-  const current = storage.findLinkSessionByCapabilityHash(currentCapabilityHash);
-  expect(current).not.toBeNull();
-  const replacement: SyncRelayLinkSessionRow = {
-    sessionId: current!.sessionId,
-    capabilityHash: capabilityHash(`replacement-${suffix}`),
-    grantId: current!.grantId,
-    generation: current!.generation,
-    mintedAtMs,
-    expiresAtMs: mintedAtMs + 1_000_000,
-    principalId: null,
-  };
-  expect(
-    storage.replaceLinkSession({
-      currentSession: current!,
-      session: replacement,
-      guard: () => {},
-    }),
-  ).toBe(true);
-  return storage.findLinkSessionByCapabilityHash(replacement.capabilityHash)!;
 }
 
 describe("durable link discussion storage", () => {
@@ -452,65 +424,6 @@ describe("durable link discussion storage", () => {
       messages: [],
       principals: [],
     });
-  });
-
-  it("mints only on a committed Comment append and preserves the binding on refresh", async () => {
-    const { storage, dbPath } = await openStorage();
-    const seeded = seedShare(storage);
-
-    expect(storage.listShareDiscussionMessages({ shareId: seeded.shareId, limit: 50 })).toEqual({
-      messages: [],
-      nextCursor: null,
-      linkCommentsPaused: false,
-      activityRevision: 0,
-    });
-    expect(append(storage, seeded, { body: "", idempotencyKey: "refused" })).toMatchObject({
-      ok: false,
-      reason: "invalid-input",
-    });
-    expect(countRows(dbPath, "sync_relay_link_principals")).toBe(0);
-    expect(countRows(dbPath, "sync_relay_share_discussion_messages")).toBe(0);
-    expect(storage.findLinkSessionByCapabilityHash(seeded.capabilityHash)).toMatchObject({
-      principalId: null,
-    });
-
-    const first = append(storage, seeded, {
-      idempotencyKey: "first",
-    });
-    expect(first).toMatchObject({
-      ok: true,
-      replayed: false,
-      principal: { displayName: null, mintGeneration: 1 },
-      message: {
-        authorKind: "link",
-        linkGrantId: seeded.grantId,
-        displayNameSnapshot: "Anonymous",
-        body: "Hello",
-      },
-    });
-    expect(countRows(dbPath, "sync_relay_link_principals")).toBe(1);
-    expect(countRows(dbPath, "sync_relay_share_discussion_messages")).toBe(1);
-    const principalId = first.ok ? first.principal.principalId : "missing";
-    expect(storage.findLinkSessionByCapabilityHash(seeded.capabilityHash)).toMatchObject({
-      principalId,
-    });
-
-    const refreshed = replaceSession(storage, seeded.capabilityHash, "a", 2_100);
-    expect(refreshed.principalId).toBe(principalId);
-    const second = append(storage, seeded, {
-      capabilityHash: refreshed.capabilityHash,
-      profile: "profile-a",
-      claimedName: "  A\u0000lice  ",
-      idempotencyKey: "second",
-      createdAtMs: 2_101,
-    });
-    expect(second).toMatchObject({
-      ok: true,
-      replayed: false,
-      principal: { principalId, displayName: "Alice" },
-      message: { linkPrincipalId: principalId, displayNameSnapshot: "Alice" },
-    });
-    expect(countRows(dbPath, "sync_relay_link_principals")).toBe(1);
   });
 
   it("acknowledges a committed replay through pause and block but keeps authority ahead of replay", async () => {

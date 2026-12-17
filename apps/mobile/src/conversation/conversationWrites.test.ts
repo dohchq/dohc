@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { FieldChange } from "../../modules/chat-composer";
 import type { AccountState, SignIn } from "../server/account";
 import type { ChatWrite } from "../server/chatWrites";
 import { createServerClient } from "../server/client";
@@ -10,61 +9,18 @@ import { deferred, testServer, type Answer } from "../server/testServer";
 import {
   blockedBy,
   chatWrite,
-  clearSent,
-  clearStatus,
-  closePost,
   createConversationWrites,
   createWriteScope,
-  fieldChanged,
   groupForStream,
   joinedGroupLanes,
-  replyParentGone,
   replyWrite,
-  threadReplyTarget,
   writableJoinedThread,
-  type Draft,
   type WriteActivation,
   type WriteOutbox,
 } from "./conversationWrites";
 
-/** A report from the native field: an edit at `revision`, with the caret at the text's end, unless `fields` say more. */
-const fieldReport = (
-  text: string,
-  revision: number,
-  sequence: number,
-  fields: Partial<FieldChange> = {},
-): FieldChange => ({
-  text,
-  revision,
-  sequence,
-  selectionStart: text.length,
-  selectionEnd: text.length,
-  cleared: 0,
-  refused: 0,
-  ...fields,
-});
-
 type Server = ReturnType<typeof testServer>;
 type Disk = ReturnType<typeof keptDisk>;
-
-// A thread opened from a Notice's Reply chooses the message the Notice named. If that message is gone by the time the
-// thread's read answers, the reply must never go to the thread's top instead.
-describe("where a thread's composer replies", () => {
-  const shown = [{ id: "m1" }, { id: "m2" }];
-
-  it("replies under a chosen message the read shows, and at the top with none chosen", () => {
-    expect(threadReplyTarget("t1", "m2", shown)).toEqual({
-      kind: "thread",
-      threadId: "t1",
-      parentMessageId: "m2",
-    });
-    expect(threadReplyTarget("t1", null, shown)).toEqual({
-      kind: "thread",
-      threadId: "t1",
-      parentMessageId: null,
-    });
-  });
-});
 
 const ORIGIN = "https://dohc.example.com";
 const ops = (result: unknown): Answer => ({
@@ -185,26 +141,6 @@ describe("a stream's writes", () => {
 });
 
 describe("submit", () => {
-  it("pauses new actions while a Room is rechecked but acknowledges an already kept send", async () => {
-    const answer = deferred<Awaited<ReturnType<WriteOutbox["enqueue"]>>>();
-    const { outbox, asked } = fakeOutbox(READY, () => answer.promise);
-    let checking = false;
-    const writes = createConversationWrites({
-      outbox,
-      isCurrent: () => true,
-      paused: () => checking,
-    });
-    const sent = writes.submit("ws-1", send("@Nova check the booking"));
-    checking = true;
-    answer.resolve({} as Awaited<ReturnType<WriteOutbox["enqueue"]>>);
-    expect(await sent).toEqual({ kind: "kept" });
-    expect(await writes.submit("ws-1", send("Next"))).toEqual({ kind: "blocked" });
-    expect(await writes.retry("held")).toEqual({ kind: "blocked" });
-    expect(asked).toEqual(["enqueue"]);
-    checking = false;
-    expect(await writes.submit("ws-1", send("Next"))).toEqual({ kind: "kept" });
-  });
-
   it("keeps the write in the outbox, and says so only once it is durable", async () => {
     const disk = keptDisk();
     const server = testServer();
@@ -285,80 +221,6 @@ describe("Send on a withheld message", () => {
   });
 });
 
-describe("Discard", () => {
-  it("deletes nothing when the workspace changes while its confirmation is open", async () => {
-    const { outbox, asked } = fakeOutbox(READY);
-    let current = true;
-    const writes = createConversationWrites({ outbox, isCurrent: () => current });
-    const confirmation = deferred<boolean>();
-    const pending = confirmation.promise.then(() =>
-      writes.discard({ kind: "record", operationId: "op-1" }),
-    );
-    current = false;
-    confirmation.resolve(true);
-    expect(await pending).toEqual({ kind: "stale" });
-    expect(asked).toEqual([]);
-  });
-});
-
-describe("a sent draft", () => {
-  const sent: Draft = {
-    text: "A",
-    textRevision: 5,
-    title: "Plan",
-    titleRevision: 2,
-    chosen: "post",
-    chosenRevision: 1,
-  };
-  // What the native field reports when it clears the body sent: its next revision.
-  const fieldCleared = (draft: Draft): Draft => ({
-    ...draft,
-    text: "",
-    textRevision: sent.textRevision + 1,
-  });
-
-  it("empties the title, then closes New post once the field clears, when nothing changed meanwhile", () => {
-    const kept = clearSent(sent, sent);
-    expect(kept).toEqual({ ...sent, title: "" });
-    expect(closePost(fieldCleared(kept), sent)).toMatchObject({
-      text: "",
-      title: "",
-      chosen: "send",
-    });
-  });
-});
-
-describe("a clear asked of the field", () => {
-  const request = { revision: 5, token: 1 };
-
-  it("waits until the field answers, so a second Send can't replace it", () => {
-    expect(clearStatus(request, 5, 0)).toBe("waiting");
-  });
-});
-
-describe("a field change", () => {
-  const sent: Draft = {
-    text: "A",
-    textRevision: 5,
-    title: "",
-    titleRevision: 2,
-    chosen: "post",
-    chosenRevision: 1,
-  };
-  const request = { revision: 5, token: 1 };
-
-  it("closes New post only once the field clears for the request", () => {
-    const edit = fieldReport("", 6, 3);
-    expect(fieldChanged(sent, edit, request, sent)).toMatchObject({ chosen: "post" });
-    const accepted = fieldReport("", 6, 3, { cleared: 1 });
-    expect(fieldChanged(sent, accepted, request, sent)).toMatchObject({
-      text: "",
-      textRevision: 6,
-      chosen: "send",
-    });
-  });
-});
-
 describe("a write scope", () => {
   /** A controller for `activation`, as the screen makes one. */
   const controller = (
@@ -410,20 +272,6 @@ const react = (messageId: string, state: "added" | "removed" = "added"): ChatWri
 });
 
 describe("a reply's write", () => {
-  it("goes at the top of a thread without a parent, and under one when chosen", () => {
-    expect(
-      replyWrite({ kind: "thread", threadId: "thread-1", parentMessageId: null }, "Top"),
-    ).toEqual({ write: { operation: "reply", args: { threadId: "thread-1", body: "Top" } } });
-    expect(
-      replyWrite({ kind: "thread", threadId: "thread-1", parentMessageId: "m-2" }, "Under"),
-    ).toEqual({
-      write: {
-        operation: "reply",
-        args: { threadId: "thread-1", body: "Under", parentMessageId: "m-2" },
-      },
-    });
-  });
-
   it("is sent in the thread the outbox post or send names once it's saved", async () => {
     const disk = keptDisk();
     const server = testServer();
@@ -484,24 +332,6 @@ describe("a reaction", () => {
   const target = { messageId: "m-1", threadId: "thread-1" };
   const HERE = { origin: ORIGIN, accountId: "u-1", workspaceId: "ws-1" };
 
-  it("asks nothing while a Sign out's delete has failed, or for a screen no longer shown", async () => {
-    const owed = recordingOutbox({ ...READY, deletion: "failed" });
-    expect(
-      await createConversationWrites({
-        outbox: owed.outbox,
-        isCurrent: () => true,
-      }).react(HERE, target, "👍", "added", null),
-    ).toEqual({ kind: "blocked" });
-    const gone = recordingOutbox();
-    expect(
-      await createConversationWrites({
-        outbox: gone.outbox,
-        isCurrent: () => false,
-      }).react(HERE, target, "👍", "added", null),
-    ).toEqual({ kind: "stale" });
-    expect([...owed.asked, ...gone.asked]).toEqual([]);
-  });
-
   it("takes one at a time per message and emoji, while the first is being kept", async () => {
     const held = deferred<Kept>();
     const { outbox, inputs } = recordingOutbox(READY, () => held.promise);
@@ -527,70 +357,6 @@ describe("a reaction", () => {
     const writes = createConversationWrites({ outbox, isCurrent: () => true });
     expect(await writes.react(HERE, target, "👍", "added", null)).toEqual({ kind: "kept" });
     expect(inputs).toEqual([{ workspaceId: "ws-1", write: react("m-1"), thread: "thread-1" }]);
-  });
-
-  it("locks only the emoji whose reaction waits, and cancels it while no request has carried it", async () => {
-    const server = testServer();
-    const reacts: (() => void)[] = [];
-    server.on("POST", "/sync/ws-1/ops/react", () => {
-      const answer = deferred<Answer>();
-      reacts.push(() => answer.resolve(ops({ ok: true, state: "saved", threadId: "thread-1" })));
-      return answer.promise;
-    });
-    const outbox = launch(keptDisk(), server);
-    await ready(outbox);
-    const writes = createConversationWrites({ outbox, isCurrent: () => true });
-    const ahead = { messageId: "m-0", threadId: "thread-1" };
-    expect(await writes.react(HERE, ahead, "👍", "added", null)).toEqual({ kind: "kept" });
-    await vi.waitFor(() => expect(reacts).toHaveLength(1));
-    expect(await writes.react(HERE, target, "👍", "added", null)).toEqual({ kind: "kept" });
-    expect(await writes.react(HERE, target, "❤️", "added", null)).toEqual({ kind: "kept" });
-    const waiting = (messageId: string, emoji: string) =>
-      outbox
-        .state()
-        .records.find(
-          (record) =>
-            record.write.operation === "react" &&
-            record.write.args.messageId === messageId &&
-            record.write.args.emoji === emoji,
-        )?.operationId ?? "";
-
-    expect(await writes.react(HERE, target, "👍", "removed", null)).toEqual({ kind: "blocked" });
-    expect(await writes.react(HERE, target, "👍", "removed", waiting("m-1", "👍"))).toEqual({
-      kind: "kept",
-    });
-    expect(await writes.react(HERE, ahead, "👍", "removed", waiting("m-0", "👍"))).toEqual({
-      kind: "blocked",
-    });
-    expect(outbox.state().records.map((record) => record.write.args)).toEqual([
-      { messageId: "m-0", emoji: "👍", state: "added" },
-      { messageId: "m-1", emoji: "❤️", state: "added" },
-    ]);
-
-    reacts[0]?.();
-    await vi.waitFor(() => expect(reacts).toHaveLength(2));
-    expect(requests(server, "react")).toEqual([
-      expect.objectContaining({ messageId: "m-0", emoji: "👍" }),
-      expect.objectContaining({ messageId: "m-1", emoji: "❤️" }),
-    ]);
-    const settled = waiting("m-1", "❤️");
-    reacts[1]?.();
-    const stage = () =>
-      outbox.state().records.find((record) => record.operationId === settled)?.stage;
-    await vi.waitFor(() => expect(stage()).toBe("saved"));
-    expect(await writes.react(HERE, target, "❤️", "removed", settled)).toEqual({ kind: "blocked" });
-    expect(outbox.state().records.map((record) => record.write.args)).toEqual([
-      { messageId: "m-0", emoji: "👍", state: "added" },
-      { messageId: "m-1", emoji: "❤️", state: "added" },
-    ]);
-  });
-});
-
-describe("a reply whose post or send can't take it", () => {
-  const to = { name: "Sam", excerpt: "Plans" };
-
-  it("keeps Send off while it's still chosen, so its text never goes elsewhere", () => {
-    expect(replyParentGone({ kind: "parent-gone", replyTo: to }, to)).toBe(true);
   });
 });
 

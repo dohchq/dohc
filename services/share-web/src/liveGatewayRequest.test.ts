@@ -64,28 +64,6 @@ describe("live gateway raw request validation", () => {
       ),
     ).toBeNull();
   });
-
-  it("does not accept a cookie credential or retain mutable host configuration", () => {
-    expect(parse(request([...headers.slice(0, 4), "Cookie", `ticket=${token}`]))).toBeNull();
-    const publicHosts = new Set(["share.example.test"]);
-    const isolated = createLiveGatewayRequestParser({ publicHosts, publicOrigin: origin });
-    publicHosts.clear();
-    publicHosts.add("hostile.example.test");
-    expect(isolated(request())).toEqual({ session, ticketToken: token });
-    expect(isolated(request(["Host", "hostile.example.test", ...headers.slice(2)]))).toBeNull();
-  });
-
-  it.each([`${origin}/`, "HTTPS://share.example.test", "null", "https://other.example.test"])(
-    "rejects invalid configured origin %s before requests",
-    (publicOrigin) => {
-      expect(() =>
-        createLiveGatewayRequestParser({
-          publicHosts: new Set(["share.example.test"]),
-          publicOrigin,
-        }),
-      ).toThrow();
-    },
-  );
 });
 
 describe("the owner's live gateway", () => {

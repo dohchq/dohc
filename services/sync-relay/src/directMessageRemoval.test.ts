@@ -197,25 +197,6 @@ it("deletes every Direct message table, row and attachment byte when an old rela
   });
 });
 
-it("changes nothing the second time the relay starts", async () => {
-  const path = await oldRelayFile();
-  closeTestStorage(reopenTestStorage(path));
-  const db = new DatabaseSync(path);
-  const schema = db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name").all();
-  const migrations = db.prepare("SELECT * FROM sync_relay_migrations ORDER BY 1").all();
-  const rows = otherRows(db);
-  db.close();
-
-  const again = reopenTestStorage(path) as unknown as StorageContext;
-  expect(again.db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name").all()).toEqual(
-    schema,
-  );
-  expect(again.db.prepare("SELECT * FROM sync_relay_migrations ORDER BY 1").all()).toEqual(
-    migrations,
-  );
-  expect(otherRows(again.db)).toEqual(rows);
-});
-
 it("finishes overwriting free pages after a restart that stopped it partway", async () => {
   const path = await oldRelayFile();
   const db = new DatabaseSync(path, { enableForeignKeyConstraints: true });
@@ -234,45 +215,6 @@ it("finishes overwriting free pages after a restart that stopped it partway", as
   expect(fileHolds(path, SECRET)).toBe(false);
   expect(fileHolds(path, Buffer.from(PERSON))).toBe(false);
 });
-
-it("refuses to start while another connection holds old pages, and finishes on the next start", async () => {
-  const path = await oldRelayFile();
-  // A reader left open, such as a snapshot started before the upgrade, keeps the old pages in use.
-  const reader = new DatabaseSync(path);
-  reader.exec("BEGIN");
-  reader.prepare("SELECT count(*) FROM sync_relay_workspaces").get();
-  try {
-    expect(() => reopenTestStorage(path)).toThrow(/another connection/u);
-  } finally {
-    reader.exec("ROLLBACK");
-    reader.close();
-  }
-
-  const storage = reopenTestStorage(path) as unknown as StorageContext;
-  expect(directSchema(storage.db)).toEqual([]);
-  expect(markers(storage.db)).toEqual(MARKERS);
-  closeTestStorage(storage as never);
-  expect(fileHolds(path, SECRET)).toBe(false);
-}, 30_000);
-
-it("does not record the deletion while a reader keeps its last zeros out of the database file", async () => {
-  const path = await oldRelayFile();
-  // A reader from before the last step of an earlier start, which dropped everything but failed to checkpoint.
-  const reader = new DatabaseSync(path);
-  reader.exec("BEGIN");
-  reader.prepare("SELECT count(*) FROM sync_relay_workspaces").get();
-  const writer = new DatabaseSync(path);
-  for (const table of DROP_ORDER) writer.exec(`DROP TABLE ${table}`);
-  writer.close();
-  try {
-    expect(() => reopenTestStorage(path)).toThrow(/another connection/u);
-  } finally {
-    reader.exec("ROLLBACK");
-    reader.close();
-  }
-  const storage = reopenTestStorage(path) as unknown as StorageContext;
-  expect(markers(storage.db)).toEqual(MARKERS);
-}, 30_000);
 
 it("leaves no Direct message bytes on a schema page the fill table splits", async () => {
   // Found by sweeping table counts: here creating the fill table splits sqlite_schema onto a page

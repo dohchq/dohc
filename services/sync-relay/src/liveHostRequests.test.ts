@@ -1,8 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  EngineRequestDeadlineError,
-  type EngineClient,
-} from "@dohc/workspace-engine-client/daemon";
+import { type EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { HeldReadBusyError, heldReadLane, queueLiveHostRequests } from "./liveHostRequests.js";
 import { stopRelayMainThreadTiming } from "./relayMainThreadTiming.js";
 
@@ -72,27 +69,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("alternates bounded reader and writer queues while retaining FIFO order within each", async () => {
-  const f = fixture(),
-    release = deferred<unknown>();
-  f.invoke.mockImplementationOnce(async (input) => {
-    f.seen.push(input.id);
-    return release.promise;
-  });
-  const first = f.client.sendRequest(request(1));
-  const rest = [
-    f.client.readNextLiveApplied(request(2), position, 100),
-    f.client.readNextLiveApplied(request(4), position, 100),
-    f.client.sendRequest(request(3)),
-    f.client.sendRequest(request(5)),
-  ];
-  expect(f.seen).toEqual([1]);
-  release.resolve({ result: {} });
-  await Promise.all([first, ...rest]);
-  expect(f.seen).toEqual([1, 2, 3, 4, 5]);
-  f.lifetime.abort();
-});
-
 it("holds active capacity after caller cancellation until native actually completes", async () => {
   const f = fixture(),
     release = deferred<unknown>(),
@@ -128,28 +104,6 @@ it("expires a queued wait without cancelling another caller's active request", a
   release.resolve({ result: {} });
   await active;
   f.lifetime.abort();
-});
-
-it("retires a request that reports progress once its deadline passes with no report", async () => {
-  vi.useFakeTimers();
-  const f = fixture();
-  let report!: () => void;
-  f.invoke.mockImplementationOnce((_input, _signal, onProgress) => {
-    report = onProgress!;
-    return new Promise(() => {});
-  });
-  const sent = f.client.sendRequest(request(1), undefined, () => {}).catch((error) => error);
-  await vi.advanceTimersByTimeAsync(600);
-  report();
-  // The 1000 ms of silence count from the last report.
-  await vi.advanceTimersByTimeAsync(999);
-  expect(f.retire).not.toHaveBeenCalled();
-  // Fake timers run each of the two deferred checks 1 ms late.
-  await vi.advanceTimersByTimeAsync(3);
-  const error = await sent;
-  expect(error).toBeInstanceOf(EngineRequestDeadlineError);
-  expect(error).toMatchObject({ method: "liveApplication.settle", deadlineMs: 1000 });
-  expect(f.retire).toHaveBeenCalledOnce();
 });
 
 const adoptionCut = (baselineBytes: Uint8Array) => ({

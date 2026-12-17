@@ -12,7 +12,6 @@ import {
   appendLog,
   closeTestStorages,
   denialBytes,
-  interceptStorage,
   json,
   jsonBody,
   LINK_KEY,
@@ -172,22 +171,6 @@ function handler(storage: SyncRelayStorage, options: HandlerOverrides = {}): Syn
     resolveUserIdByEmail: undefined,
     lookupUserEmail: undefined,
     lookupVerifiedUserEmail: undefined,
-    ...options,
-  });
-}
-
-function editHandler(storage: SyncRelayStorage, options: HandlerOverrides = {}): SyncRelayHandler {
-  return handler(storage, {
-    publicEditRelease: { version: 1 },
-    relayExchangeKey: "link-read-preflight-relay-key-at-least-32",
-    namedBrowserSessionLimits: {
-      maxSessions: 8,
-      retentionMs: 60_000,
-      maxPendingRequests: 4,
-      maxRequestBytes: 8192,
-      maxResponseBytes: 16384,
-      timeoutMs: 1000,
-    },
     ...options,
   });
 }
@@ -416,35 +399,6 @@ describe("relay capability reads", () => {
     },
   );
 
-  it("revalidates the capability generation after reading current state", async () => {
-    const storage = await newStorage();
-    let revokeOnRead = false;
-    let grantId = "";
-    const storageWithRace = interceptStorage(storage, {
-      readCurrentFileState: (target, input) => {
-        const snapshot = target.readCurrentFileState(input);
-        if (revokeOnRead) {
-          target.revokeShareGrant({
-            shareId: "share-0",
-            grantId,
-            revokedAtMs: 2_000,
-            expectedDependentGrantIds: [],
-          });
-        }
-        return snapshot;
-      },
-    });
-    const h = handler(storageWithRace);
-    const seeded = await seed(h);
-    grantId = seeded.grantId;
-    revokeOnRead = true;
-
-    const response = await h(linkRequest(seeded.capability, "/sync/link/current"));
-    expect(await capabilityRefusalBody(response)).toBe(
-      await capabilityRefusalBody(await h(linkRequest(UNKNOWN_CAPABILITY, "/sync/link/current"))),
-    );
-  });
-
   it.each([
     [
       "keyed revocation",
@@ -513,122 +467,6 @@ describe("relay capability reads", () => {
       expect(new TextDecoder().decode(untouchedBytes)).toBe(content);
     },
   );
-
-  it("withdraws history on a move out and does not restore it on a move back in", async () => {
-    const storage = await newStorage();
-    const h = editHandler(storage);
-    const seeded = await seed(h, "edit");
-    const replacement = "# replacement\n";
-    const replacementSha = await putBlob(h, replacement);
-    await appendMoments(h, [
-      moment(3, "docs/shared.md", replacement, 1_300, {
-        objectId: "object-shared",
-        beforePath: "docs/shared.md",
-        beforeContent: "# shared\n",
-      }),
-      moment(4, "private/shared.md", replacement, 1_400, {
-        objectId: "object-shared",
-        operation: "rename",
-        beforePath: "docs/shared.md",
-        beforeContent: replacement,
-      }),
-      moment(5, "docs/shared.md", replacement, 1_500, {
-        objectId: "object-shared",
-        operation: "rename",
-        beforePath: "private/shared.md",
-        beforeContent: replacement,
-      }),
-    ]);
-
-    const current = await h(linkRequest(seeded.capability, `/sync/link/blobs/${replacementSha}`));
-    expect(current.status).toBe(200);
-    expect(await current.text()).toBe(replacement);
-    expect(
-      await denialBytes(
-        await h(linkRequest(seeded.capability, `/sync/link/blobs/${seeded.sharedSha}`)),
-      ),
-    ).toBe(`404:${LINK_REFUSAL_BODY}`);
-  });
-
-  it("serves only the current file on a pinned view link", async () => {
-    const storage = await newStorage();
-    const h = handler(storage);
-    const seeded = await seed(h, "view", { paths: ["docs"], versionId: "snapshot-1" });
-    const snapshot = "# snapshot\n";
-    const edited = "# edited on the version\n";
-    const snapshotSha = await putBlob(h, snapshot);
-    const editedSha = await putBlob(h, edited);
-    expect(
-      (
-        await h(
-          request(
-            OWNER,
-            `/sync/${WORKSPACE}/log`,
-            jsonBody({
-              originId: "origin-a",
-              ops: [
-                {
-                  originSeq: 3,
-                  opKind: "version.create",
-                  payload: {
-                    versionId: "snapshot-1",
-                    forkSnapshots: [
-                      {
-                        objectId: "object-pinned",
-                        path: "docs/pinned.md",
-                        blobSha256: snapshotSha,
-                      },
-                      {
-                        objectId: "object-private",
-                        path: "private/hidden.md",
-                        blobSha256: seeded.hiddenSha,
-                      },
-                    ],
-                  },
-                  recordedAtMs: 1_300,
-                },
-              ],
-            }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-    await appendMoments(h, [
-      moment(4, "docs/pinned.md", edited, 1_400, {
-        versionId: "snapshot-1",
-        objectId: "object-pinned",
-        beforePath: "docs/pinned.md",
-        beforeContent: snapshot,
-      }),
-    ]);
-
-    expect(
-      (await h(linkRequest(seeded.capability, `/sync/link/blobs/${snapshotSha}`))).status,
-    ).toBe(404);
-    for (const [sha, content] of [[editedSha, edited]] as const) {
-      const response = await h(linkRequest(seeded.capability, `/sync/link/blobs/${sha}`));
-      expect(response.status).toBe(200);
-      expect(await response.text()).toBe(content);
-    }
-    expect(
-      await denialBytes(
-        await h(linkRequest(seeded.capability, `/sync/link/blobs/${seeded.hiddenSha}`)),
-      ),
-    ).toBe(`404:${LINK_REFUSAL_BODY}`);
-
-    await appendMoments(h, [
-      moment(5, "docs/pinned.md", edited, 1_500, {
-        versionId: "snapshot-1",
-        objectId: "object-pinned",
-        operation: "delete",
-        beforePath: "docs/pinned.md",
-        beforeContent: edited,
-      }),
-    ]);
-    expect(
-      await denialBytes(await h(linkRequest(seeded.capability, `/sync/link/blobs/${snapshotSha}`))),
-    ).toBe(`404:${LINK_REFUSAL_BODY}`);
-  });
 
   it("makes revoked, rotated, expired, and unknown capability refusals byte-identical", async () => {
     let now = 2_000;

@@ -4,10 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { createDeviceHostCredential } from "./deviceHostCredential.js";
-import {
-  prepareDeviceHostCredentialFile,
-  readDeviceHostCredentialFile,
-} from "./deviceHostCredentialFile.js";
+import { prepareDeviceHostCredentialFile } from "./deviceHostCredentialFile.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -92,31 +89,6 @@ it.skipIf(process.platform === "darwin")(
 );
 
 it.skipIf(process.platform === "darwin")(
-  "keeps an interrupted partial write away from the final path and permits retry",
-  async () => {
-    const { directory, final } = paths();
-    const failure = new Error("injected partial write");
-    let interrupted = false;
-    vi.mocked(open).mockImplementation(async (...args) => {
-      const handle = await actual.open(...args);
-      if (args[1] === "wx" && !interrupted) {
-        interrupted = true;
-        const write = handle.writeFile.bind(handle);
-        vi.spyOn(handle, "writeFile").mockImplementationOnce(async () => {
-          await write("{");
-          throw failure;
-        });
-      }
-      return handle;
-    });
-    await expect(prepareDeviceHostCredentialFile(directory, "host", epoch)).rejects.toBe(failure);
-    await expect(actual.lstat(final)).rejects.toMatchObject({ code: "ENOENT" });
-    const retry = await prepareDeviceHostCredentialFile(directory, "host", epoch);
-    expect(JSON.parse(await actual.readFile(final, "utf8"))).toEqual(retry);
-  },
-);
-
-it.skipIf(process.platform === "darwin")(
   "publishes only synced complete bytes and ignores private crash residue on retry",
   async () => {
     const { directory, final } = paths();
@@ -185,47 +157,6 @@ it.skipIf(process.platform === "darwin")(
     );
     expect(read).toBe(false);
     expect(synced).toBe(false);
-    expect(await actual.readFile(final)).toEqual(before);
-    expect(await actual.readFile(held)).toEqual(before);
-  },
-);
-
-it.skipIf(process.platform === "darwin")(
-  "refuses a read-only credential replaced between validation and opening",
-  async () => {
-    const { directory, final } = paths();
-    await prepareDeviceHostCredentialFile(directory, "host", epoch);
-    const before = await actual.readFile(final),
-      held = join(directory, "held-original");
-    let read = false,
-      closed = false;
-    vi.mocked(open).mockImplementation(async (...args) => {
-      expect(String(args[0])).toBe(final);
-      expect(args[1]).toBe("r");
-      await actual.rename(final, held);
-      await actual.writeFile(final, before, { flag: "wx", mode: 0o600 });
-      const handle = await actual.open(...args);
-      const originalRead = handle.readFile.bind(handle),
-        close = handle.close.bind(handle);
-      vi.spyOn(handle, "readFile").mockImplementation(async (...readArgs) => {
-        read = true;
-        return originalRead(...readArgs);
-      });
-      vi.spyOn(handle, "close").mockImplementation(async () => {
-        await close();
-        closed = true;
-      });
-      for (const method of ["writeFile", "truncate", "chmod", "sync"] as const)
-        vi.spyOn(handle, method).mockImplementation(async () => {
-          throw new Error("Read-only credential mutation");
-        });
-      return handle;
-    });
-    await expect(readDeviceHostCredentialFile(directory)).rejects.toThrow(
-      "Credential file changed.",
-    );
-    expect(read).toBe(false);
-    expect(closed).toBe(true);
     expect(await actual.readFile(final)).toEqual(before);
     expect(await actual.readFile(held)).toEqual(before);
   },

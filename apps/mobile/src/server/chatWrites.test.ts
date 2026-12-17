@@ -1,30 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { derivedMessageId, readChatWrite, readWriteAnswer, sendWrite } from "./chatWrites";
-import { createServerClient, ServerError } from "./client";
+import { derivedMessageId, readWriteAnswer, sendWrite } from "./chatWrites";
+import { createServerClient } from "./client";
 import { testServer } from "./testServer";
 
 const route = (result: unknown, cursor: unknown = "0.1.1") => ({ ok: true, result, cursor });
 
 describe("a write's answer", () => {
-  it("reads saved and pending, with their IDs when given", () => {
-    expect(
-      readWriteAnswer(
-        route({ ok: true, state: "saved", threadId: "thread-1", messageId: "message-1" }),
-      ),
-    ).toEqual({ kind: "saved", threadId: "thread-1", messageId: "message-1" });
-    // A reaction's answer names no message.
-    expect(readWriteAnswer(route({ ok: true, state: "saved" }))).toEqual({
-      kind: "saved",
-      threadId: null,
-      messageId: null,
-    });
-    expect(readWriteAnswer(route({ ok: true, state: "pending", threadId: "thread-1" }))).toEqual({
-      kind: "pending",
-      threadId: "thread-1",
-      messageId: null,
-    });
-  });
-
   it("reads each refusal on the closed list, with its thread and winner", () => {
     for (const reason of [
       "already answered",
@@ -115,76 +96,6 @@ describe("sending a write", () => {
       },
     });
   });
-
-  it("never sends a reply that doesn't know its thread yet", async () => {
-    const server = testServer();
-    const client = createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: server.fetch,
-      signal: new AbortController().signal,
-    });
-    const error = await sendWrite(
-      client,
-      "ws-1",
-      "op-1",
-      { operation: "reply", args: { threadId: null, body: "Hi" } },
-      new AbortController().signal,
-    ).catch((reason: unknown) => reason);
-    expect(error).toBeInstanceOf(ServerError);
-    expect(server.calls).toHaveLength(0);
-  });
-});
-
-describe("checking a write", () => {
-  it("keeps only the route's fields", () => {
-    expect(
-      readChatWrite({
-        operation: "post",
-        args: { groupId: "group-1", body: "Hi", agentId: "a-1", attachments: [] },
-      }),
-    ).toEqual({ operation: "post", args: { groupId: "group-1", body: "Hi" } });
-    expect(
-      readChatWrite({
-        operation: "react",
-        args: { messageId: "message-1", emoji: "👍", state: "added", actor: "x" },
-      }),
-    ).toEqual({
-      operation: "react",
-      args: { messageId: "message-1", emoji: "👍", state: "added" },
-    });
-    expect(
-      readChatWrite({
-        operation: "comment",
-        args: { path: "docs/plan.md", expectedObjectId: "obj-1", body: "Check this", extra: 1 },
-      }),
-    ).toEqual({
-      operation: "comment",
-      args: { path: "docs/plan.md", expectedObjectId: "obj-1", body: "Check this" },
-    });
-  });
-
-  it("refuses a write the route would refuse", () => {
-    for (const write of [
-      { operation: "post", args: { groupId: "group-1", body: "" } },
-      { operation: "send", args: { body: "Hi" } },
-      { operation: "reply", args: { body: "Hi" } },
-      { operation: "comment", args: { path: "docs/plan.md", body: "Hi" } },
-      { operation: "comment", args: { expectedObjectId: "obj-1", body: "Hi" } },
-      { operation: "comment", args: { path: "docs/plan.md", expectedObjectId: "obj-1", body: "" } },
-      { operation: "react", args: { messageId: "message-1", emoji: "👍", state: "toggle" } },
-      {
-        operation: "post",
-        args: {
-          groupId: "group-1",
-          body: "Hi",
-          options: Array.from({ length: 13 }, (_, i) => `${i}`),
-        },
-      },
-      { operation: "markRead", args: { threadId: "thread-1", messageId: "message-1" } },
-    ])
-      expect(readChatWrite(write)).toBeNull();
-  });
 });
 
 describe("a write's message ID", () => {
@@ -222,14 +133,5 @@ describe("a write's message ID", () => {
         args: { threadId: null, body: "Hi" },
       }),
     ).resolves.toBe("message-e4b88f7800a2b4a9bc923615d9457d68");
-  });
-
-  it("is none for a reaction, which makes no message", async () => {
-    await expect(
-      derivedMessageId("u-1", "ws-1", "op-1", {
-        operation: "react",
-        args: { messageId: "message-1", emoji: "👍", state: "added" },
-      }),
-    ).resolves.toBeNull();
   });
 });

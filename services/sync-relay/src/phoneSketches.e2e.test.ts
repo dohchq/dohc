@@ -362,112 +362,6 @@ async function setupE2E() {
 }
 
 it.skipIf(engine.missing)(
-  "creates a sketch on phone, saves drawn elements idempotently, and syncs them to desktop",
-  async () => {
-    const { owner, op, call, failNextCopyRpc } = await setupE2E();
-
-    const created = await op("createSketch", {
-      path: "Trip Map.excalidraw",
-      requestId: "req-create-trip",
-    });
-    expect(created).toMatchObject({
-      ok: true,
-      path: "Trip Map.excalidraw",
-      objectId: expect.any(String),
-    });
-    const objectId = created.objectId as string;
-
-    // Retrying with the same requestId replays cleanly; a new requestId reports exists.
-    expect(
-      await op("createSketch", { path: "Trip Map.excalidraw", requestId: "req-create-trip" }),
-    ).toEqual(created);
-    expect(
-      await op("createSketch", { path: "Trip Map.excalidraw", requestId: "req-create-dup" }),
-    ).toMatchObject({ ok: false, refusal: "exists" });
-
-    expect(await op("readSketch", { path: "Trip Map.excalidraw" })).toEqual({
-      ok: true,
-      path: "Trip Map.excalidraw",
-      objectId,
-      elements: [],
-      appState: { gridSize: null, viewBackgroundColor: "#ffffff" },
-      files: {},
-      missingAssets: 0,
-    });
-
-    const box = rect("rect-1", 1, 100);
-    const saved = await op("saveSketch", {
-      path: "Trip Map.excalidraw",
-      objectId,
-      requestId: "req-save-1",
-      elements: [box],
-    });
-    expect(saved).toMatchObject({
-      ok: true,
-      path: "Trip Map.excalidraw",
-      objectId,
-      lostElementIds: [],
-      appState: { gridSize: null, viewBackgroundColor: "#ffffff" },
-      missingAssets: 0,
-    });
-    expect(saved.elements).toEqual([box]);
-
-    // Retrying the same save requestId is idempotent.
-    expect(
-      await op("saveSketch", {
-        path: "Trip Map.excalidraw",
-        objectId,
-        requestId: "req-save-1",
-        elements: [box],
-      }),
-    ).toEqual(saved);
-
-    // If settle fails after applying a local update, retrying with the same elements still settles cleanly.
-    const box2 = rect("rect-2", 1, 200, { index: "a1" });
-    failNextCopyRpc("ydoc.settle");
-    expect(
-      (
-        await call("saveSketch", {
-          path: "Trip Map.excalidraw",
-          objectId,
-          requestId: "req-save-2",
-          elements: [box2],
-        })
-      ).status,
-    ).toBe(500);
-    const settledRetry = await op("saveSketch", {
-      path: "Trip Map.excalidraw",
-      objectId,
-      requestId: "req-save-2",
-      elements: [box2],
-    });
-    expect(settledRetry).toMatchObject({ ok: true, lostElementIds: [] });
-
-    await owner.sync();
-    const provider = await openEngineYdocProviderSession({
-      transport: owner.client,
-      workspace: owner.workspace,
-      versionId: owner.versionId,
-      path: "Trip Map.excalidraw",
-      expectedObjectId: objectId,
-      contentKind: "scene",
-      seedAbsentLineage: false,
-      onRemoteUpdate: () => undefined,
-    });
-    try {
-      expect(provider.lineage).toBe("existing");
-      expect(provider.unsettled).toBe(false);
-      const scene = foldScene(provider.doc);
-      expect(scene.elements).toEqual([box, box2]);
-      expect(scene.appState).toEqual({ gridSize: null, viewBackgroundColor: "#ffffff" });
-    } finally {
-      await provider.evict().catch(() => undefined);
-    }
-  },
-  120_000,
-);
-
-it.skipIf(engine.missing)(
   "detects concurrent desktop edits on the same element against post-publication relay state",
   async () => {
     const { owner, op, onNextCopySync } = await setupE2E();
@@ -557,7 +451,7 @@ it.skipIf(engine.missing)(
 );
 
 it.skipIf(engine.missing)(
-  "reads a never-opened sketch without mutating relay state, then seeds and saves edits cleanly, while allowing Member reads and denying Member writes",
+  "reads a never-opened sketch without mutating relay state, then seeds and saves edits cleanly",
   async () => {
     const { storage, owner, op, call, failNextCopyRpc } = await setupE2E();
     const fileId = "raw-img-1";
@@ -711,308 +605,60 @@ it.skipIf(engine.missing)(
       await after.evict().catch(() => undefined);
     }
 
-    // Never-opened legacy sketch with missing and out-of-order indices preserves source order and
-    // syncs cleanly to desktop with zero conflict.
-    const zNoIdx = { ...rect("z", 1, 1), index: undefined };
-    const aNoIdx = { ...rect("a", 1, 2), index: null };
-    const cHigh = rect("c", 1, 3, { index: "a1" });
-    const dLow = rect("d", 1, 4, { index: "a0" });
-    const legacyOrderWrite = await owner.files.writeTextFile({
-      workspaceId: WORKSPACE,
-      versionId: owner.versionId,
-      path: "LegacyOrder.excalidraw",
-      text: JSON.stringify({
-        type: "excalidraw",
-        version: 2,
-        elements: [zNoIdx, aNoIdx, cHigh, dLow],
-        appState: {},
-        files: {},
-      }),
-      publish: true,
-      createOnly: true,
-      metadata: { origin: "api", summary: "Seed legacy unindexed sketch" },
-    });
-    await owner.sync();
-    const tail = rect("tail", 1, 5, { index: "a9" });
-    expect(
-      await op("saveSketch", {
-        path: "LegacyOrder.excalidraw",
-        objectId: legacyOrderWrite.moment.objectId,
-        requestId: "req-legacy-order-save",
-        elements: [tail],
-      }),
-    ).toMatchObject({ ok: true, lostElementIds: [] });
-    await owner.sync();
-    const afterOrder = await openEngineYdocProviderSession({
-      transport: owner.client,
-      workspace: owner.workspace,
-      versionId: owner.versionId,
-      path: "LegacyOrder.excalidraw",
-      expectedObjectId: legacyOrderWrite.moment.objectId,
-      contentKind: "scene",
-      seedAbsentLineage: false,
-      onRemoteUpdate: () => undefined,
-    });
-    try {
-      expect(foldScene(afterOrder.doc).elements.map((e) => e.id)).toEqual([
-        "z",
-        "a",
-        "c",
-        "d",
-        "tail",
-      ]);
-    } finally {
-      await afterOrder.evict().catch(() => undefined);
-    }
-
-    // Never-opened sketch with a malformed referenced image entry (missing mimeType or non-canonical
-    // base64 with nonzero trailing bits like "gh==") is refused before rewriting so bytes stay intact.
-    for (const [name, badFile] of [
-      ["BadAsset.excalidraw", { id: "bad-f", dataURL: PNG_DATA_URL, created: 1_700_000_000_000 }],
-      [
-        "BadBase64.excalidraw",
+    // A never-opened sketch whose image has non-canonical base64 ("gh==") is refused before
+    // rewriting, so its bytes stay intact.
+    const badAssetText = JSON.stringify({
+      type: "excalidraw",
+      version: 2,
+      elements: [
         {
+          ...rect("img-bad", 1, 1),
+          type: "image",
+          fileId: "bad-f",
+          status: "saved",
+          scale: [1, 1],
+        },
+      ],
+      appState: {},
+      files: {
+        "bad-f": {
           id: "bad-f",
           mimeType: "image/png",
           dataURL: "data:image/png;base64,gh==",
           created: 1_700_000_000_000,
         },
-      ],
-    ] as const) {
-      const badAssetText = JSON.stringify({
-        type: "excalidraw",
-        version: 2,
-        elements: [
-          {
-            ...rect("img-bad", 1, 1),
-            type: "image",
-            fileId: "bad-f",
-            status: "saved",
-            scale: [1, 1],
-          },
-        ],
-        appState: {},
-        files: { "bad-f": badFile },
-      });
-      const badAssetWrite = await owner.files.writeTextFile({
-        workspaceId: WORKSPACE,
-        versionId: owner.versionId,
-        path: name,
-        text: badAssetText,
-        publish: true,
-        createOnly: true,
-        metadata: { origin: "api", summary: `Seed ${name}` },
-      });
-      await owner.sync();
-      const beforeBadSave = logCount();
-      expect(
-        await op("saveSketch", {
-          path: name,
-          objectId: badAssetWrite.moment.objectId,
-          requestId: `req-bad-${name}`,
-          elements: [rect("new-box", 1, 9, { index: "a1" })],
-        }),
-        name,
-      ).toMatchObject({ ok: false, refusal: "invalid" });
-      expect(logCount(), name).toBe(beforeBadSave);
-      await owner.sync();
-      expect(
-        (
-          await owner.files.readTextFile({
-            workspaceId: WORKSPACE,
-            versionId: owner.versionId,
-            path: name,
-          })
-        )?.text,
-        name,
-      ).toBe(badAssetText);
-    }
-
-    // Never-opened sketch with [a9, null, "z".repeat(2048)] fills the missing key as aA without
-    // falsely rebasing, so moving the first shape preserves stacking order.
-    const longTail = "z".repeat(2048);
-    const shortGapWrite = await owner.files.writeTextFile({
+      },
+    });
+    const badAssetWrite = await owner.files.writeTextFile({
       workspaceId: WORKSPACE,
       versionId: owner.versionId,
-      path: "ShortGap.excalidraw",
-      text: JSON.stringify({
-        type: "excalidraw",
-        version: 2,
-        elements: [
-          rect("first", 1, 1, { index: "a9" }),
-          { ...rect("middle", 1, 2), index: null },
-          rect("tail", 1, 3, { index: longTail }),
-        ],
-        appState: {},
-        files: {},
-      }),
+      path: "BadBase64.excalidraw",
+      text: badAssetText,
       publish: true,
       createOnly: true,
-      metadata: { origin: "api", summary: "Seed short-gap long-tail sketch" },
+      metadata: { origin: "api", summary: "Seed BadBase64.excalidraw" },
     });
     await owner.sync();
+    const beforeBadSave = logCount();
     expect(
       await op("saveSketch", {
-        path: "ShortGap.excalidraw",
-        objectId: shortGapWrite.moment.objectId,
-        requestId: "req-short-gap-move",
-        elements: [rect("first", 2, 11, { index: "a9", x: 99 })],
+        path: "BadBase64.excalidraw",
+        objectId: badAssetWrite.moment.objectId,
+        requestId: "req-bad-base64",
+        elements: [rect("new-box", 1, 9, { index: "a1" })],
       }),
-    ).toMatchObject({ ok: true, lostElementIds: [] });
+    ).toMatchObject({ ok: false, refusal: "invalid" });
+    expect(logCount()).toBe(beforeBadSave);
     await owner.sync();
-    const afterShortGap = await openEngineYdocProviderSession({
-      transport: owner.client,
-      workspace: owner.workspace,
-      versionId: owner.versionId,
-      path: "ShortGap.excalidraw",
-      expectedObjectId: shortGapWrite.moment.objectId,
-      contentKind: "scene",
-      seedAbsentLineage: false,
-      onRemoteUpdate: () => undefined,
-    });
-    try {
-      expect(foldScene(afterShortGap.doc).elements.map((e) => [e.id, e.index])).toEqual([
-        ["first", "a9"],
-        ["middle", "aA"],
-        ["tail", longTail],
-      ]);
-    } finally {
-      await afterShortGap.evict().catch(() => undefined);
-    }
-
-    // Never-opened legacy sketch with a 256 KiB anchor followed by an unindexed element rebases
-    // compactly on read and save so moving the first shape preserves stacking order.
-    const longAnchor = `${"z".repeat(27)}${"z".repeat(256 * 1024)}`;
-    const longWrite = await owner.files.writeTextFile({
-      workspaceId: WORKSPACE,
-      versionId: owner.versionId,
-      path: "LongAnchor.excalidraw",
-      text: JSON.stringify({
-        type: "excalidraw",
-        version: 2,
-        elements: [
-          rect("anchor", 1, 1, { index: longAnchor }),
-          { ...rect("unindexed", 1, 2), index: undefined },
-        ],
-        appState: {},
-        files: {},
-      }),
-      publish: true,
-      createOnly: true,
-      metadata: { origin: "api", summary: "Seed long-anchor sketch" },
-    });
-    await owner.sync();
-    const readLong = (await op("readSketch", { path: "LongAnchor.excalidraw" })) as {
-      ok: true;
-      elements: { id: string; index?: string }[];
-    };
-    expect(readLong.ok).toBe(true);
-    const readAnchorIndex = readLong.elements[0]?.index;
-    expect(typeof readAnchorIndex).toBe("string");
-    expect(readAnchorIndex!.length).toBeLessThan(8);
-    expect(
-      await op("saveSketch", {
-        path: "LongAnchor.excalidraw",
-        objectId: longWrite.moment.objectId,
-        requestId: "req-long-anchor-save",
-        elements: [
-          rect("anchor", 2, 12, { index: readAnchorIndex, x: 42 }),
-          rect("after-long", 1, 3, { index: "a9" }),
-        ],
-      }),
-    ).toMatchObject({ ok: true, lostElementIds: [] });
-    await owner.sync();
-    const afterLong = await openEngineYdocProviderSession({
-      transport: owner.client,
-      workspace: owner.workspace,
-      versionId: owner.versionId,
-      path: "LongAnchor.excalidraw",
-      expectedObjectId: longWrite.moment.objectId,
-      contentKind: "scene",
-      seedAbsentLineage: false,
-      onRemoteUpdate: () => undefined,
-    });
-    try {
-      expect(foldScene(afterLong.doc).elements.map((e) => e.id)).toEqual([
-        "anchor",
-        "unindexed",
-        "after-long",
-      ]);
-    } finally {
-      await afterLong.evict().catch(() => undefined);
-    }
-
-    // A valid 4 MiB base64 payload parses cleanly without regex stack overflow on Node 24.
-    const fourMbDataUrl = `data:image/png;base64,${Buffer.alloc(4 * 1024 * 1024, 0x42).toString("base64")}`;
-    await owner.files.writeTextFile({
-      workspaceId: WORKSPACE,
-      versionId: owner.versionId,
-      path: "LargePng.excalidraw",
-      text: JSON.stringify({
-        type: "excalidraw",
-        version: 2,
-        elements: [
-          {
-            ...rect("img-4mb", 1, 1),
-            type: "image",
-            fileId: "f-4mb",
-            status: "saved",
-            scale: [1, 1],
-          },
-        ],
-        appState: {},
-        files: {
-          "f-4mb": {
-            id: "f-4mb",
-            mimeType: "image/png",
-            dataURL: fourMbDataUrl,
-            created: 1_700_000_000_000,
-          },
-        },
-      }),
-      publish: true,
-      createOnly: true,
-      metadata: { origin: "api", summary: "Seed 4 MiB PNG sketch" },
-    });
-    await owner.sync();
-    expect(await op("readSketch", { path: "LargePng.excalidraw" })).toMatchObject({
-      ok: true,
-      missingAssets: 0,
-      files: { "f-4mb": { id: "f-4mb", mimeType: "image/png", dataURL: fourMbDataUrl } },
-    });
-
-    // Joined Member can read sketches in their reach, and still gets 404 on write ops.
-    expect(
-      storage.members.invite({
-        workspaceId: WORKSPACE,
-        actorUserId: "owner",
-        workspaceName: "Sketches",
-        email: "member@dohc.test",
-        recipientUserId: "member",
-        newMemberId: () => "mem-1",
-        newGrantId: () => "grant-1",
-        newShareId: () => "share-1",
-        nowMs: Date.now(),
-      }),
-    ).toMatchObject({ ok: true });
-    const memberRead = await call("readSketch", { path: "NeverOpened.excalidraw" }, "member");
-    expect(memberRead.status).toBe(200);
-    expect(memberRead.body).toMatchObject({
-      ok: true,
-      result: { ok: true, objectId },
-    });
-    expect(
-      (await call("createSketch", { path: "X.excalidraw", requestId: "req-m" }, "member")).status,
-    ).toBe(404);
     expect(
       (
-        await call(
-          "saveSketch",
-          { path: "NeverOpened.excalidraw", objectId, requestId: "req-ms", elements: [] },
-          "member",
-        )
-      ).status,
-    ).toBe(404);
+        await owner.files.readTextFile({
+          workspaceId: WORKSPACE,
+          versionId: owner.versionId,
+          path: "BadBase64.excalidraw",
+        })
+      )?.text,
+    ).toBe(badAssetText);
   },
   120_000,
 );

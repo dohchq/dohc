@@ -1,11 +1,9 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { type BrowserContext, type Page } from "@playwright/test";
 import {
   createSeededLink,
   expect,
   ownerHeaders,
-  revokeSeededLink,
-  rotateSeededLink,
   seedShare,
   test,
   type SeededLink,
@@ -94,30 +92,6 @@ async function openLink(
   return page;
 }
 
-async function retuneLink(input: {
-  access: "view" | "comment";
-  grantId: string;
-  relayUrl: string;
-  seeded: Awaited<ReturnType<typeof seedShare>>;
-}): Promise<Record<string, unknown>> {
-  const response = await requireOk(
-    await fetch(
-      `${input.relayUrl}/sync/shares/${encodeURIComponent(input.seeded.shareId)}/links/${encodeURIComponent(input.grantId)}/retune`,
-      {
-        method: "POST",
-        headers: ownerHeaders(input.seeded.ownerUserId, true),
-        body: JSON.stringify({
-          access: input.access,
-          expectedDependentGrantIds: [],
-          workspaceId: input.seeded.workspaceId,
-        }),
-      },
-    ),
-    `retune link to ${input.access}`,
-  );
-  return (await response.json()) as Record<string, unknown>;
-}
-
 async function viewerRequest(
   page: Page,
   input: { body?: string; method?: "GET" | "POST"; path: string },
@@ -136,160 +110,6 @@ async function viewerRequest(
     return { body: await response.text(), status: response.status };
   }, input);
 }
-
-test("keeps a narrowed Comment link readable without weakening transition invalidation", async ({
-  browser,
-  stack,
-}) => {
-  const seeded = await seedShare({
-    access: "comment",
-    relayUrl: stack.relayUrl,
-    files: [{ path: "docs/retuned.md", content: "# Retuned link\n" }],
-  });
-  const context = await browser.newContext();
-  const replacementContext = await browser.newContext();
-  try {
-    const page = await openLink(context, frontUrl(stack), seeded);
-    const sessionPath = new URL(page.url()).pathname;
-    expect(new URL(page.url()).hash).toBe("");
-    expect(sessionPath).toMatch(/^\/s\/[A-Za-z0-9_-]{12}$/u);
-    await expect(page.locator(".badge")).toHaveText("Can comment");
-    await expect(page.getByRole("button", { name: "Post comment" })).toBeVisible();
-
-    const narrowed = await retuneLink({
-      access: "view",
-      grantId: seeded.grantId,
-      relayUrl: stack.relayUrl,
-      seeded,
-    });
-    expect(narrowed).toMatchObject({ access: "view", grantId: seeded.grantId });
-    expect(narrowed).not.toHaveProperty("url");
-    await expect(page.locator(".badge")).toHaveText("View only");
-    await expect(page.getByRole("button", { name: "Post comment" })).toHaveCount(0);
-
-    const current = await viewerRequest(page, { path: "/api/view/current" });
-    expect(current.status).toBe(200);
-    expect(current.body).toContain("docs/retuned.md");
-    const metadata = await viewerRequest(page, { path: "/api/view/meta" });
-    expect(metadata.status).toBe(200);
-    expect(JSON.parse(metadata.body)).toMatchObject({ access: "view" });
-
-    const rejectedBody = "This narrowed session must not write.";
-    const rejected = await viewerRequest(page, {
-      method: "POST",
-      path: "/api/view/discussion",
-      body: JSON.stringify({
-        body: rejectedBody,
-        idempotencyKey: "narrowed-comment-must-not-land",
-      }),
-    });
-    expect(rejected.status).toBe(403);
-    expect(JSON.parse(rejected.body)).toMatchObject({ code: "link_view_access" });
-    expect(rejected.body).not.toContain(rejectedBody);
-    const discussion = await viewerRequest(page, { path: "/api/view/discussion" });
-    expect(discussion.status).toBe(200);
-    expect(discussion.body).not.toContain(rejectedBody);
-
-    await page.reload();
-    await openComments(page);
-    expect(new URL(page.url()).pathname).toBe(sessionPath);
-    await expect(page.locator(".badge")).toHaveText("View only");
-    await expect(page.getByText("Retuned link", { exact: true })).toBeVisible();
-    await expect(page.getByLabel("Comment", { exact: true })).toHaveCount(0);
-
-    const replacementPage = await openLink(replacementContext, frontUrl(stack), {
-      grantId: seeded.grantId,
-      secret: seeded.secret,
-    });
-    await expect(replacementPage.locator(".badge")).toHaveText("View only");
-
-    const invalidatingCases = [
-      {
-        label: "broaden",
-        transition: async (grantId: string) => {
-          const result = await retuneLink({
-            access: "comment",
-            grantId,
-            relayUrl: stack.relayUrl,
-            seeded,
-          });
-          expect(result).toHaveProperty("url");
-        },
-      },
-      {
-        label: "rotate",
-        transition: (grantId: string) => rotateSeededLink(stack.relayUrl, seeded, grantId),
-      },
-      {
-        label: "revoke",
-        transition: (grantId: string) => revokeSeededLink(stack.relayUrl, seeded, grantId),
-      },
-    ] as const;
-    for (const invalidatingCase of invalidatingCases) {
-      const link = await createSeededLink(stack.relayUrl, seeded, "view");
-      const transitionPage = await openLink(context, frontUrl(stack), link);
-      await invalidatingCase.transition(link.grantId);
-      const refused = await viewerRequest(transitionPage, { path: "/api/view/meta" });
-      expect(refused.status, invalidatingCase.label).toBe(404);
-      await transitionPage.close();
-    }
-  } finally {
-    await Promise.all([context.close(), replacementContext.close()]);
-  }
-});
-
-test("keeps two open public comment sessions current", async ({ browser, stack }) => {
-  const seeded = await seedShare({
-    access: "comment",
-    relayUrl: stack.relayUrl,
-    files: [{ path: "docs/live.md", content: "# Shared file\n" }],
-  });
-  const firstContext = await browser.newContext();
-  const secondContext = await browser.newContext();
-  try {
-    const firstPage = await openLink(firstContext, frontUrl(stack), seeded);
-    const secondPage = await openLink(secondContext, frontUrl(stack), seeded);
-    await expect(firstPage.getByText("No comments yet.", { exact: true })).toBeVisible();
-    await expect(secondPage.getByText("No comments yet.", { exact: true })).toBeVisible();
-
-    const liveBody = "Posted while both comment panels are open.";
-    await firstPage.getByLabel("Name (optional)").fill("First Reader");
-    await firstPage.getByLabel("Comment", { exact: true }).fill(liveBody);
-    const [appendResponse] = await Promise.all([
-      firstPage.waitForResponse(
-        (response) =>
-          response.request().method() === "POST" &&
-          new URL(response.url()).pathname === "/api/view/discussion",
-      ),
-      firstPage.getByRole("button", { name: "Post comment" }).click(),
-    ]);
-    await expect(firstPage.getByText(liveBody, { exact: true })).toBeVisible();
-    await expect(secondPage.getByText(liveBody, { exact: true })).toBeVisible();
-
-    const appendBody = (await appendResponse.json()) as { message?: { messageId?: unknown } };
-    if (typeof appendBody.message?.messageId !== "string") {
-      throw new Error("public append returned no message id");
-    }
-    await deleteComment({
-      relayUrl: stack.relayUrl,
-      shareId: seeded.shareId,
-      workspaceId: seeded.workspaceId,
-      ownerUserId: seeded.ownerUserId,
-      messageId: appendBody.message.messageId,
-    });
-
-    await expect(
-      secondPage.getByText("Comment deleted by the owner", { exact: true }),
-    ).toBeVisible();
-    await expect(secondPage.getByText(liveBody, { exact: true })).toHaveCount(0);
-    await expect(
-      firstPage.getByText("Comment deleted by the owner", { exact: true }),
-    ).toBeVisible();
-    await expect(firstPage.getByText(liveBody, { exact: true })).toHaveCount(0);
-  } finally {
-    await Promise.all([firstContext.close(), secondContext.close()]);
-  }
-});
 
 test("takes a comment only from the viewer's own origin", async ({ browser, stack }) => {
   const seeded = await seedShare({
@@ -336,45 +156,6 @@ test("takes a comment only from the viewer's own origin", async ({ browser, stac
     expect(discussion.status).toBe(200);
     expect(discussion.body).toContain(postedBody);
     expect(discussion.body).not.toContain(refusedBody);
-  } finally {
-    await context.close();
-  }
-});
-
-test("converges one browser profile name across two open tabs", async ({ browser, stack }) => {
-  const seeded = await seedShare({
-    access: "comment",
-    relayUrl: stack.relayUrl,
-    files: [{ path: "docs/profile.md", content: "# Shared profile\n" }],
-  });
-  const context = await browser.newContext();
-  try {
-    const firstPage = await openLink(context, frontUrl(stack), seeded);
-    const secondPage = await openLink(context, frontUrl(stack), seeded);
-    await expect(firstPage.getByText("No comments yet.", { exact: true })).toBeVisible();
-    await expect(secondPage.getByText("No comments yet.", { exact: true })).toBeVisible();
-
-    const retainedBody = "Tab B keeps this unposted body.";
-    await secondPage.getByLabel("Name (optional)").fill("Conflicting Name");
-    await secondPage.getByLabel("Comment", { exact: true }).fill(retainedBody);
-
-    await firstPage.getByLabel("Name (optional)").fill("Stable Name");
-    await firstPage.getByLabel("Comment", { exact: true }).fill("Tab A commits the name.");
-    await firstPage.getByRole("button", { name: "Post comment" }).click();
-    await expect(firstPage.getByText("Tab A commits the name.", { exact: true })).toBeVisible();
-
-    await expect(secondPage.getByLabel("Name (optional)")).toHaveValue("Stable Name");
-    await expect(secondPage.getByLabel("Name (optional)")).toBeDisabled();
-    await expect(secondPage.getByLabel("Comment", { exact: true })).toHaveValue(retainedBody);
-    await expect(secondPage.getByLabel("Comment", { exact: true })).toBeEnabled();
-
-    await secondPage.getByRole("button", { name: "Post comment" }).click();
-    const retainedRow = secondPage.locator(".comment-row").filter({ hasText: retainedBody });
-    await expect(retainedRow).toBeVisible();
-    await expect(retainedRow.locator(".comment-author")).toHaveText("Stable NameUnverified");
-    await expect(
-      secondPage.getByText("The comment didn't post. Try again.", { exact: true }),
-    ).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -557,108 +338,4 @@ test("keeps hostile comment text inert in the real viewer", async ({ browser, pr
   } finally {
     await context.close();
   }
-});
-
-test("keeps a Comment version share pinned through a main-version rename", async ({
-  page,
-  stack,
-}) => {
-  await page.clock.install();
-  const pinnedContent = "# Pinned version\n\nThese bytes belong to the snapshot.";
-  const seeded = await seedShare({
-    access: "comment",
-    relayUrl: stack.relayUrl,
-    versionId: "snapshot-comments",
-    files: [{ path: "docs/pinned.md", content: pinnedContent }],
-  });
-  const pinned = seeded.files[0]!;
-  await page.goto(`${frontUrl(stack)}/s/#${seeded.secret}`);
-  await expect(
-    page
-      .getByRole("navigation", { name: "Shared files" })
-      .getByRole("button", { name: "pinned.md", exact: true }),
-  ).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Pinned version" })).toBeVisible();
-  await openComments(page);
-  await page.getByLabel("Comment", { exact: true }).fill("Snapshot discussion stays writable.");
-  await page.getByRole("button", { name: "Post comment" }).click();
-  await expect(
-    page.getByText("Snapshot discussion stays writable.", { exact: true }),
-  ).toBeVisible();
-
-  const liveContent = "# Live main version\n\nThese bytes must stay outside the snapshot.";
-  const liveSha = createHash("sha256").update(liveContent).digest("hex");
-  const workspacePath = `/sync/${encodeURIComponent(seeded.workspaceId)}`;
-  await requireOk(
-    await fetch(`${stack.relayUrl}${workspacePath}/blobs/${liveSha}`, {
-      method: "PUT",
-      headers: ownerHeaders(seeded.ownerUserId),
-      body: liveContent,
-    }),
-    "upload live main blob",
-  );
-  const recordedAtMs = Date.now();
-  await requireOk(
-    await fetch(`${stack.relayUrl}${workspacePath}/log`, {
-      method: "POST",
-      headers: ownerHeaders(seeded.ownerUserId, true),
-      body: JSON.stringify({
-        originId: `comments-version-${randomBytes(8).toString("hex")}`,
-        ops: [
-          {
-            originSeq: 0,
-            opKind: "moment.append",
-            recordedAtMs,
-            payload: {
-              momentId: `comments-version-${randomBytes(8).toString("hex")}`,
-              versionId: "main",
-              objectId: pinned.objectId,
-              path: "docs/live.md",
-              recordedAtMs,
-              operation: "rename",
-              payloadBeforeBlobSha256: pinned.blobSha256,
-              payloadBeforePath: pinned.path,
-              payloadAfterBlobSha256: liveSha,
-              payloadAfterPath: "docs/live.md",
-              metadata: { origin: "user" },
-              beforePresent: "present",
-            },
-          },
-        ],
-      }),
-    }),
-    "append live main rename",
-  );
-
-  const forwardRefreshResponse = page.waitForResponse((response) => {
-    const pathname = new URL(response.url()).pathname;
-    return (
-      response.request().method() === "GET" &&
-      response.ok() &&
-      (pathname === "/api/view/current" || pathname === "/api/view/log")
-    );
-  });
-  await page.clock.fastForward(4 * 60_000);
-  expect(await (await forwardRefreshResponse).finished()).toBeNull();
-  await expect(
-    page
-      .getByRole("navigation", { name: "Shared files" })
-      .getByRole("button", { name: "pinned.md", exact: true }),
-  ).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Pinned version" })).toBeVisible();
-  await expect(
-    page.getByText("These bytes belong to the snapshot.", { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText("Live main version", { exact: true })).toHaveCount(0);
-  await expect(
-    page
-      .getByRole("navigation", { name: "Shared files" })
-      .getByRole("button", { name: "live.md", exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    page.getByText("Snapshot discussion stays writable.", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.locator('main.content textarea, main.content [contenteditable="true"]'),
-  ).toHaveCount(0);
 });

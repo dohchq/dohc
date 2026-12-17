@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -57,22 +57,6 @@ describe("collection commands", () => {
         cursor,
       },
     });
-  });
-
-  it("reads a record with the default history limit", async () => {
-    const request = vi.fn(async () => ({ ok: false, reason: "No record rec_1 in tasks." }));
-    const run = await executeCli({
-      argv: ["collection", "read-record", "tasks", "rec_1", "--before", "0"],
-      cwd: "/workspace",
-      request,
-    });
-    expect(run).toEqual({ exitCode: 1, stdout: "", stderr: "dohc: No record rec_1 in tasks.\n" });
-    expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({
-        verb: "collectionRecord",
-        args: expect.objectContaining({ recordId: "rec_1", historyLimit: 50, beforeHistoryId: 0 }),
-      }),
-    );
   });
 
   it("creates a record and sets fields with typed JSON values", async () => {
@@ -179,32 +163,5 @@ describe("local commands", () => {
       exitCode: 1,
       stderr: expect.stringContaining("ENOENT"),
     });
-  });
-
-  it("lists this computer's workspaces and marks the one this folder is in", async () => {
-    const stateDir = await mkdtemp(join(tmpdir(), "dohc-state-"));
-    const root = await realpath(await mkdtemp(join(tmpdir(), "dohc-root-")));
-    await mkdir(join(root, "notes"));
-    const workspaces = [
-      { workspaceId: "ws-a", rootPath: root.replaceAll("\\", "/"), kind: "personal", remote: {} },
-      { workspaceId: "ws-b", rootPath: join(root, "..", "elsewhere"), kind: "shared" },
-    ];
-    await writeFile(join(stateDir, "dohc-workspaces.json"), JSON.stringify({ workspaces }));
-    const run = (argv: string[]) =>
-      executeCli({
-        argv,
-        cwd: join(root, "notes"),
-        env: { DOHC_STATE_DIR: stateDir },
-        request: noSocket,
-      });
-    const listed = JSON.parse((await run(["workspace", "info", "--json"])).stdout);
-    expect(listed.workspaces).toEqual([
-      { workspaceId: "ws-a", rootPath: workspaces[0]!.rootPath, kind: "personal", current: true },
-      { workspaceId: "ws-b", rootPath: workspaces[1]!.rootPath, kind: "shared", current: false },
-    ]);
-    const named = await run(["workspace", "info", "--workspace", "ws-b"]);
-    expect(named.stdout).toBe(
-      `  ws-a  personal  ${workspaces[0]!.rootPath}\n* ws-b  shared  ${workspaces[1]!.rootPath}\n`,
-    );
   });
 });

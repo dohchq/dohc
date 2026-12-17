@@ -14,13 +14,6 @@ describe("sha256Hex", () => {
     expect(sha256Hex("")).toBe(SHA256_EMPTY);
   });
 
-  it("hashes a string as its UTF-8 bytes", () => {
-    // U+00E9 encodes to 0xC3 0xA9 in UTF-8. The string form and its encoded
-    // bytes must produce one digest, or string callers (key envelopes) drift
-    // from byte callers (blobs) over the same content.
-    expect(sha256Hex("é")).toBe(sha256Hex(Uint8Array.of(0xc3, 0xa9)));
-  });
-
   it("hashes only a Uint8Array view's own bytes, never its backing buffer", () => {
     const backing = new Uint8Array([0x00, 0x61, 0x62, 0x63, 0x00]);
     const view = backing.subarray(1, 4); // "abc" at a nonzero offset

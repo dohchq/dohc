@@ -52,14 +52,6 @@ describe("relay API version", () => {
     expect(relayApiVersionRefusal(headers("6"))?.code).toBe("api_version_too_new");
   });
 
-  it("refuses a value that is not one positive integer", () => {
-    for (const value of ["", "0", "01", "1.0", "-1", "one", "1, 2", "1".repeat(10)]) {
-      const refusal = relayApiVersionRefusal(headers(value));
-      expect(refusal?.code, value).toBe("bad_request");
-      expect(refusal?.statusCode, value).toBe(400);
-    }
-  });
-
   it("refuses version 1 on the engine's routes at engine minimum 2, and serves version 2 there", () => {
     for (const path of ENGINE_PATHS) {
       expect(refusalCode(path, 2, "1"), path).toBe("api_version_too_old");

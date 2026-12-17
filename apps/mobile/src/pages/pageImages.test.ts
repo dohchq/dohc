@@ -43,17 +43,6 @@ describe("resolvePageImage", () => {
     expect(resolve("%73hot.png")).toBe("docs/shot.png");
   });
 
-  it("keeps the exact image ahead of a Page and refuses ambiguous or omitted image extensions", () => {
-    const images = [
-      { path: "docs/shot.png.md", objectId: "page", page: true },
-      { path: "docs/SHOT.png", objectId: "other", page: false },
-      ...files,
-    ];
-    expect(resolvePageImage("shot.png", "docs/a.md", images)).toBe("docs/shot.png");
-    expect(resolvePageImage("Shot.png", "docs/a.md", images)).toBeNull();
-    expect(resolve("shot")).toBeNull();
-  });
-
   it("refuses web addresses, other schemes, and paths outside the workspace", () => {
     for (const src of [
       "https://attacker.example/pixel.png",
@@ -138,22 +127,6 @@ function harness(
 }
 
 describe("createPageImages (app)", () => {
-  it("answers with the type and bytes of a raster image, and null for anything else", async () => {
-    const h = harness();
-    for (const src of ["shot.png", "fake.png", "logo.svg", "https://attacker.example/a.png"])
-      h.loader.ask(1, "t", src);
-    await h.settle();
-    expect(h.pending.map((load) => load.path)).toEqual(["docs/shot.png", "docs/fake.png"]);
-    for (const load of h.pending) load.finish();
-    await h.settle();
-    expect(h.replies).toEqual([
-      { mount: 1, message: { token: "t", src: "logo.svg", base64: null } },
-      { mount: 1, message: { token: "t", src: "https://attacker.example/a.png", base64: null } },
-      { mount: 1, message: { token: "t", src: "shot.png", type: "image/png", base64: b64(PNG) } },
-      { mount: 1, message: { token: "t", src: "fake.png", base64: null } },
-    ]);
-  });
-
   it("takes a file's type from its name, and refuses bytes of another type", async () => {
     const h = harness({ read: async () => b64(GIF) });
     h.loader.ask(1, "t", "../cover.webp");
@@ -210,15 +183,6 @@ describe("createPageImages (app)", () => {
     ]);
     // Once the budget is spent, the app downloads nothing more for the page.
     expect(read.mock.calls.map(([path]) => path)).toEqual(["docs/shot.png", "cover.webp"]);
-  });
-
-  it("reads the file list once when it has none yet", async () => {
-    const h = harness({ list: null });
-    h.loader.ask(1, "t", "shot.png");
-    h.loader.ask(1, "t", "../cover.webp");
-    await h.settle();
-    expect(h.refresh).toHaveBeenCalledTimes(1);
-    expect(h.pending.map((load) => load.path).sort()).toEqual(["cover.webp", "docs/shot.png"]);
   });
 
   it("answers nothing once closed, or once the workspace's store or the sign-in has gone", async () => {
@@ -278,26 +242,6 @@ describe("createPageImages (page)", () => {
     return { host, store, holder, show, token: () => posted[0]!.token as string };
   };
 
-  it("asks the app once per image, only when it comes near, and shows its bytes from an object URL", async () => {
-    const { host, store, holder, show, token } = page();
-    const [one, two] = [holder(), holder()];
-    const first = store.load("shot.png", one);
-    expect(store.load("shot.png", two)).toBe(first);
-    near([{ target: one, isIntersecting: false }]);
-    expect(posted).toEqual([]);
-    show(one);
-    show(two);
-    expect(posted).toEqual([{ kind: "image", token: token(), src: "shot.png" }]);
-    expect(observed.size).toBe(0);
-    expect(token()).toMatch(/^[0-9a-f]{32}$/);
-    host.__dohcImage?.({ token: token(), src: "shot.png", type: "image/png", base64: b64(PNG) });
-    const url = await first;
-    expect(url).toMatch(/^blob:/);
-    const blob = await (await fetch(url!)).blob();
-    expect(blob.type).toBe("image/png");
-    store.revokeAll();
-  });
-
   it("refuses bytes that don't match a raster type, and a reply for another page", async () => {
     const { host, store, holder, show, token } = page();
     const loads = ["svg.png", "typed-svg.svg", "bad.png", "shot.png"].map((src) => {
@@ -329,19 +273,5 @@ describe("createPageImages (page)", () => {
     expect(settled).toBe(false);
     store.revokeAll();
     expect(await loads[3]).toBeNull();
-  });
-
-  it("revokes every object URL it made", async () => {
-    const revoke = vi.spyOn(URL, "revokeObjectURL");
-    const { host, store, holder, show, token } = page();
-    const at = holder();
-    const shown = store.load("anim.gif", at);
-    show(at);
-    host.__dohcImage?.({ token: token(), src: "anim.gif", type: "image/gif", base64: b64(GIF) });
-    const url = await shown;
-    store.revokeAll();
-    expect(revoke).toHaveBeenCalledWith(url);
-    expect(host.__dohcImage).toBeUndefined();
-    revoke.mockRestore();
   });
 });

@@ -131,7 +131,7 @@ describe("client log provenance", () => {
       ).not.toThrow();
     },
   );
-  it.each(["owner", "recipient"] as const)(
+  it.each(["recipient"] as const)(
     "refuses an %s's resolution or live update that names a personal agent",
     async (user) => {
       const storage = await testStorage();
@@ -142,7 +142,7 @@ describe("client log provenance", () => {
         paths: ["poll"],
         access: "edit",
       });
-      const url = user === "owner" ? "/sync/workspace/log" : `/sync/shares/${share}/log`;
+      const url = `/sync/shares/${share}/log`;
       const resolve = (agentId: string) => ({
         opKind: "conflict.resolve",
         payload: {

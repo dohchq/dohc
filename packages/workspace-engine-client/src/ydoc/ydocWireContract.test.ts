@@ -61,9 +61,8 @@ describe("owner Y.Doc draft descriptor", () => {
     expect(() => decodeYdocResult(YDOC_METHOD.resync, resync(value))).toThrow(ProtocolShapeError);
   }
 
-  it.each([null, "active", "sealed", "quarantined"])(
-    "accepts native parent state %s through both consumers",
-    (state) => {
+  it("accepts native parent state through both consumers", () => {
+    for (const state of [null, "active", "sealed", "quarantined"]) {
       for (const pendingBytes of state === null ? [0] : [0, 2, Number.MAX_SAFE_INTEGER]) {
         const value = {
           ...descriptor,
@@ -75,17 +74,16 @@ describe("owner Y.Doc draft descriptor", () => {
         expect(decodeYdocResult(YDOC_METHOD.open, open(value)).ownerDraft).toEqual(value);
         expect(decodeYdocResult(YDOC_METHOD.resync, resync(value)).ownerDraft).toEqual(value);
       }
-    },
-  );
+    }
+  });
 
-  it.each([undefined, null, 0, "false"])(
-    "requires a boolean native settlement state: %s",
-    (nativeUnsettled) => {
+  it("requires a boolean native settlement state", () => {
+    for (const nativeUnsettled of [undefined, null, 0, "false"]) {
       expect(() => decodeOwnerYDocDraftDescriptor({ ...descriptor, nativeUnsettled })).toThrow(
         TypeError,
       );
-    },
-  );
+    }
+  });
 
   it("accepts safe numeric and opaque identifier boundaries", () => {
     const value = {
@@ -107,24 +105,25 @@ describe("owner Y.Doc draft descriptor", () => {
     "nativeHeadSequence",
     "pendingBytes",
   ] as const) {
-    it.each([
-      -1,
-      0.5,
-      Number.MAX_SAFE_INTEGER + 1,
-      "0",
-      null,
-      ...(field === "revision" ? [0] : []),
-    ])(`refuses invalid ${field}: %s`, (invalid) => {
-      refuse({ ...descriptor, [field]: invalid });
+    it(`refuses invalid ${field}`, () => {
+      for (const invalid of [
+        -1,
+        0.5,
+        Number.MAX_SAFE_INTEGER + 1,
+        "0",
+        null,
+        ...(field === "revision" ? [0] : []),
+      ]) {
+        refuse({ ...descriptor, [field]: invalid });
+      }
     });
   }
   for (const field of ["relayDatabaseNamespace", "outboxId"] as const) {
-    it.each(["", "bad\u0000", "bad\u007f", "\ud800", "é".repeat(257), 1])(
-      `refuses invalid ${field}`,
-      (invalid) => {
+    it(`refuses invalid ${field}`, () => {
+      for (const invalid of ["", "bad\u0000", "bad\u007f", "\ud800", "é".repeat(257), 1]) {
         refuse({ ...descriptor, outboxId: "outbox", state: "active", [field]: invalid });
-      },
-    );
+      }
+    });
   }
   it("refuses absent-parent bytes, inconsistent nulls and malformed shapes", () => {
     for (const value of [
@@ -262,9 +261,8 @@ describe("owner Y.Doc append result", () => {
   });
 
   for (const field of ["sequence", "pendingBytes"] as const) {
-    it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", null])(
-      `rejects invalid ${field}: %s in both shapes`,
-      (invalid) => {
+    it(`rejects invalid ${field} in both shapes`, () => {
+      for (const invalid of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", null]) {
         const value = { ...appendResult, [field]: invalid };
         expect(() => decodeOwnerYDocOutboxAppendResult(value)).toThrow(TypeError);
         const { oldestEntryAtMs: _omitted, ...ownerDraft } = value;
@@ -275,23 +273,21 @@ describe("owner Y.Doc append result", () => {
             ownerDraft,
           }),
         ).toThrow(ProtocolShapeError);
-      },
-    );
+      }
+    });
   }
 
-  it.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1, "0", null])(
-    "rejects invalid oldestEntryAtMs: %s",
-    (oldestEntryAtMs) => {
+  it("rejects invalid oldestEntryAtMs", () => {
+    for (const oldestEntryAtMs of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, "0", null]) {
       expect(() => decodeOwnerYDocOutboxAppendResult({ ...appendResult, oldestEntryAtMs })).toThrow(
         TypeError,
       );
-    },
-  );
+    }
+  });
 
   for (const field of ["outboxId", "deliveryId"] as const) {
-    it.each(["", "bad\u0000", "bad\u007f", "\ud800", "é".repeat(257)])(
-      `rejects invalid ${field}`,
-      (invalid) => {
+    it(`rejects invalid ${field}`, () => {
+      for (const invalid of ["", "bad\u0000", "bad\u007f", "\ud800", "é".repeat(257)]) {
         expect(() =>
           decodeOwnerYDocOutboxAppendResult({ ...appendResult, [field]: invalid }),
         ).toThrow(TypeError);
@@ -301,8 +297,8 @@ describe("owner Y.Doc append result", () => {
             projection({ ...appendResult, [field]: invalid }),
           ),
         ).toThrow(ProtocolShapeError);
-      },
-    );
+      }
+    });
     it(`accepts UTF-8 byte bounds and supplementary text in ${field}`, () => {
       for (const value of ["é".repeat(256), "paired-😀"]) {
         expect(decodeOwnerYDocOutboxAppendResult({ ...appendResult, [field]: value })[field]).toBe(
@@ -312,17 +308,22 @@ describe("owner Y.Doc append result", () => {
     });
   }
 
-  it.each(["a".repeat(63), "a".repeat(65), "AB".repeat(32), "g".repeat(64), ""])(
-    "rejects noncanonical digests",
-    (updateDigest) => {
+  it("rejects noncanonical digests", () => {
+    for (const updateDigest of [
+      "a".repeat(63),
+      "a".repeat(65),
+      "AB".repeat(32),
+      "g".repeat(64),
+      "",
+    ]) {
       expect(() => decodeOwnerYDocOutboxAppendResult({ ...appendResult, updateDigest })).toThrow(
         TypeError,
       );
       expect(() =>
         decodeYdocResult(YDOC_METHOD.recordUpdate, projection({ ...appendResult, updateDigest })),
       ).toThrow(ProtocolShapeError);
-    },
-  );
+    }
+  });
 
   it("rejects quarantine, missing fields, null and arrays", () => {
     for (const state of ["quarantined", null]) {

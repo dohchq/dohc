@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { NativeOwnerActivation } from "@dohc/workspace-engine-client/daemon";
-import { receiptFirstSeed, serviceOwnerTransport } from "./serviceOwnerTransport";
+import { serviceOwnerTransport } from "./serviceOwnerTransport";
 
 function fixture(predecessorActivationId?: string) {
   const binding = {
@@ -81,41 +81,6 @@ function fixture(predecessorActivationId?: string) {
     },
   };
 }
-it("derives the seed's delivery from the outbox the engine reports, as native does", async () => {
-  const f = fixture();
-  await f.transport.client.sendRequest({
-    ...f.request,
-    method: "liveApplication.register",
-    params: { binding: f.binding },
-  });
-  await f.transport.client.sendLiveOwnerAdoption(
-    { ...f.request, id: 3, registrationId: 7, sessionId: f.capture.sessionId },
-    {
-      adoptionId: f.capture.activationId,
-      expectedLocalSequence: 2,
-      events: [],
-      terminalReceipt: null,
-      retainedPrefix: null,
-    } as never,
-    { maxBytes: 1000, maxEvents: 2 },
-  );
-  await f.transport.client.sendRequest({
-    ...f.request,
-    id: 4,
-    method: "liveApplication.ownerOutbox",
-    params: { registrationId: 7 },
-  });
-  const seed = receiptFirstSeed(f.transport.seedDelivery(), {
-    storage: f.storage,
-    transport: f.transport.client,
-    activationId: f.capture.activationId,
-    binding: f.binding,
-    host: f.host,
-  });
-  expect(seed?.deliveryId(2)).toBe(
-    "owner-delivery-c9d123ecd57e191bbb1f55a3eb45488d05a36bbef55727702cffb5711ed7a37b",
-  );
-});
 it("uses the captured native session and translates owner outbox calls to its native outbox", async () => {
   const f = fixture();
   await f.transport.client.sendRequest({

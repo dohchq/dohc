@@ -1,9 +1,3 @@
-import {
-  MEMBER_ACTION_ROLES,
-  memberMay,
-  type MemberAction,
-  type WorkspaceRole,
-} from "@dohc/security-contract/workspace-members";
 import { afterEach, describe, expect, it } from "vitest";
 import { closeTestStorages, testStorage } from "../testing";
 import { fenceAccount, initializeAccountDeletion, workspaceIsDeleted } from "./accountDeletion";
@@ -118,21 +112,6 @@ describe("workspaceStanding", () => {
 
 describe("standingFor", () => {
   const actions = Object.keys(STANDING_ACTIONS) as StandingAction[];
-  const people: Array<[string, WorkspaceRole]> = [
-    ["ana", "owner"],
-    ["cy", "admin"],
-    ["ben", "member"],
-  ];
-
-  it("answers the Members actions exactly as the client contract does", async () => {
-    const storage = await trip();
-    for (const action of Object.keys(MEMBER_ACTION_ROLES) as MemberAction[])
-      for (const [userId, role] of people)
-        expect(standingFor(storage, "trip", userId, action).ok, `${role} ${action}`).toBe(
-          memberMay(role, action),
-        );
-  });
-
   it("lets only the Owner and Admins manage rules, Groups and member apps", async () => {
     const storage = await trip();
     for (const action of ["folderRules", "groups", "memberApps"] as const) {

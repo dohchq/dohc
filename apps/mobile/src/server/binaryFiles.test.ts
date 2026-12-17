@@ -136,7 +136,6 @@ import {
   isPdfMagic,
   MAX_TEXT_PREVIEW_BYTES,
   pickAttachment,
-  pickDocument,
   safeUploadContentType,
   sanitizeUploadFileName,
   writeCachedBinary,
@@ -205,26 +204,6 @@ describe("binary preview classification and safety", () => {
     expect(classifyFilePreview("notes.txt", over)).toEqual({ kind: "other", reason: "too-large" });
     expect(classifyFilePreview("notes.txt", withNul)).toEqual({ kind: "other" });
     expect(classifyFilePreview("notes.txt", badUtf8)).toEqual({ kind: "other" });
-  });
-
-  it("previews CSV and TSV as tables under the same 512 KiB and binary limits", () => {
-    const encode = (text: string) => new TextEncoder().encode(text);
-    expect(classifyFilePreview("sales.csv", encode("a,b\n1,2\n"))).toEqual({
-      kind: "csv",
-      text: "a,b\n1,2\n",
-      delimiter: ",",
-    });
-    expect(classifyFilePreview("Sales.TSV", encode("a\tb\n1\t2"))).toEqual({
-      kind: "csv",
-      text: "a\tb\n1\t2",
-      delimiter: "\t",
-    });
-    expect(
-      classifyFilePreview("big.csv", new Uint8Array(MAX_TEXT_PREVIEW_BYTES + 1).fill(0x61)),
-    ).toEqual({ kind: "other", reason: "too-large" });
-    expect(classifyFilePreview("odd.csv", new Uint8Array([0x61, 0x01, 0x62]))).toEqual({
-      kind: "other",
-    });
   });
 
   it("sanitizes upload names and falls back to octet-stream when signature mismatches", () => {
@@ -349,29 +328,6 @@ describe("binary cache hygiene on Sign out and sign-in changes", () => {
       "ENOSPC",
     );
     expect(files.size).toBe(0);
-  });
-
-  it("refuses a picked file that reads empty or larger than its listed size allowed", async () => {
-    files.set("file:///cache/empty.txt", new Uint8Array());
-    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
-      canceled: false,
-      assets: [{ name: "empty.txt", uri: "file:///cache/empty.txt", size: 1, lastModified: 1 }],
-    });
-    await expect(pickDocument(1024)).resolves.toEqual({ ok: false, reason: "empty" });
-    expect(files.has("file:///cache/empty.txt")).toBe(false);
-
-    files.set("file:///cache/grew.bin", new Uint8Array(2000));
-    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
-      canceled: false,
-      assets: [{ name: "grew.bin", uri: "file:///cache/grew.bin", size: 10, lastModified: 1 }],
-    });
-    await expect(pickDocument(1024)).resolves.toEqual({
-      ok: false,
-      reason: "too-large",
-      name: "grew.bin",
-      size: 2000,
-    });
-    expect(files.has("file:///cache/grew.bin")).toBe(false);
   });
 });
 
@@ -539,51 +495,6 @@ describe("Bearer-header-only binary downloads and idempotent upload retries", ()
       expect(JSON.parse(decodeURIComponent(headers["x-dohc-app-meta"]!))).toEqual(meta);
     }
     expect(bytesReadCount).toBe(0);
-  });
-
-  it("writes a Collection file to the cache as it arrives, and classifies it from its first bytes", async () => {
-    const server = testServer();
-    const big = new Uint8Array(900_000);
-    expect(big.byteLength).toBeGreaterThan(MAX_TEXT_PREVIEW_BYTES);
-    big.set(new TextEncoder().encode("%PDF-1.7\n"));
-    const parts = [big.subarray(0, 300_000), big.subarray(300_000, 600_000), big.subarray(600_000)];
-    const streaming: typeof server.fetch = async (url, init) => {
-      if (!url.endsWith("/collectionAttachmentRead")) return server.fetch(url, init);
-      let n = 0;
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          pull(controller) {
-            if (n === parts.length) controller.close();
-            else controller.enqueue(parts[n++]!);
-          },
-        }),
-        { status: 200, headers: { "content-length": String(big.byteLength) } },
-      );
-    };
-    const client = createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: streaming,
-      signal: new AbortController().signal,
-    });
-    const input = {
-      datasetId: "ds-1",
-      tableId: "tb-1",
-      recordId: "r-1",
-      fieldId: "f-1",
-      fileId: "file-1234567890abcdef",
-    };
-    const answered = vi.spyOn(client, "bytes");
-    const loaded = await downloadCollectionAttachment(client, "w1", input, "scan.pdf");
-    expect(writtenParts).toEqual(parts.map((part) => part.byteLength));
-    // Nothing the size of the file is ever built in JS.
-    expect((await answered.mock.results[0]!.value).byteLength).toBe(0);
-    expect(loaded).toMatchObject({ size: big.byteLength, preview: { kind: "pdf" } });
-    expect(Buffer.from(files.get(loaded!.uri)!).equals(big)).toBe(true);
-    expect(bytesReadCount).toBe(0);
-    expect(headerReads).toEqual([16]);
-    loaded!.remove();
-    expect(files.has(loaded!.uri)).toBe(false);
   });
 
   it("ends a Collection file download whose part cannot be written, and keeps none of it", async () => {

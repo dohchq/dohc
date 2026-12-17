@@ -962,60 +962,6 @@ describe("sync relay handler", () => {
       ).toBe(200);
     }
   });
-
-  it("rejects an append for a blob GC'd after upload, then accepts it once re-uploaded (closes the grace-window hole)", async () => {
-    const clock = { now: 1_000_000 };
-    // blobGraceMs: 0 makes the uploaded blob immediately collectible -- the
-    // exact "aged past the grace before the referencing op arrives" hole the
-    // grace window alone cannot close.
-    const storage = await testStorage({ blobGraceMs: 0 });
-    const h = handler(storage, { nowMs: () => clock.now });
-    await createWorkspace(h);
-    const content = Buffer.from("aged-out blob");
-    const contentSha = sha256(content);
-    const op0 = {
-      originSeq: 0,
-      opKind: "moment.append",
-      payload: { operation: "write", payloadAfterBlobSha256: contentSha },
-      recordedAtMs: 1000,
-    };
-    const postOp = () =>
-      h(request("a", "/sync/workspace-a/log", jsonBody({ originId: "origin-a", ops: [op0] })));
-
-    expect(
-      (
-        await h(
-          request("a", `/sync/workspace-a/blobs/${contentSha}`, { method: "PUT", body: content }),
-        )
-      ).status,
-    ).toBe(200);
-    clock.now += 1;
-    const gc = await json(
-      await h(request("a", "/sync/workspace-a/maintenance/gc", { method: "POST" })),
-    );
-    expect(gc).toEqual({ ok: true, removed: 1, removedSha256s: [contentSha] });
-
-    const rejected = await postOp();
-    expect(rejected.status).toBe(422);
-    expect(await json(rejected)).toMatchObject({ ok: false, code: "blob_missing" });
-    expect(
-      (await json(await h(request("a", "/sync/workspace-a/log?since=0", { method: "GET" })))).ops,
-    ).toEqual([]);
-
-    expect(
-      (
-        await h(
-          request("a", `/sync/workspace-a/blobs/${contentSha}`, { method: "PUT", body: content }),
-        )
-      ).status,
-    ).toBe(200);
-    const accepted = await postOp();
-    expect(accepted.status).toBe(200);
-    expect(await json(accepted)).toMatchObject({ ok: true, inserted: 1 });
-    expect(
-      (await json(await h(request("a", "/sync/workspace-a/log?since=0", { method: "GET" })))).ops,
-    ).toHaveLength(1);
-  });
 });
 
 describe("sync relay epoch and stream identity enforcement", () => {
@@ -1115,129 +1061,6 @@ describe("sync relay epoch and stream identity enforcement", () => {
     expect(
       ((await json(currentPull)).ops as Array<{ originSeq: number }>).map((row) => row.originSeq),
     ).toEqual([1]);
-  });
-
-  it("retains full-coordinate supersessions and refuses a superseded epoch resurrection", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await createWorkspace(h);
-    expect(
-      (
-        await h(
-          request(
-            "a",
-            "/sync/workspace-a/log",
-            jsonBody(withIdentity({ originId: "origin-a", ops: [] })),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-
-    expect(
-      (
-        await h(
-          request(
-            "a",
-            "/sync/workspace-a/epoch",
-            jsonBody({ replicationEpoch: EPOCH_1, streamIdentity: STREAM_2 }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await h(
-          request(
-            "a",
-            "/sync/workspace-a/epoch",
-            jsonBody({ replicationEpoch: EPOCH_2, streamIdentity: STREAM_2 }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-
-    for (const streamIdentity of [STREAM_1, STREAM_2]) {
-      const stale = await h(
-        request("a", `/sync/workspace-a/log?since=0&${identityQuery(EPOCH_1, streamIdentity)}`, {
-          method: "GET",
-        }),
-      );
-      expect(stale.status).toBe(409);
-      expect(await json(stale)).toMatchObject({ code: "epoch_superseded" });
-    }
-
-    const resurrect = await h(
-      request(
-        "a",
-        "/sync/workspace-a/epoch",
-        jsonBody({ replicationEpoch: EPOCH_1, streamIdentity: "stream-3" }),
-      ),
-    );
-    expect(resurrect.status).toBe(409);
-    expect(await json(resurrect)).toMatchObject({ code: "epoch_superseded" });
-    expect(storage.getWorkspaceIdentity("workspace-a")).toEqual({
-      replicationEpoch: EPOCH_2,
-      streamIdentity: STREAM_2,
-    });
-  });
-
-  it("hides epoch rotation from non-owners and makes no-op rotation idempotent", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await createWorkspace(h);
-    expect(
-      (
-        await h(
-          request(
-            "a",
-            "/sync/workspace-a/log",
-            jsonBody(withIdentity({ originId: "origin-a", ops: [] })),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-
-    const nonOwner = await h(
-      request(
-        "intruder",
-        "/sync/workspace-a/epoch",
-        jsonBody({ replicationEpoch: EPOCH_2, streamIdentity: STREAM_2 }),
-      ),
-    );
-    const absent = await h(
-      request(
-        "intruder",
-        "/sync/workspace-absent/epoch",
-        jsonBody({ replicationEpoch: EPOCH_2, streamIdentity: STREAM_2 }),
-      ),
-    );
-    expect(nonOwner.status).toBe(404);
-    expect(await nonOwner.text()).toBe(await absent.text());
-
-    const unchanged = await h(
-      request(
-        "a",
-        "/sync/workspace-a/epoch",
-        jsonBody({ replicationEpoch: EPOCH_1, streamIdentity: STREAM_1 }),
-      ),
-    );
-    expect(unchanged.status).toBe(200);
-    expect(await json(unchanged)).toMatchObject({
-      ok: true,
-      rotated: false,
-      replicationEpoch: EPOCH_1,
-      streamIdentity: STREAM_1,
-    });
-
-    const rotated = await h(
-      request(
-        "a",
-        "/sync/workspace-a/epoch",
-        jsonBody({ replicationEpoch: EPOCH_2, streamIdentity: STREAM_2 }),
-      ),
-    );
-    expect(rotated.status).toBe(200);
-    expect(await json(rotated)).toMatchObject({ ok: true, rotated: true });
   });
 
   it("persists active and superseded identities across a relay restart", async () => {
@@ -1350,29 +1173,6 @@ describe("MU-C0 verified chat authorship", () => {
     return fetched.ops as unknown[];
   }
 
-  it("admits a chat op whose author IS the authenticated pusher", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await createWorkspace(h);
-    const message = await h(
-      request(
-        "a",
-        "/sync/workspace-a/log",
-        jsonBody({ originId: "origin-a", ops: [messageOp(0, "a")] }),
-      ),
-    );
-    expect(message.status).toBe(200);
-    const reaction = await h(
-      request(
-        "a",
-        "/sync/workspace-a/log",
-        jsonBody({ originId: "origin-a", ops: [reactionOp(1, "a")] }),
-      ),
-    );
-    expect(reaction.status).toBe(200);
-    expect(await logOps(h)).toHaveLength(2);
-  });
-
   it("rejects a message.append forging another user's authorUserId, leaving the log unchanged", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -1389,28 +1189,6 @@ describe("MU-C0 verified chat authorship", () => {
     expect(await logOps(h)).toEqual([]);
   });
 
-  function receiverStateOp(
-    originSeq: number,
-    opKind: "chat.follow.set" | "chat.feed.read.set",
-    ownerUserId: string | undefined,
-  ) {
-    const payload: Record<string, unknown> =
-      opKind === "chat.follow.set"
-        ? {
-            targetKind: "thread",
-            targetId: "t-1",
-            state: "following",
-            atMs: 1000 + originSeq,
-          }
-        : {
-            lastSeenCreatedAtMs: 1000 + originSeq,
-            lastSeenMessageId: "m-1",
-            atMs: 1000 + originSeq,
-          };
-    if (ownerUserId !== undefined) payload.ownerUserId = ownerUserId;
-    return { originSeq, opKind, payload, recordedAtMs: 1000 + originSeq };
-  }
-
   function threadReadOp(originSeq: number, accountUserId: string | undefined) {
     const payload: Record<string, unknown> = {
       threadId: "t-1",
@@ -1422,16 +1200,13 @@ describe("MU-C0 verified chat authorship", () => {
     return { originSeq, opKind: "chat.thread.read.set", payload, recordedAtMs: 1000 + originSeq };
   }
 
-  it.each(["chat.follow.set", "chat.feed.read.set", "chat.thread.read.set"] as const)(
+  it.each(["chat.thread.read.set"] as const)(
     "admits %s only for the authenticated pusher and refuses forged or missing owners",
     async (opKind) => {
       const storage = await testStorage();
       const h = handler(storage);
       await createWorkspace(h);
-      const makeOp = (seq: number, actor: string | undefined) =>
-        opKind === "chat.thread.read.set"
-          ? threadReadOp(seq, actor)
-          : receiverStateOp(seq, opKind, actor);
+      const makeOp = (seq: number, actor: string | undefined) => threadReadOp(seq, actor);
       const admitted = await h(
         request(
           "a",

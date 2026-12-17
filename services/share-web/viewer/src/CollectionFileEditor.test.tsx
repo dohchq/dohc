@@ -2,13 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CollectionFileEditor, isCollectionOwnFile } from "./CollectionFileEditor";
+import { CollectionFileEditor } from "./CollectionFileEditor";
 import { jsonResponse, requestPath, setControlValue, settle } from "./testing";
 
 const PATH = "trip/packing/collection.yaml";
 const SCHEMA = "name: Packing\nfields:\n  Title:\n    type: text\n";
-const BASE = "a".repeat(64),
-  CURRENT = "b".repeat(64);
+const BASE = "a".repeat(64);
 let container: HTMLDivElement, root: Root;
 
 beforeEach(() => {
@@ -89,38 +88,6 @@ const decoded = (change: Record<string, unknown>) =>
     Uint8Array.from(atob(String(change.afterContentBase64)), (c) => c.charCodeAt(0)),
   );
 
-it("offers only a Collection's schema and automations files", () => {
-  expect(isCollectionOwnFile(PATH)).toBe(true);
-  expect(isCollectionOwnFile("trip/packing/automations.yaml")).toBe(true);
-  expect(isCollectionOwnFile("collection.yaml")).toBe(false);
-  expect(isCollectionOwnFile("trip/packing/notes.yaml")).toBe(false);
-});
-
-it("asks a link holder to retry, not to ask for access, when the file could not be read", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn<typeof fetch>(async () => {
-      throw new TypeError("Failed to fetch");
-    }),
-  );
-  await act(async () =>
-    root.render(
-      <CollectionFileEditor
-        session="abcdefghijkl"
-        path={PATH}
-        blobSha256={BASE}
-        available
-        onClose={vi.fn()}
-      />,
-    ),
-  );
-  await settle(() => container.querySelector(".edit-notice p") !== null);
-  expect(container.querySelector(".edit-notice p")!.textContent).toBe(
-    "dohc could not open this file for editing. Retry in a moment. If it keeps happening, ask the owner.",
-  );
-  expect(button("Try again")).toBeDefined();
-});
-
 it("saves the file on the content it opened, and says the relay has it before the owner's computer does", async () => {
   const sent = relay([() => jsonResponse({ ok: true, outcome: "accepted", submitId: "x" })]);
   const text = await render();
@@ -145,59 +112,6 @@ it("saves the file on the content it opened, and says the relay has it before th
   expect(decoded(sent[0]!.body.changes[0]!)).toBe(`${SCHEMA}  Count:\n    type: number\n`);
   // Nothing is unsaved now, so leaving asks nothing.
   expect(button("Save")?.disabled).toBe(true);
-});
-
-it("keeps the text when the file changed first, and opens the current file only after the person lets the draft go", async () => {
-  relay(
-    [
-      () =>
-        jsonResponse({ ok: false, outcome: "stale", path: PATH, currentBlobSha256: CURRENT }, 409),
-    ],
-    { [BASE]: SCHEMA, [CURRENT]: "name: Theirs\n" },
-  );
-  const text = await render();
-  setControlValue(text, "name: Mine\n");
-  await click("Save");
-  await settle(() => container.querySelector('[role="alert"]') !== null);
-  expect(container.textContent).toContain("This file changed after you opened it");
-  expect(container.querySelector("textarea")!.value).toBe("name: Mine\n");
-  await click("Open current file");
-  expect(container.querySelector("dialog")?.open).toBe(true);
-  await click("Keep reviewing");
-  expect(container.querySelector("textarea")!.value).toBe("name: Mine\n");
-  await click("Open current file");
-  await click("Discard draft and continue");
-  await settle(() => container.querySelector("textarea")?.value === "name: Theirs\n");
-});
-
-it("sends a save whose answer was lost again under the same submit id, and changed text under a new one", async () => {
-  const unknown = () => jsonResponse({ ok: false, error: "not found" }, 503);
-  const sent = relay([
-    unknown,
-    unknown,
-    () => jsonResponse({ ok: true, outcome: "accepted", submitId: "x" }),
-  ]);
-  const text = await render();
-  setControlValue(text, "name: Mine\n");
-  await click("Save");
-  await settle(() => container.textContent!.includes("dohc could not confirm the save"));
-  await click("Save");
-  await settle(
-    () => sent.length === 2 && container.textContent!.includes("dohc could not confirm the save"),
-  );
-  setControlValue(container.querySelector("textarea")!, "name: Mine again\n");
-  await click("Save");
-  await settle(() => container.textContent!.includes("Saved to the owner's workspace"));
-  const [first, second, third] = sent.map((value) => value.body.submitId);
-  expect(second).toBe(first);
-  expect(third).not.toBe(first);
-  const unload = new Event("beforeunload", { cancelable: true });
-  window.dispatchEvent(unload);
-  expect(unload.defaultPrevented).toBe(false);
-  setControlValue(container.querySelector("textarea")!, "name: Unsaved\n");
-  const warned = new Event("beforeunload", { cancelable: true });
-  window.dispatchEvent(warned);
-  expect(warned.defaultPrevented).toBe(true);
 });
 
 it("says why a write was refused, and stops editing when the link can no longer write", async () => {

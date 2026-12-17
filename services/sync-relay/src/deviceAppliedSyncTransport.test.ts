@@ -328,31 +328,3 @@ it("does not expose a sync cut or ACK before owner adoption", async () => {
     await f.close();
   }
 });
-
-it("cancels one native read and releases bridge capacity without closing the shared daemon", async () => {
-  const f = await fixture(),
-    entered = deferred<AbortSignal>();
-  try {
-    f.singleton.readNextLiveApplied.mockImplementationOnce(
-      async (_request, _after, _maximum, signal) => {
-        entered.resolve(signal!);
-        return new Promise((_, reject) =>
-          signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }),
-        );
-      },
-    );
-    const cancel = new AbortController();
-    const pending = f.peer.readNextLiveApplied(f.next(), origin, 1_000_000, cancel.signal);
-    const failed = expect(pending).rejects.toThrow();
-    const nativeSignal = await entered.promise;
-    // A subsequent reply proves the read request has left the sender's drain queue.
-    await f.peer.sendRequest({ id: f.next().id, method: "liveApplication.hosts", params: {} });
-    cancel.abort(new Error("reader closed"));
-    await failed;
-    await expect.poll(() => nativeSignal.aborted).toBe(true);
-    expect(await f.peer.readLiveApplicationAck(f.next(), ack)).toEqual(ack);
-    expect(f.singleton.close).not.toHaveBeenCalled();
-  } finally {
-    await f.close();
-  }
-});

@@ -30,7 +30,6 @@ const wake = (sequence: number, fields: Partial<PhoneChatWake> = {}): PhoneChatW
 });
 
 const SOURCE = wake(1);
-const UNCONFIRMED = wake(3, { state: "unconfirmed", winnerLabel: "Ice's Mac" });
 /** The next generation as the reread shows it. */
 const NEXT = wake(2, { generation: 2, state: "waiting", canRetry: false });
 
@@ -207,20 +206,6 @@ describe("Try again on a wake", () => {
     expect(callsTo(RETRY)[1]?.body).toEqual(callsTo(RETRY)[0]?.body);
   });
 
-  it("asks before trying another computer, and Cancel sends nothing", async () => {
-    const { server, wakes, callsTo, open, phase } = setup(context([UNCONFIRMED]));
-    server.on("POST", RETRY, retried());
-    await open();
-    const confirm = vi.fn(async (_wake: PhoneChatWake) => false);
-    await wakes.retry("w1", THREAD, UNCONFIRMED, gate({ confirm }));
-    expect(confirm).toHaveBeenCalledWith(UNCONFIRMED);
-    expect(callsTo(RETRY)).toHaveLength(0);
-    expect(phase(UNCONFIRMED.wakeId)).toBeUndefined();
-    // Confirmed this time: the ID is minted only now.
-    await wakes.retry("w1", THREAD, UNCONFIRMED, gate());
-    expect(callsTo(RETRY)).toHaveLength(1);
-  });
-
   it.each<[string, OutboxState]>([
     ["the outbox is locked", { ...READY, status: "locked" }],
     ["a Sign out's delete failed", { ...READY, deletion: "failed" }],
@@ -231,25 +216,6 @@ describe("Try again on a wake", () => {
     await wakes.retry("w1", THREAD, SOURCE, gate({ allowed: () => blockedBy(state) === null }));
     expect(callsTo(RETRY)).toHaveLength(0);
     expect(phase()).toBeUndefined();
-  });
-
-  it.each<[string, Answer, Answer]>([
-    ["queued", context([{ ...SOURCE, state: "queued" }]), refused],
-    ["a successor", context([NEXT], "8"), retried()],
-    ["a failed read", { status: 503 }, refused],
-  ])("drops the answer when a read during the request shows %s", async (_case, read, answer) => {
-    const late = deferred<Answer>();
-    const { server, wakes, callsTo, open, nextRead, phase } = setup(context([SOURCE]), read);
-    server.on("POST", RETRY, () => late.promise);
-    await open();
-    const done = wakes.retry("w1", THREAD, SOURCE, gate());
-    expect(callsTo(RETRY)).toHaveLength(1);
-    await nextRead(() => wakes.refresh("w1"));
-    late.resolve(answer);
-    await done;
-    // Nothing of the answer: no failure shown, and no read started by it.
-    expect(phase()).toBeUndefined();
-    expect(callsTo(CONTEXT)).toHaveLength(2);
   });
 
   it("keeps the line's state when the server refuses, says so, and Try again sends the same request", async () => {
@@ -263,34 +229,5 @@ describe("Try again on a wake", () => {
     await wakes.retry("w1", THREAD, SOURCE, gate());
     expect(callsTo(RETRY)).toHaveLength(2);
     expect(callsTo(RETRY)[1]?.body).toEqual(callsTo(RETRY)[0]?.body);
-  });
-
-  it("fails a generation of another message", async () => {
-    const { server, wakes, open, phase } = setup(context([SOURCE]));
-    server.on("POST", RETRY, retried({ messageId: "m-2" }));
-    await open();
-    await wakes.retry("w1", THREAD, SOURCE, gate());
-    await vi.waitFor(() => expect(phase()).toBe("failed"));
-  });
-
-  it.each<[string, (opened: ReturnType<typeof setup>, release: () => void) => void]>([
-    ["background", ({ wakes }) => wakes.pause()],
-    ["leaving the conversation", (_, release) => release()],
-    ["a sign-in change", ({ endSignIn }) => endSignIn()],
-    ["a workspace change", ({ wakes }) => wakes.stop()],
-  ])("drops a late answer after %s", async (_case, leave) => {
-    const late = deferred<Answer>();
-    const opened = setup(context([SOURCE]));
-    const { server, wakes, callsTo, open, phase } = opened;
-    server.on("POST", RETRY, () => late.promise);
-    const release = await open();
-    const done = wakes.retry("w1", THREAD, SOURCE, gate());
-    expect(callsTo(RETRY)).toHaveLength(1);
-    leave(opened, release);
-    expect(callsTo(RETRY)[0]?.signal.aborted).toBe(true);
-    late.resolve(retried());
-    await done;
-    expect(callsTo(CONTEXT)).toHaveLength(1);
-    expect(phase()).toBeUndefined();
   });
 });

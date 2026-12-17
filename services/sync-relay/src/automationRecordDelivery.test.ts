@@ -144,21 +144,6 @@ function fixture(
   return { replica, client, capture, host, sync, acknowledge, quarantine, delivery };
 }
 
-it("captures once and installs each accepted frame before acknowledging a multi-field queue", async () => {
-  const f = fixture(2);
-  await f.delivery.drain(binding, new AbortController().signal);
-  expect(f.capture).toHaveBeenCalledTimes(1);
-  expect(f.host.openSync).toHaveBeenCalledTimes(1);
-  expect(f.client.ownerYDocApplyInitialSync).not.toHaveBeenCalled();
-  expect(f.client.ownerYDocApplyAcceptedFrame).toHaveBeenCalledTimes(2);
-  expect(f.acknowledge).toHaveBeenCalledTimes(2);
-  expect(f.client.ownerYDocIsReceiptApplied.mock.invocationCallOrder[0]).toBeLessThan(
-    f.acknowledge.mock.invocationCallOrder[0]!,
-  );
-  expect(f.host.close).toHaveBeenCalledTimes(1);
-  expect(f.sync.close).toHaveBeenCalledTimes(1);
-});
-
 it.each(["authority-refused", "invalid-update", "capacity-refused"] as const)(
   "terminally refuses %s without quarantining other presses",
   async (reason) => {

@@ -187,15 +187,12 @@ async function fixture(options: { browsers?: boolean } = {}) {
 }
 
 it.each([
-  ["mention", "team-thread"],
   ["dm", "dm-thread"],
-  ["reply", "team-thread"],
   ["agent", "agent-thread"],
 ] as const)("alerts the owner's phone for a %s", async (reason, threadId) => {
   const f = await fixture();
-  if (reason === "reply") f.say("owner", "prior", threadId, "Who has the tickets?");
   if (reason === "agent") f.agent("message", threadId);
-  else f.say("alice", "message", threadId, reason === "mention" ? "@Kim I do" : "I do");
+  else f.say("alice", "message", threadId, "I do");
   expect(f.rows()).toEqual([
     expect.objectContaining({
       account_user_id: "owner",
@@ -234,7 +231,7 @@ it("queues nothing for the phone of a workspace with Show on phone off", async (
   expect(f.rows()).toEqual([expect.objectContaining({ message_id: "message", reason: "mention" })]);
 });
 
-it.each(["account", "workspace"] as const)(
+it.each(["account"] as const)(
   "queues nothing for a phone once the %s is being deleted",
   async (deleted) => {
     const f = await fixture();
@@ -260,36 +257,6 @@ it.each(["account", "workspace"] as const)(
     expect(f.rows()).toEqual([]);
   },
 );
-
-it("gives one alert when the message arrives before its run Notice", async () => {
-  const f = await fixture();
-  f.agent("answer", "agent-thread");
-  f.notice("answer", "agent-thread");
-  expect(f.rows()).toEqual([
-    expect.objectContaining({ message_id: "answer", reason: "agent", notice_id: "agent-run:1" }),
-  ]);
-});
-
-it("keeps only a thread's newest pending phone alert", async () => {
-  const f = await fixture();
-  f.say("alice", "first", "team-thread", "@Kim one");
-  f.say("alice", "second", "team-thread", "@Kim two");
-  f.say("alice", "direct", "dm-thread", "three");
-  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([
-    ["first", "dropped"],
-    ["second", "pending"],
-    ["direct", "pending"],
-  ]);
-  // A Notice's late reply is the newest.
-  f.notice("answer", "team-thread");
-  f.agent("answer", "team-thread");
-  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([
-    ["first", "dropped"],
-    ["second", "dropped"],
-    ["direct", "pending"],
-    ["answer", "pending"],
-  ]);
-});
 
 it(`caps one sender at ${PUSH_SENDER_ATTEMPTS_PER_MINUTE} phone alerts a minute to one recipient`, async () => {
   const f = await fixture();

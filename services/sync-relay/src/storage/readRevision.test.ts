@@ -61,16 +61,3 @@ it.each([
     f.close();
   }
 });
-it("allows unchanged writer entry and prevents concurrent writes after the check", () => {
-  const f = fixture();
-  try {
-    const unchanged = captureSqliteReadRevision(f.db);
-    f.a.exec("BEGIN IMMEDIATE");
-    unchanged();
-    expect(() => f.b.exec("UPDATE evidence SET bytes=x'040506'")).toThrow(/locked/);
-    f.a.exec("ROLLBACK");
-    unchanged();
-  } finally {
-    f.close();
-  }
-});

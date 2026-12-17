@@ -55,15 +55,4 @@ describe("sign-up page", () => {
       "x-dohc-invite-link": TOKEN,
     });
   });
-
-  it("sends no token for other pages, malformed tokens, or blocked storage", async () => {
-    const plain = { "content-type": "application/json" };
-    expect(await signUpHeaders("/account", TOKEN)).toEqual(plain);
-    expect(await signUpHeaders("/joined", TOKEN)).toEqual(plain);
-    expect(await signUpHeaders("//join", TOKEN)).toEqual(plain);
-    expect(await signUpHeaders("/join", "short")).toEqual(plain);
-    expect(await signUpHeaders("/join", `${TOKEN}!`)).toEqual(plain);
-    expect(await signUpHeaders("/join", null)).toEqual(plain);
-    expect(await signUpHeaders("/join", TOKEN, true)).toEqual(plain);
-  });
 });

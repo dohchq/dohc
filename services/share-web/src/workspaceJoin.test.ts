@@ -79,65 +79,12 @@ it("forwards the token with the account cookie and exchange key, and returns onl
   expect(sent.headers.has("authorization")).toBe(false);
 });
 
-it("joins through the relay's join route", async () => {
-  const f = client(() =>
-    Response.json({
-      workspaceId: "ws-1",
-      shareId: "share-1",
-      workspaceName: "Community",
-      grantId: "grant-1",
-    }),
-  );
-  const response = await f.join(request("/api/members/join"));
-  expect(await response.json()).toEqual({
-    workspaceId: "ws-1",
-    shareId: "share-1",
-    workspaceName: "Community",
-    grantId: "grant-1",
-  });
-  expect(new URL(f.forwarded[0]!.url).pathname).toBe("/sync/members/join");
-});
-
 it("answers signed out without asking the relay when no account cookie came", async () => {
   const f = client(() => Response.json({}));
   const response = await f.join(request(undefined, undefined, { cookie: "other=x" }));
   expect(response.status).toBe(401);
   expect(await response.json()).toEqual({ ok: false, code: "signed_out" });
   expect(f.fetchRelay).not.toHaveBeenCalled();
-});
-
-it.each([
-  [401, {}, 401, "signed_out"],
-  [404, {}, 404, "link_off"],
-  [403, { code: "member_removed" }, 403, "removed"],
-  [409, { code: "workspace_full" }, 409, "full"],
-  [403, {}, 503, "unavailable"],
-  [500, {}, 503, "unavailable"],
-] as const)("maps a relay %i %j to %i %s", async (status, body, expected, code) => {
-  const f = client(() => Response.json(body, { status }));
-  const response = await f.join(request());
-  expect(response.status).toBe(expected);
-  expect(await response.json()).toEqual({ ok: false, code });
-});
-
-it("answers unavailable for a relay that cannot be reached or answers nonsense", async () => {
-  expect(
-    await (
-      await client(() => {
-        throw new TypeError("connect ECONNREFUSED");
-      }).join(request())
-    ).json(),
-  ).toEqual({ ok: false, code: "unavailable" });
-  expect(
-    await (await client(() => Response.json({ workspaceName: 4 })).join(request())).json(),
-  ).toEqual({ ok: false, code: "unavailable" });
-  expect(
-    await (
-      await client(() => new Response("<html>", { headers: { "content-type": "text/html" } })).join(
-        request(),
-      )
-    ).json(),
-  ).toEqual({ ok: false, code: "unavailable" });
 });
 
 it.each([

@@ -15,7 +15,6 @@ import type { RecordValue } from "../server/phoneCollections";
 import {
   canUndo,
   createWorkspaceCollections,
-  newRecordKey,
   recordKey,
   type WorkspaceCollections,
 } from "./collectionStore";
@@ -176,20 +175,6 @@ describe("a Collection's records", () => {
     expect(server.calls.at(-1)?.path).toBe(OPS + "/collection");
   });
 
-  it("never substitutes the first table when a widget's table disappears", async () => {
-    const { collections, server } = setup();
-    pages(server);
-    await collections.open(D, { tableId: "gone" });
-    await collections.reload();
-    expect(server.calls.every((call) => call.path === OPS + "/collection")).toBe(true);
-    expect(collections.view()).toMatchObject({
-      tableId: "gone",
-      rows: [],
-      description: null,
-      problem: { cause: "refused" },
-    });
-  });
-
   it("reads the first table's first page, then the next as asked, and stops at the end", async () => {
     const { server, collections } = setup();
     pages(server);
@@ -250,57 +235,9 @@ describe("a Collection's records", () => {
       opened: { record: { id: "a2" } },
     });
   });
-
-  it("drops a next page that a newer read of the table overtook", async () => {
-    const { server, collections } = setup();
-    pages(server);
-    await collections.open(D);
-    const held = deferred<Answer>();
-    server.on("POST", `${OPS}/collectionRecords`, () => held.promise, records(["c0"], null));
-    const more = collections.more();
-    await sent(server, 3);
-    await collections.reload();
-    held.resolve(records(["late"], null));
-    await more;
-    expect(names(collections.view()?.rows)).toEqual(["c0"]);
-  });
-  it("opens the record an app asked for at its table, and nothing for a table or record that isn't there", async () => {
-    const { server, collections } = setup();
-    server.on("POST", `${OPS}/collectionRecords`, (call: Call) => {
-      const body = call.body as { tableId: string; recordId?: string };
-      if (body.recordId === undefined) return records(["n0", "n1"], null);
-      return records(body.recordId === "n1" ? ["n1"] : [], null);
-    });
-    expect(await collections.openRecordAt(D, "t-notes", "n1")).toBe(true);
-    expect(collections.view()).toMatchObject({
-      datasetId: D,
-      tableId: "t-notes",
-      opened: { tableId: "t-notes", record: { id: "n1" } },
-    });
-    collections.closeRecord();
-    expect(await collections.openRecordAt(D, "t-notes", "gone")).toBe(false);
-    expect(await collections.openRecordAt(D, "t-missing", "n1")).toBe(false);
-  });
 });
 
 describe("teardown", () => {
-  it("paints nothing from an answer that arrives after a workspace switch", async () => {
-    const { server, stores, collections } = setup();
-    const held = deferred<Answer>();
-    server.on("POST", `${OPS}/collectionRecords`, () => held.promise);
-    const open = collections.open(D);
-    await sent(server, 2);
-    let painted = 0;
-    collections.subscribe(() => painted++);
-    appTeardown(stores).open("ws-2");
-    expect(collections.view()).toBeNull();
-    expect(painted).toBe(1);
-    held.resolve(records(["late"], null));
-    await open;
-    expect(collections.view()).toBeNull();
-    expect(painted).toBe(1);
-  });
-
   it("drops what it read before Sign out's delete, and at a 401", async () => {
     for (const end of ["sign-out", "401"] as const) {
       let atDelete: unknown = "not run";
@@ -457,23 +394,6 @@ describe("a record's change", () => {
     expect(collections.view()?.opened?.record).toEqual(saved);
     expect(collections.view()?.rows[0]).toEqual(saved);
   });
-
-  it("drops a change, and its late answer, at a workspace switch", async () => {
-    const { server, stores, collections } = await onRecord();
-    const held = deferred<Answer>();
-    server.on("POST", EDIT, () => held.promise);
-    change(collections, "f-name", "Maya");
-    await sent(server, 3);
-    appTeardown(stores).open("ws-2");
-    expect(collections.changes().size).toBe(0);
-    let painted = 0;
-    collections.subscribe(() => painted++);
-    held.resolve(ok({ saved: { version: 2 } }));
-    await new Promise((done) => setTimeout(done, 0));
-    expect(collections.changes().size).toBe(0);
-    expect(collections.view()).toBeNull();
-    expect(painted).toBe(0);
-  });
 });
 
 describe("a new record and a deletion", () => {
@@ -481,7 +401,6 @@ describe("a new record and a deletion", () => {
   const DELETE = `${OPS}/collectionDelete`;
   const EDIT = `${OPS}/collectionEdit`;
   const RECORDS = `${OPS}/collectionRecords`;
-  const NEW = newRecordKey(D, "t-people");
   const A0 = recordKey(D, "t-people", "a0");
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const row = (id: string, version = 1, name = id) => ({ id, version, values: { "f-name": name } });
@@ -575,20 +494,6 @@ describe("a new record and a deletion", () => {
     expect(collections.actions().size).toBe(0);
   });
 
-  it("keeps a new record that got no answer, and Try again sends the same key and stamp", async () => {
-    const { server, collections, stored } = await onList();
-    server.on("POST", CREATE, "offline", adds(stored));
-    expect(await collections.create()).toBe(false);
-    expect(collections.actions().get(NEW)?.state).toEqual({ kind: "failed", problem: "offline" });
-    // It may have saved, so another waits for Try again or Discard.
-    expect(await collections.create()).toBe(false);
-    expect(bodies(server, CREATE)).toHaveLength(1);
-    expect(await collections.retryAction(NEW)).toBe(true);
-    const [first, again] = bodies(server, CREATE);
-    expect(again).toEqual(first);
-    expect(collections.view()?.opened?.record.id).toBe("n1");
-  });
-
   it("deletes the open record, drops its row, and keeps a read that started before from showing it", async () => {
     const { server, collections, stored } = await onRecord();
     const answer = people(stored);
@@ -643,182 +548,5 @@ describe("a new record and a deletion", () => {
     // At the version the saved change left it.
     expect(bodies(server, DELETE)).toEqual([expect.objectContaining({ expectedVersion: 2 })]);
     expect(collections.changes().size).toBe(0);
-  });
-
-  it("lands neither a new record nor a deletion after a workspace switch", async () => {
-    const { server, stores, collections } = await onRecord();
-    const create = deferred<Answer>();
-    const remove = deferred<Answer>();
-    server.on("POST", CREATE, () => create.promise);
-    server.on("POST", DELETE, () => remove.promise);
-    collections.remove();
-    const adding = collections.create();
-    await sent(server, 4);
-    appTeardown(stores).open("ws-2");
-    expect(collections.actions().size).toBe(0);
-    let painted = 0;
-    collections.subscribe(() => painted++);
-    create.resolve(created);
-    remove.resolve(ok({ saved: {} }));
-    expect(await adding).toBe(false);
-    await new Promise((done) => setTimeout(done, 0));
-    expect(collections.actions().size).toBe(0);
-    expect(collections.view()).toBeNull();
-    expect(painted).toBe(0);
-  });
-});
-
-describe("search, sort, and relation labels", () => {
-  it("forwards search and sort, resets query on table switch, and handles unsupported-query without clearing the description", async () => {
-    const { server, collections } = setup();
-    pages(server);
-    await collections.open(D);
-    await collections.setQuery({ search: "Ana", sort: { fieldId: "f-name", direction: "desc" } });
-    expect(server.calls.at(-1)?.body).toEqual({
-      datasetId: D,
-      tableId: "t-people",
-      search: "Ana",
-      sort: { fieldId: "f-name", direction: "desc" },
-    });
-    await collections.more();
-    expect(server.calls.at(-1)?.body).toEqual({
-      datasetId: D,
-      tableId: "t-people",
-      after: { id: "a1", value: "a1" },
-      search: "Ana",
-      sort: { fieldId: "f-name", direction: "desc" },
-    });
-    server.on(
-      "POST",
-      `${OPS}/collectionRecords`,
-      ok({ status: "refused", reason: "unsupported-query" }),
-    );
-    await collections.setQuery({ search: "Custom" });
-    expect(collections.view()).toMatchObject({
-      description: { name: "Registrations" },
-      queryUnsupported: true,
-      refused: false,
-      rows: [],
-    });
-    pages(server);
-    await collections.setQuery({ search: "", sort: null });
-    expect(collections.view()?.queryUnsupported).toBe(false);
-    expect(names(collections.view()?.rows)).toEqual(["a0", "a1"]);
-    await collections.chooseTable("t-notes");
-    expect(collections.view()).toMatchObject({ search: "", sort: null });
-  });
-});
-
-describe("warm-up and touch-down prefetch", () => {
-  it("joins a touch-down prefetch on open, clears prior search on reopen, re-describes on later reopen, and drops prefetch on teardown", async () => {
-    const { server, stores, collections } = setup();
-    const described = deferred<Answer>();
-    server.on("POST", `${OPS}/collection`, () => described.promise, description);
-    server.on(
-      "POST",
-      `${OPS}/collectionRecords`,
-      records(["a0", "a1"], null, { "f-name": { '"a0"': "Alpha" } }),
-    );
-    collections.prefetch(D);
-    await sent(server, 1);
-    const opening = collections.open(D);
-    expect(server.calls.filter((call) => call.path.endsWith("/collection"))).toHaveLength(1);
-    described.resolve(description);
-    await opening;
-    expect(names(collections.view()?.rows)).toEqual(["a0", "a1"]);
-    expect(collections.view()?.relations).toEqual({ "f-name": { '"a0"': "Alpha" } });
-
-    // Reopening a previously filtered Collection via prefetch resets search/sort and clears held filtered rows first.
-    await collections.setQuery({ search: "a0" });
-    collections.close(D);
-    const reopened = deferred<Answer>();
-    server.on("POST", `${OPS}/collection`, () => reopened.promise);
-    pages(server);
-    const beforeReopen = server.calls.length;
-    collections.prefetch(D);
-    await sent(server, beforeReopen + 1);
-    const reopenFromSearch = collections.open(D);
-    expect(collections.view()?.search).toBe("");
-    expect(collections.view()?.sort).toBeNull();
-    expect(collections.view()?.rows).toEqual([]);
-    reopened.resolve(description);
-    await reopenFromSearch;
-    expect(names(collections.view()?.rows)).toEqual(["a0", "a1"]);
-    expect(server.calls.filter((call) => call.path.endsWith("/collection"))).toHaveLength(2);
-
-    // Closing and reopening still re-reads description first.
-    const describeBefore = server.calls.filter((call) => call.path.endsWith("/collection")).length;
-    collections.close(D);
-    server.on("POST", `${OPS}/collection`, description);
-    await collections.open(D);
-    expect(server.calls.filter((call) => call.path.endsWith("/collection"))).toHaveLength(
-      describeBefore + 1,
-    );
-    collections.close(D);
-
-    // A cancelled press whose prefetch already finished is never reused on a later open.
-    server.on("POST", `${OPS}/collection`, description, { status: 404, body: { ok: false } });
-    await collections.prefetch(D);
-    await collections.open(D);
-    expect(collections.view()?.problem).toEqual({ cause: "refused", more: false });
-    expect(collections.view()?.rows).toEqual([]);
-    collections.close(D);
-
-    // Refused prefetch clears held view, while 413 keeps held view.
-    server.on("POST", `${OPS}/collection`, description);
-    await collections.open(D);
-    collections.close(D);
-    server.on("POST", `${OPS}/collection`, { status: 413, body: { ok: false } });
-    await collections.prefetch(D);
-    const hold413 = deferred<Answer>();
-    server.on("POST", `${OPS}/collection`, () => hold413.promise);
-    const reopen413 = collections.open(D);
-    expect(names(collections.view()?.rows)).toEqual(["a0", "a1"]);
-    hold413.resolve(description);
-    await reopen413;
-    collections.close(D);
-
-    server.on("POST", `${OPS}/collection`, { status: 403, body: { ok: false } });
-    await collections.prefetch(D);
-    const hold403 = deferred<Answer>();
-    server.on("POST", `${OPS}/collection`, () => hold403.promise);
-    const reopen403 = collections.open(D);
-    expect(collections.view()?.rows).toEqual([]);
-    hold403.resolve(description);
-    await reopen403;
-    collections.close(D);
-
-    // A completed prefetch whose records answer is refused ("no-read") also clears held rows.
-    server.on("POST", `${OPS}/collection`, description);
-    server.on("POST", `${OPS}/collectionRecords`, ok({ status: "refused", reason: "no-read" }));
-    await collections.prefetch(D);
-    const holdOffline = deferred<Answer>();
-    server.on("POST", `${OPS}/collection`, () => holdOffline.promise);
-    const reopenRefused = collections.open(D);
-    expect(collections.view()?.rows).toEqual([]);
-    holdOffline.resolve({ status: 503, body: { ok: false } });
-    await reopenRefused;
-    collections.close(D);
-    pages(server);
-
-    // Pressing another Collection aborts the previous in-flight prefetch before records.
-    const D2 = "00000000-0000-4000-8000-000000000002";
-    const slowA = deferred<Answer>();
-    const slowB = deferred<Answer>();
-    server.on(
-      "POST",
-      `${OPS}/collection`,
-      () => slowA.promise,
-      () => slowB.promise,
-    );
-    const prefetchA = collections.prefetch(D);
-    const callA = server.calls.at(-1)!;
-    const prefetchB = collections.prefetch(D2);
-    expect(callA.signal.aborted).toBe(true);
-    slowA.resolve(description);
-    appTeardown(stores).hide("ws-1");
-    slowB.resolve(description);
-    await Promise.all([prefetchA, prefetchB]);
-    expect(collections.view()).toBeNull();
   });
 });

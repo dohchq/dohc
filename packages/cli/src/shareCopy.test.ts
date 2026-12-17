@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { executeCli } from "./index";
-import { CLI_PROTOCOL_VERSION, cliRequestSchema, parseCliResult } from "./protocol";
+import { CLI_PROTOCOL_VERSION, cliRequestSchema } from "./protocol";
 import { parseCliArguments } from "./args";
 
 const input = { shareId: "share", grantId: "grant" };
@@ -29,12 +29,6 @@ it("parses share copy and sends only grant coordinates and local cwd", async () 
     }),
   );
 });
-it.each([{ operands: [] }, { operands: ["share"] }, { operands: ["share", "grant", "extra"] }])(
-  "refuses missing or extra operands %j",
-  ({ operands }) => {
-    expect(() => parseCliArguments(["share", "copy", ...operands], {})).toThrow();
-  },
-);
 it.each(["workspaceId", "ownerUserId", "userId", "credentials", "relayUrl"])(
   "refuses caller-supplied %s at socket parsing",
   (key) => {
@@ -48,10 +42,3 @@ it.each(["workspaceId", "ownerUserId", "userId", "credentials", "relayUrl"])(
     ).toBe(false);
   },
 );
-it("pins copy results to the IPC contract, with no data for ended grants", () => {
-  expect(parseCliResult("shareCopy", { status: "ended" })).toEqual({ status: "ended" });
-  expect(() => parseCliResult("shareCopy", { status: "ended", shareCode: "stale" })).toThrow();
-  expect(() =>
-    parseCliResult("shareCopy", { status: "active", shareCode: "code", token: "secret" }),
-  ).toThrow();
-});

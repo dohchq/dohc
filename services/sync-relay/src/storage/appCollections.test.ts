@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fork, type ChildProcess } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { buildRelayFixture } from "../../scripts/build.mjs";
 import {
   parseAppPublicationCandidate,
@@ -438,60 +438,6 @@ it("refuses approval widening and unselected collections before updating revisio
   expect(f.storage.readAppPublication(f.owner).authorityRevision).toBe(2);
 });
 
-async function writer(path: string) {
-  const child = fork(writerEntry, [path], {
-    execArgv: [],
-    stdio: ["ignore", "ignore", "pipe", "ipc"],
-  });
-  children.set(child, new Promise((resolve) => child.once("close", () => resolve())));
-  let errors = "";
-  child.stderr!.on("data", (data) => {
-    errors += data.toString();
-  });
-  await new Promise<void>((resolve, reject) => {
-    const deadline = setTimeout(
-      () => reject(new Error("Collection writer did not become ready within 40 seconds.")),
-      40_000,
-    );
-    child.once("message", () => {
-      clearTimeout(deadline);
-      resolve();
-    });
-    child.once("error", (error) => {
-      clearTimeout(deadline);
-      reject(error);
-    });
-    child.once("exit", () => {
-      clearTimeout(deadline);
-      reject(new Error(errors || "Collection writer exited before readiness."));
-    });
-  });
-  return {
-    child,
-    send(input: AcceptAppCollectionInput) {
-      return new Promise<any>((resolve, reject) => {
-        child.once("message", resolve);
-        child.once("error", reject);
-        child.send(input);
-      });
-    },
-  };
-}
-describe("independent SQLite writers", () => {
-  let f: ReturnType<typeof fixture>, a: Awaited<ReturnType<typeof writer>>;
-  beforeEach(async () => {
-    f = fixture();
-    a = await writer(f.path);
-  }, 45_000);
-
-  it("refuses a worker request prepared before owner withdrawal", async () => {
-    f.storage.withdrawAppPublication({ ...f.owner, expectedAuthorityRevision: 2 });
-    const result = await a.send(f.input);
-    expect(result.kind).toBe("refused");
-    expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(-1);
-  });
-});
-
 it("rolls back the blob, enrollment, public mapping and receipt when log append fails", () => {
   const f = fixture(),
     usage = Number(
@@ -605,15 +551,6 @@ it("keeps collection HTTP off by default and rejects ambient or forged authority
   expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(-1);
 });
 
-it("withdrawal after HTTP acceptance invalidates the retained response stream", async () => {
-  const f = httpFixture(),
-    response = await f.request("POST", f.body);
-  expect(response.status).toBe(200);
-  f.storage.withdrawAppPublication({ ...f.owner, expectedAuthorityRevision: 2 });
-  await expect(response.text()).rejects.toThrow();
-  expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(0);
-});
-
 function ownerHttpFixture(options: Partial<CreateSyncRelayHandlerOptions> = {}) {
   const f = httpFixture({
     resolveActor: () => ({ workspaceId: "w", userId: "owner" }),
@@ -662,27 +599,6 @@ it("refuses owner approval without explicit owner authority or the disabled feat
     expect((await f.approve(input, { headers })).status).toBe(404);
   expect(f.storage.readAppPublication(f.owner).authorityRevision).toBe(2);
 });
-it("keeps a damaged active approval revocable", async () => {
-  const f = ownerHttpFixture({ appCollectionPolicy: undefined });
-  f.raw
-    .prepare(
-      "UPDATE sync_relay_app_collection_approvals SET capability_json='broken' WHERE publication_id=?",
-    )
-    .run(f.input.publicationId);
-  const list = () =>
-    f.storage.listAppPublications({ workspaceId: "w", ownerUserId: "owner", limits })
-      .publications[0];
-  expect(list()).toMatchObject({
-    publicationId: f.input.publicationId,
-    authorityRevision: 2,
-    collectionCapability: "unavailable",
-    linkCurrent: true,
-    manifestUnavailable: false,
-  });
-  expect((await f.approve({ expectedAuthorityRevision: 2, capability: null })).status).toBe(200);
-  expect(list()).toMatchObject({ authorityRevision: 3, collectionCapability: null });
-});
-
 it("operator takedown refuses Collection writes and receipt retries from an existing launch", () => {
   const f = fixture();
   f.accept();

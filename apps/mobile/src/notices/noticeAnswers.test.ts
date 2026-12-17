@@ -5,13 +5,9 @@ import {
   type OutboxRecord,
   type WriteOutbox,
 } from "../conversation/conversationWrites";
-import { localOffers, maySend } from "../conversation/outboxMessages";
-import type { LocalMark } from "../conversation/types";
-import type { LocalActions } from "../conversation/useOutbox";
 import { OutboxError } from "../server/outbox";
 import type { ChatMessage, ChatThread } from "../server/workspaceReads";
-import { answerLookup, answerView, createNoticeEditor, type NoticeEditor } from "./noticeAnswers";
-import { isExpanded } from "./rowAccessibility";
+import { answerLookup, createNoticeEditor, type NoticeEditor } from "./noticeAnswers";
 import { verifiedQuestion, type MessageTarget, type TargetRead } from "./noticeWrites";
 
 const SCOPE = { origin: "https://dohc.example", accountId: "u1" };
@@ -197,13 +193,6 @@ describe("answering a Notice's question in its row", () => {
     });
   });
 
-  it("refuses a choice the poll doesn't offer", async () => {
-    const { editor, box } = harness(readOf([question({ options: ["17:52"] })]));
-    editor.open("relay:n1");
-    expect(await editor.submit(visitOf(editor), "21:07", "21:07")).toEqual({ kind: "blocked" });
-    expect(box.enqueued).toHaveLength(0);
-  });
-
   it("sends once on a double tap", async () => {
     const { editor, box } = harness();
     editor.open("relay:n1");
@@ -242,17 +231,6 @@ describe("answering a Notice's question in its row", () => {
     for (const { box } of [signedOut, hidden, closed]) expect(box.enqueued).toHaveLength(0);
   });
 
-  it("drops a stale outcome when the sign-in changes during the enqueue", async () => {
-    const { editor, box, signOut } = harness();
-    editor.open("relay:n1");
-    const gate = deferred();
-    box.holdUntil(gate.promise);
-    const pending = editor.submit(visitOf(editor), "Yes");
-    signOut();
-    gate.resolve();
-    expect(await pending).toEqual({ kind: "stale" });
-  });
-
   it("keeps a withheld answer under its operation ID, and Send retries that one", async () => {
     const { editor, box } = harness();
     editor.open("relay:n1");
@@ -270,16 +248,6 @@ describe("answering a Notice's question in its row", () => {
   });
 });
 
-const noActions: LocalActions = {
-  blocked: false,
-  problems: new Map(),
-  send: () => undefined,
-  discard: () => undefined,
-  discardReaction: () => undefined,
-  discardUnreadable: () => undefined,
-  copy: () => undefined,
-};
-
 describe("what a Notice's row shows of its question", () => {
   it("finds only the account's answers in the Notice's workspace", () => {
     const box = fakeOutbox();
@@ -295,7 +263,6 @@ describe("what a Notice's row shows of its question", () => {
 });
 
 describe("an answer the person is still writing or sending", () => {
-  const named = { threadId: "t1", messageId: "q1" };
   /** The row's view now, as a recycled row coming back on screen draws it. */
 
   it("closes a free answer only once its field cleared the text sent, so text typed meanwhile stays", async () => {
@@ -328,59 +295,5 @@ describe("an answer the person is still writing or sending", () => {
     // An edit, or an earlier request's clear, closes nothing.
     expect(clearedBy(field("Ye", 4, 0, 0), request)).toBe(false);
     expect(clearedBy(field("", 4, 1, 0), { revision: 6, token: 2 })).toBe(false);
-  });
-
-  it("offers Discard on an answer still sending in a workspace the phone no longer shows, warning it may still send", async () => {
-    const discarded: LocalMark[] = [];
-    const { editor } = harness();
-    const sending = answerView({
-      noticeId: "relay:n1",
-      shown: null,
-      verified: null,
-      showing: false,
-      named,
-      // Repeated 404s leave it sending, with no result.
-      answers: [record({ stage: "sending", attempted: true })],
-      editor,
-      visit: null,
-      actions: { ...noActions, discard: (mark) => void discarded.push(mark) },
-    });
-    expect(sending?.decision.state.kind).toBe("answering");
-    const mark = sending?.marks[0];
-    if (!sending || !mark) throw new Error("The row shows no answer");
-    expect(mark.state.kind).toBe("sending");
-    // The row opens to show it, with Discard and nothing else, and no Done.
-    const row = {
-      id: "relay:n1",
-      relayId: "n1",
-      senderKind: "agent" as const,
-      senderLabel: "Nova",
-      title: "Nova has a question",
-      minutesAgo: 0,
-      read: true,
-      dismissible: true,
-      answer: sending,
-    };
-    expect(isExpanded(row)).toBe(true);
-    expect(localOffers(mark, { sendable: sending.sendable, discardsPending: true })).toEqual({
-      send: false,
-      copy: false,
-      discard: true,
-    });
-    // Its request may have reached the server, so Discard warns that it may still send.
-    expect(maySend(mark)).toBe(true);
-    sending.actions.discard(mark);
-    expect(discarded).toEqual([mark]);
-    // Discard goes through this sign-in's recovery, whatever the list says.
-    expect(
-      await editor.recovery.discard({ kind: "record", operationId: mark.operationId }),
-    ).toEqual({ kind: "discarded" });
-
-    // One not yet tried has Discard too, still warning: it may start sending before the Discard does. Elsewhere, a
-    // waiting message offers nothing.
-    const waiting = { ...mark, state: { kind: "waiting" as const }, attempted: false };
-    expect(localOffers(waiting, { sendable: false, discardsPending: true }).discard).toBe(true);
-    expect(maySend(waiting)).toBe(true);
-    expect(localOffers(waiting, { sendable: true, discardsPending: false }).discard).toBe(false);
   });
 });

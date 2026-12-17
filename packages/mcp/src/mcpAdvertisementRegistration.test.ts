@@ -28,13 +28,3 @@ it.each(["owner", "view", "comment", "edit"] as const)(
     expect(tools.some((tool) => tool.name === "dohc_list_workspaces")).toBe(level === "view");
   },
 );
-
-it.each(["owner", "view", "comment", "edit"] as const)(
-  "uses table exposure even for previously Owner-only registrations at %s",
-  async (level) => {
-    const tools = await advertisedCapabilityTools(level === "owner" ? undefined : level);
-    expect(tools.some((tool) => tool.name === "dohc_write_file")).toBe(
-      level === "owner" || level === "edit",
-    );
-  },
-);

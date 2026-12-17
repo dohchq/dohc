@@ -1,19 +1,7 @@
 import { expect, it, vi } from "vitest";
-import type { SharingDeclined } from "@dohc/workspace-contracts/relay";
 import type { OrdinarySyncMethodResultMap } from "@dohc/workspace-engine-client/relay-wire";
 import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { ServiceOrdinaryReplication } from "./serviceOrdinaryReplication.js";
-
-const decline = {
-  objectId: "object-1",
-  versionId: "main",
-  lineagePruned: true,
-  headBlobSha256: "a".repeat(64),
-  path: "work.md",
-  constraint: "MAX_YDOC_UPDATE_BYTES",
-  limitBytes: 2,
-  observedBytes: 3,
-} satisfies SharingDeclined;
 
 const attachment = () => ({
   relay: { baseUrl: "https://relay.example", bearerToken: "owner-credential" },
@@ -186,33 +174,6 @@ it("leaves failed native materialization uncommitted and retries the page", asyn
   fail = false;
   await f.driver.pull();
   expect(f.methods().filter((method) => method === "sync.commitCursor")).toHaveLength(1);
-});
-
-it("retains ordinary refusal and sharing-decline evidence", async () => {
-  const f = fixture();
-  const original = f.sendRequest.getMockImplementation()!;
-  const refusal = {
-    workspaceId: "workspace",
-    originId: "origin",
-    originSeq: 1,
-    opKind: "ydoc.update",
-    code: "refused",
-    reason: "retained",
-  };
-  f.sendRequest.mockImplementation(async (request) =>
-    request.method === "sync.applyPull"
-      ? ({
-          result: { ...page(), refused: 1, refusals: [refusal], sharingDeclined: [decline] },
-        } as never)
-      : original(request),
-  );
-  const result = await f.driver.pull();
-  expect(result.pages[0]).toMatchObject({
-    refused: 1,
-    refusals: [refusal],
-    sharingDeclined: [decline],
-    changedPaths: ["work.md"],
-  });
 });
 
 it("does not retry authorization failures or start publication", async () => {

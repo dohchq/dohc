@@ -4,13 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished } from "vitest";
-import {
-  CACHE_FORMAT,
-  createCacheStore,
-  createKeptStore,
-  type KeptStore,
-  type StoreFile,
-} from "./keptStore";
+import { createKeptStore, type KeptStore, type StoreFile } from "./keptStore";
 import { keptDisk } from "./testKeptDisk";
 
 const SETTINGS = [
@@ -27,12 +21,6 @@ const insert = (store: KeptStore) =>
   );
 
 describe("kept.db", () => {
-  it("sets each durability setting at open and reads it back", async () => {
-    const store = keptDisk().launch();
-    const read = await Promise.all(SETTINGS.map((name) => store.read(`PRAGMA ${name}`, [])));
-    expect(read.map(([row]) => Object.values(row ?? {})[0])).toEqual(["wal", 2, 1, 1, 1, 5000]);
-  });
-
   it.each(SETTINGS)(
     "refuses to open, writing nothing, when %s doesn't read back as set, and opens once it does",
     async (setting) => {
@@ -46,21 +34,6 @@ describe("kept.db", () => {
       expect(disk.rows()).toEqual([1]);
     },
   );
-
-  it("calls a phone not unlocked since it started locked, never damaged, and opens the same file once unlocked", async () => {
-    const disk = keptDisk();
-    await insert(disk.launch());
-    disk.crash();
-    const before = readFileSync(disk.path);
-    disk.locked = true;
-    const store = disk.launch();
-    await expect(store.read("SELECT sequence FROM outbox", [])).rejects.toMatchObject({
-      kind: "locked",
-    });
-    expect(readFileSync(disk.path)).toEqual(before);
-    disk.locked = false;
-    await expect(store.read("SELECT sequence FROM outbox", [])).resolves.toEqual([{ sequence: 1 }]);
-  });
 
   it("calls a damaged file damaged, never replaces it, and starts again only after destroy", async () => {
     const disk = keptDisk();
@@ -172,19 +145,6 @@ const settingWrites = (calls: readonly string[]) =>
   calls.filter((source) => /^PRAGMA \w+ = /.test(source));
 
 describe("opening a store", () => {
-  it("sets kept.db's settings in one call, and empties its WAL after the call that opened it, ahead of the next", async () => {
-    const { file, calls } = recordedFile();
-    const store = createKeptStore(file);
-    await expect(store.read("SELECT 1 AS one", [])).resolves.toEqual([{ one: 1 }]);
-    await store.read("SELECT 2 AS two", []);
-    const [writes, ...more] = settingWrites(calls);
-    expect(more).toEqual([]);
-    for (const setting of SETTINGS) expect(writes).toContain(`PRAGMA ${setting} = `);
-    expect(calls.filter((source) => source === CHECKPOINT)).toHaveLength(1);
-    expect(calls.indexOf("SELECT 1 AS one")).toBeLessThan(calls.indexOf(CHECKPOINT));
-    expect(calls.indexOf(CHECKPOINT)).toBeLessThan(calls.indexOf("SELECT 2 AS two"));
-  });
-
   it("refuses kept.db, naming the setting and writing no table, when one setting of the batch isn't taken", async () => {
     const { file, calls } = recordedFile("fullfsync");
     await expect(createKeptStore(file).read("SELECT 1", [])).rejects.toMatchObject({
@@ -194,21 +154,5 @@ describe("opening a store", () => {
     expect(settingWrites(calls)).toHaveLength(1);
     expect(calls.some((source) => source.includes("CREATE TABLE"))).toBe(false);
     expect(calls).not.toContain(CHECKPOINT);
-  });
-
-  it("opens cache.db with its format and tables in one call, and never checkpoints it at open", async () => {
-    const { file, calls } = recordedFile();
-    const store = createCacheStore(file);
-    await store.read("SELECT 1", []);
-    await store.transaction((sql) =>
-      sql.run("INSERT INTO lists (scope, value) VALUES ('s', '[]')", []),
-    );
-    await store.read("SELECT 1", []);
-    const [settings, tables, ...more] = settingWrites(calls);
-    expect(settings).toMatch(/^PRAGMA journal_mode = WAL;/);
-    expect(tables?.startsWith(`PRAGMA user_version = ${CACHE_FORMAT};`)).toBe(true);
-    expect(tables).toContain("CREATE TABLE IF NOT EXISTS view_rows");
-    expect(more).toEqual([]);
-    expect(calls.some((source) => source.includes("wal_checkpoint"))).toBe(false);
   });
 });

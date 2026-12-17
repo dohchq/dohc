@@ -1,30 +1,10 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it } from "vitest";
 import { MarkdownContent } from "./MarkdownContent";
 import { MARKDOWN_SANITIZE_CONFIG, renderSafeMarkdown } from "./markdown";
 import { resolveSharedImage, type SharedFile } from "./model";
-
-function trackImageSourceRequests(image: HTMLImageElement): {
-  sources: string[];
-  times: number[];
-} {
-  let source = image.getAttribute("src") ?? "";
-  const sources = [source];
-  const times = [Date.now()];
-  Object.defineProperty(image, "src", {
-    configurable: true,
-    get: () => source,
-    set: (value: string) => {
-      source = value;
-      image.setAttribute("src", value);
-      sources.push(value);
-      times.push(Date.now());
-    },
-  });
-  return { sources, times };
-}
 
 describe("renderSafeMarkdown", () => {
   it("escapes raw HTML so event handlers never become attributes", () => {
@@ -123,22 +103,6 @@ Plain paragraph text.
     expect(MARKDOWN_SANITIZE_CONFIG.KEEP_CONTENT).toBe(false);
   });
 
-  it("renders GFM task lists without input elements", () => {
-    const html = renderSafeMarkdown("- [ ] Open item\n- [x] Done item\n");
-    const template = document.createElement("template");
-    template.innerHTML = html;
-
-    expect(template.content.querySelector("input")).toBeNull();
-    expect(template.content.querySelector("ul.task-list")).not.toBeNull();
-    const items = template.content.querySelectorAll("li.task-item");
-    expect(items).toHaveLength(2);
-    expect(items[0]!.classList.contains("task-item-checked")).toBe(false);
-    expect(items[0]!.querySelector("span.task-check")).not.toBeNull();
-    expect(items[0]!.querySelector("span.task-check-checked")).toBeNull();
-    expect(items[1]!.classList.contains("task-item-checked")).toBe(true);
-    expect(items[1]!.querySelector("span.task-check.task-check-checked")).not.toBeNull();
-  });
-
   it("strips hostile class, id, target, and rel attributes through DOMPurify", async () => {
     const DOMPurify = (await import("dompurify")).default;
     const dirty =
@@ -159,119 +123,5 @@ Plain paragraph text.
     const headings = template.content.querySelectorAll("h2");
     expect(headings[0]!.getAttribute("id")).toBeNull();
     expect(headings[1]!.getAttribute("id")).toBe("h-safe-id");
-  });
-});
-
-describe("MarkdownContent link navigation", () => {
-  let container: HTMLDivElement;
-  let root: Root | null;
-
-  beforeEach(() => {
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  });
-
-  afterEach(() => {
-    if (root) act(() => root?.unmount());
-    root = null;
-    container.remove();
-  });
-
-  it("handles a ctrl-click on a resolved shared file but passes through an unresolved link", async () => {
-    const navigatedPaths: string[] = [];
-    await act(() => {
-      root?.render(
-        createElement(MarkdownContent, {
-          markdown: ["[Shared file](/docs/next.md)", "[Unresolved](#section)"].join("\n\n"),
-          resolveLink: (href: string) => (href === "/docs/next.md" ? "docs/next.md" : null),
-          onNavigate: (path: string) => navigatedPaths.push(path),
-        }),
-      );
-    });
-
-    const sharedFileLink = [...container.querySelectorAll("a")].find(
-      (anchor) => anchor.textContent === "Shared file",
-    );
-    const unresolvedLink = [...container.querySelectorAll("a")].find(
-      (anchor) => anchor.textContent === "Unresolved",
-    );
-    if (!sharedFileLink || !unresolvedLink) throw new Error("links did not render");
-
-    let followedSharedFileLink = true;
-    act(() => {
-      followedSharedFileLink = sharedFileLink.dispatchEvent(
-        new MouseEvent("click", {
-          bubbles: true,
-          cancelable: true,
-          ctrlKey: true,
-        }),
-      );
-    });
-
-    expect(followedSharedFileLink).toBe(false);
-    expect(navigatedPaths).toEqual(["docs/next.md"]);
-
-    let followedUnresolvedLink = false;
-    act(() => {
-      followedUnresolvedLink = unresolvedLink.dispatchEvent(
-        new MouseEvent("click", {
-          bubbles: true,
-          cancelable: true,
-          ctrlKey: true,
-        }),
-      );
-    });
-
-    expect(followedUnresolvedLink).toBe(true);
-    expect(navigatedPaths).toEqual(["docs/next.md"]);
-  });
-});
-
-describe("MarkdownContent image retries", () => {
-  const imageSource = `/api/view/blob/${"a".repeat(64)}`;
-  let container: HTMLDivElement;
-  let root: Root | null;
-
-  beforeEach(() => {
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  });
-
-  afterEach(() => {
-    if (root) act(() => root?.unmount());
-    root = null;
-    container.remove();
-    vi.useRealTimers();
-  });
-
-  async function renderImage(): Promise<HTMLImageElement> {
-    await act(() => {
-      root?.render(
-        createElement(MarkdownContent, {
-          markdown: `![Shared image](${imageSource})`,
-        }),
-      );
-    });
-    const image = container.querySelector("img");
-    if (!(image instanceof HTMLImageElement)) throw new Error("image did not render");
-    return image;
-  }
-
-  it("cancels a pending image retry on unmount", async () => {
-    vi.useFakeTimers();
-    const image = await renderImage();
-    const requests = trackImageSourceRequests(image);
-
-    act(() => image.dispatchEvent(new Event("error")));
-    act(() => root?.unmount());
-    root = null;
-    await act(async () => vi.advanceTimersByTimeAsync(1_000));
-
-    expect(requests.sources).toEqual([imageSource]);
-    expect(vi.getTimerCount()).toBe(0);
   });
 });

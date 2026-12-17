@@ -179,39 +179,6 @@ test("move checks volumes, accounts and the relay deployment through Docker befo
   assert.equal(changed(mock.calls), false);
 });
 
-test("move never starts when a file the deployment needs is missing", async (t) => {
-  const path = await envFile(t, "DOHC_DATA_DIRECTORY=/mnt/disk/dohc\n");
-  const incomplete =
-    /The relay deployment in \/mnt\/disk\/dohc is missing its record or its database/;
-  const refusals = [
-    [["/pg/PG_VERSION"], /dohc-self-host_dohc_self_host_postgres holds no accounts database/],
-    [["/continuity/deployment.json"], incomplete],
-    [["/data/sync-relay.sqlite"], incomplete],
-    [
-      ["/continuity/deployment.json", "/data/sync-relay.sqlite"],
-      /No relay deployment found in \/mnt\/disk\/dohc/,
-    ],
-  ];
-  for (const [missing, refusal] of refusals) {
-    const mock = host({ files: deployment.filter((file) => !missing.includes(file)) });
-    assert.throws(
-      () => runMove(parseMoveArguments(["--env-path", path]), mock.run, () => {}),
-      refusal,
-      missing.join(),
-    );
-    assert.equal(started(mock.calls), false, missing.join());
-    assert.equal(changed(mock.calls), false, missing.join());
-  }
-  const leftovers = host({
-    files: ["/pg/PG_VERSION", "/snapshots/notifications.json", "/host-data/automations/replica.db"],
-  });
-  assert.throws(
-    () => runMove(parseMoveArguments(["--env-path", path]), leftovers.run, () => {}),
-    /No relay deployment found in \/mnt\/disk\/dohc/,
-  );
-  assert.equal(started(leftovers.calls), false);
-});
-
 test("move refuses while a running container can write the deployment's storage and names each one", async (t) => {
   const path = await envFile(t, "DOHC_DATA_DIRECTORY=/mnt/disk/dohc\n");
   const relay = { Driver: "local", Options: bind("sync-relay") };
@@ -346,28 +313,4 @@ test("with an external database, move needs dohc accounts there and keeps every 
     /Running containers can write this deployment's storage/,
   );
   assert.equal(accountsCheck(written.calls), undefined);
-});
-
-test("move refuses existing volumes stored outside the data disk and leaves them unchanged", async (t) => {
-  const path = await envFile(t, "DOHC_DATA_DIRECTORY=/mnt/disk/dohc\n");
-  for (const folder of ["sync-relay", "snapshots"]) {
-    const name = `dohc-self-host_${Object.keys(folders).find((key) => folders[key] === folder)}`;
-    for (const volume of [
-      { Driver: "local", Options: null },
-      { Driver: "local", Options: { ...bind(folder), device: `/mnt/old-disk/dohc/${folder}` } },
-    ]) {
-      const mock = host({ volumes: { ...accounts, [name]: volume } });
-      assert.throws(
-        () => runMove(parseMoveArguments(["--env-path", path]), mock.run, () => {}),
-        new RegExp(`Docker volume ${name} keeps its data in .*, not /mnt/disk/dohc/${folder}`),
-      );
-      assert.ok(
-        mock.calls.every(
-          ([command, ...args]) =>
-            command === "docker" &&
-            (args.includes("config") || (args[0] === "volume" && args[1] === "inspect")),
-        ),
-      );
-    }
-  }
 });

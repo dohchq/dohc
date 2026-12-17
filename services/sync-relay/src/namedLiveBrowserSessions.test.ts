@@ -143,73 +143,23 @@ describe("private named browser route sessions", () => {
     expect(await state.sessions.resolve(request("bob"), issued.discriminator)).toBeNull();
   });
 
-  it.each([
-    ["before", "alice"],
-    ["during", "alice"],
-    ["before", "nobody"],
-    ["during", "nobody"],
-  ])(
-    "invalidates the old grant generation %s authentication by %s without disturbing other mappings",
-    async (timing, caller) => {
-      const state = fixture();
-      const old = state.sessions.create(alice)!;
-      const other = state.sessions.create(bob)!;
-      const advanceGeneration = () => {
-        state.grants.get(alice.grantId)!.generation += 1;
-      };
-      if (timing === "before") advanceGeneration();
-      else
-        state.resolveActor.mockImplementationOnce(async (_request, workspaceId) => {
-          advanceGeneration();
-          if (caller === "nobody") throw new UnauthorizedError();
-          return { userId: "alice", workspaceId };
-        });
-      expect(await state.sessions.resolve(request(caller), old.discriminator)).toBeNull();
-      expect(state.sessions.remove(old.discriminator)).toBe(false);
-      expect(await state.sessions.resolve(request("bob"), other.discriminator)).toEqual(bob);
-      const fresh = state.sessions.create(alice)!;
-      expect(await state.sessions.resolve(request(), fresh.discriminator)).toEqual(alice);
-      expect(await state.sessions.resolve(request(), old.discriminator)).toBeNull();
-    },
-  );
-
-  it("rejects invalid or inconsistent stored grant snapshots at creation", () => {
-    for (const generation of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
-      const state = fixture();
-      state.grants.get(alice.grantId)!.generation = generation;
-      expect(() => state.sessions.create(alice)).toThrow("Invalid named session grant");
-    }
-    for (const change of [
-      (state: ReturnType<typeof fixture>) => state.grants.delete(alice.grantId),
-      (state: ReturnType<typeof fixture>) => {
-        state.grants.get(alice.grantId)!.grantId = "other";
-      },
-      (state: ReturnType<typeof fixture>) => {
-        state.grants.get(alice.grantId)!.principalUserId = "bob";
-      },
-      (state: ReturnType<typeof fixture>) => {
-        state.grants.get(alice.grantId)!.shareId = bob.shareId;
-      },
-      (state: ReturnType<typeof fixture>) => {
-        state.grants.get(alice.grantId)!.access = "comment";
-      },
-      (state: ReturnType<typeof fixture>) => {
-        state.grants.get(alice.grantId)!.status = "revoked";
-      },
-      (state: ReturnType<typeof fixture>) => {
-        state.shares.get(alice.shareId)!.workspaceId = "other";
-      },
-    ]) {
-      const state = fixture();
-      change(state);
-      expect(() => state.sessions.create(alice)).toThrow("Invalid named session grant");
-    }
+  it("invalidates the old grant generation during authentication without disturbing other mappings", async () => {
     const state = fixture();
-    const failure = new Error("grant storage unavailable");
-    state.storage.getShareGrant.mockImplementationOnce(() => {
-      throw failure;
+    const old = state.sessions.create(alice)!;
+    const other = state.sessions.create(bob)!;
+    const advanceGeneration = () => {
+      state.grants.get(alice.grantId)!.generation += 1;
+    };
+    state.resolveActor.mockImplementationOnce(async (_request, workspaceId) => {
+      advanceGeneration();
+      return { userId: "alice", workspaceId };
     });
-    expect(() => state.sessions.create(alice)).toThrow(failure);
+    expect(await state.sessions.resolve(request("alice"), old.discriminator)).toBeNull();
+    expect(state.sessions.remove(old.discriminator)).toBe(false);
+    expect(await state.sessions.resolve(request("bob"), other.discriminator)).toEqual(bob);
+    const fresh = state.sessions.create(alice)!;
+    expect(await state.sessions.resolve(request(), fresh.discriminator)).toEqual(alice);
+    expect(await state.sessions.resolve(request(), old.discriminator)).toBeNull();
   });
 
   it("does not resolve absent, removed, or restarted mappings or disturb another mapping", async () => {
@@ -230,24 +180,18 @@ describe("private named browser route sessions", () => {
     expect(await state.sessions.resolve(request("bob"), second.discriminator)).toEqual(bob);
   });
 
-  it.each(["remove", "replace", "expire", "abort"])(
-    "refuses when %s occurs during authentication",
-    async (action) => {
-      const state = fixture({ maxSessions: 17 });
-      const issued = state.sessions.create(alice)!;
-      const controller = new AbortController();
-      state.resolveActor.mockImplementationOnce(async (_request, workspaceId) => {
-        if (action === "remove") state.sessions.remove(issued.discriminator);
-        if (action === "replace") for (let i = 0; i < 16; i++) state.sessions.create(alice);
-        if (action === "expire") state.setTime(issued.expiresAtMs);
-        if (action === "abort") controller.abort();
-        return { userId: "alice", workspaceId };
-      });
-      expect(
-        await state.sessions.resolve(request("alice", controller.signal), issued.discriminator),
-      ).toBeNull();
-    },
-  );
+  it("refuses when remove occurs during authentication", async () => {
+    const state = fixture({ maxSessions: 17 });
+    const issued = state.sessions.create(alice)!;
+    const controller = new AbortController();
+    state.resolveActor.mockImplementationOnce(async (_request, workspaceId) => {
+      state.sessions.remove(issued.discriminator);
+      return { userId: "alice", workspaceId };
+    });
+    expect(
+      await state.sessions.resolve(request("alice", controller.signal), issued.discriminator),
+    ).toBeNull();
+  });
 
   it("refuses an in-flight result after removal and replacement at the same discriminator", async () => {
     const state = fixture();

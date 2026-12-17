@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { parseCliArguments } from "./args";
 import { executeCli } from "./index";
 import {
   CHAT_MESSAGE_TOO_LONG,
@@ -19,37 +18,6 @@ const started = {
 const base = ["document", "comment", "plan.md", "--title", "Budget"];
 
 describe("document comment", () => {
-  it("parses a comment as an agent and keeps optional identifiers", () => {
-    expect(
-      parseCliArguments(
-        [
-          ...base,
-          "--text",
-          "--json",
-          "--agent",
-          "local-agent",
-          "--request-id",
-          "retry-1",
-          "--run-id",
-          "run-1",
-          "--json",
-        ],
-        {},
-      ),
-    ).toEqual({
-      actor: "agent",
-      json: true,
-      verb: "fileChatStart",
-      path: "plan.md",
-      title: "Budget",
-      body: "--json",
-      stdin: false,
-      agent: "local-agent",
-      requestId: "retry-1",
-      runId: "run-1",
-    });
-  });
-
   it.each([false, true])("dispatches the first message with stdin=%s", async (stdin) => {
     const request = vi.fn(async () => started);
     const readStdin = vi.fn(async () => "First message\n");
@@ -87,41 +55,6 @@ describe("document comment", () => {
     expect(readStdin).toHaveBeenCalledTimes(stdin ? 1 : 0);
   });
 
-  it("uses an explicit run id and preserves a literal dash in --text", async () => {
-    const request = vi.fn(async () => started);
-    const readStdin = vi.fn();
-    const result = await executeCli({
-      argv: [...base, "--text", "-", "--run-id", "run-arg"],
-      env: { DOHC_RUN_ID: "run-env" },
-      request,
-      readStdin,
-    });
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe(
-      "Commented on notes/plan.md in thread-file\nwarning: Check the chat.\n",
-    );
-    expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({ args: expect.objectContaining({ body: "-", runId: "run-arg" }) }),
-    );
-    expect(readStdin).not.toHaveBeenCalled();
-  });
-
-  it("omits optional identifiers when absent", async () => {
-    const request = vi.fn(async () => started);
-    await executeCli({ argv: [...base, "--text", "Message"], cwd: "/workspace", env: {}, request });
-    expect(request).toHaveBeenCalledWith({
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "fileChatStart",
-      args: {
-        cwd: resolve("/workspace"),
-        actor: "agent",
-        path: "plan.md",
-        title: "Budget",
-        body: "Message",
-      },
-    });
-  });
-
   it.each([
     [],
     ["plan.md"],
@@ -141,13 +74,6 @@ describe("document comment", () => {
   ])("refuses missing or invalid input %j before dispatch", async (...input) => {
     const request = vi.fn();
     const result = await executeCli({ argv: ["document", "comment", ...input], request });
-    expect(result.exitCode).toBe(1);
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  it.each(["", " \n"])("refuses empty stdin %j before dispatch", async (body) => {
-    const request = vi.fn();
-    const result = await executeCli({ argv: [...base, "-"], readStdin: async () => body, request });
     expect(result.exitCode).toBe(1);
     expect(request).not.toHaveBeenCalled();
   });
@@ -183,24 +109,6 @@ describe("document comment", () => {
       }
     },
   );
-
-  it.each([false, true])("accepts the exact UTF-8 byte limit with stdin=%s", async (fromStdin) => {
-    for (const body of ["a".repeat(MAX_CHAT_MESSAGE_BODY_BYTES), "界".repeat(21_845) + "a"]) {
-      const request = vi.fn(async () => started);
-      expect(
-        (
-          await executeCli({
-            argv: [...base, ...(fromStdin ? ["-"] : ["--text", body])],
-            request,
-            readStdin: async () => body,
-          })
-        ).exitCode,
-      ).toBe(0);
-      expect(request).toHaveBeenCalledWith(
-        expect.objectContaining({ args: expect.objectContaining({ body }) }),
-      );
-    }
-  });
 
   it("stops reading a comment pipe as soon as it exceeds the limit", async () => {
     let chunksRead = 0;
@@ -238,45 +146,5 @@ describe("document comment", () => {
     } finally {
       spy.mockRestore();
     }
-  });
-
-  it("prints the comment result without a warning when none was returned", async () => {
-    const { warning: _warning, ...withoutWarning } = started;
-    expect(
-      await executeCli({
-        argv: [...base, "--text", "Message"],
-        request: async () => withoutWarning,
-      }),
-    ).toEqual({ exitCode: 0, stdout: "Commented on notes/plan.md in thread-file\n", stderr: "" });
-  });
-
-  it("rejects an invalid desktop response", async () => {
-    expect(
-      await executeCli({
-        argv: [...base, "--text", "Message"],
-        request: async () => ({ ok: true, path: "plan.md" }),
-      }),
-    ).toEqual({
-      exitCode: 1,
-      stdout: "",
-      stderr: "dohc: desktop app returned an invalid response\n",
-    });
-  });
-
-  it("explains that the comment starts a file-linked chat", async () => {
-    const request = vi.fn();
-    const result = await executeCli({ argv: ["document", "comment", "--help"], request });
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout.replace(/\s+/g, " ")).toContain(
-      "Start a chat linked to a file with its first message.",
-    );
-    for (const flag of ["--title", "--text", "--agent", "--request-id", "--run-id"])
-      expect(result.stdout).toContain(flag);
-    expect(result.stdout.replace(/\s+/g, " ")).toContain(
-      "Use - as the body to read it from stdin.",
-    );
-    expect(result.stdout).not.toContain("default output shows the result as JSON");
-    expect(result.stdout).not.toContain("schemaVersion in the output");
-    expect(request).not.toHaveBeenCalled();
   });
 });

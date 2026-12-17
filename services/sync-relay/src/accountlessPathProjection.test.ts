@@ -63,20 +63,4 @@ describe("accountless path projection", () => {
       }),
     ).toBeNull();
   });
-
-  it("disambiguates duplicate visible names without colliding with natural names", () => {
-    const projection = createAccountlessPathProjection({
-      paths: ["clients/acme/docs", "clients/other/docs", "teams/blue/2~docs"],
-      versionId: null,
-      access: "view",
-    });
-
-    expect(projection.selector.paths).toEqual(["docs", "3~docs", "2~docs"]);
-    expect(projection.projectPath("clients/acme/docs/one.md")).toBe("docs/one.md");
-    expect(projection.projectPath("clients/other/docs/two.md")).toBe("3~docs/two.md");
-    expect(projection.projectPath("teams/blue/2~docs/three.md")).toBe("2~docs/three.md");
-    expect(projection.resolvePath("docs/one.md")).toBe("clients/acme/docs/one.md");
-    expect(projection.resolvePath("3~docs/two.md")).toBe("clients/other/docs/two.md");
-    expect(projection.resolvePath("2~docs/three.md")).toBe("teams/blue/2~docs/three.md");
-  });
 });

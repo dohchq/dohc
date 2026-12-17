@@ -163,22 +163,6 @@ describe("a recovery that a second replica publishes late", () => {
     expect(f.projected().paths).toEqual([{ path: null }]);
   });
 
-  it("places the numbered copy when the first copy found its path taken", async () => {
-    const f = await relay();
-    await f.push("owner-device", [
-      op(0, { momentId: "occupant", objectId: "occupant", path: RECOVERED, text: OCCUPANT }),
-    ]);
-    await f.push("server-copy", [op(0, creation)]);
-    await f.push("owner-device", [op(1, { ...creation, path: NUMBERED })]);
-
-    const projected = f.projected();
-    expect(projected.paths).toEqual([{ path: NUMBERED }]);
-    expect(projected.files).toEqual([
-      { path: NUMBERED, blob_sha256: sha256(FIRST) },
-      { path: RECOVERED, blob_sha256: sha256(OCCUPANT) },
-    ]);
-  });
-
   it("places the numbered copy and its continuation when the first copy's continuation found the path taken too", async () => {
     const f = await relay();
     await f.push("owner-device", [

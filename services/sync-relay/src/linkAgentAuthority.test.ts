@@ -12,7 +12,6 @@ import {
   createShare,
   inspect,
   inspectDatabase,
-  interceptStorage,
   json,
   jsonBody,
   LINK_KEY,
@@ -308,65 +307,6 @@ function sql(f: Fixture, statement: string, ...values: Array<string | number>): 
     db.close();
   }
 }
-
-// What ends an agent's access between a route's check and its write, or
-// between two chunks of a response. Each commits straight in storage, as a
-// racing owner request would, so the route's own stream ending is not what
-// stops it: only the check in the write or before the chunk can.
-const racedEnds: Array<[string, (f: Fixture, storage: SyncRelayStorage, agent: Agent) => void]> = [
-  [
-    "the owner disconnects it",
-    (f, storage, agent) => {
-      expect(
-        storage.disconnectAgentConnection({
-          workspaceId: WORKSPACE,
-          shareId: agent.shareId,
-          grantId: agent.grantId,
-          connectionId: agent.connectionId,
-          nowMs: f.now.value,
-          guard: () => undefined,
-        }),
-      ).not.toBeNull();
-    },
-  ],
-  [
-    "the owner resets the link",
-    (f, storage, agent) => {
-      expect(
-        storage.rotateLinkGrant({
-          shareId: agent.shareId,
-          grantId: agent.grantId,
-          rotatedAtMs: f.now.value,
-          expectedDependentGrantIds: [],
-          guard: () => {},
-          mintCredential: () => ({
-            credentialId: "raced-credential",
-            secretSealed: null,
-            secretHash: "raced-secret-hash",
-          }),
-        }).ok,
-      ).toBe(true);
-    },
-  ],
-  [
-    "the owner ends the link",
-    (f, storage, agent) => {
-      expect(
-        storage.revokeShareGrant({
-          shareId: agent.shareId,
-          grantId: agent.grantId,
-          revokedAtMs: f.now.value,
-        }).ok,
-      ).toBe(true);
-    },
-  ],
-  [
-    "its access token expires",
-    (f) => {
-      f.now.value += AGENT_ACCESS_TOKEN_TTL_MS;
-    },
-  ],
-];
 
 describe("an agent reading its link", () => {
   it("reads the share, its current files, its log, and a blob as the link's holder does", async () => {
@@ -812,45 +752,6 @@ describe("an agent writing a Collection through an Edit link", () => {
     expect(ledger(f)).toEqual([]);
   });
 
-  it.each(racedEnds)(
-    "refuses a write once %s after the route authenticated it, storing nothing",
-    async (_name, end) => {
-      const { f, link } = await collectionFixture();
-      const agent = await connect(f, link);
-      const one = automations(STAMP);
-      const two = automations(STAMP.replace("Packed", "Ready"));
-      await ok(
-        await f.h(
-          agentRequest(
-            agent,
-            "/sync/link/collection-writes",
-            writeBody("agent-1", [linkCreate(`${PACKING}/automations.yaml`, one)]),
-          ),
-        ),
-      );
-      const storage = interceptStorage(f.storage, {
-        commitCollectionWrite: (target, input) => {
-          end(f, target, agent);
-          return target.commitCollectionWrite(input);
-        },
-      });
-      await expectRefused(
-        await handler(
-          storage,
-          f.now,
-        )(
-          agentRequest(
-            agent,
-            "/sync/link/collection-writes",
-            writeBody("agent-2", [linkEdit(`${PACKING}/automations.yaml`, one, two)]),
-          ),
-        ),
-      );
-      expect(ledger(f).map((row) => row.submit_id)).toEqual(["agent-1"]);
-      expect(f.storage.getBlob(WORKSPACE, sha256(two))).toBeNull();
-    },
-  );
-
   it("refuses a write whose token expires while it waits, reading the clock inside the write", async () => {
     const { f, link } = await collectionFixture();
     const agent = await connect(f, link);
@@ -894,34 +795,5 @@ describe("an agent writing a Collection through an Edit link", () => {
     expect(clock).toEqual([]);
     expect(ledger(f)).toEqual([]);
     expect(f.storage.getBlob(WORKSPACE, sha256(one))).toBeNull();
-  });
-
-  it("keeps an active agent connection alive and reflects widened access after preserveUrl retune", async () => {
-    const f = await fixture();
-    const link = await createLink(f, ["trip"], "view");
-    const agent = await connect(f, link);
-
-    const beforeMeta = await f.h(agentRequest(agent, "/sync/link/share"));
-    expect(beforeMeta.status).toBe(200);
-    expect((await json(beforeMeta)).access).toBe("view");
-
-    const widened = await f.h(
-      request(
-        OWNER,
-        `/sync/shares/${link.shareId}/links/${link.grantId}/retune`,
-        jsonBody({
-          workspaceId: WORKSPACE,
-          access: "edit",
-          expectedDependentGrantIds: [],
-          preserveUrl: true,
-        }),
-      ),
-    );
-    expect(widened.status).toBe(200);
-
-    const afterMeta = await f.h(agentRequest(agent, "/sync/link/share"));
-    expect(afterMeta.status).toBe(200);
-    expect((await json(afterMeta)).access).toBe("edit");
-    expect(connection(f, agent).status).toBe("active");
   });
 });

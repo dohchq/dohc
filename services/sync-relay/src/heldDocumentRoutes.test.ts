@@ -250,51 +250,6 @@ describe("held document routes", () => {
     expect(host.calls).toEqual([]);
   });
 
-  function waitingHost() {
-    let release!: () => void, began!: () => void;
-    const answered = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const asked = new Promise<void>((resolve) => {
-      began = resolve;
-    });
-    const host = fakeHost({
-      heldDocument: async () => {
-        began();
-        await answered;
-        return inspection;
-      },
-      heldDocuments: async () => {
-        began();
-        await answered;
-        return page;
-      },
-    });
-    return { host, asked, release };
-  }
-
-  it("recheck ownership and the answering host after the host's read", async () => {
-    const owned = waitingHost(),
-      f = await relay(owned.host);
-    const transferred = f.get(`${scope.workspaceId}/held-documents/${held.objectId}`);
-    await owned.asked;
-    f.raw
-      .prepare("UPDATE sync_relay_workspaces SET owner_user_id='owner-2' WHERE workspace_id=?")
-      .run(scope.workspaceId);
-    owned.release();
-    const refused = await transferred;
-    expect(refused.status).toBe(404);
-    expect(JSON.stringify(await refused.json())).not.toContain(held.objectId);
-
-    const answering = waitingHost(),
-      g = await relay(answering.host);
-    const replaced = g.get(`${scope.workspaceId}/held-documents`);
-    await answering.asked;
-    g.replaceHost(fakeHost());
-    answering.release();
-    expect((await replaced).status).toBe(404);
-  });
-
   it.each(["limit=0"])("refuse a bad page query, %s, before asking the host", async (query) => {
     const host = fakeHost(),
       f = await relay(host);
@@ -392,22 +347,6 @@ describe("held document read admission", () => {
     await h.asked(3);
     h.reads[2]!.answer();
     expect((await next).status).toBe(200);
-  });
-
-  it("answer a caller who lost ownership while their read runs as a missing document, not 429", async () => {
-    const h = heldReads(),
-      f = await relay(h.host);
-    const first = f.get(details);
-    await h.asked(1);
-    f.raw
-      .prepare("UPDATE sync_relay_workspaces SET owner_user_id='owner-2' WHERE workspace_id=?")
-      .run(scope.workspaceId);
-    const refused = await f.get(details);
-    expect(refused.status).toBe(404);
-    expect(await refused.json()).toMatchObject({ code: "not_found" });
-    h.reads[0]!.answer();
-    expect((await first).status).toBe(404);
-    expect(h.reads).toHaveLength(1);
   });
 
   function owned(

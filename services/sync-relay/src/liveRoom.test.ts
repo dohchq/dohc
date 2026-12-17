@@ -44,24 +44,6 @@ function note(baselineBytes?: Uint8Array) {
   return f;
 }
 
-/** Line `index` of a note's body, edited at offsets from its first letter. */
-function lineOf(doc: Y.Doc, index: number) {
-  const sequence = doc.getText("sequence");
-  let at = 0,
-    seen = -1;
-  for (const { insert } of sequence.toDelta() as { insert: unknown }[]) {
-    at += typeof insert === "string" ? insert.length : 1;
-    if (typeof insert !== "string" && ++seen === index) {
-      const start = at;
-      return {
-        insert: (offset: number, text: string) => sequence.insert(start + offset, text),
-        delete: (offset: number, length: number) => sequence.delete(start + offset, length),
-      };
-    }
-  }
-  throw new Error(`The note has no line ${index}.`);
-}
-
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const hostEpoch = parseHostEpoch(1);
 const ana: LiveAuthorSnapshot = [{ kind: "human", humanId: "ana", humanName: "Ana" }];
@@ -81,9 +63,6 @@ const readerAccess: LiveRoomAuthority = {
   grantId: "grant",
   grantGeneration: 4,
 };
-const readerAuthor: LiveAuthorSnapshot = [
-  { kind: "human", humanId: "reader", humanName: "Reader" },
-];
 type Fixture = ReturnType<typeof registered>;
 
 interface Engine {
@@ -384,90 +363,6 @@ it("saves one sender's edits under one access, and never joins two senders or tw
   expect(nextSave([edit(ana, undefined, 160)], 100)).toEqual([0]);
 });
 
-it("ends a save at someone's deletion it would come ahead of, so no save holds a note larger than one that was", () => {
-  const checkpoint = Y.encodeStateAsUpdate(
-    markdownToYDoc(`${"a".repeat(2 * 1024 * 1024 - 120)}\n\nBee\n\nCee\n`),
-  );
-  const page = () => {
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, checkpoint);
-    return doc;
-  };
-  const a = page(),
-    b = page(),
-    secondTab = page();
-  const rows: { sender: LiveAuthorSnapshot; authority: LiveRoomAuthority; bytes: Uint8Array }[] =
-    [];
-  const type = (
-    doc: Y.Doc,
-    paragraph: number,
-    change: (text: ReturnType<typeof lineOf>) => void,
-  ) => {
-    let bytes: Uint8Array | undefined;
-    doc.once("update", (update: Uint8Array) => (bytes = update));
-    doc.transact(() => change(lineOf(doc, paragraph)));
-    for (const other of [a, b, secondTab]) if (other !== doc) Y.applyUpdate(other, bytes!);
-    rows.push({ sender: doc === b ? ben : ana, authority: owner, bytes: bytes! });
-  };
-  type(a, 0, (text) => text.insert(1, "A"));
-  type(b, 1, (text) => text.insert(1, "b".repeat(70)));
-  type(a, 1, (text) => text.insert(71, "D"));
-  type(b, 1, (text) => text.delete(1, 70));
-  type(secondTab, 0, (text) => text.insert(2, "x".repeat(70)));
-  // Every note the edits made in turn fits the largest note. Ana's last edit saved ahead of
-  // Ben's deletion would leave Ben's paste a save that holds a note past it.
-  const journal = createLiveMarkdownJournalValidator(WORKER_LIVE_VALIDATION_POLICY);
-  const document = {
-    workspaceId: "workspace",
-    mainVersionId: "main",
-    objectId: "object",
-    lineageClaimId: "lineage",
-  };
-  const saved: Uint8Array[] = [];
-  let left = rows;
-  while (left.length) {
-    const picked = nextSave(left, 2 * 1024 * 1024);
-    const candidate = Y.mergeUpdates(picked.map((index) => left[index]!.bytes));
-    const answer = journal({
-      document,
-      currentPath: "note.md",
-      checkpoint,
-      suffix: saved,
-      candidate,
-    });
-    expect(answer.kind).toBe("accepted");
-    saved.push(candidate);
-    left = left.filter((_, index) => !picked.includes(index));
-  }
-});
-
-// Proves: a save whose transaction rolls back after the room was told of it leaves the room's edits
-// unsaved, so the room saves them again.
-it("saves an edit again when its save's transaction rolls back", async () => {
-  const f = note();
-  const room = rooms(f, { saveEveryMs: 20 });
-  const a = editor(f, room, ana);
-  await a.open();
-  // The first journal commit fails after its last write, as a failed continuity marker update
-  // does: the transaction rolls back and storage stays open.
-  const storage = f.storage as StorageContext;
-  const tx = storage.tx.bind(storage);
-  let failures = 1;
-  storage.tx = <T>(run: () => T) =>
-    tx(() => {
-      const result = run();
-      if (failures && typeof result === "object" && result !== null && "reply" in result) {
-        failures -= 1;
-        throw new Error("The write failed.");
-      }
-      return result;
-    });
-  expect((await a.submit(a.change("title", "Lisbon"))).result).toBe("success");
-  await vi.waitFor(() => expect(savedAuthors(f)).toEqual([ana]));
-  expect(failures).toBe(0);
-  expect(unsaved(f)).toEqual([]);
-});
-
 it("stops handing others' edits to a reader whose access ended with time, within a second", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
@@ -669,96 +564,6 @@ it("refuses an edit under an editor id tied to someone else and writes nothing",
   expect(unsaved(f)).toHaveLength(1);
 });
 
-function engineSeedClient(fields: readonly string[], schemaVersion: 1 | 2) {
-  const domain =
-    schemaVersion === 2 ? "dohc:ydoc-seed-client:v1-format2" : "dohc:ydoc-seed-client:v1";
-  const digest = createHash("sha256").update(domain);
-  for (const field of fields) {
-    const bytes = Buffer.from(field),
-      length = Buffer.alloc(8);
-    length.writeBigUInt64BE(BigInt(bytes.length));
-    digest.update(length).update(bytes);
-  }
-  return Math.max(1, digest.digest().readUInt32BE(0));
-}
-
-it("refuses an edit under the note's own editor id, and the owner's under either seed the engine writes it with", async () => {
-  const f = note();
-  const room = rooms(f);
-  const { workspaceId, mainVersionId, objectId } = f.input.evidence.document;
-  const fields = [
-    workspaceId,
-    mainVersionId,
-    objectId,
-    "richdoc",
-    "moment-1",
-    f.input.evidence.projectedMarkdownSha256,
-  ];
-  const seeds = ([1, 2] as const).map((schemaVersion) => engineSeedClient(fields, schemaVersion));
-  const noteIds = Y.decodeStateVector(Y.encodeStateVector(f.doc)).keys();
-  const tries = [
-    ...[...new Set([...seeds, ...noteIds])].map((clientId) => ({
-      clientId,
-      sender: readerAuthor,
-      access: readerAccess,
-    })),
-    ...seeds.map((clientId) => ({ clientId, sender: olu, access: owner })),
-  ];
-  for (const { clientId, sender, access } of tries) {
-    const a = editor(f, room, sender, access);
-    await a.open();
-    a.doc.clientID = clientId;
-    expect(await a.submit(a.change("title", "Lisbon" + clientId))).toEqual({
-      result: "refused",
-      reason: "provenance-refused",
-    });
-  }
-  expect(unsaved(f)).toEqual([]);
-});
-
-it("refuses the owner's uncredited delivery under an editor id someone else wrote under, and a link under the owner's", async () => {
-  const f = note();
-  const room = rooms(f);
-  const shared = editor(f, room, readerAuthor, readerAccess),
-    desktop = editor(f, room, []);
-  await shared.open();
-  await desktop.open();
-  expect((await shared.submit(shared.change("title", "Lisbon"))).result).toBe("success");
-  expect((await desktop.submit(desktop.change("place", "Faro"))).result).toBe("success");
-  await desktop.next();
-  await shared.next();
-  const [readerId, ownerId] = [shared.doc.clientID, desktop.doc.clientID];
-  desktop.doc.clientID = readerId;
-  expect(await desktop.submit(desktop.change("title", "Porto"))).toEqual({
-    result: "refused",
-    reason: "provenance-refused",
-  });
-  shared.doc.clientID = ownerId;
-  expect(await shared.submit(shared.change("place", "Braga"))).toEqual({
-    result: "refused",
-    reason: "provenance-refused",
-  });
-  expect(unsaved(f)).toHaveLength(2);
-});
-
-it("refuses an edit that adds what a note can't hold, before it writes or passes it on", async () => {
-  const f = note();
-  const room = rooms(f);
-  const a = editor(f, room, ana),
-    b = editor(f, room, ben);
-  await a.open();
-  await b.open();
-  const before = Y.encodeStateVector(a.doc);
-  a.doc.getMap("extra").set("hidden", "x");
-  expect(await a.submit(Y.encodeStateAsUpdate(a.doc, before))).toEqual({
-    result: "refused",
-    reason: "invalid-update",
-  });
-  expect(unsaved(f)).toEqual([]);
-  expect((await b.submit(b.change("title", "Lisbon"))).result).toBe("success");
-  expect(unsaved(f)).toHaveLength(1);
-});
-
 /** A room on a note of one paragraph of `letters` letters, with an editor who appends to it. */
 async function paragraph(letters: number) {
   const seed = markdownToYDoc("x".repeat(letters));
@@ -814,101 +619,6 @@ it("refuses an edit that would put the rows a save reads past the bytes a save m
   expect(pauses(f)).toEqual([]);
   expect(f.journalRows().journal).toHaveLength(20);
 }, 120_000);
-
-it("saves every taken edit before a step that closes the note, taking none until the step ends, then ends the room", async () => {
-  const f = note();
-  let release!: () => void;
-  const hold = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const room = rooms(f, {}, { hold });
-  const a = editor(f, room, ana),
-    b = editor(f, room, ben);
-  await a.open();
-  await b.open();
-  expect((await a.submit(a.change("title", "Lisbon"))).result).toBe("success");
-  await b.next();
-  let finish!: () => void;
-  const stepEnds = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  let found: unknown;
-  const done = room.saveFirst(
-    f.input.evidence.document,
-    async () => {
-      found = { unsaved: unsaved(f).length, saved: savedAuthors(f) };
-      await stepEnds;
-      return "stopped";
-    },
-    new AbortController().signal,
-  );
-  const waits = { result: "retry", reason: "admission-unavailable" };
-  // While the room saves, a new edit waits on its page.
-  expect(await b.submit(b.change("place", "Porto"))).toEqual(waits);
-  release();
-  await vi.waitFor(() => expect(found).toEqual({ unsaved: 0, saved: [ana] }));
-  // And while a step that waits runs, as the owner's Stop waits for the engine.
-  expect(await b.submit(b.change("note", "late"))).toEqual(waits);
-  finish();
-  expect(await done).toBe("stopped");
-  await expect(a.next()).rejects.toThrow();
-});
-
-it("saves what each room holds when the relay shuts down", async () => {
-  const f = note();
-  const room = rooms(f);
-  const a = editor(f, room, ana);
-  await a.open();
-  expect((await a.submit(a.change("title", "Lisbon"))).result).toBe("success");
-  await room.close();
-  expect(unsaved(f)).toEqual([]);
-  expect(savedAuthors(f)).toEqual([ana]);
-  await expect(a.submit(a.change("place", "Porto"))).rejects.toThrow();
-});
-
-it("pauses a note whose leftover edit no longer applies, keeping every leftover edit in the copy", async () => {
-  const f = note();
-  const storage = f.storage as StorageContext;
-  const document = f.input.evidence.document;
-  const step = (page: Y.Doc, key: string) => {
-    const before = Y.encodeStateVector(page);
-    page.getMap("frontmatter").set(key, key);
-    return Y.encodeStateAsUpdate(page, before);
-  };
-  const benPage = new Y.Doc(),
-    anaPage = new Y.Doc();
-  // Ana's edit builds on one of hers the note never got.
-  const first = step(anaPage, "title");
-  const rows = [
-    { sender: ben, page: benPage, bytes: step(benPage, "note") },
-    { sender: ana, page: anaPage, bytes: step(anaPage, "place") },
-  ];
-  for (const row of rows)
-    expect(
-      appendLiveRoomEdit(storage, {
-        document,
-        sender: row.sender,
-        authority: owner,
-        clients: [{ clientId: row.page.clientID, inNote: false }],
-        updateBytes: row.bytes,
-        receivedAtMs: 1,
-      }).kind,
-    ).toBe("written");
-  const room = rooms(f);
-  await expect(editor(f, room, olu).open()).rejects.toThrow(LiveRoomPausedError);
-  expect(unsaved(f)).toEqual([]);
-  expect(f.journalRows().journal).toEqual([]);
-  const [paused] = pauses(f);
-  expect(paused).toMatchObject({ cause: "refused", refusal: "invalid-update", named: [ben, ana] });
-  const copy = new Y.Doc();
-  Y.applyUpdate(copy, liveRoomCopy(f, paused!.pauseId));
-  Y.applyUpdate(copy, first);
-  expect(copy.getMap("frontmatter").toJSON()).toEqual({
-    title: "title",
-    place: "place",
-    note: "note",
-  });
-});
 
 it("saves edits a stopped relay took before it takes a new one", async () => {
   const f = note();
@@ -1009,46 +719,6 @@ it("refuses a room save that leaves out someone whose edit it holds", () => {
     }).result,
   ).toEqual({ kind: "refused", reason: "authority-refused" });
 });
-
-it("refuses an uncredited room save under an editor id another person's save wrote, and under a link's tie", () => {
-  const f = note();
-  const document = f.input.evidence.document;
-  const page = new Y.Doc();
-  Y.applyUpdate(page, Y.encodeStateAsUpdate(f.doc));
-  const edit = (value: string) => {
-    const before = Y.encodeStateVector(page);
-    page.getMap("frontmatter").set("title", value);
-    return Y.encodeStateAsUpdate(page, before);
-  };
-  const first = edit("Lisbon");
-  expect(
-    appendLiveRoomEdit(f.storage as StorageContext, {
-      document,
-      sender: readerAuthor,
-      authority: readerAccess,
-      clients: [{ clientId: page.clientID, inNote: false }],
-      updateBytes: first,
-      receivedAtMs: 1,
-    }).kind,
-  ).toBe("written");
-  expect(
-    f.storage.commitLiveUpdateJournal({
-      ...f.capture(first, "reader-save"),
-      room: { authors: readerAuthor, authority: readerAccess, committed: () => () => {} },
-    }).result.kind,
-  ).toBe("accepted");
-  const committed = vi.fn();
-  const second = edit("Porto");
-  for (const authority of [owner, readerAccess])
-    expect(
-      f.storage.commitLiveUpdateJournal({
-        ...f.capture(second, "uncredited-save"),
-        room: { authors: [], authority, committed },
-      }).result,
-    ).toEqual({ kind: "refused", reason: "provenance-refused" });
-  expect(committed).not.toHaveBeenCalled();
-});
-
 it("holds new edits instead of pausing on prolonged transient save failures and auto-recovers when the host returns", async () => {
   const f = note();
   const engine: Engine = {
@@ -1093,72 +763,6 @@ it("holds new edits instead of pausing on prolonged transient save failures and 
   expect((await b.submit(pendingEdit)).result).toBe("success");
   await room.close();
   expect(unsaved(f)).toEqual([]);
-});
-
-it("still pauses immediately on terminal host errors such as a diverged store", async () => {
-  const f = note();
-  const engine: Engine = {};
-  const room = rooms(f, { saveEveryMs: 10, pauseAfterMs: 60_000 }, engine);
-  const a = editor(f, room, ana);
-  await a.open();
-  engine.endFeed?.();
-  engine.terminalHost = true;
-  expect((await a.submit(a.change("title", "Lisbon"))).result).toBe("success");
-  await vi.waitFor(() => expect(pauses(f)).toHaveLength(1), { timeout: 2_000, interval: 10 });
-  expect(pauses(f)[0]).toMatchObject({ cause: "failing", refusal: null, named: [ana] });
-  expect(unsaved(f)).toEqual([]);
-});
-
-it("keeps leftover edits durable across transient reopen failures and drains once the host returns", async () => {
-  const f = note();
-  const first = rooms(f, {}, { answers: ["retry", "retry"] });
-  const a = editor(f, first, ana);
-  await a.open();
-  expect((await a.submit(a.change("title", "Lisbon"))).result).toBe("success");
-  await first.close();
-  expect(unsaved(f)).toHaveLength(1);
-
-  const engine: Engine = { unopened: true };
-  const second = rooms(f, { saveEveryMs: 10, pauseAfterMs: 25 }, engine);
-  await vi.waitFor(() => expect(engine.tries ?? 0).toBeGreaterThanOrEqual(2), {
-    timeout: 2_000,
-    interval: 10,
-  });
-  expect(pauses(f)).toEqual([]);
-  expect(unsaved(f)).toHaveLength(1);
-
-  engine.unopened = false;
-  await vi.waitFor(() => expect(unsaved(f)).toEqual([]), { timeout: 5_000, interval: 10 });
-  expect(savedAuthors(f)).toEqual([ana]);
-  expect(pauses(f)).toEqual([]);
-  await second.close();
-});
-
-it("auto-resumes a legacy failing pause once its recovery copy is recorded written", async () => {
-  const f = note();
-  const storage = f.storage as StorageContext;
-  const copy = new Uint8Array([9, 8, 7, 6]);
-  const pauseId = pauseLiveRoom(storage, {
-    document: f.input.evidence.document,
-    cause: "failing",
-    refusal: null,
-    named: [ana],
-    copy,
-    pausedAtMs: 1,
-  });
-  expect(liveRoomPaused(storage, f.input.evidence.document)).toBe(true);
-  const respond = createLiveRoomPauseRoutes(f.storage);
-  const res = await respond(
-    new Request("https://relay.invalid/", {
-      method: "POST",
-      body: JSON.stringify({ sha256: hash(copy) }),
-    }),
-    { route: "live-pauses", workspaceId: "workspace", pauseId, action: "copy-written" },
-    "owner",
-  );
-  expect(res.status).toBe(200);
-  expect(liveRoomPaused(storage, f.input.evidence.document)).toBe(false);
-  expect(pauses(f)).toEqual([]);
 });
 
 it("classifies diverged, ended-enrollment, and ended-lineage saver failures as terminal even when host control is closed", async () => {

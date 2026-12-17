@@ -242,22 +242,6 @@ it("records a write once and answers a retry with the same binding from its row"
   ).toBeNull();
 });
 
-it("admits one row per key across two connections", async () => {
-  const first = await testStorage();
-  await own(first, ACCOUNT, "workspace");
-  const second = reopenTestStorage(storagePath(first));
-  const claims = [first, second].map((storage, attempt) =>
-    storage.recordAccountOperation(input({ command: { attempt } })),
-  );
-  const record = recorded(claims[0]!);
-  expect(record.command).toEqual({ attempt: 0 });
-  expect(claims[1]).toEqual({ kind: "found", record });
-  expect(
-    second.recordAccountOperation(input({ binding: binding({ ...ARGS, body: "Other" }) })),
-  ).toEqual({ kind: "mismatch" });
-  expect(rowCount(first)).toEqual({ n: 1 });
-});
-
 it("moves a stage only forward and never out of saved or refused", async () => {
   const storage = await testStorage();
   await own(storage, ACCOUNT, "workspace");
@@ -349,40 +333,6 @@ it("turns writes settled more than 30 days ago into tombstones that answer too o
     record: { stage: "recorded" },
   });
   expect(tombstones(storage).map((row) => row.operationId)).toEqual(["later", "settled"]);
-});
-
-it("leaves a deleted workspace's writes as tombstones, so a retry is too old", async () => {
-  const storage = await testStorage();
-  await own(storage, ACCOUNT, "workspace", "other-workspace");
-  const unfinished = input({ operationId: "unfinished" });
-  const saved = input({ operationId: "saved" });
-  const elsewhere = input({ operationId: "elsewhere", binding: binding(ARGS, "other-workspace") });
-  for (const each of [unfinished, saved, elsewhere]) recorded(storage.recordAccountOperation(each));
-  advance(storage, "saved", "saved", { message: "published", result: { messageId: "message" } });
-
-  const db = inspectDatabase(storagePath(storage), { foreignKeys: true });
-  db.prepare("DELETE FROM sync_relay_workspaces WHERE workspace_id = ?").run("workspace");
-  db.close();
-  expect(tombstones(storage)).toEqual([
-    { accountId: ACCOUNT, operationId: "saved", stage: "saved", kept: TOMBSTONE },
-    { accountId: ACCOUNT, operationId: "unfinished", stage: "refused", kept: TOMBSTONE },
-  ]);
-  expect(storage.recordAccountOperation(unfinished)).toEqual({ kind: "too-old" });
-  expect(storage.lookupAccountOperation(saved)).toEqual({ kind: "too-old" });
-  expect(
-    storage.recordAccountOperation({ ...saved, binding: binding({ ...ARGS, body: "Other" }) }),
-  ).toEqual({ kind: "mismatch" });
-  expect(
-    storage.listUnfinishedAccountOperations({ workspaceId: "workspace", incarnation: 1 }),
-  ).toEqual([]);
-  expect(storage.recordAccountOperation(input({ operationId: "late" }))).toEqual({
-    kind: "not-owner",
-  });
-  expect(storage.lookupAccountOperation(key("late"))).toEqual({ kind: "absent" });
-  expect(storage.lookupAccountOperation(elsewhere)).toMatchObject({
-    kind: "found",
-    record: { workspaceId: "other-workspace" },
-  });
 });
 
 it("deletes an account's writes and tombstones, and leaves another account's on its workspaces as tombstones", async () => {

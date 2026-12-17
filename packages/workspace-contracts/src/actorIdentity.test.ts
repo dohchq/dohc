@@ -308,25 +308,27 @@ describe("ActorKey storage", () => {
     }
   });
 
-  it.each([
-    "corrupt",
-    "null",
-    "[]",
-    "{}",
-    '{"kind":"unknown","userId":"alice"}',
-    '{"kind":"account","issuer":"https://s.example"}',
-    '{"kind":"account","issuer":"bad URL","userId":"alice"}',
-    '{"kind":"account","issuer":"https://s.example","userId":""}',
-    '{"kind":"installation","installationId":12}',
-    '{"kind":"legacy-human","identityKind":"account","humanId":"local:installation"}',
-    '{"kind":"agent","ownerKey":{"kind":"unknown"},"claimedName":"Opus"}',
-    '{"kind":"agent","ownerKey":{"kind":"installation","installationId":"local:installation"},"claimedName":""}',
-    '{"kind":"automation","ownerKey":null,"workspaceId":"","automationId":"rule"}',
-    '{"kind":"remote-automation","ownerKey":null}',
-    '{"kind":"link","grantId":"grant"}',
-    '{"kind":"public","grantId":"grant","principalId":false}',
-    '{"kind":"account","issuer":"https://s.example","userId":"alice","assurance":"local"}',
-  ])("rejects malformed serialized keys: %s", (serialized) => {
-    expect(parseActorKey(serialized)).toBeNull();
+  it("rejects malformed serialized keys", () => {
+    for (const serialized of [
+      "corrupt",
+      "null",
+      "[]",
+      "{}",
+      '{"kind":"unknown","userId":"alice"}',
+      '{"kind":"account","issuer":"https://s.example"}',
+      '{"kind":"account","issuer":"bad URL","userId":"alice"}',
+      '{"kind":"account","issuer":"https://s.example","userId":""}',
+      '{"kind":"installation","installationId":12}',
+      '{"kind":"legacy-human","identityKind":"account","humanId":"local:installation"}',
+      '{"kind":"agent","ownerKey":{"kind":"unknown"},"claimedName":"Opus"}',
+      '{"kind":"agent","ownerKey":{"kind":"installation","installationId":"local:installation"},"claimedName":""}',
+      '{"kind":"automation","ownerKey":null,"workspaceId":"","automationId":"rule"}',
+      '{"kind":"remote-automation","ownerKey":null}',
+      '{"kind":"link","grantId":"grant"}',
+      '{"kind":"public","grantId":"grant","principalId":false}',
+      '{"kind":"account","issuer":"https://s.example","userId":"alice","assurance":"local"}',
+    ]) {
+      expect(parseActorKey(serialized)).toBeNull();
+    }
   });
 });

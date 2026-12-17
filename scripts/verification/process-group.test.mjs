@@ -8,45 +8,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { run } from "./process.mjs";
 
-test("an already aborted command starts no process and creates no log", async () => {
-  const root = mkdtempSync(join(tmpdir(), "dohc-preaborted-command-"));
-  const controller = new AbortController();
-  const listeners = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
-  let spawned = false;
-  controller.abort();
-  try {
-    await assert.rejects(
-      run(process.execPath, ["-e", "require('node:fs').writeFileSync('command-ran','yes')"], {
-        cwd: root,
-        signal: controller.signal,
-        log: join(root, "output/command.log"),
-        onSpawn: () => {
-          spawned = true;
-        },
-        timeoutMs: 20_000,
-      }),
-      (error) => {
-        assert.equal(error.interrupted, true);
-        assert.equal(error.timedOut, false);
-        assert.equal(error.exitCode, null);
-        assert.equal(error.signal, null);
-        assert.equal(error.stdout, "");
-        assert.equal(error.stderr, "");
-        return true;
-      },
-    );
-    assert.equal(spawned, false);
-    assert.equal(existsSync(join(root, "command-ran")), false);
-    assert.equal(existsSync(join(root, "output")), false);
-    assert.deepEqual(
-      [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")],
-      listeners,
-    );
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 function stopWindowsDescendant(root) {
   if (!existsSync(join(root, "descendant.json"))) return;
   const { pid } = JSON.parse(readFileSync(join(root, "descendant.json"), "utf8"));

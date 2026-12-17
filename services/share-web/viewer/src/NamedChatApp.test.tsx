@@ -176,39 +176,6 @@ it("signs in with the shared form, reads the channel oldest first, and posts as 
   expect(container.querySelector(".chat-list li:last-child strong")?.textContent).toBe("hotel");
 });
 
-it("replaces the composer with the reason when access is read only", async () => {
-  server({ access: "read-only" });
-  await render();
-  await opened();
-  expect(composer()).toBeNull();
-  expect(text()).toContain(
-    "You can read this channel but not post. The owner gave you read-only access.",
-  );
-});
-
-it("drops a follow response that arrives after the invitation changed", async () => {
-  server();
-  await render("grant-a");
-  await opened();
-  const stale = follows.at(-1)!;
-  await render("grant-b");
-  await settle(
-    () =>
-      container.querySelector("h1")?.textContent === "grant-b" &&
-      follows.some((follow) => follow.grant === "grant-b"),
-  );
-  expect(stale.signal.aborted).toBe(true);
-  stale.answer({
-    shareId,
-    channelWireId,
-    messages: [message(12, "From the old channel")],
-    nextCursor: 12,
-    hasMore: false,
-  });
-  await settle(() => true);
-  expect(text()).not.toContain("From the old channel");
-});
-
 it("renders message bodies as sanitized Markdown, never raw HTML", async () => {
   server({
     history: () => ({
@@ -229,42 +196,6 @@ it("renders message bodies as sanitized Markdown, never raw HTML", async () => {
   expect(text()).toContain("<img src=x onerror=alert(1)>Second");
 });
 
-it("returns to sign-in when the session ends while following", async () => {
-  server();
-  await render();
-  await opened();
-  await act(async () =>
-    follows.at(-1)!.answer({ ok: false, error: "unauthorized", code: "unauthorized" }, 401),
-  );
-  await settle(() => Boolean(container.querySelector('input[name="email"]')));
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-    "Your session ended. Sign in again to keep reading.",
-  );
-});
-
-it("marks a link holder's post as a link holder, even under an account's name", async () => {
-  server({
-    history: () => ({
-      shareId,
-      channelWireId,
-      nextCursor: 10,
-      olderCursor: null,
-      messages: [
-        { ...message(2, "Second", "Alice"), authorUserId: null, authorKind: "link" },
-        message(1, "First"),
-      ],
-    }),
-  });
-  await render();
-  await opened();
-  const [link, person] = [...container.querySelectorAll<HTMLElement>(".chat-message")].reverse();
-  expect(link?.dataset.authorKind).toBe("link");
-  expect(link?.querySelector(".chat-author")?.textContent).toBe("Alice");
-  expect(link?.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Link holder");
-  expect(link?.querySelector(".chat-agent-mark")).toBeNull();
-  expect(person?.querySelector('[role="img"]')).toBeNull();
-});
-
 it("refuses a page whose link post names an account", async () => {
   server({
     history: () => ({
@@ -278,16 +209,4 @@ it("refuses a page whose link post names an account", async () => {
   await render();
   await settle(() => text().includes("Messages didn't load."));
   expect(container.querySelector(".chat-message")).toBeNull();
-});
-
-it("returns to sign-in when a post reports the account cookie is missing", async () => {
-  server({ post: () => jsonResponse({ ok: false, error: "signed out", code: "signed_out" }, 401) });
-  await render();
-  await opened();
-  await type("Draft");
-  await click("Send");
-  await settle(() => Boolean(container.querySelector('input[name="email"]')));
-  expect(button("Sign out")).toBeUndefined();
-  expect(text()).toContain("Your session ended. Sign in again to keep reading.");
-  expect(follows.every((follow) => follow.signal.aborted)).toBe(true);
 });

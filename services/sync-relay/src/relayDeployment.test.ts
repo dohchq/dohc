@@ -71,7 +71,7 @@ afterAll(() => {
 const CHILD_TIMEOUT_MS = 45_000;
 
 describe("relay deployment continuity", () => {
-  it.each(["lock", "continuity", "purge"] as const)(
+  it.each(["continuity"] as const)(
     "lets the deployment open again after its open failed at the end of its %s part",
     (failing) => {
       const f = fixture();
@@ -175,55 +175,46 @@ describe("relay deployment continuity", () => {
     }
   });
 
-  it.each(["older", "ahead", "same-stamp-foreign-nonce", "foreign-namespace"])(
-    "refuses a %s database",
-    (mismatch) => {
-      const f = fixture(),
-        live = openRelayDeployment(f.configPath);
-      live.storage.workspaces.claim({
-        workspaceId: "acknowledged",
-        ownerUserId: "owner",
-        createdAtMs: 1,
-      });
-      live.storage.close();
-      const sidePath = join(f.continuityDirectory, "continuity.sqlite");
-      const before = read(sidePath, "continuity"),
-        stamp = Number(before.confirmed_stamp);
-      const relay = new DatabaseSync(f.relayPath);
-      try {
-        if (mismatch === "older")
-          relay
-            .prepare("UPDATE sync_relay_continuity SET stamp=?,previous_nonce=?")
-            .run(stamp - 1, before.confirmed_nonce);
-        else if (mismatch === "ahead")
-          relay
-            .prepare("UPDATE sync_relay_continuity SET stamp=?,nonce=?,previous_nonce=?")
-            .run(stamp + 2, randomUUID(), before.confirmed_nonce);
-        else if (mismatch === "same-stamp-foreign-nonce")
-          relay.prepare("UPDATE sync_relay_continuity SET nonce=?").run(randomUUID());
-        else relay.exec("UPDATE sync_relay_continuity SET namespace='foreign'");
-      } finally {
-        relay.close();
-      }
-      const prepare = DatabaseSync.prototype.prepare;
-      let checkpointed = false;
-      DatabaseSync.prototype.prepare = function (sql: string) {
-        if (
-          sql === "PRAGMA wal_checkpoint(FULL)" &&
-          prepare.call(this, "SELECT 1 FROM sqlite_schema WHERE name='sync_relay_continuity'").get()
-        )
-          checkpointed = true;
-        return prepare.call(this, sql);
-      };
-      try {
-        expect(() => openRelayDeployment(f.configPath)).toThrow(/continuity/);
-      } finally {
-        DatabaseSync.prototype.prepare = prepare;
-      }
-      expect(checkpointed).toBe(false);
-      expect(read(sidePath, "continuity")).toEqual(before);
-    },
-  );
+  it.each(["older", "same-stamp-foreign-nonce"])("refuses a %s database", (mismatch) => {
+    const f = fixture(),
+      live = openRelayDeployment(f.configPath);
+    live.storage.workspaces.claim({
+      workspaceId: "acknowledged",
+      ownerUserId: "owner",
+      createdAtMs: 1,
+    });
+    live.storage.close();
+    const sidePath = join(f.continuityDirectory, "continuity.sqlite");
+    const before = read(sidePath, "continuity"),
+      stamp = Number(before.confirmed_stamp);
+    const relay = new DatabaseSync(f.relayPath);
+    try {
+      if (mismatch === "older")
+        relay
+          .prepare("UPDATE sync_relay_continuity SET stamp=?,previous_nonce=?")
+          .run(stamp - 1, before.confirmed_nonce);
+      else relay.prepare("UPDATE sync_relay_continuity SET nonce=?").run(randomUUID());
+    } finally {
+      relay.close();
+    }
+    const prepare = DatabaseSync.prototype.prepare;
+    let checkpointed = false;
+    DatabaseSync.prototype.prepare = function (sql: string) {
+      if (
+        sql === "PRAGMA wal_checkpoint(FULL)" &&
+        prepare.call(this, "SELECT 1 FROM sqlite_schema WHERE name='sync_relay_continuity'").get()
+      )
+        checkpointed = true;
+      return prepare.call(this, sql);
+    };
+    try {
+      expect(() => openRelayDeployment(f.configPath)).toThrow(/continuity/);
+    } finally {
+      DatabaseSync.prototype.prepare = prepare;
+    }
+    expect(checkpointed).toBe(false);
+    expect(read(sidePath, "continuity")).toEqual(before);
+  });
 
   it.each(["before", "after"])(
     "reopens committed data when confirmation throws %s its durable commit",

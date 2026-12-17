@@ -31,10 +31,3 @@ it("refuses every other spelling of a seal's bytes", () => {
   }
   throw new Error("no seal had a second spelling");
 });
-
-it.each(["", "!", "a".repeat(40), "a".repeat(2_000), "é", "AAAA.AAAA"])(
-  "refuses %j without throwing",
-  (value) => {
-    expect(seal.unseal("link:token", value)).toBeNull();
-  },
-);

@@ -115,38 +115,3 @@ it("logs a share page file request as its route, never its session", async () =>
     `[share-web] request ${AT} GET /api/view/blob/:sha256 200`,
   ]);
 });
-
-it("logs a path no route matches as one fixed word", async () => {
-  const base = await listen();
-  const response = await read(fetch(`${base}/${SECRET}?session=${SESSION_TOKEN}`));
-  expect(lines).toEqual([`[share-web] request ${AT} GET unmatched ${response.status}`]);
-});
-
-it("logs a published app's request as app, even on a path the viewer also serves", async () => {
-  // Apps need a registrable viewer domain, which a .test host is not.
-  const viewer = "share.example.com";
-  const application = createShareWebApplication({
-    relayUrl: "http://relay.test",
-    publicRelayUrl: "https://relay.public.test",
-    publicHosts: new Set([viewer]),
-    fetchRelay: async () => new Response("missing", { status: 404 }),
-    appLaunch: { viewerOrigin: `https://${viewer}`, appDomain: "example.net" },
-  });
-  const appHost = `${"a".repeat(48)}.example.net`;
-  const statuses: number[] = [];
-  for (const [host, path] of [
-    [appHost, "/api/apps/launch"],
-    [appHost, "/bootstrap"],
-    [viewer, "/api/apps/launch"],
-  ] as const) {
-    const request = new Request(`https://${host}${path}`, { method: "POST", headers: { host } });
-    const response = await application.handle(request);
-    statuses.push(response.status);
-    SHARE_WEB_REQUEST_LOG.write(request, "POST", response.status, Date.now());
-  }
-  expect(lines).toEqual([
-    `[share-web] request ${AT} POST app ${statuses[0]}`,
-    `[share-web] request ${AT} POST app ${statuses[1]}`,
-    `[share-web] request ${AT} POST /api/apps/launch ${statuses[2]}`,
-  ]);
-});

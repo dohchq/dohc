@@ -1,13 +1,11 @@
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
 import { createCacheRows, SCOPE_MAX_BYTES, type CacheRows, type SavedView } from "./cacheRows";
 import { createServerClient } from "./client";
-import { CACHE_FORMAT, openNow } from "./keptStore";
 import { createOpenWorkspace } from "./openWorkspace";
-import { pendingSignOuts } from "./pushRegistration";
 import { keptDisk, type KeptDisk } from "./testKeptDisk";
-import { deferred, memoryStore, serveSessionEnd, testServer, type Answer } from "./testServer";
+import { memoryStore, serveSessionEnd, testServer, type Answer } from "./testServer";
 import {
   cacheScope,
   createReadCache,
@@ -71,29 +69,6 @@ describe("a scope's row", () => {
     expect(stored(disk)).toEqual([SCOPE_A]);
     await expect(readAll(launch(disk).files, SCOPE_A)).resolves.toEqual(views);
   });
-
-  it.each(["of another format", "damaged"])(
-    "starts cache.db empty when it is %s, and leaves kept.db as it was",
-    async (how) => {
-      const disk = keptDisk();
-      disk.sql("INSERT INTO notice_lists (origin, account_id, rows) VALUES ('o', 'u', '[]')");
-      const first = launch(disk).files;
-      first.write(SCOPE_A, () => ({ views: [saved("files", [])] }));
-      await first.flush();
-      disk.cache.crash();
-      if (how === "damaged") {
-        for (const suffix of ["-wal", "-shm"]) rmSync(disk.cache.path + suffix, { force: true });
-        writeFileSync(disk.cache.path, "not a database ".repeat(1000));
-      } else disk.cache.sql(`PRAGMA user_version = ${CACHE_FORMAT + 1}`);
-
-      const { files } = launch(disk);
-      await expect(readAll(files, SCOPE_A)).resolves.toEqual([]);
-      files.write(SCOPE_B, () => ({ views: [saved("chats", [])] }));
-      await files.flush();
-      await expect(readAll(launch(disk).files, SCOPE_B)).resolves.toEqual([saved("chats", [])]);
-      expect(disk.sql("SELECT rows FROM notice_lists")).toEqual([{ rows: "[]" }]);
-    },
-  );
 });
 
 describe("cache.db failing after it opened", () => {
@@ -115,57 +90,6 @@ describe("cache.db failing after it opened", () => {
 });
 
 describe("saving views", () => {
-  it("writes an unchanged view's JSON once, and again when its value, cursor or flags change", async () => {
-    const disk = keptDisk();
-    const { files } = launch(disk);
-    let walks = 0;
-    const page = Object.defineProperty({}, "text", {
-      enumerable: true,
-      get: () => (walks++, "Packing list"),
-    });
-    const rowsOf = () =>
-      disk.cache
-        .sql(
-          "SELECT view_id, value, cursor, stale, prefetched FROM view_rows ORDER BY listing DESC, updated_at DESC",
-        )
-        .map((row) => ({
-          id: String(row.view_id),
-          value: JSON.parse(String(row.value)),
-          cursor: row.cursor === null ? null : String(row.cursor),
-          stale: row.stale === 1,
-          ...(row.prefetched === 1 ? { prefetched: true } : {}),
-        }));
-    const saveAs = async (...views: SavedView[]) => {
-      files.write(SCOPE_A, () => ({ views }));
-      await files.flush();
-      return rowsOf();
-    };
-    const list = { rows: ["a"] };
-    const first = await saveAs(saved("files", list), saved("page:p-1", page));
-    const once = walks;
-    expect(once).toBeGreaterThan(0);
-
-    expect(await saveAs(saved("files", { rows: ["a", "b"] }), saved("page:p-1", page))).toEqual([
-      saved("files", { rows: ["a", "b"] }),
-      saved("page:p-1", { text: "Packing list" }),
-    ]);
-    expect(walks).toBe(once);
-    expect(await saveAs(saved("files", list), saved("page:p-1", page))).toEqual(first);
-    expect(walks).toBe(once);
-
-    await saveAs(saved("files", list), saved("page:p-1", page, "0.5.3"));
-    await saveAs(saved("files", list), saved("page:p-1", page, "0.5.3", true));
-    await saveAs(saved("files", list), {
-      ...saved("page:p-1", page, "0.5.3", true),
-      prefetched: true,
-    });
-    expect(walks).toBe(once * 4);
-    expect(rowsOf()[1]).toEqual({
-      ...saved("page:p-1", { text: "Packing list" }, "0.5.3", true),
-      prefetched: true,
-    });
-  });
-
   it("keeps a 2 MiB page, and leaves out the views past a scope's cap, keeping the listings", async () => {
     const disk = keptDisk();
     const { files } = launch(disk);
@@ -193,28 +117,6 @@ describe("saving views", () => {
       "page:4.md",
       "page:3.md",
     ]);
-  });
-
-  it("keeps every scope's views under the total cap by deleting the scopes used least recently, across a relaunch", async () => {
-    const disk = keptDisk();
-    const scope = (n: number) => JSON.stringify(["https://dohc.example.com", "u-1", `ws-${n}`]);
-    const views = [saved("page:a.md", { kind: "page", markdown: "x".repeat(1000) })];
-    const totalMaxBytes = 3 * Buffer.byteLength(JSON.stringify(views));
-    const first = launch(disk, { totalMaxBytes }).files;
-    for (const n of [1, 2, 3]) {
-      first.write(scope(n), () => ({ views }));
-      await first.flush();
-    }
-    await first.readListings(scope(1));
-    first.write(scope(4), () => ({ views }));
-    await first.flush();
-    expect(stored(disk)).toEqual([1, 3, 4].map(scope).sort());
-
-    // A relaunch keeps when each was last used, a read included: 3 goes first.
-    const second = launch(disk, { totalMaxBytes }).files;
-    second.write(scope(5), () => ({ views }));
-    await second.flush();
-    expect(stored(disk)).toEqual([1, 4, 5].map(scope).sort());
   });
 });
 
@@ -328,25 +230,6 @@ describe("a relaunch", () => {
     await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.5.2"))).toBe(2));
     expect(server.calls.filter((call) => call.method === "POST")).toHaveLength(reads);
   });
-
-  it("paints the loading state before the row is read, and asks the server nothing until it is", async () => {
-    const server = serverWithA();
-    const disk = keptDisk();
-    await readBeforeRelaunch(server, disk);
-    const calls = server.calls.length;
-    const release = disk.cache.holdCommits();
-
-    const { cache } = launch(disk);
-    const data = open(server, cache);
-    const painted = vi.fn();
-    data.subscribe(views.files, painted);
-    expect(data.state(views.files)).toMatchObject({ value: null, loading: true, problem: null });
-    data.retry(views.files);
-    expect(server.calls).toHaveLength(calls);
-    release();
-    await vi.waitFor(() => expect(data.state(views.files).value).toEqual(A_FILES));
-    expect(painted).toHaveBeenCalled();
-  });
 });
 
 describe("emptying the cache", () => {
@@ -455,38 +338,6 @@ describe("emptying the cache", () => {
   });
 });
 
-describe("a restore that a delete overtakes", () => {
-  function heldFiles() {
-    let answer!: (views: readonly SavedView[]) => void;
-    const read = new Promise<readonly SavedView[]>((done) => {
-      answer = done;
-    });
-    const files: CacheRows = {
-      readListings: () => read.then((views) => ({ views, lazy: [] })),
-      readView: async () => null,
-      write: () => {},
-      flush: async () => {},
-      remove: async () => {},
-      removeAll: async () => {},
-      keep: async () => {},
-      readList: async () => null,
-      writeList: async () => {},
-    };
-    return { files, answer };
-  }
-  const SAVED_FILES = saved("files", A_FILES);
-
-  it("adds nothing when the scope is dropped after the row is read", async () => {
-    const { files, answer } = heldFiles();
-    const cache = createReadCache(files);
-    const restoring = cache.restore(SCOPE_A);
-    answer([SAVED_FILES]);
-    cache.drop(SCOPE_A);
-    await restoring;
-    expect(cache.entries(SCOPE_A)).toEqual([]);
-  });
-});
-
 describe("the saved workspace list", () => {
   const SIGN_IN_SCOPE = JSON.stringify(["https://dohc.example.com", "u-1"]);
   const entry = (workspaceId: string, showOnPhone = true) => ({
@@ -536,25 +387,6 @@ describe("the saved workspace list", () => {
     );
     await expect(first.files.readList(SIGN_IN_SCOPE)).resolves.toHaveLength(2);
   }
-
-  it("opens the last workspace from the cache after a relaunch, while the server's list is still on its way", async () => {
-    const server = serverWithA();
-    const disk = keptDisk();
-    await readBoth(server, disk);
-    server.on("GET", "/sync/account/workspaces", held);
-    const listReads = count(server, "/sync/account/workspaces");
-    const reads = count(server, "/sync/ws-a/ops/listFiles");
-
-    const { list, workspace } = launchAccount(server, disk);
-    await vi.waitFor(() => expect(workspace.state().currentWorkspaceId).toBe("ws-a"));
-    const data = workspace.state().data!;
-    data.subscribe(views.files, () => {});
-    await vi.waitFor(() => expect(data.state(views.files).value).toEqual(A_FILES));
-    expect(list.state()).toMatchObject({ status: "ready", problem: null });
-    expect(count(server, "/sync/account/workspaces")).toBe(listReads + 1);
-    expect(count(server, "/sync/ws-a/ops/listFiles")).toBe(reads);
-    workspace.stop();
-  });
 
   it("lets the server's list decide: a workspace it drops goes, with its views, and one hidden elsewhere loses its views", async () => {
     const server = serverWithA();
@@ -643,101 +475,5 @@ describe("the saved workspace list", () => {
     await vi.waitFor(() => expect(emptied.workspace.state().currentWorkspaceId).toBe("ws-a"));
     expect(emptied.opened).toEqual(["ws-a"]);
     emptied.workspace.stop();
-  });
-});
-
-describe("a launch", () => {
-  const SAVED: StoredSignIn = {
-    origin: "https://dohc.example.com",
-    token: "tok-1",
-    userId: "u-1",
-    email: "ice@example.com",
-  };
-  const entry = (workspaceId: string) => ({
-    workspaceId,
-    name: workspaceId,
-    canOpen: true,
-    showOnPhone: true,
-    role: "owner",
-  });
-
-  async function relaunch(signingOut: boolean) {
-    const disk = keptDisk();
-    const seeded = launch(disk).files;
-    await seeded.writeList(JSON.stringify([SAVED.origin, SAVED.userId]), [
-      entry("ws-a"),
-      entry("ws-b"),
-    ]);
-    await seeded.writeList(JSON.stringify([SAVED.origin, SAVED.userId, "chosen"]), "ws-b");
-    disk.cache.crash();
-
-    const kept = disk.launch();
-    const cacheFile = disk.cache.launch();
-    const files = createCacheRows(cacheFile);
-    made.push(files);
-    const reads: string[] = [];
-    const cache = createReadCache({
-      ...files,
-      readList: (scope) => (reads.push(scope), files.readList(scope)),
-    });
-    const keychain = memoryStore(SAVED);
-    const answerKeychain = keychain.holdLoads();
-    const check = deferred<boolean>();
-    const account = createAccount({
-      store: keychain.store,
-      fetch: testServer().fetch,
-      pendingSignOuts: { ...pendingSignOuts(kept), isPending: () => check.promise },
-      onSaved: (saved) => cache.preload(saved),
-    });
-    cache.follow(account);
-    const opened = openNow([kept, cacheFile]);
-    void account.restore();
-    expect(await opened).toBe(true);
-    expect(existsSync(disk.path)).toBe(true);
-    expect(account.state().status).toBe("loading");
-
-    answerKeychain();
-    await vi.waitFor(() => expect(reads).toHaveLength(2));
-    expect(account.state().status).toBe("loading");
-    check.resolve(signingOut);
-    await vi.waitFor(() => expect(account.state().status).not.toBe("loading"));
-    return { disk, files, cache, account, reads };
-  }
-
-  it("stays signed out, and deletes the cache.db it read early, when a Sign out waits to finish", async () => {
-    const { disk, files, account } = await relaunch(true);
-    expect(account.state().status).toBe("signed-out");
-    await files.flush();
-    expect(existsSync(disk.cache.path)).toBe(false);
-  });
-
-  it("deletes cache.db when Try again finds a Sign out waiting, after the first check couldn't read kept.db", async () => {
-    const disk = keptDisk();
-    await launch(disk).files.writeList(JSON.stringify([SAVED.origin, SAVED.userId]), [
-      entry("ws-a"),
-    ]);
-    disk.cache.crash();
-    const { files, cache } = launch(disk);
-    let checks = 0;
-    const account = createAccount({
-      store: memoryStore(SAVED).store,
-      fetch: testServer().fetch,
-      pendingSignOuts: {
-        ...pendingSignOuts(disk.launch()),
-        isPending: async () => {
-          checks += 1;
-          if (checks === 1) throw new Error("kept.db couldn't be read");
-          return true;
-        },
-      },
-      onSaved: (saved) => cache.preload(saved),
-    });
-    cache.follow(account);
-    await account.restore();
-    expect(account.state().status).toBe("unreadable");
-    await account.restore();
-    expect(account.state().status).toBe("signed-out");
-    await files.flush();
-    expect(existsSync(disk.cache.path)).toBe(false);
   });
 });

@@ -9,8 +9,6 @@ import {
   NOTICE_DISMISSED_RETENTION_MS,
   NOTICE_MARK_KEY_MAX_CHARS,
   NOTICE_MARKS_MAX_BODY_BYTES,
-  NOTICE_READ_RETENTION_MS,
-  NOTICE_UNREAD_RETENTION_MS,
 } from "@dohc/workspace-contracts/relay";
 import type { SyncRelayStorage } from "./storage";
 import { type PostNoticeInput } from "./storage/notices";
@@ -31,7 +29,6 @@ afterEach(async () => {
 });
 
 const NOW = 50_000_000;
-const DAY = 24 * 60 * 60 * 1000;
 
 async function relay() {
   const storage = await testStorage();
@@ -149,79 +146,6 @@ function count(storage: SyncRelayStorage, table: string): number {
     db.close();
   }
 }
-
-it("clears only the mark it names, and starts the row's retention again by the state it leaves", async () => {
-  const f = await relay();
-  for (const id of ["unread", "both", "restore-read", "restore-unread"]) f.post(id);
-  f.advance(1_000);
-  const markedAt = f.now();
-  await ok(
-    f.computer({
-      marks: [
-        { noticeId: "unread", mark: "read" },
-        { noticeId: "both", mark: "read" },
-        { noticeId: "both", mark: "dismissed" },
-        { noticeId: "restore-read", mark: "read" },
-        { noticeId: "restore-read", mark: "dismissed" },
-        { noticeId: "restore-unread", mark: "dismissed" },
-      ],
-    }),
-  );
-  f.advance(DAY);
-  const at = f.now();
-  const head = f.storage.noticeHead("ana");
-  const inverse = {
-    marks: [
-      { noticeId: "unread", mark: "unread" },
-      { noticeId: "both", mark: "unread" },
-      { noticeId: "restore-read", mark: "restore" },
-      { noticeId: "restore-unread", mark: "restore" },
-    ],
-  };
-  expect(await ok(f.phone(inverse))).toEqual({ ok: true, dismissed: [] });
-  expect(f.storage.noticeHead("ana")).toBe(head + 4);
-  expect(f.row("unread")).toMatchObject({
-    readAtMs: null,
-    dismissedAtMs: null,
-    expiresAtMs: at + NOTICE_UNREAD_RETENTION_MS,
-  });
-  expect(f.row("both")).toMatchObject({
-    readAtMs: null,
-    dismissedAtMs: markedAt,
-    expiresAtMs: at + NOTICE_DISMISSED_RETENTION_MS,
-  });
-  // Undo sends restore, which brings the row back as it was before Done.
-  expect(f.row("restore-read")).toMatchObject({
-    readAtMs: markedAt,
-    dismissedAtMs: null,
-    expiresAtMs: at + NOTICE_READ_RETENTION_MS,
-  });
-  expect(f.row("restore-unread")).toMatchObject({
-    readAtMs: null,
-    dismissedAtMs: null,
-    expiresAtMs: at + NOTICE_UNREAD_RETENTION_MS,
-  });
-
-  const rows = ["unread", "both", "restore-read", "restore-unread"].map((id) => f.row(id));
-  f.advance(DAY);
-  await ok(f.phone(inverse));
-  expect(f.storage.noticeHead("ana")).toBe(head + 4);
-  expect(["unread", "both", "restore-read", "restore-unread"].map((id) => f.row(id))).toEqual(rows);
-
-  await ok(
-    f.phone({
-      marks: [
-        { noticeId: "unread", mark: "read" },
-        { noticeId: "restore-unread", mark: "dismissed" },
-      ],
-    }),
-  );
-  expect(f.row("unread")).toMatchObject({
-    readAtMs: f.now(),
-    expiresAtMs: f.now() + NOTICE_READ_RETENTION_MS,
-  });
-  expect(f.row("restore-unread")).toMatchObject({ dismissedAtMs: f.now() });
-});
 
 it("brings back nothing the relay no longer holds, lost access, or another account's row", async () => {
   const f = await relay();

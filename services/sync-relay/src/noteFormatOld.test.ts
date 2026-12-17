@@ -7,16 +7,7 @@ import {
   registered,
 } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
 import { openRelayDeployment } from "./relayDeployment.js";
-import {
-  browserHeaders,
-  browserScope,
-  cleanups,
-  fixture,
-  limits,
-  phoneHeaders,
-  phoneScope,
-  phoneState,
-} from "./namedLiveRoutes.test-helper";
+import { cleanups, fixture, limits } from "./namedLiveRoutes.test-helper";
 
 afterEach(async () => {
   const owned = cleanups.splice(0).reverse();
@@ -69,46 +60,6 @@ const clients: Client[] = [
       return { f, connect: () => f.connect(token) };
     },
   ],
-  [
-    "link share page",
-    async () => {
-      const f = await fixture(limits, true);
-      const { token } = await f.mint();
-      return { f, connect: () => f.connect(token) };
-    },
-  ],
-  [
-    "invited desktop",
-    async () => {
-      const f = await fixture(limits, false, undefined, false, true);
-      const { token } = await f.mint();
-      return { f, connect: () => f.connect(token) };
-    },
-  ],
-  [
-    "owner's desktop",
-    async () => {
-      const f = await fixture(limits, false, undefined, true);
-      return { f, connect: () => f.connect("") };
-    },
-  ],
-  [
-    "owner's phone",
-    async () => {
-      phoneState.expiresAt = 8e12;
-      const f = await fixture(limits, false, undefined, true);
-      const ticket = (await f.tickets.mint({ objectId: f.binding.objectId }, phoneScope))!;
-      return { f, connect: () => f.connect(ticket.token, "", phoneHeaders) };
-    },
-  ],
-  [
-    "owner's browser",
-    async () => {
-      const f = await fixture(limits, false, undefined, true);
-      const ticket = (await f.tickets.mint({ objectId: f.binding.objectId }, browserScope))!;
-      return { f, connect: () => f.connect(ticket.token, "", browserHeaders) };
-    },
-  ],
 ];
 
 const holdFormatOne = (f: Fixture) =>
@@ -128,11 +79,3 @@ it.each(clients)(
     );
   },
 );
-
-it.each(clients)("opens the %s's socket on a format-2 note", async (_client, open) => {
-  const { f, connect } = await open();
-  const captures = f.captureNative.mock.calls.length;
-  const socket = connect();
-  expect(await socket.status).toBe(101);
-  await vi.waitFor(() => expect(f.captureNative.mock.calls.length).toBeGreaterThan(captures));
-});

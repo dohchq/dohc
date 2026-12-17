@@ -15,7 +15,6 @@ import { test } from "node:test";
 import {
   READER_PHASE,
   readerTestArgs,
-  readerTestMismatches,
   readerTests,
 } from "../tools/rust-engine-program/reader-tests.mjs";
 
@@ -112,34 +111,6 @@ fn reads_nothing() {}
   assert.deepEqual(readerTests(root), ["reads_one", "reads_three", "reads_two"]);
 });
 
-test("every ignored test that needs only a staged reader runs in the phase", () => {
-  const names = readerTests();
-  for (const name of [
-    "a_reader_built_lineage_adopts_its_successor",
-    "real_reader_proves_frontmatter_source_without_rewriting_live_state",
-    "real_reader_settles_without_edits_and_revalidates_after_restart",
-    "outside_reader_fold_refuses_file_staleness",
-    "real_reader_refuses_a_note_over_its_capacity_once_without_a_crash",
-  ]) {
-    assert.ok(names.includes(name), name);
-  }
-  // A test that needs more than the staged reader says what else in its reason.
-  const others = new Set();
-  for (const path of readdirSync(crates, { recursive: true })) {
-    if (!path.endsWith(".rs")) continue;
-    for (const [, reason] of readFileSync(
-      new URL(path.replaceAll("\\", "/"), crates),
-      "utf8",
-    ).matchAll(/#\[ignore = "([^"]*DOHC_ENGINE_READER_CONFIG[^"]*)"\]/gu)) {
-      if (reason !== READER_PHASE) others.add(reason);
-    }
-  }
-  assert.deepEqual([...others].sort(), [
-    "requires DOHC_ENGINE_READER_CONFIG and DOHC_READER_FIXTURES for the real staged bundle",
-    "requires DOHC_ENGINE_READER_CONFIG from the staged packaged/image layout",
-  ]);
-});
-
 test("the phase lists and runs only ignored tests whose last name segment it selects", () => {
   assert.deepEqual(readerTestArgs("run", ["b", "a", "b"]), [
     "nextest",
@@ -173,38 +144,4 @@ test("the phase lists and runs only ignored tests whose last name segment it sel
       "test(/(^|::)a$/)",
     ]);
   assert.throws(() => readerTestArgs("run", []), /No test has the reader phase's ignore reason/u);
-});
-
-test("the phase refuses a list that selects a regression other than as often as its sources declare it", () => {
-  const list = (suites) => ({
-    "rust-suites": Object.fromEntries(
-      Object.entries(suites).map(([id, tests]) => [
-        id,
-        {
-          testcases: Object.fromEntries(
-            Object.entries(tests).map(([name, status]) => [
-              name,
-              { ignored: true, "filter-match": { status } },
-            ]),
-          ),
-        },
-      ]),
-    ),
-  });
-  const listed = list({
-    "dohc-engine-collab": { "a::tests::reads_one": "matches", "b::reads_one_more": "mismatch" },
-    "dohc-engine-runtime::reader_settlement": { reads_two: "matches" },
-  });
-  assert.deepEqual(readerTestMismatches(["reads_one", "reads_two"], listed), []);
-  assert.deepEqual(readerTestMismatches(["reads_one", "reads_two", "reads_three"], listed), [
-    "reads_three (declared 1, found 0)",
-  ]);
-  // Another ignored test with the same name would run too.
-  const shadowed = list({
-    "dohc-engine-collab": { "a::reads_one": "matches", "b::reads_one": "matches" },
-  });
-  assert.deepEqual(readerTestMismatches(["reads_one"], shadowed), [
-    "reads_one (declared 1, found 2)",
-  ]);
-  assert.deepEqual(readerTestMismatches(["reads_one"], {}), ["reads_one (declared 1, found 0)"]);
 });

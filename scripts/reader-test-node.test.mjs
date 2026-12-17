@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
-  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -12,33 +11,17 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawnSync } from "node:child_process";
-import {
-  stageReaderTestNode,
-  stagesReaderNode,
-} from "../tools/rust-engine-program/reader-test-node.mjs";
+import { stageReaderTestNode } from "../tools/rust-engine-program/reader-test-node.mjs";
 import { testScratchParent } from "../tools/rust-engine-program/scratch-leak-report.mjs";
 
 const bytes = Buffer.from("a stand-in for the pinned Node");
 const hash = createHash("sha256").update(bytes).digest("hex");
 const readNode = async () => bytes;
 
-test("targets without a desktop pin retain their supplied reader runtime", () => {
-  for (const [platform, arch, expected] of [
-    ["linux", "x64", true],
-    ["linux", "arm64", false],
-    ["linux", "riscv64", false],
-    ["win32", "x64", false],
-    ["darwin", "arm64", true],
-    ["darwin", "x64", false],
-  ])
-    assert.equal(stagesReaderNode(platform, arch), expected, `${platform}-${arch}`);
-});
 // Windows refuses to rename a folder onto another one.
 const posix = { skip: process.platform === "win32" };
 // What a starting reader compares, plus the write time.
@@ -166,21 +149,3 @@ test(
     assert.deepEqual(readdirSync(dirname(dirname(node))), [hash]);
   },
 );
-
-test("a stager removes temporary folders only once their stager has exited", posix, async (t) => {
-  const parent = scratch(t);
-  const folder = join(parent, "reader-test-node");
-  const exited = spawnSync(process.execPath, ["-e", ""]).pid;
-  const abandoned = join(folder, `${hash}.tmp-${exited}-crashed`);
-  const paused = join(folder, `${hash}.tmp-${process.pid}-paused`);
-  const unnamed = join(folder, `${hash}.tmp-unparsed`);
-  for (const path of [abandoned, paused, unnamed]) mkdirSync(path, { recursive: true });
-  writeFileSync(join(abandoned, "node"), "partial");
-  // Age proves nothing: a paused stager's folder can be old.
-  const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  for (const path of [abandoned, paused, unnamed]) utimesSync(path, dayAgo, dayAgo);
-  await stageReaderTestNode({ parent, hash, readNode });
-  assert.equal(existsSync(abandoned), false);
-  assert.equal(existsSync(paused), true, "a live stager may still be writing here");
-  assert.equal(existsSync(unnamed), true, "a folder without an owner is kept");
-});

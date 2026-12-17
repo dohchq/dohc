@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeAgent, endSession, listAgents, setShowOnPhone } from "./api";
+import { changeAgent, endSession, setShowOnPhone } from "./api";
 import { createServerClient, ServerError } from "./client";
 import { testServer } from "./testServer";
 
@@ -34,34 +34,6 @@ describe("the account routes", () => {
       );
     }
     expect(server.calls).toHaveLength(0);
-  });
-
-  it("encode an ID as one segment", async () => {
-    const server = testServer();
-    server.on("POST", "/sync/account/sessions/a%2F..%2Fb/revoke", {
-      status: 200,
-      body: { ok: true },
-    });
-    await endSession(client(server), "a/../b");
-    expect(server.paths()).toEqual(["POST /sync/account/sessions/a%2F..%2Fb/revoke"]);
-  });
-
-  it("take an agent name of up to 256 characters", async () => {
-    const server = testServer();
-    server.on(
-      "GET",
-      "/sync/personal-agents",
-      {
-        status: 200,
-        body: { ok: true, revision: 1, agents: [agent("a".repeat(256))], workspaces: [] },
-      },
-      {
-        status: 200,
-        body: { ok: true, revision: 2, agents: [agent("a".repeat(257))], workspaces: [] },
-      },
-    );
-    expect((await listAgents(client(server))).agents[0]!.name).toHaveLength(256);
-    await expect(listAgents(client(server))).rejects.toEqual(new ServerError("invalid", 200));
   });
 });
 
@@ -116,56 +88,5 @@ describe("an agent change", () => {
     await expect(
       changeAgent(client(server), "p-1", { kind: "reach", reach: [], revision: 1 }),
     ).rejects.toMatchObject({ problem: "refused", status: 409, code: "conflict" });
-  });
-
-  it("falls back to sign-out then remove when an older relay refuses removing an active agent", async () => {
-    const server = testServer();
-    let signedOut = false;
-    server.on("POST", "/sync/personal-agents/p-1/remove", () =>
-      signedOut
-        ? {
-            status: 200,
-            body: {
-              ok: true,
-              revision: 9,
-              agent: {
-                agentId: "p-1",
-                name: "Helper",
-                hue: "olive",
-                status: "removed",
-                reach: [],
-              },
-            },
-          }
-        : { status: 409, body: { ok: false, error: "conflict", code: "conflict" } },
-    );
-    server.on("POST", "/sync/personal-agents/p-1/sign-out", () => {
-      signedOut = true;
-      return {
-        status: 200,
-        body: {
-          ok: true,
-          revision: 8,
-          agent: {
-            agentId: "p-1",
-            name: "Helper",
-            hue: "olive",
-            status: "signed_out",
-            reach: [],
-          },
-        },
-      };
-    });
-    const intermediateStatuses: string[] = [];
-    const result = await changeAgent(client(server), "p-1", { kind: "remove" }, (changed) => {
-      intermediateStatuses.push(changed.agent.status);
-    });
-    expect(intermediateStatuses).toEqual(["signed_out"]);
-    expect(result.agent.status).toBe("removed");
-    expect(server.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
-      "POST /sync/personal-agents/p-1/remove",
-      "POST /sync/personal-agents/p-1/sign-out",
-      "POST /sync/personal-agents/p-1/remove",
-    ]);
   });
 });

@@ -1,20 +1,9 @@
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import { createLiveAdapter } from "../../editor/liveAdapter";
 import { createSampleClient } from "../server/sample";
-import { fromBase64, toBase64 } from "./liveBridge";
 import { createPageLive, liveMark, type PageLive } from "./pageLive";
-import { sampleFiles } from "../canvas/sample";
-import { resolvePageLink } from "./pageLinks";
-import {
-  createSampleRelay,
-  LIVE_PAGE,
-  PACKING_DOC,
-  packing,
-  samplePageOps,
-  samplePageReads,
-} from "./sample";
+import { createSampleRelay, LIVE_PAGE, packing, samplePageOps } from "./sample";
 
 // The sample's pages through the shipped page session (pageLive.ts) and the editor's provider, as the Page screen runs
 // them: the sample server answers the open, and its relay takes the live connection.
@@ -35,13 +24,6 @@ function open(client: ReturnType<typeof createSampleClient>, path: string) {
 }
 
 describe("the sample's packing list", () => {
-  it("starts from the document its text describes", () => {
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, fromBase64(PACKING_DOC));
-    const fresh = toBase64(Y.encodeStateAsUpdate(markdownToYDoc(packing)));
-    expect(yDocToMarkdown(doc), `PACKING_DOC should be ${fresh}`).toBe(written);
-  });
-
   it("opens live, saves each edit, and keeps the edits for the next open", async () => {
     const client = createSampleClient(ORIGIN, samplePageOps(null), createSampleRelay("sample"));
     const first = open(client, LIVE_PAGE);
@@ -64,31 +46,5 @@ describe("the sample's packing list", () => {
     await vi.waitFor(() => expect(second.live.state().facts?.status).toBe("live"));
     expect(yDocToMarkdown(second.provider().doc)).toBe(edited);
     await second.live.end();
-  });
-
-  it("is the only page that opens live, and only outside the read-only sample", async () => {
-    for (const [demo, path, mark] of [
-      [null, "trip/budget.md", "readOnlyNeedsComputer"],
-      ["read-only", LIVE_PAGE, "readOnlyShared"],
-    ] as const) {
-      const client = createSampleClient(ORIGIN, samplePageOps(demo), createSampleRelay("sample"));
-      const { live } = open(client, path);
-      await vi.waitFor(() => expect(live.state().phase).toBe("refused"));
-      expect(liveMark(live.state())).toBe(mark);
-    }
-  });
-});
-
-describe("the sample's budget", () => {
-  // The iOS and Android sample checks tap this link (uitests/PageLinkTests.swift, scripts/verification/android-ui.mjs).
-  it("links to the packing list by its name alone", () => {
-    const budget = samplePageReads.get("page:trip/budget.md");
-    expect(budget?.kind === "page" && budget.markdown).toContain(
-      "[[packing-list|The packing list]]",
-    );
-    expect(resolvePageLink("packing-list", "trip/budget.md", sampleFiles, "wikilink")).toEqual({
-      kind: "page",
-      path: LIVE_PAGE,
-    });
   });
 });

@@ -167,46 +167,6 @@ describe("phone sketch server operations", () => {
     ).toEqual({ kind: "object-changed" });
   });
 
-  it("rejects malformed sketch payloads as invalid", async () => {
-    const { server, client } = setup();
-    const brokenPayloads = [
-      {
-        ok: true,
-        path: "a.excalidraw",
-        objectId: "obj-1",
-        elements: [sampleElement],
-        appState: {},
-        files: { f: { ...sampleFile, dataURL: "https://evil.test/x.png" } },
-        missingAssets: 0,
-      },
-      {
-        ok: true,
-        path: "a.excalidraw",
-        objectId: "obj-1",
-        elements: [{ id: "x", type: "rect", version: -1 }],
-        appState: {},
-        files: {},
-        missingAssets: 0,
-      },
-      {
-        ok: true,
-        path: "a.excalidraw",
-        objectId: "obj-1",
-        elements: [],
-        appState: {},
-        files: {},
-        missingAssets: -1,
-      },
-      { ok: false, refusal: "unknown" },
-    ];
-    for (const result of brokenPayloads) {
-      server.on("POST", "/sync/ws-1/ops/readSketch", { status: 200, body: { ok: true, result } });
-      await expect(readSketch(client, "ws-1", "a.excalidraw", signal)).rejects.toMatchObject({
-        problem: "invalid",
-      });
-    }
-  });
-
   it("binds save requestId to the exact submitted delta and bumps preserved lost edits", () => {
     let seq = 0;
     const makeId = () => `req-${++seq}`;

@@ -60,28 +60,35 @@ it("flags every CommonMark example whose meaning an edit would change", () => {
 
 const lossySource = "![logo](/docs/logo.png)\n";
 
-it.each([
-  ["inline code under a link", "[`code`](/reference)\n"],
-  ["an image with a root-relative path", lossySource],
-  ["a comment that never closes", "<!-- draft\n\nNotes\n"],
-  ["preformatted text that never closes", "<pre>\nfoo\n"],
-  ["preformatted text closed by another tag", "<pre>\n</script>\n"],
-  ["CDATA in lower case that never closes", "<![cdata[ x\n"],
-])("flags %s", (_, markdown) => {
-  expect(isLossyMarkdown(markdown)).toBe(true);
+it("flags Markdown dohc cannot write back as spelled", () => {
+  for (const [_, markdown] of [
+    ["inline code under a link", "[`code`](/reference)\n"],
+    ["an image with a root-relative path", lossySource],
+    ["a comment that never closes", "<!-- draft\n\nNotes\n"],
+    ["preformatted text that never closes", "<pre>\nfoo\n"],
+    ["preformatted text closed by another tag", "<pre>\n</script>\n"],
+    ["CDATA in lower case that never closes", "<![cdata[ x\n"],
+  ] as const) {
+    expect(isLossyMarkdown(markdown)).toBe(true);
+  }
 });
 
-it.each([
-  ["a raw HTML block", "# Notes\n\n<details>\n<summary>More</summary>\n\nHidden.\n\n</details>\n"],
-  ["inline raw HTML", "Press <kbd>Ctrl</kbd>+<kbd>K</kbd>.\n"],
-  [
-    "a link through a reference and its definition",
-    'See [the docs][docs].\n\n[docs]: https://example.com/docs "Docs"\n',
-  ],
-  ["a link on a picture", "[![build](https://img.example/b.svg)](https://ci.example/run)\n"],
-])("does not flag %s, which dohc writes as the file spells it", (_, markdown) => {
-  expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
-  expect(isLossyMarkdown(markdown)).toBe(false);
+it("does not flag HTML and links dohc writes as the file spells them", () => {
+  for (const [_, markdown] of [
+    [
+      "a raw HTML block",
+      "# Notes\n\n<details>\n<summary>More</summary>\n\nHidden.\n\n</details>\n",
+    ],
+    ["inline raw HTML", "Press <kbd>Ctrl</kbd>+<kbd>K</kbd>.\n"],
+    [
+      "a link through a reference and its definition",
+      'See [the docs][docs].\n\n[docs]: https://example.com/docs "Docs"\n',
+    ],
+    ["a link on a picture", "[![build](https://img.example/b.svg)](https://ci.example/run)\n"],
+  ] as const) {
+    expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
+    expect(isLossyMarkdown(markdown)).toBe(false);
+  }
 });
 
 it("does not flag a note dohc wrote, with or without its final newline", () => {
@@ -113,30 +120,34 @@ it("still tells a reference to markup from the markup itself", () => {
   expect(sameMarkdownMeaning("a &#38;amp; b\n", "a &amp; b\n")).toBe(false);
 });
 
-it.each([
-  ["- buy milk\n- [ ] call mum\n"],
-  ["- [x] call mum\n- buy milk\n- [ ] pay rent\n"],
-  ["# Shopping\n\n- buy milk\n- [ ] call mum\n\nDone.\n"],
-  ["- trip\n  - buy milk\n  - [ ] call mum\n"],
-  ["> - buy milk\n> - [ ] call mum\n"],
-  ["> [!note]\n> - buy milk\n> - [ ] call mum\n"],
-])("writes a list mixing plain and task items as the one list it is: %j", (markdown) => {
-  expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
-  expect(isLossyMarkdown(markdown)).toBe(false);
+it("writes a list mixing plain and task items as the one list it is", () => {
+  for (const [markdown] of [
+    ["- buy milk\n- [ ] call mum\n"],
+    ["- [x] call mum\n- buy milk\n- [ ] pay rent\n"],
+    ["# Shopping\n\n- buy milk\n- [ ] call mum\n\nDone.\n"],
+    ["- trip\n  - buy milk\n  - [ ] call mum\n"],
+    ["> - buy milk\n> - [ ] call mum\n"],
+    ["> [!note]\n> - buy milk\n> - [ ] call mum\n"],
+  ]) {
+    expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
+    expect(isLossyMarkdown(markdown)).toBe(false);
+  }
 });
 
-it.each([
-  ["- buy milk\n\n- [ ] call mum\n"],
-  ["- a\n\n- b\n"],
-  ["- [ ] a\n\n- [x] b\n"],
-  ["1. a\n\n2. b\n"],
-  ["- a\n\n  more about a\n\n- b\n"],
-  ["- trip\n  - buy milk\n\n  - [ ] call mum\n"],
-  ["> - buy milk\n>\n> - [ ] call mum\n"],
-  ["- a\n\n  - b\n  - [ ] c\n\n  d\n"],
-])("keeps the blank lines of a list spaced with them: %j", (markdown) => {
-  expect(yDocToMarkdown(markdownToYDoc(markdown, CURRENT_READING))).toBe(markdown);
-  expect(isLossyMarkdown(markdown)).toBe(false);
+it("keeps the blank lines of a list spaced with them", () => {
+  for (const [markdown] of [
+    ["- buy milk\n\n- [ ] call mum\n"],
+    ["- a\n\n- b\n"],
+    ["- [ ] a\n\n- [x] b\n"],
+    ["1. a\n\n2. b\n"],
+    ["- a\n\n  more about a\n\n- b\n"],
+    ["- trip\n  - buy milk\n\n  - [ ] call mum\n"],
+    ["> - buy milk\n>\n> - [ ] call mum\n"],
+    ["- a\n\n  - b\n  - [ ] c\n\n  d\n"],
+  ]) {
+    expect(yDocToMarkdown(markdownToYDoc(markdown, CURRENT_READING))).toBe(markdown);
+    expect(isLossyMarkdown(markdown)).toBe(false);
+  }
 });
 
 it.each([

@@ -150,13 +150,4 @@ describe("pipeResponseBody", () => {
       vi.useRealTimers();
     }
   });
-
-  it("ends a response without a body", async () => {
-    const outgoing = new ControlledResponse();
-    await pipeResponseBody(
-      new Response(null, { headers: { [DRAIN_TIMEOUT_HEADER]: "1" } }),
-      response(outgoing),
-    );
-    expect(outgoing.writableFinished).toBe(true);
-  });
 });

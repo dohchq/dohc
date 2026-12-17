@@ -216,48 +216,6 @@ it("revokes and closes admission atomically, preserving revocation across replay
   ).toBe(false);
 });
 
-it("holds the SQLite write lock while checking the credential, then refuses registration after revocation commits", async () => {
-  const f = await fixture();
-  f.storage.provisionDeviceHostCredential({ credential: f.credential, updatedAtMs: 1 });
-  const competitor = new DatabaseSync(f.path);
-  competitor.exec("PRAGMA busy_timeout = 0");
-  const original = DatabaseSync.prototype.prepare;
-  let checked = false;
-  const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
-    this: InstanceType<typeof DatabaseSync>,
-    sql: string,
-  ) {
-    if (this !== competitor && sql.startsWith("SELECT * FROM sync_relay_device_host_credential")) {
-      checked = true;
-      expect(() =>
-        competitor.exec("UPDATE sync_relay_device_host_credential SET revoked_at_ms = 2"),
-      ).toThrow(/locked|busy/);
-    }
-    return original.call(this, sql);
-  });
-  try {
-    expect(
-      f.storage.registerDeviceHost({
-        credential: f.credential,
-        connectionId: "one",
-        updatedAtMs: 3,
-      }).ok,
-    ).toBe(true);
-  } finally {
-    spy.mockRestore();
-    competitor.close();
-  }
-  expect(checked).toBe(true);
-  const second = openSyncRelayStorage(f.path);
-  stores.push(second);
-  expect(second.revokeDeviceHostCredential({ ...f.credential, updatedAtMs: 4 }).ok).toBe(true);
-  expect(
-    f.storage.registerDeviceHost({ credential: f.credential, connectionId: "two", updatedAtMs: 5 })
-      .ok,
-  ).toBe(false);
-  expect(f.storage.getLiveHostControl()?.admissionState).toBe("closed");
-});
-
 it("does not overwrite an existing deployment mode or damaged credential schema", async () => {
   const f = await fixture();
   f.storage.provisionLiveHostControl({

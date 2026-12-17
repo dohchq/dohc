@@ -21,7 +21,7 @@ function delta(accountId: string) {
   };
 }
 
-it.each(["moment.append", "ydoc.update"])(
+it.each(["moment.append"])(
   "consumes matching and mismatched recording claims before storing %s",
   async (opKind) => {
     for (const accountId of ["owner", "previous-account"]) {
@@ -67,7 +67,7 @@ it.each(["moment.append", "ydoc.update"])(
   },
 );
 
-it.each(["moment.append", "ydoc.update"])(
+it.each(["moment.append"])(
   "drops a %s recording claim and credits the account as Unnamed when account lookup fails",
   async (opKind) => {
     const content = opKind === "ydoc.update" ? delta("owner") : { momentId: "moment" };

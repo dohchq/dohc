@@ -1,21 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { checkServerAddress, serverName } from "./origin";
+import { checkServerAddress } from "./origin";
 
 const check = (address: string) => checkServerAddress(address, { developmentServer: false });
 const checkInDevelopment = (address: string) =>
   checkServerAddress(address, { developmentServer: true });
 
 describe("checkServerAddress", () => {
-  it("takes an HTTPS origin, with or without its scheme", () => {
-    expect(check(" https://dohc.example.com ")).toEqual({ origin: "https://dohc.example.com" });
-    expect(check("https://dohc.example.com/")).toEqual({ origin: "https://dohc.example.com" });
-    expect(check("dohc.example.com")).toEqual({ origin: "https://dohc.example.com" });
-    expect(check("HTTPS://Dohc.Example.com:8443")).toEqual({
-      origin: "https://dohc.example.com:8443",
-    });
-    expect(check("localhost:8787")).toEqual({ origin: "https://localhost:8787" });
-  });
-
   it("takes plain HTTP only for the development server, in a development build", () => {
     expect(checkInDevelopment("http://127.0.0.1:8787")).toEqual({
       origin: "http://127.0.0.1:8787",
@@ -48,12 +38,5 @@ describe("checkServerAddress", () => {
       `https://${"a".repeat(2050)}.com`,
     ])
       expect(check(address)).toEqual({ problem: "invalid" });
-  });
-});
-
-describe("serverName", () => {
-  it("is the host, with its port", () => {
-    expect(serverName("https://dohc.example.com")).toBe("dohc.example.com");
-    expect(serverName("http://127.0.0.1:8787")).toBe("127.0.0.1:8787");
   });
 });

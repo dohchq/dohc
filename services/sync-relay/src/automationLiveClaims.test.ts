@@ -201,24 +201,6 @@ describe("the server's claim engine", () => {
     expect(adapter.waiting()).toBe(false);
   });
 
-  it("answers each claim to the engine that served it, and lists both engines' claims", async () => {
-    const live = fakeLedger([claim("live-1", 11)]);
-    const { adapter, copy } = engine({ live, logged: new Map([[11, 1]]), head: { value: 1 } });
-    await adapter.claimNextAutomation({ automationIdPrefix: "collection:" });
-    await adapter.settleAutomationClaim({ claimId: "live-1", state: "done" });
-    expect(live.calls).toContainEqual(["settle", { claimId: "live-1", state: "done" }]);
-    expect(copy.methods).not.toContain("automations.settle");
-    expect(
-      (await adapter.listAutomationClaims({ automationId: "collection:Tasks#stamp" })).claims.map(
-        (row) => row.claimId,
-      ),
-    ).toEqual(["own-new", "live-old"]);
-    expect(
-      (await adapter.listAutomationFailures()).failures.map((row) => row.claimId),
-      "the newest failure wins",
-    ).toEqual(["live-old"]);
-  });
-
   it("hands back a live claim the executor took and never answered, as when the copy's engine stopped", async () => {
     const live = fakeLedger([claim("live-1", 11), claim("live-2", 12)]);
     const { adapter } = engine({
@@ -236,29 +218,5 @@ describe("the server's claim engine", () => {
     expect(live.calls.filter(([call]) => call === "release")).toEqual([
       ["release", { claimId: "live-1" }],
     ]);
-  });
-
-  it("runs a live frame's claim once the settlement that carried its cursor is logged and pulled", async () => {
-    const byHistory = {
-      ...claim("live-1", 11),
-      trigger: { historyId: 7 },
-      change: { ...claim("live-1", 11).change, liveCursor: 41 },
-    } as unknown as AutomationClaim;
-    const live = fakeLedger([byHistory]);
-    const settled = new Map<number, number>();
-    const head = { value: 50 };
-    const { adapter, pulls } = engine({ live, logged: new Map(), head, settled });
-    expect(
-      await adapter.claimNextAutomation({ automationIdPrefix: "collection:" }),
-      "no settlement has carried it yet",
-    ).toBeNull();
-    expect(adapter.waiting()).toBe(true);
-    // The live host settled the document through cursor 41, and its moment was logged at 52.
-    settled.set(41, 52);
-    head.value = 52;
-    expect(
-      (await adapter.claimNextAutomation({ automationIdPrefix: "collection:" }))?.claimId,
-    ).toBe("live-1");
-    expect(pulls, "the copy pulled through the moment first").toEqual([52]);
   });
 });

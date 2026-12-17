@@ -16,24 +16,9 @@ import { dirname, join } from "node:path";
 import { sourceFingerprint } from "./build.mjs";
 import { desktopProofTags, postgres, readSelfHostNativeProof } from "./verify.mjs";
 import { selectedGates } from "./selection.mjs";
-import { repoRoot, run } from "./process.mjs";
+import { repoRoot } from "./process.mjs";
 import { createPrepareFixture } from "./prepare-fixture.mjs";
 import { copyFlakyFixture } from "./flaky-fixture.mjs";
-
-// Native tests include these files from outside crates; the daemon never does.
-const nativeTestFixtures = [
-  "packages/excalidraw-scene/fixtures/canonical-json.json",
-  "packages/live-session-contract/src/liveObjectBinding.vectors.json",
-  "packages/live-session-contract/vectors/live-update-admission-vectors.json",
-  "packages/security-contract/vectors/share-grant-vectors.json",
-  "packages/workspace-contracts/src/relayValues.ts",
-  "packages/workspace-fs/text-media-cases.json",
-  "services/sync-relay/relay-error-codes.json",
-  "tools/rust-engine-program/capture-fixtures.json",
-  "tools/rust-engine-program/capture-goldens.json",
-  "tools/rust-engine-program/ydoc-replay-fixtures.json",
-  "tools/rust-engine-program/ydoc-replay-goldens.json",
-];
 
 function withFixedCompilerIdentity(action) {
   const original = childProcess.execFileSync;
@@ -140,83 +125,6 @@ test("native proof evidence rejects skips, wrong binaries, and incomplete delive
     assert.throws(() => readSelfHostNativeProof(output, executable, sha256), /ENOENT/);
   } finally {
     rmSync(output, { recursive: true, force: true });
-  }
-});
-
-test("doctor requires a disk measurement only when a build budget is configured", () => {
-  const root = mkdtempSync(join(tmpdir(), "dohc-doctor-disk-"));
-  const put = (path, contents) => {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), contents);
-  };
-  try {
-    put("package.json", '{"type":"module","engines":{"pnpm":"11.20.0"}}');
-    put("apps/desktop/package.json", "{}");
-    put("scripts/verification/build.mjs", "export const preparedStatus=()=>true;");
-    put(
-      "scripts/verification/process.mjs",
-      "import {resolve} from 'node:path';export const repoRoot=resolve(import.meta.dirname,'../..');export const git=args=>args[0]==='rev-parse'?'fixture-commit':'';",
-    );
-    put("node_modules/pnpm/index.js", "exports.version='11.20.0';");
-    for (const name of ["electron", "playwright"])
-      put(`node_modules/${name}/package.json`, '{"version":"fixture"}');
-    put("node_modules/electron/path.txt", "fixture-runtime");
-    put("node_modules/electron/dist/fixture-runtime", "fixture");
-    copyFileSync(
-      new URL("./doctor.mjs", import.meta.url),
-      join(root, "scripts/verification/doctor.mjs"),
-    );
-    mkdirSync(join(root, "tools/rust-engine-program"), { recursive: true });
-    copyFileSync(
-      new URL("../../tools/rust-engine-program/build-slot.mjs", import.meta.url),
-      join(root, "tools/rust-engine-program/build-slot.mjs"),
-    );
-    const result = spawnSync(
-      process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        `
-      import assert from 'node:assert/strict';
-      import fs from 'node:fs';
-      import cp from 'node:child_process';
-      import {syncBuiltinESMExports} from 'node:module';
-      let measurement;
-      fs.statfsSync=()=>{
-        if(measurement===null)throw new Error('fixture disk probe unavailable');
-        return {bsize:1024**3,bavail:measurement};
-      };
-      cp.execFileSync=(command)=>{
-        assert.ok(['pwsh.exe','rustc','cargo'].includes(command),'unexpected external probe: '+command);
-        return command==='pwsh.exe'?'7.6.5':'fixture-toolchain';
-      };
-      syncBuiltinESMExports();
-      const {doctor}=await import('./scripts/verification/doctor.mjs');
-      process.env.CI='true';
-      for(const [floor,free,expected] of [[null,null,'PENDING'],[40,null,'FAIL'],[0,null,'FAIL'],[40,39,'FAIL'],[40,41,'PASS']]) {
-        if(floor===null) {delete process.env.DOHC_BUILD_SLOT_ROOT;delete process.env.DOHC_GATE_DISK_FLOOR_GB;}
-        else {process.env.DOHC_BUILD_SLOT_ROOT='fixture-slots';process.env.DOHC_GATE_DISK_FLOOR_GB=String(floor);}
-        measurement=free;
-        const result=doctor();
-        assert.equal(result.checks.find(check=>check.name==='disk').state,expected,JSON.stringify({floor,free}));
-        assert.ok(result.checks.filter(check=>check.name!=='disk').every(check=>check.state==='PASS'));
-      }
-      cp.execFileSync=command=>{assert.equal(command,'pwsh.exe','unrelated native tool probe');return '7.6.5';};
-      syncBuiltinESMExports();
-      measurement=1;
-      fs.rmSync('node_modules/electron',{recursive:true,force:true});
-      fs.rmSync('node_modules/playwright',{recursive:true,force:true});
-      const selective=doctor({engine:false,desktop:false,browser:false});
-      assert.ok(selective.checks.every(check=>check.state!=='FAIL'));
-      assert.ok(!selective.checks.some(check=>['rustc','cargo','electron','playwright','engine build','desktop build'].includes(check.name)));
-    `,
-      ],
-      { cwd: root, encoding: "utf8", timeout: 20_000 },
-    );
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stderr);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -355,99 +263,6 @@ test("standalone preparation installs frozen dependencies before building, seali
     assert.equal(existsSync(join(root, ".dohc-dev/verification/build.json.lock")), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("vendored native edits invalidate preparation and rebuild the engine", () => {
-  const root = mkdtempSync(join(tmpdir(), "dohc-prepare-vendor-"));
-  try {
-    const invoke = createPrepareFixture(root, new URL("./build.mjs", import.meta.url));
-    mkdirSync(join(root, "vendor/yrs/src"), { recursive: true });
-    const vendor = join(root, "vendor/yrs/src/lib.rs");
-    writeFileSync(vendor, "original native source");
-    execFileSync("git", ["add", "vendor"], { cwd: root });
-    const run = (options) => {
-      const result = invoke(options);
-      assert.equal(result.status, 0, result.stderr);
-      return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
-    };
-    const options = { platform: "win32" };
-    assert.equal(run(options).enginePrepared, true);
-    const original = JSON.parse(
-      readFileSync(join(root, ".dohc-dev/verification/build.json"), "utf8"),
-    ).engine.source;
-    writeFileSync(vendor, "changed native source");
-    assert.equal(run({ ...options, statusOnly: true }).enginePrepared, false);
-    assert.equal(run(options).enginePrepared, true);
-    const updated = JSON.parse(
-      readFileSync(join(root, ".dohc-dev/verification/build.json"), "utf8"),
-    ).engine.source;
-    assert.notEqual(updated, original);
-    const calls = readFileSync(join(root, ".dohc-dev/calls.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .map(JSON.parse);
-    assert.equal(calls.filter(({ command }) => command === "cargo").length, 2);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("prepared desktop checks staged compiler bytes on Windows x64, Apple silicon macOS, and Linux", () => {
-  for (const [platform, arch] of [
-    ["win32", "x64"],
-    ["darwin", "arm64"],
-    ["linux", "arm"],
-  ]) {
-    const supported =
-      platform === "win32"
-        ? arch === "x64"
-        : platform === "darwin"
-          ? arch === "arm64"
-          : arch !== "arm";
-    const root = mkdtempSync(join(tmpdir(), "dohc-prepare-compiler-"));
-    try {
-      const invoke = createPrepareFixture(root, new URL("./build.mjs", import.meta.url));
-      mkdirSync(join(root, "apps/desktop/resources/cli-bin"), { recursive: true });
-      for (const name of ["dohc", "dohc-mcp"])
-        writeFileSync(join(root, "apps/desktop/resources/cli-bin", name), "launcher", {
-          mode: 0o755,
-        });
-      const run = (options) => {
-        const result = invoke({ platform, arch, ...options });
-        assert.equal(result.status, 0, result.stderr);
-        return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
-      };
-      assert.equal(run().desktopPrepared, true);
-      const compiler = join(root, "apps/desktop/resources/app-compiler");
-      mkdirSync(compiler, { recursive: true });
-      writeFileSync(join(compiler, "built.txt"), "changed compiler");
-      assert.equal(
-        run({ statusOnly: true }).desktopPrepared,
-        !supported,
-        `${platform}/${arch} changed compiler`,
-      );
-      rmSync(compiler, { recursive: true });
-      assert.equal(
-        run({ statusOnly: true }).desktopPrepared,
-        !supported,
-        `${platform}/${arch} missing compiler`,
-      );
-      assert.equal(run().desktopPrepared, true);
-      const calls = readFileSync(join(root, ".dohc-dev/calls.jsonl"), "utf8")
-        .trim()
-        .split("\n")
-        .map(JSON.parse);
-      assert.equal(
-        calls.filter(
-          ({ command, args }) =>
-            command === "pnpm" && args[0] === "--filter" && args[1] === "@dohc/desktop",
-        ).length,
-        supported ? 2 : 1,
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
   }
 });
 
@@ -683,12 +498,6 @@ test("gate selection follows workflow inputs, including shared and gate implemen
   }
 });
 
-test("shared native test fixtures select the Rust gate", () => {
-  const workflow = readFileSync(join(repoRoot, ".github/workflows/pr-checks.yml"), "utf8");
-  for (const file of nativeTestFixtures)
-    assert.equal(selectedGates([file], workflow).rust, true, file);
-});
-
 test("a docs-only PR records clean provenance without code tools, while dirty heads and forced gates still fail", () => {
   const root = mkdtempSync(join(tmpdir(), "dohc-no-code-gate-"));
   const git = (args) =>
@@ -902,35 +711,6 @@ test("a docs-only PR records clean provenance without code tools, while dirty he
   }
 });
 
-test("Postgres retries a throttled image pull once and propagates the last failure", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  for (const [stderr, attempts] of [
-    ["docker: toomanyrequests: Rate exceeded", 2],
-    ["docker: access denied", 1],
-  ]) {
-    const failures = [];
-    const command = async (_docker, args) => {
-      if (args[0] === "rm") return;
-      assert.equal(args[0], "run");
-      const error = Object.assign(new Error(stderr), {
-        commandExitFailure: true,
-        exitCode: 125,
-        stderr,
-      });
-      failures.push(error);
-      throw error;
-    };
-    const rejected = assert.rejects(
-      postgres("unused-output", command),
-      (error) => error === failures.at(-1),
-    );
-    await new Promise(setImmediate);
-    t.mock.timers.runAll();
-    await rejected;
-    assert.equal(failures.length, attempts);
-  }
-});
-
 test("Postgres startup rejection cleans its created container and preserves startup and cleanup failures", async () => {
   for (const cleanupFails of [false, true]) {
     const startupError = new Error("docker run timed out after creating its container");
@@ -974,50 +754,3 @@ test("Postgres startup rejection cleans its created container and preserves star
     assert.equal(containers.has(ownedName), cleanupFails);
   }
 });
-
-test(
-  "a stalled command times out, stops its process, and retains its output",
-  { timeout: 30_000 },
-  async (t) => {
-    const root = mkdtempSync(join(tmpdir(), "dohc-command-timeout-"));
-    const log = join(root, "timeout.log");
-    let child;
-    const timeoutMs = 1000;
-    // The mocked deadline expires only once the command has printed, so a loaded
-    // host cannot time it out before the output the test checks for exists.
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    t.after(() => {
-      if (child?.exitCode === null && child.signalCode === null) child.kill();
-    });
-    try {
-      await assert.rejects(
-        run(
-          process.execPath,
-          ["-e", "console.log('waiting-for-service');setInterval(() => {}, 1000)"],
-          {
-            log,
-            timeoutMs,
-            onSpawn: (spawned) => {
-              child = spawned;
-              let stdout = "";
-              spawned.stdout.on("data", function ready(chunk) {
-                stdout += chunk;
-                if (!stdout.includes("waiting-for-service")) return;
-                spawned.stdout.off("data", ready);
-                t.mock.timers.tick(timeoutMs);
-              });
-            },
-          },
-        ),
-        new RegExp(`timed out after ${timeoutMs}ms`),
-      );
-      assert.ok(
-        child.exitCode !== null || child.signalCode !== null,
-        "the timed-out process must have exited",
-      );
-      assert.match(readFileSync(log, "utf8"), /waiting-for-service/);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-);

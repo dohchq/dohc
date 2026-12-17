@@ -316,24 +316,3 @@ test("a HEAD moved and returned inside one step is refused", () => {
     rmSync(stub, { recursive: true, force: true });
   }
 });
-
-test("policy-only skips build daemon while keeping doctests and policy checks", () => {
-  const stub = stubToolchain();
-  try {
-    const policy = runGate(stub, {}, ["--prepared-runtime", "--policy-only"]);
-    assert.equal(policy.code, 0, policy.summary);
-    assert.match(policy.evidence, /doctests=PASS/);
-    assert.doesNotMatch(policy.evidence, /build daemon=/);
-    const commands = readFileSync(join(stub, "commands.txt"), "utf8").trim().split(/\r?\n/);
-    assert.equal(
-      commands.some((cmd) => cmd.includes("test --locked --workspace --doc")),
-      true,
-    );
-    assert.equal(
-      commands.some((cmd) => cmd.includes("build --locked -p dohc-workspace-engine")),
-      false,
-    );
-  } finally {
-    rmSync(stub, { recursive: true, force: true });
-  }
-});

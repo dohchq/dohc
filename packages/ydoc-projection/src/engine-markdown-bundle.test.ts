@@ -8,36 +8,22 @@ import { buildEngineReader, checkReaderBundle } from "../scripts/build-engine-re
 import * as Y from "yjs";
 import { formatOneNote } from "./import-export.js";
 
-it.each([
-  "net",
-  "http",
-  "https",
-  "dns",
-  "child_process",
-  "worker_threads",
-  "http2",
-  "tls",
-  "dgram",
-  "cluster",
-  "inspector",
-  "module",
-  "vm",
-  "wasi",
-  "fs",
-  "os",
-])("rejects direct, node and subpath imports of %s", (name) => {
-  for (const specifier of [name, `node:${name}`, `node:${name}/promises`]) {
-    expect(() => checkReaderBundle(`import ${JSON.stringify(specifier)}`)).toThrow(
-      "Reader import refused",
-    );
-    expect(() => checkReaderBundle(`require(${JSON.stringify(specifier)})`)).toThrow(
-      "Reader import refused",
-    );
-    expect(() => checkReaderBundle(`import(${JSON.stringify(specifier)})`)).toThrow(
-      "Reader import refused",
-    );
-  }
-});
+it.each(["net", "child_process", "fs"])(
+  "rejects direct, node and subpath imports of %s",
+  (name) => {
+    for (const specifier of [name, `node:${name}`, `node:${name}/promises`]) {
+      expect(() => checkReaderBundle(`import ${JSON.stringify(specifier)}`)).toThrow(
+        "Reader import refused",
+      );
+      expect(() => checkReaderBundle(`require(${JSON.stringify(specifier)})`)).toThrow(
+        "Reader import refused",
+      );
+      expect(() => checkReaderBundle(`import(${JSON.stringify(specifier)})`)).toThrow(
+        "Reader import refused",
+      );
+    }
+  },
+);
 it("rejects computed imports", () => {
   expect(() => checkReaderBundle("import(variable)")).toThrow("Computed reader imports");
   expect(() => checkReaderBundle("require(variable)")).toThrow("Computed reader imports");

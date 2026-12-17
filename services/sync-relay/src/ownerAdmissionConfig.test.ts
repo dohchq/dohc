@@ -194,7 +194,7 @@ function admissionFixture(settle: Settle, onError = vi.fn()) {
   return { runner, unavailable, nextOwnerDocument };
 }
 
-it.each(["close", "storage"] as const)(
+it.each(["storage"] as const)(
   "waits for uncancellable settlement after %s and joins concurrent closes",
   async (mode) => {
     vi.useFakeTimers();

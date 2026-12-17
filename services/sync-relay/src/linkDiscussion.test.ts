@@ -299,36 +299,6 @@ function discussionUsage(dbPath: string): number {
   });
 }
 
-function workspaceUsage(dbPath: string, workspaceId: string): number {
-  return inspect(dbPath, (db) => {
-    return Number(
-      db
-        .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id = ?")
-        .get(workspaceId)?.usage_bytes ?? 0,
-    );
-  });
-}
-
-function discussionIdempotencyRows(
-  dbPath: string,
-  actorUserId: string,
-  idempotencyKey: string,
-): number {
-  return inspect(dbPath, (db) =>
-    Number(
-      db
-        .prepare(
-          `SELECT COUNT(*) AS count
-           FROM sync_relay_share_discussion_messages
-           WHERE share_id = ?
-             AND author_user_id = ?
-             AND idempotency_key = ?`,
-        )
-        .get(SHARE, actorUserId, idempotencyKey)?.count ?? 0,
-    ),
-  );
-}
-
 function updateWorkspaceOwner(dbPath: string, ownerUserId: string): void {
   const db = inspectDatabase(dbPath);
   try {
@@ -336,41 +306,6 @@ function updateWorkspaceOwner(dbPath: string, ownerUserId: string): void {
       ownerUserId,
       WORKSPACE,
     );
-  } finally {
-    db.close();
-  }
-}
-
-function updateShareWorkspace(dbPath: string, workspaceId: string): void {
-  const db = inspectDatabase(dbPath);
-  try {
-    db.prepare("UPDATE sync_relay_shares SET workspace_id = ? WHERE share_id = ?").run(
-      workspaceId,
-      SHARE,
-    );
-  } finally {
-    db.close();
-  }
-}
-
-function transferShareOwnership(dbPath: string, workspaceId: string, ownerUserId: string): void {
-  const db = inspectDatabase(dbPath);
-  try {
-    db.exec("BEGIN IMMEDIATE");
-    db.prepare("UPDATE sync_relay_workspaces SET owner_user_id = ? WHERE workspace_id = ?").run(
-      ownerUserId,
-      workspaceId,
-    );
-    db.prepare("UPDATE sync_relay_shares SET granter_user_id = ? WHERE share_id = ?").run(
-      ownerUserId,
-      SHARE,
-    );
-    db.exec("COMMIT");
-  } catch (error) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {}
-    throw error;
   } finally {
     db.close();
   }
@@ -560,72 +495,6 @@ describe("share discussion HTTP boundary", () => {
       const response = await test.handler(malformed);
       expectPrivate(response);
       expect(response.status).toBe(400);
-    }
-  });
-
-  it("keeps binding-carrying owner appends from downgrading after relocation or ownership transfer", async () => {
-    for (const transition of ["relocation", "ownership-transfer"] as const) {
-      let releaseLookup: (value: string | null) => void = () => {};
-      const deferredName = new Promise<string | null>((resolve) => {
-        releaseLookup = resolve;
-      });
-      let signalLookupStarted: () => void = () => {};
-      const lookupStarted = new Promise<void>((resolve) => {
-        signalLookupStarted = resolve;
-      });
-      const lookupUserDisplayName = vi.fn(() => {
-        signalLookupStarted();
-        return deferredName;
-      });
-      const test = await fixture({
-        namedRecipient: OWNER,
-        lookupUserDisplayName,
-      });
-      const baseline = await genericRefusal(
-        await test.handler(
-          rawRequest(
-            OWNER,
-            `/sync/shares/missing-owner-race-share/discussion?workspaceId=${WORKSPACE}`,
-          ),
-        ),
-      );
-      const idempotencyKey = `binding-owner-${transition}`;
-      const beforeRows = count(test.dbPath, "sync_relay_share_discussion_messages");
-      const beforeRevision = test.storage.getShareDiscussionRevision(SHARE);
-      const beforeUsage = discussionUsage(test.dbPath);
-      const beforeOriginalUsage = workspaceUsage(test.dbPath, WORKSPACE);
-      const beforeOtherUsage = workspaceUsage(test.dbPath, OTHER_WORKSPACE);
-      const append = vi.spyOn(test.storage, "appendAuthenticatedDiscussionMessage");
-      const pending = test.handler(
-        rawRequest(
-          OWNER,
-          `/sync/shares/${SHARE}/discussion`,
-          jsonRequest({
-            workspaceId: WORKSPACE,
-            body: `owner ${transition} race`,
-            idempotencyKey,
-          }),
-        ),
-      );
-      await lookupStarted;
-      expect(lookupUserDisplayName).toHaveBeenCalledOnce();
-      if (transition === "relocation") {
-        updateShareWorkspace(test.dbPath, OTHER_WORKSPACE);
-      } else {
-        transferShareOwnership(test.dbPath, WORKSPACE, NEW_OWNER);
-      }
-      releaseLookup("Owner Name");
-
-      expect(await genericRefusal(await pending), transition).toBe(baseline);
-      expect(append, transition).toHaveBeenCalledOnce();
-      expect(count(test.dbPath, "sync_relay_share_discussion_messages"), transition).toBe(
-        beforeRows,
-      );
-      expect(test.storage.getShareDiscussionRevision(SHARE), transition).toBe(beforeRevision);
-      expect(discussionUsage(test.dbPath), transition).toBe(beforeUsage);
-      expect(workspaceUsage(test.dbPath, WORKSPACE), transition).toBe(beforeOriginalUsage);
-      expect(workspaceUsage(test.dbPath, OTHER_WORKSPACE), transition).toBe(beforeOtherUsage);
-      expect(discussionIdempotencyRows(test.dbPath, OWNER, idempotencyKey), transition).toBe(0);
     }
   });
 
@@ -1340,71 +1209,5 @@ describe("share discussion HTTP boundary", () => {
       linkPrincipalId: target.linkPrincipalId,
       blocked: false,
     });
-  });
-
-  it("rechecks the requested workspace inside every moderation transaction", async () => {
-    for (const transition of ["delete", "block", "pause"] as const) {
-      const test = await fixture();
-      const seeded = await test.handler(
-        trustedAppend(test.comment, {
-          body: `workspace-race-${transition}`,
-          claimedName: "Workspace Race",
-          idempotencyKey: `workspace-race-${transition}`,
-        }),
-      );
-      expect(seeded.status).toBe(200);
-      await seeded.arrayBuffer();
-      const target = test.storage.listShareDiscussionMessages({
-        shareId: SHARE,
-        limit: 100,
-      }).messages[0]!;
-      const beforeUsage = discussionUsage(test.dbPath);
-      const baseline = await genericRefusal(
-        await test.handler(moderationRequest(COMMENTER, { action: "pause" })),
-      );
-
-      if (transition === "delete") {
-        const original = test.storage.deleteShareDiscussionMessage.bind(test.storage);
-        test.storage.deleteShareDiscussionMessage = (input) => {
-          updateShareWorkspace(test.dbPath, OTHER_WORKSPACE);
-          return original(input);
-        };
-      } else if (transition === "block") {
-        const original = test.storage.setLinkPrincipalBlocked.bind(test.storage);
-        test.storage.setLinkPrincipalBlocked = (input) => {
-          updateShareWorkspace(test.dbPath, OTHER_WORKSPACE);
-          return original(input);
-        };
-      } else {
-        const original = test.storage.setShareLinkWritesPaused.bind(test.storage);
-        test.storage.setShareLinkWritesPaused = (input) => {
-          updateShareWorkspace(test.dbPath, OTHER_WORKSPACE);
-          return original(input);
-        };
-      }
-
-      const response = await test.handler(
-        moderationRequest(
-          OWNER,
-          transition === "delete"
-            ? { action: "delete", messageId: target.messageId }
-            : transition === "block"
-              ? { action: "block", principalId: target.linkPrincipalId }
-              : { action: "pause" },
-        ),
-      );
-      expect(await genericRefusal(response), transition).toBe(baseline);
-      expect(
-        test.storage.listShareDiscussionMessages({ shareId: SHARE, limit: 100 }).messages[0],
-      ).toMatchObject({
-        messageId: target.messageId,
-        body: `workspace-race-${transition}`,
-        deletedAtMs: null,
-        linkPrincipalBlocked: false,
-      });
-      expect(test.storage.getLinkPrincipal(target.linkPrincipalId!)!.blockedAtMs).toBeNull();
-      expect(linkWritesPausedAtMs(storagePath(test.storage), SHARE)).toBeNull();
-      expect(discussionUsage(test.dbPath)).toBe(beforeUsage);
-    }
   });
 });

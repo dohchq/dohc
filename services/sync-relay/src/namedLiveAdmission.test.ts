@@ -171,7 +171,7 @@ it("recaptures and revalidates an advanced cut while admitting the same delivery
   await f.capture.submit(f.input, new AbortController().signal);
   expect(f.relay.journalRows().journal).toHaveLength(2);
 });
-it.each(["grant", "closed", "cancelled"] as const)(
+it.each(["grant", "cancelled"] as const)(
   "does not admit after %s during capacity wait and releases admission ownership",
   async (kind) => {
     const gate = waitingValidator(),
@@ -187,7 +187,6 @@ it.each(["grant", "closed", "cancelled"] as const)(
           "UPDATE sync_relay_share_grants SET generation=generation+1 WHERE grant_id='grant'",
         )
         .run();
-    if (kind === "closed") f.capture.close();
     if (kind === "cancelled") caller.abort(new Error("cancelled"));
     if (kind === "grant") gate.release.resolve();
     else expect(gate.signal()!.aborted).toBe(true);

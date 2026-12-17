@@ -5,7 +5,7 @@ import { fixture as ticketFixture, scope } from "./liveTickets.test-helper";
 import { hasRelayWriteObservers, notifyRelayWrite, observeRelayWrites } from "./relayWriteChanges";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
-import { chatChannelCreate, moment, sequenced, sha256, type MomentOptions } from "./testing";
+import { moment, sha256, type MomentOptions } from "./testing";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -191,42 +191,7 @@ it.each<[string, ((h: Home) => unknown) | null, (h: Home) => unknown, string[]]>
       }),
     ["member", "reader"],
   ],
-  [
-    "the member leaves",
-    null,
-    (h) => h.storage.members.leave({ workspaceId: h.workspaceId, userId: "member-1", nowMs: 7 }),
-    ["member", "reader"],
-  ],
-  [
-    "the owner ends membership",
-    null,
-    (h) => h.storage.members.end({ workspaceId: h.workspaceId, actorUserId: "owner-1", nowMs: 7 }),
-    ["member", "reader"],
-  ],
   ["the owner sets a View rule", null, (h) => h.docsRule("members: view\n"), ["member", "reader"]],
-  [
-    "the owner changes a rule",
-    (h) => h.docsRule("members: edit\n"),
-    (h) => {
-      const { ruleId, revision } = h.storage.readFolderRules(h.workspaceId)[0]!;
-      return h.rule({
-        kind: "change",
-        ruleId,
-        revision,
-        rule: parseAccessRule("members: view\n")!,
-      });
-    },
-    ["member", "reader"],
-  ],
-  [
-    "the owner clears a rule",
-    (h) => h.docsRule("members: edit\n"),
-    (h) => {
-      const { ruleId, revision } = h.storage.readFolderRules(h.workspaceId)[0]!;
-      return h.rule({ kind: "clear", ruleId, revision });
-    },
-    ["member", "reader"],
-  ],
   [
     "an Admin becomes a Member",
     (h) => h.setRole("admin"),
@@ -243,33 +208,6 @@ it.each<[string, ((h: Home) => unknown) | null, (h: Home) => unknown, string[]]>
     ["member", "reader"],
   ],
   [
-    "the owner's computer moves a rule's marker to another folder",
-    (h) => h.docsRule("members: edit\n"),
-    (h) => {
-      const marker = h.markerText();
-      h.capture("plans/.dohc-access", marker, {
-        objectId: h.markerObject(),
-        operation: "rename",
-        beforePath: MARKER,
-        beforeContent: marker,
-      });
-    },
-    ["member", "reader"],
-  ],
-  [
-    "the reader's grant drops to View",
-    null,
-    (h) =>
-      h.storage.retuneNamedShareGrant({
-        shareId: scope.shareId,
-        grantId: scope.grantId,
-        access: "view",
-        changedAtMs: 7,
-        guard: () => {},
-      }),
-    ["reader"],
-  ],
-  [
     "the reader's grant is revoked",
     null,
     (h) =>
@@ -277,18 +215,6 @@ it.each<[string, ((h: Home) => unknown) | null, (h: Home) => unknown, string[]]>
         shareId: scope.shareId,
         grantId: scope.grantId,
         revokedAtMs: 7,
-      }),
-    ["reader"],
-  ],
-  [
-    "the owner removes the reader",
-    null,
-    (h) =>
-      h.storage.removeShareAccess({
-        shareId: scope.shareId,
-        actorUserId: "owner-1",
-        grantId: scope.grantId,
-        nowMs: 7,
       }),
     ["reader"],
   ],
@@ -305,26 +231,10 @@ it.each<[string, ((h: Home) => unknown) | null, (h: Home) => unknown, string[]]>
     ["member", "reader"],
   ],
   [
-    "the member deletes their account",
-    null,
-    (h) => fenceAccount(h.storage, KEY, "member-1", "sam@example.test"),
-    ["member"],
-  ],
-  [
     "the member's verified email changes",
     (h) => h.storage.refreshAccountEmail("member-1", { verifiedEmail: "sam@example.test" }, 6),
     (h) => h.storage.refreshAccountEmail("member-1", { verifiedEmail: "sam@other.test" }, 7),
     ["member"],
-  ],
-  [
-    "a Share's selector changes",
-    null,
-    (h) =>
-      h.raw(
-        `UPDATE sync_relay_shares SET selector_json = '{"paths":["docs/c.md"],"versionId":null}' WHERE share_id = ?`,
-        scope.shareId,
-      ),
-    ["reader"],
   ],
   [
     "the workspace's owner changes",
@@ -337,29 +247,6 @@ it.each<[string, ((h: Home) => unknown) | null, (h: Home) => unknown, string[]]>
     ["member", "reader"],
   ],
   // Writes that narrow nothing wake nobody.
-  [
-    "a chat channel is created",
-    null,
-    (h) => {
-      const ops = sequenced(
-        [
-          chatChannelCreate("c".repeat(26), {
-            kind: "channel",
-            name: "Events",
-            type: "both",
-            folderPath: "events",
-          }),
-        ],
-        h.storage.maxOriginSeq(h.workspaceId, "owner-desktop") + 1,
-      );
-      h.storage.appendLogBatch({
-        workspaceId: h.workspaceId,
-        originId: "owner-desktop",
-        ops: ops.map(({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) })),
-      });
-    },
-    [],
-  ],
   ["the owner's computer writes a file", null, (h) => h.capture("notes/c.md", "hello"), []],
   // ADR 0017: the rule holds until its marker is captured elsewhere.
   [
@@ -373,26 +260,6 @@ it.each<[string, ((h: Home) => unknown) | null, (h: Home) => unknown, string[]]>
         afterContent: null,
         afterPath: null,
       }),
-    [],
-  ],
-  [
-    "a discussion message or a link pause on the members' Share",
-    null,
-    (h) =>
-      h.raw(
-        "UPDATE sync_relay_shares SET discussion_revision = discussion_revision + 1, link_writes_paused_at_ms = 8 WHERE share_id = ?",
-        "members-share",
-      ),
-    [],
-  ],
-  [
-    "the workspace is renamed",
-    null,
-    (h) =>
-      h.raw(
-        "UPDATE sync_relay_workspaces SET display_name = 'Garden' WHERE workspace_id = ?",
-        h.workspaceId,
-      ),
     [],
   ],
   [

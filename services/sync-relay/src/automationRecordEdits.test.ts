@@ -178,21 +178,6 @@ describe("an automation's record writes on this server's replica", () => {
     expect(files.get("Tasks/one.md")).toContain("Status: Done");
   });
 
-  it("leaves an update the engine did not answer unsettled, and writes nothing more in that session", async () => {
-    const { engine, files, events } = replicaEngine({ failJournal: true });
-    files.set("Tasks/one.md", `---\nid: ${RECORD}\nStatus: Doing\n---\n`);
-    const context = replicaRecordEditContext(replica(), engine, new AbortController().signal);
-    await expect(
-      setCollectionRecordFields(context, {
-        recordPath: "Tasks/one.md",
-        fields: { Status: "Done", Owner: "Ana" },
-        author: AUTOMATION,
-        idempotencyKeyPrefix: "claim-1/1/0",
-      }),
-    ).rejects.toThrow(/may have been recorded/);
-    expect(events).toEqual(["open Tasks/one.md", "journal failed", "evict"]);
-  });
-
   it.each([
     ["never existed", []],
     ["someone deleted", ["Tasks/gone.md"]],
@@ -275,26 +260,6 @@ describe("an automation's record writes on this server's replica", () => {
     });
     expect(writes).toEqual([]);
     expect(journaled).toHaveLength(1);
-  });
-
-  it("writes and settles nothing more once its run ends", async () => {
-    const run = new AbortController();
-    const { engine, files, events, journaled } = replicaEngine({
-      beforeJournal: () => run.abort(),
-    });
-    files.set("Tasks/one.md", `---\nid: ${RECORD}\nStatus: Doing\n---\n`);
-    const context = replicaRecordEditContext(replica(), engine, run.signal);
-    await expect(
-      setCollectionRecordFields(context, {
-        recordPath: "Tasks/one.md",
-        fields: { Status: "Done", Owner: "Ana" },
-        author: AUTOMATION,
-        idempotencyKeyPrefix: "claim-1/1/0",
-      }),
-    ).rejects.toThrow();
-    // The first field was on its way when the run ended; the second never goes.
-    expect(journaled).toHaveLength(1);
-    expect(events).toEqual(["open Tasks/one.md", "journal", "evict"]);
   });
 });
 

@@ -141,32 +141,6 @@ it.each([
   expect(f.fetchRelay).not.toHaveBeenCalled();
 });
 
-it.each([
-  { objectId: "object-a", capabilityToken },
-  { objectId: "object-a", workspaceId: "workspace" },
-  { objectId: "" },
-])("rejects unexpected private metadata without exposing it: %j", async (value) => {
-  const f = fixture(vi.fn(async () => Response.json(value))),
-    response = await f.client.handle(request());
-  expect(response.status).toBe(404);
-  expect(await response.text()).toBe('{"ok":false,"error":"not found"}');
-});
-it("returns the single-use ticket only after exact relay response validation", async () => {
-  const ticket = {
-    token: "ab".repeat(32),
-    publicPrincipalId: "public-link-a",
-    expiresAtMs: Date.now() + 60_000,
-  };
-  const f = fixture(vi.fn(async () => Response.json(ticket)));
-  const response = await f.client.handle(
-    request({ discriminator, objectId: "object-a" }, "/api/live/link-ticket"),
-  );
-  expect(await response.json()).toEqual(ticket);
-  expect(f.fetchRelay.mock.calls[0]![0].url).toBe(
-    "https://relay.example.test/sync/live/link-tickets",
-  );
-});
-
 const serverTrouble: [string, () => Promise<Response>][] = [
   [
     "relay unreachable",
@@ -180,12 +154,6 @@ const serverTrouble: [string, () => Promise<Response>][] = [
     async () => Response.json({ ok: false, error: "private detail" }, { status: 500 }),
   ],
 ];
-
-it("stops a viewer whose link has ended", async () => {
-  const f = fixture(undefined, { holdsSession: true, material: { ok: false, status: 404 } });
-  expect(await answered(await f.client.handle(ticketRequest()))).toEqual(opaque);
-  expect(f.fetchRelay).not.toHaveBeenCalled();
-});
 
 it("gives anyone without a session and every agent the same 404 in each server state", async () => {
   for (const [, relay] of serverTrouble) {

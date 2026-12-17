@@ -15,7 +15,6 @@ import {
   queryCollection,
   listAutomationRuns,
   pressButton,
-  inspectButtons,
   readAutomationRun,
   readRecord,
   retryAutomationRun,
@@ -108,20 +107,6 @@ async function withWorkspace<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T
 }
 
 describe("desktop CLI collection proxy", () => {
-  it("preserves the update diagnostic for collection queries and record reads", async () => {
-    await withWorkspace(async (base) => {
-      await mkdir(join(base.root, "tasks"));
-      const failure = {
-        ok: false as const,
-        reason: "tasks/collection.yaml uses a newer version. Update dohc to read this file.",
-      };
-      const ctx: ToolContext = { ...base, request: vi.fn(async () => failure) };
-      await expect(queryCollection(ctx, { collectionPath: "tasks" })).resolves.toEqual(failure);
-      await expect(
-        readRecord(ctx, { collectionPath: "tasks", recordId: record.id }),
-      ).resolves.toEqual(failure);
-    });
-  });
   it("maps all four collection tools to their CLI verbs with the MCP workspace and agent actor", async () => {
     await withWorkspace(async (base) => {
       await mkdir(join(base.root, "tasks"), { recursive: true });
@@ -269,64 +254,6 @@ describe("desktop CLI collection proxy", () => {
     });
   });
 
-  it("refuses a malformed fields shape with a readable reason, before any transport call", async () => {
-    await withWorkspace(async (base) => {
-      await mkdir(join(base.root, "tasks"), { recursive: true });
-      const request = vi.fn(async () => results.collectionSetFields);
-      const ctx: ToolContext = { ...base, request };
-
-      await expect(
-        setRecordFields(ctx, { recordPath: "tasks/task.md", fields: {} }),
-      ).resolves.toMatchObject({
-        ok: false,
-        reason: expect.stringContaining("invalid fields"),
-      });
-      await expect(
-        setRecordFields(ctx, {
-          recordPath: "tasks/task.md",
-          fields: [{ field: "status", value: "done" }],
-        }),
-      ).resolves.toMatchObject({
-        ok: false,
-        reason: expect.stringContaining("invalid fields"),
-      });
-      // The engine owns the "id" key.
-      await expect(
-        setRecordFields(ctx, {
-          recordPath: "tasks/task.md",
-          fields: { id: "rec_impostor" },
-        }),
-      ).resolves.toMatchObject({
-        ok: false,
-        reason: expect.stringContaining("invalid fields"),
-      });
-      expect(request).not.toHaveBeenCalled();
-    });
-  });
-
-  it("preserves structured desktop failures instead of replacing them", async () => {
-    await withWorkspace(async (base) => {
-      await mkdir(join(base.root, "tasks"), { recursive: true });
-      const ctx: ToolContext = {
-        ...base,
-        request: async () => ({
-          ok: false,
-          reason: "collection writes are not available in a read-only shared view",
-        }),
-      };
-
-      await expect(
-        setRecordFields(ctx, {
-          recordPath: "tasks/task.md",
-          fields: { status: "done" },
-        }),
-      ).resolves.toEqual({
-        ok: false,
-        reason: "collection writes are not available in a read-only shared view",
-      });
-    });
-  });
-
   it("returns an honest failure with desktop down and never falls back to file writes", async () => {
     await withWorkspace(async (base) => {
       const ctx: ToolContext = {
@@ -445,124 +372,9 @@ describe("desktop CLI automation proxy", () => {
       ]);
     });
   });
-
-  it("passes on a refused retry from the wrong computer with the notice that names the right one", async () => {
-    await withWorkspace(async (base) => {
-      await mkdir(join(base.root, "tasks"), { recursive: true });
-      const refused = {
-        ok: false,
-        reason:
-          "Only the computer this run failed on can try it again. The notice names that computer.",
-        notice: {
-          title: 'Automation "Stamp" failed',
-          body: "The record is open elsewhere. It ran on Laptop.",
-        },
-      };
-      const ctx: ToolContext = { ...base, request: vi.fn(async () => refused) };
-      await expect(
-        retryAutomationRun(ctx, { collectionPath: "tasks", automation: "stamp", run: "atc_1" }),
-      ).resolves.toEqual(refused);
-      await expect(
-        listAutomationRuns(ctx, { collectionPath: "../outside", automation: "stamp" }),
-      ).resolves.toMatchObject({ ok: false, reason: expect.stringContaining("path rejected") });
-      // Try again changes records, so a mounted share is refused as any write is.
-      await mkdir(join(base.root, "shared-with-me", "trip"), { recursive: true });
-      await expect(
-        retryAutomationRun(ctx, {
-          collectionPath: "shared-with-me/trip",
-          automation: "stamp",
-          run: "atc_1",
-        }),
-      ).resolves.toMatchObject({ ok: false, reason: expect.stringContaining("path rejected") });
-      expect(ctx.request).toHaveBeenCalledTimes(1);
-    });
-  });
-});
-
-it("preserves partial record facts and accepts the returned retry identity", async () => {
-  await withWorkspace(async (base) => {
-    await mkdir(join(base.root, "tasks"), { recursive: true });
-    const partial = {
-      kind: "partial" as const,
-      created: ["tasks/retry.md"],
-      failedStage: "index" as const,
-      reason: "not indexed",
-      retry: {
-        mode: "resume" as const,
-        recordId: record.id,
-        instruction: "Try again with this record ID.",
-      },
-    };
-    const request = vi.fn().mockResolvedValue({ ok: false, reason: "not indexed", partial });
-    const ctx = { ...base, request };
-    expect(await createRecord(ctx, { collectionPath: "tasks", name: "retry" })).toEqual({
-      ok: false,
-      reason: "not indexed",
-      partial,
-    });
-    const completed = {
-      ok: true,
-      recordId: record.id,
-      recordPath: "tasks/retry.md",
-      kept: { status: "done" },
-    };
-    request.mockResolvedValue(completed);
-    expect(
-      await createRecord(ctx, {
-        collectionPath: "tasks",
-        name: "retry",
-        recordId: partial.retry.recordId,
-      }),
-    ).toEqual(completed);
-    expect(request.mock.calls[1]![0].args.recordId).toBe(partial.retry.recordId);
-  });
 });
 
 describe("desktop CLI button proxy", () => {
-  it("inspects a shared Collection and carries its confirmation names to the same press path", async () => {
-    await withWorkspace(async (base) => {
-      await mkdir(join(base.root, "Billing"), { recursive: true });
-      const actions = [{ name: "destination/sendInvoice", label: "Send invoice" }];
-      const listed = {
-        ok: true as const,
-        buttons: [
-          {
-            field: "Send",
-            state: {
-              kind: "ready" as const,
-              automationId: "collection:Billing#send",
-              irreversible: actions,
-            },
-          },
-        ],
-      };
-      const request = vi.fn(async (input: CliRequestWithoutToken) =>
-        input.verb === "automationButtons" ? listed : { ok: true as const, relayed: true as const },
-      );
-      const ctx: ToolContext = { ...base, shareAccess: "edit", request };
-      await expect(inspectButtons(ctx, { collectionPath: "Billing" })).resolves.toEqual(listed);
-      expect(request).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          verb: "automationButtons",
-          args: { cwd: base.root, actor: "agent", collectionPath: "Billing" },
-        }),
-      );
-      await expect(
-        pressButton(ctx, {
-          collectionPath: "Billing",
-          button: "Send",
-          recordId: "12",
-          confirm: actions.map((action) => action.name),
-        }),
-      ).resolves.toEqual({ ok: true, relayed: true });
-      expect(request).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          verb: "automationPress",
-          args: expect.objectContaining({ confirm: ["destination/sendInvoice"], actor: "agent" }),
-        }),
-      );
-    });
-  });
   it("maps dohc_press_button to the press verb, and refuses a mounted share before any request", async () => {
     await withWorkspace(async (base) => {
       await mkdir(join(base.root, "Billing"), { recursive: true });

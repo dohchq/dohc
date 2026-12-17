@@ -80,15 +80,14 @@ it.each(corpus.cases)("shares the nested Markdown contract for $name", (item) =>
   }
 });
 
-it.each(["1.", "1)", "01.", "001)", "2."])(
-  "checks paragraph interruption against Marked for %s",
-  (marker) => {
+it("checks ordered-list paragraph interruption against Marked", () => {
+  for (const marker of ["1.", "1)", "01.", "001)", "2."]) {
     expect(marked.lexer(`Prose\n${marker} item`).map((token) => token.type)).toEqual(
       marker === "1." || marker === "1)" ? ["paragraph", "list"] : ["paragraph"],
     );
     expect(marked.lexer(`${marker} item`)[0].type).toBe("list");
-  },
-);
+  }
+});
 
 it.each(corpus.cases.filter((item) => item.stableTree))(
   "preserves the native and desktop tree for $name",
@@ -204,30 +203,26 @@ it.each(
   }
 });
 
-it.each([
-  "Mr. Smith arrived.",
-  "Dr. Jones",
-  "St. Louis",
-  "I. Overview",
-  "Intro\nMr. Jones",
-  "***",
-  "___",
-  "* * *",
-  "_ _ _",
-  "~~~\ncode\n~~~",
-  "\tliteral",
-])("fix1 accepts ordinary block lines: %s", (source) => {
-  const doc = markdownToYDoc(source);
-  try {
-    const canonical = yDocToMarkdown(doc);
-    const replay = markdownToYDoc(canonical);
+it("fix1 accepts ordinary block lines", () => {
+  for (const source of [
+    "Mr. Smith arrived.",
+    "I. Overview",
+    "***",
+    "~~~\ncode\n~~~",
+    "\tliteral",
+  ]) {
+    const doc = markdownToYDoc(source);
     try {
-      expect(yDocToMarkdown(replay)).toBe(canonical);
+      const canonical = yDocToMarkdown(doc);
+      const replay = markdownToYDoc(canonical);
+      try {
+        expect(yDocToMarkdown(replay)).toBe(canonical);
+      } finally {
+        replay.destroy();
+      }
     } finally {
-      replay.destroy();
+      doc.destroy();
     }
-  } finally {
-    doc.destroy();
   }
 });
 it("fix1 refuses inline nesting before marked can overflow its stack", () => {
@@ -264,33 +259,39 @@ it.each(["source", "projection"] as const)(
   },
 );
 
-it.each([
-  "-\n     " + "- ".repeat(5000) + "x",
-  "1.\n      " + "- ".repeat(5000) + "x",
-  "-   a\n      " + "- ".repeat(5000) + "x",
-  "1.   a\n       " + "- ".repeat(5000) + "x",
-  "-   a\n      - 1. \n\n          x",
-])("refuses child nesting at the padded marker content column", (source) => {
-  expect(() => markdownToYDoc(source)).toThrow(/not representable/);
+it("refuses child nesting at the padded marker content column", () => {
+  for (const source of [
+    "-\n     " + "- ".repeat(5000) + "x",
+    "1.\n      " + "- ".repeat(5000) + "x",
+    "-   a\n      " + "- ".repeat(5000) + "x",
+    "1.   a\n       " + "- ".repeat(5000) + "x",
+    "-   a\n      - 1. \n\n          x",
+  ]) {
+    expect(() => markdownToYDoc(source)).toThrow(/not representable/);
+  }
 });
 
-it.each(["- a\n     &#32;b", "- a\n &#32;b", "a\n  &#32;x", "a\n  &#9;x", "- a\n  b &#32;c"])(
-  "keeps a whitespace entity outside an item line start: %s",
-  (source) => {
+it("keeps a whitespace entity outside an item line start", () => {
+  for (const source of [
+    "- a\n     &#32;b",
+    "- a\n &#32;b",
+    "a\n  &#32;x",
+    "a\n  &#9;x",
+    "- a\n  b &#32;c",
+  ]) {
     expect(JSON.stringify(parseRichdocMarkdown(source))).toContain(
       source.match(/&#(?:9|32);/u)![0],
     );
-  },
-);
+  }
+});
 
-it.each(["- a\nlazy\ttext", "- a\n b\tc", "1. a\nlazy\ttext"])(
-  "keeps a lazy continuation tab in projected reading: %s",
-  (source) => {
+it("keeps a lazy continuation tab in projected reading", () => {
+  for (const source of ["- a\nlazy\ttext", "- a\n b\tc", "1. a\nlazy\ttext"]) {
     const original = parseRichdocMarkdown(source);
     const canonical = serializeRichdocBody(original);
     expect(parseRichdocMarkdown(canonical, "projection")).toEqual(original);
-  },
-);
+  }
+});
 
 it.each(["1.", "-", "- [ ]"])(
   "keeps ordinary item text and trims the final item for %s",

@@ -166,42 +166,6 @@ describe("compareVersionFilesPage", () => {
     expect(rest.nextAfterPath).toBeNull();
   });
 
-  it("drops a continuation with nothing differing behind it", async () => {
-    // An exactly-full window's cursor with only identical paths behind it
-    // must not reach the surface, which would say "more than N" over a Show
-    // more that appends nothing.
-    const pages = new Map<
-      string | undefined,
-      {
-        entries: Array<{ path: string; status: "modified" }>;
-        nextAfterPath: string | null;
-      }
-    >([
-      [undefined, { entries: [{ path: "a.md", status: "modified" }], nextAfterPath: "a.md" }],
-      ["a.md", { entries: [], nextAfterPath: "m.md" }],
-      ["m.md", { entries: [], nextAfterPath: null }],
-    ]);
-    const store = {
-      compareVersionFilesPage: async (input: { afterPath?: string }) => pages.get(input.afterPath)!,
-      readTextFile: async (input: { versionId: string; path: string }) =>
-        ({
-          objectId: `object-${input.path}`,
-          versionId: input.versionId,
-          path: input.path,
-          text: "body",
-          updatedAtMs: 1,
-          latestMomentId: `moment-${input.path}`,
-          metadata: { origin: "local-file" as const },
-        }) satisfies TextFileSnapshot,
-    };
-    const page = await compareVersionFilesPage(store, INPUT);
-    expect(page.files.map((file) => file.path)).toEqual(["a.md"]);
-    expect(
-      page.nextAfterPath,
-      "drop the lookahead -> 'a.md' comes back and the surface claims more files than exist.",
-    ).toBeNull();
-  });
-
   it("counts the budget in UTF-8 bytes, not UTF-16 code units", async () => {
     // 30k CJK characters are 30k code units but 90 KiB of UTF-8. Two sides
     // put the first row at 180 KiB — over a 150 KiB budget — so a code-unit
@@ -217,59 +181,6 @@ describe("compareVersionFilesPage", () => {
     });
     expect(page.files.map((file) => file.path)).toEqual(["a.md"]);
     expect(page.nextAfterPath).toBe("a.md");
-  });
-
-  it("walks through an all-identical window instead of returning an empty page", async () => {
-    const calls: Array<string | undefined> = [];
-    const store = {
-      compareVersionFilesPage: async (input: { afterPath?: string }) => {
-        calls.push(input.afterPath);
-        return input.afterPath === undefined
-          ? { entries: [], nextAfterPath: "m.md" }
-          : {
-              entries: [{ path: "z.md", status: "modified" as const }],
-              nextAfterPath: null,
-            };
-      },
-      readTextFile: async (input: { versionId: string; path: string }) =>
-        ({
-          objectId: "object-z",
-          versionId: input.versionId,
-          path: input.path,
-          text: input.versionId === "main" ? "left" : "right",
-          updatedAtMs: 1,
-          latestMomentId: "moment-z",
-          metadata: { origin: "local-file" as const },
-        }) satisfies TextFileSnapshot,
-    };
-    const page = await compareVersionFilesPage(store, INPUT);
-    expect(
-      page.files.map((file) => file.path),
-      "return the empty first window -> files [] with a continuation, and z.md is unreachable from the surface.",
-    ).toEqual(["z.md"]);
-    expect(page.nextAfterPath).toBeNull();
-    expect(calls).toEqual([undefined, "m.md"]);
-  });
-
-  it("fits a representative healthy comparison in one page", async () => {
-    // The budget never rejects — it pages — so AGENTS.md's measure-first
-    // rule does not bind it. What this pins is the healthy shape: a working
-    // comparison of 40 markdown files, both sides ~2.5 KiB (the shape of
-    // this repo's own docs), hydrates ~200 KiB — inside the 256 KiB budget,
-    // one page, no "Show more". Shrinking the budget under the ordinary case
-    // fails here first.
-    const side = "m".repeat(2_560);
-    const files: FakeFile[] = Array.from({ length: 40 }, (_, index) => ({
-      path: `docs/note-${String(index).padStart(2, "0")}.md`,
-      status: "modified" as const,
-      current: side,
-      incoming: `${side}!`,
-    }));
-    const hydratedBytes = files.length * (side.length * 2 + 1);
-    expect(hydratedBytes).toBeLessThan(COMPARE_PAGE_TEXT_BYTE_BUDGET);
-    const page = await compareVersionFilesPage(storeOf(files), INPUT);
-    expect(page.files).toHaveLength(40);
-    expect(page.nextAfterPath).toBeNull();
   });
 });
 

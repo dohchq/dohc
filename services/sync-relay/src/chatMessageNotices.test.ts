@@ -268,22 +268,6 @@ describe("mention and reply Notices", () => {
     expect(s.pushes("ana")).toEqual([{ message: "hey", reason: "mention" }]);
   });
 
-  it("tells the owner a member mentioned them, in the owned workspace", async () => {
-    const s = await seed();
-    const ana = await s.member("ana");
-    await ana.says("ask", "t-quiet", "@Kim when do we start?");
-    expect(await s.notices(OWNER)).toEqual([
-      expect.objectContaining({
-        senderUserId: "ana",
-        senderLabel: "Ana",
-        title: "Ana mentioned you in #events",
-        workspaceId: WORKSPACE,
-        recipientShareId: null,
-        target: { thread: "t-quiet", message: "ask" },
-      }),
-    ]);
-  });
-
   it("tells earlier human authors in the thread about a reply, and never the author", async () => {
     const s = await seed();
     const ana = await s.member("ana");

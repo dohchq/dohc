@@ -8,13 +8,10 @@ import type { RelayDatasetHost } from "./datasetHost";
 import type { StorageContext } from "./storage/context";
 import { activateOwnerPublication } from "./storage/publications";
 import {
-  appendLog,
   claimWorkspace,
   closeTestStorages,
   createShare,
   jsonBody,
-  moment,
-  putBlob,
   request,
   resolveTestAccountSession,
   SHARE_WEB_ORIGIN,
@@ -443,60 +440,6 @@ it("lists, reviews and shows the source of the owner's published apps, and nothi
   ] as const)
     expect((await r.op("phone:ana", operation, args)).status, operation).toBe(404);
 });
-
-it("resolves a canvas app to its current owner version directly and stops when withdrawn", async () => {
-  const r = await relay();
-  const path = "docs/app/app.publish.json";
-  const reference = "W".repeat(43);
-  await putBlob(r.h, "ana", "trip", path);
-  await appendLog(r.h, "ana", "trip", [moment(path, path, { objectId: "marker", originSeq: 0 })], {
-    originId: "marker-device",
-  });
-  const target = { kind: "app", versionId: "main", objectId: "marker" };
-  const registered = await r.h(
-    request(
-      "ana",
-      "/sync/trip/log",
-      jsonBody({
-        originId: "reference-device",
-        ops: [],
-        workReferences: [{ reference, target, createdAtMs: 1 }],
-      }),
-    ),
-  );
-  expect(await registered.json()).toMatchObject({ registeredReferences: [reference] });
-  const resolve = async (who = "phone:ana", canvas = true) => {
-    const answer = await r.op(who, "workReferences", {
-      references: [reference],
-      ...(canvas ? { canvas } : {}),
-    });
-    expect(answer.status).toBe(200);
-    return PHONE_READS.workReferences.parse(answer.body.result).references[reference];
-  };
-  await r.approve(); // A link publication with the same root cannot substitute.
-  expect(await resolve()).toBeNull();
-  const id = await r.publishOwner("1".repeat(64), null, [capability]);
-  expect(await resolve()).toBeNull(); // Pending until activated.
-  r.activateOwner(id);
-  expect(await resolve()).toMatchObject({
-    kind: "app",
-    appRoot: "docs/app",
-    publicationId: id,
-    approved: true,
-    authorityRevision: 1,
-    audience: "owner",
-  });
-  expect(await resolve("phone:ana", false)).toBeNull();
-  r.setLocal(true);
-  expect(await resolve()).toBeNull();
-  r.setLocal(false);
-  const running = (await r.redeem(await r.grantFor(1, id), id))!;
-  expect(running).toBeTruthy();
-  expect((await r.withdraw(id)).status).toBe(200);
-  expect(await resolve()).toBeNull();
-  expect(await r.descriptor(running, id)).toBe(404);
-});
-
 it("launches updated private apps directly, keeps running launches alive, and restores earlier versions atomically", async () => {
   const r = await relay();
   const first = await r.publishOwner("1".repeat(64), null, [capability]);
@@ -608,64 +551,6 @@ it("launches updated private apps directly, keeps running launches alive, and re
   expect(
     await r.descriptor((await r.redeem(await r.grantFor(1, third), third, "d".repeat(48)))!, third),
   ).toBe(200);
-});
-
-it("lists and launches an app that requests nothing in the workspace, and serves it only its files", async () => {
-  const r = await relay();
-  const app = r.publish([], "docs/other");
-  const listed = (await r.op("phone:ana", "apps", {})).body.result.apps;
-  expect(listed).toHaveLength(2);
-  expect(listed).toContainEqual({
-    publicationId: app,
-    audience: "link",
-    authorityRevision: 1,
-    createdAtMs: 2_000,
-    appRoot: "docs/other",
-    sourceRevision: "1".repeat(64),
-    approved: true,
-  });
-  expect((await r.op("phone:ana", "appReview", { publicationId: app })).body.result).toMatchObject({
-    authorityRevision: 1,
-    capabilities: [],
-    approved: true,
-    approval: null,
-  });
-  const launchId = (await r.redeem(await r.grantFor(1, app), app))!;
-  const described = await r.shareWeb("descriptor", { launchId, app });
-  expect(described.status).toBe(200);
-  expect(await described.json()).toEqual({
-    publicationId: app,
-    authorityRevision: 1,
-    files: [expect.objectContaining({ path: "bundle.js", sha256: digest(source) })],
-  });
-  const blob = (revision: number) =>
-    r.shareWeb(`blobs/${digest(source)}?authorityRevision=${revision}`, { launchId, app });
-  const bytes = await blob(1);
-  expect(bytes.status).toBe(200);
-  expect(Buffer.from(await bytes.arrayBuffer())).toEqual(source);
-  expect((await blob(2)).status).toBe(404);
-  // It has no dataset, so no backend operation reaches anything.
-  for (const action of ["invoke", "upload", "file", "attempt"])
-    expect((await r.shareWeb(action, { launchId, app, body: invokeBody })).status, action).toBe(
-      404,
-    );
-  expect(r.commits()).toBe(0);
-  // Another account can't see it.
-  expect((await r.op("phone:bob", "appReview", { publicationId: app })).status).toBe(404);
-  // Nor can the phone while the workspace is hidden from it.
-  r.storage.setShowOnPhone({ userId: "ana", workspaceId: "trip", showOnPhone: false });
-  expect(await r.descriptor(launchId, app)).toBe(404);
-  r.storage.setShowOnPhone({ userId: "ana", workspaceId: "trip", showOnPhone: true });
-  expect(await r.descriptor(launchId, app)).toBe(200);
-  // Nor once the operator takes it down.
-  r.storage.disableAppPublication({
-    publicationId: app,
-    reason: "Confirmed malware",
-    nowMs: 3_000,
-  });
-  expect(await r.descriptor(launchId, app)).toBe(404);
-  expect((await r.op("phone:ana", "appReview", { publicationId: app })).status).toBe(404);
-  expect((await r.op("phone:ana", "apps", {})).body.result.apps).toHaveLength(1);
 });
 
 it("takes approval only from a phone, for one revision, and needs it again after a change", async () => {

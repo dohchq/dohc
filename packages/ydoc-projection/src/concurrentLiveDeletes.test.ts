@@ -322,27 +322,22 @@ function replayRegistration(checkpoint: Uint8Array, rows: readonly Uint8Array[])
 /** Activation and live admission accept each shape in either order, as one replay of its rows does. */
 function acceptsEach(shapes: Readonly<Record<string, Concurrent>>) {
   for (const [name, shape] of Object.entries(shapes)) {
-    for (const order of ["first, then second", "second, then first"] as const) {
-      it(`activation accepts ${name} (${order}), with one replay's projection`, () => {
+    it(`activation accepts ${name} in either order, with one replay's projection`, () => {
+      for (const order of ["first, then second", "second, then first"] as const) {
         const { baseline, rows } = concurrentRows(shape, order);
         const replayed = replayRegistration(baseline, rows);
         expect(replayed.kind, "one replay of the same rows registers").toBe("accepted");
         const { result, visits } = activate(baseline, rows);
         const accepted = expectAccepted(baseline, rows, result);
         expect(visits).toBe(rows.length);
-        if (replayed.kind !== "accepted") return;
+        if (replayed.kind !== "accepted") continue;
         expect(accepted.evidence.projectedMarkdownSha256).toBe(
           replayed.evidence.projectedMarkdownSha256,
         );
-      });
+      }
+    });
 
-      it(`live admission accepts ${name} (${order}), one row at a time`, () => {
-        const { baseline, rows } = concurrentRows(shape, order);
-        admitEach(baseline, rows);
-      });
-    }
-
-    it(`accepts ${name} in either order, with the same deletions and projection`, () => {
+    it(`live admission accepts ${name} one row at a time in either order, with the same deletions and projection`, () => {
       const ends = (["first, then second", "second, then first"] as const).map((order) => {
         const { baseline, rows } = concurrentRows(shape, order);
         const { evidence } = admitEach(baseline, rows);

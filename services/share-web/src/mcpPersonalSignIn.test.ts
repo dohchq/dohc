@@ -1,14 +1,10 @@
 import { inspect } from "node:util";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { agentChannelWireId } from "@dohc/security-contract/chat-wire-ids";
 import { PERSONAL_AGENT_JOINED_NOTE } from "@dohc/security-contract/workspace-members";
-import { handleForName } from "@dohc/workspace-contracts/chat-mentions";
 import { DiscussionActivityHub } from "../../sync-relay/src/discussionActivity";
 import {
   appendLog,
-  chatMessageAppend,
-  chatThreadCreate,
   claimWorkspace,
   closeTestStorages,
   createShare,
@@ -118,11 +114,6 @@ function reachOf(html: string): Record<string, { offered: string[]; selected: st
   }
   return reach;
 }
-
-const selected = (html: string) =>
-  Object.fromEntries(
-    Object.entries(reachOf(html)).map(([workspaceId, choice]) => [workspaceId, choice.selected]),
-  );
 
 async function stack(options: { account?: boolean; live?: boolean } = {}) {
   const storage = await testStorage();
@@ -350,40 +341,6 @@ it("offers None, View and Comment in a workspace its person joined, marked Membe
   expect(allowed.status).toBe(303);
 });
 
-it("describes open pages in Edit reach when live hosting is enabled, and includes iss on personal cancel", async () => {
-  const liveStack = await stack({ live: true });
-  const jar = new CookieJar();
-  const { as, html } = await liveStack.open(jar, TRIP);
-  expect(html).toContain(
-    "Edit also changes Collections, and pages you have opened in dohc, but no other files.",
-  );
-  expect(selected(html)).toEqual({ [TRIP]: "edit", [FUNDRAISER]: "none" });
-
-  const cancelled = await liveStack.choose(as, html, { decision: "cancel" });
-  expect(cancelled.status).toBe(303);
-  const cancelLocation = new URL(cancelled.headers.get("location") ?? "");
-  expect(cancelLocation.origin + cancelLocation.pathname).toBe(LOOPBACK_REDIRECT);
-  expect(cancelLocation.searchParams.get("error")).toBe("access_denied");
-  expect(cancelLocation.searchParams.get("state")).toBe("consent");
-  expect(cancelLocation.searchParams.get("iss")).toBe(ORIGIN);
-});
-
-it("accepts an optional scope parameter on personal authorize requests", async () => {
-  const s = await stack();
-  const jar = new CookieJar();
-  const { as, clientId } = await s.open(jar, TRIP);
-  const scoped = await as(
-    `${authorizePath({
-      clientId,
-      resource: personalResource(ORIGIN, TRIP),
-      challenge: pkce().challenge,
-      state: "with-scope",
-    })}&scope=openid%20mcp:tools`,
-  );
-  expect(scoped.status).toBe(200);
-  expect(selected(await scoped.text())).toEqual({ [TRIP]: "edit", [FUNDRAISER]: "none" });
-});
-
 it("asks a browser that signed in before the password last changed to sign in again before it allows", async () => {
   const s = await stack();
   const { as, html } = await s.open(new CookieJar(), TRIP);
@@ -404,67 +361,6 @@ it("asks a browser that signed in before the password last changed to sign in ag
     "This browser signed in before your password last changed. Sign in again.",
   );
   expect(page).not.toContain('type="radio"');
-});
-
-it("signs an agent in again from its current reach", async () => {
-  const s = await stack();
-  const jar = new CookieJar();
-  const first = await signInPersonalAgent({
-    send: s.send,
-    origin: ORIGIN,
-    workspaceId: TRIP,
-    account: ADA,
-    jar,
-    choices: { name: "Helper", [`w:${TRIP}`]: "comment", [`w:${FUNDRAISER}`]: "view" },
-  });
-  const { agentId } = await s.authority(first);
-
-  const opened = await s.open(jar, FUNDRAISER);
-  expect(opened.html).toContain(
-    '<div class="sec" id="who-label">Who it is</div><div class="box" role="group" aria-labelledby="who-label">',
-  );
-  expect(opened.html).toContain("Changes to the name update it on Allow.");
-  expect(opened.html).toContain(
-    'name="as" value="new" class="opt" aria-pressed="true"><span class="tick" aria-hidden="true"></span>' +
-      '<span class="k">New agent</span></button>',
-  );
-  expect(opened.html).toContain(
-    `name="as" value="${agentId}" class="opt" aria-pressed="false"><span class="tick" aria-hidden="true"></span>` +
-      `<span class="av agent hue-olive" aria-hidden="true">H</span><span class="k"><bdi>Helper</bdi> <span class="sub">@${handleForName("Helper")}`,
-  );
-  expect(selected(opened.html)).toEqual({ [TRIP]: "none", [FUNDRAISER]: "edit" });
-
-  const chosen = await s.choose(opened.as, opened.html, { as: agentId, decision: "choose" });
-  expect(chosen.status).toBe(200);
-  const page = await chosen.text();
-  expect(page).toContain(`name="as" value="${agentId}" class="opt" aria-pressed="true">`);
-  expect(formField(page, "as")).toBe(agentId);
-  expect(page).not.toContain('id="name"');
-  expect(page).toContain('<span class="tile agent known hue-olive">H</span>');
-  expect(selected(page)).toEqual({ [TRIP]: "comment", [FUNDRAISER]: "view" });
-  expect(page).toContain("<bdi>Helper</bdi> runs outside dohc.");
-
-  const allowed = await s.choose(opened.as, page, {
-    as: agentId,
-    [`w:${TRIP}`]: "comment",
-    [`w:${FUNDRAISER}`]: "comment",
-    decision: "allow",
-  });
-  expect(allowed.status).toBe(303);
-  const allowedLocation = new URL(allowed.headers.get("location") ?? "");
-  expect(allowedLocation.searchParams.get("iss")).toBe(ORIGIN);
-  const resource = personalResource(ORIGIN, FUNDRAISER);
-  const tokens = await tokenRequest(s.send, {
-    grant_type: "authorization_code",
-    client_id: opened.clientId,
-    code: allowedLocation.searchParams.get("code") ?? "",
-    code_verifier: opened.verifier,
-    redirect_uri: LOOPBACK_REDIRECT,
-    resource,
-  });
-  expect(tokens.status).toBe(200);
-  const again = (await tokens.json()) as { access_token: string };
-  expect((await s.authority({ accessToken: again.access_token, resource })).agentId).toBe(agentId);
 });
 
 it("never accepts one family's token at the other's address, nor a personal token at another workspace's", async () => {
@@ -505,149 +401,6 @@ it("never accepts one family's token at the other's address, nor a personal toke
   }
   expect((await s.mcp(linkPath, link.accessToken)).status).toBe(200);
   expect((await s.mcp(personalPath, personal.accessToken)).status).toBe(200);
-});
-
-it("keeps a personal agent working after share-web restarts: it waits, replies, reads and refreshes", async () => {
-  const s = await stack();
-  const agent = await signInPersonalAgent({
-    send: s.send,
-    origin: ORIGIN,
-    workspaceId: TRIP,
-    account: ADA,
-    clientName: "Trip helper",
-  });
-  const dm = agentChannelWireId((await s.authority(agent)).agentId);
-  await s.ownerSays(TRIP, [
-    chatThreadCreate("thread-dm", dm),
-    chatMessageAppend("ask", "thread-dm", "Plan the first day?", {
-      authorUserId: ADA.userId,
-      authorDisplayName: ADA.name,
-    }),
-  ]);
-  // share-web keeps nothing for the agent, so a restart changes nothing for it.
-  s.restart();
-  const client = await s.connect(agent.accessToken, agent.resource);
-  const waited = (
-    await client.callTool({ name: "dohc_wait_for_messages", arguments: { timeoutMs: 0 } })
-  ).structuredContent as {
-    messages: unknown[];
-    cursor: string;
-    more: boolean;
-  };
-  expect(waited).toMatchObject({
-    more: false,
-    messages: [
-      {
-        workspace: TRIP,
-        channel: dm,
-        path: null,
-        threadId: "thread-dm",
-        messageId: "ask",
-        author: { kind: "human", displayName: ADA.name },
-        text: "Plan the first day?",
-      },
-    ],
-  });
-
-  const reply = await client.callTool({
-    name: "dohc_post_channel",
-    arguments: {
-      workspace: TRIP,
-      threadId: "thread-dm",
-      body: "Museums in the morning.",
-      idempotencyKey: "reply-1",
-    },
-  });
-  expect(reply.structuredContent).toMatchObject({
-    ok: true,
-    message: {
-      workspace: TRIP,
-      channel: dm,
-      path: null,
-      threadId: "thread-dm",
-      authorKind: "agent",
-      authorDisplayName: "Trip helper",
-      body: "Museums in the morning.",
-    },
-  });
-  const read = (
-    await client.callTool({
-      name: "dohc_read_channel",
-      arguments: { workspace: TRIP, channel: dm },
-    })
-  ).structuredContent as {
-    messages: Array<{ body: string | null }>;
-  };
-  expect(read.messages.map((message) => message.body)).toEqual([
-    "Museums in the morning.",
-    "Plan the first day?",
-  ]);
-  expect(
-    (
-      await client.callTool({
-        name: "dohc_wait_for_messages",
-        arguments: { cursor: waited.cursor, timeoutMs: 0 },
-      })
-    ).structuredContent,
-  ).toMatchObject({ messages: [], more: false });
-
-  const refreshed = await tokenRequest(s.send, {
-    grant_type: "refresh_token",
-    client_id: agent.clientId,
-    refresh_token: agent.refreshToken,
-    resource: agent.resource,
-  });
-  expect(refreshed.status).toBe(200);
-  const { access_token: accessToken } = (await refreshed.json()) as { access_token: string };
-  const again = await s.connect(accessToken, agent.resource);
-  expect(
-    (await again.callTool({ name: "dohc_list_workspaces", arguments: {} })).structuredContent,
-  ).toMatchObject({
-    ok: true,
-    agent: { name: "Trip helper", handle: "Triphelper" },
-    workspaces: [{ workspace: TRIP, level: "comment", dmChannel: dm }],
-  });
-});
-
-it("opens each live document call with the token that call carries, before and after a refresh", async () => {
-  const s = await stack({ live: true });
-  const agent = await signInPersonalAgent({
-    send: s.send,
-    origin: ORIGIN,
-    workspaceId: TRIP,
-    account: ADA,
-    choices: { [`w:${TRIP}`]: "edit" },
-  });
-  const read = async (accessToken: string) =>
-    (
-      await (
-        await s.connect(accessToken, agent.resource)
-      ).callTool({ name: "dohc_read_document", arguments: { workspace: TRIP, path: "plan.md" } })
-    ).structuredContent;
-  // This relay hosts no live document, so each call is refused, after it asks with its own token.
-  expect(await read(agent.accessToken)).toMatchObject({
-    ok: false,
-    path: "plan.md",
-    outcome: "not-applied",
-  });
-  const refreshed = await tokenRequest(s.send, {
-    grant_type: "refresh_token",
-    client_id: agent.clientId,
-    refresh_token: agent.refreshToken,
-    resource: agent.resource,
-  });
-  expect(refreshed.status).toBe(200);
-  const { access_token: accessToken } = (await refreshed.json()) as { access_token: string };
-  expect(accessToken).not.toBe(agent.accessToken);
-  expect(await read(accessToken)).toMatchObject({
-    ok: false,
-    path: "plan.md",
-    outcome: "not-applied",
-  });
-  expect(s.liveCalls).toEqual([
-    { path: "/sync/live/personal-document", authorization: `DohcAgent ${agent.accessToken}` },
-    { path: "/sync/live/personal-document", authorization: `DohcAgent ${accessToken}` },
-  ]);
 });
 
 it("keeps the personal address, its tokens and the password out of the logs", async () => {

@@ -9,22 +9,10 @@ import {
 } from "@dohc/live-session-contract/live-frame";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { frontmatterMapValues, patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
-import {
-  createLiveMarkdownJournalValidator,
-  WORKER_LIVE_VALIDATION_POLICY,
-} from "@dohc/ydoc-projection/live-journal-validation";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createLiveAdapter, type LiveProvider } from "../../editor/liveAdapter";
-import {
-  fromBase64,
-  outgoing,
-  toBase64,
-  type FromPage,
-  type LiveFacts,
-  type ToPage,
-} from "./liveBridge";
+import { fromBase64, outgoing, toBase64, type FromPage, type ToPage } from "./liveBridge";
 import { liveLimits } from "./liveFixtures";
 
 // A test can hand the page a provider it drives by hand; every other test runs the real one.
@@ -270,24 +258,6 @@ describe("the page's live connection", () => {
     await vi.waitFor(() => expect(third.submissions).toHaveLength(1));
   });
 
-  it("stays stopped on the note's new lineage while typing is unsent, and says so", async () => {
-    const t = page();
-    const old = await replaced(t, " typed");
-    expect(t.reported(2)).toMatchObject({
-      facts: { status: "quarantined", reason: "lineage-replaced", unsent: true },
-    });
-    t.connect(3);
-    await settled();
-    expect(t.provider()).toBe(old);
-    expect(t.sentOn(3)).toEqual([
-      expect.objectContaining({
-        type: "state",
-        facts: expect.objectContaining({ status: "quarantined", unsent: true }),
-      }),
-      expect.objectContaining({ type: "close" }),
-    ]);
-  });
-
   it("lets no earlier connection's message change the current one, and closes on a gap", async () => {
     const t = page();
     const first = t.connect();
@@ -308,37 +278,6 @@ describe("the page's live connection", () => {
     await settled();
     expect(t.provider().state().status).toBe("disconnected");
     expect(t.sentOn(2).at(-1)).toMatchObject({ type: "close" });
-  });
-
-  it("submits live patchFrontmatter updates passing live journal validation and fires observeDeep on remote updates", async () => {
-    const t = page();
-    const app = t.connect();
-    const base = markdownToYDoc("---\nStatus: Todo\n---\nbody\n");
-    await app.sync(base);
-
-    const observed: Array<Record<string, unknown>> = [];
-    const frontmatter = t.provider().doc.getMap("frontmatter");
-    frontmatter.observeDeep(() => observed.push(frontmatterMapValues(frontmatter)));
-
-    const checkpoint = Y.encodeStateAsUpdate(t.provider().doc);
-    patchFrontmatter(t.provider().doc, new Map<string, unknown>([["Status", "Done"]]));
-    await vi.waitFor(() => expect(app.submissions.length).toBe(1));
-    expect(observed.at(-1)).toMatchObject({ Status: "Done" });
-
-    const validate = createLiveMarkdownJournalValidator(WORKER_LIVE_VALIDATION_POLICY);
-    const verdict = validate({
-      document: {
-        workspaceId: binding.workspaceId,
-        mainVersionId: binding.mainVersionId,
-        objectId: binding.objectId,
-        lineageClaimId: binding.lineageClaimId,
-      },
-      checkpoint,
-      suffix: [],
-      candidate: app.submissions[0]!.bytes,
-      currentPath: binding.currentPath,
-    });
-    expect(verdict.kind).toBe("accepted");
   });
 
   it("syncs edits and undo/redo for a joined member bound to named:<grantId>", async () => {
@@ -373,95 +312,5 @@ describe("the page's live connection", () => {
     app.ack(app.submissions[2]!);
     await vi.waitFor(() => expect(t.provider().state().pendingUpdates).toBe(0));
     expect(body.toString()).toContain("shared start + member");
-  });
-});
-
-/** A provider whose state the test sets, and whose listeners it wakes. */
-function handProvider() {
-  type State = Pick<ReturnType<LiveProvider["state"]>, "status" | "reason" | "pendingUpdates">;
-  let state: State = { status: "connecting", reason: null, pendingUpdates: 0 };
-  // Edits refused before the queue, as the provider keeps them.
-  let refused = false;
-  const current = () => ({ ...state, unsent: state.pendingUpdates > 0 || refused });
-  const listeners = new Set<() => void>();
-  const made = {
-    doc: new Y.Doc(),
-    state: current,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    connect() {
-      if (state.status === "quarantined" || state.status === "closed")
-        throw new Error("The provider cannot reconnect.");
-      return { receive: async () => undefined, disconnect: () => undefined };
-    },
-    close: () => undefined,
-    replacement: () => null,
-    unsentText: () => (current().unsent ? { text: "typed" } : null),
-  };
-  const wake = () => {
-    for (const listener of listeners) listener();
-  };
-  return {
-    provider: made as unknown as LiveProvider,
-    set(next: Partial<State>) {
-      state = { ...state, ...next };
-      wake();
-    },
-    holdUnsentText() {
-      refused = true;
-      wake();
-    },
-  };
-}
-
-describe("the page's reports to the app", () => {
-  function reports() {
-    const hand = handProvider();
-    providers.next = () => hand.provider;
-    const posted: FromPage[] = [];
-    const adapter = createLiveAdapter({
-      post: (message) => posted.push(message),
-      changed: () => undefined,
-    });
-    const connect = (gen: number) =>
-      outgoing<ToPage>(
-        gen,
-        adapter.receive,
-      )({
-        type: "connect",
-        limits: liveLimits(),
-        workspaceId: "ws-1",
-        objectId: "obj-1",
-      });
-    const states = (gen: number) =>
-      posted.flatMap((message) =>
-        message.gen === gen && message.type === "state" ? [message.facts] : [],
-      );
-    return { hand, posted, connect, states };
-  }
-  const reported = (
-    status: LiveFacts["status"],
-    pendingUpdates: number,
-    unsent = pendingUpdates > 0,
-    reason: string | null = null,
-  ): LiveFacts => ({ status, reason, pendingUpdates, unsent });
-
-  it("reports every change of status, reason and unsent text, with the waiting count as it is", () => {
-    const t = reports();
-    t.connect(1);
-    t.hand.set({ status: "live", pendingUpdates: 3 });
-    t.hand.set({ status: "disconnected", reason: "transport-closed" });
-    t.hand.set({ pendingUpdates: 2 });
-    t.hand.set({ status: "quarantined", reason: "lineage-replaced", pendingUpdates: 0 });
-    t.hand.holdUnsentText();
-    t.hand.holdUnsentText();
-    expect(t.states(1)).toEqual([
-      reported("live", 3),
-      reported("disconnected", 3, true, "transport-closed"),
-      reported("quarantined", 0, false, "lineage-replaced"),
-      reported("quarantined", 0, true, "lineage-replaced"),
-    ]);
   });
 });

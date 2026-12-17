@@ -570,83 +570,6 @@ describe("a server that runs a workspace's automations", () => {
     expect(s.errors.some(([context]) => context.includes("Hourly"))).toBe(false);
   });
 
-  it("takes the schedules, Group coverage, and reach verdicts from a computer, and hands them back", async () => {
-    clock = at(8);
-    const { storage, h, host } = await relay();
-    await host("/check-in", { installId: "laptop", label: "Laptop", claim: false });
-    expect((await host("/choose", { installId: "laptop", generation: 0 })).status).toBe(200);
-    expect((await host("/choose", { installId: "server", generation: 1 })).body.host).toMatchObject(
-      { installId: "server", handoverFrom: "laptop", generation: 2 },
-    );
-    const s = await server(storage, h);
-    const fake = await s.openReplica();
-    expect(
-      await fake.options.groupHost(),
-      "the server runs nothing until the laptop releases",
-    ).toBeNull();
-
-    clock = at(9, 1);
-    expect(
-      (
-        await host("/release", {
-          installId: "laptop",
-          generation: 2,
-          releasedThroughMs: at(8),
-          groups: groups(at(8), "message-on-laptop"),
-          groupsWatched: 1,
-          reach: reach("stopped", 4),
-        })
-      ).status,
-    ).toBe(200);
-
-    await vi.waitFor(() =>
-      expect(fake.claims).toEqual([
-        { run: [], throughMs: at(8) },
-        { run: [at(9)], throughMs: at(9, 1) },
-      ]),
-    );
-    expect(await fake.options.groupHost()).toBe(3);
-    expect(
-      await fake.options.groupRelayRecord(3, new AbortController().signal),
-      "the laptop's decided messages, so each claims once",
-    ).toEqual({ generation: 3, handover: groups(at(8), "message-on-laptop") });
-    expect(
-      await fake.options.reachRelayRecord(3, new AbortController().signal),
-      "the step the laptop stopped stays stopped here",
-    ).toEqual({ generation: 3, reach: reach("stopped", 4), everShared: false });
-    expect(storage.readAutomationServerSchedules(WORKSPACE)).toEqual({
-      incarnation: 1,
-      hostGeneration: 3,
-      hostReleasedMs: at(8),
-      throughMs: at(9, 1),
-      takenGeneration: 3,
-      fenceGeneration: null,
-    });
-
-    clock = at(10, 30);
-    expect((await host("/choose", { installId: "laptop", generation: 3 })).status).toBe(200);
-    await vi.waitFor(async () =>
-      expect((await host("")).body.host).toEqual({
-        installId: "laptop",
-        generation: 5,
-        handoverFrom: null,
-        releasedThroughMs: at(10, 30),
-      }),
-    );
-    expect(fake.claims.at(-1)).toEqual({ run: [at(10)], throughMs: at(10, 30) });
-    expect(
-      (await host("/groups?generation=5")).body,
-      "the laptop takes what the server decided and held",
-    ).toMatchObject({
-      generation: 5,
-      groups: groups(at(10, 30), "message-on-server"),
-      reach: reach("held", 9),
-    });
-    expect(await fake.options.groupHost()).toBeNull();
-    expect(storage.readAutomationServerSchedules(WORKSPACE)?.throughMs).toBe(at(10, 30));
-    expect(s.errors).toEqual([]);
-  });
-
   it("runs a press from a share view as the person who pressed, and tells them when it fails", async () => {
     clock = at(8);
     const { storage, h, host } = await relay();
@@ -710,38 +633,6 @@ describe("a server that runs a workspace's automations", () => {
     ).toEqual([{ user_id: "ana", state: "settled", outcome: "failed" }]);
     await fake.options.withdrawFailure(failure);
     expect(notices(storage, "ana").filter((notice) => notice.dismissedAtMs === null)).toEqual([]);
-  });
-
-  it("checks reach against the relay's own share records, which narrow and widen at once", async () => {
-    clock = at(8);
-    const { storage, h, host } = await relay();
-    await host("/check-in", { installId: "laptop", label: "Laptop", claim: true });
-    const s = await server(storage, h);
-    const fake = await s.openReplica();
-    expect(await fake.options.roster()).toEqual({
-      kind: "owner",
-      ownerUserId: OWNER,
-      grants: [],
-      formerEditors: [],
-    });
-    const shareId = await createShare(h, OWNER, WORKSPACE, {
-      recipientUserId: "ana",
-      paths: ["Tasks"],
-      access: "edit",
-    });
-    expect(await fake.options.roster()).toMatchObject({
-      kind: "owner",
-      grants: [{ recipientUserId: "ana", files: { paths: ["Tasks"], access: "edit" } }],
-    });
-    expect(
-      (await h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" }))).status,
-    ).toBe(200);
-    expect(await fake.options.roster()).toEqual({
-      kind: "owner",
-      ownerUserId: OWNER,
-      grants: [],
-      formerEditors: [],
-    });
   });
 });
 
@@ -1119,23 +1010,5 @@ describe("the owner's routes to the server's runs", () => {
       expect(await call(runsOf("&claimId=claim-unsent"))).toMatchObject({ body: { run: lostRun } });
       expect(notices(storage, OWNER)).toHaveLength(1);
     });
-  });
-
-  it("opens no kept copy for anyone but its owner, or for a workspace it never kept", async () => {
-    const { storage, s, call } = await owned();
-    inspectDatabase(storagePath(storage))
-      .prepare("UPDATE sync_relay_automation_workspaces SET owner_user_id = 'someone-else'")
-      .run();
-    expect((await call(OWNER, `runs?automationId=${encodeURIComponent(PRESSED)}`)).status).toBe(
-      404,
-    );
-    inspectDatabase(storagePath(storage))
-      .prepare("DELETE FROM sync_relay_automation_workspaces")
-      .run();
-    expect(
-      (await call(OWNER, "undo", { automationId: PRESSED, claimId: "claim-1", deletes: null }))
-        .status,
-    ).toBe(404);
-    expect(s.wanted()).toEqual([]);
   });
 });

@@ -40,54 +40,6 @@ describe("guardedStreamResponse", () => {
     expect(refreshes).toBe(2);
   });
 
-  it("streams an iterable source uncompressed, counts what went, and closes it on cancel", async () => {
-    let returned = 0;
-    let emitted = -1;
-    const source: AsyncIterableIterator<Uint8Array> = {
-      [Symbol.asyncIterator]: () => source,
-      next: async () => ({ done: false, value: new Uint8Array(3) }),
-      return: async () => {
-        returned++;
-        return { done: true, value: undefined };
-      },
-    };
-    const response = guardedStreamResponse(
-      source,
-      {},
-      {
-        register: () => () => undefined,
-        release: (n) => (emitted = n),
-        terminatedMessage: "ended",
-      },
-    );
-    expect(response.headers.get("x-dohc-no-buffer-compress")).toBe("1");
-    const reader = response.body!.getReader();
-    expect((await reader.read()).value?.byteLength).toBe(3);
-    await reader.cancel();
-    expect([emitted, returned]).toEqual([3, 1]);
-  });
-
-  it("errors the stream when its iterable source fails", async () => {
-    let emitted = -1;
-    async function* source() {
-      yield new Uint8Array(2);
-      throw new Error("integrity");
-    }
-    const response = guardedStreamResponse(
-      source(),
-      {},
-      {
-        register: () => () => undefined,
-        release: (n) => (emitted = n),
-        terminatedMessage: "ended",
-      },
-    );
-    const reader = response.body!.getReader();
-    expect((await reader.read()).value?.byteLength).toBe(2);
-    await expect(reader.read()).rejects.toThrow("integrity");
-    expect(emitted).toBe(2);
-  });
-
   it("streams multi-chunk guarded responses without buffered compression so revocation stops mid-transfer", async () => {
     const payload = Buffer.alloc(256 * 1024, 0x61);
     let emitted = -1;

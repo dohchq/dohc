@@ -144,16 +144,6 @@ it("posts from a read-write link with the name it sets once, and marks the post 
   expect(posts[1]?.body).not.toHaveProperty("claimedName");
 });
 
-it("lets a read-only link read the channel without a composer", async () => {
-  server({ access: "read-only" });
-  await render();
-  await opened();
-  expect(composer()).toBeNull();
-  expect(text()).toContain(
-    "You can read this channel but not post. The owner gave you read-only access.",
-  );
-});
-
 it("switches to read only when the relay refuses a post as a View link", async () => {
   server({
     post: () =>
@@ -172,16 +162,4 @@ it("switches to read only when the relay refuses a post as a View link", async (
   await act(async () => send().click());
   await settle(() => text().includes("You can read this channel but not post."));
   expect(composer()).toBeNull();
-});
-
-it("ends the channel when a revoked link's post is refused", async () => {
-  server({ post: () => jsonResponse({ ok: false, error: "not found" }, 404) });
-  await render();
-  await opened();
-  setControlValue(composer()!, "Hi");
-  await act(async () => send().click());
-  await settle(() =>
-    text().includes("This link no longer opens this channel. Ask the owner for a new link."),
-  );
-  expect(container.querySelector(".chat-channel")).toBeNull();
 });

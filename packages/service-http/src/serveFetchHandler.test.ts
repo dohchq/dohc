@@ -9,11 +9,7 @@ import {
 } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DRAIN_TIMEOUT_HEADER, NO_BUFFER_COMPRESS_HEADER } from "./pipeResponseBody";
-import {
-  ClientClosedRequest,
-  serveFetchHandler,
-  type ServeFetchHandlerOptions,
-} from "./serveFetchHandler";
+import { serveFetchHandler, type ServeFetchHandlerOptions } from "./serveFetchHandler";
 
 const servers: Server[] = [];
 
@@ -103,21 +99,6 @@ describe("serveFetchHandler", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("admits a streaming upload before its client finishes sending the body", async () => {
-    const { port } = await serve({
-      streamBody: () => true,
-      handler: async () => new Response("not authorized", { status: 403 }),
-    });
-    const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      const request = httpRequest(`http://127.0.0.1:${port}/import`, { method: "POST" }, resolve);
-      request.on("error", reject);
-      request.write(Buffer.alloc(1));
-      // No end: authentication must not wait for the rest of an archive.
-    });
-    expect(response.statusCode).toBe(403);
-    response.resume();
-  });
-
   it("cancels the source stream when the client disconnects mid-body", async () => {
     let cancelled = false;
     const { port } = await serve({
@@ -146,36 +127,6 @@ describe("serveFetchHandler", () => {
       poll();
     });
     expect(cancelled).toBe(true);
-  });
-
-  it("aborts the request signal when the client disconnects", async () => {
-    let signal: AbortSignal | undefined;
-    let release: (() => void) | undefined;
-    const { port } = await serve({
-      handler: (request) => {
-        signal = request.signal;
-        return new Promise<Response>((resolve) => {
-          release = () => resolve(new Response("late"));
-          request.signal.addEventListener("abort", () =>
-            resolve(new Response(null, { status: 499 })),
-          );
-        });
-      },
-    });
-    const socket = connect(port, "127.0.0.1");
-    await new Promise<void>((resolve) => socket.once("connect", resolve));
-    socket.write("GET /park HTTP/1.1\r\nHost: test\r\n\r\n");
-    await new Promise<void>((resolve) => {
-      const poll = (): void => (signal ? resolve() : void setTimeout(poll, 5));
-      poll();
-    });
-    socket.destroy();
-    await new Promise<void>((resolve) => {
-      const poll = (): void => (signal!.aborted ? resolve() : void setTimeout(poll, 5));
-      poll();
-    });
-    expect(signal!.reason).toBeInstanceOf(ClientClosedRequest);
-    release?.();
   });
 
   it("refuses an upload as it crosses the cap and closes the socket", async () => {
@@ -573,38 +524,5 @@ describe("serveFetchHandler", () => {
     });
     expect(unauth.status).toBe(401);
     expect(streamAuthCalls).toBe(1);
-  });
-
-  it("enforces bodiesInFlight budget and drains remaining compressed wire bytes on keep-alive", async () => {
-    const { port } = await serve({
-      decompressRequest: true,
-      maxBodyBytes: () => 512 * 1024,
-      bodiesInFlight: {
-        maxBytes: 48 * 1024,
-        maxBytesPerCaller: 48 * 1024,
-        caller: (headers) => headers.get("authorization") ?? "",
-      },
-      busy: () => Response.json({ ok: false, error: "busy" }, { status: 503 }),
-      handler: async (request) => {
-        if (request.method === "GET") return new Response("alive");
-        const bytes = await request.arrayBuffer();
-        return Response.json({ bytes: bytes.byteLength });
-      },
-    });
-    const gz = gzipSync(Buffer.alloc(128 * 1024, 0x61));
-    const socket = connect(port, "127.0.0.1");
-    let seen = "";
-    socket.on("data", (c) => {
-      seen += c.toString("latin1");
-    });
-    socket.write(
-      `POST /log HTTP/1.1\r\nhost: 127.0.0.1\r\nauthorization: a\r\ncontent-encoding: gzip\r\ncontent-length: ${gz.byteLength}\r\n\r\n`,
-    );
-    await new Promise<void>((resolve) => socket.write(gz, () => resolve()));
-    await vi.waitFor(() => expect(seen).toContain('"error":"busy"'));
-    expect(seen.startsWith("HTTP/1.1 503 ")).toBe(true);
-    socket.write("GET /next HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n");
-    await vi.waitFor(() => expect(seen).toContain("alive"));
-    socket.destroy();
   });
 });

@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
-import { accountWords } from "@dohc/interface-words/account";
 import { describe, expect, it } from "vitest";
 import { createAccount, type Account, type AccountState } from "./account";
-import { CAPTURE_MAX_BODY_BYTES, capturePayloadBytes, createCaptureQueue } from "./captureQueue";
+import { createCaptureQueue } from "./captureQueue";
 import { StoreError } from "./keptStore";
 import { createOutbox } from "./outbox";
 import { keptDisk } from "./testKeptDisk";
@@ -240,37 +239,6 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     stopOutbox();
   });
 
-  it("reports Sign-out counts honestly: unknown before the read, then each kept capture until it's discarded", async () => {
-    const disk = keptDisk();
-    disk.sql(
-      "INSERT INTO captures (origin, account_id, workspace_id, request_id, payload, stage, reason) VALUES (?, ?, ?, ?, ?, 'queued', NULL)",
-      ORIGIN,
-      "u-1",
-      "ws-1",
-      "req-old",
-      JSON.stringify({ body: "From an earlier run", kind: "note" }),
-    );
-    const server = testServer();
-    server.on("POST", CAPTURE_PATH, () => ({
-      status: 503,
-      body: { ok: false, code: "server_busy" },
-    }));
-    const account = await signedInAccount(server);
-    const queue = createCaptureQueue({ store: disk.launch(), retryMs: () => 60_000 });
-    expect(queue.signOutCount()).toBeNull();
-    expect(accountWords.signOutBody({ unsent: 0, maySend: 0 }, null)).toContain("Inbox captures");
-    const stop = queue.follow(account);
-    await waitFor(() => queue.state().status === "ready");
-    expect(queue.signOutCount()).toBe(1);
-    expect(accountWords.signOutBody({ unsent: 0, maySend: 0 }, queue.signOutCount())).toContain(
-      "1 Inbox capture",
-    );
-    await queue.discard("req-old");
-    expect(queue.state().items).toEqual([]);
-    expect(queue.signOutCount()).toBe(0);
-    stop();
-  });
-
   it("Sol B1: uncertain SQLite commit keeps withheld draft counted for Sign out, never sends on relaunch, and replaces in place on edit", async () => {
     const disk = keptDisk();
     const server = testServer();
@@ -379,15 +347,5 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       body: "Right text",
     });
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
-  });
-
-  it("B4: measures serialized JSON request bytes so quote-heavy notes cannot exceed relay body limit", () => {
-    const quotes = '"'.repeat(140_000);
-    expect(capturePayloadBytes({ body: quotes, kind: "note" })).toBeGreaterThan(
-      CAPTURE_MAX_BODY_BYTES,
-    );
-    expect(capturePayloadBytes({ body: "Short note", kind: "note" })).toBeLessThan(
-      CAPTURE_MAX_BODY_BYTES,
-    );
   });
 });

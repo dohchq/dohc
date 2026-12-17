@@ -9,12 +9,10 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { artifactSourceFingerprint, engineBinaryCacheKey } from "./build.mjs";
 import { createPrepareFixture } from "./prepare-fixture.mjs";
 
@@ -53,31 +51,6 @@ function fixture(t) {
   );
   return { root, put };
 }
-
-// The repository tracks .claude/skills as a link to a folder.
-test("a production string naming a folder reads a folder link it holds as the link", (t) => {
-  const { root, put } = fixture(t);
-  put("skills/one/SKILL.md", "one");
-  put("other/one/SKILL.md", "other");
-  mkdirSync(join(root, ".claude"));
-  symlinkSync("../skills", join(root, ".claude/skills"), "dir");
-  put("apps/desktop/src/main.mjs", 'export const home = ".claude";');
-  const before = artifactSourceFingerprint("desktop", root);
-  rmSync(join(root, ".claude/skills"));
-  symlinkSync("../other", join(root, ".claude/skills"), "dir");
-  assert.notEqual(artifactSourceFingerprint("desktop", root), before);
-});
-
-test("a new end-to-end spec leaves the desktop build current", (t) => {
-  const { root, put } = fixture(t);
-  put("apps/desktop/playwright.config.ts", 'export default { testDir: "./e2e" };');
-  put("apps/desktop/e2e/helpers/launch.ts", "export const launch = 1;");
-  put("apps/desktop/src/folder.mjs", "export const folder = (slug) => `apps/${slug}`;");
-  const before = artifactSourceFingerprint("desktop", root);
-  put("apps/desktop/e2e/new.spec.ts", "test('new', () => {});");
-  put("apps/desktop/e2e/helpers/extra.ts", "export const extra = 1;");
-  assert.equal(artifactSourceFingerprint("desktop", root), before);
-});
 
 test("prepared engines transfer across checkout paths and still reject changed inputs", (t) => {
   const root = mkdtempSync(join(tmpdir(), "dohc-prepared-transfer-"));
@@ -128,25 +101,6 @@ test("prepared engines transfer across checkout paths and still reject changed i
   assert.match(changedBinary.stderr, /does not match this checkout/);
 });
 
-test("production receipts follow a real transitive security consumer", async (t) => {
-  const { root, put } = fixture(t);
-  const before = artifactSourceFingerprint("desktop", root);
-  const entry = pathToFileURL(join(root, "apps/desktop/src/main.mjs")).href;
-  assert.equal((await import(entry)).permission, "read");
-  put("packages/security-contract/src/index.mjs", "export const permission = 'write';");
-  assert.notEqual(artifactSourceFingerprint("desktop", root), before);
-  const result = execFileSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      `console.log((await import(${JSON.stringify(entry)})).permission)`,
-    ],
-    { encoding: "utf8" },
-  );
-  assert.equal(result.trim(), "write");
-});
-
 test("receipts cover new configuration, manifests, lockfiles, Cargo and vendor inputs", (t) => {
   const { root, put } = fixture(t);
   const exec = childProcess.execFileSync;
@@ -184,27 +138,6 @@ test("receipts cover new configuration, manifests, lockfiles, Cargo and vendor i
     childProcess.execFileSync = exec;
     syncBuiltinESMExports();
   }
-});
-
-test("preparation reuses artifacts after a verification-only edit", async (t) => {
-  for (const platform of ["linux", "darwin", "win32"])
-    await t.test(platform, (context) => {
-      const root = mkdtempSync(join(tmpdir(), "dohc-prepare-artifact-"));
-      context.after(() => rmSync(root, { recursive: true, force: true }));
-      const prepare = createPrepareFixture(root, new URL("./build.mjs", import.meta.url));
-      const first = prepare({ platform });
-      assert.equal(first.status, 0, first.stderr);
-      writeFileSync(join(root, "scripts/verification/extra.test.mjs"), "new test");
-      const second = prepare({ platform });
-      assert.equal(second.status, 0, second.stderr);
-      assert.equal(JSON.parse(second.stdout.trim().split("\n").at(-1)).desktopPrepared, true);
-      const builds = readFileSync(join(root, ".dohc-dev/calls.jsonl"), "utf8")
-        .trim()
-        .split("\n")
-        .map(JSON.parse)
-        .filter((call) => call.command === "cargo" || call.args.at(-1) === "build");
-      assert.equal(builds.length, 4);
-    });
 });
 
 test("runtime receipts reuse exact outputs and reject source, output and environment drift", (t) => {

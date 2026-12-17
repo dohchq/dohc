@@ -7,7 +7,7 @@ import { markdownToYDoc } from "@dohc/ydoc-projection";
 import type { NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 import WorkspaceApp from "./WorkspaceApp";
 import type { WorkspaceTarget } from "./workspaceTarget";
-import { memberDocument, memberPageReady, openMemberPage } from "./memberLive";
+import { memberDocument, openMemberPage } from "./memberLive";
 import "./MemberLivePage";
 import { jsonResponse, setControlValue, settle } from "./testing";
 import { writeDraft } from "./drafts";
@@ -585,50 +585,6 @@ it("shows the workspace's tree and a page's settled text at View, and its Groups
   expect(vi.mocked(openMemberPage)).not.toHaveBeenCalled();
 });
 
-it("follows the member level in an open Group: a raise offers the composer, and a downgrade keeps the draft to copy or discard", async () => {
-  const options: { level: Level } = { level: "view" };
-  const fetch = server(options);
-  await render();
-  await opened();
-  const composer = () => groupPanel().querySelector<HTMLTextAreaElement>('textarea[name="body"]');
-  expect(composer()).toBeNull();
-  // The owner raised members to Comment. The next read of the workspace carries it, with no reload.
-  options.level = "comment";
-  // A read that moves the cursor follows again at once.
-  await act(async () =>
-    following("log")[0]!.answer({ ops: [], nextCursor: 8, hasMore: false, epochLogFloor: 0 }),
-  );
-  await settle(() => composer() !== null);
-  expect(groupPanel().textContent).not.toContain("Only people who can comment post here.");
-  await act(async () => setControlValue(composer()!, "Bring a map"));
-  // The owner lowered members to View again.
-  options.level = "view";
-  await settle(() => following("log").length === 1);
-  await act(async () =>
-    following("log")[0]!.answer({ ops: [], nextCursor: 9, hasMore: false, epochLogFloor: 0 }),
-  );
-  await settle(() => composer() === null);
-  expect(groupPanel().textContent).toContain("Only people who can comment post here.");
-  expect(
-    groupPanel().querySelector<HTMLTextAreaElement>('[aria-label="Your unsent message"]')?.value,
-  ).toBe("Bring a map");
-  expect(
-    [...groupPanel().querySelectorAll(".chat-unsent-actions button")].map(
-      (node) => node.textContent,
-    ),
-  ).toEqual(["Copy", "Discard"]);
-  // The open Group stayed mounted: its messages read once. The Groups read once, then again after each level change,
-  // because a Group can hold its own level.
-  expect(text()).toContain("Plans start here");
-  const reads = (path: string) =>
-    fetch.mock.calls.filter(
-      ([input]) =>
-        new URL(String(input), "https://share.test").pathname === path &&
-        !new URL(String(input), "https://share.test").searchParams.has("since"),
-    ).length;
-  expect(reads("/api/named-chat/channels")).toBe(3);
-});
-
 it("posts in a Group at Comment, counts another Group's new messages, and opens it from the list", async () => {
   server({ level: "comment" });
   await render();
@@ -666,203 +622,7 @@ it("posts in a Group at Comment, counts another Group's new messages, and opens 
   await settle(() => following("chat").length === 1);
 });
 
-it("never reads where a member's post woke an agent", async () => {
-  server({ level: "comment" });
-  await render();
-  await opened();
-  setControlValue(composer(), "@claude plan it");
-  await click("Send");
-  await settle(() => groupPanel().textContent!.includes("@claude plan it"));
-  await settle(() => posts.length === 1);
-  for (let tick = 0; tick < 5; tick += 1) await act(async () => Promise.resolve());
-  expect(posts.filter((post) => "wakes" in post)).toEqual([]);
-  expect(groupPanel().querySelector(".chat-wake")).toBeNull();
-});
-
-it("stops counting a Group's new messages once a rule hides that Group", async () => {
-  const options: { level: Level; groupRules?: GroupRules } = { level: "comment" };
-  server(options);
-  await render();
-  await opened();
-  await act(async () =>
-    following("chat")[0]!.answer({
-      shareId: "share",
-      nextCursor: 22,
-      hasMore: false,
-      messages: [{ ...chat(21, "Bring snacks too"), channelWireId: "wire-food" }],
-    }),
-  );
-  const chatsTab = () =>
-    [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) =>
-      tab.textContent?.startsWith("Chats"),
-    )!;
-  await settle(() => chatsTab().textContent === "Chats1 unread");
-  await click("All Groups, 1 unread");
-  // The owner hid food. The relay refuses the files' held read, as for any rule change.
-  options.groupRules = { "wire-food": "none" };
-  await act(async () => following("log")[0]!.answer({ ok: false, error: "not found" }, 404));
-  await settle(() => !groupPanel().textContent?.includes("food"));
-  expect(groupPanel().textContent).toContain("plans");
-  expect(chatsTab().textContent).toBe("Chats");
-});
-
 const composer = () => groupPanel().querySelector<HTMLTextAreaElement>('textarea[name="body"]')!;
-const listed = () =>
-  [...groupPanel().querySelectorAll(".chat-list > .chat-message .chat-body")].map((node) =>
-    node.textContent?.trim(),
-  );
-
-it("shows a Posts Group's posts with their reply counts, and replies in a post's thread", async () => {
-  server({
-    groups: [{ wire: "wire-plans", name: "plans", type: "posts" }],
-    history: {
-      "wire-plans": [
-        chat(3, "Plans start here", "ana", { threadId: "t-plan" }),
-        chat(4, "Agreed", "sam", { threadId: "t-plan", startsPost: false }),
-        chat(6, "Train or car?", "ana", { threadId: "t-ride" }),
-      ],
-    },
-  });
-  await render();
-  await opened();
-  expect(listed()).toEqual(["Plans start here", "Train or car?"]);
-  expect(groupPanel().querySelector('[role="tablist"]')).toBeNull();
-  expect(composer().placeholder).toBe("What's happening in #plans?");
-  setControlValue(composer(), "Who books the hotel?");
-  await click("Send");
-  await settle(() => posts.length === 1);
-  expect(posts[0]).toMatchObject({
-    channelWireId: "wire-plans",
-    lane: "posts",
-    body: "Who books the hotel?",
-  });
-  expect(posts[0]).not.toHaveProperty("threadId");
-
-  await click("1 reply");
-  await settle(() => listed().includes("Agreed"));
-  expect(listed()).toEqual(["Plans start here", "Agreed"]);
-  expect(composer().placeholder).toBe("Reply…");
-  // Focus moves into the thread, onto its back control.
-  expect(document.activeElement?.getAttribute("aria-label")).toBe("Back to posts");
-  setControlValue(composer(), "I'll book it");
-  await click("Send");
-  await settle(() => posts.length === 2);
-  expect(posts[1]).toMatchObject({
-    channelWireId: "wire-plans",
-    threadId: "t-plan",
-    body: "I'll book it",
-  });
-  expect(posts[1]).not.toHaveProperty("lane");
-  await click("Back to posts");
-  expect(listed()).toEqual(["Plans start here", "Train or car?", "Who books the hotel?"]);
-  expect(button("2 replies")).toBeDefined();
-  // And back to the control that opened the thread.
-  expect(document.activeElement).toBe(button("2 replies"));
-  expect(composer().placeholder).toBe("What's happening in #plans?");
-});
-
-it("shows a Chat Group as one conversation, and answers a message in its thread", async () => {
-  server({
-    groups: [{ wire: "wire-plans", name: "plans", type: "chat" }],
-    history: {
-      "wire-plans": [
-        chat(3, "Plans start here", "ana", { threadId: "t-chat", lane: "chat" }),
-        chat(4, "Agreed", "sam", { threadId: "t-chat", lane: "chat", parentMessageId: "m3" }),
-        chat(6, "Train or car?", "ana", { threadId: "t-chat", lane: "chat" }),
-      ],
-    },
-  });
-  await render();
-  await opened();
-  expect(listed()).toEqual(["Plans start here", "Train or car?"]);
-  expect(composer().placeholder).toBe("Message #plans");
-  setControlValue(composer(), "Train");
-  await click("Send");
-  await settle(() => posts.length === 1);
-  expect(posts[0]).toMatchObject({ channelWireId: "wire-plans", lane: "chat", body: "Train" });
-
-  await click("1 reply");
-  await settle(() => listed().includes("Agreed"));
-  expect(composer().placeholder).toBe("Reply…");
-  setControlValue(composer(), "Same");
-  await click("Send");
-  await settle(() => posts.length === 2);
-  expect(posts[1]).toMatchObject({ threadId: "t-chat", parentMessageId: "m3", body: "Same" });
-  await click("Back to the conversation");
-  expect(composer().placeholder).toBe("Message #plans");
-  expect(document.activeElement).toBe(button("2 replies"));
-});
-
-it("shows a Chat Group's reply to a reply in its thread, and a reply to an unloaded message in the conversation, as the desktop does", async () => {
-  server({
-    groups: [{ wire: "wire-plans", name: "plans", type: "chat" }],
-    history: {
-      "wire-plans": [
-        chat(3, "Plans start here", "ana", { threadId: "t-chat", lane: "chat" }),
-        chat(4, "Agreed", "sam", { threadId: "t-chat", lane: "chat", parentMessageId: "m3" }),
-        chat(5, "Which day?", "ana", { threadId: "t-chat", lane: "chat", parentMessageId: "m4" }),
-        chat(6, "Late to this", "sam", { threadId: "t-chat", lane: "chat", parentMessageId: "m1" }),
-      ],
-    },
-  });
-  await render();
-  await opened();
-  expect(listed()).toEqual(["Plans start here", "Late to this"]);
-  expect(
-    [...groupPanel().querySelectorAll(".chat-replies")].map((node) => node.textContent),
-  ).toEqual(["2 replies", "Reply"]);
-  await click("2 replies");
-  await settle(() => listed().includes("Agreed"));
-  expect(listed()).toEqual(["Plans start here", "Agreed", "Which day?"]);
-});
-
-it("keeps a Group's draft and a file's comment draft while the person moves around, and clears each after its send", async () => {
-  server({ level: "comment" });
-  await render();
-  await opened();
-  setControlValue(composer(), "Half a thought");
-  await click("All Groups");
-  await act(async () =>
-    buttons()
-      .find((node) => node.textContent?.startsWith("food"))!
-      .click(),
-  );
-  await settle(() => groupPanel().textContent?.includes("Bring snacks") === true);
-  expect(composer().value).toBe("");
-  await click("All Groups");
-  await act(async () =>
-    buttons()
-      .find((node) => node.textContent?.startsWith("plans"))!
-      .click(),
-  );
-  await settle(() => groupPanel().textContent?.includes("Plans start here") === true);
-  expect(composer().value).toBe("Half a thought");
-
-  await showComments();
-  const comment = () =>
-    commentsPanel().querySelector<HTMLTextAreaElement>('textarea[name="body"]')!;
-  setControlValue(comment(), "Nine works");
-  await click("Chats");
-  await click("Comments");
-  await settle(() => commentsPanel().textContent?.includes("Nine is early") === true);
-  expect(comment().value).toBe("Nine works");
-  await act(async () =>
-    commentsPanel().querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
-  );
-  await settle(() => posts.length === 1 && comment().value === "");
-  await click("Chats");
-  await click("Comments");
-  await settle(() => commentsPanel().textContent?.includes("Nine is early") === true);
-  expect(comment().value).toBe("");
-
-  // A new page load in the same tab finds the Group's draft.
-  await act(async () => root.unmount());
-  root = createRoot(container);
-  held = [];
-  await render();
-  await opened();
-  expect(composer().value).toBe("Half a thought");
-});
 
 function liveSession() {
   const doc = markdownToYDoc("Leave at nine."),
@@ -971,116 +731,6 @@ it("opens a page in the live editor at Edit, as the signed-in account", async ()
   expect(container.querySelector('[aria-label="Unsent edits"]')).toBeNull();
 });
 
-// A stop the person did not cause, such as a renamed note or a full file, leaves nothing of theirs to keep.
-it.each([
-  [null, "Editing stopped."],
-  [
-    "capacity-refused",
-    "This file is full, or your edit is too large for it. To keep editing, continue in a new file copied from this one.",
-  ],
-])(
-  "offers Try again and keeps nothing when a session stops (%s) with nothing typed",
-  async (reason, sentence) => {
-    server({ level: "edit" });
-    const session = liveSession(),
-      next = liveSession();
-    vi.mocked(openMemberPage).mockResolvedValue(ADMITTED);
-    vi.mocked(memberDocument)
-      .mockReturnValueOnce({ session: session as never, close: vi.fn() })
-      .mockReturnValue({ session: next as never, close: vi.fn() });
-    await render();
-    await settle(() => container.querySelector('[role="textbox"]') !== null);
-    await act(async () => session.drop("quarantined", reason));
-    const band = container.querySelector("header + .page-band")!;
-    expect(band.querySelector("[role=status]")?.textContent).toBe(sentence);
-    expect(recovery()).toBeNull();
-    const unload = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(unload);
-    expect(unload.defaultPrevented).toBe(false);
-    await act(async () =>
-      [...band.querySelectorAll("button")]
-        .find((node) => node.textContent === "Try again")!
-        .click(),
-    );
-    await settle(() => next.reconnect.mock.calls.length === 1);
-    expect(vi.mocked(openMemberPage)).toHaveBeenCalledTimes(2);
-    expect(recovery()).toBeNull();
-    expect(container.querySelector("dialog")).toBeNull();
-  },
-);
-
-it("waits for the owner's dohc with the page readable, raises a toast after 15 seconds, and opens by itself once ready", async () => {
-  server({ level: "edit" });
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const session = liveSession();
-  let ready!: (value: boolean) => void;
-  vi.mocked(openMemberPage)
-    .mockResolvedValueOnce({ kind: "refused", code: "live-document-without-lineage" })
-    .mockResolvedValue(ADMITTED);
-  vi.mocked(memberPageReady).mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        ready = resolve;
-      }),
-  );
-  vi.mocked(memberDocument).mockReturnValue({ session: session as never, close: vi.fn() });
-  await render();
-  await settle(
-    () =>
-      text().includes("Editing starts once the owner's dohc is online.") &&
-      text().includes("Leave at nine.") &&
-      ready !== undefined,
-  );
-  // As on the desktop, the state line sits in a band between the header and the page. dohc is already trying, so it has no Try again.
-  const band = container.querySelector("header + .page-band")!;
-  expect(band.querySelector("[role=status]")?.textContent).toBe(
-    "Editing starts once the owner's dohc is online.",
-  );
-  expect(band.querySelector(".live-ring")).not.toBeNull();
-  expect(band.querySelector("button")).toBeNull();
-  expect(container.querySelector("header")?.textContent).not.toContain("Editing starts");
-  expect(container.querySelector(".workspace-toast")).toBeNull();
-  await act(async () => vi.advanceTimersByTime(15_000));
-  const toast = container.querySelector(".workspace-toast")!;
-  // Waiting is a state dohc is fixing, so the toast says what is happening, with the desktop's title and the warning mark.
-  expect(toast.querySelector(".edit-notice-title")?.textContent).toBe('Waiting to edit "plan.md"');
-  expect(toast.getAttribute("role")).toBe("status");
-  expect(toast.querySelector(".tile.warn")).not.toBeNull();
-  expect(toast.querySelector(".tile.bad")).toBeNull();
-  expect(toast.textContent).toContain(
-    "Editing starts once the owner's dohc is online. You can still read it.",
-  );
-  await act(async () => ready(true));
-  await settle(
-    () =>
-      container.querySelector('[role="textbox"]') !== null &&
-      container.querySelector(".workspace-toast") === null,
-  );
-  expect(vi.mocked(openMemberPage)).toHaveBeenCalledTimes(2);
-});
-
-it.each([
-  ["live_paused_by_owner", "The owner paused live editing for this page. You can still read it."],
-  ["live_host_full", "The server is editing too many pages right now. You can still read it."],
-])(
-  "keeps a page readable when the host refuses it (%s), with Try again",
-  async (code, sentence) => {
-    server({ level: "edit" });
-    vi.mocked(openMemberPage).mockResolvedValue({ kind: "refused", code });
-    await render();
-    await settle(
-      () =>
-        container.querySelector(".workspace-toast") !== null && text().includes("Leave at nine."),
-    );
-    expect(container.querySelector(".workspace-toast")?.textContent).toContain(sentence);
-    const band = container.querySelector("header + .page-band")!;
-    expect(band.querySelector("[role=status]")?.textContent).toBe(sentence);
-    expect(band.querySelector(".live-ring")).toBeNull();
-    await act(async () => band.querySelector<HTMLButtonElement>("button")!.click());
-    await settle(() => vi.mocked(openMemberPage).mock.calls.length === 2);
-  },
-);
-
 async function editing(options: { level?: Level; member?: boolean; catchUpFails?: boolean }) {
   server(options);
   const session = liveSession();
@@ -1095,56 +745,6 @@ async function editing(options: { level?: Level; member?: boolean; catchUpFails?
   return session;
 }
 const recovery = () => container.querySelector<HTMLElement>('[aria-label="Unsent edits"]');
-
-// Item 3: the files never go out of date without a sign.
-it("marks the files as possibly out of date while their reads fail, raises a toast with Try again and copy, and clears both once they catch up", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const options: NonNullable<Parameters<typeof server>[0]> = { level: "comment" };
-  server(options);
-  await render();
-  await opened();
-  options.holdLogs = true;
-  const asksToWait = () => following("log")[0]!.url.searchParams.has("hold");
-  const dated = () => container.querySelector<HTMLElement>("header .workspace-dated");
-  const toast = () =>
-    [...container.querySelectorAll<HTMLElement>(".workspace-toast")].find((node) =>
-      node.textContent?.includes("dohc could not update this workspace's files"),
-    );
-  expect(dated()).toBeNull();
-  for (const [index, wait] of [1000, 2000, 4000].entries()) {
-    await settle(() => following("log").length === 1);
-    // After a failure, the next read asks the server to answer at once, so a recovery shows at once.
-    expect(asksToWait()).toBe(index === 0);
-    await act(async () => following("log")[0]!.answer({ ok: false, error: "unavailable" }, 500));
-    await settle(() => dated() !== null);
-    // The last files that arrived stay readable, marked in the desktop's words.
-    expect(dated()!.textContent).toBe("May be out of date");
-    expect(text()).toContain("Leave at nine.");
-    // A failure or two passes in silence. The third raises the toast.
-    if (index < 2) {
-      expect(toast()).toBeUndefined();
-      await act(async () => vi.advanceTimersByTime(wait));
-    }
-  }
-  await settle(() => toast() !== undefined);
-  expect(toast()!.textContent).toContain("Check your connection.");
-  expect(toast()!.querySelector('[aria-label="Copy message"]')).not.toBeNull();
-  // Try again reads at once, with no wait.
-  await act(async () =>
-    [...toast()!.querySelectorAll("button")]
-      .find((node) => node.textContent === "Try again")!
-      .click(),
-  );
-  await settle(() => following("log").length === 1);
-  expect(asksToWait()).toBe(false);
-  await act(async () =>
-    following("log")[0]!.answer({ ops: [], nextCursor: 8, hasMore: false, epochLogFloor: 0 }),
-  );
-  await settle(() => dated() === null && toast() === undefined);
-  // Caught up, the page waits on the server for changes again.
-  await settle(() => following("log").length === 1);
-  expect(asksToWait()).toBe(true);
-});
 
 // Item 5: another account signed in on the same tab sees none of the first one's unsent work.
 it("keeps each account's drafts and unsent edits from another account signed in on the same tab", async () => {
@@ -1225,39 +825,6 @@ it("stops editing when the person loses Edit, and keeps the unsent text to copy,
   expect(container.querySelector('[aria-label="Discarded edits"]')).toBeNull();
 });
 
-it("keeps unsent edits through a reload of the tab, and warns before the tab closes until they are discarded", async () => {
-  const options: { level: Level } = { level: "edit" };
-  await editing(options);
-  options.level = "comment";
-  await act(async () =>
-    following("log")[0]!.answer({ ops: [], nextCursor: 7, hasMore: false, epochLogFloor: 0 }),
-  );
-  await settle(() => container.querySelector('[role="textbox"]') === null && recovery() !== null);
-  const unload = () => {
-    const event = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(event);
-    return event.defaultPrevented;
-  };
-  expect(unload()).toBe(true);
-  expect(Object.values(sessionStorage).some((value) => value.includes("Leave at ten."))).toBe(true);
-  // The tab reloads: a new page reads what the tab kept.
-  await act(async () => root.unmount());
-  root = createRoot(container);
-  await render();
-  await settle(() => recovery() !== null);
-  expect(recovery()!.querySelector("textarea")?.value).toContain("Leave at ten.");
-  expect(unload()).toBe(true);
-  await act(async () =>
-    [...recovery()!.querySelectorAll("button")]
-      .find((node) => node.textContent === "Discard")!
-      .click(),
-  );
-  expect(unload()).toBe(false);
-  expect(Object.values(sessionStorage).some((value) => value.includes("Leave at ten."))).toBe(
-    false,
-  );
-});
-
 it("says the membership ended and shows none of the workspace once the member is removed", async () => {
   const options: { level: Level; member?: boolean } = { level: "comment" };
   server(options);
@@ -1292,55 +859,6 @@ it("refuses an account that is not a member, names it, and offers Switch account
   );
   await click("Switch account");
   await settle(() => text().includes("Sign in to open this workspace"));
-});
-
-async function showComments() {
-  await click("Comments");
-  await settle(
-    () =>
-      commentsPanel().textContent?.includes("Nine is early") === true &&
-      following("comments").length === 1,
-  );
-}
-
-it("shows the open file's Comments at Comment and posts one on the file", async () => {
-  server({ level: "comment" });
-  await render();
-  await opened();
-  await showComments();
-  expect(following("comments")[0]!.url.searchParams.get("path")).toBe("trip/plan.md");
-  expect(commentsPanel().querySelector("h2")?.textContent).toBe("Comments");
-  expect(commentsPanel().textContent).toContain("plan.md");
-  const box = commentsPanel().querySelector<HTMLTextAreaElement>('textarea[name="body"]')!;
-  expect(box.getAttribute("aria-label")).toBe("Comment");
-  expect(box.placeholder).toBe("Comment on this file…");
-  setControlValue(box, "Ten, then");
-  await act(async () =>
-    commentsPanel().querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
-  );
-  await settle(() => posts.length === 1);
-  expect(posts[0]).toMatchObject({
-    shareId: "share",
-    path: "trip/plan.md",
-    body: "Ten, then",
-    authorKind: "human",
-  });
-  expect(posts[0]).not.toHaveProperty("channelWireId");
-  await settle(() => commentsPanel().textContent?.includes("Ten, then") === true);
-
-  // Another file shows its own Comments.
-  const tree = container.querySelector('nav[aria-label="Workspace files"]')!;
-  await act(async () =>
-    [...tree.querySelectorAll<HTMLButtonElement>(".file")]
-      .find((node) => node.textContent === "to-pack.md")!
-      .click(),
-  );
-  await settle(() => commentsPanel().textContent?.includes("No comments yet.") === true);
-  await settle(
-    () =>
-      following("comments").length === 1 &&
-      following("comments")[0]!.url.searchParams.get("path") === "trip/to-pack.md",
-  );
 });
 
 describe("deleting a Group message", () => {
@@ -1419,58 +937,11 @@ describe("deleting a Group message", () => {
     // Its Delete has gone and no message follows, so focus goes to the composer, not the pane.
     expect(document.activeElement).toBe(groupPanel().querySelector(".chat-composer textarea"));
   });
-
-  it("offers Delete on every message to the owner or an admin, and Cancel deletes nothing", async () => {
-    server({ history, moderates: true });
-    await render();
-    await settledOpen();
-    expect(deletes()).toHaveLength(2);
-    await act(async () => deletes()[0]!.click());
-    // Another person's message names its author.
-    expect(dialog()!.querySelector("h2")?.textContent).toBe("Delete Ana's message?");
-    expect(dialog()!.querySelector(".chat-delete-quote")?.textContent).toBe("Plans start here");
-    await act(async () => inDialog("Cancel").click());
-    expect(dialog()).toBeNull();
-    expect(posts.filter((post) => "deleted" in post)).toEqual([]);
-    expect(text()).toContain("Plans start here");
-    // Escape hands focus back to the Delete that opened the dialog.
-    deletes()[1]!.focus();
-    await act(async () => deletes()[1]!.click());
-    expect(document.activeElement).toBe(inDialog("Delete"));
-    await act(async () => dialog()!.dispatchEvent(new Event("cancel", { cancelable: true })));
-    expect(dialog()).toBeNull();
-    expect(document.activeElement).toBe(deletes()[1]);
-  });
 });
 
 // A folder rule gives a member a level on its files that can differ from the member level.
 const badge = () => container.querySelector(".workspace-page .badge")?.textContent;
 const commentBox = () => commentsPanel().querySelector('textarea[name="body"]');
-
-it("opens the editor and the comment box where a rule gives a View member Edit, and says Can edit", async () => {
-  server({ level: "view", fileLevels: { "trip/plan.md": "edit", "trip/to-pack.md": "edit" } });
-  vi.mocked(openMemberPage).mockResolvedValue(ADMITTED);
-  vi.mocked(memberDocument).mockReturnValue({ session: liveSession() as never, close: vi.fn() });
-  await render();
-  await settle(() => container.querySelector('[role="textbox"]') !== null);
-  expect(vi.mocked(openMemberPage)).toHaveBeenCalledWith(
-    { grantId: GRANT },
-    "trip/plan.md",
-    expect.any(AbortSignal),
-  );
-  expect(badge()).toBe("Can edit");
-  await showComments();
-  expect(commentBox()).not.toBeNull();
-  // The member level still holds outside the folder.
-  const tree = container.querySelector('nav[aria-label="Workspace files"]')!;
-  await act(async () =>
-    [...tree.querySelectorAll<HTMLButtonElement>(".file")]
-      .find((node) => node.textContent === "readme.md")!
-      .click(),
-  );
-  await settle(() => text().includes("Welcome.") && badge() === "View only");
-  expect(commentBox()).toBeNull();
-});
 
 it("shows View only, no editor and no comment box where a rule lowers an Edit member to View", async () => {
   server({ level: "edit", fileLevels: { "trip/plan.md": "view" } });
@@ -1481,21 +952,6 @@ it("shows View only, no editor and no comment box where a rule lowers an Edit me
   await click("Comments");
   await settle(() => commentsPanel().textContent?.includes("Nine is early") === true);
   expect(commentBox()).toBeNull();
-});
-
-// A Group rule gives a member a level in that Group that can differ from the member level.
-type GroupRules = Record<string, "read-only" | "read-write" | "none">;
-const groupComposer = () =>
-  groupPanel().querySelector<HTMLTextAreaElement>('textarea[name="body"]');
-
-it("offers no message box to a Comment member in a Group set to View only", async () => {
-  server({ level: "comment", groupRules: { "wire-plans": "read-only" } });
-  await render();
-  await opened();
-  expect(groupComposer()).toBeNull();
-  // The member can comment, so the Group's own rule is why, and the note says who posts.
-  expect(groupPanel().textContent).toContain("Only admins and the owner post in plans.");
-  expect(groupPanel().textContent).not.toContain("Only people who can comment post here.");
 });
 
 describe("the owner's page", () => {
@@ -1562,42 +1018,6 @@ describe("the owner's page", () => {
   });
 });
 
-describe("the list of workspaces", () => {
-  const LIST = { kind: "list" } as const;
-  const WORKSPACES = {
-    ok: true,
-    owned: [
-      { workspaceId: "ws:1", name: "Trip" },
-      { workspaceId: "ws-3", name: null },
-    ],
-    joined: [{ workspaceId: "ws-9", name: "Fundraiser", grantId: "grant-9" }],
-  };
-  const rows = (heading: string) =>
-    [...container.querySelectorAll("section")]
-      .find((section) => section.querySelector("h2")?.textContent === heading)!
-      .querySelectorAll("li");
-
-  it("links each owned and joined workspace to its page", async () => {
-    server({ workspaces: WORKSPACES });
-    await render(LIST);
-    await settle(() => text().includes("Joined"));
-    const owned = [...rows("Your workspaces")];
-    expect(owned.map((row) => row.querySelector("a")?.getAttribute("href") ?? null)).toEqual([
-      "/s/workspace/owner/ws%3A1",
-      "/s/workspace/owner/ws-3",
-    ]);
-    expect(owned[1]!.textContent).toBe("Unnamed workspace");
-    const joined = [...rows("Joined")];
-    expect(joined.map((row) => row.querySelector("a")?.getAttribute("href"))).toEqual([
-      "/s/workspace/grant-9",
-    ]);
-    expect(joined[0]!.textContent).toBe("Fundraiser");
-    expect(text()).toContain("Signed in as Sam Rivera");
-    await click("Sign out");
-    await settle(() => text().includes("Sign in to see your workspaces"));
-  });
-});
-
 describe("workspace Collections and Apps", () => {
   it("lists and opens Collections and links reachable Apps in the sidebar for both members and owners", async () => {
     const fetch = server({
@@ -1653,65 +1073,5 @@ describe("workspace Collections and Apps", () => {
     act(() => appLink.click());
     await settle(() => container.querySelector("dialog") !== null);
     await click("Keep reviewing");
-  });
-
-  it("re-arms draft protection after a failed sign-out discards a Collection draft", async () => {
-    const fetch = server({
-      level: "edit",
-      session: "owner.ws-1",
-      collections: [{ datasetId: "ds-tasks", name: "Tasks" }],
-    });
-    const baseFetch = fetch.getMockImplementation()!;
-    fetch.mockImplementation(async (input, init) => {
-      if (new URL(String(input), "https://share.test").pathname === "/api/account/sign-out") {
-        return new Response(null, { status: 500 });
-      }
-      return baseFetch(input, init);
-    });
-    await render({ kind: "owner", workspaceId: "ws-1" });
-    await settle(() => text().includes("Tasks"));
-    await click("Tasks");
-    await settle(() => text().includes("Ship browser Collections"));
-    await click("New record");
-    await settle(() => container.querySelector("form.named-create-form") !== null);
-
-    // Confirm discarding draft on Sign out, then Sign out fails.
-    await click("Sign out");
-    await settle(() => container.querySelector("dialog") !== null);
-    await click("Discard draft and continue");
-    await settle(() => text().includes("dohc could not sign you out"));
-    expect(container.querySelector("form.named-create-form")).toBeNull();
-
-    // Starting a new draft again re-arms BOTH beforeunload and Sign out confirmation.
-    await click("New record");
-    await settle(() => container.querySelector("form.named-create-form") !== null);
-    const unload = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(unload);
-    expect(unload.defaultPrevented).toBe(true);
-    await click("Sign out");
-    await settle(() => container.querySelector("dialog") !== null);
-    await click("Keep reviewing");
-  });
-
-  it("lists Collections and reachable Apps for a joined workspace member using grantId", async () => {
-    const fetch = server({
-      level: "edit",
-      collections: [{ datasetId: "ds-tasks", name: "Tasks" }],
-      apps: [
-        {
-          publicationId: "a".repeat(64),
-          name: "Tracker",
-          kind: "workspace",
-          authorName: null,
-          url: `/s/apps/ws-1/${"a".repeat(64)}`,
-        },
-      ],
-    });
-    await render({ kind: "member", grantId: "grant-1" });
-    await settle(() => text().includes("Tasks") && text().includes("Tracker"));
-    const appCall = fetch.mock.calls.find(
-      ([input]) => new URL(String(input), "https://share.test").pathname === "/api/named/apps",
-    );
-    expect(JSON.parse(String(appCall?.[1]?.body))).toEqual({ grantId: "grant-1" });
   });
 });

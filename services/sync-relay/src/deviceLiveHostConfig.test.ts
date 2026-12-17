@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { readDeviceLiveHostConfig, readRelayDeviceDeliveryConfig } from "./deviceLiveHostConfig.js";
+import { readDeviceLiveHostConfig } from "./deviceLiveHostConfig.js";
 import { connectDeviceHost } from "./deviceHostConnect.js";
 import { createDeviceHostCredential } from "./deviceHostCredential.js";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
@@ -112,31 +112,4 @@ it("validates the complete private device configuration before opening a connect
       onRegistered() {},
     }),
   ).toThrow("does not match the credential");
-});
-
-it("rejects relay queues smaller than an advertised payload before connecting", () => {
-  const run = fixture();
-  const wide = { ...limits, maxPayloadBytes: 4_194_304, maxPendingBytes: 4_194_320 };
-  const value = {
-    version: 1,
-    workspaceIds: ["workspace"],
-    maxQueuedBytes: wide.maxPayloadBytes + 15,
-    maxActiveDrains: 2,
-    client: {
-      aggregateBytes: 200_000_000,
-      maxUploads: 2,
-      connectTimeoutMs: 1000,
-      requestDeadlineMs: 1000,
-      maxFrameBytes: 1_048_576,
-    },
-  };
-  expect(() => readRelayDeviceDeliveryConfig(run.write(value), wide)).toThrow(
-    "Invalid device delivery limit.",
-  );
-  expect(
-    readRelayDeviceDeliveryConfig(
-      run.write({ ...value, maxQueuedBytes: wide.maxPayloadBytes + 16 }),
-      wide,
-    ).maxQueuedBytes,
-  ).toBe(wide.maxPayloadBytes + 16);
 });

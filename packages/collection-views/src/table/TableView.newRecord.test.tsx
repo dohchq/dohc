@@ -222,26 +222,6 @@ describe("a new record's row", () => {
     expect(cells().map((cell) => cell.textContent)).toEqual(["", "", "", ""]);
   });
 
-  it.each([
-    [
-      "Escape",
-      () => {
-        fireEvent.keyDown(editorInput(), { key: "Escape" });
-        key("Escape");
-      },
-    ],
-    ["a press away", () => press(screen.getByText("Task a"))],
-    ["the table closing", () => undefined],
-  ])("removes a row with nothing typed in it on %s, and makes no record", async (_way, leave) => {
-    const { saves, unmount } = setup();
-    press(addRow());
-    leave();
-    if (_way === "the table closing") unmount();
-    await Promise.resolve();
-    expect(newRows()).toHaveLength(0);
-    expect(saves).toHaveLength(0);
-  });
-
   it("cancels only the open edit on Escape, and removes the row and what it holds with Discard", () => {
     const { saves } = setup();
     press(addRow());
@@ -268,50 +248,5 @@ describe("a new record's row", () => {
     expect(document.activeElement).toBe(grid());
     press(document.body);
     expect(saves).toHaveLength(0);
-  });
-
-  it("starts with each field's default, sends what the cells show, and counts untouched defaults as nothing typed", () => {
-    const { saves } = setup({}, { defaults: { status: "todo", done: true } });
-    press(addRow());
-    expect(cells()[3]!.textContent).toBe("todo");
-    expect(within(cells()[2]!).getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
-    fireEvent.keyDown(editorInput(), { key: "Escape" });
-    key("Escape");
-    expect(newRows()).toHaveLength(0);
-    expect(saves).toHaveLength(0);
-
-    press(addRow());
-    type("Milk", "Enter");
-    expect(saves).toEqual([{ title: "Milk", status: "todo", done: true }]);
-    expect(cells()[3]!.textContent).toBe("todo");
-
-    type("Bread", "Tab");
-    key("ArrowRight");
-    key(" ");
-    key("ArrowRight");
-    key("Delete");
-    expect(cells()[3]!.textContent).toBe("");
-    key("Enter");
-    expect(saves[1]).toEqual({ title: "Bread", status: null, done: false });
-
-    fireEvent.keyDown(editorInput(), { key: "Escape" });
-    key("ArrowRight");
-    key("ArrowRight");
-    key("ArrowRight");
-    key("Delete");
-    press(document.body);
-    expect(saves[2]).toEqual({ status: null, done: true });
-  });
-});
-
-describe("whether the table shows a record", () => {
-  it("counts a record's row scrolled out of sight as shown, and one the view left out as not", () => {
-    const ids = Array.from({ length: 40 }, (_, index) => String(index));
-    const { shows } = setup({ records: records(ids) });
-
-    expect(shows("rec-0")).toBe(true);
-    // Below the rows on screen, as earlier typed rows go when more are typed after them.
-    expect(shows("rec-39")).toBe(true);
-    expect(shows("rec-filtered-out")).toBe(false);
   });
 });

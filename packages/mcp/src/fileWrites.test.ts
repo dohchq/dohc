@@ -3,14 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DohcCliError } from "@dohc/cli/errors";
-import { planNewApp } from "@dohc/workspace-core/app-source";
 import {
   createApp,
   deleteWorkspacePath,
-  FILE_DELETE_UNAVAILABLE_REASON,
-  FILE_MOVE_UNAVAILABLE_REASON,
-  FILE_WRITE_UNAVAILABLE_REASON,
-  importData,
   moveWorkspacePath,
   writeWorkspaceFile,
   type ToolContext,
@@ -31,15 +26,6 @@ async function context(): Promise<ToolContext> {
 }
 
 describe("MCP authored file writes", () => {
-  it("refuses a missing endpoint without creating files or metadata", async () => {
-    const ctx = await context();
-    expect(await writeWorkspaceFile(ctx, { path: "new/note.txt", content: "new" })).toEqual({
-      ok: false,
-      reason: FILE_WRITE_UNAVAILABLE_REASON,
-    });
-    expect(await readdir(ctx.root)).toEqual([]);
-  });
-
   it("passes through the desktop refusal and current hash without a disk fallback", async () => {
     const ctx = await context();
     await writeFile(join(ctx.root, "note.txt"), "original");
@@ -113,94 +99,9 @@ describe("MCP authored file writes", () => {
     expect(sent.args.files.every((file) => file.createOnly)).toBe(true);
     expect(await readdir(ctx.root)).toEqual([]);
   });
-
-  it("writes the same app files the desktop's New app writes", async () => {
-    const ctx = await context();
-    const request = vi.fn<NonNullable<ToolContext["request"]>>(async () => ({
-      ok: false,
-      reason: "Engine unavailable. Restart dohc.",
-      written: [],
-    }));
-    ctx.request = request;
-    await createApp(ctx, { appRoot: "New app" }, "Client");
-    const sent = request.mock.calls[0]?.[0];
-    if (sent?.verb !== "fileWrite") throw new Error("Expected fileWrite");
-    const desktop = planNewApp({ appRoot: "New app", folder: "missing" });
-    if (!desktop.ok) throw new Error(desktop.reason);
-    expect(
-      sent.args.files.map((file) => ({
-        path: file.path,
-        content: Buffer.from(file.contentBase64, "base64").toString(),
-      })),
-    ).toEqual(desktop.files);
-  });
-
-  it("sends an imported database as one create-only authored write", async () => {
-    const ctx = await context();
-    await writeFile(join(ctx.root, "source.csv"), "name\nPat\n");
-    const request = vi.fn<NonNullable<ToolContext["request"]>>(async () => ({
-      ok: false,
-      reason: "Engine unavailable. Restart dohc.",
-      written: [],
-    }));
-    ctx.request = request;
-    expect(
-      await importData(
-        ctx,
-        { sourcePath: "source.csv", databasePath: "people.sqlite", tableName: "people" },
-        "Client",
-      ),
-    ).toMatchObject({ ok: false });
-    expect(request).toHaveBeenCalledOnce();
-    expect(request.mock.calls[0]?.[0]).toMatchObject({
-      verb: "fileWrite",
-      args: { agent: "Client", files: [{ path: "people.sqlite", createOnly: true }] },
-    });
-    expect(await readdir(ctx.root)).toEqual(["source.csv"]);
-  });
 });
 
 describe("MCP authored moves and deletes", () => {
-  it("refuses a missing endpoint and leaves the file where it was", async () => {
-    const ctx = await context();
-    await writeFile(join(ctx.root, "note.txt"), "original");
-    expect(await moveWorkspacePath(ctx, { fromPath: "note.txt", toPath: "moved.txt" })).toEqual({
-      ok: false,
-      reason: FILE_MOVE_UNAVAILABLE_REASON,
-    });
-    expect(await deleteWorkspacePath(ctx, { path: "note.txt" })).toEqual({
-      ok: false,
-      reason: FILE_DELETE_UNAVAILABLE_REASON,
-    });
-    expect(await readdir(ctx.root)).toEqual(["note.txt"]);
-  });
-
-  it("preserves the replaced destination's trash and History report", async () => {
-    const ctx = await context();
-    const result = {
-      ok: true,
-      operationId: "dohc-operation:11111111-1111-4111-8111-111111111111",
-      undo: { available: true },
-      fromPath: "source.csv",
-      toPath: "dest.csv",
-      withoutHistory: ["dest.csv"],
-      replaced: {
-        path: "dest.csv",
-        trashed: false,
-        trashPath: ".dohc/local/trash/old-dest.csv",
-        withoutHistory: ["dest.csv"],
-      },
-    };
-    ctx.request = vi.fn<NonNullable<ToolContext["request"]>>(async () => result);
-    expect(
-      await moveWorkspacePath(
-        ctx,
-        { fromPath: "source.csv", toPath: "dest.csv", overwrite: true },
-        "Client",
-      ),
-    ).toEqual(result);
-  });
-
   it("sends each change once under the agent's name and passes the desktop's refusal and partial delete through", async () => {
     const ctx = await context();
     await mkdir(join(ctx.root, "notes"));

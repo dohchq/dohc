@@ -62,9 +62,8 @@ it("refuses a declaration whose access a cast changed to read", async () => {
   );
 });
 
-it.each(["receivedShare", "readOnlyWorkspace", "run", "paths"] as const)(
-  "refuses a declared write with no %s rule",
-  async (rule) => {
+it("refuses a declared write with no rule", async () => {
+  for (const rule of ["receivedShare", "readOnlyWorkspace", "run", "paths"] as const) {
     changeRetry((declaration) => {
       const { [rule]: _removed, ...admission } = declaration.socket.admission;
       return { ...declaration, socket: { ...declaration.socket, admission } };
@@ -72,8 +71,8 @@ it.each(["receivedShare", "readOnlyWorkspace", "run", "paths"] as const)(
     await expect(import("./capabilities")).rejects.toThrow(
       `retryStoppedRun has no listed ${rule} rule.`,
     );
-  },
-);
+  }
+});
 
 it("refuses a rule that its list does not hold", async () => {
   changeRetry((declaration) => ({
@@ -156,9 +155,11 @@ it("refuses an envelope field in a declared write's IPC or MCP input", async () 
   );
 });
 
-it.each([0, -1, 1.5])("refuses a declared wait of %s ms", async (wait) => {
-  changeRetry((declaration) => ({ ...declaration, socket: { ...declaration.socket, wait } }));
-  await expect(import("./capabilities")).rejects.toThrow(
-    `retryStoppedRun waits ${wait} ms. A wait is a positive whole number.`,
-  );
+it("refuses a declared wait outside its bounds", async () => {
+  for (const wait of [0, -1, 1.5]) {
+    changeRetry((declaration) => ({ ...declaration, socket: { ...declaration.socket, wait } }));
+    await expect(import("./capabilities")).rejects.toThrow(
+      `retryStoppedRun waits ${wait} ms. A wait is a positive whole number.`,
+    );
+  }
 });

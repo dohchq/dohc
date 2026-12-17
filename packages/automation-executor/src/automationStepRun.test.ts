@@ -240,35 +240,43 @@ describe("durable replay boundaries", () => {
     expect(f.run.applied).toEqual([]);
   });
 
-  it.each([
-    "field",
-    "created",
-    "message",
-    "kept",
-    "skipped",
-    "notice",
-    "dataset-edit",
-    "dataset-created",
-    "dataset-action",
-  ] as const)("confirms each recorded %s write according to its storage", (kind) => {
-    const f = fixture();
-    const write = { kind } as RunWrite;
-    expect(writeConfirmed(f.run, 0, write)).toBe(!["field", "created", "message"].includes(kind));
-    f.run.durableEffects = 1;
-    expect(writeConfirmed(f.run, 0, write)).toBe(true);
+  it("confirms each recorded write kind according to its storage", () => {
+    for (const kind of [
+      "field",
+      "created",
+      "message",
+      "kept",
+      "skipped",
+      "notice",
+      "dataset-edit",
+      "dataset-created",
+      "dataset-action",
+    ] as const) {
+      const f = fixture();
+      const write = { kind } as RunWrite;
+      expect(writeConfirmed(f.run, 0, write)).toBe(!["field", "created", "message"].includes(kind));
+      f.run.durableEffects = 1;
+      expect(writeConfirmed(f.run, 0, write)).toBe(true);
+    }
   });
 
-  it.each(["kept", "skipped", "notice", "dataset-edit", "dataset-created", "dataset-action"])(
-    "does not replay a recorded %s receipt",
-    async (kind) => {
+  it("does not replay recorded receipts that wrote nothing to the engine", async () => {
+    for (const kind of [
+      "kept",
+      "skipped",
+      "notice",
+      "dataset-edit",
+      "dataset-created",
+      "dataset-action",
+    ]) {
       const f = fixture();
       f.run.applied = [{ ordinal: 0, writes: [{ kind } as RunWrite] }];
       await expect(f.execute()).resolves.toEqual({ kind: "done" });
       expect(f.modes).toEqual([]);
       expect(f.engineWrites()).toBe(0);
       expect(f.log).not.toContain("makeDurable");
-    },
-  );
+    }
+  });
 
   it("replays only written fields of a mixed written/kept effect", async () => {
     const f = fixture(),

@@ -20,18 +20,20 @@ it("retries only the author-capacity limit refusal", () => {
   expect(isTransientEngineRefusal(oversized)).toBe(false);
 });
 
-it.each([
-  "CANCELLED",
-  "INTERNAL",
-  "DEADLINE_EXCEEDED",
-  "OVERLOADED",
-  "RELAY_INVALID_RESPONSE",
-] as const)("does not infer non-admission from %s with retry no", (code) => {
-  expect(
-    isYdocUpdateAdmissionRefusal(
-      new DaemonRefusalError({ code, message: "uncertain", retry: "no" }, null),
-    ),
-  ).toBe(false);
+it("does not infer non-admission from other codes with retry no", () => {
+  for (const code of [
+    "CANCELLED",
+    "INTERNAL",
+    "DEADLINE_EXCEEDED",
+    "OVERLOADED",
+    "RELAY_INVALID_RESPONSE",
+  ] as const) {
+    expect(
+      isYdocUpdateAdmissionRefusal(
+        new DaemonRefusalError({ code, message: "uncertain", retry: "no" }, null),
+      ),
+    ).toBe(false);
+  }
 });
 
 it.each(["INVALID_PARAMS", "LIMIT_EXCEEDED"] as const)(
@@ -45,31 +47,35 @@ it.each(["INVALID_PARAMS", "LIMIT_EXCEEDED"] as const)(
   },
 );
 
-it.each([
-  "ydoc-lineage-stale",
-  "lineage-write-stale",
-  "lineage-epoch-changed",
-  "lineage-predecessor-mismatch",
-  "lineage-state-vector-mismatch",
-])("does not retire an edit on a %s refusal", (message) => {
-  expect(
-    isYdocUpdateAdmissionRefusal(
-      new DaemonRefusalError({ code: "INVALID_PARAMS", message, retry: "no" }, null),
-    ),
-  ).toBe(false);
+it("does not retire an edit on a transient refusal", () => {
+  for (const message of [
+    "ydoc-lineage-stale",
+    "lineage-write-stale",
+    "lineage-epoch-changed",
+    "lineage-predecessor-mismatch",
+    "lineage-state-vector-mismatch",
+  ]) {
+    expect(
+      isYdocUpdateAdmissionRefusal(
+        new DaemonRefusalError({ code: "INVALID_PARAMS", message, retry: "no" }, null),
+      ),
+    ).toBe(false);
+  }
 });
 
-it.each([
-  "update-too-large",
-  "content-kind-mismatch",
-  "malformed-update",
-  "workspace operation failed",
-])("retires an edit on a %s refusal", (message) => {
-  expect(
-    isYdocUpdateAdmissionRefusal(
-      new DaemonRefusalError({ code: "INVALID_PARAMS", message, retry: "no" }, null),
-    ),
-  ).toBe(true);
+it("retires an edit on a definitive refusal", () => {
+  for (const message of [
+    "update-too-large",
+    "content-kind-mismatch",
+    "malformed-update",
+    "workspace operation failed",
+  ]) {
+    expect(
+      isYdocUpdateAdmissionRefusal(
+        new DaemonRefusalError({ code: "INVALID_PARAMS", message, retry: "no" }, null),
+      ),
+    ).toBe(true);
+  }
 });
 
 it("keeps an oversized reply ambiguous after execution", () => {

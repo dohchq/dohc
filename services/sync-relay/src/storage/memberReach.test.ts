@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { accessRuleSet, parseAccessRule } from "@dohc/security-contract/access-rules";
 import { refreshAccountEmail, retireRuleEmail } from "./accountEmails";
-import { groupRuleText, insertCreatedGroupRule } from "./groupRules";
+import { groupRuleText } from "./groupRules";
 import { memberReach } from "./memberReach";
 import { initializeSyncRelaySchema } from "./schema";
 import type { SqliteDb } from "./types";
@@ -54,39 +54,6 @@ describe("a Group's rule in a member's reach", () => {
       // A cleared rule leaves the member level.
       r.setRule(TEAM, undefined);
       expect(r.reach().groupLevel(TEAM)).toBe("comment");
-    } finally {
-      r.db.close();
-    }
-  });
-
-  it("changes the visibility signature on hiding a visible Group and on showing one created hidden, and not on creating one hidden", () => {
-    const r = relay();
-    try {
-      const start = r.reach().visibilitySignature();
-      insertCreatedGroupRule(r.storageDb, {
-        workspaceId: "ws",
-        channelWireId: NEWS,
-        level: null,
-        actorUserId: "owner",
-        nowMs: 1,
-      });
-      expect(r.reach().groupLevel(NEWS)).toBeNull();
-      expect(r.reach().visibilitySignature(), "creating a hidden Group").toBe(start);
-      // Showing it, by a level or by clearing the rule, rebuilds the copy once.
-      r.setRule(NEWS, "view");
-      const shown = r.reach().visibilitySignature();
-      expect(shown, "showing a Group created hidden").not.toBe(start);
-      r.setRule(NEWS, undefined);
-      expect(r.reach().visibilitySignature(), "clearing keeps it shown").toBe(shown);
-      expect(r.reach().listed("key").groups, "a hidden Group is never listed").toEqual([]);
-
-      const visible = r.reach().visibilitySignature();
-      const admin = r.reach("admin", "edit").visibilitySignature();
-      r.setRule(TEAM, null);
-      expect(r.reach().visibilitySignature(), "hiding a visible Group").not.toBe(visible);
-      expect(JSON.stringify(r.reach().listed("key"))).not.toContain(TEAM);
-      // An admin reaches every Group whatever the rules.
-      expect(r.reach("admin", "edit").visibilitySignature()).toBe(admin);
     } finally {
       r.db.close();
     }

@@ -339,41 +339,43 @@ describe("what one editor change does to the items of the sequence", () => {
     a.expectMirror();
   });
 
-  it.each([
-    ["hardBreak", {}, 0],
-    ["image", { src: "/a.png", alt: "A", title: null }, 3],
-    ["wikilink", { target: "Page", label: "shown" }, 2],
-    ["mathInline", { tex: "x^2" }, 1],
-    ["inlineAtom", { atomId: "date", params: "{}", source: "{{date}}" }, 3],
-    ["escapedPunctuation", { value: "*" }, 1],
-    ["rawInline", { source: "<b>" }, 1],
-  ] as const)("inserts one element for %s and deletes that element", (name, attrs, attributes) => {
-    const a = person(note(...LINES), 10);
-    const b = person(note(...LINES), 20);
-    a.select([1, 3]);
-    const made = a.effects(() => a.put(name, attrs));
-    expect(made).toMatchObject({
-      made: { ...quiet(), items: 1, attributes },
-      gone: quiet(),
-      other: 0,
-    });
-    expect(elementsOf(a.sequence, "item")).toMatchObject([{ name }]);
-    expect(a.view.state.doc.child(1).child(1).type.name).toBe(name);
-    expect(a.view.state.doc.child(1).child(1).attrs).toEqual(attrs);
-    a.expectMirror();
-    exchange(a, b);
-    b.expectMirror();
-    expect(b.view.state.doc.toJSON()).toEqual(a.view.state.doc.toJSON());
-    a.select([1, 3], [1, 4]);
-    const gone = a.effects(() => expect(a.press("Backspace")).toBe(true));
-    expect(gone).toMatchObject({
-      made: quiet(),
-      gone: { ...quiet(), items: 1, attributes },
-      other: 0,
-      goneLetters: "",
-    });
-    expect(a.lines()).toEqual(LINES);
-    a.expectMirror();
+  it("inserts one element for each inline atom kind and deletes that element", () => {
+    for (const [name, attrs, attributes] of [
+      ["hardBreak", {}, 0],
+      ["image", { src: "/a.png", alt: "A", title: null }, 3],
+      ["wikilink", { target: "Page", label: "shown" }, 2],
+      ["mathInline", { tex: "x^2" }, 1],
+      ["inlineAtom", { atomId: "date", params: "{}", source: "{{date}}" }, 3],
+      ["escapedPunctuation", { value: "*" }, 1],
+      ["rawInline", { source: "<b>" }, 1],
+    ] as const) {
+      const a = person(note(...LINES), 10);
+      const b = person(note(...LINES), 20);
+      a.select([1, 3]);
+      const made = a.effects(() => a.put(name, attrs));
+      expect(made).toMatchObject({
+        made: { ...quiet(), items: 1, attributes },
+        gone: quiet(),
+        other: 0,
+      });
+      expect(elementsOf(a.sequence, "item")).toMatchObject([{ name }]);
+      expect(a.view.state.doc.child(1).child(1).type.name).toBe(name);
+      expect(a.view.state.doc.child(1).child(1).attrs).toEqual(attrs);
+      a.expectMirror();
+      exchange(a, b);
+      b.expectMirror();
+      expect(b.view.state.doc.toJSON()).toEqual(a.view.state.doc.toJSON());
+      a.select([1, 3], [1, 4]);
+      const gone = a.effects(() => expect(a.press("Backspace")).toBe(true));
+      expect(gone).toMatchObject({
+        made: quiet(),
+        gone: { ...quiet(), items: 1, attributes },
+        other: 0,
+        goneLetters: "",
+      });
+      expect(a.lines()).toEqual(LINES);
+      a.expectMirror();
+    }
   });
 
   it("sets the attributes of the same element when an inline item is changed", () => {

@@ -535,13 +535,12 @@ describe("persistent dataset worker", () => {
     });
   });
 
-  it.each([
-    "ATTACH DATABASE ':memory:' AS escape",
-    "DROP TABLE items",
-    "UPDATE items SET value='changed'; CREATE TABLE escape(id INTEGER PRIMARY KEY)",
-  ])(
-    "refuses unsafe or mismatched migration without changing live data: %s",
-    async (migrationSql) => {
+  it("refuses unsafe or mismatched migration without changing live data", async () => {
+    for (const migrationSql of [
+      "ATTACH DATABASE ':memory:' AS escape",
+      "DROP TABLE items",
+      "UPDATE items SET value='changed'; CREATE TABLE escape(id INTEGER PRIMARY KEY)",
+    ]) {
       await fixture(async ({ root, open }) => {
         const worker = await open();
         const prepared = await worker.prepare(operation(initial, { id: 1, value: "original" }));
@@ -555,8 +554,8 @@ describe("persistent dataset worker", () => {
           { id: 1, value: "original" },
         ]);
       });
-    },
-  );
+    }
+  });
 
   it("ends native SQL at its CPU budget and requires journal recovery instead of silently restarting", async () => {
     await fixture(async ({ open }) => {

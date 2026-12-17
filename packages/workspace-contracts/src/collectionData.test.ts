@@ -77,16 +77,23 @@ describe("Collection references", () => {
 });
 
 describe("Collection data requests", () => {
-  it.each([".dohc", ".DOHC", ".Dohc", ".do‍hc", ".GIT", "NODE_MODULES", ".DOHC-WRITE-tmp"])(
-    "refuses reserved Collection path %s",
-    (name) => {
+  it("refuses reserved Collection paths", () => {
+    for (const name of [
+      ".dohc",
+      ".DOHC",
+      ".Dohc",
+      ".do‍hc",
+      ".GIT",
+      "NODE_MODULES",
+      ".DOHC-WRITE-tmp",
+    ]) {
       expect(() => parseCollectionRef({ kind: "document", path: `notes/${name}/data` })).toThrow();
       expect(parseCollectionRef({ kind: "document", path: "my-dohc/data" })).toEqual({
         kind: "document",
         path: "my-dohc/data",
       });
-    },
-  );
+    }
+  });
   it("matches bounded table query inputs and preserves document field names", () => {
     const query = {
       collection: transactional,
@@ -216,20 +223,22 @@ describe("Collection data requests", () => {
   });
 });
 
-it.each([
-  ".git/dataset.json",
-  "node_modules/dataset.json",
-  ".dohc./dataset.json",
-  "DOHC~1/dataset.json",
-  "shared-with-me/dataset.json",
-  ".env/dataset.json",
-  "data/.. /dataset.json",
-])("rejects unsafe transactional paths with the shared validator: %s", (datasetPath) => {
-  expect(() =>
-    parseCollectionRef({
-      kind: "transactional",
-      datasetPath,
-      tableId: "00000000-0000-4000-8000-000000000001",
-    }),
-  ).toThrow();
+it("rejects unsafe transactional paths with the shared validator", () => {
+  for (const datasetPath of [
+    ".git/dataset.json",
+    "node_modules/dataset.json",
+    ".dohc./dataset.json",
+    "DOHC~1/dataset.json",
+    "shared-with-me/dataset.json",
+    ".env/dataset.json",
+    "data/.. /dataset.json",
+  ]) {
+    expect(() =>
+      parseCollectionRef({
+        kind: "transactional",
+        datasetPath,
+        tableId: "00000000-0000-4000-8000-000000000001",
+      }),
+    ).toThrow();
+  }
 });

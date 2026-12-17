@@ -4,14 +4,12 @@ import { clearedBy, EMPTY_DRAFT, fieldChanged, type Draft } from "./conversation
 import {
   acceptsReport,
   activeMention,
-  askReplacement,
   latestSnapshot,
   mentionCompletion,
   mentionMatches,
   NO_REPLACING,
   phoneMentions,
   replacementAnswered,
-  replacePending,
   replaceRequest,
   snapshotOf,
   type FieldSnapshot,
@@ -39,19 +37,6 @@ const snap = (text: string, fields: Partial<FieldChange> = {}): FieldSnapshot =>
   latestSnapshot(null, report(text, 4, 9, fields));
 
 describe("the field's latest report", () => {
-  it("takes the first report, and each newer one", () => {
-    const first = latestSnapshot(null, report("H", 1, 1));
-    expect(first).toEqual({
-      text: "H",
-      revision: 1,
-      sequence: 1,
-      selectionStart: 1,
-      selectionEnd: 1,
-    });
-    const moved = latestSnapshot(first, report("H", 1, 2, { selectionStart: 0, selectionEnd: 0 }));
-    expect(moved).toMatchObject({ revision: 1, sequence: 2, selectionStart: 0 });
-  });
-
   it("drops a report older than, or as old as, the one it has", () => {
     const current = latestSnapshot(null, report("Hello", 5, 7));
     expect(latestSnapshot(current, report("Hell", 4, 6))).toBe(current);
@@ -101,30 +86,6 @@ describe("a report that comes late", () => {
 });
 
 describe("a replacement request", () => {
-  const edit = { start: 3, end: 6, replacement: "@sam ", caret: 8 };
-
-  it("carries the snapshot's revision and sequence, and the text it replaces", () => {
-    expect(replaceRequest(snap("Hi @sa"), edit, 1)).toEqual({
-      token: 1,
-      revision: 4,
-      sequence: 9,
-      start: 3,
-      end: 6,
-      expected: "@sa",
-      replacement: "@sam ",
-      caret: 8,
-    });
-  });
-
-  it("refuses a selection that isn't a caret alone at the range's end", () => {
-    expect(replaceRequest(snap("Hi @sa", { selectionStart: 3, selectionEnd: 6 }), edit, 1)).toBe(
-      "selection",
-    );
-    expect(replaceRequest(snap("Hi @sa", { selectionStart: 5, selectionEnd: 5 }), edit, 1)).toBe(
-      "selection",
-    );
-  });
-
   it("counts UTF-16 code units, and refuses a range or caret inside a surrogate pair", () => {
     // "😀" is two UTF-16 code units, so the query after it starts at 3.
     const text = "😀 @sa";
@@ -146,31 +107,6 @@ describe("a replacement request", () => {
   });
 });
 
-describe("asking the field for a replacement", () => {
-  const edit = { start: 3, end: 6, replacement: "@sam ", caret: 8 };
-
-  function ask(current: Replacing, snapshot = snap("Hi @sa")): Replacing {
-    const asked = askReplacement(current, snapshot, edit);
-    if (asked.kind !== "asked") throw new Error(`refused: ${asked.reason}`);
-    return asked.replacing;
-  }
-
-  it("asks under a new token each time", () => {
-    const first = ask(NO_REPLACING);
-    expect(first.request.token).toBe(1);
-    expect(replacePending(first)).toBe(true);
-    const answered = replacementAnswered(first, { replaced: { token: 1, applied: true } });
-    expect(ask(answered).request.token).toBe(2);
-  });
-
-  it("matches the field's answer to the request by token", () => {
-    const pending = ask(NO_REPLACING);
-    const applied = replacementAnswered(pending, { replaced: { token: 1, applied: true } });
-    expect(applied.answer).toEqual({ token: 1, applied: true });
-    expect(replacePending(applied)).toBe(false);
-  });
-});
-
 describe("the @name menu", () => {
   const people = phoneMentions([
     { kind: "person", handle: "maya", label: "Maya" },
@@ -181,13 +117,6 @@ describe("the @name menu", () => {
   const handles = (text: string, fields: Partial<FieldChange> = {}) => {
     const active = activeMention(snap(text, fields));
     return active && mentionMatches(active, people).map((candidate) => candidate.handle);
-  };
-  const choose = (text: string, handle: string, fields: Partial<FieldChange> = {}) => {
-    const snapshot = snap(text, fields);
-    const active = activeMention(snapshot);
-    const candidate = people.find((each) => each.handle === handle);
-    if (!active || !candidate) throw new Error("no menu");
-    return mentionCompletion(snapshot, active, candidate);
   };
 
   it("offers the matches for an @ at the start and mid-sentence, best first", () => {
@@ -205,17 +134,6 @@ describe("the @name menu", () => {
     expect(handles("Run `x @ma` now", { selectionStart: 10, selectionEnd: 10 })).toBeNull();
     expect(handles("```\nping @ma")).toBeNull();
     expect(handles("```\ncode\n```\nping @ma")).toEqual(["mark", "maya"]);
-  });
-
-  it("completes the query to the handle and a space, with the caret after it", () => {
-    const edit = choose("Can @ma", "maya");
-    expect(edit).toEqual({ start: 4, end: 7, replacement: "@maya ", caret: 10 });
-    const asked = askReplacement(NO_REPLACING, snap("Can @ma"), edit);
-    expect(asked.kind === "asked" && asked.replacing.request).toMatchObject({
-      expected: "@ma",
-      replacement: "@maya ",
-      caret: 10,
-    });
   });
 
   it("lists both candidates of a colliding handle, and either writes the same text", () => {

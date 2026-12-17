@@ -495,9 +495,14 @@ describe("EngineWorkspaceSessions", () => {
     }
   });
 
-  it.each(["no opt-in", "no budget", "deadline", "terminal", "other overload"] as const)(
-    "does not replay an operation for initial capture without safe admission: %s",
-    async (scenario) => {
+  it("does not replay an operation for initial capture without safe admission", async () => {
+    for (const scenario of [
+      "no opt-in",
+      "no budget",
+      "deadline",
+      "terminal",
+      "other overload",
+    ] as const) {
       const workspace = await tempWorkspace();
       const client = new MockClient("initial-capture");
       const sleep = vi.fn(async () => undefined);
@@ -531,8 +536,8 @@ describe("EngineWorkspaceSessions", () => {
       } finally {
         await sessions.closeAll();
       }
-    },
-  );
+    }
+  });
 
   it("keeps a committed scene read-only while asset materialization is pending", () => {
     const refusal = daemonRefusal(

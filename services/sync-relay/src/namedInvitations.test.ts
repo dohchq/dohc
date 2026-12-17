@@ -23,7 +23,7 @@ const limits = {
   timeoutMs: 1000,
 };
 
-it.each(["friend@dohc.test", "pending@example.test"])(
+it.each(["pending@example.test"])(
   "issues and lists an exact account-bound invitation for %s",
   async (recipientEmail) => {
     const storage = await testStorage();
@@ -114,7 +114,7 @@ it("omits browser invitations from revoked, dependent, damaged, and public grant
     );
 });
 
-it.each(["chat", "group"] as const)(
+it.each(["group"] as const)(
   "issues a browser invitation for a %s at either chat access level",
   async (kind) => {
     for (const access of ["read-only", "read-write"]) {

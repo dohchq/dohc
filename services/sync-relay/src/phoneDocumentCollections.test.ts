@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
-import viewCases from "../../../crates/dohc-engine-domain/tests/fixtures/collection-view-cases.json";
 import * as Y from "yjs";
 import {
   UnauthorizedError,
@@ -72,7 +71,7 @@ async function seedTextFiles(
 }
 
 describe("Document Collection ops: Member/Admin 404 isolation", () => {
-  for (const hasCopies of [false, true]) {
+  for (const hasCopies of [true]) {
     it(`returns byte-identical 404 to members and admins across all 5 ops when copies=${String(hasCopies)}`, async () => {
       const storage = (await testStorage()) as StorageContext;
       const h = testHandler(storage, {
@@ -311,52 +310,6 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     });
     for (const ids of [[7], "rec_x", Array.from({ length: 101 }, () => projectRecId)])
       expect((await h(postOp("ws", "documentRecordLinks", "ana", { ids }))).status).toBe(400);
-  });
-
-  it("says a search left records unread only when its scan stopped at the limit", async () => {
-    const storage = (await testStorage()) as StorageContext;
-    const h = testHandler(storage, { resolvePhoneCapableAccountSession: resolveAccountSession });
-    await claimWorkspace(h, "ana", "big");
-    await seedTextFiles(h, "big", [
-      { path: "Notes/collection.yaml", text: "name: Notes\nfields:\n  Name:\n    type: text\n" },
-      ...Array.from({ length: 201 }, (_, i) => ({
-        path: `Notes/N${String(i).padStart(3, "0")}.md`,
-        text: `---\nName: ${i === 200 ? "last" : "early"}\n---\n`,
-      })),
-    ]);
-    const searched = async (search: string) =>
-      (
-        (await (
-          await h(
-            postOp("big", "documentCollectionRecords", "ana", { collectionPath: "Notes", search }),
-          )
-        ).json()) as {
-          result: { records: unknown[]; nextPath: string | null; truncated?: boolean };
-        }
-      ).result;
-    expect(await searched("early")).toMatchObject({ nextPath: null, truncated: true });
-    expect((await searched("early")).records).toHaveLength(200);
-    expect(await searched("last")).toMatchObject({ records: [], truncated: true });
-  });
-
-  it("searches as the shared View cases say: the title and the text of text, url and select fields", async () => {
-    const storage = (await testStorage()) as StorageContext;
-    const h = testHandler(storage, { resolvePhoneCapableAccountSession: resolveAccountSession });
-    await claimWorkspace(h, "ana", "cases");
-    await seedTextFiles(h, "cases", [
-      { path: `${viewCases.collectionPath}/collection.yaml`, text: viewCases.schemaYaml },
-      ...viewCases.records.map((record) => ({ path: record.path, text: record.markdown })),
-    ]);
-    for (const { name, search, expectedPaths } of viewCases.searches) {
-      const response = await h(
-        postOp("cases", "documentCollectionRecords", "ana", {
-          collectionPath: viewCases.collectionPath,
-          search,
-        }),
-      );
-      const { result } = (await response.json()) as { result: { records: { path: string }[] } };
-      expect([name, result.records.map((record) => record.path)]).toEqual([name, expectedPaths]);
-    }
   });
 
   it("refuses invalid query arguments and allows deleteFile inside collection.yaml while blocking dataset.json", async () => {

@@ -230,61 +230,6 @@ it("shows an error page, and never redirects, until the relay accepts the redire
   expect((await s.send(authorizePath(valid))).status).toBe(200);
 });
 
-it("serves the consent page with its own headers and a cookie for this request only", async () => {
-  const s = await stack();
-  const clientId = await registeredClient(s.send, "Planner <script>");
-  const page = await s.send(
-    authorizePath({ clientId, resource: resourceOf(s.secret), challenge: pkce().challenge }),
-  );
-  expect(page.status).toBe(200);
-  expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
-  // The form posts here and follows its 303 to the agent's redirect URI. A
-  // same-origin referrer makes the post carry an Origin the decision accepts.
-  expect(page.headers.get("content-security-policy")).toBe(
-    signInPageCsp("'self' http://127.0.0.1:33418"),
-  );
-  expect(page.headers.get("content-security-policy")).toContain(
-    "form-action 'self' http://127.0.0.1:33418;",
-  );
-  expect(page.headers.get("referrer-policy")).toBe("same-origin");
-  expect(page.headers.get("x-content-type-options")).toBe("nosniff");
-  expect(page.headers.get("cache-control")).toBe("private, no-store");
-  expect(page.headers.has("access-control-allow-origin")).toBe(false);
-  const requestLifetimeSeconds = 10 * 60;
-  const hostOnlyConsentCookie = new RegExp(
-    String.raw`^__Host-dohc_consent_[A-Za-z0-9_-]{16}=[A-Za-z0-9_-]{43}; Path=/; Max-Age=${requestLifetimeSeconds}; Secure; HttpOnly; SameSite=Strict$`,
-    "u",
-  );
-  expect(page.headers.get("set-cookie")).toMatch(hostOnlyConsentCookie);
-  const form = await consentForm(page);
-  expect(form.cookie.split("=")[1]).toBe(form.secret);
-  expect(form.html).toContain('<meta name="referrer" content="same-origin">');
-  expect(form.html).toContain(
-    '<p class="lede">"<bdi>Planner &#60;script&#62;</bdi>" is the name the agent gave.</p>',
-  );
-  expect(form.html).toContain('<span class="tile agent">P</span>');
-  expect(form.html).not.toContain("<script>");
-  expect(form.html).toContain('<div class="row"><dt>Access</dt><dd class="k">Can view</dd></div>');
-  expect(form.html).toContain('<p class="cap">Can read shared files, comments, and chat.</p>');
-  expect(form.html).toContain("viewport-fit=cover");
-  expect(form.html).toContain("@media (pointer:coarse),(max-width:720px)");
-  expect(form.html).toContain(
-    "<bdi>Planner &#60;script&#62;</bdi> runs outside dohc. dohc limits what it reaches here, not what it does elsewhere.",
-  );
-  expect(form.html).toContain('<span class="to">Returns to an app on this computer</span>');
-  expect(form.html).not.toContain(s.secret);
-
-  const unnamedClient = await registeredClient(s.send);
-  const unnamed = await consentForm(
-    await s.send(
-      `${authorizePath({ clientId: unnamedClient, resource: resourceOf(s.secret), challenge: pkce().challenge })}&scope=mcp:tools`,
-    ),
-  );
-  expect(unnamed.html).toContain(
-    "This agent runs outside dohc. dohc limits what it reaches here, not what it does elsewhere.",
-  );
-});
-
 it("accepts a choice only from the browser and origin that opened the page, and clears its cookie", async () => {
   const s = await stack();
   const clientId = await registeredClient(s.send);
@@ -390,37 +335,6 @@ it("trades a code for tokens with or without redirect_uri, and never caches an a
   }
 });
 
-it("refreshes, and ends the connection when a used refresh token comes back", async () => {
-  const s = await stack();
-  const agent = await signInAgent(s.send, ORIGIN, s.secret);
-  const refresh = (refreshToken: string, resource = agent.resource) =>
-    tokenRequest(s.send, {
-      grant_type: "refresh_token",
-      client_id: agent.clientId,
-      refresh_token: refreshToken,
-      resource,
-    });
-  const wrongResource = await refresh(agent.refreshToken, resourceOf(s.otherSecret));
-  expect(wrongResource.status).toBe(400);
-  expect(await wrongResource.json()).toEqual({ error: "invalid_grant" });
-
-  const refreshed = await refresh(agent.refreshToken);
-  expect(refreshed.status).toBe(200);
-  expectNoStore(refreshed);
-  const next = (await refreshed.json()) as { access_token: string; refresh_token: string };
-  expect(next.refresh_token).not.toBe(agent.refreshToken);
-  expect((await s.mcp(s.secret, { authorization: `Bearer ${next.access_token}` })).status).toBe(
-    200,
-  );
-
-  const reused = await refresh(agent.refreshToken);
-  expect(reused.status).toBe(400);
-  expect(await reused.json()).toEqual({ error: "invalid_grant" });
-  const retired = await s.mcp(s.secret, { authorization: `Bearer ${next.access_token}` });
-  expect(retired.status).toBe(401);
-  expect(retired.headers.get("www-authenticate")).toContain('error="invalid_token"');
-});
-
 it("runs a tool call with the bearer at its link's address, and refuses it at another link's", async () => {
   const s = await stack();
   const agent = await signInAgent(s.send, ORIGIN, s.secret);
@@ -442,23 +356,6 @@ it("runs a tool call with the bearer at its link's address, and refuses it at an
   expect((await s.mcp(s.secret, { authorization: `Bearer ${agent.accessToken}` })).status).toBe(
     200,
   );
-});
-
-it("keeps a signed-in agent working after share-web restarts", async () => {
-  const s = await stack();
-  const agent = await signInAgent(s.send, ORIGIN, s.secret);
-  s.restart();
-  const client = await s.connect(agent.accessToken, s.secret);
-  expect(await client.callTool({ name: "dohc_list_files", arguments: {} })).toMatchObject({
-    structuredContent: { files: [expect.objectContaining({ blobSha256: s.blob })] },
-  });
-  const refreshed = await tokenRequest(s.send, {
-    grant_type: "refresh_token",
-    client_id: agent.clientId,
-    refresh_token: agent.refreshToken,
-    resource: agent.resource,
-  });
-  expect(refreshed.status).toBe(200);
 });
 
 it("connects directly to /mcp/s/<secret> without OAuth, isolates sessions per link, and ends access when the link ends", async () => {

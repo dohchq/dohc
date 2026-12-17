@@ -110,6 +110,8 @@ async function failure(run: () => Promise<unknown>) {
 }
 
 const report: Record<string, unknown> = {};
+// Report medians need repeated runs; a plain test run checks each report once.
+const REPORT_RUNS = process.env.ACCOUNTING_BENCHMARK_OUT ? 7 : 1;
 afterAll(() => {
   const out = process.env.ACCOUNTING_BENCHMARK_OUT;
   if (out) writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
@@ -235,7 +237,7 @@ describe("accounting example at 10,000 journal lines", () => {
         ) => {
           const times: number[] = [];
           let last: any;
-          for (let run = 0; run < 7; run++) {
+          for (let run = 0; run < REPORT_RUNS; run++) {
             const started = performance.now();
             last = await f.result(name, input, caller);
             times.push(performance.now() - started);

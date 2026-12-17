@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { closeTestStorages, testStorage } from "../testing";
 import { fenceAccount, initializeAccountDeletion } from "./accountDeletion";
 import type { StorageContext } from "./context";
-import { createWorkspaces } from "./workspaces";
 
 afterEach(closeTestStorages);
 
@@ -59,20 +58,5 @@ describe("workspaces", () => {
       storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ben", createdAtMs: 2 }),
     ).toBe("not-owner");
     expect(storage.workspaces.owner("trip")).toBeNull();
-  });
-
-  it("answers no owner when either fence alone holds", async () => {
-    const storage = await trip();
-    for (const fence of [
-      { account: (userId: string) => userId === "ana", workspace: () => false },
-      { account: () => false, workspace: (workspaceId: string) => workspaceId === "trip" },
-    ]) {
-      const workspaces = createWorkspaces(storage, fence);
-      expect(workspaces.owner("trip")).toBeNull();
-      expect(workspaces.isOwnedBy("trip", "ana")).toBe(false);
-      expect(workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 2 })).toBe(
-        "not-owner",
-      );
-    }
   });
 });

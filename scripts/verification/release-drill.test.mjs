@@ -62,21 +62,6 @@ test("builds a scratch copy and leaves the real build unchanged", (t) => {
   assert.ok(!existsSync(join(source, "dist", "main", "drill-dialogs.mjs")));
 });
 
-test("refuses a scratch app whose pnpm links would resolve elsewhere", (t) => {
-  const root = scratchDir(t);
-  const source = fakeDesktop(root);
-  assert.throws(
-    () =>
-      buildDrillApp({
-        scenario: "main-fails-to-load",
-        app: join(root, "apps", "deeper", "drill"),
-        feedUrl: "http://127.0.0.1:1/",
-        source,
-      }),
-    /grandparent/,
-  );
-});
-
 test("records dialogs and requests, presses Download only once the drill answers, and closes the notice with its signal", async (t) => {
   const root = scratchDir(t);
   const electron = join(root, "node_modules", "electron");

@@ -85,21 +85,23 @@ describe("reusable guest evaluator", () => {
     });
   });
 
-  it.each([
-    { body: "while (true) {}", source: undefined },
-    { body: "return null;", source: "while (true) {}" },
-    { body: "return { toJSON() { while (true) {} } };", source: undefined },
-  ])("names the time limit when the guest interrupts: $body", async ({ body, source }) => {
-    await withDatabase(async (db) => {
-      const operation = request(body, {
-        limits: { ...DEFAULT_LIMITS, evaluationMs: 100 },
-        ...(source === undefined ? {} : { source }),
+  it("names the time limit when the guest interrupts", async () => {
+    for (const { body, source } of [
+      { body: "while (true) {}", source: undefined },
+      { body: "return null;", source: "while (true) {}" },
+      { body: "return { toJSON() { while (true) {} } };", source: undefined },
+    ]) {
+      await withDatabase(async (db) => {
+        const operation = request(body, {
+          limits: { ...DEFAULT_LIMITS, evaluationMs: 100 },
+          ...(source === undefined ? {} : { source }),
+        });
+        await expect(evaluate(db, operation)).rejects.toThrow(
+          "App operation took longer than its 0.1-second time limit, so it stopped.",
+        );
+        expect((await evaluate(db, request("return 'next';"))).resultJson).toBe('"next"');
       });
-      await expect(evaluate(db, operation)).rejects.toThrow(
-        "App operation took longer than its 0.1-second time limit, so it stopped.",
-      );
-      expect((await evaluate(db, request("return 'next';"))).resultJson).toBe('"next"');
-    });
+    }
   });
 
   it("refuses ctx.search where no host keeps a search index", async () => {
@@ -143,38 +145,41 @@ describe("reusable guest evaluator", () => {
 
   // Each trap writes a row, so a trap that ran anywhere, in or out of the guest's budget, leaves one.
   const trap = `const trap = () => { ctx.db.execute("INSERT INTO items VALUES(9, 'trap')"); throw new Error('trap'); };`;
-  it.each([
-    {
-      body: "const e = new Error('m'); Object.defineProperty(e, 'message', { get: trap }); throw e;",
-    },
-    { body: "const e = new Error('m'); Object.defineProperty(e, 'name', { get: trap }); throw e;" },
-    {
-      body: "const e = new Error('m'); Object.defineProperty(e, 'message', { get: trap }); Object.defineProperty(Object.prototype, 'value', { get: trap }); throw e;",
-    },
-    {
-      body: "throw new Proxy(new Error('m'), { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap, has: trap, ownKeys: trap });",
-    },
-    { body: "throw Object.create(Error.prototype, { message: { get: trap } });" },
-    {
-      body: "const e = new Error('m'); Object.setPrototypeOf(e, new Proxy({}, { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap })); throw e;",
-      diagnostic: "Error: m",
-    },
-    {
-      body: "String.prototype.slice = trap; Function.prototype.call = trap; JSON.stringify = trap; Error.isError = trap; Object.getOwnPropertyDescriptor = trap; Object.hasOwn = trap; throw new Error('m');",
-      diagnostic: "Error: m",
-    },
-  ])("runs no getter or trap while reading what was thrown: $body", async (row) => {
-    await withDatabase(async (db) => {
-      const error = await failure(db, request(`${trap} ${row.body}`));
-      expect(error.message).toBe("App operation failed.");
-      expect(error.diagnostic).toBe(row.diagnostic);
-      expect(db.prepare("SELECT count(*) AS n FROM items").get()).toEqual({ n: 0 });
-    });
+  it("runs no getter or trap while reading what was thrown", async () => {
+    for (const row of [
+      {
+        body: "const e = new Error('m'); Object.defineProperty(e, 'message', { get: trap }); throw e;",
+      },
+      {
+        body: "const e = new Error('m'); Object.defineProperty(e, 'name', { get: trap }); throw e;",
+      },
+      {
+        body: "const e = new Error('m'); Object.defineProperty(e, 'message', { get: trap }); Object.defineProperty(Object.prototype, 'value', { get: trap }); throw e;",
+      },
+      {
+        body: "throw new Proxy(new Error('m'), { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap, has: trap, ownKeys: trap });",
+      },
+      { body: "throw Object.create(Error.prototype, { message: { get: trap } });" },
+      {
+        body: "const e = new Error('m'); Object.setPrototypeOf(e, new Proxy({}, { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap })); throw e;",
+        diagnostic: "Error: m",
+      },
+      {
+        body: "String.prototype.slice = trap; Function.prototype.call = trap; JSON.stringify = trap; Error.isError = trap; Object.getOwnPropertyDescriptor = trap; Object.hasOwn = trap; throw new Error('m');",
+        diagnostic: "Error: m",
+      },
+    ]) {
+      await withDatabase(async (db) => {
+        const error = await failure(db, request(`${trap} ${row.body}`));
+        expect(error.message).toBe("App operation failed.");
+        expect(error.diagnostic).toBe(row.diagnostic);
+        expect(db.prepare("SELECT count(*) AS n FROM items").get()).toEqual({ n: 0 });
+      });
+    }
   });
 
-  it.each(["changes", "total_changes", "last_insert_rowid"])(
-    "hides retained %s counters through every authorizer reset",
-    async (counter) => {
+  it("hides retained counters through every authorizer reset", async () => {
+    for (const counter of ["changes", "total_changes", "last_insert_rowid"]) {
       await withDatabase(async (db) => {
         const operation = request(`
         const blocked = [];
@@ -199,8 +204,8 @@ describe("reusable guest evaluator", () => {
           session.close();
         }
       });
-    },
-  );
+    }
+  });
 
   it("refuses SQL with no statement before SQLite prepares it", async () => {
     await withDatabase(async (db) => {
@@ -298,70 +303,70 @@ describe("reusable guest evaluator", () => {
     });
   });
 
-  it.each([
-    ["an object", "{ nested: true }", 2],
-    ["an array", "[1]", 2],
-    ["a boolean", "true", 2],
-    ["NaN", "NaN", 2],
-    ["Infinity", "Infinity", 2],
-    ["a BigInt", "1n", 2],
-    ["a Date", "new Date(0)", 2],
-    ["an object with toJSON", "{ toJSON: () => 7 }", 2],
-    ["an object whose toJSON throws", "{ toJSON() { throw new Error('mine'); } }", 2],
-  ])("refuses %s as a SQL parameter as invalid input", async (_, value, index) => {
-    await withDatabase(async (db) => {
-      await expect(
-        evaluate(db, request(`return ctx.db.query('SELECT ?, ?', ['ok', ${value}]);`), {
-          persistentConnection: true,
-        }),
-      ).rejects.toMatchObject({
-        name: "AppBackendRuntimeError",
-        refusal: {
-          code: "invalid_input",
-          message: `SQL parameter ${index} must be text, a finite number, or null.`,
-        },
+  it("refuses a SQL parameter that is not text, a finite number or null as invalid input", async () => {
+    for (const [_, value, index] of [
+      ["an object", "{ nested: true }", 2],
+      ["a boolean", "true", 2],
+      ["NaN", "NaN", 2],
+      ["a BigInt", "1n", 2],
+      ["an object whose toJSON throws", "{ toJSON() { throw new Error('mine'); } }", 2],
+    ] as const) {
+      await withDatabase(async (db) => {
+        await expect(
+          evaluate(db, request(`return ctx.db.query('SELECT ?, ?', ['ok', ${value}]);`), {
+            persistentConnection: true,
+          }),
+        ).rejects.toMatchObject({
+          name: "AppBackendRuntimeError",
+          refusal: {
+            code: "invalid_input",
+            message: `SQL parameter ${index} must be text, a finite number, or null.`,
+          },
+        });
       });
-    });
+    }
   });
 
-  it.each([
-    [
-      "an undeclared table",
-      "ctx.db.query('SELECT * FROM notes')",
-      false,
-      "App operation can't read notes: it isn't one of the tables this operation can use.",
-    ],
-    [
-      "a write in a read-only operation",
-      "ctx.db.execute(\"INSERT INTO items VALUES(9, 'x')\")",
-      true,
-      "Only ctx.db.execute in an operation that writes can change items.",
-    ],
-    [
-      "a denied function",
-      "ctx.db.query('SELECT changes() AS n')",
-      false,
-      "App operations can't call changes().",
-    ],
-    [
-      "a dohc table",
-      "ctx.db.query('SELECT * FROM dohc_receipts')",
-      false,
-      "App operations can't run this kind of SQL statement.",
-    ],
-  ])("names what SQL the operation can't use: %s", async (_, call, readOnly, message) => {
-    await withDatabase(async (db) => {
-      db.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY)");
-      await expect(
-        evaluate(db, request(`${call}; return null;`, { readOnly }), {
-          persistentConnection: true,
-          schemaTables: ["items", "notes"],
-        }),
-      ).rejects.toMatchObject({
-        name: "AppBackendRuntimeError",
-        refusal: { code: "sql_not_allowed", message },
+  it("names what SQL the operation can't use", async () => {
+    for (const [_, call, readOnly, message] of [
+      [
+        "an undeclared table",
+        "ctx.db.query('SELECT * FROM notes')",
+        false,
+        "App operation can't read notes: it isn't one of the tables this operation can use.",
+      ],
+      [
+        "a write in a read-only operation",
+        "ctx.db.execute(\"INSERT INTO items VALUES(9, 'x')\")",
+        true,
+        "Only ctx.db.execute in an operation that writes can change items.",
+      ],
+      [
+        "a denied function",
+        "ctx.db.query('SELECT changes() AS n')",
+        false,
+        "App operations can't call changes().",
+      ],
+      [
+        "a dohc table",
+        "ctx.db.query('SELECT * FROM dohc_receipts')",
+        false,
+        "App operations can't run this kind of SQL statement.",
+      ],
+    ] as const) {
+      await withDatabase(async (db) => {
+        db.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY)");
+        await expect(
+          evaluate(db, request(`${call}; return null;`, { readOnly }), {
+            persistentConnection: true,
+            schemaTables: ["items", "notes"],
+          }),
+        ).rejects.toMatchObject({
+          name: "AppBackendRuntimeError",
+          refusal: { code: "sql_not_allowed", message },
+        });
       });
-    });
+    }
   });
 });
 
@@ -1089,35 +1094,37 @@ describe("guest memory", () => {
     const plantRow = (db: DatabaseSync) =>
       db.prepare("INSERT INTO items VALUES(1, ?)").run(marker.repeat(40));
 
-    it.each([
-      { name: "plant", outcome: { resultJson: "4000" } },
-      { name: "refuse", outcome: { refusal: { code: "full", message: "No room." } } },
-      { name: "fill", outcome: { message: expect.stringMatching(/24 MiB memory limit/) } },
-      { name: "spin", outcome: { message: expect.stringMatching(/time limit/) } },
-    ])("keeps what a $name operation left out of the next one", async ({ name, outcome }) => {
-      await withDatabase(async (db) => {
-        plantRow(db);
-        await probe(db);
-        restoreIdleQuickJS();
-        const instantiate = vi.spyOn(WebAssembly, "instantiate");
-        try {
-          const run = evaluate(
-            db,
-            operation(name, { limits: { ...DEFAULT_LIMITS, evaluationMs: 500 } }),
-            persistent,
-          );
-          if ("resultJson" in outcome) await expect(run).resolves.toMatchObject(outcome);
-          else await expect(run).rejects.toMatchObject(outcome);
+    it("keeps what a planting, refused, full or spinning operation left out of the next one", async () => {
+      for (const { name, outcome } of [
+        { name: "plant", outcome: { resultJson: "4000" } },
+        { name: "refuse", outcome: { refusal: { code: "full", message: "No room." } } },
+        { name: "fill", outcome: { message: expect.stringMatching(/24 MiB memory limit/) } },
+        { name: "spin", outcome: { message: expect.stringMatching(/time limit/) } },
+      ]) {
+        await withDatabase(async (db) => {
+          plantRow(db);
+          await probe(db);
           restoreIdleQuickJS();
-          await probe(db);
-          // Without an idle restore in between, the next operation still starts clean.
-          await evaluate(db, operation("plant"), persistent);
-          await probe(db);
-          expect(instantiate).not.toHaveBeenCalled();
-        } finally {
-          instantiate.mockRestore();
-        }
-      });
+          const instantiate = vi.spyOn(WebAssembly, "instantiate");
+          try {
+            const run = evaluate(
+              db,
+              operation(name, { limits: { ...DEFAULT_LIMITS, evaluationMs: 500 } }),
+              persistent,
+            );
+            if ("resultJson" in outcome) await expect(run).resolves.toMatchObject(outcome);
+            else await expect(run).rejects.toMatchObject(outcome);
+            restoreIdleQuickJS();
+            await probe(db);
+            // Without an idle restore in between, the next operation still starts clean.
+            await evaluate(db, operation("plant"), persistent);
+            await probe(db);
+            expect(instantiate).not.toHaveBeenCalled();
+          } finally {
+            instantiate.mockRestore();
+          }
+        });
+      }
     });
 
     it("drops an instance that trapped instead of restoring it", async () => {

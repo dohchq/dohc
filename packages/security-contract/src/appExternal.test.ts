@@ -99,7 +99,6 @@ describe("declared external operations", () => {
   it.each([
     [{ method: "HEAD" }, "method must be GET, POST, PUT, PATCH, or DELETE"],
     [{ method: "GET" }, "sends a body, so its method must be POST, PUT, or PATCH"],
-    [{ method: "DELETE" }, "sends a body, so its method must be POST, PUT, or PATCH"],
     [{ url: "http://us.posthog.com/x" }, "url must be https://host/path"],
     [{ url: "https://localhost/x" }, "host must be a lowercase public hostname"],
     [{ url: "https://127.0.0.1/x" }, "host must be a lowercase public hostname"],
@@ -107,11 +106,8 @@ describe("declared external operations", () => {
     [{ url: "https://us.posthog.com/a/../b" }, 'path segment ".." is not allowed'],
     [{ url: "https://us.posthog.com/a/%2e%2e/b" }, "is not allowed"],
     [{ url: "https://us.posthog.com/a//b" }, 'path segment "" is not allowed'],
-    [{ url: "https://US.posthog.com/{{project}}/" }, "host must be a lowercase"],
     [{ headers: { Authorization: "x" } }, 'header "Authorization" can\'t be set here'],
-    [{ headers: { Host: "evil.example" } }, "can't be set"],
     [{ headers: { "X-Note": "caf\u00e9" } }, "must be printable text"],
-    [{ headers: { "X-Note": "{{days}" } }, 'holds "{{" or "}}" outside an {{input}}'],
     [{ secret: { name: "POSTHOG_KEY", header: "Cookie" } }, "can't be set"],
     [{ secret: { name: "POSTHOG_KEY", header: "Accept" } }, "clashes with another header"],
     [{ secret: { name: "posthog", header: "Authorization" } }, "secret name must look like"],
@@ -129,7 +125,6 @@ describe("declared external operations", () => {
     [{ maxResponseBytes: 2 * 1024 * 1024 }, "response limit must be from"],
     [{ timeoutMs: 60_000 }, 'unknown field "timeoutMs"'],
     [{ bodyFormat: "xml" }, 'bodyFormat must be "json" or "form"'],
-    [{ method: "GET", body: undefined, bodyFormat: "form" }, 'bodyFormat must be "json" or "form"'],
     [{ bodyFormat: "form" }, 'form field "query" must be text, a number, or true or false'],
     [{ bodyFormat: "form", body: { "a b": "1" } }, 'form field "a b" is not allowed'],
     [

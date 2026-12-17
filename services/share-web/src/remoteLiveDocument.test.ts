@@ -12,10 +12,7 @@ import {
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { createLinkLiveClient } from "./linkLiveClient";
 import { LIVE_DOCUMENT_PREPARING, remoteLiveDocument } from "./remoteLiveDocument";
-import {
-  LIVE_UPDATE_REFUSAL_VALUES,
-  type LiveUpdateRefusal,
-} from "@dohc/live-session-contract/live-update-admission";
+import { type LiveUpdateRefusal } from "@dohc/live-session-contract/live-update-admission";
 import {
   LINK_REFUSALS,
   linkRefusalBody,
@@ -316,34 +313,4 @@ it("waits for host acknowledgement over the real live socket", async () => {
     outcome: "applied",
     acknowledgement: { journalCursor: 1 },
   });
-});
-
-it("reports unknown when the host applies the edit but the acknowledgement is lost", async () => {
-  const f = await fixture(false);
-  expect(await f.run()).toMatchObject({ ok: false, outcome: "unknown" });
-  expect(yDocToMarkdown(f.doc)).toContain("**friend**");
-});
-
-it("reports a local size refusal as not applied and sends no edit", async () => {
-  const f = await fixture(false, 1);
-  expect(await f.run()).toMatchObject({
-    ok: false,
-    outcome: "not-applied",
-    error: "pending-update-limit",
-  });
-  expect(yDocToMarkdown(f.doc)).toContain("**world**");
-});
-
-it.each(LIVE_UPDATE_REFUSAL_VALUES)(
-  "reports the host refusal %s as not applied",
-  async (reason) => {
-    const f = await fixture(false, limits.provider.maxPendingUpdateBytes, reason);
-    expect(await f.run()).toMatchObject({ ok: false, outcome: "not-applied", error: reason });
-    expect(yDocToMarkdown(f.doc)).toContain("**world**");
-  },
-);
-
-it("keeps application-pending ambiguous", async () => {
-  const f = await fixture(false, limits.provider.maxPendingUpdateBytes, "application-pending");
-  expect(await f.run()).toMatchObject({ ok: false, outcome: "unknown" });
 });

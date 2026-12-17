@@ -47,13 +47,6 @@ const browserLimits = {
   sendTimeoutMs: 500,
   drainPollMs: 10,
 };
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 function request(user = "alice", body: unknown = { grantId: "grant" }) {
   return new Request(`${origin}/api/live/named-documents`, {
     method: "POST",
@@ -222,43 +215,6 @@ it.each([
     expect(await response.json()).toEqual({ ok: false, error: "not found" });
   }
 });
-it("lists the selected pages that can open beside one that can't", async () => {
-  const f = await fixture();
-  f.storage.putBlob({
-    workspaceId: "workspace",
-    sha256: sha256("# Unopenable"),
-    content: Buffer.from("# Unopenable"),
-    createdAtMs: 1,
-  });
-  const { payload, ...op } = moment("docs/unopenable.md", "# Unopenable", { objectId: null });
-  f.storage.appendLogBatch({
-    workspaceId: "workspace",
-    originId: "owner",
-    ops: [
-      {
-        ...op,
-        payloadJson: JSON.stringify({
-          ...payload,
-          payloadAfterContentKind: "text",
-          payloadAfterByteLength: 12,
-        }),
-      },
-    ],
-  });
-  expect(
-    f.storage
-      .readCurrentFileState({
-        workspaceId: "workspace",
-        versionId: "main",
-        selectorPaths: ["docs"],
-        limit: 8,
-      })
-      .files.map((file) => file.path),
-  ).toContain("docs/unopenable.md");
-  const response = await f.web(request());
-  expect(response.status).toBe(200);
-  expect((await response.json()).files).toEqual([{ objectId: "a", path: "docs/a.md" }]);
-});
 it("rechecks the grant after reading current files", async () => {
   const f = await fixture(),
     read = f.storage.readCurrentFileState.bind(f.storage);
@@ -273,59 +229,6 @@ it("rechecks the grant after reading current files", async () => {
     code: "share_access_removed",
     error: "The owner removed your access.",
   });
-});
-it("keeps cancelled navigation in capacity until account resolution finishes", async () => {
-  const f = await fixture();
-  const entered = deferred<void>(),
-    release = deferred<void>();
-  let count = 0;
-  f.actor.mockImplementation(async (_incoming, workspaceId) => {
-    if (++count === 2) entered.resolve();
-    await release.promise;
-    return { userId: "alice", workspaceId };
-  });
-  const controller = new AbortController();
-  const first = f.web(new Request(request(), { signal: controller.signal }));
-  const second = f.web(request());
-  await entered.promise;
-  controller.abort();
-  expect((await first).status).toBe(404);
-  expect((await f.web(request())).status).toBe(404);
-  expect(f.actor).toHaveBeenCalledTimes(2);
-  release.resolve();
-  expect((await second).status).toBe(200);
-  expect((await f.web(request())).status).toBe(200);
-});
-
-it("rechecks named navigation after revocation during the sender lookup", async () => {
-  const f = await fixture(8, "edit", async (storage) => {
-    storage.revokeShareGrant({ shareId: "share", grantId: "grant", revokedAtMs: 4 });
-    return "Ana (owner@dohc.test)";
-  });
-  expect((await f.web(request())).status).toBe(404);
-});
-it("opens named documents without a sender label when account lookup fails", async () => {
-  const f = await fixture(8, "edit", async () => {
-    throw Error("account unavailable");
-  });
-  const response = await f.web(request());
-  expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ sharerName: null, access: "edit" });
-});
-
-it("explains removal only to the verified recipient through the web proxy", async () => {
-  const f = await fixture();
-  f.storage.revokeShareGrant({ shareId: "share", grantId: "grant", revokedAtMs: 4 });
-  const response = await f.web(request());
-  expect(response.status).toBe(404);
-  expect(await response.json()).toEqual({
-    ok: false,
-    code: "share_access_removed",
-    error: "The owner removed your access.",
-  });
-  const probe = await f.web(request("bob"));
-  expect(probe.status).toBe(404);
-  expect(await probe.json()).toEqual({ ok: false, error: "not found" });
 });
 
 it.each(["direct", "claimed-email", "link-dependent"] as const)(

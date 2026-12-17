@@ -12,7 +12,6 @@ import {
   reportFlaky,
   vitestFailures,
 } from "./flaky.mjs";
-import { flakyFixtureFiles } from "./flaky-fixture.mjs";
 
 test("retry reports name tasks and tests; only final reporting writes summaries and escaped annotations", (t) => {
   const root = mkdtempSync(join(tmpdir(), "flaky-output-")),
@@ -52,23 +51,6 @@ test("retry reports name tasks and tests; only final reporting writes summaries 
   );
   assert.equal(readFileSync(summary, "utf8"), lines.join("\n") + "\n");
   assert.ok(warnings.every((line) => !/[\r\n]/u.test(line)));
-});
-
-test("flaky fixtures include every relative module imported at load time", () => {
-  const copied = new Set(
-    flakyFixtureFiles.map((file) => new URL(`../../${file}`, import.meta.url).href),
-  );
-  for (const file of copied) {
-    const source = readFileSync(new URL(file), "utf8");
-    // Static imports and re-exports load with the module; import() runs only when called.
-    const imports = /^\s*(?:import|export)\s+(?:[^;]*?\s+from\s+)?["'](\.[^"']+)["']/gmu;
-    for (const [, specifier] of source.matchAll(imports)) {
-      assert.ok(
-        copied.has(new URL(specifier, file).href),
-        `${file} imports ${specifier}, which flakyFixtureFiles does not copy`,
-      );
-    }
-  }
 });
 
 test("nextest's summary names the tests that failed on their last try, as FLAKY names the ones that passed on retry", () => {

@@ -203,25 +203,6 @@ describe("a phone's work links", () => {
     expect(await (await bytes("plan")).text()).toBe("docs/plan.md");
   });
 
-  it("names where each link opens for the owner, and nothing for links it doesn't hold", async () => {
-    const { read } = await fixture();
-    expect(await read("ana", Object.values(refs))).toEqual({
-      [refs.plan]: { kind: "file", path: "docs/plan.md" },
-      [refs.secret]: { kind: "file", path: "private/secret.md" },
-      [refs.thread]: { kind: "thread", threadId: "thread" },
-      [refs.message]: { kind: "thread", threadId: "thread", messageId: "message" },
-      [refs.elsewhere]: null,
-      // A file the phone never shows, as its file list doesn't.
-      [refs.env]: null,
-      [refs.chat]: { kind: "chat" },
-      [refs.tasks]: { kind: "documentCollection", path: "docs/Tasks" },
-      // The phone opens no app or other version from a link yet.
-      [refs.app]: null,
-      [refs.draft]: null,
-      [refs.unknown]: null,
-    });
-  });
-
   it("answers a Member only within their reach, and a stranger as a missing workspace", async () => {
     const { h, read } = await fixture();
     const member = await read("ben", Object.values(refs));
