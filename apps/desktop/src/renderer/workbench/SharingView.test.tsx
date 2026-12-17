@@ -815,5 +815,87 @@ describe("Shared with me, by who shared", () => {
       );
       expect(shareRemovals.removed).toHaveBeenCalledTimes(2);
     });
+
+    it("loads link inventory when a link first appears on Show more, recovers failed inventory with Try again, and lets Retry run after unmount", async () => {
+      const namedRow = granted({
+        shareId: "share-named-1",
+        grantId: "grant-named-1",
+        via: "named",
+        selector: { paths: ["notes/a.md"], versionId: null },
+      });
+      const linkRow = granted({
+        shareId: "share-link-2",
+        grantId: "grant-link-2",
+        via: "link",
+        recipientUserId: null,
+        recipientEmail: null,
+        selector: { paths: ["notes/b.md"], versionId: null },
+        access: "view",
+      });
+      bridgeMock.listSharingAccess.mockImplementation(async ({ lane, cursor }) => {
+        if (lane !== "granted") return answer("received");
+        if (!cursor) {
+          return answer("granted", {
+            rows: [namedRow],
+            nextCursor: "page-2",
+            checkedAtMs: CHECKED_AT,
+          });
+        }
+        return answer("granted", {
+          rows: [linkRow],
+          nextCursor: null,
+          checkedAtMs: CHECKED_AT,
+        });
+      });
+      bridgeMock.listRelayShareLinks
+        .mockRejectedValueOnce(new Error("relay busy"))
+        .mockResolvedValue({
+          links: [
+            {
+              shareId: "share-link-2",
+              grantId: "grant-link-2",
+              access: "view",
+              dependents: [],
+            },
+          ],
+        });
+      const firstEnd = deferred<
+        | { outcome: "ended"; undo: { undoId: string; expiresAtMs: number } }
+        | { outcome: "dependents-changed"; dependents: Array<{ grantId: string }> }
+      >();
+      bridgeMock.revokeRelayShareLink.mockReturnValueOnce(firstEnd.promise).mockResolvedValueOnce({
+        outcome: "ended",
+        undo: { undoId: "undo-retry", expiresAtMs: Date.now() + 60_000 },
+      });
+
+      const user = userEvent.setup();
+      const rendered = render(<View />);
+      await user.click(await screen.findByRole("button", { name: "Show more" }));
+
+      // Inventory query starts automatically when page 2 introduces a link with the same checkedAtMs.
+      await waitFor(() => expect(bridgeMock.listRelayShareLinks).toHaveBeenCalledTimes(1));
+
+      const toggles = await screen.findAllByTestId("sharing-item-toggle");
+      await user.click(toggles[1]!);
+      await user.click(await screen.findByTestId("sharing-link-menu-grant-link-2"));
+      await user.click(await screen.findByTestId("sharing-link-end-grant-link-2"));
+      // Opening End link retries the failed inventory load and unlocks confirmation.
+      await waitFor(() => expect(bridgeMock.listRelayShareLinks).toHaveBeenCalledTimes(2));
+      const confirmBtn = (await screen.findByTestId("sharing-end-link")) as HTMLButtonElement;
+      await waitFor(() => expect(confirmBtn.disabled).toBe(false));
+      await user.click(confirmBtn);
+      await waitFor(() => expect(bridgeMock.revokeRelayShareLink).toHaveBeenCalledTimes(1));
+
+      // Unmount while the revoke request is in flight, then reject and invoke the notice Retry.
+      rendered.unmount();
+      await act(async () => {
+        firstEnd.reject(new Error("network dropped"));
+      });
+      await waitFor(() => expect(shareRemovals.failed).toHaveBeenCalledTimes(1));
+      const retry = shareRemovals.failed.mock.calls[0]![0].retry as () => void;
+      retry();
+      await waitFor(() => expect(bridgeMock.revokeRelayShareLink).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(shareRemovals.removed).toHaveBeenCalledTimes(1));
+    });
   });
 });

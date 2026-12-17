@@ -427,11 +427,7 @@ export function personAccessOptions(
   const includeComment =
     currentAccess === "comment" || (maxRank !== null && shareAccessRank("comment") <= maxRank);
   const withComment = includeComment
-    ? [
-        offered[0]!,
-        { value: "comment" as const, description: "Can view and comment" },
-        ...offered.slice(1),
-      ]
+    ? [offered[0]!, { value: "comment" as const }, ...offered.slice(1)]
     : offered;
   const filtered =
     maxRank === null

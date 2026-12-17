@@ -752,6 +752,7 @@ function ConfirmCard(props: {
   running: string;
   busy: boolean;
   held?: string | null;
+  onRetryHeld?: (() => void) | null;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -777,13 +778,24 @@ function ConfirmCard(props: {
     >
       <p className="m-0 text-[12px] leading-4 text-ink wrap-anywhere">{props.words}</p>
       {props.held ? (
-        <span
-          id={heldId}
-          data-testid={`${props.testId}-held`}
-          className="text-[12px] leading-4 text-muted"
-        >
-          {props.held}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            id={heldId}
+            data-testid={`${props.testId}-held`}
+            className="text-[12px] leading-4 text-muted"
+          >
+            {props.held}
+          </span>
+          {props.onRetryHeld ? (
+            <SecondaryButton
+              size="compact"
+              data-testid={`${props.testId}-retry`}
+              onClick={props.onRetryHeld}
+            >
+              Try again
+            </SecondaryButton>
+          ) : null}
+        </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <SecondaryButton
@@ -820,6 +832,7 @@ export type SharingActions = {
     title: string,
     expectedDependentGrantIds: readonly string[],
   ) => void;
+  retryLinkInventory?: () => void;
   removePerson: (grant: AccessShareRow, title: string) => Promise<void>;
   retune: (grant: AccessShareRow, access: ShareAccess, title: string) => void;
   share: ((target: RelayShareTarget) => void) | null;
@@ -1087,6 +1100,8 @@ function ItemRow(props: {
   notSentWhileOpen: readonly string[];
   accessChanges: AccessChanges;
   linkInventory: ReadonlyMap<string, RelayShareLinkRow> | null;
+  linkInventoryFailed?: boolean;
+  linkInventoryPending?: boolean;
   confirmKey: string | null;
   busyShareIds: ReadonlySet<string>;
   invitations: boolean;
@@ -1332,7 +1347,10 @@ function ItemRow(props: {
                   danger: true,
                   disabled: linkBusy,
                   testId: `sharing-link-end-${link.grantId}`,
-                  onSelect: () => actions.startEnd(linkKey),
+                  onSelect: () => {
+                    if (props.linkInventoryFailed) actions.retryLinkInventory?.();
+                    actions.startEnd(linkKey);
+                  },
                 },
               ];
               return (
@@ -1371,7 +1389,18 @@ function ItemRow(props: {
                           ? `End ${multipleLinks ? `link ${link.grantId.slice(-6)}` : "this link"}? It stops working right away, and these people lose access through it: ${dependentNames.join(", ")}. Connected agents disconnect, and Undo does not reconnect them.`
                           : `End ${multipleLinks ? `link ${link.grantId.slice(-6)}` : "this link"}? It stops working right away. Connected agents disconnect, and Undo does not reconnect them.`
                       }
-                      held={dependentIds === null ? "Checking who joined through this link…" : null}
+                      held={
+                        dependentIds === null
+                          ? props.linkInventoryPending
+                            ? "Checking who joined through this link…"
+                            : "dohc could not check who joined through this link."
+                          : null
+                      }
+                      onRetryHeld={
+                        dependentIds === null && !props.linkInventoryPending
+                          ? (actions.retryLinkInventory ?? null)
+                          : null
+                      }
                       verb="End link"
                       running="Ending…"
                       busy={linkBusy}
@@ -2025,6 +2054,8 @@ export function SharingPanel(props: {
   invitations: boolean;
   accessChanges: AccessChanges;
   linkInventory?: ReadonlyMap<string, RelayShareLinkRow> | null;
+  linkInventoryFailed?: boolean;
+  linkInventoryPending?: boolean;
   confirmKey: string | null;
   busyShareIds: ReadonlySet<string>;
   actions: SharingActions;
@@ -2263,6 +2294,8 @@ export function SharingPanel(props: {
                   notSentWhileOpen={props.notSentWhileOpen}
                   accessChanges={props.accessChanges}
                   linkInventory={props.linkInventory ?? null}
+                  linkInventoryFailed={props.linkInventoryFailed}
+                  linkInventoryPending={props.linkInventoryPending}
                   confirmKey={props.confirmKey}
                   busyShareIds={props.busyShareIds}
                   invitations={props.invitations}
@@ -2590,7 +2623,7 @@ export function SharingView(props: {
         (row.via === "link" || row.via === "dependent"),
     ) ?? false;
   const linkInventoryQuery = useWorkspaceQuery(useWorkspaceSession(), {
-    key: `${workspaceId}\0links\0${grantedKnown?.checkedAtMs ?? 0}`,
+    key: `${workspaceId}\0links\0${hasGrantedLinks ? 1 : 0}\0${grantedKnown?.checkedAtMs ?? 0}`,
     manual: !hasGrantedLinks,
     load: async (signal) => {
       const map = new Map<string, RelayShareLinkRow>();
@@ -2860,7 +2893,10 @@ export function SharingView(props: {
         retry: () => void endLink(link, title, expectedDependentGrantIds),
       });
     } finally {
-      if (epoch.isCurrent(token)) setBusy(link.shareId, false);
+      const next = new Set(busyNow.current);
+      next.delete(link.shareId);
+      busyNow.current = next;
+      if (epoch.isCurrent(token)) setBusyShareIds(next);
     }
   }
 
@@ -3087,6 +3123,7 @@ export function SharingView(props: {
     end: (shares) => void end(shares),
     endLink: (link, title, expectedDependentGrantIds) =>
       void endLink(link, title, expectedDependentGrantIds),
+    retryLinkInventory: () => void linkInventoryQuery.retry(),
     removePerson,
     retune: (grant, access, title) => void retune(grant, access, title),
     share: onShare ?? null,
@@ -3118,6 +3155,8 @@ export function SharingView(props: {
       invitations={invitations}
       accessChanges={accessChanges}
       linkInventory={linkInventory}
+      linkInventoryFailed={hasGrantedLinks && linkInventoryQuery.error !== null}
+      linkInventoryPending={hasGrantedLinks && linkInventoryQuery.pending}
       confirmKey={confirmKey}
       busyShareIds={openTarget ? new Set([...busyShareIds, openTarget.shareId]) : busyShareIds}
       actions={actions}

@@ -835,6 +835,7 @@ export function useRelayShareLinkPane(props: {
     ownerDiscussionMessagesByShareId.current.clear();
     setLinkBusy(false);
     setLinkRequestBusy(null);
+    setPreservesUrlOnWiden(false);
     setLinkAccess("view");
     setMoreOpen(false);
     setSeparateOpen(false);
@@ -1657,6 +1658,7 @@ export function useRelayShareLinkPane(props: {
         return;
       }
       setSupportedLinkAccess(["view", "comment"]);
+      setPreservesUrlOnWiden(false);
       setLinkAccess("view");
       setAddAccessByShareId({});
       setLinksError(ipcErrorMessage(cause));
