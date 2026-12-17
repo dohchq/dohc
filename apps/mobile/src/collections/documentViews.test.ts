@@ -249,7 +249,7 @@ describe("sampleNotice", () => {
 
   it("says a sorted or grouped view holds only the records read, with the limit and the count", () => {
     expect(sampleNotice(read)).toBe(
-      "This order covers only the 230 records read. The phone reads up to 200 records to sort or group, and there are more.",
+      "Showing only the 230 records read, and there are more. The phone reads 200 records to sort or group, or more if you scrolled further.",
     );
     expect(sampleNotice({ ...read, filtered: true })).toContain("only the 230 records read");
     expect(sampleNotice({ ...read, truncated: true })).toBe(

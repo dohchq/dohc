@@ -73,10 +73,10 @@ export const collectionWords = {
   noFilterMatches: "No records match this filter.",
   /** Above records the phone sorted or grouped after reading only some of them. */
   firstRecords: (count: number, limit: number) =>
-    `This order covers only the ${count} records read. The phone reads up to ${limit} records to sort or group, and there are more.`,
+    `Showing only the ${count} records read, and there are more. The phone reads ${limit} records to sort or group, or more if you scrolled further.`,
   /** Above a filter that read only some of the records. */
   filteredFirst: (count: number, limit: number) =>
-    `Filtered only the ${count} records read. The phone reads up to ${limit} records to filter, and there are more.`,
+    `Filtered only the ${count} records read, and there are more. The phone reads ${limit} records to filter, or more if you scrolled further.`,
   /** Above a search that read only the first records. */
   searchedFirst: (limit: number) => `Searched only the first ${limit} records, and there are more.`,
   openRecord: (name: string) => `Open ${name}`,
