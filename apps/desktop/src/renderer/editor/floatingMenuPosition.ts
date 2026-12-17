@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, type RefObject } from "react";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Selection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
@@ -150,7 +150,30 @@ function place(view: EditorView, from: number): Placement {
   return { at, doc: view.state.doc, selection: view.state.selection };
 }
 
-/** Closes an editor menu when a scroll moves its anchor away, and on ⌘W before anything behind it. */
+// Whether the anchor is visible: on screen, and inside each clipping box around it.
+function onScreen(view: EditorView, from: number, at: AnchorPoint): boolean {
+  let { top, left, right, bottom } = floatingMenuBounds(view.dom);
+  const { node } = view.domAtPos(from);
+  for (
+    let box = node instanceof Element ? node : node.parentElement;
+    box;
+    box = box.parentElement
+  ) {
+    const { overflowX, overflowY } = getComputedStyle(box);
+    if (overflowX === "visible" && overflowY === "visible") continue;
+    const rect = box.getBoundingClientRect();
+    top = Math.max(top, rect.top);
+    left = Math.max(left, rect.left);
+    right = Math.min(right, rect.right);
+    bottom = Math.min(bottom, rect.bottom);
+  }
+  return at.top >= top && at.top < bottom && at.left >= left && at.left <= right;
+}
+
+/**
+ * Moves an editor menu with its anchor through a scroll. Closes it when a scroll
+ * hides the anchor, and on ⌘W before anything behind it.
+ */
 export function useCloseOnScrollAway(
   menuRef: RefObject<HTMLElement | null>,
   view: EditorView | null,
@@ -159,6 +182,7 @@ export function useCloseOnScrollAway(
 ): void {
   const latest = useRef({ view, from, onClose });
   const placed = useRef<Placement | null>(null);
+  const [, follow] = useReducer((count: number) => count + 1, 0);
   useLayoutEffect(() => {
     latest.current = { view, from, onClose };
     placed.current = view && from !== null ? place(view, from) : null;
@@ -184,12 +208,18 @@ export function useCloseOnScrollAway(
       const was = placed.current;
       if (closed || !editor || pos === null || !was) return;
       const now = place(editor, pos);
-      // ProseMirror's scroll to the caret can arrive before the menu follows an edit.
       if (now.at && was.at) {
         if (Math.abs(now.at.left - was.at.left) < 1 && Math.abs(now.at.top - was.at.top) < 1)
           return;
-        if (now.doc !== was.doc || !now.selection.eq(was.selection)) {
+        // ProseMirror's scroll to the caret can arrive before or after the menu
+        // follows an edit. While the anchor stays in view, the menu moves with it.
+        if (
+          now.doc !== was.doc ||
+          !now.selection.eq(was.selection) ||
+          onScreen(editor, pos, now.at)
+        ) {
           placed.current = now;
+          follow();
           return;
         }
       }

@@ -428,8 +428,11 @@ export function LinkMenu({
     onDismiss();
     openWorkspaceLink(pageTarget);
   }
-  const place =
-    invalid && editor ? placeLinkMenu(editor.view, state.from, LINK_FORM_WITH_ERROR_HEIGHT) : state;
+  const place = placeLinkMenu(
+    editor.view,
+    state.from,
+    invalid ? LINK_FORM_WITH_ERROR_HEIGHT : LINK_FORM_HEIGHT,
+  );
 
   return (
     <div

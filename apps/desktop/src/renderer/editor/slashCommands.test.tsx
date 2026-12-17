@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
@@ -24,6 +25,7 @@ import {
   dismissSlashCommand,
   makeSlashCommandPlugin,
   runSlashCommand,
+  SlashCommandMenu,
   type SlashCommandId,
   type SlashCommandState,
 } from "./slashCommands";
@@ -203,3 +205,79 @@ function makeSequenceSlashEditor(markdown: string) {
   };
   return { editor, ydoc, stateRef, peerText, editLead, run, press, destroy };
 }
+
+describe("SlashCommandMenu — a scroll around the caret", () => {
+  const at = (top: number) => ({ left: 40, right: 40, top, bottom: top + 16 });
+
+  function mountMenu() {
+    const stateRef = { current: CLOSED_SLASH_COMMAND_STATE as SlashCommandState };
+    const shown: { set?: (state: SlashCommandState) => void } = {};
+    const mounted = { caret: at(300), afterMeasure: () => {} };
+    const editor = new Editor({
+      element: document.createElement("div"),
+      extensions: [
+        StarterKit,
+        Extension.create({
+          name: "dohcTestSlash",
+          addProseMirrorPlugins: () => [
+            makeSlashCommandPlugin({
+              stateRef,
+              setState: (next) => {
+                stateRef.current = typeof next === "function" ? next(stateRef.current) : next;
+                mounted.afterMeasure();
+                shown.set?.(stateRef.current);
+              },
+              runCommandRef: { current: () => {} },
+            }),
+          ],
+        }),
+      ],
+      content: "<p>Notes</p>",
+    });
+    vi.spyOn(editor.view, "coordsAtPos").mockImplementation(() => mounted.caret);
+    const onDismiss = vi.fn();
+    function Menu() {
+      const [state, setState] = useState(stateRef.current);
+      useLayoutEffect(() => {
+        shown.set = setState;
+      }, []);
+      return (
+        <SlashCommandMenu
+          state={state}
+          view={editor.view}
+          onSelect={() => {}}
+          onHover={() => {}}
+          onDismiss={onDismiss}
+        />
+      );
+    }
+    render(<Menu />);
+    const menu = () => screen.getByRole("listbox", { name: "Slash commands" });
+    return { mounted, editor, onDismiss, menu };
+  }
+
+  it("moves with the caret when the note scrolls it into view after the menu opened", () => {
+    const { mounted, editor, onDismiss, menu } = mountMenu();
+    act(() => void editor.commands.insertContent(" /"));
+    const before = menu().style.top;
+
+    mounted.caret = at(200);
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(menu().style.top).not.toBe(before);
+    editor.destroy();
+  });
+
+  it("opens beside the caret when the note scrolls to it before the menu draws", () => {
+    const { mounted, editor, onDismiss, menu } = mountMenu();
+    // ProseMirror scrolls to the caret after the plugin measures the menu.
+    mounted.afterMeasure = () => (mounted.caret = at(200));
+    act(() => void editor.commands.insertContent(" /"));
+
+    expect(menu().style.top).toBe("222px");
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(menu().style.top).toBe("222px");
+    editor.destroy();
+  });
+});
