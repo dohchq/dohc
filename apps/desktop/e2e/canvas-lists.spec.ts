@@ -418,6 +418,20 @@ test("canvas widget menus and popovers open beside their trigger after panning a
       return { x: box.x, y: box.y, width: 1, height: box.height };
     });
     await beside(page.locator(".dohc-slash-menu"), caret, "slash-menu");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".dohc-slash-menu")).toBeHidden();
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("[[pro");
+    const linkCaret = await page.evaluate(() => {
+      const box = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+      return { x: box.x, y: box.y, width: 1, height: box.height };
+    });
+    const picker = page.locator(".dohc-wikilink-picker");
+    await beside(picker, linkCaret, "link-picker");
+    // A dialog drawn over the canvas covers the editor's popovers too.
+    await button(page, "Add").click();
+    await expect(page.getByLabel("Search library")).toBeVisible();
+    await expect(picker).toBeHidden();
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
