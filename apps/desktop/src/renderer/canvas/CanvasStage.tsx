@@ -275,15 +275,10 @@ export function CanvasStage(props: Props) {
   function applyCardStyle(id: string, bounds: Bounds | null) {
     const el = cardElements.current.get(id);
     if (!el) return;
-    if (!bounds) {
-      el.style.transform = "";
-      el.style.width = "";
-      el.style.height = "";
-      return;
-    }
-    el.style.transform = `translate(${bounds.x}px, ${bounds.y}px)`;
-    el.style.width = `${bounds.width}px`;
-    el.style.height = `${bounds.height}px`;
+    el.style.transform = bounds ? `translate(${bounds.x}px, ${bounds.y}px)` : "";
+    el.style.width = bounds ? `${bounds.width}px` : "";
+    el.style.height = bounds ? `${bounds.height}px` : "";
+    window.dispatchEvent(new Event(CANVAS_MOVED));
   }
 
   function applyPreview(g: Gesture, point: Point) {

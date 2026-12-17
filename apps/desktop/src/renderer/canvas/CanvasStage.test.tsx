@@ -213,6 +213,20 @@ it("tells open note menus when a pan or zoom moves the notes under them", () => 
   window.removeEventListener(CANVAS_MOVED, moved);
 });
 
+it("tells open note menus when a card moves under them, and when it settles", () => {
+  const { grip, stage } = setup();
+  const moved = vi.fn();
+  window.addEventListener(CANVAS_MOVED, moved);
+  fireEvent.pointerDown(grip, press);
+  moved.mockClear();
+  fireEvent.pointerMove(stage, next);
+  expect(moved).toHaveBeenCalled();
+  moved.mockClear();
+  fireEvent.pointerUp(stage, next);
+  expect(moved).toHaveBeenCalled();
+  window.removeEventListener(CANVAS_MOVED, moved);
+});
+
 it("brings a tabbed-to grip back within reach after panning away", () => {
   const { grip, onCamera } = setup();
   grip.getBoundingClientRect = () => new DOMRect(950, 800, 200, 21);
