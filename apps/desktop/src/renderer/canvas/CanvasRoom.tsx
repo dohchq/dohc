@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Bot, ChevronDown, MessageCircle, Settings2 } from "lucide-react";
 import { z } from "zod";
+import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
+import { formatChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import {
   agentMentionCandidates,
   firstAgent,
@@ -102,10 +104,16 @@ function AgentSymbol({ agent }: { agent?: Agent }) {
 const roomScope = (workspaceId: string, channel: CanvasContext["channel"]) =>
   "dohc:room:" + JSON.stringify([workspaceId, channel.wireId ?? channel.id]);
 
-export function appendDrawingDraft(ctx: CanvasContext, body: string) {
+export function appendDrawingDraft(ctx: CanvasContext, paths: string[]) {
   const draft = roomDraft(roomScope(ctx.workspaceId, ctx.channel), ctx.report);
-  const existing = draft.get();
-  draft.set(existing ? existing + "\n\n" + body : body);
+  const { text, files } = splitComposerDraft(draft.get());
+  const question = "What connections do you see? Sketch your suggestion on this canvas.";
+  draft.set(
+    joinComposerDraft(text ? text + "\n\n" + question : question, [
+      ...files,
+      ...paths.map((path) => ({ text: formatChatFileReferenceToken({ path }) })),
+    ]),
+  );
   ctx.open({ kind: "room" });
 }
 

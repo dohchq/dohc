@@ -24,7 +24,6 @@ import {
   type PointerEvent,
   type RefObject,
 } from "react";
-import { formatChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { Layout } from "../../canvasLayout";
 import * as Y from "yjs";
 import { exportPortableScene } from "@dohc/excalidraw-scene";
@@ -457,15 +456,7 @@ export function CanvasInk(props: Props) {
       });
       if (!request.isCurrent(token)) return;
       ctx.refresh();
-      const file = (name: string) => formatChatFileReferenceToken({ path: name });
-      appendDrawingDraft(
-        ctx,
-        [
-          "What connections do you see? Sketch your suggestion on this canvas.",
-          file(relativePath),
-          file(details),
-        ].join("\n"),
-      );
+      appendDrawingDraft(ctx, [relativePath, details]);
       close();
     } catch (error) {
       if (request.isCurrent(token)) ctx.report("Couldn’t prepare the drawing for Room.", error);

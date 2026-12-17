@@ -75,7 +75,12 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     await tool("Select").click();
     await drag(34, 155, 395, 272);
     await tool("Ask in Room").click();
-    await expect(composer).toHaveValue(/^Check the next step[\s\S]*Selection-[\s\S]*\.json\]/i);
+    await expect(composer).toHaveValue(
+      /^Check the next step[\s\S]*Sketch your suggestion on this canvas\.$/,
+    );
+    await expect(
+      page.getByRole("button", { name: /^Remove selection-.*\.(json|png)$/i }),
+    ).toHaveCount(2);
     await expect(tools).toBeHidden();
     const drawing = (await readdir(dir)).find((p) => p.endsWith(".excalidraw"))!;
     await expect.poll(() => readFile(join(dir, drawing), "utf8")).toContain("Sketch");
@@ -86,10 +91,28 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     await expect(marks).toHaveCount(4);
     await desktop.close();
     desktop = null;
+    // Reopen the same owned home with sync paused. Sketches are still local,
+    // while private Room canvas tools require a home with no sync link.
+    const registryPath = join(workspace.homeDir, "dohc-workspaces.json");
+    const registry = JSON.parse(await readFile(registryPath, "utf8"));
+    registry.workspaces[0].pausedRemote = { serverUrl: "https://relay.test", ownerUserId: "owner" };
+    await writeFile(registryPath, JSON.stringify(registry));
     desktop = await launch();
     await expect(desktop.page.locator("[data-current-canvas] [data-mark]")).toHaveCount(4);
     await expect(desktop.page.locator(".cv-ink-label")).toHaveText("Sketch");
-    await expect(desktop.page.getByText("Suggested marks", { exact: true })).toHaveCount(0);
+    await expect(desktop.page.locator("[data-suggestion]")).toHaveCount(0);
+    const resumed = desktop.page;
+    await resumed.getByRole("button", { name: "Draw on canvas" }).click();
+    const toolbar = resumed.getByRole("group", { name: "Drawing tools" });
+    await toolbar.getByRole("button", { name: "Ellipse" }).click();
+    await resumed.mouse.move(45, 455);
+    await resumed.mouse.down();
+    await resumed.mouse.move(189, 512);
+    await resumed.mouse.up();
+    await expect(resumed.locator("[data-current-canvas] [data-mark]")).toHaveCount(5);
+    await toolbar.getByRole("button", { name: "Select", exact: true }).click();
+    await expect(toolbar.getByRole("button", { name: "Ask in Room" })).toHaveCount(0);
+    await expect.poll(() => readFile(join(dir, drawing), "utf8")).toContain('"ellipse"');
     expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
@@ -169,7 +192,10 @@ test("@canvas-ink-room a private Room agent reads the selected image and suggest
     await tool("Select").click();
     await drag(x - 18, y - 125, x + 208, y + 8);
     await tool("Ask in Room").click();
-    await expect(composer).toHaveValue(/selection-.*\.png/i);
+    await expect(composer).toHaveValue(/Sketch your suggestion/);
+    await expect(
+      page.getByRole("button", { name: /^Remove selection-.*\.(json|png)$/i }),
+    ).toHaveCount(2);
     await expect(composer).not.toHaveValue(/"widgets"/);
     await composer.press("Enter");
     await expect(composer).toHaveValue("");
