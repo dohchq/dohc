@@ -32,7 +32,9 @@ import {
   HttpStepApprovalWriteInput,
   OutboundWebhookDispatchRequest,
   computeHttpStepApprovalDigest,
+  computeLegacyHttpStepApprovalDigest,
   httpStepSecretNames,
+  legacyWorkspaceSecretApprovalBinding,
   sanitizeHttpFailureReason,
   scrubSecretsFromJson,
   secretUrlScrubValues,
@@ -128,14 +130,9 @@ function memberMayEdit(
   sourcePaths: readonly string[],
 ): boolean {
   if (!isShareAccessValue(grant.access)) return true;
-  const userId = grant.pendingMemberInvite
-    ? `pending:${grant.grantId}`
-    : grant.principalKind === "user"
-      ? grant.principalUserId
-      : null;
+  const userId = grant.principalKind === "user" ? grant.principalUserId : null;
   if (userId === null) return true;
-  if (!grant.pendingMemberInvite && storage.members.roleOf(workspaceId, userId)?.role !== "member")
-    return true;
+  if (storage.members.roleOf(workspaceId, userId)?.role !== "member") return true;
   const reach = storage.memberReach(workspaceId, userId, "member", grant.access);
   return sourcePaths.some((path) => reach.levelAt(path) === "edit");
 }
@@ -149,6 +146,10 @@ function hasActiveNonOwnerEditGrantForPaths(
   const looseSources = sourcePaths.map(loosePathKey);
   for (const grant of storage.listActiveWorkspaceShareGrants(workspaceId)) {
     if (grant.principalKind === "user" && grant.principalUserId === ownerUserId) continue;
+    // Unclaimed invites cannot edit anything until claimed; once claimed,
+    // principalUserId becomes non-null and pendingMemberInvite becomes false.
+    if (grant.pendingMemberInvite) continue;
+    if (grant.principalKind === "email" && grant.principalUserId === null) continue;
     const storedSelector = parseStoredAnyShareSelectorJson(grant.selectorJson);
     if (storedSelector === null) return true;
     if ("kind" in storedSelector && storedSelector.kind === "workspace") {
@@ -402,55 +403,62 @@ export async function executeRelayOutboundWebhook(
     }
     const httpStep = orderedStep.step;
 
-    const uniqueCodeFiles = [
-      ...new Set(
-        stepsInOrder(automation).flatMap(({ step }) =>
-          step.kind === "run-file" ? [step.file] : [],
-        ),
-      ),
-    ].sort(compareCodeUnits);
-    const codeFileHashes: Array<{ file: string; sha256: string }> = [];
-    for (const file of uniqueCodeFiles) {
-      const codeText = storage.readCommittedWorkspaceTextFile(
-        workspaceId,
-        MAIN_VERSION_ID,
-        `${request.collectionPath}/${file}`,
-        MAX_CODE_FILE_BYTES,
-      );
-      if (codeText === null) {
-        return {
-          ok: false as const,
-          failure: beforeSendFailure(
-            409,
-            "definition_not_synced",
-            `Sync this workspace first so your server has "${file}".`,
-            secrets,
-          ),
-        };
-      }
-      codeFileHashes.push({
-        file,
-        sha256: createHash("sha256").update(codeText).digest("hex"),
-      });
-    }
-
     const secretNames = httpStepSecretNames(httpStep);
     const secretBindings = new Map<string, string>();
+    const legacySecretBindings = new Map<string, string>();
     for (const name of secretNames) {
       const stored = storage.readWorkspaceSecretForExecution(workspaceId, name);
-      if (stored) secretBindings.set(name, workspaceSecretApprovalBinding(stored.summary));
+      if (stored) {
+        secretBindings.set(name, workspaceSecretApprovalBinding(stored.summary));
+        legacySecretBindings.set(name, legacyWorkspaceSecretApprovalBinding(stored.summary));
+      }
     }
     const approvalDigest = computeHttpStepApprovalDigest({
       collectionId: committedCollectionId,
       collectionPath: request.collectionPath,
       automationId: automation.id,
-      stepOrdinal: request.stepOrdinal,
       step: httpStep,
-      definitionDigest: definitionDigest(automation),
-      codeFileHashes,
       secretBindings,
     });
-    if (approvalDigest === null || approvalDigest !== request.approvalDigest) {
+    let legacyComputed: string | null | undefined;
+    const legacyDigest = (): string | null => {
+      if (legacyComputed !== undefined) return legacyComputed;
+      const uniqueCodeFiles = [
+        ...new Set(
+          stepsInOrder(automation).flatMap(({ step }) =>
+            step.kind === "run-file" ? [step.file] : [],
+          ),
+        ),
+      ].sort(compareCodeUnits);
+      const codeFileHashes: Array<{ file: string; sha256: string }> = [];
+      for (const file of uniqueCodeFiles) {
+        const codeText = storage.readCommittedWorkspaceTextFile(
+          workspaceId,
+          MAIN_VERSION_ID,
+          `${request.collectionPath}/${file}`,
+          MAX_CODE_FILE_BYTES,
+        );
+        if (codeText === null) return (legacyComputed = null);
+        codeFileHashes.push({
+          file,
+          sha256: createHash("sha256").update(codeText).digest("hex"),
+        });
+      }
+      return (legacyComputed = computeLegacyHttpStepApprovalDigest({
+        collectionId: committedCollectionId,
+        collectionPath: request.collectionPath,
+        automationId: automation.id,
+        stepOrdinal: request.stepOrdinal,
+        step: httpStep,
+        definitionDigest: definitionDigest(automation),
+        codeFileHashes,
+        secretBindings: legacySecretBindings,
+      }));
+    };
+    const matchesRequest =
+      (approvalDigest !== null && approvalDigest === request.approvalDigest) ||
+      (legacyDigest() !== null && legacyDigest() === request.approvalDigest);
+    if (!matchesRequest) {
       return {
         ok: false as const,
         failure: beforeSendFailure(
@@ -458,24 +466,35 @@ export async function executeRelayOutboundWebhook(
           "definition_not_synced",
           secretNames.length > 0
             ? "A secret this step uses changed, or your server doesn't have the current automation yet. Sync this workspace, then allow the step again if dohc asks."
-            : "Sync this workspace first so your server has the current automation definition and scripts.",
+            : "Sync this workspace first so your server has the current automation definition.",
           secrets,
         ),
       };
     }
+    const isApproved = () =>
+      (approvalDigest !== null &&
+        storage.hasWorkspaceHttpStepApproval(workspaceId, approvalDigest)) ||
+      (legacyDigest() !== null &&
+        storage.hasWorkspaceHttpStepApproval(workspaceId, legacyDigest()!));
     const sourcePaths = [
       `${request.collectionPath}/automations.yaml`,
       ...codeFilesOf(automation, request.collectionPath),
     ];
-    return { ok: true as const, automation, httpStep, approvalDigest, sourcePaths };
+    return {
+      ok: true as const,
+      automation,
+      httpStep,
+      isApproved,
+      sourcePaths,
+    };
   };
 
   const initialStep = verifyCommittedStep();
   if (!initialStep.ok) return initialStep.failure;
-  const { automation, httpStep, approvalDigest, sourcePaths } = initialStep;
+  const { automation, httpStep, isApproved, sourcePaths } = initialStep;
   const readResponse = httpStep.as !== null;
   const maxResponseBytes = readResponse ? MAX_HTTP_RESPONSE_BYTES : OUTBOUND_MAX_RESPONSE_BYTES;
-  if (!storage.hasWorkspaceHttpStepApproval(workspaceId, approvalDigest)) {
+  if (!isApproved()) {
     return beforeSendFailure(
       403,
       "approval_required",
@@ -859,7 +878,7 @@ export async function executeRelayOutboundWebhook(
       }
       const verified = verifyCommittedStep(secretsToScrub);
       if (!verified.ok) return verified.failure;
-      if (!storage.hasWorkspaceHttpStepApproval(workspaceId, verified.approvalDigest)) {
+      if (!verified.isApproved()) {
         return beforeSendFailure(
           403,
           "approval_required",

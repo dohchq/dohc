@@ -24,7 +24,6 @@ import {
   sanitizeHttpFailureReason,
   scrubSecretsFromJson,
   secretUrlScrubValues,
-  workspaceSecretApprovalBinding,
   type HttpJsonValue,
 } from "@dohc/workspace-contracts/http-step-approvals";
 import { AUTOMATION_LIMITS } from "@dohc/app-backend-runtime/automation";
@@ -82,11 +81,18 @@ export function createLocalOutboundWebhookExecutor(options: {
   return {
     async execute({ effect, method, readResponse, depth, signal, secrets }) {
       const maxResponseBytes = readResponse ? MAX_HTTP_RESPONSE_BYTES : OUTBOUND_MAX_RESPONSE_BYTES;
-      const approvedBindings = new Map(
-        secrets.map((secret) => [secret.name, workspaceSecretApprovalBinding(secret)]),
+      const secretSnapshot = (summary: WorkspaceSecretSummary) =>
+        JSON.stringify([
+          summary.usage,
+          summary.createdAtMs,
+          summary.generation,
+          [...summary.allowedHosts].sort(),
+        ]);
+      const approvedSnapshots = new Map(
+        secrets.map((secret) => [secret.name, secretSnapshot(secret)]),
       );
       const changedSince = (summary: WorkspaceSecretSummary) =>
-        approvedBindings.get(summary.name) !== workspaceSecretApprovalBinding(summary);
+        approvedSnapshots.get(summary.name) !== secretSnapshot(summary);
       if (depth >= AUTOMATION_CHAIN_DEPTH_CAP) {
         return {
           ok: false,

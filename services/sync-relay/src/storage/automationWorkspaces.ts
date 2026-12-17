@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { AUTOMATION_SERVER_INSTALL_ID } from "@dohc/workspace-contracts/relay";
+import { workspaceEverHadEditor } from "./automationHosts";
 import { readAutomationServerSchedules } from "./automationHosts";
 import type { StorageContext } from "./context";
 import { rebuildTables } from "./rebuildTables";
@@ -470,12 +471,13 @@ export function automationWorkspaceInfo(
 ): { ownerUserId: string; everShared: boolean } | null {
   return storage.readTx(() => {
     const row = storage.db
-      .prepare(
-        "SELECT owner_user_id, EXISTS(SELECT 1 FROM sync_relay_shares WHERE workspace_id=w.workspace_id) AS ever_shared FROM sync_relay_workspaces w WHERE workspace_id=?",
-      )
+      .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id=?")
       .get(workspaceId);
     return row
-      ? { ownerUserId: String(row.owner_user_id), everShared: Boolean(row.ever_shared) }
+      ? {
+          ownerUserId: String(row.owner_user_id),
+          everShared: workspaceEverHadEditor(storage, workspaceId),
+        }
       : null;
   });
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import {
   checkAutomationReach,
+  shareImpactOf,
   type ReachCollection,
   type ReachDatasetOperation,
   type ReachRoster,
@@ -558,4 +559,39 @@ it("sends a webhook while workspace members can only view or comment, and holds 
   expect(check(owner(member("view")), http)).toEqual(allowed);
   expect(check(owner(member("comment")), http)).toEqual(allowed);
   expect(check(owner(member("edit")), http)).toMatchObject({ allowed: false });
+
+  // Unclaimed pending Edit invite does not stop an HTTP step, while former named editors
+  // still trigger formerStops and shareImpactOf still warns before inviting.
+  const pendingEdit: RosterGrant = {
+    ...member("edit"),
+    grantId: "pending-invite",
+    recipientUserId: null,
+    recipientEmail: "pending@dohc.test",
+  };
+  expect(check(owner(pendingEdit), http)).toEqual(allowed);
+  const withFormerEditor: ReachRoster = {
+    kind: "owner",
+    ownerUserId: OWNER,
+    grants: [],
+    formerEditors: [
+      {
+        grantId: "former-1",
+        generation: 1,
+        holder: "person",
+        recipientEmail: "former@dohc.test",
+        files: { paths: ["Trip"], versionId: null },
+      },
+    ],
+  };
+  expect(check(withFormerEditor, http)).toEqual({
+    allowed: true,
+    formerStops: [{ evidence: "former-1#1", name: "former@dohc.test" }],
+  });
+  expect(
+    shareImpactOf(
+      owner(),
+      { paths: ["Trip"], versionId: null, access: "edit", recipientEmail: "new@dohc.test" },
+      [{ id: "notify", collection: trip, codeFiles: [], steps: [http] }],
+    ),
+  ).toHaveLength(1);
 });

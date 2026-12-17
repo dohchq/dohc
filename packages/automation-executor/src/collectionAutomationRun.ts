@@ -216,6 +216,7 @@ export interface CollectionAutomationRunDependencies {
   checkReach?(
     steps: readonly ReachStep[],
     roster: Exclude<ReachRoster, { kind: "unknown" }>,
+    freshRoster?: boolean,
   ): Promise<boolean>;
   targets: AutomationTargets;
   /** Engine reads; resolves null when the engine is unavailable. */

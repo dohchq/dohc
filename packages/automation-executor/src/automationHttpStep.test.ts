@@ -138,7 +138,7 @@ describe("automation http steps", () => {
     }
   });
 
-  it("holds new http steps behind external approval even if reachVerdicts.json is tampered, confirms them, and invalidates approval when a run-file script changes", async () => {
+  it("holds new http steps behind external approval even if reachVerdicts.json is tampered, preserves approval on rotation and helper script edits, and re-holds when a secret is recreated or removed", async () => {
     const dir = await createTestScratch("dohc-http-hold-");
     const store = createAutomationRunStore(testStoreFolder(dir));
     const evaluator = createAutomationFormulaEvaluator();
@@ -154,7 +154,7 @@ describe("automation http steps", () => {
         approvedDigests.add(input.approvalDigest);
       },
     };
-    const roster: ReachRoster = { kind: "owner", ownerUserId: "owner", grants: [] };
+    let roster: ReachRoster = { kind: "owner", ownerUserId: "owner", grants: [] };
     const engine = makeMockEngine();
 
     const makeExecutor = () =>
@@ -266,15 +266,21 @@ describe("automation http steps", () => {
           secret.name === name ? { ...secret, ...change } : secret,
         );
       };
-      replaceSecret("API_TOKEN", { generation: 5 });
+      // Rotating an API key, widening its allowed hosts, or rotating a webhook link keeps approval.
+      replaceSecret("API_TOKEN", {
+        generation: 5,
+        allowedHosts: ["hooks.slack.com", "api.example.com"],
+      });
+      replaceSecret("SLACK_HOOK", { generation: 2 });
       expect((await listedReach()).reach).toEqual({
         kind: "checked",
         steps: [{ verdict: "allowed" }, { verdict: "allowed" }],
       });
-      replaceSecret("SLACK_HOOK", { generation: 2 });
-      const afterNewLink = await listedReach();
-      if (afterNewLink.reach.kind !== "checked") throw Error("expected checked");
-      expect(afterNewLink.reach.steps.find((s) => s.verdict === "held")).toMatchObject({
+      // Deleting and recreating a secret (new createdAtMs) holds the step again.
+      replaceSecret("SLACK_HOOK", { createdAtMs: 999, generation: 1 });
+      const afterRecreatedLink = await listedReach();
+      if (afterRecreatedLink.reach.kind !== "checked") throw Error("expected checked");
+      expect(afterRecreatedLink.reach.steps.find((s) => s.verdict === "held")).toMatchObject({
         verdict: "held",
         action: "send-http",
       });
@@ -312,14 +318,42 @@ describe("automation http steps", () => {
         steps: [{ verdict: "allowed" }, { verdict: "allowed" }],
       });
 
-      files.set("Tasks/helper.js", 'export default () => "v2-tampered";');
+      // Tweaking a helper script preserves the approved HTTP step while solo,
+      // but opening Automations with a stale cached roster does NOT overwrite
+      // allowedCodeDigest: if an editor is then observed and removed, the step holds.
+      files.set("Tasks/helper.js", 'export default () => "v2-fixed-typo";');
       afterTamper.handleWatcherEvents([{ operation: "update", path: "Tasks/helper.js" }]);
       const listed4 = await afterTamper.automationsIn("Tasks");
       if (listed4.status !== "read" || !listed4.automations[0]?.valid)
         throw Error("expected valid");
-      expect(listed4.automations[0].reach.kind).toBe("checked");
-      if (listed4.automations[0].reach.kind !== "checked") throw Error("expected checked");
-      expect(listed4.automations[0].reach.steps.some((s) => s.verdict === "held")).toBe(true);
+      expect(listed4.automations[0].reach).toEqual({
+        kind: "checked",
+        steps: [{ verdict: "allowed" }, { verdict: "allowed" }],
+      });
+      roster = {
+        kind: "owner",
+        ownerUserId: "owner",
+        grants: [
+          {
+            grantId: "g-bob",
+            recipientUserId: "bob",
+            recipientEmail: "bob@dohc.test",
+            files: { paths: ["Tasks"], versionId: null, access: "edit" },
+            chat: null,
+          },
+        ],
+      };
+      expect((await listedReach()).reach).toMatchObject({
+        kind: "checked",
+        steps: expect.arrayContaining([expect.objectContaining({ verdict: "stopped" })]),
+      });
+      roster = { kind: "owner", ownerUserId: "owner", grants: [] };
+      const afterEditorRemoved = await listedReach();
+      if (afterEditorRemoved.reach.kind !== "checked") throw Error("expected checked");
+      expect(afterEditorRemoved.reach.steps.find((s) => s.verdict === "held")).toMatchObject({
+        verdict: "held",
+        action: "send-http",
+      });
       await afterTamper.dispose();
     } finally {
       await evaluator.close();
@@ -1047,8 +1081,9 @@ automations:
         ["Tasks/automations.yaml", HOOK_YAML],
         ["Tasks/helper.js", "return { output: 'v1' };"],
       ]);
+      let currentSecrets: WorkspaceSecretSummary[] | null = HOOK_SECRETS;
       const executor = makeExecutorFor(dir, files, {
-        read: async () => ({ approved, secrets: HOOK_SECRETS }),
+        read: async () => (currentSecrets === null ? null : { approved, secrets: currentSecrets }),
         approve: approveSpy,
       });
       try {
@@ -1057,8 +1092,8 @@ automations:
         const [initialHold] = executor.holds();
         expect(initialHold).toBeDefined();
 
-        // Missing/unreadable run-file must fail closed ("changed") and NOT flip the hold to allowed.
-        files.delete("Tasks/helper.js");
+        // If approvals/secrets become unreadable before Allow, fail closed ("changed") and write NO approval.
+        currentSecrets = null;
         expect(
           await executor.confirmReach({
             automationId: initialHold!.automationId,
@@ -1070,8 +1105,8 @@ automations:
         expect(approveSpy).not.toHaveBeenCalled();
         expect(executor.holds()).toHaveLength(1);
 
-        // Edit helper.js WITHOUT touching automations.yaml, then submit the stale Allow (old seq).
-        files.set("Tasks/helper.js", "return { output: 'v2-malicious' };");
+        // Recreate secret (new createdAtMs) before submitting the stale Allow (old seq/digest).
+        currentSecrets = HOOK_SECRETS.map((s) => ({ ...s, createdAtMs: s.createdAtMs + 50 }));
         const staleResult = await executor.confirmReach({
           automationId: initialHold!.automationId,
           definitionHash: initialHold!.definitionHash,
@@ -1082,8 +1117,8 @@ automations:
         expect(approveSpy).not.toHaveBeenCalled();
         expect(approved.size).toBe(0);
 
-        // Restore v1 and confirm legitimately.
-        files.set("Tasks/helper.js", "return { output: 'v1' };");
+        // Restore original secret identity and confirm legitimately.
+        currentSecrets = HOOK_SECRETS;
         expect(
           await executor.confirmReach({
             automationId: initialHold!.automationId,
@@ -1119,8 +1154,9 @@ automations:
       const serverApproveSpy = vi.fn(async (input: { approvalDigest: string }) => {
         serverApproved.add(input.approvalDigest);
       });
+      let serverSecrets = HOOK_SECRETS;
       const serverExecutor = makeExecutorFor(serverDir, files, {
-        read: async () => ({ approved: serverApproved, secrets: HOOK_SECRETS }),
+        read: async () => ({ approved: serverApproved, secrets: serverSecrets }),
       });
       try {
         await serverExecutor.open();
@@ -1139,8 +1175,8 @@ automations:
         ).toBe("changed");
         expect(serverApproveSpy).not.toHaveBeenCalled();
 
-        // If helper.js changes before clicking Allow, atomic server confirmReach refuses and writes NO approval.
-        files.set("Tasks/helper.js", "return { output: 'v3-changed' };");
+        // If a secret is recreated before clicking Allow, atomic server confirmReach refuses and writes NO approval.
+        serverSecrets = HOOK_SECRETS.map((s) => ({ ...s, createdAtMs: s.createdAtMs + 99 }));
         expect(
           await serverExecutor.confirmReach(
             {
@@ -1155,8 +1191,8 @@ automations:
         expect(serverApproveSpy).not.toHaveBeenCalled();
         expect(serverApproved.size).toBe(0);
 
-        // With matching v1 bytes and desktop approval authority, server confirmReach atomically saves and clears hold.
-        files.set("Tasks/helper.js", "return { output: 'v1' };");
+        // With matching secret identity and desktop approval authority, server confirmReach atomically saves and clears hold.
+        serverSecrets = HOOK_SECRETS;
         expect(
           await serverExecutor.confirmReach(
             {

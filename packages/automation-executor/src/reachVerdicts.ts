@@ -4,9 +4,10 @@ import type { StepReach } from "./automationReach";
 // The reach check (ADR 0012) answers for the editors a Collection has now.
 // When an editor leaves, a step they could not have run by hand can become
 // allowed without anyone changing it. Removing someone must never switch on
-// what they wrote, so the executor keeps each step's last verdict, and a
-// step that goes from stopped to allowed under the same definition is held
-// until a current editor confirms it.
+// what they wrote, so the executor keeps each step's last verdict (including
+// the code digest observed while allowed). A step that was already allowed at
+// the exact same definition and code files before narrowing resumes on its own;
+// any other stopped step is held until a current editor confirms it.
 //
 // A share can also narrow reach. A switched-on step that could run and now
 // cannot is marked narrowed, and a notice names it until someone dismisses it
@@ -46,6 +47,10 @@ export interface StoredReachVerdict {
   stoppedFor: string | null;
   /** The step could run before reach narrowed, and nobody has dismissed its notice. */
   narrowed?: true;
+  /** The step was already allowed at this exact definition and code digest before narrowing. */
+  wasAllowed?: true;
+  /** SHA-256 of referenced run-file code files when `wasAllowed` was captured ("" when none). */
+  allowedCodeDigest?: string;
   /** The former links' evidence this step has already waited for, as "grant#generation". */
   accountedLinks?: readonly string[];
   /** The exact approval digest shown when an outbound HTTP step hold was issued. */
@@ -60,6 +65,8 @@ export const StoredReachVerdictSchema = z.object({
   verdict: z.enum(["allowed", "stopped", "held"]),
   stoppedFor: z.string().nullable(),
   narrowed: z.literal(true).optional(),
+  wasAllowed: z.literal(true).optional(),
+  allowedCodeDigest: z.string().max(64).optional(),
   accountedLinks: z.array(z.string().min(1)).optional(),
   httpApprovalDigest: z
     .string()
@@ -134,24 +141,60 @@ export function mergedReachVerdict(
   taken: StoredReachVerdict,
 ): StoredReachVerdict | undefined {
   if (local === undefined) return taken;
+  if (taken.verdict === "held") {
+    return local.verdict === "held" ? undefined : taken;
+  }
+  if (local.verdict === "stopped" && taken.verdict === "stopped") {
+    if (
+      local.wasAllowed === true &&
+      (taken.wasAllowed !== true ||
+        local.allowedCodeDigest === undefined ||
+        taken.allowedCodeDigest !== local.allowedCodeDigest)
+    ) {
+      const { wasAllowed: _w, allowedCodeDigest: _d, ...cleared } = local;
+      return cleared;
+    }
+    return undefined;
+  }
+  if (local.verdict === "allowed" && taken.verdict === "allowed") {
+    if (
+      local.allowedCodeDigest !== undefined &&
+      taken.allowedCodeDigest !== local.allowedCodeDigest
+    ) {
+      const { allowedCodeDigest: _d, ...cleared } = local;
+      return cleared;
+    }
+    return undefined;
+  }
   if (local.verdict !== "allowed" || taken.verdict === "allowed") return undefined;
   return taken;
 }
 
 type Verdict = Pick<
   StoredReachVerdict,
-  "verdict" | "stoppedFor" | "narrowed" | "accountedLinks" | "httpApprovalDigest"
+  | "verdict"
+  | "stoppedFor"
+  | "narrowed"
+  | "wasAllowed"
+  | "allowedCodeDigest"
+  | "accountedLinks"
+  | "httpApprovalDigest"
 >;
 
 /**
  * The verdict to keep for one step, given its last one and what the roster
  * says now. `switchedOn` says whether its automation runs, so a step that
- * never ran is not announced as stopped.
+ * never ran is not announced as stopped. `codeDigest` is the SHA-256 of the
+ * automation's referenced code files ("" when none, or undefined when unread);
+ * a previously allowed step that was only narrowed without any definition or
+ * code change auto-resumes when the editor leaves.
  */
 export function nextReachVerdict(
   previous: Verdict | undefined,
   reach: StepReach,
   switchedOn: boolean,
+  codeDigest?: string,
+  allowUpdateCodeDigest = true,
 ): Verdict {
   const accounted = previous?.accountedLinks ?? [];
   const kept = accounted.length === 0 ? {} : { accountedLinks: accounted };
@@ -160,10 +203,22 @@ export function nextReachVerdict(
       switchedOn &&
       (previous?.verdict === "allowed" ||
         (previous?.verdict === "stopped" && previous.narrowed === true));
+    // Carry ONLY the code digest observed while enabled and allowed — never
+    // a digest observed after an editor gained Edit access or while disabled.
+    const priorCodeDigest = !switchedOn
+      ? undefined
+      : previous?.verdict === "allowed"
+        ? previous.allowedCodeDigest
+        : previous?.verdict === "stopped" && previous.wasAllowed === true
+          ? previous.allowedCodeDigest
+          : undefined;
     return {
       verdict: "stopped",
       stoppedFor: reach.person ?? null,
       ...(narrowed ? { narrowed: true } : {}),
+      ...(priorCodeDigest !== undefined
+        ? { wasAllowed: true, allowedCodeDigest: priorCodeDigest }
+        : {}),
       ...kept,
     };
   }
@@ -172,12 +227,41 @@ export function nextReachVerdict(
     ...new Set([...accounted, ...formerStops.map((stop) => stop.evidence)]),
   ].sort();
   const withLinks = accountedLinks.length === 0 ? {} : { accountedLinks };
-  if (previous?.verdict === "stopped" || previous?.verdict === "held") {
+  const unaccounted = formerStops.find((stop) => !accounted.includes(stop.evidence));
+  if (previous?.verdict === "held") {
     return { verdict: "held", stoppedFor: previous.stoppedFor, ...withLinks };
   }
-  const unaccounted = formerStops.find((stop) => !accounted.includes(stop.evidence));
   if (unaccounted) return { verdict: "held", stoppedFor: unaccounted.name, ...withLinks };
-  return { verdict: "allowed", stoppedFor: null, ...kept };
+  if (
+    switchedOn &&
+    previous?.verdict === "stopped" &&
+    previous.wasAllowed === true &&
+    codeDigest !== undefined &&
+    previous.allowedCodeDigest === codeDigest
+  ) {
+    return {
+      verdict: "allowed",
+      stoppedFor: null,
+      allowedCodeDigest: codeDigest,
+      ...withLinks,
+    };
+  }
+  if (previous?.verdict === "stopped") {
+    return { verdict: "held", stoppedFor: previous.stoppedFor, ...withLinks };
+  }
+  // Only record or update allowedCodeDigest when the automation is switched on
+  // and the roster is fresh; cached-roster checks preserve an existing digest
+  // without trusting newly pulled code.
+  const keptCode = !switchedOn
+    ? {}
+    : allowUpdateCodeDigest
+      ? codeDigest !== undefined
+        ? { allowedCodeDigest: codeDigest }
+        : {}
+      : previous?.verdict === "allowed" && previous.allowedCodeDigest !== undefined
+        ? { allowedCodeDigest: previous.allowedCodeDigest }
+        : {};
+  return { verdict: "allowed", stoppedFor: null, ...keptCode, ...kept };
 }
 
 /** Whether two verdicts would be saved the same. */
@@ -186,6 +270,8 @@ export function sameReachVerdict(left: Verdict | undefined, right: Verdict): boo
     left?.verdict === right.verdict &&
     left.stoppedFor === right.stoppedFor &&
     left.narrowed === right.narrowed &&
+    left.wasAllowed === right.wasAllowed &&
+    left.allowedCodeDigest === right.allowedCodeDigest &&
     left.httpApprovalDigest === right.httpApprovalDigest &&
     (left.accountedLinks ?? []).join("\n") === (right.accountedLinks ?? []).join("\n")
   );

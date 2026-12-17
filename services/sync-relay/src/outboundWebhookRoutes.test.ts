@@ -9,7 +9,6 @@ import {
   computeHttpStepApprovalDigest,
   workspaceSecretApprovalBindings,
 } from "@dohc/workspace-contracts/http-step-approvals";
-import { definitionDigest } from "@dohc/automation-executor/automation-plan";
 import {
   SafeOutboundError,
   type SafeOutboundDestination,
@@ -30,7 +29,6 @@ import {
   LINK_KEY,
   putBlob,
   request,
-  sha256,
   storagePath,
   testHandler,
   testStorage,
@@ -172,10 +170,7 @@ function approvalFor(
     collectionId,
     collectionPath: COLLECTION,
     automationId: automation.id,
-    stepOrdinal,
     step: httpStep,
-    definitionDigest: definitionDigest(automation),
-    codeFileHashes: [{ file: "helper.js", sha256: sha256(helperText) }],
     secretBindings: storage ? secretBindingsIn(storage) : new Map(),
   })!;
 }
@@ -529,8 +524,9 @@ describe("outbound webhook relay routes (Model E1)", () => {
       (await handler(request(OWNER, `/sync/${WORKSPACE}/members/${memberId}/remove`, jsonBody({}))))
         .status,
     ).toBe(200);
-    expect((await dispatchAs("delivery-after-pending-edit-invite")).status).toBe(403);
-    expect(sent).toHaveLength(4);
+    // An unclaimed pending Edit invite does not hold outbound HTTP steps until claimed.
+    expect((await dispatchAs("delivery-after-pending-edit-invite")).status).toBe(200);
+    expect(sent).toHaveLength(5);
     const viewRule = await handler(
       request(
         OWNER,
@@ -552,7 +548,7 @@ describe("outbound webhook relay routes (Model E1)", () => {
     ]);
     const afterViewRule = await dispatchAs("delivery-pending-edit-invite-under-view-rule");
     expect(afterViewRule.status, await afterViewRule.clone().text()).toBe(200);
-    expect(sent).toHaveLength(5);
+    expect(sent).toHaveLength(6);
 
     // Sharing Collection with Edit access immediately stops dispatch authoritatively.
     await createShare(handler, OWNER, WORKSPACE, {
@@ -572,12 +568,105 @@ describe("outbound webhook relay routes (Model E1)", () => {
     );
     expect(afterShare.status).toBe(403);
     expect(await afterShare.json()).toMatchObject({ ok: false, error: "reach_stopped" });
-    expect(sent).toHaveLength(5);
+    expect(sent).toHaveLength(6);
+
+    // Narrowing an Edit link to View (generation stays 1) and Group read-write shares both preserve everShared.
+    const viewOnly = await setup();
+    await createShare(viewOnly.handler, OWNER, WORKSPACE, {
+      recipientUserId: "viewer",
+      paths: [COLLECTION],
+      access: "view",
+    });
+    expect(viewOnly.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(false);
+    const narrowed = await setup();
+    expect(
+      narrowed.storage.createFileLinkShare({
+        share: {
+          shareId: "s-edit-link",
+          workspaceId: WORKSPACE,
+          granterUserId: OWNER,
+          selectorJson: JSON.stringify({
+            paths: [COLLECTION],
+            versionId: null,
+          }),
+          createdAtMs: 1,
+        },
+        grant: {
+          grantId: "g-edit-link",
+          shareId: "s-edit-link",
+          principalKind: "link",
+          principalUserId: null,
+          principalEmail: null,
+          access: "edit",
+          generation: 1,
+          status: "active",
+          createdAtMs: 1,
+          revokedAtMs: null,
+          parentGrantId: null,
+        },
+        credential: {
+          credentialId: "c-edit-link",
+          grantId: "g-edit-link",
+          generation: 1,
+          secretHash: createHash("sha256").update("edit-link-secret").digest("hex"),
+          secretSealed: null,
+          mintedAtMs: 1,
+          retiredAtMs: null,
+        },
+        guard: () => {},
+      }),
+    ).toBe(true);
+    expect(narrowed.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(true);
+    // Simulate a pre-upgrade Edit link (no history row yet) being narrowed to View with generation 1.
+    narrowed.storage.db
+      .prepare("DELETE FROM sync_relay_workspace_editor_history WHERE workspace_id = ?")
+      .run(WORKSPACE);
+    const retuned = narrowed.storage.retuneShareGrant({
+      shareId: "s-edit-link",
+      grantId: "g-edit-link",
+      access: "view",
+      changedAtMs: 2,
+      expectedDependentGrantIds: [],
+      guard: () => {},
+    });
+    expect(retuned.ok).toBe(true);
+    expect(narrowed.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(true);
+    const groupRw = await setup();
+    expect(
+      groupRw.storage.createShare({
+        share: {
+          shareId: "s-group-rw",
+          workspaceId: WORKSPACE,
+          granterUserId: OWNER,
+          selectorJson: JSON.stringify({
+            kind: "group",
+            channelWireId: "ch-1",
+            paths: ["Group"],
+            versionId: null,
+          }),
+          createdAtMs: 1,
+        },
+        grant: {
+          grantId: "g-group-rw",
+          shareId: "s-group-rw",
+          principalKind: "user",
+          principalUserId: "collab",
+          principalEmail: null,
+          access: "read-write",
+          generation: 1,
+          status: "active",
+          createdAtMs: 1,
+          revokedAtMs: null,
+          parentGrantId: null,
+        },
+      }),
+    ).toBe(true);
+    expect(groupRw.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(true);
 
     // Account deletion cascade purges approvals and dispatches.
     const dbPath = storagePath(storage);
-    expect(countRows(dbPath, "sync_relay_http_approvals")).toBe(1);
-    expect(countRows(dbPath, "sync_relay_http_dispatches")).toBe(6);
+    expect(countRows(dbPath, "sync_relay_http_approvals")).toBe(2);
+    expect(countRows(dbPath, "sync_relay_http_dispatches")).toBe(7);
     initializeAccountDeletion(storage, LINK_KEY);
     const fenced = fenceAccount(storage, LINK_KEY, OWNER, "owner@dohc.test");
     expect(fenced.manifest).not.toBeNull();
@@ -616,10 +705,7 @@ automations:
       collectionId: "obj-schema",
       collectionPath: COLLECTION,
       automationId: automation.id,
-      stepOrdinal: 0,
       step: automation.do[0] as AutomationHttpStep,
-      definitionDigest: definitionDigest(automation),
-      codeFileHashes: [],
       secretBindings: null,
     })!;
     await handler(
@@ -679,8 +765,10 @@ automations:
   });
 
   it("rechecks account fence and solo reach after DNS, redacts secret URL hostname on host-pin denial, and accepts JSON-expanded 64 KiB bodies", async () => {
+    let clock = 1_700_000_000_000;
     let duringDns: (() => Promise<void>) | null = null;
     const { storage, handler, sent } = await setup({
+      nowMs: () => clock,
       resolveOutboundDestination: async (rawUrl) => {
         if (duringDns) {
           const action = duringDns;
@@ -716,10 +804,7 @@ automations:
         collectionId: "obj-schema",
         collectionPath: COLLECTION,
         automationId: automation.id,
-        stepOrdinal: 0,
         step: automation.do[0] as AutomationHttpStep,
-        definitionDigest: definitionDigest(automation),
-        codeFileHashes: [],
         secretBindings: secretBindingsIn(store),
       })!;
     await handler(
@@ -847,7 +932,51 @@ automations:
       beforeSend: true,
     });
     expect(sent).toHaveLength(1);
-    const staleLink = await handler(
+    // Retrying after a clean URL rotation succeeds without re-approval, while deleting and recreating requires re-approval.
+    const rotatedLink = await handler(
+      request(
+        OWNER,
+        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
+        jsonBody({
+          collectionId: "obj-schema",
+          collectionPath: COLLECTION,
+          automationId: "secret-hook",
+          stepOrdinal: 0,
+          approvalDigest: digest,
+          deliveryId: createHash("sha256").update("rotated-link").digest("hex"),
+          chainDepth: 0,
+          evaluatedSafeHeaders: [],
+          evaluatedBody: "hello",
+          defaultContentType: "text/plain; charset=utf-8",
+        }),
+      ),
+    );
+    expect(rotatedLink.status).toBe(200);
+    expect(sent).toHaveLength(2);
+    expect(
+      (
+        await handler(
+          request(OWNER, `/sync/${WORKSPACE}/secrets/PRIVATE_HOOK_URL`, { method: "DELETE" }),
+        )
+      ).status,
+    ).toBe(200);
+    // Advance clock so the recreated secret gets a distinct createdAtMs.
+    clock += 1_000;
+    expect(
+      (
+        await handler(
+          request(OWNER, `/sync/${WORKSPACE}/secrets/PRIVATE_HOOK_URL`, {
+            ...jsonBody({
+              mode: "create",
+              usage: "http-url",
+              value: "https://secret-internal-host.example.com/hook-recreated",
+            }),
+            method: "PUT",
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    const recreatedLink = await handler(
       request(
         OWNER,
         `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
@@ -865,8 +994,8 @@ automations:
         }),
       ),
     );
-    expect(staleLink.status).toBe(409);
-    expect(await staleLink.json()).toMatchObject({ error: "definition_not_synced" });
+    expect(recreatedLink.status).toBe(409);
+    expect(await recreatedLink.json()).toMatchObject({ error: "definition_not_synced" });
     digest = secretHookDigest(storage);
     await approveStep(handler, digest, "secret-hook", 0);
 
@@ -904,7 +1033,7 @@ automations:
       error: "definition_not_synced",
       beforeSend: true,
     });
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
 
     // Re-enable automation, then add an Edit share during DNS -> must abort before sendOutboundRequest runs.
     await commitFiles(handler, [
@@ -941,7 +1070,7 @@ automations:
       error: "reach_stopped",
       beforeSend: true,
     });
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
 
     // Fencing the account during DNS resolution must abort before sendOutboundRequest runs.
     const {
@@ -1317,10 +1446,7 @@ automations:
       collectionId: "obj-schema",
       collectionPath: COLLECTION,
       automationId: automation.id,
-      stepOrdinal: 0,
       step: automation.do[0] as AutomationHttpStep,
-      definitionDigest: definitionDigest(automation),
-      codeFileHashes: [],
       secretBindings: secretBindingsIn(storage),
     })!;
     const approved = await handler(

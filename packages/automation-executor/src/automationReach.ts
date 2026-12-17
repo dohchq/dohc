@@ -650,14 +650,29 @@ export function checkAutomationReach(
     return automation.steps.map(() => stop(problemReason(roster.problem, collection)));
   const people = roster.kind === "owner" ? peopleOf(roster) : [];
   const editors = editorsOf(people, sources);
+  const activePeople =
+    roster.kind === "owner"
+      ? peopleOf({
+          ...roster,
+          grants: roster.grants.filter(
+            (grant) => !(grant.recipientUserId === null && grant.recipientEmail !== null),
+          ),
+        })
+      : [];
+  const activeEditors = editorsOf(activePeople, sources);
   // Formulas and code read the Collection's records, so everyone who can
   // change them, even through automations.yaml or a code file alone, must
   // be able to view the Collection. A step that stops for its own reason
   // keeps that reason.
   const blind = editors.find((person) => !reaches(person, collection.path, "view"));
   const unseen = blind && stop(`${nameOf(blind)} cannot view ${collection.name}.`, nameOf(blind));
+  const activeBlind = activeEditors.find((person) => !reaches(person, collection.path, "view"));
+  const activeUnseen =
+    activeBlind &&
+    stop(`${nameOf(activeBlind)} cannot view ${collection.name}.`, nameOf(activeBlind));
   const former = formerEditorsOf(roster, sources);
   const checkStep = (step: ReachStep): StepReach => {
+    const stepEditors = step.kind === "http" ? activeEditors : editors;
     const target =
       step.kind === "change-records" ||
       step.kind === "find-records" ||
@@ -667,7 +682,7 @@ export function checkAutomationReach(
         : null;
     const targetProblem = target && pathProblem(target.path, target.name, "target");
     if (targetProblem) return stop(targetProblem);
-    const member = editors.find((person) =>
+    const member = stepEditors.find((person) =>
       person.grants.some((grant) => grant.files?.memberReach?.role === "member"),
     );
     const memberFiles = member?.grants.find(
@@ -677,7 +692,7 @@ export function checkAutomationReach(
       memberFiles && [...sources, ...(target ? [target.path] : [])].find(isFolderMarkerPath);
     if (member && rule) return stop(`${nameOf(member)} cannot edit ${rule}.`, nameOf(member));
     if (roster.kind === "owner") {
-      const reach = checkOwnerStep(roster, collection, step, people, editors);
+      const reach = checkOwnerStep(roster, collection, step, people, stepEditors);
       if (!reach.allowed || former.length === 0) return reach;
       // Every current editor passed, so each former link is checked alone.
       const formerStops = former
@@ -693,7 +708,8 @@ export function checkAutomationReach(
   };
   return automation.steps.map((step) => {
     const verdict = checkStep(step);
-    return verdict.allowed && unseen ? unseen : verdict;
+    const stepUnseen = step.kind === "http" ? activeUnseen : unseen;
+    return verdict.allowed && stepUnseen ? stepUnseen : verdict;
   });
 }
 
@@ -723,7 +739,9 @@ export function shareImpactOf(
       ...roster.grants,
       {
         grantId: known?.grantId ?? "",
-        recipientUserId: known?.recipientUserId ?? null,
+        recipientUserId:
+          known?.recipientUserId ??
+          (share.recipientEmail !== null ? "pending-share-preview" : null),
         recipientEmail: known?.recipientEmail ?? share.recipientEmail,
         files: { paths: share.paths, versionId: share.versionId, access: share.access },
         chat: null,

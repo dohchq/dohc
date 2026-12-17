@@ -12,6 +12,8 @@ import {
 import {
   AUTOMATION_CHAIN_DEPTH_CAP,
   computeHttpStepApprovalDigest,
+  computeLegacyHttpStepApprovalDigest,
+  legacyWorkspaceSecretApprovalBindings,
   workspaceSecretApprovalBindings,
 } from "@dohc/workspace-contracts/http-step-approvals";
 import { changedSincePressed } from "./automationButtons";
@@ -330,7 +332,7 @@ export async function prepareRecordBackend(
     codeFiles: codeFilesOf(automation, collection.path),
     steps: inventory.reach,
   });
-  if (await deps.checkReach?.(inventory.reach, roster))
+  if (await deps.checkReach?.(inventory.reach, roster, true))
     return { outcome: { kind: "wait", reason: "held" } };
   for (const [index, verdict] of verdicts.entries()) {
     const step = inventory.reach[index]!;
@@ -1427,14 +1429,22 @@ export async function prepareRecordBackend(
               collectionId,
               collectionPath: collection.path,
               automationId: automation.id,
-              stepOrdinal: ordinal,
               step: fetch,
-              definitionDigest: definitionDigest(automation),
-              codeFileHashes,
               secretBindings: workspaceSecretApprovalBindings(approvals.secrets),
             });
       if (approvals === null || approvalDigest === null) return "unavailable";
       if (approvals.approved.has(approvalDigest)) return "approved";
+      const legacyDigest = computeLegacyHttpStepApprovalDigest({
+        collectionId,
+        collectionPath: collection.path,
+        automationId: automation.id,
+        stepOrdinal: ordinal,
+        step: fetch,
+        definitionDigest: definitionDigest(automation),
+        codeFileHashes,
+        secretBindings: legacyWorkspaceSecretApprovalBindings(approvals.secrets),
+      });
+      if (legacyDigest !== null && approvals.approved.has(legacyDigest)) return "approved";
       await deps.checkReach?.(
         [{ kind: "http", target: httpStepTargetLabel(fetch), stepOrdinal: ordinal }],
         roster,
@@ -1688,10 +1698,7 @@ export async function prepareRecordBackend(
                 collectionId,
                 collectionPath: collection.path,
                 automationId: automation.id,
-                stepOrdinal: place.ordinal,
                 step: declaredStep,
-                definitionDigest: digest,
-                codeFileHashes,
                 secretBindings: workspaceSecretApprovalBindings(approvals.secrets),
               });
         if (approvals === null || approvalDigest === null) {
@@ -1702,7 +1709,25 @@ export async function prepareRecordBackend(
             httpRefusedBeforeSend: true,
           };
         }
-        if (!approvals.approved.has(approvalDigest)) {
+        let matchedApprovalDigest: string | null = approvals.approved.has(approvalDigest)
+          ? approvalDigest
+          : null;
+        if (matchedApprovalDigest === null && approvals.approved.size > 0) {
+          const legacyDigest = computeLegacyHttpStepApprovalDigest({
+            collectionId,
+            collectionPath: collection.path,
+            automationId: automation.id,
+            stepOrdinal: place.ordinal,
+            step: declaredStep,
+            definitionDigest: digest,
+            codeFileHashes,
+            secretBindings: legacyWorkspaceSecretApprovalBindings(approvals.secrets),
+          });
+          if (legacyDigest !== null && approvals.approved.has(legacyDigest)) {
+            matchedApprovalDigest = legacyDigest;
+          }
+        }
+        if (matchedApprovalDigest === null) {
           return { outcome: { kind: "wait", reason: "held" }, httpRefusedBeforeSend: true };
         }
         if (!deps.httpWebhook) {
@@ -1730,7 +1755,7 @@ export async function prepareRecordBackend(
           collectionPath: collection.path,
           automation,
           definitionDigest: digest,
-          approvalDigest,
+          approvalDigest: matchedApprovalDigest,
           codeFileHashes,
           secrets: approvals.secrets ?? [],
           effect: boundEffect,

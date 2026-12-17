@@ -167,6 +167,19 @@ function TestDesk(props: {
       </button>
       <button
         type="button"
+        data-testid="trigger-automation-target"
+        onClick={() =>
+          runtime.openNoticeTarget({
+            to: "automation",
+            automation: "nightly",
+            collectionPath: "tasks",
+          })
+        }
+      >
+        Automation target
+      </button>
+      <button
+        type="button"
         data-testid="trigger-collection-target"
         onClick={() => runtime.openNoticeTarget({ to: "collection", path: "tasks" })}
       >
@@ -636,6 +649,10 @@ describe("CanvasRuntimeHost", () => {
     fireEvent.click(screen.getByTestId("trigger-collection-target"));
     const modal = await screen.findByTestId("canvas-file-modal");
     expect(modal.textContent).toContain("tasks/collection.yaml");
+
+    fireEvent.click(screen.getByTestId("trigger-automation-target"));
+    const autoModal = await screen.findByTestId("canvas-file-modal");
+    expect(autoModal.textContent).toContain("tasks/collection.yaml");
   });
 
   it("loads share proposals once when the workspace becomes ready", async () => {

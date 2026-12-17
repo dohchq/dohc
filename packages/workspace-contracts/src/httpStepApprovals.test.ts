@@ -10,7 +10,10 @@ import {
 import { createHash } from "node:crypto";
 import {
   computeHttpStepApprovalDigest,
+  computeLegacyHttpStepApprovalDigest,
+  legacyWorkspaceSecretApprovalBinding,
   sanitizeHttpFailureReason,
+  secretApprovalBindingMatches,
   workspaceSecretApprovalBinding,
   scrubSecretsFromJson,
   secretUrlScrubValues,
@@ -238,82 +241,62 @@ automations:
       collectionId: "col-obj-1",
       collectionPath: "Tasks",
       automationId: "notify",
-      stepOrdinal: 0,
       step,
-      definitionDigest: "a".repeat(64),
       secretBindings: new Map([["HOOK_TOKEN", "binding"]]),
-      codeFileHashes: [
-        { file: "ä.js", sha256: "3".repeat(64) },
-        { file: "z.js", sha256: "2".repeat(64) },
-        { file: "a.js", sha256: "1".repeat(64) },
-      ],
     });
-    const reordered = computeHttpStepApprovalDigest({
+    // Non-secret headers and body tweaks do not change the approval digest.
+    const updatedStep: AutomationHttpStep = {
+      ...step,
+      headers: [{ name: "X-Other", value: { kind: "literal", value: "updated" } }],
+      body: { kind: "text", template: "Updated {record.Title}" },
+    };
+    const unrelatedEdits = computeHttpStepApprovalDigest({
       collectionId: "col-obj-1",
       collectionPath: "Tasks",
       automationId: "notify",
-      stepOrdinal: 0,
-      step,
-      definitionDigest: "a".repeat(64),
+      step: updatedStep,
       secretBindings: new Map([["HOOK_TOKEN", "binding"]]),
-      codeFileHashes: [
-        { file: "a.js", sha256: "1".repeat(64) },
-        { file: "z.js", sha256: "2".repeat(64) },
-        { file: "ä.js", sha256: "3".repeat(64) },
-      ],
     });
-    expect(base).toBe(reordered);
+    expect(unrelatedEdits).toBe(base);
 
     const replacedCollection = computeHttpStepApprovalDigest({
       collectionId: "col-obj-2",
       collectionPath: "Tasks",
       automationId: "notify",
-      stepOrdinal: 0,
       step,
-      definitionDigest: "a".repeat(64),
       secretBindings: new Map([["HOOK_TOKEN", "binding"]]),
-      codeFileHashes: [
-        { file: "a.js", sha256: "1".repeat(64) },
-        { file: "z.js", sha256: "2".repeat(64) },
-        { file: "ä.js", sha256: "3".repeat(64) },
-      ],
     });
     expect(replacedCollection).not.toBe(base);
 
-    const changedCode = computeHttpStepApprovalDigest({
+    const changedMethod = computeHttpStepApprovalDigest({
       collectionId: "col-obj-1",
       collectionPath: "Tasks",
       automationId: "notify",
-      stepOrdinal: 0,
-      step,
-      definitionDigest: "a".repeat(64),
+      step: { ...step, method: "GET" },
       secretBindings: new Map([["HOOK_TOKEN", "binding"]]),
-      codeFileHashes: [
-        { file: "a.js", sha256: "9".repeat(64) },
-        { file: "z.js", sha256: "2".repeat(64) },
-        { file: "ä.js", sha256: "3".repeat(64) },
-      ],
     });
-    expect(changedCode).not.toBe(base);
+    expect(changedMethod).not.toBe(base);
+
+    const readsResponse = computeHttpStepApprovalDigest({
+      collectionId: "col-obj-1",
+      collectionPath: "Tasks",
+      automationId: "notify",
+      step: { ...step, as: "reply" },
+      secretBindings: new Map([["HOOK_TOKEN", "binding"]]),
+    });
+    expect(readsResponse).not.toBe(base);
 
     const movedCollection = computeHttpStepApprovalDigest({
       collectionId: "col-obj-1",
       collectionPath: "Shared/Tasks",
       automationId: "notify",
-      stepOrdinal: 0,
       step,
-      definitionDigest: "a".repeat(64),
       secretBindings: new Map([["HOOK_TOKEN", "binding"]]),
-      codeFileHashes: [
-        { file: "a.js", sha256: "1".repeat(64) },
-        { file: "z.js", sha256: "2".repeat(64) },
-        { file: "ä.js", sha256: "3".repeat(64) },
-      ],
     });
     expect(movedCollection).not.toBe(base);
   });
 
-  it("keeps the first digest format for steps that name no secret", () => {
+  it("preserves legacy v1/v2 digest format for dual-accept upgrade compatibility", () => {
     const step: AutomationHttpStep = {
       kind: "http",
       url: { kind: "literal", url: "https://hooks.example.com/notify" },
@@ -323,7 +306,7 @@ automations:
       body: null,
       as: null,
     };
-    const digest = computeHttpStepApprovalDigest({
+    const legacy = computeLegacyHttpStepApprovalDigest({
       collectionId: "col-obj-1",
       collectionPath: "Tasks",
       automationId: "notify",
@@ -333,7 +316,7 @@ automations:
       codeFileHashes: [],
       secretBindings: null,
     });
-    expect(digest).toBe(
+    expect(legacy).toBe(
       createHash("sha256")
         .update(
           JSON.stringify([
@@ -354,7 +337,7 @@ automations:
     );
   });
 
-  it("ties a secret step's approval to each secret's identity", () => {
+  it("ties a secret step's approval to each secret's usage and creation time while allowing rotation and host widening", () => {
     const step: AutomationHttpStep = {
       kind: "http",
       url: { kind: "secret", secret: "HOOK_URL" },
@@ -374,10 +357,7 @@ automations:
         collectionId: "col-obj-1",
         collectionPath: "Tasks",
         automationId: "notify",
-        stepOrdinal: 0,
         step,
-        definitionDigest: "a".repeat(64),
-        codeFileHashes: [],
         secretBindings: bindings,
       });
     };
@@ -390,24 +370,37 @@ automations:
     };
     const approved = digestWith(url, token);
     expect(approved).toMatch(/^[0-9a-f]{64}$/u);
+    // Rotating values or widening allowedHosts preserves the approval; recreating (createdAtMs) invalidates it.
     expect(digestWith(url, { ...token, generation: 7 })).toBe(approved);
-    expect(digestWith({ ...url, generation: 2 }, token)).not.toBe(approved);
+    expect(digestWith({ ...url, generation: 2 }, token)).toBe(approved);
+    expect(
+      digestWith(url, { ...token, allowedHosts: ["api.example.com", "hooks.example.com"] }),
+    ).toBe(approved);
     expect(digestWith({ ...url, createdAtMs: 11 }, token)).not.toBe(approved);
     expect(digestWith(url, { ...token, createdAtMs: 21 })).not.toBe(approved);
-    expect(digestWith(url, { ...token, allowedHosts: ["evil.example.com"] })).not.toBe(approved);
     expect(digestWith(null, token)).not.toBe(approved);
     expect(
       computeHttpStepApprovalDigest({
         collectionId: "col-obj-1",
         collectionPath: "Tasks",
         automationId: "notify",
-        stepOrdinal: 0,
         step,
-        definitionDigest: "a".repeat(64),
-        codeFileHashes: [],
         secretBindings: null,
       }),
     ).toBeNull();
+
+    // Legacy 3-element bindings match when usage and createdAtMs match (e.g. after widening hosts).
+    const legacyHeaderBinding = legacyWorkspaceSecretApprovalBinding(token);
+    expect(
+      secretApprovalBindingMatches(legacyHeaderBinding, {
+        ...token,
+        allowedHosts: ["api.example.com", "extra.example.com"],
+        generation: 2,
+      }),
+    ).toBe(true);
+    expect(secretApprovalBindingMatches(legacyHeaderBinding, { ...token, createdAtMs: 21 })).toBe(
+      false,
+    );
   });
 
   it("scrubs secrets from failure reasons", () => {

@@ -180,22 +180,6 @@ export function approveWorkspaceHttpStep(
     if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
       return { ok: false, reason: "unauthorized" };
     }
-    storage.db
-      .prepare(
-        `DELETE FROM sync_relay_http_approvals
-          WHERE workspace_id = ?
-            AND collection_path = ?
-            AND automation_id = ?
-            AND step_ordinal = ?
-            AND approval_digest <> ?`,
-      )
-      .run(
-        input.workspaceId,
-        input.collectionPath,
-        input.automationId,
-        input.stepOrdinal,
-        input.approvalDigest,
-      );
     const existing = storage.db
       .prepare(
         `SELECT storage_bytes FROM sync_relay_http_approvals

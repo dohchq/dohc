@@ -16,8 +16,10 @@ import {
 } from "@dohc/workspace-contracts/automations";
 import {
   computeHttpStepApprovalDigest,
+  computeLegacyHttpStepApprovalDigest,
   httpStepSecretNames,
   httpStepSecretProblem,
+  legacyWorkspaceSecretApprovalBindings,
   workspaceSecretApprovalBindings,
 } from "@dohc/workspace-contracts/http-step-approvals";
 import {
@@ -804,6 +806,12 @@ export interface CollectionAutomationHold {
   action: "change" | "find" | "post" | "notify" | "wake" | "read" | "send-http";
   /** The place of the http step among all the automation's steps, for a send-http hold. */
   stepOrdinal?: number;
+  /** Details of an outbound HTTP step so Notice Center can show informed one-click Allow. */
+  httpDetails?: {
+    method: "GET" | "POST";
+    secretNames: string[];
+    readsResponse: boolean;
+  };
   /** A person a formula named, or a Collection a code step named: the hold is theirs, not the step's. */
   recipient?: string;
   /** The editor whose reach stopped the step. */
@@ -3184,6 +3192,18 @@ export class CollectionAutomations {
         if (!stored || !matches(stored, automation)) return;
         const held = reachDestination(reach);
         if (held === null) return;
+        const httpEntry =
+          reach.kind === "http"
+            ? stepsInOrder(automation).find(({ ordinal }) => ordinal === reach.stepOrdinal)?.step
+            : undefined;
+        const httpDetails =
+          httpEntry?.kind === "http"
+            ? {
+                method: httpEntry.method,
+                secretNames: httpStepSecretNames(httpEntry),
+                readsResponse: httpEntry.as !== null,
+              }
+            : undefined;
         steps.push({
           automationId,
           automationName: automation.name,
@@ -3194,6 +3214,7 @@ export class CollectionAutomations {
           collection: collection.name,
           collectionPath,
           ...held,
+          ...(httpDetails ? { httpDetails } : {}),
           stoppedFor: stored.stoppedFor,
           fileUnread: this.fileUnread(stored),
         });
@@ -3347,18 +3368,13 @@ export class CollectionAutomations {
       ({ ordinal }) => ordinal === matched.stepOrdinal,
     );
     if (!stepEntry || stepEntry.step.kind !== "http") return null;
-    const codeFileHashes = await this.codeFileHashesFor(located.collectionPath, automation);
-    if (codeFileHashes === null) return null;
     const approvals = this.options.httpApprovals ? await this.options.httpApprovals.read() : null;
     const secrets = approvals?.secrets ?? null;
     const approvalDigest = computeHttpStepApprovalDigest({
       collectionId,
       collectionPath: located.collectionPath,
       automationId: automation.id,
-      stepOrdinal: matched.stepOrdinal,
       step: stepEntry.step,
-      definitionDigest: definitionDigest(automation),
-      codeFileHashes,
       secretBindings: workspaceSecretApprovalBindings(secrets),
     });
     if (approvalDigest === null) return null;
@@ -3424,10 +3440,18 @@ export class CollectionAutomations {
           stepOrdinal: httpApproval.stepOrdinal,
         });
       }
+      const located = this.locate(input.automationId);
+      const automation = this.definitionFor(input.automationId);
+      const allowedCodeDigest =
+        located && automation && automation.enabled
+          ? await this.codeDigestFor(located.collectionPath, automation)
+          : undefined;
+      const { wasAllowed: _wasAllowed, allowedCodeDigest: _oldDigest, ...baseStored } = stored;
       this.verdicts.set(key, {
-        ...stored,
+        ...baseStored,
         verdict: "allowed",
         stoppedFor: null,
+        ...(allowedCodeDigest !== undefined ? { allowedCodeDigest } : {}),
         seq: ++this.verdictSeq,
       });
       return true;
@@ -6870,10 +6894,10 @@ export class CollectionAutomations {
       this.reachTakenAt = generation;
       if (record.generation === this.hostRecord) return;
       // Generations only rise at one relay. A lower one comes from a relay
-      // restored from an earlier copy, which may have lost a take over.
+      // restored from an earlier copy, which may have lost a take over or edit history.
       if (record.generation < this.hostRecord) {
         this.hostRecord = record.generation;
-        if (record.everShared) this.holdUnproven();
+        this.holdUnproven();
         return;
       }
       this.hostRecord = record.generation;
@@ -6960,16 +6984,24 @@ export class CollectionAutomations {
     );
   }
 
-  /** Holds each allowed verdict `unproven` picks until a current editor confirms it. */
+  /** Holds each allowed verdict `unproven` picks and clears auto-resume proof on covered stopped verdicts. */
   private holdAllowed(unproven: (key: string, verdict: StoredReachVerdict) => boolean): void {
     for (const [key, verdict] of this.verdicts) {
-      if (verdict.verdict === "allowed" && unproven(key, verdict)) {
+      if (!unproven(key, verdict)) continue;
+      if (verdict.verdict === "allowed") {
+        const { wasAllowed: _w, allowedCodeDigest: _d, ...rest } = verdict;
         this.verdicts.set(key, {
-          ...verdict,
+          ...rest,
           verdict: "held",
           stoppedFor: null,
           seq: ++this.verdictSeq,
         });
+      } else if (
+        verdict.verdict === "stopped" &&
+        (verdict.wasAllowed !== undefined || verdict.allowedCodeDigest !== undefined)
+      ) {
+        const { wasAllowed: _w, allowedCodeDigest: _d, ...rest } = verdict;
+        this.verdicts.set(key, { ...rest, seq: ++this.verdictSeq });
       }
     }
   }
@@ -7048,19 +7080,19 @@ export class CollectionAutomations {
       ? await this.options.httpApprovals.read()
       : { approved: new Set(), secrets: [] };
     const secretBindings = workspaceSecretApprovalBindings(approvals?.secrets ?? null);
+    const legacySecretBindings = legacyWorkspaceSecretApprovalBindings(approvals?.secrets ?? null);
     for (const { automationId, collectionPath, automation } of owned) {
       const steps = inventories.get(automationId);
       if (!steps || !steps.some((step) => step.kind === "http")) continue;
       const collectionId = this.collectionIdOf(collectionPath);
       const hash = definitionHash(automation);
       const digest = definitionDigest(automation);
-      const codeFileHashes =
-        collectionId === null ? null : await this.codeFileHashesFor(collectionPath, automation);
+      let codeFileHashes: Array<{ file: string; sha256: string }> | null | undefined;
       const ordered = stepsInOrder(automation);
       for (const [index, reachStep] of steps.entries()) {
         if (reachStep.kind !== "http") continue;
         const key = reachVerdictKey(automationId, hash, reachStepId(reachStep, index));
-        if (collectionId === null || codeFileHashes === null) {
+        if (collectionId === null) {
           states.set(key, { state: "unavailable", approvalDigest: null });
           continue;
         }
@@ -7073,18 +7105,36 @@ export class CollectionAutomations {
           collectionId,
           collectionPath,
           automationId: automation.id,
-          stepOrdinal: reachStep.stepOrdinal,
           step: entry.step,
-          definitionDigest: digest,
-          codeFileHashes,
           secretBindings,
         });
         if (approvals === null || approvalDigest === null) {
           states.set(key, { state: "unavailable", approvalDigest: null });
           continue;
         }
+        let approved = approvals.approved.has(approvalDigest);
+        if (!approved && approvals.approved.size > 0) {
+          if (codeFileHashes === undefined) {
+            codeFileHashes = await this.codeFileHashesFor(collectionPath, automation);
+          }
+          if (codeFileHashes !== null) {
+            const legacyDigest = computeLegacyHttpStepApprovalDigest({
+              collectionId,
+              collectionPath,
+              automationId: automation.id,
+              stepOrdinal: reachStep.stepOrdinal,
+              step: entry.step,
+              definitionDigest: digest,
+              codeFileHashes,
+              secretBindings: legacySecretBindings,
+            });
+            if (legacyDigest !== null && approvals.approved.has(legacyDigest)) {
+              approved = true;
+            }
+          }
+        }
         states.set(key, {
-          state: approvals.approved.has(approvalDigest) ? "approved" : "unapproved",
+          state: approved ? "approved" : "unapproved",
           approvalDigest,
         });
       }
@@ -7092,10 +7142,25 @@ export class CollectionAutomations {
     return states;
   }
 
+  private async codeDigestFor(
+    collectionPath: string,
+    automation: Automation,
+  ): Promise<string | undefined> {
+    const files = await this.codeFileHashesFor(collectionPath, automation);
+    if (files === null) return undefined;
+    return files.length === 0
+      ? ""
+      : createHash("sha256")
+          .update(JSON.stringify(files.map((entry) => [entry.file, entry.sha256])))
+          .digest("hex");
+  }
+
   private async recordVerdicts(
     roster: Exclude<ReachRoster, { kind: "unknown" }>,
     automations?: readonly OwnedAutomation[],
     resolved?: readonly ReachStep[],
+    freshRoster = false,
+    verifiedCodeDigest?: string,
   ): Promise<"held" | "unchecked" | null> {
     await this.loadChat(roster);
     automations ??= this.everyAutomation();
@@ -7112,6 +7177,10 @@ export class CollectionAutomations {
       }
     }
     const httpApprovalStates = await this.httpApprovalStatesFor(owned, inventories);
+    const codeDigests = new Map<string, string | undefined>();
+    for (const { automationId, collectionPath, automation } of owned) {
+      codeDigests.set(automationId, await this.codeDigestFor(collectionPath, automation));
+    }
     return await this.updateVerdicts(() => {
       // Without the saved verdicts every step waits.
       if (this.verdictsUnreadable) return owned.length > 0 ? "held" : null;
@@ -7119,6 +7188,7 @@ export class CollectionAutomations {
       for (const { automationId, collectionPath, automation } of owned) {
         const collection = collectionNamed(collectionPath);
         const hash = definitionHash(automation);
+        const codeDigest = codeDigests.get(automationId);
         const steps = inventories.get(automationId);
         if (steps === undefined) continue;
         checkAutomationReach(roster, {
@@ -7131,11 +7201,13 @@ export class CollectionAutomations {
           const step = reachStepId(reachStep, index);
           const key = reachVerdictKey(automationId, hash, step);
           const previous = this.verdicts.get(key);
+          const allowDigestUpdate =
+            freshRoster && (verifiedCodeDigest === undefined || codeDigest === verifiedCodeDigest);
           let next = this.unprovenHold(
             automationId,
             hash,
             previous,
-            nextReachVerdict(previous, reach, automation.enabled),
+            nextReachVerdict(previous, reach, automation.enabled, codeDigest, allowDigestUpdate),
           );
           if (reachStep.kind === "http") {
             const info = httpApprovalStates.get(key);
@@ -7143,13 +7215,20 @@ export class CollectionAutomations {
               wait ??= "unchecked";
               return;
             }
-            next = {
-              ...next,
-              ...(info?.approvalDigest ? { httpApprovalDigest: info.approvalDigest } : {}),
-              ...(next.verdict === "allowed" && info?.state !== "approved"
-                ? { verdict: "held" as const, stoppedFor: null }
-                : {}),
-            };
+            if (next.verdict === "allowed" && info?.state !== "approved") {
+              const { allowedCodeDigest: _digest, ...baseNext } = next;
+              next = {
+                ...baseNext,
+                ...(info?.approvalDigest ? { httpApprovalDigest: info.approvalDigest } : {}),
+                verdict: "held" as const,
+                stoppedFor: null,
+              };
+            } else {
+              next = {
+                ...next,
+                ...(info?.approvalDigest ? { httpApprovalDigest: info.approvalDigest } : {}),
+              };
+            }
           }
           if (next.verdict === "held") wait = "held";
           if (sameReachVerdict(previous, next)) return;
@@ -7806,8 +7885,16 @@ export class CollectionAutomations {
     }
     // Every step needs the roster, even one inside the Collection: someone
     // with Edit on the file alone is an editor who cannot edit its records.
+    // Bracket the fresh roster fetch with code hashes so a pull overlapping
+    // the roster check cannot stamp an unverified allowedCodeDigest.
+    const codeDigestBefore = await this.codeDigestFor(id.collectionPath, automation);
     const roster = await this.options.roster();
     if (stop.aborted) return release;
+    const codeDigestAfter = await this.codeDigestFor(id.collectionPath, automation);
+    const verifiedCodeDigest =
+      codeDigestBefore !== undefined && codeDigestBefore === codeDigestAfter
+        ? codeDigestAfter
+        : undefined;
     if (roster.kind === "unknown") {
       moved = locationChanged();
       if (moved !== null) return moved;
@@ -7874,16 +7961,21 @@ export class CollectionAutomations {
               this.runDependencies(
                 { automationId: claim.automationId, collectionPath: collection.path, automation },
                 bound?.hostPressId,
+                verifiedCodeDigest,
               ),
               { claim: runner.claim, automation, collection, roster, signal, stopped: stop },
             )
           : runDatasetAutomation(
               {
-                ...this.runDependencies({
-                  automationId: claim.automationId,
-                  collectionPath: collection.path,
-                  automation,
-                }),
+                ...this.runDependencies(
+                  {
+                    automationId: claim.automationId,
+                    collectionPath: collection.path,
+                    automation,
+                  },
+                  undefined,
+                  verifiedCodeDigest,
+                ),
                 withHost: (work) => this.withLiveHost(work),
                 cachedRoster: () => this.options.cachedRoster(),
               },
@@ -8210,6 +8302,7 @@ export class CollectionAutomations {
   private runDependencies(
     owned?: OwnedAutomation,
     hostPressId?: string,
+    verifiedCodeDigest?: string,
   ): CollectionAutomationRunDependencies {
     let checkedAuthority: RelayedPressAuthority | undefined;
     return {
@@ -8279,8 +8372,17 @@ export class CollectionAutomations {
       isButtonField: (path, field) => this.isButtonField(path, field),
       withHost: (work) => this.withLiveHost(work),
       cachedRoster: () => this.options.cachedRoster(),
-      checkReach: async (steps, roster) => {
-        return owned !== undefined && (await this.recordVerdicts(roster, [owned], steps)) !== null;
+      checkReach: async (steps, roster, freshRoster = false) => {
+        return (
+          owned !== undefined &&
+          (await this.recordVerdicts(
+            roster,
+            [owned],
+            steps,
+            freshRoster && verifiedCodeDigest !== undefined,
+            freshRoster ? verifiedCodeDigest : undefined,
+          )) !== null
+        );
       },
       makeDurable: (claimId) => this.makeWritesDurable(claimId),
       onUsageSuccess: this.options.onUsageSuccess,
