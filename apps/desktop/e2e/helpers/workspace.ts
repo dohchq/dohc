@@ -763,9 +763,13 @@ export function placeCanvasApp(page: Page, appRoot: string): Promise<Locator> {
   return placeFromLibrary(page, appRoot, new RegExp(`^Add (.+), app, ${escapeRegExp(appRoot)}$`));
 }
 
-/** Places an existing list's table, by its name, from the Library on the current canvas. */
-export function placeCanvasTable(page: Page, name: string): Promise<Locator> {
-  return placeFromLibrary(page, name, new RegExp(`^Add (${escapeRegExp(name)}), table, `));
+/** Places a list's table, by its name and its list's name, from the Library on the current canvas. */
+export function placeCanvasTable(page: Page, name: string, list = name): Promise<Locator> {
+  return placeFromLibrary(
+    page,
+    name,
+    new RegExp(`^Add (${escapeRegExp(name)}), table, ${escapeRegExp(list)}$`),
+  );
 }
 
 /** Picks an item from a list widget's Manage list menu. */
