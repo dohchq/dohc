@@ -366,7 +366,7 @@ test("a person's reaction and their agent's same reaction stand side by side", a
   }
 });
 
-test("an agent's reply in Notices opens its conversation at the reply, washed and focused", async () => {
+test("an agent's reply in Notices opens its Room at the reply, washed and focused", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   const workspaceId = "agent-dispatch-notice-open-e2e";
@@ -377,9 +377,11 @@ test("an agent's reply in Notices opens its conversation at the reply, washed an
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-    await openMyAgent(page);
+    const room = await openAgentRoom(page);
+    const current = page.locator("[data-current-canvas]");
+    const asked = (await current.getAttribute("data-current-canvas"))!;
 
-    // The first reply lands while its chat is on screen. Its run's notice
+    // The first reply lands while its Room is on screen. Its run's notice
     // comes later, once the run has ended. This reads the list on each change,
     // as Notices does, so it sees the notice arrive before Notices dismisses it.
     const runNotices = await page.evaluateHandle(() => {
@@ -403,10 +405,10 @@ test("an agent's reply in Notices opens its conversation at the reply, washed an
       });
       return state;
     });
-    const composer = page.getByTestId("chats-lane-composer");
+    const composer = room.getByTestId("chats-lane-composer");
     await composer.fill("audit the projections");
     await composer.press("Enter");
-    const agentReplies = page.getByTestId("chats-lane-message").filter({ hasText: REPORT });
+    const agentReplies = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
     await expect(agentReplies).toHaveCount(1);
     await expect
       .poll(
@@ -416,42 +418,54 @@ test("an agent's reply in Notices opens its conversation at the reply, washed an
       .toBe(true);
     await runNotices.evaluate((state) => state.stop());
 
-    // Ask again with the chat closed, so the reply arrives as a notice. The
-    // conversation is an editor tab: another sidebar view leaves it on screen.
-    await page.getByRole("button", { name: "Close Nova", exact: true }).click();
-    await expect(page.getByTestId("chats-lane-message")).toHaveCount(0);
+    // Ask again from another canvas, so the reply arrives as a notice.
+    await createCanvas(page);
+    await expect(current).not.toHaveAttribute("data-current-canvas", asked);
+    await expect(room.getByTestId("chats-lane-message")).toHaveCount(0);
     await page.evaluate(async (workspaceId) => {
       const api = (
         window as unknown as {
           dohcDesktop: {
             listChatChannels(payload: {
               workspaceId: string;
-            }): Promise<{ channels: Array<{ id: string; kind: string }> }>;
+            }): Promise<{ channels: Array<{ id: string }> }>;
             listChannelThreads(payload: {
               workspaceId: string;
               channelId: string;
               lane: "chat";
-            }): Promise<{ threads: Array<{ id: string }> }>;
+            }): Promise<{
+              threads: Array<{ id: string; openingMessage?: { bodySnippet: string } }>;
+            }>;
             sendChatMessage(payload: {
               workspaceId: string;
               threadId: string;
               body: string;
+              targetAgentId: string;
             }): Promise<unknown>;
           };
         }
       ).dohcDesktop;
       const { channels } = await api.listChatChannels({ workspaceId });
-      const agent = channels.find((channel) => channel.kind === "agent");
-      if (!agent) throw new Error(`no agent channel in ${workspaceId}`);
-      const {
-        threads: [conversation],
-      } = await api.listChannelThreads({ workspaceId, channelId: agent.id, lane: "chat" });
-      if (!conversation) throw new Error("the agent channel has no conversation");
-      await api.sendChatMessage({
-        workspaceId,
-        threadId: conversation.id,
-        body: "also audit the export totals",
-      });
+      for (const channel of channels) {
+        const { threads } = await api.listChannelThreads({
+          workspaceId,
+          channelId: channel.id,
+          lane: "chat",
+        });
+        const conversation = threads.find((thread) =>
+          thread.openingMessage?.bodySnippet.includes("audit the projections"),
+        );
+        if (!conversation) continue;
+        // As the Room's composer sends it, asking the Room's agent.
+        await api.sendChatMessage({
+          workspaceId,
+          threadId: conversation.id,
+          body: "also audit the export totals",
+          targetAgentId: "default",
+        });
+        return;
+      }
+      throw new Error("the Room has no conversation");
     }, workspaceId);
 
     const shots = async (name: string) => {
@@ -507,8 +521,8 @@ test("an agent's reply in Notices opens its conversation at the reply, washed an
 
     await row.click();
     await expect(center).toHaveCount(0);
-    await expect(page.getByTestId("chats-channel-title")).toHaveText("Nova");
-    const landed = page.locator('[data-testid="chats-lane-message"].dohc-target-flash');
+    await expect(current).toHaveAttribute("data-current-canvas", asked);
+    const landed = room.locator('[data-testid="chats-lane-message"].dohc-target-flash');
     await expect(landed).toHaveCount(1);
     await expect(landed).toContainText(REPORT);
     await expect(landed).toBeFocused();
@@ -853,17 +867,18 @@ test("a runner that exits silently says why under the message and posts a notice
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-    await openMyAgent(page);
+    await openAgentRoom(page);
 
     await page.getByTestId("chats-lane-composer").fill("audit the projections");
     await page.getByTestId("chats-lane-composer").press("Enter");
 
     const words = "Nova did not reply. Its run ended with an error.";
-    const nextStep = "Message Nova to ask again.";
+    // A Room asks again with a mention, as in a group.
+    const nextStep = "Mention @Nova to ask again.";
     const line = page.getByTestId("chats-lane-run-failed");
     await expect(line.getByRole("status")).toHaveText([words]);
     await expect(page.getByTestId("chats-lane-run-try-again")).toHaveCount(1);
-    await expect(line.getByRole("button", { name: "Message Nova" })).toHaveCount(0);
+    await expect(line.getByRole("button", { name: "Mention @Nova" })).toHaveCount(0);
 
     // The failure is a row in Notices. Its chat was on screen, so it posts no
     // toast in a focused window; focus differs between test hosts, so the
@@ -871,9 +886,9 @@ test("a runner that exits silently says why under the message and posts a notice
     // and the agent wrote, so once the notice is there it still holds one
     // message.
     await page.getByTestId("notice-center-toggle").click();
-    // An agent DM's conversation has no title, so the title names no thread.
+    // The title names the Room's conversation after what happened.
     const center = page.getByTestId("notice-center");
-    await expect(center.getByText("Nova did not reply", { exact: true })).toBeVisible();
+    await expect(center.getByText(/^Nova did not reply in #/u)).toBeVisible();
     await expect(center.getByText("Its run ended with an error.", { exact: true })).toBeVisible();
     const messages = page.getByTestId("chats-lane-message");
     await expect(messages).toHaveCount(1);
@@ -912,29 +927,23 @@ test("a runner that exits silently says why under the message and posts a notice
       }
     }
 
-    // A run that fails while the person is in another chat posts a toast.
-    // Agent replies wait while paused, so the post's run starts only once
-    // the person is back in Nova's DM.
+    // A run that fails while the person is on another canvas posts a toast.
+    // Agent replies wait while paused, so the run starts only once the
+    // person has left its Room.
+    await panel.getByRole("button", { name: "Back to the conversation" }).click();
+    const current = page.locator("[data-current-canvas]");
+    const asked = (await current.getAttribute("data-current-canvas"))!;
     await setDispatchPaused(page, true);
-    await (
-      await openChatsView(page)
-    )
-      .getByTestId("chats-channel")
-      .filter({ hasText: "general" })
-      .click();
-    await page.getByTestId("chats-new-thread-composer").fill("@Nova check the exports");
-    await page.getByTestId("chats-new-thread-composer").press("Enter");
-    await expect(page.getByTestId("chats-thread-view")).toBeVisible();
-    await (
-      await openChatsView(page)
-    )
-      .locator('[data-testid="chats-my-agent"][data-agent-id="default"]')
-      .click();
-    await expect(page.getByTestId("chats-channel-title")).toHaveText("Nova");
+    await page.getByTestId("chats-lane-composer").fill("check the exports");
+    await page.getByTestId("chats-lane-composer").press("Enter");
+    const second = messages.filter({ hasText: "check the exports" });
+    await expect(second).toHaveCount(1);
+    await createCanvas(page);
+    await expect(current).not.toHaveAttribute("data-current-canvas", asked);
     await setDispatchPaused(page, false);
 
     const toasts = page.getByTestId("notice-toasts");
-    await expect(toasts).toContainText('Nova did not reply in "');
+    await expect(toasts).toContainText(/Nova did not reply in #/u);
     await waitForVisibleAnimations(page);
     if (process.env.UI_AUDIT_SHOT_DIR) {
       for (const theme of ["light", "dark"]) {
@@ -948,19 +957,36 @@ test("a runner that exits silently says why under the message and posts a notice
         });
       }
     }
-    const box = page.getByTestId("chats-lane-composer").locator("xpath=ancestor::form[1]");
-    const boxTop = await box.evaluate((node) => node.getBoundingClientRect().top);
-    const toastsBottom = await toasts.evaluate((node) => node.getBoundingClientRect().bottom);
-    expect(toastsBottom).toBeLessThanOrEqual(boxTop);
+    // The toast leaves the open Room's composer free to type in and send from.
+    for (const control of [
+      current.getByTestId("chats-lane-composer"),
+      current.getByRole("button", { name: "Send message" }),
+    ]) {
+      expect(
+        await control.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            bounds.x + bounds.width / 2,
+            bounds.y + bounds.height / 2,
+          );
+          return hit !== null && element.contains(hit);
+        }),
+      ).toBe(true);
+    }
 
     await toasts.getByTestId("sent-notice-toast-open").click();
-    const postLine = page.getByTestId("chats-run-failed");
-    await expect(postLine.getByRole("status")).toHaveText([words]);
-    await postLine.getByTestId("chats-run-try-again").click();
-    const mention = postLine.getByRole("button", { name: "Mention @Nova" });
+    await expect(current).toHaveAttribute("data-current-canvas", asked);
+    const secondLine = second.getByTestId("chats-lane-run-failed");
+    await expect(secondLine.getByRole("status")).toHaveText([words]);
+    await secondLine.getByTestId("chats-lane-run-try-again").click();
+    // In the conversation the next step is a button that starts the mention.
+    const mention = secondLine.getByRole("button", { name: "Mention @Nova" });
     await expect(mention).toBeVisible();
-    await expect(postLine.getByRole("status")).toHaveText([words]);
-    await expect(page.getByTestId("chats-run-try-again")).toHaveCount(0);
+    await expect(secondLine.getByRole("status")).toHaveText([words]);
+    await expect(current.getByTestId("chats-lane-run-try-again")).toHaveCount(0);
+    await mention.click();
+    await expect(current.getByTestId("chats-lane-composer")).toHaveValue(/^@Nova\s/u);
+    await expect(current.getByTestId("chats-lane-composer")).toBeFocused();
     if (process.env.UI_AUDIT_SHOT_DIR) {
       for (const theme of ["light", "dark"]) {
         await page.evaluate(
@@ -969,14 +995,10 @@ test("a runner that exits silently says why under the message and posts a notice
         );
         await waitForVisibleAnimations(page);
         await page.screenshot({
-          path: join(process.env.UI_AUDIT_SHOT_DIR, `post-run-failed-${theme}.png`),
+          path: join(process.env.UI_AUDIT_SHOT_DIR, `room-run-failed-${theme}.png`),
         });
       }
     }
-    await mention.click();
-    const comment = page.getByTestId("chats-composer");
-    await expect(comment).toBeFocused();
-    await expect(comment).toHaveValue("@Nova ");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

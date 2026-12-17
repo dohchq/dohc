@@ -53,6 +53,7 @@ import { useCloudPresence } from "../shell/useCloudPresence";
 import type { SentNotices } from "../shell/useSentNotices";
 import { useShareAfterSetup } from "../shell/useShareAfterSetup";
 import { useShellDialogs, type ShellDialog } from "../shell/useShellDialogs";
+import { findNoticeChat } from "../shell/findNoticeChat";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
@@ -565,12 +566,27 @@ export function CanvasRuntimeHost(props: {
       }
       if (target.to === "chat") {
         if (deskRef.current?.openChat) {
-          deskRef.current.openChat({
-            channelId: target.channel ?? null,
-            threadId: target.thread,
-            messageId: target.message,
+          if (target.channel !== undefined) {
+            deskRef.current.openChat({
+              channelId: target.channel,
+              threadId: target.thread,
+              messageId: target.message,
+            });
+            return Promise.resolve(null);
+          }
+          // An agent's run notice names its thread but not its Room, so find
+          // the conversation that holds the thread before opening it.
+          return findNoticeChat(workspaceId, target).then((place) => {
+            if (signal.aborted) return null;
+            const nav = place?.open === "chats" ? place.nav : null;
+            deskRef.current?.openChat?.({
+              channelId: nav && "channel" in nav ? nav.channel.id : null,
+              threadId: target.thread,
+              messageId:
+                (nav && "focusMessageId" in nav ? nav.focusMessageId : undefined) ?? target.message,
+            });
+            return null;
           });
-          return Promise.resolve(null);
         }
       }
       if (target.to === "chat-channel") {
@@ -606,6 +622,7 @@ export function CanvasRuntimeHost(props: {
       return Promise.resolve("dohc cannot open this from the canvas.");
     },
     [
+      workspaceId,
       openHomeFile,
       openHomeFiles,
       openHomeHistory,
