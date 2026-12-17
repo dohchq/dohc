@@ -24,6 +24,7 @@ import {
   CLOSED_SLASH_COMMAND_STATE,
   dismissSlashCommand,
   makeSlashCommandPlugin,
+  openGutterSlashCommand,
   runSlashCommand,
   SlashCommandMenu,
   type SlashCommandId,
@@ -209,7 +210,7 @@ function makeSequenceSlashEditor(markdown: string) {
 describe("SlashCommandMenu — a scroll around the caret", () => {
   const at = (top: number) => ({ left: 40, right: 40, top, bottom: top + 16 });
 
-  function mountMenu() {
+  function mountMenu(content = "<p>Notes</p>") {
     const stateRef = { current: CLOSED_SLASH_COMMAND_STATE as SlashCommandState };
     const shown: { set?: (state: SlashCommandState) => void } = {};
     const mounted = { caret: at(300), afterMeasure: () => {} };
@@ -232,7 +233,7 @@ describe("SlashCommandMenu — a scroll around the caret", () => {
           ],
         }),
       ],
-      content: "<p>Notes</p>",
+      content,
     });
     vi.spyOn(editor.view, "coordsAtPos").mockImplementation(() => mounted.caret);
     const onDismiss = vi.fn();
@@ -278,6 +279,29 @@ describe("SlashCommandMenu — a scroll around the caret", () => {
     act(() => void document.body.dispatchEvent(new Event("scroll")));
     expect(onDismiss).not.toHaveBeenCalled();
     expect(menu().style.top).toBe("222px");
+    editor.destroy();
+  });
+
+  it("from the gutter +, stays open while its line shows and closes once the line leaves", () => {
+    const { editor, onDismiss } = mountMenu("<p>Notes</p><p>Next</p>");
+    // The line starts at 0, and the next one at 7.
+    const tops = { line: 300, next: 322 };
+    vi.spyOn(editor.view, "coordsAtPos").mockImplementation((pos) =>
+      at(pos < 7 ? tops.line : tops.next),
+    );
+    act(() => openGutterSlashCommand(editor.view, { blockPos: 0, reuseEmpty: false }));
+
+    // The window is 768 px tall. The next line goes below it, and this one stays.
+    tops.line = 740;
+    tops.next = 770;
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    // This line goes above the window, and the next one shows.
+    tops.line = -10;
+    tops.next = 12;
+    act(() => void document.body.dispatchEvent(new Event("scroll")));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
     editor.destroy();
   });
 });

@@ -710,9 +710,9 @@ export function SlashCommandMenu({
     return () => window.removeEventListener("mousedown", onPointerDown, true);
   }, [state.open, onDismiss]);
 
-  useCloseOnScrollAway(listRef, view, state.open && onDismiss ? state.from : null, () =>
-    onDismiss?.(),
-  );
+  // From the gutter +, the menu stays while its own line shows, not the next one.
+  const anchor = state.open ? (state.gutterTarget?.blockPos ?? state.from) : null;
+  useCloseOnScrollAway(listRef, view, onDismiss ? anchor : null, () => onDismiss?.());
 
   if (!state.open) return null;
   // A scroll since the plugin measured, such as ProseMirror's to the caret, moves the anchor.
