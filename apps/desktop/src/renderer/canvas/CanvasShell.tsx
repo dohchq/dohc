@@ -2,6 +2,7 @@ import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { DohcMark } from "@dohc/brand";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,

@@ -36,4 +36,14 @@ describe("canvas failure reports", () => {
     expect(failure.message).toBe("dohc could not prepare this field change.");
     expect(failure.cause).toBeInstanceOf(Error);
   });
+
+  it("keep the identity that lets a fixed problem take its row back", () => {
+    const failure = vi.fn<ReportShellFailure>();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <ShellErrorReporter.Provider value={failure}>{children}</ShellErrorReporter.Provider>
+    );
+    const { result } = renderHook(() => useCanvasReport(), { wrapper });
+    result.current("Couldn’t read Shop.", undefined, null, "canvas-unreadable:shop");
+    expect(failure.mock.calls[0]![0].identity).toBe("canvas-unreadable:shop");
+  });
 });
