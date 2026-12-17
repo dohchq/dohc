@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { settingsNavPin } from "../src/testPins";
 import { collectionCommand } from "./helpers/dataCollection";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -11,6 +12,15 @@ import { claimRelayWorkspace, relayJson } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  createCanvas,
+  createCanvasList,
+  openHomeFile,
+  openReceivedMembership,
+  closeCanvasSyncSettings,
+  expectJoinedWorkspace,
+  receivedShareRow,
+  setCanvasTheme,
+  showReceivedShares,
   createTempWorkspace,
   explorerRow,
   openAboutPanel,
@@ -24,8 +34,6 @@ import {
   writeWorkspaceFiles,
   openSettings,
   openSharingView,
-  openSearchView,
-  openHistoryView,
 } from "./helpers/workspace";
 
 // Workspace members against a real relay. The owner invites one account by
@@ -295,12 +303,6 @@ test("@two-client an owner invites, opens the link, and sets roles; members see 
   }
 });
 
-async function showSharing(page: Page) {
-  await openSharingView(page);
-  // The view opens on what this person shares; every caller reads what they received.
-  await page.getByTestId("sharing-lane-received").click();
-}
-
 async function setTheme(page: Page, theme: "Light" | "Dark") {
   await openSettings(page);
   await page.getByTestId(settingsNavPin("appearance")).click();
@@ -309,10 +311,27 @@ async function setTheme(page: Page, theme: "Light" | "Dark") {
   await page.getByRole("button", { name: "Close settings", exact: true }).click();
 }
 
-// A member opens the whole workspace from Sharing on their own desktop. It
-// arrives with its files, History, search, and a Group message posted before
-// they joined. When the owner removes them, the copy stays readable under the
-// ended band.
+// Closes the Sync and sharing sheet and the Settings under it, if open.
+async function closeSharing(page: Page) {
+  if (await page.getByTestId("canvas-sync-sheet").isVisible()) await closeCanvasSyncSettings(page);
+}
+
+// The shared view has no Settings. Its pictures in each theme set the theme
+// the member's own Settings would.
+async function sharedViewTheme(page: Page, theme: "light" | "dark") {
+  await page.evaluate((value) => document.documentElement.setAttribute("data-theme", value), theme);
+}
+
+function sharedFile(page: Page, path: string) {
+  return page
+    .getByRole("navigation", { name: "Shared files" })
+    .getByRole("button", { name: path, exact: true });
+}
+
+// A member opens the whole workspace from Sharing on their own canvas home.
+// It opens in the isolated shared view with its files, and the member's
+// agent reads its History and a Group message posted before they joined. When
+// the owner removes them, the copy stays readable under the ended band.
 test("@two-client a member opens the workspace from Sharing and keeps a readable copy after removal", async () => {
   test.setTimeout(420_000);
   const ownerTemp = await createTempWorkspace();
@@ -356,24 +375,21 @@ test("@two-client a member opens the workspace from Sharing and keeps a readable
     await page.emulateMedia({ reducedMotion: "reduce" });
 
     // --- Before anyone joins: a Group with a message ---------------------
-    await openChatsView(page);
-    await page.getByTestId("chats-new-channel").click();
-    await page.getByTestId("chats-new-channel-name").fill("Launch team");
-    await page.getByTestId("chats-new-channel-submit").click();
-    await expect(page.getByTestId("chats-channel-title")).toHaveText("Launch team");
-    await page.getByTestId("chats-new-thread-composer").fill("Kickoff: read the plan.");
-    await page.getByTestId("chats-new-thread-composer").press("Enter");
-    await expect(page.getByTestId("chats-message-body")).toContainText("Kickoff: read the plan.");
-    await page.getByTestId("chats-thread-back").click();
+    // The owner's agent makes the Group and posts, as the owner.
+    await waitForCliEndpoint(ownerTemp.homeDir);
+    await runDohcCli(ownerTemp, ["chat", "create-group", "Launch team"]);
+    await runDohcCli(ownerTemp, ["chat", "post", "Launch team", "Kickoff: read the plan."]);
 
     // --- The owner invites Sam, who has an account, so Sam joins at once ---
-    const members = await openMembers(page);
-    await members.getByTestId("settings-members-invite-email").fill(MEMBER.email);
-    await members.getByTestId("settings-members-invite-send").click();
-    await expect(
-      members.getByTestId("settings-members-row").filter({ hasText: MEMBER.email }),
-    ).toHaveAttribute("data-state", "active");
-    await page.getByRole("button", { name: "Close settings", exact: true }).click();
+    await runDohcCli(ownerTemp, ["members", "invite", MEMBER.email]);
+    await expect
+      .poll(
+        async () =>
+          (await membersView(relay!, OWNER.token, workspaceId)).people.find(
+            (person) => person.email === MEMBER.email,
+          )?.state,
+      )
+      .toBe("active");
     const workspaceName = (await membersView(relay, OWNER.token, workspaceId)).workspaceName;
 
     // The relay serves the owner's file through Sam's membership.
@@ -398,7 +414,7 @@ test("@two-client a member opens the workspace from Sharing and keeps a readable
       )
       .toBe("served");
 
-    // --- Sam opens it from Sharing ----------------------------------------
+    // --- Sam opens it from Sharing on their own canvas home ----------------
     await seedWorkspaceManifest(memberTemp, "members-open-sam");
     await seedWorkspaceRegistry(memberTemp, [
       { workspaceId: "members-open-sam", rootPath: memberTemp.rootPath },
@@ -414,35 +430,37 @@ test("@two-client a member opens the workspace from Sharing and keeps a readable
     const mine = member.page;
     await openWorkspaceFromFirstRun(mine, memberTemp);
     await mine.emulateMedia({ reducedMotion: "reduce" });
-    await showSharing(mine);
-    const received = mine.getByTestId("sharing-received-row").filter({ hasText: workspaceName });
+    const received = receivedShareRow(mine, workspaceName);
+    await showReceivedShares(mine);
     await expect(received.getByTestId("sharing-row-who")).toContainText("Member ·", {
       timeout: 60_000,
     });
     await expect(received.getByTestId("sharing-row-who")).toContainText("lets members comment");
-    for (const theme of ["Light", "Dark"] as const) {
-      await setTheme(mine, theme);
-      await showSharing(mine);
+    for (const theme of ["light", "dark"] as const) {
+      await closeSharing(mine);
+      await setCanvasTheme(mine, theme);
+      await showReceivedShares(mine);
       await expect(received).toBeVisible();
       await mine
-        .getByTestId("sharing-view")
-        .screenshot({ path: shot(`sharing-row-${theme.toLowerCase()}`) });
+        .getByTestId("canvas-sync-sheet")
+        .screenshot({ path: shot(`sharing-row-${theme}`) });
     }
     const dialog = mine.getByTestId("open-shared-view");
-    for (const theme of ["Dark", "Light"] as const) {
-      if (theme === "Light") {
+    for (const theme of ["dark", "light"] as const) {
+      if (theme === "light") {
         await mine.keyboard.press("Escape");
         await expect(dialog).toHaveCount(0);
-        await setTheme(mine, theme);
+        await closeSharing(mine);
+        await setCanvasTheme(mine, theme);
       }
-      await showSharing(mine);
+      await showReceivedShares(mine);
       await expect(received).toBeVisible();
       await received.locator("[data-sharing-row-focus]").hover();
       await received.getByRole("button", { name: "Share actions" }).click();
       await mine.getByRole("menuitem", { name: "Open", exact: true }).click();
       await expect(dialog.getByTestId("open-share-choose-folder")).toContainText(workspaceName);
       await expect(dialog.getByTestId("open-share-start")).toHaveText("Open workspace");
-      await dialog.screenshot({ path: shot(`open-dialog-${theme.toLowerCase()}`) });
+      await dialog.screenshot({ path: shot(`open-dialog-${theme}`) });
     }
     await dialog.getByTestId("open-share-start").click();
     // The first pull counts the files it copies while it reads. It can finish
@@ -452,35 +470,43 @@ test("@two-client a member opens the workspace from Sharing and keeps a readable
       .then(() => dialog.screenshot({ path: shot("first-pull-light") }))
       .catch(() => undefined);
 
-    // --- Inside: like an owned workspace -----------------------------------
-    await expect(mine.getByTestId("status-workspace")).toHaveText(workspaceName, {
+    // --- Inside: the isolated shared view, at Comment ----------------------
+    await expect(mine.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
       timeout: 120_000,
     });
-    await expect(mine.getByTestId("shared-view-banner")).toHaveCount(0);
-    await revealExplorerPath(mine, "notes/plan.md");
-    await openHistoryView(mine);
-    await expect(
-      mine.locator('[data-testid="engine-moment-open"][data-moment-path="notes/plan.md"]').first(),
-    ).toBeVisible({ timeout: 60_000 });
-    await openSearchView(mine);
-    await mine.getByTestId("search-input").fill("lighthouse");
-    await expect(
-      mine.locator('[data-testid="search-result-group"][data-path="notes/plan.md"]'),
-    ).toBeVisible({ timeout: 30_000 });
-    await openChatsView(mine);
-    const group = mine.getByTestId("chats-channel").filter({ hasText: "Launch team" });
-    await expect(group).toBeVisible({ timeout: 60_000 });
-    await group.click();
-    await expect(mine.getByTestId("chats-thread").first()).toContainText(
-      "Kickoff: read the plan.",
-      { timeout: 60_000 },
-    );
-    for (const theme of ["Light", "Dark"] as const) {
-      await setTheme(mine, theme);
-      await mine.getByTestId("workspace-switcher").click();
-      await expect(mine.getByTestId("workspace-switcher-level")).toHaveText("You can comment");
-      await mine.screenshot({ path: shot(`opened-menu-${theme.toLowerCase()}`) });
-      await mine.keyboard.press("Escape");
+    await expect(mine.locator(".cv-shell")).toHaveCount(0);
+    await expectJoinedWorkspace(mine, workspaceName);
+    const band = mine.getByTestId("shared-view-banner");
+    await expect(band).toHaveAttribute("data-access", "comment");
+    await expect(band).toContainText("Comment");
+    await expect(band).not.toHaveAttribute("data-ended", "true");
+    await sharedFile(mine, "notes/plan.md").click();
+    await expect(mine.getByText("The lighthouse memo.")).toBeVisible({ timeout: 30_000 });
+    // At Comment the page opens to read.
+    await expect(mine.getByTestId("markdown-editor")).toHaveCount(0);
+
+    // Sam's agent reads the plan's History and the Group's first post in the
+    // joined copy, with Sam's session.
+    await waitForCliEndpoint(memberTemp.homeDir);
+    const samCli = { homeDir: memberTemp.homeDir, rootPath: await joinedRoot(memberTemp) };
+    // A refused call reads as nothing, so only a real answer can pass.
+    const cli = (args: string[]) =>
+      runDohcCli(samCli, args).then(
+        (run) => run.stdout,
+        () => "",
+      );
+    // A path lists only that file's own changes.
+    const planChanges = async () => {
+      const listed = await cli(["--json", "history", "list", "notes/plan.md"]);
+      return listed ? (JSON.parse(listed) as { count: number }).count : 0;
+    };
+    await expect.poll(planChanges, { timeout: 60_000 }).toBeGreaterThan(0);
+    await expect
+      .poll(() => cli(["chat", "threads", "Launch team"]), { timeout: 60_000 })
+      .toContain("Kickoff: read the plan.");
+    for (const theme of ["light", "dark"] as const) {
+      await sharedViewTheme(mine, theme);
+      await mine.screenshot({ path: shot(`opened-${theme}`) });
     }
 
     // --- The server stops and starts again: an outage ends nothing ---------
@@ -521,34 +547,36 @@ test("@two-client a member opens the workspace from Sharing and keeps a readable
     await expect
       .poll(refreshMembership, { timeout: 60_000, intervals: [1_000] })
       .toMatch(/^(updated|unchanged)$/);
-    await expect(mine.getByTestId("shared-view-banner")).toHaveCount(0);
-    await expect(mine.getByTestId("status-workspace")).toHaveText(workspaceName);
+    await expect(band).not.toHaveAttribute("data-ended", "true");
+    await expect(band).toHaveAttribute("data-access", "comment");
+    await expectJoinedWorkspace(mine, workspaceName);
 
     // --- The owner removes Sam ---------------------------------------------
-    const again = await openMembers(page);
-    const row = again.getByTestId("settings-members-row").filter({ hasText: MEMBER.email });
-    await row.getByTestId("settings-members-row-menu").click();
-    await page.getByRole("menuitem", { name: "Remove from workspace" }).click();
-    await page.getByTestId("settings-members-confirm").click();
-    await expect(again.getByTestId("settings-members-removed")).toContainText(MEMBER.email);
+    await runDohcCli(ownerTemp, ["members", "remove", MEMBER.email]);
+    await expect
+      .poll(
+        async () =>
+          (await relayJson(relay!.baseUrl, MEMBER.token, `/sync/${workspaceId}/members`)).status,
+      )
+      .not.toBe(200);
+    expect(
+      (await membersView(relay, OWNER.token, workspaceId)).people.find(
+        (person) => person.email === MEMBER.email,
+      )?.state,
+    ).toBe("removed");
 
     // The held pull hears it: the ended band, and the copy stays readable.
-    const band = mine.getByTestId("shared-view-banner");
-    await expect(band).toHaveText(
-      "Your membership ended. This copy stays on this computer, and your direct messages stay open. Ask the owner to invite you again to keep working in it.",
-      { timeout: 60_000 },
-    );
+    await expect(band).toContainText("Your membership ended. This copy stays on this computer.", {
+      timeout: 60_000,
+    });
     await expect(band).toHaveAttribute("data-ended", "true");
-    await revealExplorerPath(mine, "notes/plan.md");
-    await explorerRow(mine, "notes/plan.md").click();
+    // The Group's earlier messages stay in the copy too.
+    expect(await cli(["chat", "threads", "Launch team"])).toContain("Kickoff: read the plan.");
+    await sharedFile(mine, "notes/plan.md").click();
     await expect(mine.getByText("The lighthouse memo.")).toBeVisible({ timeout: 30_000 });
-    await openChatsView(mine);
-    await expect(
-      mine.getByTestId("chats-channel").filter({ hasText: "Launch team" }),
-    ).toBeVisible();
-    for (const theme of ["Light", "Dark"] as const) {
-      await setTheme(mine, theme);
-      await mine.screenshot({ path: shot(`ended-band-${theme.toLowerCase()}`) });
+    for (const theme of ["light", "dark"] as const) {
+      await sharedViewTheme(mine, theme);
+      await mine.screenshot({ path: shot(`ended-band-${theme}`) });
     }
 
     expect(member.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
@@ -583,16 +611,7 @@ async function openMembership(
   const app = await launchDesktopApp({ workspace: temp, env });
   await openWorkspaceFromFirstRun(app.page, temp);
   await app.page.emulateMedia({ reducedMotion: "reduce" });
-  await showSharing(app.page);
-  const received = app.page.getByTestId("sharing-received-row").filter({ hasText: workspaceName });
-  await expect(received.getByTestId("sharing-row-who")).toContainText("·", { timeout: 60_000 });
-  await received.locator("[data-sharing-row-focus]").hover();
-  await received.getByRole("button", { name: "Share actions" }).click();
-  await app.page.getByRole("menuitem", { name: "Open", exact: true }).click();
-  await app.page.getByTestId("open-shared-view").getByTestId("open-share-start").click();
-  await expect(app.page.getByTestId("status-workspace")).toHaveText(workspaceName, {
-    timeout: 120_000,
-  });
+  await openReceivedMembership(app.page, workspaceName);
   return app;
 }
 
@@ -1426,17 +1445,40 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
   let admin: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   let member: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   const shot = (name: string) => test.info().outputPath(`${name}.png`);
-  const openCollection = async (page: Page, name: string) => {
-    await openExplorerView(page);
-    const row = page.getByRole("treeitem", { name, exact: true });
-    await expect(row).toHaveAttribute("data-collection", "true");
-    await row.click();
-    return page.getByRole("region", { name, exact: true });
+  // A member opens a Collection from the shared view's file list.
+  const openShared = async (page: Page, path: string) => {
+    await sharedFile(page, path).click();
+    const region = page.locator('section[data-editor-group-id="shared"]');
+    await expect(
+      region.getByRole("button", { name: "Manage Collection", exact: true }),
+    ).toBeVisible({
+      timeout: 5_000,
+    });
+    return region;
+  };
+  // The owner opens a Collection from the home's files.
+  const openOwned = async (page: Page, path: string) => {
+    const modal = page.getByTestId("canvas-file-modal");
+    if (await modal.isVisible()) await page.keyboard.press("Escape");
+    await expect(modal).toBeHidden();
+    return openHomeFile(page, path);
+  };
+  // The owner opens a Collection as a list, whose menu is Manage list.
+  const listCommand = async (list: Locator, name: string) => {
+    const trigger = list.getByRole("button", { name: "Manage list", exact: true });
+    if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+    const command = list.getByRole("menuitem", { name, exact: true });
+    await expect(command).not.toHaveAttribute("aria-disabled", "true");
+    return command;
   };
   const themed = async (page: Page, name: string, ready: () => Promise<Locator>) => {
-    for (const theme of ["Light", "Dark"] as const) {
-      await setTheme(page, theme);
-      await (await ready()).screenshot({ path: shot(`${name}-${theme.toLowerCase()}`) });
+    // The theme switch sits under the file modal, so the modal closes first.
+    for (const theme of ["light", "dark"] as const) {
+      const modal = page.getByTestId("canvas-file-modal");
+      if (await modal.isVisible()) await page.keyboard.press("Escape");
+      await expect(modal).toBeHidden();
+      await setCanvasTheme(page, theme);
+      await (await ready()).screenshot({ path: shot(`${name}-${theme}`) });
     }
   };
   const setRole = async (memberId: string, role: "admin" | "member") => {
@@ -1478,18 +1520,19 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
     await openWorkspaceFromFirstRun(page, ownerTemp);
     await page.emulateMedia({ reducedMotion: "reduce" });
 
-    await page.keyboard.press("ControlOrMeta+k");
-    await page
-      .getByTestId("command-palette")
-      .getByRole("option", { name: "New Collection", exact: true })
-      .click();
-    const create = page.getByTestId("new-collection-dialog");
-    await create.getByLabel("Collection name").fill("Registrations");
-    await create.getByTestId("new-collection-create").click();
-    await expect(create).toBeHidden();
-    const registrations = page.getByRole("region", { name: "Registrations", exact: true });
-    await expect(registrations).toBeVisible({ timeout: 30_000 });
+    await createCanvas(page);
+    const registrations = await createCanvasList(page, "Registrations");
     await expect(registrations.getByTestId("collection-approved-by")).toHaveCount(0);
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async (workspaceId) => {
+            const listed = await window.dohcDesktop!.dataset({ workspaceId, action: "list" });
+            return listed.kind === "list" ? listed.datasets.map((entry) => entry.name) : [];
+          }, workspaceId),
+        { timeout: 60_000 },
+      )
+      .toEqual(["Registrations"]);
     const shared = await page.evaluate(async (workspaceId) => {
       const listed = await window.dohcDesktop!.dataset({ workspaceId, action: "list" });
       if (listed.kind !== "list") throw Error(`Expected a list: ${listed.kind}`);
@@ -1566,11 +1609,12 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
         { timeout: 120_000, intervals: [2_000] },
       )
       .not.toBe("missing");
-    const described = await dataset({ action: "describe", datasetPath: listed!.datasetPath });
+    const registrationsPath = listed!.datasetPath!;
+    const described = await dataset({ action: "describe", datasetPath: registrationsPath });
     if (described.kind !== "description") throw Error(`Expected a description: ${described.kind}`);
     const renamed = await dataset({
       action: "prepareSchemaChange",
-      datasetPath: listed!.datasetPath,
+      datasetPath: registrationsPath,
       revision: described.dataset.revision,
       revisionSha256: described.dataset.revisionSha256,
       change: { kind: "renameCollection", name: "Guests" },
@@ -1589,7 +1633,7 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
       datasets: [{ datasetId: listed!.datasetId, name: "Guests" }],
     });
     const fieldReview = async (from = "Name", to = "Guest") => {
-      const guests = await openCollection(kai, "Registrations");
+      const guests = await openShared(kai, registrationsPath);
       await (await collectionCommand(guests, "Fields and names")).click();
       const fields = kai.getByRole("dialog", { name: "Fields and names" });
       await fields.getByLabel("Change", { exact: true }).selectOption("renameField");
@@ -1603,14 +1647,22 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
       return { guests, review };
     };
     await expect(async () => {
-      await openCollection(kai, "Registrations");
+      await openShared(kai, registrationsPath);
     }).toPass({ timeout: 120_000, intervals: [2_000] });
-    await setTheme(kai, "Light");
+    await sharedViewTheme(kai, "light");
+    // A review writes its draft into the joined copy. Discard closes the
+    // review at once and puts the approved file back after, so the next
+    // change waits for it.
+    const kaiDescriptor = join(await joinedRoot(adminTemp), registrationsPath);
+    const approvedDescriptor = await readFile(kaiDescriptor, "utf8");
     let { guests, review } = await fieldReview();
     await review.screenshot({ path: shot("admin-field-review-light") });
     await review.getByRole("button", { name: "Discard review", exact: true }).click();
     await expect(review).toBeHidden({ timeout: 30_000 });
-    await setTheme(kai, "Dark");
+    await expect
+      .poll(() => readFile(kaiDescriptor, "utf8"), { timeout: 30_000 })
+      .toBe(approvedDescriptor);
+    await sharedViewTheme(kai, "dark");
     ({ guests, review } = await fieldReview());
     await review.screenshot({ path: shot("admin-field-review-dark") });
     await review.getByRole("button", { name: "Approve change", exact: true }).focus();
@@ -1621,31 +1673,33 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
     });
 
     // --- Kai creates a Collection, which the server approves as theirs -------
-    for (const theme of ["Light", "Dark"] as const) {
-      await setTheme(kai, theme);
-      await kai.keyboard.press("ControlOrMeta+k");
-      await kai
-        .getByTestId("command-palette")
-        .getByRole("option", { name: "New Collection", exact: true })
-        .click();
-      const dialog = kai.getByTestId("new-collection-dialog");
-      await dialog.getByLabel("Collection name").fill("Volunteers");
-      await dialog.screenshot({ path: shot(`admin-create-${theme.toLowerCase()}`) });
-      if (theme === "Light") {
-        await kai.keyboard.press("Escape");
-        await expect(dialog).toBeHidden();
-      }
-    }
-    await kai.getByTestId("new-collection-create").click();
-    await expect(kai.getByTestId("new-collection-dialog")).toBeHidden({ timeout: 60_000 });
+    // The shared view has no New Collection control. The admin makes it with
+    // the same create operation the dialog used, and the shared view shows it.
+    const volunteers = datasetDefinitionFromDrafts({
+      name: "Volunteers",
+      schemaPath: "Volunteers/schema.sql",
+      operationsPath: "Volunteers/operations.js",
+      fields: [{ name: "Name", type: "text", required: false, unique: false }],
+    });
+    expect(await dataset({ action: "create", definition: volunteers })).toMatchObject({
+      kind: "approved",
+      revision: { datasetId: volunteers.datasetId },
+    });
     await expect(async () => {
-      const volunteers = await openCollection(kai, "Volunteers");
-      await expect(volunteers.getByTestId("collection-approved-by")).toHaveText(
+      const region = await openShared(kai, "Volunteers/dataset.json");
+      await expect(region.getByTestId("collection-approved-by")).toHaveText(
         "Approved by e2e-members-kai · Admin",
         { timeout: 5_000 },
       );
     }).toPass({ timeout: 120_000, intervals: [2_000] });
-    await themed(kai, "admin-created", async () => openCollection(kai, "Volunteers"));
+    for (const theme of ["light", "dark"] as const) {
+      await sharedViewTheme(kai, theme);
+      await (
+        await openShared(kai, "Volunteers/dataset.json")
+      ).screenshot({
+        path: shot(`admin-created-${theme}`),
+      });
+    }
 
     // --- Kai stops being an Admin with a review open, and can't approve it ---
     ({ review } = await fieldReview("Guest", "Attendee"));
@@ -1659,7 +1713,7 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
       .first();
     await expect(notAdmin).toBeVisible({ timeout: 30_000 });
     await kai.screenshot({ path: shot("former-admin-approve-dark") });
-    await kai.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await sharedViewTheme(kai, "light");
     await kai.screenshot({ path: shot("former-admin-approve-light") });
     await expect(approve).toHaveCount(0, { timeout: 60_000 });
     await setRole(kaiId, "admin");
@@ -1671,19 +1725,19 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
     member = await openMembership(relay, memberTemp, MEMBER, workspaceName, syncEnv);
     const sam = member.page;
     await expect(async () => {
-      const region = await openCollection(sam, "Registrations");
+      const region = await openShared(sam, registrationsPath);
       await expect(region.getByRole("columnheader").filter({ hasText: "Guest" })).toBeVisible({
         timeout: 5_000,
       });
     }).toPass({ timeout: 120_000, intervals: [2_000] });
-    for (const theme of ["Light", "Dark"] as const) {
-      await setTheme(sam, theme);
-      const region = await openCollection(sam, "Registrations");
-      const manage = region.getByRole("button", { name: "Manage Collection", exact: true });
-      if (await manage.isVisible()) await manage.click();
+    for (const theme of ["light", "dark"] as const) {
+      await sharedViewTheme(sam, theme);
+      const region = await openShared(sam, registrationsPath);
+      await region.getByRole("button", { name: "Manage Collection", exact: true }).click();
+      await expect(region.getByRole("menu")).toBeVisible();
       await expect(region.getByRole("menuitem", { name: "Fields and names" })).toHaveCount(0);
       await expect(region.getByTestId("collection-approved-by")).toHaveCount(0);
-      await sam.screenshot({ path: shot(`member-collection-${theme.toLowerCase()}`) });
+      await sam.screenshot({ path: shot(`member-collection-${theme}`) });
       await sam.keyboard.press("Escape");
     }
     const samJoined = JSON.parse(
@@ -1698,7 +1752,7 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
       JSON.stringify({
         workspaceId: samJoined.workspaceId,
         action: "prepareSchemaChange",
-        datasetPath: listed!.datasetPath,
+        datasetPath: registrationsPath,
         revision: described.dataset.revision + 2,
         revisionSha256: "a".repeat(64),
         change: { kind: "renameCollection", name: "Mine" },
@@ -1711,15 +1765,15 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
 
     // --- The owner sees who approved the rules -------------------------------
     await expect(async () => {
-      const volunteers = await openCollection(page, "Volunteers");
-      await expect(volunteers.getByTestId("collection-approved-by")).toHaveText(
+      const opened = await openOwned(page, "Volunteers/dataset.json");
+      await expect(opened.getByTestId("collection-approved-by")).toHaveText(
         "Approved by e2e-members-kai · Admin",
         { timeout: 5_000 },
       );
     }).toPass({ timeout: 120_000, intervals: [2_000] });
-    let opened = page.getByRole("region", { name: "Registrations", exact: true });
+    let opened = page.getByTestId("canvas-file-modal");
     await expect(async () => {
-      opened = await openCollection(page, "Registrations");
+      opened = await openOwned(page, registrationsPath);
       await expect(opened.getByTestId("collection-approved-by")).toHaveText(
         /^Approved by .+ · Admin$/,
         { timeout: 5_000 },
@@ -1729,14 +1783,14 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
     const guest = () => opened.getByRole("columnheader").filter({ hasText: "Guest" });
     await expect(guest()).toBeVisible();
     await themed(page, "rules-approved-by-admin", async () => {
-      const region = await openCollection(page, "Registrations");
-      await expect(region.getByTestId("collection-approved-by")).toBeVisible();
-      return region;
+      opened = await openOwned(page, registrationsPath);
+      await expect(opened.getByTestId("collection-approved-by")).toBeVisible();
+      return opened;
     });
 
     // --- Kai is no longer an Admin; the owner confirms the rules -------------
     await setRole(kaiId, "member");
-    await (await collectionCommand(opened, "Refresh")).click();
+    await (await listCommand(opened, "Refresh")).click();
     await expect(opened.getByTestId("collection-confirm-approval")).toBeVisible({
       timeout: 30_000,
     });
@@ -1745,11 +1799,11 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
     );
     await expect(guest()).toBeVisible();
     await themed(page, "rules-confirm-approval", async () => {
-      const region = await openCollection(page, "Registrations");
-      await expect(region.getByTestId("collection-confirm-approval")).toBeVisible();
-      await expect(region.getByTestId("collection-approved-by")).toBeVisible();
-      await expect(region.getByRole("columnheader").filter({ hasText: "Guest" })).toBeVisible();
-      return region;
+      opened = await openOwned(page, registrationsPath);
+      await expect(opened.getByTestId("collection-confirm-approval")).toBeVisible();
+      await expect(opened.getByTestId("collection-approved-by")).toBeVisible();
+      await expect(guest()).toBeVisible();
+      return opened;
     });
     await expect(guest()).toBeVisible();
     await opened.getByRole("button", { name: "Confirm approval", exact: true }).focus();
