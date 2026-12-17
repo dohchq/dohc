@@ -134,6 +134,7 @@ import { LINK_SESSIONS_PER_GRANT_LIMIT } from "./linkSecurity";
 import { randomUUID } from "node:crypto";
 import { ticketRecord } from "./liveTicketInputs";
 import { initializeSyncRelaySchema } from "./storage/schema";
+import { removeDirectMessages } from "./storage/directMessageRemoval";
 import { LIVE_TICKET_REFUSED } from "./storage/liveDocumentAuthority";
 import type {
   HostControlSnapshot,
@@ -399,6 +400,12 @@ export function openSyncRelayStorage(
     owner = createOwner ? createOwner(db) : new RelayWriteOwner(db);
     if (createOwner) options.opened?.("continuity");
     owner.write(() => initializeSyncRelaySchema(db));
+    const startedAt = performance.now();
+    const erased = removeDirectMessages(db, (operation) => owner!.write(operation));
+    if (erased)
+      console.error(
+        `[sync-relay] removed stored Direct messages and overwrote ${erased.zeroedBytes} bytes of free pages in ${Math.round(performance.now() - startedAt)} ms`,
+      );
     watchLiveAuthorityWrites(db);
     options.opened?.("schema");
     const storage = new SqliteSyncRelayStorage(

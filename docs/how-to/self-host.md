@@ -890,22 +890,30 @@ The report names no account. Add `--top N` to list the account IDs of the N larg
 Keep those IDs in your own notes, not in issues or chat.
 The command refuses a stopped relay, because a read-only mount cannot create the database's write-ahead log index.
 
-### Direct messages left on an upgraded server
+### Stored Direct messages are deleted on upgrade
 
 dohc no longer has Direct messages between two accounts. Chats with people in a workspace are unaffected.
-A server that ran an earlier release keeps what its accounts sent each other; the upgrade deletes nothing, and no one can read it through dohc.
-The rows stay in the relay database (`relay.sqlite`), in these tables:
+The first time this release opens the relay database (`sync-relay.sqlite`), it permanently deletes every Direct message and attachment the server stored, with their conversations, blocks and queued alerts.
+This cannot be undone. Any relay command from this release that opens the database for writing runs the deletion, not only starting the server.
 
-- `sync_relay_direct_conversations`, `sync_relay_direct_people`, `sync_relay_direct_messages`
-- `sync_relay_direct_attachments`, which holds the attachment bytes themselves, and `sync_relay_direct_message_attachment_receipts`
-- `sync_relay_direct_blocks`, `sync_relay_direct_revisions`, `sync_relay_direct_usage`, `sync_relay_direct_attachment_usage`, `sync_relay_direct_upload_events`
-- `sync_relay_direct_push_deliveries`, alerts that were queued and are never sent
+- To keep a copy, take a backup before you upgrade, as [Upgrade the server](#upgrade-the-server) describes. Backups and snapshots taken earlier still hold the messages until you delete them or they expire.
+- Upgrade only after a phone release without Direct messages is out. Older phones keep working, but their Direct message screens show errors.
 
-`sync_relay_migrations` keeps the rows `direct-messages-v1`, `direct-messages-v2`, and `push-direct-deliveries-v1`.
-Attachments that were uploaded but never sent stay too, until their account is deleted.
-Deleting an account still removes its own rows there, and every conversation nobody holds any more.
-A server first set up with this release has none of these tables.
-`recovery.mjs usage` no longer reports these bytes; they still count in the database's size.
+The upgrade drops the `sync_relay_direct_*` tables, then overwrites every free page in the database with zeros, so the messages and attachment bytes leave the file, including copies freed before the upgrade.
+Then it frees those pages again with SQLite's `secure_delete`, which zeroes the parts the first pass could not reach.
+It writes at most 64 MiB at a time and finishes before the relay starts listening, so that first start takes longer: about as long as writing the free space four times.
+In tests on a desktop disk, a database holding 2 GiB of attachments and 1 GiB of workspace files took between 39 and 115 seconds.
+If the start fails with `another connection is reading the relay database`, close the process that has the database open and start the relay again.
+If the relay stops partway, the next start finishes the overwrite.
+The overwrite clears the database file. It cannot reach copies the disk or file system kept underneath, such as volume snapshots.
+
+The database file keeps its size. SQLite reuses the free pages before it grows the file, and `recovery.mjs usage` reports them as free.
+A server first set up with this release never has these tables.
+
+Every server keeps the `sync_relay_migrations` rows `direct-messages-v1`, `direct-messages-v2` and `push-direct-deliveries-v1`, and adds `direct-messages-removed-v1`.
+A release from before Direct messages were removed then refuses to start with `direct message schema is missing or damaged`.
+Nothing is damaged: the database is newer than that release. Run this release or later.
+A backup from before the upgrade is a copy to recover files from, not a way back to the older release.
 
 ## Delete a server account
 
