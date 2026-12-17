@@ -58,23 +58,6 @@ fn decided(f: &Fixture, key: &ProtectionKey<'_>, tails: &ReleasedTails) -> Prote
     }
 }
 
-fn pending(f: &Fixture, tails: &ReleasedTails) -> PendingValidation {
-    let key = ProtectionKey {
-        doc: &f.key,
-        lineage_claim_id: &f.binding.lineage_claim_id,
-        incoming: &incoming(),
-    };
-    let tails = tails.bound_to(&f.store);
-    match f
-        .store
-        .read_with(|conn| protection(conn, &key, &tails))
-        .unwrap()
-    {
-        Protection::Pending(pending) => *pending,
-        _ => panic!("nothing kept answers the decision"),
-    }
-}
-
 fn listed(binding: ReleasedLineageBinding) -> Vec<ProtectedTail> {
     match std::sync::Arc::unwrap_or_clone(binding.tails) {
         ProtectedTails::Listed(tails) => tails,
@@ -573,14 +556,6 @@ fn kept_tails_belong_to_one_open_store_and_one_recorded_generation() {
         "never activated"
     );
     assert_eq!((tails.validation_requests(), tails.validations()), (0, 0));
-}
-
-fn completed(validation: Validation) -> Result<(), ValidationError> {
-    let (sent, received) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sent.send(validation.wait()));
-    received
-        .recv_timeout(std::time::Duration::from_secs(60))
-        .expect("the validation completed")
 }
 
 /// What a protected remote apply adds over half a mebibyte of Markdown:
