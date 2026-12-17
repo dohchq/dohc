@@ -1,5 +1,4 @@
-import { desktopPins } from "../src/testPins";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { mkdir, rename } from "node:fs/promises";
@@ -17,18 +16,23 @@ import {
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  createCanvas,
+  createCanvasList,
   createTempWorkspace,
+  manageList,
   openWorkspaceFromFirstRun,
+  placeCanvasApp,
+  placeCanvasFile,
+  widgetMenu,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   writeWorkspaceFiles,
   openExplorerView,
   explorerAppRow,
-  revealExplorerPath,
 } from "./helpers/workspace";
 
-test("@apps New app keeps the list on cancel, then saves a local form response in that list", async () => {
+test("@apps Create form makes no app on cancel, then saves a local form response in its list", async () => {
   test.setTimeout(150_000);
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -36,31 +40,24 @@ test("@apps New app keeps the list on cancel, then saves a local form response i
     desktop = await launchDesktopApp({ workspace });
     const { page, app } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
-    const choose = page.getByRole("dialog", { name: "New app", exact: true });
-    const newApp = async () => {
-      await page.keyboard.press("ControlOrMeta+k");
-      await page
-        .getByTestId("command-palette")
-        .getByRole("option", { name: "New app", exact: true })
-        .click();
-    };
-    await newApp();
-    await choose.getByRole("button", { name: /^New list and form/ }).click();
-    const list = page.getByTestId("new-collection-dialog");
-    await list.getByLabel("Collection name").fill("Choir");
-    await list.getByRole("button", { name: "Create list and continue" }).click();
+    await createCanvas(page);
+    const choir = await createCanvasList(page, "Choir");
+    const apps = page.locator('article[data-cv-kind="app"]');
     const form = page.getByTestId("create-dataset-form-dialog");
+    await manageList(choir, "Create form");
     await form.getByRole("button", { name: "Cancel" }).click();
-    const choir = page.getByRole("region", { name: "Choir", exact: true });
+    await expect(form).toBeHidden();
     await expect(choir).toBeVisible();
-    await newApp();
-    await choose.getByRole("button", { name: "Choir", exact: true }).click();
+    await expect(apps).toHaveCount(0);
+    await manageList(choir, "Create form");
     await form.getByRole("button", { name: "Create form", exact: true }).click();
-    const review = page.getByTestId("app-publication-dialog");
-    await expect(review.getByTestId("app-access")).toContainText("Adds records");
+    // The form app opens beside its list and says what it may do before it runs.
+    await expect(apps).toHaveCount(1);
+    const widget = apps.first();
+    await expect(widget.getByTestId("app-access")).toContainText("add records to Choir");
     await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
-    await review.getByTestId("app-publication-approve").click();
-    const view = page.getByTestId("app-view-webview");
+    await widget.getByRole("button", { name: "Allow and open", exact: true }).click();
+    const view = widget.getByTestId("app-view-webview");
     await expect(view).toBeVisible();
     const inForm = (script: string) =>
       app.evaluate(({ webContents }, code) => {
@@ -87,43 +84,39 @@ test("@apps New app keeps the list on cancel, then saves a local form response i
     await inForm(
       "document.activeElement.value = 'River'; document.activeElement.setSelectionRange(2, 2)",
     );
-    const expand = page.getByRole("button", { name: "Expand widget", exact: true });
-    const back = page.getByRole("button", { name: "Back to canvas", exact: true });
-    await expand.first().click();
+    // Expanding the form and restoring it keeps the same page, with the half-typed answer and caret.
+    const grip = (widget: Locator) => widget.locator(".cv-grip");
+    await grip(widget).dblclick();
+    await expect(widget).toHaveAttribute("data-cv-expanded", "");
     await expect(choir).toBeHidden();
     await expect(view).toBeVisible();
     await expect.poll(() => inForm("document.activeElement?.tagName")).toBe("INPUT");
-    await back.click();
+    await widget.getByRole("button", { name: "Restore", exact: true }).click();
+    await expect(widget).not.toHaveAttribute("data-cv-expanded");
     await expect.poll(() => inForm("document.activeElement?.tagName")).toBe("INPUT");
     expect(await inForm("document.activeElement.selectionStart")).toBe(2);
-    await expand.last().click();
+    // Expanding the list hides the form; moving the form with the keyboard keeps its page.
+    await grip(choir).dblclick();
+    await expect(choir).toHaveAttribute("data-cv-expanded", "");
     await expect(view).toBeHidden();
-    await expect(choir).toBeVisible();
-    await back.click();
-    await page.getByRole("button", { name: "Move widget left" }).click();
+    await choir.getByRole("button", { name: "Restore", exact: true }).click();
+    await expect(view).toBeVisible();
+    const before = await widget.evaluate((element) => element.style.transform);
+    await grip(widget).focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(() => widget.evaluate((element) => element.style.transform)).not.toBe(before);
     await expect(view).toBeVisible();
     expect(await guestId()).toBe(id);
-    await page.getByRole("button", { name: "Close Choir form", exact: true }).click();
-    await expect(view).toBeHidden();
-    await page.getByRole("button", { name: "Restore widget" }).click();
-    await expect(view).toBeVisible();
-    expect(await guestId()).toBe(id);
-    await app.evaluate(({ webContents }, guestId) => {
-      const guest = webContents.fromId(guestId)!;
-      guest.focus();
-      guest.sendInputEvent({ type: "keyDown", keyCode: "F6" });
-      guest.sendInputEvent({ type: "keyUp", keyCode: "F6" });
-    }, id);
-    await expect(page.getByTestId("site-preview-header").locator("button:focus")).toHaveCount(1);
     expect(await inForm("document.querySelector('input').value")).toBe("River");
     await inForm("document.querySelector('form').requestSubmit()");
     await expect
       .poll(() => inForm("document.querySelector('[role=status]')?.textContent"))
       .toBe("Response received.");
+    // The form covers part of its list, so the person expands the list to edit the new record.
+    await grip(choir).dblclick();
+    await expect(choir).toHaveAttribute("data-cv-expanded", "");
     const cell = await fieldCells(choir, "Name");
     await expect(cell).toHaveText(["River"]);
-    await page.getByRole("button", { name: "View records", exact: true }).click();
-    await expect(choir).toHaveCount(1);
     await editCell(choir, cell, "River Park");
     await expect(cell).toHaveText(["River Park"]);
     await choir.getByRole("button", { name: "Undo last edit" }).click();
@@ -196,6 +189,7 @@ test("@apps opens a static workspace app in the sandboxed preview", async () => 
 });
 
 test("@apps keeps preview frames from loading workspace files", async () => {
+  test.setTimeout(120_000);
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
@@ -210,35 +204,20 @@ test("@apps keeps preview frames from loading workspace files", async () => {
       },
       { path: "secret.js", contents: 'self.secret = "workspace secret";' },
       {
-        path: "demo/index.html",
-        contents: "<!doctype html><title>Launch app</title><main>Preview ready</main>",
+        path: "notes/preview.html",
+        contents: "<!doctype html><title>Preview</title><main>Preview ready</main>",
       },
       {
-        path: "demo/probe.html",
-        contents: `<!doctype html><script>
-          const url = decodeURIComponent(location.hash.slice(1));
-          const image = new Promise((resolve) => {
-            const img = new Image();
-            img.onload = () => resolve("loaded");
-            img.onerror = () => resolve("blocked");
-            img.src = url;
-          });
-          const read = fetch(url).then((response) => response.text()).then(() => "read", () => "blocked");
-          Promise.all([image, read]).then(([image, read]) => parent.postMessage({ image, read }, "*"));
-        </script>`,
+        path: "probe/app.publish.json",
+        contents: JSON.stringify({ entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} }),
       },
+      { path: "probe/main.ts", contents: 'document.body.innerHTML = "<h1>Probe</h1>";\n' },
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
-    const page = desktop.page;
+    const { page, app: electronApp } = desktop;
     const workspace = await openWorkspaceFromFirstRun(page, temp);
     const secretUrl = `dohc-file://${workspace.workspaceId}/secret.png`;
     const scriptUrl = `dohc-file://${workspace.workspaceId}/secret.js`;
-
-    await openExplorerView(page);
-    await explorerAppRow(page, "demo").click();
-    await expect(
-      page.frameLocator('[data-testid="site-preview-frame"]').locator("main"),
-    ).toHaveText("Preview ready", { timeout: 20_000 });
 
     const loadImage = (url: string) =>
       new Promise<string>((resolve) => {
@@ -247,124 +226,216 @@ test("@apps keeps preview frames from loading workspace files", async () => {
         img.onerror = () => resolve("blocked");
         img.src = url;
       });
+    // A sandboxed frame inside the desktop window shares its session and policy, so only the
+    // check on who asks keeps workspace files from it. It runs before the window's own load,
+    // which would otherwise leave it a cached copy of the image.
+    await page.evaluate(() => {
+      const frame = document.createElement("iframe");
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.dataset.testid = "inner-probe";
+      frame.srcdoc = "<!doctype html><title>Inner</title>";
+      document.body.append(frame);
+    });
+    const inner = await (await page.getByTestId("inner-probe").elementHandle())!.contentFrame();
+    await expect.poll(() => inner!.evaluate(() => document.title)).toBe("Inner");
+    expect(await inner!.evaluate(loadImage, secretUrl)).toBe("blocked");
+    await page.getByTestId("inner-probe").evaluate((frame) => frame.remove());
     expect(await page.evaluate(loadImage, secretUrl)).toBe("loaded");
 
-    const preview = await page.getByTestId("site-preview-frame").elementHandle();
-    const fromPreview = await (await preview!.contentFrame())!.evaluate(
-      async ({ url, script }) => {
-        const own = await new Promise((resolve) => {
-          const img = new Image();
-          img.onload = () => resolve("loaded");
-          img.onerror = () => resolve("blocked");
-          img.src = url;
-        });
-        const nested = await new Promise((resolve) => {
-          const frame = document.createElement("iframe");
-          frame.setAttribute("sandbox", "allow-scripts");
-          addEventListener("message", (event) => {
-            if (event.source === frame.contentWindow) resolve(event.data);
+    // The same probe runs in an HTML file's preview and in an approved app: neither its own
+    // page, a sandboxed frame inside it, nor a worker it starts can load a workspace file.
+    type Probe = { url: string; script: string; frames: boolean };
+    const probe = async ({ url, script, frames }: Probe) => {
+      const own = await new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve("loaded");
+        img.onerror = () => resolve("blocked");
+        img.src = url;
+      });
+      const read = await fetch(url).then(
+        (response) => response.text().then(() => "read"),
+        () => "blocked",
+      );
+      // An app's policy runs only the scripts it lists, so a frame it makes has no script to probe with.
+      const nested = !frames
+        ? "not probed"
+        : await new Promise((resolve) => {
+            const frame = document.createElement("iframe");
+            frame.setAttribute("sandbox", "allow-scripts");
+            addEventListener("message", (event) => {
+              if (event.source === frame.contentWindow) resolve(event.data);
+            });
+            frame.srcdoc = `<!doctype html><script>
+          const url = ${JSON.stringify(url)};
+          const image = new Promise((resolve) => {
+            const img = new Image();
+            img.onload = () => resolve("loaded");
+            img.onerror = () => resolve("blocked");
+            img.src = url;
           });
-          frame.src = `probe.html#${encodeURIComponent(url)}`;
-          document.body.append(frame);
-        });
-        const worker = await new Promise((resolve) => {
-          const source = `try { importScripts(${JSON.stringify(script)}); postMessage(self.secret ?? "none"); } catch { postMessage("blocked"); }`;
-          const running = new Worker(
-            URL.createObjectURL(new Blob([source], { type: "text/javascript" })),
-          );
-          running.onmessage = (event) => resolve(event.data);
-        });
-        return { own, nested, worker };
-      },
-      { url: secretUrl, script: scriptUrl },
+          const read = fetch(url).then((response) => response.text()).then(() => "read", () => "blocked");
+          Promise.all([image, read]).then(([image, read]) => parent.postMessage({ image, read }, "*"));
+        </script>`;
+            document.body.append(frame);
+          });
+      const worker = await new Promise((resolve) => {
+        const source = `try { importScripts(${JSON.stringify(script)}); postMessage(self.secret ?? "none"); } catch { postMessage("blocked"); }`;
+        const running = new Worker(
+          URL.createObjectURL(new Blob([source], { type: "text/javascript" })),
+        );
+        running.onmessage = (event) => resolve(event.data);
+        // A page whose policy forbids workers gets an error event instead of a running worker.
+        running.onerror = () => resolve("not started");
+      });
+      return { own, read, nested, worker };
+    };
+
+    await createCanvas(page);
+    const file = await placeCanvasFile(page, "notes/preview.html");
+    const preview = file.getByTestId("visual-frame");
+    await expect(file.frameLocator('[data-testid="visual-frame"]').locator("main")).toHaveText(
+      "Preview ready",
+      { timeout: 20_000 },
     );
-    expect(fromPreview).toEqual({
+    const frame = await (await preview.elementHandle())!.contentFrame();
+    // Neither an HTML file's preview nor an app may start workers at all.
+    expect(
+      await frame!.evaluate(probe, { url: secretUrl, script: scriptUrl, frames: true }),
+    ).toEqual({
       own: "blocked",
+      read: "blocked",
       nested: { image: "blocked", read: "blocked" },
-      worker: "blocked",
+      worker: "not started",
     });
+
+    const widget = await placeCanvasApp(page, "probe");
+    await widget.getByRole("button", { name: "Open app", exact: true }).click();
+    const view = widget.getByTestId("app-view-webview");
+    await expect(view).toBeVisible();
+    const guestId = await view.evaluate((element) =>
+      (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
+    );
+    const inApp = (code: string) =>
+      electronApp.evaluate(
+        async ({ webContents }, { id, code }) => {
+          const frame = webContents
+            .fromId(id)
+            ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc");
+          return frame ? frame.executeJavaScript(code, true) : null;
+        },
+        { id: guestId, code },
+      );
+    await expect
+      .poll(() => inApp("document.querySelector('h1')?.textContent ?? null"))
+      .toBe("Probe");
+    expect(
+      await inApp(
+        `(${probe.toString()})(${JSON.stringify({ url: secretUrl, script: scriptUrl, frames: false })})`,
+      ),
+    ).toEqual({ own: "blocked", read: "blocked", nested: "not probed", worker: "not started" });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
 
-test("@apps pins an app from its sidebar row and opens it from the keyboard", async () => {
+test("@apps places an app from the Library and opens it from the keyboard", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
   try {
     await writeWorkspaceFiles(temp, [
       {
-        path: "demo/index.html",
-        contents: "<!doctype html><title>Launch app</title><main>From the Explorer</main>",
+        path: "demo/app.publish.json",
+        contents: JSON.stringify({ entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} }),
+      },
+      {
+        path: "demo/main.ts",
+        contents: 'document.body.innerHTML = "<h1>From the Library</h1>";\n',
       },
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
-    const page = desktop.page;
+    const { page, app: electronApp } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
+    await createCanvas(page);
 
-    await openExplorerView(page);
-    const row = explorerAppRow(page, "demo");
-    await expect(row).toBeVisible({ timeout: 20_000 });
-    await row.click({ button: "right" });
-    await page.getByTestId("explorer-menu-item-pin").click();
-    const pinned = page
-      .getByTestId("sidebar-apps")
-      .locator('[data-testid="sidebar-app-row"][data-pinned="true"]');
-    await expect(pinned).toHaveCount(1);
-    await expect(pinned).toHaveAttribute("data-app-root", "demo");
-
-    await row.focus();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Add to canvas" });
+    const search = picker.getByRole("textbox", { name: "Search library", exact: true });
+    await expect(search).toBeFocused();
+    await page.keyboard.type("demo");
+    const entry = picker.getByRole("button", { name: /^Add .+, app, demo$/ });
+    await expect(entry).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(entry).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(
-      page.frameLocator('[data-testid="site-preview-frame"]').locator("main"),
-    ).toHaveText("From the Explorer", { timeout: 20_000 });
-    await expect(pinned).toHaveAttribute("aria-current", "page");
+    await expect(picker).toBeHidden();
+    const widget = page.locator('article[data-cv-kind="app"]');
+    await expect(widget).toHaveCount(1);
+    const open = widget.getByRole("button", { name: "Open app", exact: true });
+    await open.focus();
+    await page.keyboard.press("Enter");
+    const view = widget.getByTestId("app-view-webview");
+    await expect(view).toBeVisible();
+    const guestId = await view.evaluate((element) =>
+      (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
+    );
+    await expect
+      .poll(() =>
+        electronApp.evaluate(async ({ webContents }, id) => {
+          const frame = webContents
+            .fromId(id)
+            ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc");
+          return frame
+            ? frame.executeJavaScript("document.querySelector('h1')?.textContent ?? null", true)
+            : null;
+        }, guestId),
+      )
+      .toBe("From the Library");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
 
-// A click in the preview never reaches the page, so Preview options closes
+// A click in a preview never reaches the page, so a widget's menu closes
 // when the preview takes focus.
-test("@apps closes Preview options when a click lands in the preview", async () => {
+test("@apps closes a widget's menu when a click lands in its preview", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
   try {
     await writeWorkspaceFiles(temp, [
       {
-        path: "demo/index.html",
+        path: "notes/preview.html",
         contents:
-          "<!doctype html><title>Launch app</title><main><button>Inside the app</button></main>",
+          "<!doctype html><title>Preview</title><main><button>Inside the preview</button></main>",
       },
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
+    await createCanvas(page);
+    const file = await placeCanvasFile(page, "notes/preview.html");
+    const inside = file
+      .frameLocator('[data-testid="visual-frame"]')
+      .getByRole("button", { name: "Inside the preview" });
+    await expect(inside).toBeVisible({ timeout: 20_000 });
 
-    await openExplorerView(page);
-    await explorerAppRow(page, "demo").click();
-    const frame = page.frameLocator('[data-testid="site-preview-frame"]');
-    await expect(frame.getByRole("button", { name: "Inside the app" })).toBeVisible({
-      timeout: 20_000,
-    });
-
-    // The titlebar stops being a drag region while the menu is open, so a
+    // The top bar stops being a drag region while the menu is open, so a
     // press on it reaches the page too. The menu can paint before the effect
     // that marks it open runs, so the region is polled.
-    const titlebarRegion = () =>
+    const topBarRegion = () =>
       page
-        .getByTestId(desktopPins.titlebar)
+        .locator(".cv-top")
+        .filter({ visible: true })
         .evaluate((element) => getComputedStyle(element).getPropertyValue("-webkit-app-region"));
-    expect(await titlebarRegion()).toBe("drag");
-    await page.getByTestId("site-preview-options").click();
-    const staticMode = page.getByTestId("site-preview-static");
-    await expect(staticMode).toBeVisible();
-    await expect.poll(titlebarRegion).toBe("no-drag");
-    await frame.getByRole("button", { name: "Inside the app" }).click();
-    await expect(staticMode).toBeHidden();
-    await expect.poll(titlebarRegion).toBe("drag");
+    expect(await topBarRegion()).toBe("drag");
+    await file.getByRole("button", { name: "Widget settings", exact: true }).click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await expect.poll(topBarRegion).toBe("no-drag");
+    await inside.click();
+    await expect(menu).toBeHidden();
+    await expect.poll(topBarRegion).toBe("drag");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -428,15 +499,11 @@ test("@apps finds an app declared only by app.publish.json and publishes it agai
     desktop = await launchDesktopApp({ workspace });
     const { page, app: electronApp } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
-    await openExplorerView(page);
 
     const publishAndOpen = async (root: string) => {
-      await revealExplorerPath(page, root);
-      await explorerAppRow(page, root).click();
-      await page
-        .getByTestId("site-preview-page")
-        .getByRole("button", { name: "App access", exact: true })
-        .click();
+      await createCanvas(page);
+      const widget = await placeCanvasApp(page, root);
+      await widget.getByTestId("app-view-review").click();
       const publication = page.getByTestId("app-publication-dialog");
       const approve = publication.getByTestId("app-publication-approve");
       await expect(approve).toHaveText("Approve and open");
@@ -444,8 +511,7 @@ test("@apps finds an app declared only by app.publish.json and publishes it agai
       await expect(publication.getByTestId("app-access")).toContainText("No workspace data");
       await approve.click();
       await expect(publication).toBeHidden();
-      // The moved app's old tab stays open, mounted and hidden, so only the visible tab's parts count.
-      const view = page.getByTestId("app-view-webview").filter({ visible: true });
+      const view = widget.getByTestId("app-view-webview");
       await expect(view).toBeVisible();
       const guestId = await view.evaluate((element) =>
         (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
@@ -462,8 +528,7 @@ test("@apps finds an app declared only by app.publish.json and publishes it agai
           }, guestId),
         )
         .toBe("Trip poll");
-      const review = page.getByTestId("app-view-review").filter({ visible: true });
-      await review.click();
+      await widgetMenu(widget, "Publish app");
       const linkRow = publication.getByTestId("app-publish-link");
       await linkRow.getByRole("button", { name: "Create link", exact: true }).click();
       await expect(
@@ -497,7 +562,14 @@ test("@apps finds an app declared only by app.publish.json and publishes it agai
       path.join(workspace.rootPath, "poll"),
       path.join(workspace.rootPath, "trip", "poll"),
     );
-    await expect(explorerAppRow(page, "poll")).toHaveCount(0);
+    // The Library offers the app at its new folder and no longer at the old one.
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Add to canvas" });
+    await picker.getByRole("textbox", { name: "Search library", exact: true }).fill("poll");
+    await expect(picker.getByRole("button", { name: /, app, trip\/poll$/ })).toHaveCount(1);
+    await expect(picker.getByRole("button", { name: /, app, poll$/ })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeHidden();
     await publishAndOpen("trip/poll");
     expect(shared.failures).toEqual([]);
   } finally {
@@ -580,20 +652,16 @@ test("@apps keeps an approved app off this computer and local networks, and lets
     });
     const { page, app: electronApp } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
-    await openExplorerView(page);
-    await revealExplorerPath(page, "probe");
-    await explorerAppRow(page, "probe").click();
-    await page
-      .getByTestId("site-preview-page")
-      .getByRole("button", { name: "App access", exact: true })
-      .click();
+    await createCanvas(page);
+    const widget = await placeCanvasApp(page, "probe");
+    await widget.getByTestId("app-view-review").click();
     const publication = page.getByTestId("app-publication-dialog");
     const approve = publication.getByTestId("app-publication-approve");
     await expect(approve).toHaveText("Approve and open");
     await expect(approve).toBeEnabled();
     await approve.click();
     await expect(publication).toBeHidden();
-    const view = page.getByTestId("app-view-webview").filter({ visible: true });
+    const view = widget.getByTestId("app-view-webview");
     await expect(view).toBeVisible();
     const guestId = await view.evaluate((element) =>
       (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),

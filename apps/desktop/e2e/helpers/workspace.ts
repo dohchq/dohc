@@ -813,6 +813,12 @@ export function placeCanvasTable(page: Page, name: string, list = name): Promise
   );
 }
 
+/** Places a workspace file from the Library on the current canvas and returns its widget. */
+export function placeCanvasFile(page: Page, path: string): Promise<Locator> {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return placeFromLibrary(page, path, new RegExp(`^Add (${escapeRegExp(name)}), file, `));
+}
+
 /** Picks an item from a list widget's Manage list menu. */
 export async function manageList(list: Locator, item: string): Promise<void> {
   await list.getByRole("button", { name: "Manage list", exact: true }).click();
