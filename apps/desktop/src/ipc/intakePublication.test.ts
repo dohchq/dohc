@@ -13,6 +13,7 @@ import { createIntakePublication, drainLocalIntakesBeforeSync } from "./intakePu
 import type { RegistryEntry } from "../workspaces/registryStore";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
+import { generateFieldMigration } from "../workspaces/datasetFieldMigration";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { createLocalDatasetHost, type LocalDatasetHost } from "../workspaces/localDatasetHost";
 import { sendCollectionsUp } from "../workspaces/collectionMove";
@@ -178,6 +179,7 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
     return text ? JSON.parse(text) : null;
   };
   let injectBeforeFirstPrepareMigration: (() => Promise<void>) | null = null;
+  let injectBeforeNextBackendActivate: (() => Promise<void>) | null = null;
   let dropNextBackendActivateResponse = false;
   let prepareMigrationCalls = 0;
   const relayJson = async (
@@ -197,6 +199,15 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
         injectBeforeFirstPrepareMigration = null;
         await hook();
       }
+    }
+    if (
+      injectBeforeNextBackendActivate &&
+      (init?.method ?? (init?.body === undefined ? "GET" : "POST")) === "POST" &&
+      path.endsWith("/backend/activate")
+    ) {
+      const hook = injectBeforeNextBackendActivate;
+      injectBeforeNextBackendActivate = null;
+      await hook();
     }
     const req = new Request(`https://relay.test${path}`, {
       method: init?.method ?? (init?.body === undefined ? "GET" : "POST"),
@@ -338,7 +349,7 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
     descriptorPath: "orders/dataset.json",
     adapter: sourceCaptureAdapter(sources, { workspaceId }),
   });
-  const approvedDataset = await localHost.approve({
+  let approvedDataset = await localHost.approve({
     preparationId: preparedDataset.preparationId,
     revisionSha256: preparedDataset.revision.revisionSha256,
   });
@@ -576,6 +587,62 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
   ).link!;
   expect(linkBack.publicationId).toBe(originalLinkPubId);
 
+  // 5b. Concurrent local migration adding a default on Date while activation is in flight:
+  // mergedDelivery must rebuild against the latest local revision so hasDefault=true is preserved
+  // and an explicit null submission is NOT overwritten by the new default!
+  writeForm([NAME, QTY, SIZE, DATE], "v5-concurrent-default");
+  const rev5 = await publishIntake({ workspaceId, action: "review", appRoot }, operation(), 1);
+  injectBeforeNextBackendActivate = async () => {
+    const prevArt = localHost.approvedArtifacts(DATASET);
+    const nextDef = structuredClone(prevArt.revision.definition);
+    const dateField = nextDef.tables[0]!.fields.find(
+      (f) => f.type !== "button" && f.fieldId === DATE,
+    )!;
+    if (dateField.type === "button") throw new Error("Expected column field.");
+    Object.assign(dateField, { default: "2026-01-01" });
+    const nextGen = generateDatasetSources(nextDef);
+    const { migrationSql } = generateFieldMigration({
+      previous: prevArt.revision.definition,
+      next: nextDef,
+      schemaSql: prevArt.schemaSql,
+      tableId: TABLE,
+      field: dateField,
+      numberMarks: { group: ",", decimal: "." },
+    });
+    const migSources = new Map(Object.entries(nextGen.files));
+    migSources.set("orders/migration.sql", migrationSql);
+    const migPrep = await localHost.prepareMigration({
+      datasetId: DATASET,
+      descriptorPath: "orders/dataset.json",
+      migrationPath: "orders/migration.sql",
+      adapter: sourceCaptureAdapter(migSources, { workspaceId }),
+    });
+    approvedDataset = (
+      await localHost.approveMigration({
+        preparationId: migPrep.preparationId,
+        revisionSha256: migPrep.revision.revisionSha256,
+        approvalDigest: migPrep.approvalDigest,
+      })
+    ).revision;
+  };
+  await publishIntake(
+    { workspaceId, action: "publish", digest: rev5.review!.digest },
+    operation(),
+    1,
+  );
+  const savedAfterConcurrentMig = localHost.intakes.list()[0]!;
+  expect(savedAfterConcurrentMig.local.revision).toBe(2);
+  expect(savedAfterConcurrentMig.fields.find((f) => f.fieldId === DATE)!.hasDefault).toBe(true);
+  await submitViaOriginalUrl("sub-null-date-after-concurrent-default", {
+    [NAME]: "Mary",
+    [QTY]: 2,
+    [DATE]: null,
+  });
+  await publishIntake({ workspaceId, action: "receive" }, operation(), 1);
+  expect(await localRows()).toEqual(
+    expect.arrayContaining([expect.objectContaining({ [NAME]: "Mary", [QTY]: 2, [DATE]: null })]),
+  );
+
   // 6. Enable sync while form is still published!
   // Mismatched account is refused cleanly.
   await expect(
@@ -607,7 +674,7 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
       hostForWorkspace: async () => localHost,
     },
   });
-  expect(await localRows()).toHaveLength(5);
+  expect(await localRows()).toHaveLength(6);
 
   await relayJson(ownerCreds, "/sync/workspaces", { body: JSON.stringify({ workspaceId }) });
   const unsent = await sendCollectionsUp({
@@ -677,11 +744,12 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
       })
     ).result as { rows: Array<{ values: Record<string, unknown> }> }
   ).rows.map((r) => r.values);
-  expect(remoteRows).toHaveLength(7);
+  expect(remoteRows).toHaveLength(8);
   expect(remoteRows).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ [NAME]: "Ada", [QTY]: null, [SIZE]: null }),
       expect.objectContaining({ [NAME]: "Hedy", [QTY]: 5, [SIZE]: "M" }),
+      expect.objectContaining({ [NAME]: "Mary", [QTY]: 2, [DATE]: null }),
       expect.objectContaining({ [NAME]: "Margaret", [QTY]: 1 }),
       expect.objectContaining({ [NAME]: "Dorothy", [QTY]: 2, [SIZE]: "L" }),
       expect.objectContaining({ [NAME]: "Katherine", [QTY]: 7, [SIZE]: "S" }),

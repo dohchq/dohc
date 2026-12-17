@@ -347,19 +347,21 @@ function onRelay(
       const latestRecord = () =>
         host.intakes.list().find((entry) => entry.deploymentId === deploymentId) ?? record;
       const mergedDelivery = (baseRecord: IntakeRecord): IntakeRecord => {
-        const latestLocal =
-          baseRecord.local.revision > nextRecord.local.revision
-            ? baseRecord.local
-            : nextRecord.local;
-        return {
+        const merged: IntakeRecord = {
           ...baseRecord,
           remote: nextRecord.remote,
           fields: nextRecord.fields,
-          local: latestLocal,
+          local: nextRecord.local,
           listName: nextRecord.listName,
           action: nextRecord.action,
           files: nextRecord.files,
         };
+        return baseRecord.local.revision > nextRecord.local.revision
+          ? advanceIntakeLocalBinding(
+              merged,
+              host.approvedArtifacts(nextRecord.local.datasetId).revision,
+            )
+          : merged;
       };
       const currentArtifacts = await data.approvedArtifacts(deploymentId);
       if (
