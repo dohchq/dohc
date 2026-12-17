@@ -5682,8 +5682,7 @@
                   }
                 },
                 "required": [
-                  "action",
-                  "appRoot"
+                  "action"
                 ],
                 "additionalProperties": false
               },
@@ -10401,8 +10400,7 @@
                   }
                 },
                 "required": [
-                  "action",
-                  "appRoot"
+                  "action"
                 ],
                 "additionalProperties": false
               },
@@ -13823,8 +13821,7 @@
                   }
                 },
                 "required": [
-                  "action",
-                  "appRoot"
+                  "action"
                 ],
                 "additionalProperties": false
               },
@@ -17711,8 +17708,7 @@
                   }
                 },
                 "required": [
-                  "action",
-                  "appRoot"
+                  "action"
                 ],
                 "additionalProperties": false
               },

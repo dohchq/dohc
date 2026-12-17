@@ -1996,9 +1996,12 @@ export async function createEverydayDesktop(
         return { kind: "localListed", publications };
       }
       case "list": {
-        const appRoot = (await resolveWorkspacePath(root, req.appRoot, "read")).normalized;
+        const appRoot =
+          req.appRoot === undefined
+            ? undefined
+            : (await resolveWorkspacePath(root, req.appRoot, "read")).normalized;
         const publications = [...appPublications.values()]
-          .filter((p) => !p.local && p.appRoot === appRoot)
+          .filter((p) => !p.local && (appRoot === undefined || p.appRoot === appRoot))
           .map((p) => ({
             publicationId: p.publicationId,
             authorityRevision: p.authorityRevision,

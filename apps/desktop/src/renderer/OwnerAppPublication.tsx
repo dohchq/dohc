@@ -185,6 +185,7 @@ type PublicationProps = {
   appRoot: string;
   title?: string;
   localApproval?: "tab" | "browser" | null;
+  publishOnly?: boolean;
   forMembers?: boolean;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
@@ -487,10 +488,34 @@ function PublishedDatasetDetails({
   );
 }
 
-function linkLabel(link: ActiveLink) {
-  const paths = link.selector.paths.join(", ") || "Workspace";
+function linkBaseLabel(link: ActiveLink, fullPaths = false) {
+  const access = link.access === "view" ? "View" : link.access === "comment" ? "Comment" : "Edit";
+  const paths = link.selector.paths;
+  const target =
+    paths.length === 0
+      ? "Whole workspace"
+      : fullPaths
+        ? paths.join(", ")
+        : paths.map((path) => path.split("/").pop() || path).join(", ");
   const version = link.selector.versionId ? ` · Version ${link.selector.versionId}` : "";
-  return `${paths}${version} · ${link.access} · ${link.grantId.slice(0, 8)}`;
+  return paths.length === 0
+    ? `${target} ${access.toLowerCase()} link${version}`
+    : `${access} link to ${target}${version}`;
+}
+
+function linkLabel(link: ActiveLink, allLinks: readonly ActiveLink[] = []) {
+  const short = linkBaseLabel(link, false);
+  const shortMatches = allLinks.filter((candidate) => linkBaseLabel(candidate, false) === short);
+  const needsFull =
+    shortMatches.length > 1 &&
+    shortMatches.some(
+      (candidate) => candidate.selector.paths.join("\0") !== link.selector.paths.join("\0"),
+    );
+  const base = needsFull ? linkBaseLabel(link, true) : short;
+  const same = allLinks.filter((candidate) => linkBaseLabel(candidate, needsFull) === base);
+  if (same.length <= 1) return base;
+  const index = same.findIndex((candidate) => candidate.grantId === link.grantId);
+  return index > 0 ? `${base} (${index + 1})` : base;
 }
 
 function stagedStateHeading(staged: StagedProposal): string {
@@ -606,7 +631,9 @@ function PublicationDialog(
     () => new Set(),
   );
   const [links, setLinks] = useState<ActiveLink[]>([]);
-  const [selected, setSelected] = useState("");
+  const previousLinksRef = useRef<ActiveLink[]>([]);
+  const hasChosenLinkRef = useRef(false);
+  const [selected, setSelected] = useState(MEMBERS);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -614,6 +641,8 @@ function PublicationDialog(
   const [reactivating, setReactivating] = useState(false);
   const [linkReads, setLinkReads] = useState<NonNullable<AppDatasetCapability["linkReads"]>>([]);
   const [preparedLink, setPreparedLink] = useState("");
+  const [preparedGrantId, setPreparedGrantId] = useState<string | null>(null);
+  const [preparedLinkAccess, setPreparedLinkAccess] = useState<ActiveLink["access"] | null>(null);
   const [preparedForMembers, setPreparedForMembers] = useState(false);
   const [busy, setBusy] = useState<
     "prepare" | "approve" | "withdraw" | "revokeCollection" | "open" | "preview" | null
@@ -645,6 +674,7 @@ function PublicationDialog(
   const [publicationsReload, setPublicationsReload] = useState(0);
   // Share links stays hidden when the server does not publish apps here, or when the sync status already says it is unreachable.
   const [linksHidden, setLinksHidden] = useState(false);
+  const [listUnavailable, setListUnavailable] = useState(false);
   // The server failed to return this app's links. Share links then keeps its label with one line and Try again.
   const [linksFailed, setLinksFailed] = useState(false);
   // Local approvals need no host, so they load and fail independently of links and shared publications.
@@ -695,8 +725,8 @@ function PublicationDialog(
   const api = useRef(bridge()).current;
   const selectedLink = links.find((link) => link.grantId === selected);
   const linkName = (grantId: string) => {
-    const paths = links.find((link) => link.grantId === grantId)?.selector.paths;
-    return paths?.length ? `Link to ${paths.join(", ")}` : `Link ${grantId.slice(0, 8)}`;
+    const found = links.find((link) => link.grantId === grantId);
+    return found ? linkLabel(found, links) : "Share link";
   };
   const committing =
     busy === "approve" || busy === "withdraw" || busy === "revokeCollection" || responsesBusy;
@@ -795,14 +825,38 @@ function PublicationDialog(
         if (cursor) seen.add(cursor);
       } while (cursor);
       if (current) {
+        const previous = previousLinksRef.current;
+        previousLinksRef.current = rows;
         setLinks(rows);
-        setSelected((value) =>
-          value === MEMBERS || rows.some((link) => link.grantId === value) ? value : "",
-        );
+        setSelected((value) => {
+          if (value === MEMBERS && hasChosenLinkRef.current) return MEMBERS;
+          if (value !== MEMBERS) {
+            const match = rows.find((link) => link.grantId === value);
+            const prev = previous.find((link) => link.grantId === value);
+            if (match && (!prev || prev.access === match.access)) return value;
+            hasChosenLinkRef.current = false;
+          }
+          const exactFolderView = rows.find(
+            (link) =>
+              link.access === "view" &&
+              link.selector.versionId === null &&
+              link.selector.paths.length === 1 &&
+              link.selector.paths[0] === props.appRoot,
+          );
+          const anyView = rows.find((link) => link.access === "view");
+          return exactFolderView?.grantId ?? anyView?.grantId ?? MEMBERS;
+        });
       }
     })()
       .catch((error) => {
-        if (current) setLoadError(ipcErrorMessage(error, "dohc could not load the links."));
+        if (current) {
+          setLoadError(ipcErrorMessage(error, "dohc could not load the links."));
+          setSelected((value) =>
+            value === MEMBERS || previousLinksRef.current.some((link) => link.grantId === value)
+              ? value
+              : MEMBERS,
+          );
+        }
       })
       .finally(() => {
         if (current) setLoading(false);
@@ -832,6 +886,7 @@ function PublicationDialog(
     setPublicationsLoading(true);
     setPublicationsError(null);
     setLinksHidden(false);
+    setListUnavailable(false);
     if (linksSignedOut) {
       setPublications([]);
       setLinksFailed(false);
@@ -852,6 +907,7 @@ function PublicationDialog(
         if (!current) return;
         if (page.kind === "listUnavailable") {
           setPublications([]);
+          setListUnavailable(true);
           setLinksHidden(true);
           setLinksFailed(false);
           return;
@@ -965,18 +1021,26 @@ function PublicationDialog(
       if (checked.kind !== "localChecked") throw new Error(checkFailed);
       // The dialog keeps a known approval when its source can't be read, and treats the source as unchanged.
       // Without an approval, preparation reports the problem.
-      if (checked.approval && checked.sourceError)
+      if (checked.approval && checked.sourceError && !props.publishOnly)
         failLocal(sourceCheckFailed, new Error(checked.sourceError));
       setLocalReview({ ...checked, status: "ready" });
     })().catch((error) => {
       if (!current) return;
       setLocalReview({ status: "failed" });
-      failLocal(checkFailed, error);
+      if (!props.publishOnly) failLocal(checkFailed, error);
     });
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, props.localApproval, localReload, versionId]);
+  }, [
+    api,
+    props.workspaceId,
+    props.appRoot,
+    props.localApproval,
+    props.publishOnly,
+    localReload,
+    versionId,
+  ]);
 
   const review = localReview.status === "ready" ? localReview : null;
   const approval = review?.approval ?? null;
@@ -1059,6 +1123,7 @@ function PublicationDialog(
   };
   useEffect(() => {
     if (
+      !props.publishOnly &&
       view === "local" &&
       !prepared &&
       needsCandidate &&
@@ -1289,6 +1354,15 @@ function PublicationDialog(
     setError(null);
     setNotice(null);
     try {
+      const initialGrant =
+        typeof input !== "function" && input.audience !== "workspace"
+          ? (input.grantId ?? null)
+          : null;
+      const initialAccess = initialGrant
+        ? (previousLinksRef.current.find((row) => row.grantId === initialGrant)?.access ?? null)
+        : typeof input === "function"
+          ? "view"
+          : null;
       const selection = typeof input === "function" ? await input() : input;
       if (!alive.current || mine !== request.current) return;
       const result = await api.publishOwnerApp(selection);
@@ -1305,7 +1379,13 @@ function PublicationDialog(
       setPrepared(verified);
       setReactivating(false);
       setLinkReads([]);
-      setPreparedLink(link);
+      const preparedGrant = selection.audience === "workspace" ? null : (selection.grantId ?? null);
+      const currentLink = preparedGrant
+        ? previousLinksRef.current.find((row) => row.grantId === preparedGrant)
+        : undefined;
+      setPreparedGrantId(preparedGrant);
+      setPreparedLinkAccess(initialAccess);
+      setPreparedLink(currentLink ? linkLabel(currentLink, previousLinksRef.current) : link);
       setPreparedNote(note);
       setSupersedes(replaces);
       setPreparedForMembers(selection.audience === "workspace");
@@ -1347,7 +1427,7 @@ function PublicationDialog(
               shareId: selectedLink.shareId,
               grantId: selectedLink.grantId,
             },
-            linkLabel(selectedLink),
+            linkLabel(selectedLink, links),
           )
         : undefined;
 
@@ -1378,6 +1458,11 @@ function PublicationDialog(
     const loadError = localHistory
       ? "dohc could not load this earlier version."
       : "dohc could not load this publication.";
+    const targetGrant =
+      !localHistory && publication.audience !== "workspace" ? (publication.grantId ?? null) : null;
+    const targetAccess = targetGrant
+      ? (previousLinksRef.current.find((row) => row.grantId === targetGrant)?.access ?? null)
+      : null;
     try {
       const result = await api.publishOwnerApp({
         action: "reviewReactivation",
@@ -1402,12 +1487,16 @@ function PublicationDialog(
       setSupersedes(localHistory ? [] : replaces);
       setPreparedNote(localHistory ? null : note);
       setPreparedForMembers(!localHistory && publication.audience === "workspace");
+      setPreparedGrantId(targetGrant);
+      setPreparedLinkAccess(targetAccess);
       setPreparedLink(
         localHistory
           ? ""
           : publication.audience === "workspace"
             ? MEMBERS_LABEL
-            : `Link ${publication.grantId}`,
+            : targetGrant
+              ? linkName(targetGrant)
+              : "Share link",
       );
     } catch (cause) {
       if (alive.current && mine === request.current) {
@@ -1423,6 +1512,12 @@ function PublicationDialog(
         setBusyPublicationId(null);
       }
     }
+  };
+
+  const clearPrepared = () => {
+    setPrepared(null);
+    setPreparedGrantId(null);
+    setPreparedLinkAccess(null);
   };
 
   const approve = async () => {
@@ -1450,7 +1545,7 @@ function PublicationDialog(
           throw new Error("dohc could not confirm this approval.");
         candidate.current = null;
         clearLocal();
-        setPrepared(null);
+        clearPrepared();
         localChanged();
         if (props.localApproval === "browser") await openApproved(result.publicationId);
         if (alive.current && mine === request.current) props.onClose();
@@ -1461,7 +1556,7 @@ function PublicationDialog(
       candidate.current = null;
       localChanged();
       setPublicationsReload((value) => value + 1);
-      setPrepared(null);
+      clearPrepared();
       setNotice(
         reactivating
           ? "App republished."
@@ -1475,7 +1570,7 @@ function PublicationDialog(
       if (alive.current && mine === request.current) {
         cancel(prepared);
         candidate.current = null;
-        setPrepared(null);
+        clearPrepared();
         localChanged();
         setPublicationsReload((value) => value + 1);
         setError(ipcErrorMessage(cause, "dohc could not confirm this publication."));
@@ -1587,7 +1682,7 @@ function PublicationDialog(
   const back = () => {
     cancel(candidate.current);
     candidate.current = null;
-    setPrepared(null);
+    clearPrepared();
     setSupersedes([]);
     setError(null);
   };
@@ -1664,7 +1759,7 @@ function PublicationDialog(
     ? null
     : staged
       ? staged.capabilities
-      : !needsCandidate && approval
+      : (!needsCandidate || props.publishOnly) && approval
         ? approvedCapabilities(approval)
         : (localCandidate?.capabilities ?? null);
   const boxExternal = staged
@@ -1741,7 +1836,10 @@ function PublicationDialog(
     return appLinkUrl(match?.url ?? created, publication.publicationId);
   };
   const showLinks =
-    !!review && synced === true && !linksHidden && (!publicationsLoading || linksFailed);
+    (props.publishOnly || !!review) &&
+    synced === true &&
+    !linksHidden &&
+    (!publicationsLoading || linksFailed);
   // The two audiences on the first screen. A row reads this app's live publications for its audience.
   const own = publications.filter(
     (publication): publication is OwnPublication =>
@@ -1822,7 +1920,7 @@ function PublicationDialog(
     if (stored) return void reviewReactivation(stored, replaces, note);
     void prepareWith(
       { ...base, shareId: old.shareId, grantId: old.grantId },
-      `Link ${old.grantId.slice(0, 8)}`,
+      linkName(old.grantId),
       replaces,
       note,
     );
@@ -1832,7 +1930,7 @@ function PublicationDialog(
     const link = links.find((row) => row.grantId === publication.grantId);
     void prepareWith(
       { ...base, shareId: publication.shareId, grantId: publication.grantId },
-      link ? linkLabel(link) : linkName(publication.grantId),
+      link ? linkLabel(link, links) : linkName(publication.grantId),
     );
   };
   const publishForMembers = (replaces: Publication[]) => {
@@ -2105,7 +2203,7 @@ function PublicationDialog(
               </ul>
             ) : null}
           </header>
-          {localView && staged ? (
+          {localView && staged && !props.publishOnly ? (
             <div data-testid="staged-app-review-card" className="flex flex-col gap-4">
               <StateLine icon={CircleDashed} tone="text-muted" text={stagedStateHeading(staged)}>
                 <More>Approving applies these Collection rules and approves this app.</More>
@@ -2175,124 +2273,163 @@ function PublicationDialog(
             </div>
           ) : localView ? (
             <>
-              {!review ? (
-                <div aria-hidden className="invisible text-[13px]">
-                  <p className="m-0">.</p>
-                </div>
-              ) : approval && !changed ? (
-                <StateLine
-                  icon={CircleCheck}
-                  tone={approval.active ? "text-success" : "text-muted"}
-                  text="Approved on this device"
-                >
-                  {approval.active ? null : <More>Inactive on this device</More>}
-                </StateLine>
-              ) : approval ? (
-                <StateLine
-                  icon={TriangleAlert}
-                  tone="text-warning"
-                  text="The app's source changed since you approved it."
-                >
-                  <More>The app runs the approved version until you approve the changes.</More>
-                </StateLine>
-              ) : (
-                <StateLine
-                  icon={CircleDashed}
-                  tone="text-muted"
-                  text="Approve this app to run it on this device."
-                >
-                  <More>Later source edits wait for your approval.</More>
-                </StateLine>
-              )}
-              {review?.ended.map((row) =>
-                "pendingCreates" in row ? (
-                  row.pendingCreates > 0 ? (
-                    <div
-                      key={row.publicationId}
-                      className="flex items-center gap-2 text-[12px] text-warning"
-                    >
-                      <p className="m-0 flex-1">{unconfirmedResponses(row.pendingCreates)}</p>
-                      <SecondaryButton
-                        size="row"
-                        disabled={!!busy || responsesBusy}
-                        onClick={() => void withdraw(row, true)}
-                      >
-                        Try again
-                      </SecondaryButton>
-                    </div>
-                  ) : null
-                ) : "datasetCapability" in row || "datasetCapabilities" in row ? (
-                  <p key={row.publicationId} className="m-0 text-[12px] text-warning">
-                    This app's data is not active here. If you moved it to a share link, open that
-                    publication.
+              {props.publishOnly ? (
+                synced === null || (synced === true && publicationsLoading && !linksFailed) ? (
+                  <PendingState label="Checking published links…" />
+                ) : synced === true && listUnavailable ? (
+                  <p className="m-0 text-[13px] text-muted">
+                    This server does not have app publishing enabled.
                   </p>
-                ) : null,
-              )}
-              {needsCandidate && localCandidate?.likelySecrets.length ? (
-                <LikelySecretsWarning secrets={localCandidate.likelySecrets} />
-              ) : null}
-              <AppAccessSummary
-                capabilities={boxCapabilities}
-                approved={changed && approval ? approvedCapabilities(approval) : null}
-                external={boxExternal}
-                approvedExternal={changed && approval ? (approval.external ?? null) : null}
-                onServer={synced === true}
-                workSummary={boxWorkSummary}
-                approvedWorkSummary={changed && approval ? !!approval.workSummary : null}
-                workSummarySwitch={workSummarySwitch}
-                agent={boxAgent}
-                approvedAgent={changed && approval ? !!approval.agent : null}
-                signIn={boxSignIn}
-                approvedSignIn={changed && approval ? !!approval.signIn : null}
-                failed={localReview.status === "failed" || candidateState === "failed"}
-                failure={localFailure}
-                onRetry={() =>
-                  candidateState === "failed"
-                    ? retryPreparation()
-                    : setLocalReload((value) => value + 1)
-                }
-              />
-              {!props.version && review?.history?.length ? (
-                <section aria-labelledby="app-history-title" data-testid="app-earlier-versions">
-                  <h3 id="app-history-title" className="m-0 mb-2 text-[13px] font-medium text-ink">
-                    Earlier versions
-                  </h3>
-                  <ul className="m-0 list-none divide-y divide-line rounded-lg border border-line bg-bg p-0">
-                    {review.history.map((entry) => (
-                      <li
-                        key={entry.publicationId}
-                        data-testid={`app-earlier-version-${entry.publicationId}`}
-                        className="flex items-center gap-2 px-3 py-2 text-[13px]"
-                      >
-                        <History size={14} aria-hidden className="shrink-0 text-muted" />
-                        <div className="min-w-0 flex-1">
-                          <p className="m-0 truncate tabular-nums text-ink">
-                            {`Saved ${formatDayClock(entry.savedAtMs)}`}
-                          </p>
-                          <p
-                            className="m-0 truncate font-mono text-[12px] text-muted"
-                            title={entry.sourceRevision}
-                          >
-                            {entry.sourceRevision.slice(0, 7)}
-                          </p>
-                        </div>
-                        <SecondaryButton
-                          size="row"
-                          disabled={rowBusy}
-                          aria-busy={
-                            busy === "prepare" && busyPublicationId === entry.publicationId
-                          }
-                          onClick={() => void reviewReactivation(entry)}
+                ) : synced === true && linksHidden ? (
+                  <div
+                    data-testid="app-links-offline"
+                    className="flex items-center gap-2 rounded-lg border border-line bg-bg px-3 py-2 text-[13px]"
+                  >
+                    <TriangleAlert size={12} aria-hidden className="shrink-0 text-warning" />
+                    <p
+                      className="m-0 min-w-0 flex-1 text-ink"
+                      title={publicationsError ?? undefined}
+                    >
+                      Can’t reach this workspace’s server right now.
+                    </p>
+                    <SecondaryButton
+                      size="row"
+                      aria-busy={publicationsLoading}
+                      onClick={() => {
+                        if (publicationsLoading) return;
+                        setPublicationsReload((value) => value + 1);
+                        setReload((value) => value + 1);
+                      }}
+                    >
+                      Try again
+                    </SecondaryButton>
+                  </div>
+                ) : null
+              ) : (
+                <>
+                  {!review ? (
+                    <div aria-hidden className="invisible text-[13px]">
+                      <p className="m-0">.</p>
+                    </div>
+                  ) : approval && !changed ? (
+                    <StateLine
+                      icon={CircleCheck}
+                      tone={approval.active ? "text-success" : "text-muted"}
+                      text="Approved on this device"
+                    >
+                      {approval.active ? null : <More>Inactive on this device</More>}
+                    </StateLine>
+                  ) : approval ? (
+                    <StateLine
+                      icon={TriangleAlert}
+                      tone="text-warning"
+                      text="The app's source changed since you approved it."
+                    >
+                      <More>The app runs the approved version until you approve the changes.</More>
+                    </StateLine>
+                  ) : (
+                    <StateLine
+                      icon={CircleDashed}
+                      tone="text-muted"
+                      text="Approve this app to run it on this device."
+                    >
+                      <More>Later source edits wait for your approval.</More>
+                    </StateLine>
+                  )}
+                  {review?.ended.map((row) =>
+                    "pendingCreates" in row ? (
+                      row.pendingCreates > 0 ? (
+                        <div
+                          key={row.publicationId}
+                          className="flex items-center gap-2 text-[12px] text-warning"
                         >
-                          {busy === "prepare" && busyPublicationId === entry.publicationId
-                            ? "Loading…"
-                            : "Review"}
-                        </SecondaryButton>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
+                          <p className="m-0 flex-1">{unconfirmedResponses(row.pendingCreates)}</p>
+                          <SecondaryButton
+                            size="row"
+                            disabled={!!busy || responsesBusy}
+                            onClick={() => void withdraw(row, true)}
+                          >
+                            Try again
+                          </SecondaryButton>
+                        </div>
+                      ) : null
+                    ) : "datasetCapability" in row || "datasetCapabilities" in row ? (
+                      <p key={row.publicationId} className="m-0 text-[12px] text-warning">
+                        This app's data is not active here. If you moved it to a share link, open
+                        that publication.
+                      </p>
+                    ) : null,
+                  )}
+                  {needsCandidate && localCandidate?.likelySecrets.length ? (
+                    <LikelySecretsWarning secrets={localCandidate.likelySecrets} />
+                  ) : null}
+                  <AppAccessSummary
+                    capabilities={boxCapabilities}
+                    approved={changed && approval ? approvedCapabilities(approval) : null}
+                    external={boxExternal}
+                    approvedExternal={changed && approval ? (approval.external ?? null) : null}
+                    onServer={synced === true}
+                    workSummary={boxWorkSummary}
+                    approvedWorkSummary={changed && approval ? !!approval.workSummary : null}
+                    workSummarySwitch={workSummarySwitch}
+                    agent={boxAgent}
+                    approvedAgent={changed && approval ? !!approval.agent : null}
+                    signIn={boxSignIn}
+                    approvedSignIn={changed && approval ? !!approval.signIn : null}
+                    failed={localReview.status === "failed" || candidateState === "failed"}
+                    failure={localFailure}
+                    onRetry={() =>
+                      candidateState === "failed"
+                        ? retryPreparation()
+                        : setLocalReload((value) => value + 1)
+                    }
+                  />
+                  {!props.version && review?.history?.length ? (
+                    <section aria-labelledby="app-history-title" data-testid="app-earlier-versions">
+                      <h3
+                        id="app-history-title"
+                        className="m-0 mb-2 text-[13px] font-medium text-ink"
+                      >
+                        Earlier versions
+                      </h3>
+                      <ul className="m-0 list-none divide-y divide-line rounded-lg border border-line bg-bg p-0">
+                        {review.history.map((entry) => (
+                          <li
+                            key={entry.publicationId}
+                            data-testid={`app-earlier-version-${entry.publicationId}`}
+                            className="flex items-center gap-2 px-3 py-2 text-[13px]"
+                          >
+                            <History size={14} aria-hidden className="shrink-0 text-muted" />
+                            <div className="min-w-0 flex-1">
+                              <p className="m-0 truncate tabular-nums text-ink">
+                                {`Saved ${formatDayClock(entry.savedAtMs)}`}
+                              </p>
+                              <p
+                                className="m-0 truncate font-mono text-[12px] text-muted"
+                                title={entry.sourceRevision}
+                              >
+                                {entry.sourceRevision.slice(0, 7)}
+                              </p>
+                            </div>
+                            <SecondaryButton
+                              size="row"
+                              disabled={rowBusy}
+                              aria-busy={
+                                busy === "prepare" && busyPublicationId === entry.publicationId
+                              }
+                              onClick={() => void reviewReactivation(entry)}
+                            >
+                              {busy === "prepare" && busyPublicationId === entry.publicationId
+                                ? "Loading…"
+                                : "Review"}
+                            </SecondaryButton>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ) : null}
+                </>
+              )}
               {showLinks ? (
                 <section aria-labelledby="app-links-title">
                   <h3 id="app-links-title" className="m-0 mb-2 text-[13px] font-medium text-ink">
@@ -2391,89 +2528,97 @@ function PublicationDialog(
                 <p role="status" className="m-0 text-[13px] text-muted">
                   Preparing app…
                 </p>
-              ) : review && synced === false && !props.version ? (
+              ) : (props.publishOnly || review) && synced === false && !props.version ? (
                 <p data-testid="app-publish-unsynced" className="m-0 text-[12px] text-muted">
                   Sync this workspace to publish it.
                 </p>
               ) : null}
               {status}
-              {/* A failed action shows right above the button that retries it, so the two stay one part. */}
-              <div className="flex flex-col gap-2">
-                {approveFailed !== null ? (
-                  <p
-                    role="alert"
-                    title={approveFailed}
-                    className="m-0 text-right text-[13px] text-danger"
-                  >
-                    dohc could not approve this app. Try again.
-                  </p>
-                ) : null}
-                {openFailed !== null && approval?.active && !changed ? (
-                  <p
-                    role="alert"
-                    title={openFailed}
-                    className="m-0 text-right text-[13px] text-danger"
-                  >
-                    dohc could not open this app in your browser. Try again.
-                  </p>
-                ) : null}
-                {previewFailure}
-                {previewNote}
-                <footer className="flex items-center gap-2">
-                  {approval ? (
-                    <SecondaryButton
-                      disabled={!!busy || responsesBusy}
-                      aria-busy={
-                        busy === "withdraw" && busyPublicationId === approval.publicationId
-                      }
-                      onClick={() => void withdraw(approval, true)}
-                    >
-                      Remove approval
-                    </SecondaryButton>
-                  ) : null}
-                  <span className="flex-1" />
-                  {approval && !changed ? (
-                    <>
-                      {/* An inactive approval can only fail to open, and the state line already says it is inactive. */}
-                      {approval.active ? (
-                        <SecondaryButton
-                          disabled={!!busy || responsesBusy}
-                          aria-busy={busy === "open"}
-                          onClick={() => void openInBrowser(approval.publicationId)}
-                        >
-                          Open in browser
-                        </SecondaryButton>
-                      ) : null}
-                      <PrimaryButton disabled={committing} onClick={props.onClose}>
-                        Done
-                      </PrimaryButton>
-                    </>
-                  ) : (
-                    <>
-                      {!!localCandidate?.capabilities.length && exampleDataBox}
-                      {previewButton(
-                        localCandidate && {
-                          action: "openLocal",
-                          approvalId: localCandidate.approvalId,
-                          candidateDigest: localCandidate.candidateDigest,
-                        },
-                        candidateState !== "idle",
-                      )}
-                      <SecondaryButton disabled={committing} onClick={props.onClose}>
-                        Cancel
-                      </SecondaryButton>
-                      <PrimaryButton
-                        data-testid="app-publication-approve"
-                        aria-busy={localReview.status === "loading" || approving}
-                        disabled={!review || !canApprove}
-                        onClick={() => void approveLocal()}
-                      >
-                        {approval ? "Approve changes" : "Approve and open"}
-                      </PrimaryButton>
-                    </>
-                  )}
+              {props.publishOnly ? (
+                <footer className="flex justify-end gap-2">
+                  <PrimaryButton disabled={committing} onClick={props.onClose}>
+                    Done
+                  </PrimaryButton>
                 </footer>
-              </div>
+              ) : (
+                /* A failed action shows right above the button that retries it, so the two stay one part. */
+                <div className="flex flex-col gap-2">
+                  {approveFailed !== null ? (
+                    <p
+                      role="alert"
+                      title={approveFailed}
+                      className="m-0 text-right text-[13px] text-danger"
+                    >
+                      dohc could not approve this app. Try again.
+                    </p>
+                  ) : null}
+                  {openFailed !== null && approval?.active && !changed ? (
+                    <p
+                      role="alert"
+                      title={openFailed}
+                      className="m-0 text-right text-[13px] text-danger"
+                    >
+                      dohc could not open this app in your browser. Try again.
+                    </p>
+                  ) : null}
+                  {previewFailure}
+                  {previewNote}
+                  <footer className="flex items-center gap-2">
+                    {approval ? (
+                      <SecondaryButton
+                        disabled={!!busy || responsesBusy}
+                        aria-busy={
+                          busy === "withdraw" && busyPublicationId === approval.publicationId
+                        }
+                        onClick={() => void withdraw(approval, true)}
+                      >
+                        Remove approval
+                      </SecondaryButton>
+                    ) : null}
+                    <span className="flex-1" />
+                    {approval && !changed ? (
+                      <>
+                        {/* An inactive approval can only fail to open, and the state line already says it is inactive. */}
+                        {approval.active ? (
+                          <SecondaryButton
+                            disabled={!!busy || responsesBusy}
+                            aria-busy={busy === "open"}
+                            onClick={() => void openInBrowser(approval.publicationId)}
+                          >
+                            Open in browser
+                          </SecondaryButton>
+                        ) : null}
+                        <PrimaryButton disabled={committing} onClick={props.onClose}>
+                          Done
+                        </PrimaryButton>
+                      </>
+                    ) : (
+                      <>
+                        {!!localCandidate?.capabilities.length && exampleDataBox}
+                        {previewButton(
+                          localCandidate && {
+                            action: "openLocal",
+                            approvalId: localCandidate.approvalId,
+                            candidateDigest: localCandidate.candidateDigest,
+                          },
+                          candidateState !== "idle",
+                        )}
+                        <SecondaryButton disabled={committing} onClick={props.onClose}>
+                          Cancel
+                        </SecondaryButton>
+                        <PrimaryButton
+                          data-testid="app-publication-approve"
+                          aria-busy={localReview.status === "loading" || approving}
+                          disabled={!review || !canApprove}
+                          onClick={() => void approveLocal()}
+                        >
+                          {approval ? "Approve changes" : "Approve and open"}
+                        </PrimaryButton>
+                      </>
+                    )}
+                  </footer>
+                </div>
+              )}
             </>
           ) : prepared?.local ? (
             <>
@@ -2564,18 +2709,30 @@ function PublicationDialog(
                 <span className="font-medium text-ink">
                   {preparedForMembers ? "Who can open it" : "Link"}
                 </span>
-                <p className="m-0 break-words">{preparedLink}</p>
+                <p className="m-0 break-words">
+                  {(() => {
+                    const liveLink =
+                      !preparedForMembers && preparedGrantId
+                        ? links.find((item) => item.grantId === preparedGrantId)
+                        : undefined;
+                    return liveLink ? linkLabel(liveLink, links) : preparedLink;
+                  })()}
+                </p>
                 {preparedNote ? (
                   <p data-testid="app-publication-link-note" className="m-0 mt-1 text-ink">
                     {preparedNote}
                   </p>
                 ) : null}
               </div>
-              <div>
-                <h3 className="m-0 text-[13px] font-medium text-ink">Files included</h3>
-                {prepared.likelySecrets.length > 0 ? (
-                  <LikelySecretsWarning secrets={prepared.likelySecrets} />
-                ) : null}
+              {prepared.likelySecrets.length > 0 ? (
+                <LikelySecretsWarning secrets={prepared.likelySecrets} />
+              ) : null}
+              <details className="text-[12px] text-muted">
+                <summary className="cursor-pointer">
+                  {prepared.sourcePaths.length === 1
+                    ? "1 file included"
+                    : `${prepared.sourcePaths.length} files included`}
+                </summary>
                 <ul
                   data-testid="app-publication-source-paths"
                   className="mb-0 mt-2 max-h-40 list-none overflow-y-auto rounded-md border border-line bg-bg p-2 text-[12px] text-muted"
@@ -2586,7 +2743,7 @@ function PublicationDialog(
                     </li>
                   ))}
                 </ul>
-              </div>
+              </details>
               <div className="flex flex-col gap-3 text-[13px] text-muted">
                 <h3 className="m-0 text-[13px] font-medium text-ink">Workspace data access</h3>
                 {prepared.capabilities.length === 0 ? (
@@ -2644,22 +2801,51 @@ function PublicationDialog(
                   </div>
                 </dl>
               </details>
-              <footer className="flex justify-end gap-2">
-                <SecondaryButton disabled={!!busy || responsesBusy} onClick={back}>
-                  Back
-                </SecondaryButton>
-                <PrimaryButton
-                  data-testid="app-publication-approve"
-                  disabled={!!busy || responsesBusy}
-                  onClick={() => void approve()}
-                >
-                  {busy === "approve"
-                    ? "Publishing…"
-                    : reactivating
-                      ? "Republish this revision"
-                      : "Publish"}
-                </PrimaryButton>
-              </footer>
+              {(() => {
+                const liveLink =
+                  !preparedForMembers && preparedGrantId
+                    ? links.find((item) => item.grantId === preparedGrantId)
+                    : undefined;
+                const accessChanged =
+                  !!liveLink && !!preparedLinkAccess && liveLink.access !== preparedLinkAccess;
+                const filesForMembers =
+                  preparedForMembers &&
+                  prepared.capabilities.some(
+                    (capability) => capability.kind === "collection-create",
+                  );
+                return (
+                  <>
+                    {filesForMembers ? (
+                      <p role="alert" className="m-0 text-[13px] text-warning">
+                        Apps that save files to a Collection can only be published on a share link,
+                        not for workspace members.
+                      </p>
+                    ) : null}
+                    {accessChanged ? (
+                      <p role="alert" className="m-0 text-[13px] text-warning">
+                        This link’s access changed to {liveLink.access}. Go back and choose a link
+                        again before publishing.
+                      </p>
+                    ) : null}
+                    <footer className="flex justify-end gap-2">
+                      <SecondaryButton disabled={!!busy || responsesBusy} onClick={back}>
+                        Back
+                      </SecondaryButton>
+                      <PrimaryButton
+                        data-testid="app-publication-approve"
+                        disabled={!!busy || responsesBusy || filesForMembers || accessChanged}
+                        onClick={() => void approve()}
+                      >
+                        {busy === "approve"
+                          ? "Publishing…"
+                          : reactivating
+                            ? "Republish this revision"
+                            : "Publish"}
+                      </PrimaryButton>
+                    </footer>
+                  </>
+                );
+              })()}
             </>
           ) : (
             <>
@@ -2878,8 +3064,8 @@ function PublicationDialog(
                 ),
               ].map((grantId) => (
                 <div key={grantId}>
-                  <p className="mb-2 mt-0 break-all font-mono text-[12px] text-muted">
-                    Link {grantId}
+                  <p className="mb-2 mt-0 break-words text-[12px] text-muted">
+                    {linkName(grantId)}
                   </p>
                   <OwnerAppResponses
                     workspaceId={props.workspaceId}
@@ -2891,11 +3077,12 @@ function PublicationDialog(
               ))}
               <div>
                 <h3 className="m-0 text-[13px] font-medium text-ink">Publish this app</h3>
-                <p className="mb-0 mt-1 text-[12px] text-muted">
-                  {synced === false
-                    ? "Sync this workspace to publish this app. Opening on this device does not need sync."
-                    : "Publishing needs a connection to your dohc server. Approval for this device does not."}
-                </p>
+                {synced === false ? (
+                  <p className="mb-0 mt-1 text-[12px] text-muted">
+                    Sync this workspace to publish this app. Opening on this device does not need
+                    sync.
+                  </p>
+                ) : null}
               </div>
               {synced === false ? null : (
                 <>
@@ -2905,14 +3092,16 @@ function PublicationDialog(
                       aria-label="Publication share link"
                       disabled={loading || !!busy || responsesBusy}
                       value={selected}
-                      onChange={(event) => setSelected(event.target.value)}
+                      onChange={(event) => {
+                        hasChosenLinkRef.current = true;
+                        setSelected(event.target.value);
+                      }}
                       className="mt-2 w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink focus:border-ink"
                     >
-                      <option value="">Choose who can open it</option>
                       <option value={MEMBERS}>{MEMBERS_LABEL}</option>
                       {links.map((link) => (
                         <option key={link.grantId} value={link.grantId}>
-                          {linkLabel(link)}
+                          {linkLabel(link, links)}
                         </option>
                       ))}
                     </select>
@@ -2954,11 +3143,6 @@ function PublicationDialog(
                     Create view link
                   </SecondaryButton>
                 </div>
-              )}
-              {synced === false ? null : (
-                <p className="m-0 text-[13px] text-muted">
-                  Review this app's source and data access before publishing.
-                </p>
               )}
               <footer className="flex justify-end gap-2">
                 {props.localApproval ? (

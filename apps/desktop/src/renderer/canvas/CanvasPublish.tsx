@@ -340,3 +340,149 @@ export function CanvasPublish({
     </div>
   );
 }
+
+type ListedPublication = Extract<
+  Awaited<ReturnType<ReturnType<typeof bridge>["publishOwnerApp"]>>,
+  { kind: "listed" }
+>["publications"][number];
+
+type SyncedPublishedEntry = {
+  appRoot: string;
+  liveCount: number;
+  attention: string | null;
+};
+
+type SyncedPublishedSummary = {
+  items: SyncedPublishedEntry[];
+  unavailableCount: number;
+};
+
+function groupSyncedPublications(rows: readonly ListedPublication[]): SyncedPublishedSummary {
+  const byApp = new Map<string, SyncedPublishedEntry>();
+  let unavailableCount = 0;
+  for (const row of rows) {
+    if (row.manifestUnavailable) {
+      if (row.active && row.linkCurrent && !row.operatorTakedown) unavailableCount += 1;
+      continue;
+    }
+    const appRoot = row.movedToRoot ?? row.appRoot;
+    if (row.movedToRoot && row.successorPublicationId) continue;
+    const live = row.active && row.linkCurrent && !row.operatorTakedown;
+    const attention = row.operatorTakedown
+      ? "Disabled"
+      : row.active && !row.linkCurrent
+        ? "Link changed"
+        : row.movedToRoot && row.linkCurrent
+          ? "Paused"
+          : null;
+    if (!live && !attention) continue;
+    const entry = byApp.get(appRoot) ?? { appRoot, liveCount: 0, attention: null };
+    if (live) entry.liveCount += 1;
+    if (!entry.attention && attention) entry.attention = attention;
+    byApp.set(appRoot, entry);
+  }
+  return {
+    items: [...byApp.values()].sort((a, b) => a.appRoot.localeCompare(b.appRoot)),
+    unavailableCount,
+  };
+}
+
+function syncedPublicationStatus(item: SyncedPublishedEntry): string {
+  const liveLabel =
+    item.liveCount === 0
+      ? null
+      : item.liveCount === 1
+        ? "Published"
+        : `Published (${item.liveCount})`;
+  if (liveLabel && item.attention) return `${liveLabel} · ${item.attention}`;
+  return liveLabel ?? item.attention ?? "Published";
+}
+
+export function CanvasSyncedPublishedApps({
+  workspaceId,
+  onSelect,
+  onOpenSync,
+}: {
+  workspaceId: string;
+  onSelect: (appRoot: string) => void;
+  onOpenSync?: () => void;
+}) {
+  const session = useWorkspaceSession();
+  const listed = useWorkspaceQuery(session, {
+    key: "synced-published-apps",
+    load: async (signal) => {
+      const rows: ListedPublication[] = [];
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        if (signal.aborted) return { unavailable: false as const, items: [], unavailableCount: 0 };
+        const page = await bridge().publishOwnerApp({
+          action: "list",
+          workspaceId,
+          ...(cursor ? { cursor } : {}),
+        });
+        if (signal.aborted) return { unavailable: false as const, items: [], unavailableCount: 0 };
+        if (page.kind === "listUnavailable")
+          return { unavailable: true as const, items: [], unavailableCount: 0 };
+        if (page.kind !== "listed") throw new Error("Couldn’t load published apps.");
+        for (const row of page.publications) {
+          if (!rows.some((existing) => existing.publicationId === row.publicationId))
+            rows.push(row);
+        }
+        cursor = page.nextCursor ?? undefined;
+        if (cursor && seen.has(cursor)) throw new Error("The publication list changed. Try again.");
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+      return { unavailable: false as const, ...groupSyncedPublications(rows) };
+    },
+  });
+  useSessionRefresh(listed.retry);
+  if (listed.error)
+    return (
+      <div className="cv-publish">
+        <p role="alert">{reason(listed.error)}</p>
+        <footer>
+          {onOpenSync && (
+            <button className="cv-btn" onClick={onOpenSync}>
+              Sync settings
+            </button>
+          )}
+          <button className="cv-btn" onClick={listed.retry}>
+            Try again
+          </button>
+        </footer>
+      </div>
+    );
+  if (!listed.value) return <p role="status">Checking published apps…</p>;
+  if (listed.value.unavailable)
+    return <p>This server does not have app publishing enabled for this workspace.</p>;
+  if (!listed.value.items.length && listed.value.unavailableCount === 0)
+    return (
+      <p>
+        Publish an app from its widget’s … menu. You can copy links or unpublish here even after you
+        remove the widget.
+      </p>
+    );
+  return (
+    <>
+      {listed.value.items.map((item) => (
+        <button className="cv-row" key={item.appRoot} onClick={() => onSelect(item.appRoot)}>
+          <Globe size={16} />
+          {item.appRoot}
+          <small>{syncedPublicationStatus(item)}</small>
+        </button>
+      ))}
+      {listed.value.unavailableCount > 0 && (
+        <p className="cv-note">
+          {listed.value.unavailableCount === 1
+            ? listed.value.items.length > 0
+              ? "1 other publication’s source is unavailable on the server."
+              : "1 publication’s source is unavailable on the server."
+            : listed.value.items.length > 0
+              ? `${listed.value.unavailableCount} other publications’ sources are unavailable on the server.`
+              : `${listed.value.unavailableCount} publications’ sources are unavailable on the server.`}
+        </p>
+      )}
+    </>
+  );
+}

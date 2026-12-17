@@ -2468,8 +2468,9 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: ["The URL works on this computer while dohc is open. It is not a share link."],
   },
   list: {
-    summary: "List an app's shared publications (share links and workspace-audience apps).",
+    summary: "List shared app publications (share links and workspace-audience apps).",
     notes: [
+      "Pass optional appRoot to filter to one app folder.",
       "listUnavailable means the server does not publish apps for this workspace.",
       "Does not list auto-sent owner phone publications (audience owner); inspect dataset permissions boundApps for those, and member-apps list for what the signed-in account can open.",
     ],

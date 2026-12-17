@@ -651,14 +651,19 @@ export function createOwnerAppPublicationHandler<
         );
       }
       if (input.action === "list") {
-        if (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot))
+        if (
+          input.appRoot !== undefined &&
+          (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot))
+        )
           throw new Error("Choose an app in your workspace.");
-        const query = new URLSearchParams({ appRoot: input.appRoot });
+        const query = new URLSearchParams();
+        if (input.appRoot !== undefined) query.set("appRoot", input.appRoot);
         if (input.cursor) query.set("cursor", input.cursor);
+        const search = query.toString();
         const answer = await session.run(() =>
           dependencies.relayJsonOrUnavailable(
             remote.credentials,
-            `/sync/${encodeURIComponent(input.workspaceId)}/app-publications?${query}`,
+            `/sync/${encodeURIComponent(input.workspaceId)}/app-publications${search ? `?${search}` : ""}`,
             { signal: operation.signal },
           ),
         );
@@ -677,9 +682,11 @@ export function createOwnerAppPublicationHandler<
         const result = parsed.data;
         if (
           result.kind !== "listed" ||
-          result.publications.some(
-            (row) => !row.manifestUnavailable && (row.movedToRoot ?? row.appRoot) !== input.appRoot,
-          )
+          (input.appRoot !== undefined &&
+            result.publications.some(
+              (row) =>
+                !row.manifestUnavailable && (row.movedToRoot ?? row.appRoot) !== input.appRoot,
+            ))
         )
           throw new Error("The publication list belongs to another app.");
         return result;

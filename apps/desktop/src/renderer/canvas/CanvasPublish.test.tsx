@@ -4,7 +4,12 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-li
 import type { IntakeRequest, IntakeResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { useCallback, useRef, useState } from "react";
-import { CanvasPublish, IntakeDeliveryMonitor, useIntakeDelivery } from "./CanvasPublish";
+import {
+  CanvasPublish,
+  CanvasSyncedPublishedApps,
+  IntakeDeliveryMonitor,
+  useIntakeDelivery,
+} from "./CanvasPublish";
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -199,4 +204,97 @@ it("keeps form delivery polls from re-rendering the desk until the problem state
   problem = true;
   await tick();
   expect(screen.getByText("Check delivery")).toBeTruthy();
+});
+
+it("lists and groups published apps across pages on a synced home", async () => {
+  const baseRow = {
+    authorityRevision: 1,
+    shareId: "s",
+    grantId: "g",
+    audience: "link" as const,
+    active: true,
+    linkCurrent: true,
+    manifestUnavailable: false as const,
+    sourceRevision: "b".repeat(64),
+    collectionCapability: null,
+    datasetCapabilities: [],
+  };
+  const cursor = "c".repeat(64);
+  const publishOwnerApp = vi.fn(async (input: { action: string; cursor?: string }) => {
+    if (input.action === "list" && !input.cursor) {
+      return {
+        kind: "listed",
+        publications: [
+          { ...baseRow, publicationId: "1".repeat(64), appRoot: "apps/shop" },
+          {
+            ...baseRow,
+            publicationId: "2".repeat(64),
+            appRoot: "apps/shop",
+            audience: "workspace",
+          },
+        ],
+        nextCursor: cursor,
+      };
+    }
+    return {
+      kind: "listed",
+      publications: [
+        { ...baseRow, publicationId: "3".repeat(64), appRoot: "apps/form", linkCurrent: false },
+        {
+          ...baseRow,
+          publicationId: "4".repeat(64),
+          appRoot: "apps/shop",
+          active: false,
+          operatorTakedown: { actor: "operator", disabledAtMs: 10, reason: "Test" },
+        },
+        {
+          ...baseRow,
+          publicationId: "5".repeat(64),
+          appRoot: "apps/old",
+          movedToRoot: "apps/moved-revoked",
+          active: false,
+          linkCurrent: false,
+        },
+        {
+          publicationId: "6".repeat(64),
+          authorityRevision: 1,
+          shareId: "s",
+          grantId: "g",
+          audience: "link" as const,
+          active: true,
+          linkCurrent: true,
+          manifestUnavailable: true as const,
+          collectionCapability: null,
+          datasetCapabilities: [],
+        },
+      ],
+      nextCursor: null,
+    };
+  });
+  vi.stubGlobal("dohcDesktop", {
+    publishOwnerApp,
+    onCloudSessionChanged: () => () => {},
+  });
+  const onSelect = vi.fn();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasSyncedPublishedApps workspaceId="home" onSelect={onSelect} />
+    </WorkspaceSessionProvider>,
+  );
+  const shop = await screen.findByRole("button", { name: /apps\/shop/ });
+  expect(shop.textContent).toContain("Published (2) · Disabled");
+  const formButton = screen.getByRole("button", { name: /apps\/form/ });
+  expect(formButton.textContent).toContain("Link changed");
+  expect(screen.queryByRole("button", { name: /apps\/moved-revoked/ })).toBeNull();
+  expect(
+    screen.getByText(/1 other publication’s source is unavailable on the server/i),
+  ).toBeTruthy();
+  fireEvent.click(shop);
+  expect(onSelect).toHaveBeenCalledWith("apps/shop");
+  expect(publishOwnerApp).toHaveBeenCalledWith({ action: "list", workspaceId: "home" });
+  expect(publishOwnerApp).toHaveBeenCalledWith({
+    action: "list",
+    workspaceId: "home",
+    cursor,
+  });
 });

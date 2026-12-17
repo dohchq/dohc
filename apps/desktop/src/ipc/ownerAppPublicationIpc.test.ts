@@ -788,3 +788,42 @@ it("never returns a newly created credential after its grant rotates", async () 
   expect(result).toMatchObject({ kind: "published" });
   expect(result).not.toHaveProperty("url");
 });
+
+it("lists all shared publications across a workspace when appRoot is omitted", async () => {
+  const h = harness();
+  const baseRow = {
+    authorityRevision: 1,
+    shareId: "s",
+    grantId: "g",
+    audience: "link" as const,
+    active: true,
+    linkCurrent: true,
+    manifestUnavailable: false as const,
+    sourceRevision: "b".repeat(64),
+    collectionCapability: null,
+    datasetCapabilities: [],
+  };
+  h.relayOrUnavailable.mockResolvedValueOnce({
+    kind: "success",
+    body: {
+      publications: [
+        { ...baseRow, publicationId: "1".repeat(64), appRoot: "apps/one" },
+        { ...baseRow, publicationId: "2".repeat(64), appRoot: "apps/two" },
+      ],
+      nextCursor: null,
+    },
+  });
+  const result = await h.invoke({ action: "list", workspaceId: "w" });
+  expect(h.relayOrUnavailable).toHaveBeenCalledWith(
+    expect.anything(),
+    "/sync/w/app-publications",
+    expect.anything(),
+  );
+  expect(result).toMatchObject({
+    kind: "listed",
+    publications: [
+      expect.objectContaining({ appRoot: "apps/one" }),
+      expect.objectContaining({ appRoot: "apps/two" }),
+    ],
+  });
+});
