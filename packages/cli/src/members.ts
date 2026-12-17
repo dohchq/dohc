@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  BROKEN_FOLDER_MARKER_REASONS,
   GROUP_RULE_LEVELS,
   FOLDER_RULE_STATES,
   isPaletteSlot,
@@ -149,6 +150,13 @@ const FolderRuleSchema = z
   })
   .strict();
 
+const BrokenFolderMarkerSchema = z
+  .object({
+    path: z.string().max(4096),
+    reason: z.enum(BROKEN_FOLDER_MARKER_REASONS),
+  })
+  .strict();
+
 /**
  * The relay's Members answer. A view that breaks a rule is unreadable, never
  * a narrower answer: the owner and admins get the invite link, and a member
@@ -171,6 +179,7 @@ const WorkspaceMembersViewSchema = z
       )
       .nullable(),
     folderRules: z.array(FolderRuleSchema).nullable(),
+    brokenMarkers: z.array(BrokenFolderMarkerSchema).max(10_000).optional(),
     people: z.array(WorkspacePersonSchema),
   })
   .strict()
@@ -185,6 +194,10 @@ const WorkspaceMembersViewSchema = z
   .refine(
     (view) => (view.viewer.role !== "member") === (view.folderRules !== null),
     "Only the owner and admins get folder rules.",
+  )
+  .refine(
+    (view) => view.viewer.role !== "member" || view.brokenMarkers === undefined,
+    "Only the owner and admins get broken folder markers.",
   )
   .refine(
     (view) =>

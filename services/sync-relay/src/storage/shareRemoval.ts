@@ -299,10 +299,20 @@ export function undoShareRemoval(
       WHERE credential_id = ?`)
         .run(credential.grant_id, credential.credential_id);
     for (const proposalId of JSON.parse(receipt.proposals_json) as string[]) {
-      storage.db
+      const reopened = storage.db
         .prepare(`UPDATE sync_relay_share_proposals SET state = 'open', settled_at_ms = NULL
         WHERE proposal_id = ? AND share_id = ? AND state = 'declined'`)
         .run(proposalId, input.shareId);
+      if (Number(reopened.changes ?? 0) > 0) {
+        // Leave ops that had already been accepted untouched; only reopen ops
+        // that were declined by the removal.
+        storage.db
+          .prepare(
+            `UPDATE sync_relay_share_proposal_ops SET state = 'open'
+             WHERE proposal_id = ? AND state = 'declined'`,
+          )
+          .run(proposalId);
+      }
     }
     storage.db
       .prepare("UPDATE sync_relay_share_removals SET undone = 1 WHERE undo_id = ?")

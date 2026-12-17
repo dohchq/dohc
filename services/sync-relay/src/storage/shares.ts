@@ -1431,6 +1431,17 @@ export function revokeShareInTransaction(
   // Open proposals can outlive their grants and still pin their blobs.
   storage.db
     .prepare(
+      `UPDATE sync_relay_share_proposal_ops
+           SET state = 'declined'
+           WHERE state = 'open'
+             AND proposal_id IN (
+               SELECT proposal_id FROM sync_relay_share_proposals
+                WHERE share_id = ? AND state = 'open'
+             )`,
+    )
+    .run(shareId);
+  storage.db
+    .prepare(
       `UPDATE sync_relay_share_proposals
            SET state = 'declined', settled_at_ms = ?
            WHERE share_id = ? AND state = 'open'`,

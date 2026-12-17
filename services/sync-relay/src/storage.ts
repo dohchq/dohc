@@ -2005,6 +2005,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return folderRulesStorage.readFolderRules(this, ...args);
   }
 
+  readBrokenFolderMarkers(...args: Parameters<SyncRelayStorage["readBrokenFolderMarkers"]>) {
+    return folderRulesStorage.readBrokenFolderMarkers(this, ...args);
+  }
+
   shareHasActiveGrants(shareId: string): boolean {
     return !!this.db
       .prepare(
@@ -2221,7 +2225,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   listShareProposalsForShare(
     shareId: string,
     proposedByUserId: string,
-  ): Array<ShareProposalRow & { opCount: number }> {
+  ): Array<ShareProposalRow & { opCount: number; openOpCount: number; acceptedOpCount: number }> {
     return proposalsStorage.listShareProposalsForShare(this, shareId, proposedByUserId);
   }
 
@@ -2229,6 +2233,12 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     workspaceId: string,
   ): Array<ShareProposalRow & { opCount: number }> {
     return proposalsStorage.listShareProposalsForWorkspace(this, workspaceId);
+  }
+
+  acceptShareProposalOps(
+    input: Parameters<SyncRelayStorage["acceptShareProposalOps"]>[0],
+  ): ReturnType<SyncRelayStorage["acceptShareProposalOps"]> {
+    return proposalsStorage.acceptShareProposalOps(this, input);
   }
 
   settleShareProposal(

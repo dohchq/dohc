@@ -411,6 +411,49 @@ it("surfaces skippedOutsideShare and morePending when sending share changes", as
   expect(noticesText).not.toContain("No pending changes to send");
 });
 
+it("shows Send changes for Edit workspace members and folder-rule Edit members, respecting per-path reach", async () => {
+  fake("cloudStatus").mockResolvedValue({
+    connected: true,
+    email: "member@dohc.test",
+    joinedBySignedInAccount: true,
+  });
+  fake("submitShareChanges").mockResolvedValue({
+    ok: true,
+    submitted: 1,
+    capturedLocalChanges: 0,
+    skippedOutsideShare: 0,
+    morePending: false,
+  });
+
+  // 1. Edit workspace member gets Send changes in the banner.
+  const editMember = withShare({ access: "edit", membership: true, canSendChanges: true });
+  const view = render(show(editMember));
+  await screen.findByRole("button", { name: "Notes.md" });
+  const sendBtn = await screen.findByTestId("shared-view-send-changes");
+  fireEvent.click(sendBtn);
+  await waitFor(() => expect(called("submitShareChanges")).toContainEqual([{ workspaceId: ID }]));
+
+  // 2. View member with an Edit folder rule gets Send changes and per-path editability.
+  const folderEditMember = withShare({
+    access: "view",
+    membership: true,
+    canSendChanges: true,
+    fileLevels: {
+      rootLevel: "view",
+      folders: [{ path: "Plan", level: "edit" }],
+    },
+  });
+  view.rerender(show(folderEditMember));
+  await waitFor(() => expect(screen.getByTestId("shared-view-send-changes")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: "Notes.md" }));
+  await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
+  // Selecting a read-only file must NOT cancel workspace-wide Collection field writes.
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
+  fireEvent.click(screen.getByRole("button", { name: "Plan/Board.excalidraw" }));
+  await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
+});
+
 it("reports an explicit notice when a chat message activation targets a shared view", async () => {
   const handled = vi.fn();
   render(

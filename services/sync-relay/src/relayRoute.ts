@@ -712,7 +712,7 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   if (
     parts.length === 5 &&
     parts[2] === "proposals" &&
-    (parts[4] === "accept" || parts[4] === "decline")
+    (parts[4] === "accept" || parts[4] === "accept-selected" || parts[4] === "decline")
   ) {
     return {
       route: "workspace-proposal-settle",

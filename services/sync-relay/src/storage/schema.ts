@@ -1671,6 +1671,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
         after_content_kind   TEXT,
         after_byte_length    INTEGER,
         recorded_at_ms       INTEGER NOT NULL,
+        state                TEXT NOT NULL DEFAULT 'open',
         PRIMARY KEY (proposal_id, op_index),
         FOREIGN KEY (proposal_id)
           REFERENCES sync_relay_share_proposals(proposal_id) ON DELETE CASCADE
@@ -1755,6 +1756,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeOutboundWebhookSchema(db);
   initializeIncomingWebhookSchema(db);
   initializeAccountPlanSchema(db);
+  initializeProposalOpStateSchema(db);
   db.exec(`
       CREATE INDEX IF NOT EXISTS idx_sync_relay_link_handoff_codes_result_grant
         ON sync_relay_link_handoff_codes(result_grant_id)
@@ -2306,6 +2308,42 @@ function initializeLinkCredentialSealSchema(db: SqliteDb): void {
   db.exec("ALTER TABLE sync_relay_link_credentials ADD COLUMN secret_sealed TEXT");
   db.prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)").run(
     LINK_CREDENTIAL_SEAL_MIGRATION,
+    Date.now(),
+  );
+}
+
+const PROPOSAL_OP_STATE_MIGRATION = "proposal-op-state-v1";
+
+function initializeProposalOpStateSchema(db: SqliteDb): void {
+  if (
+    db
+      .prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?")
+      .get(PROPOSAL_OP_STATE_MIGRATION)
+  )
+    return;
+  const columns = db.prepare("PRAGMA table_info(sync_relay_share_proposal_ops)").all() as Array<{
+    name?: unknown;
+  }>;
+  if (!columns.some((col) => col.name === "state")) {
+    db.exec(
+      "ALTER TABLE sync_relay_share_proposal_ops ADD COLUMN state TEXT NOT NULL DEFAULT 'open'",
+    );
+  }
+  db.exec(`
+    UPDATE sync_relay_share_proposal_ops
+       SET state = (
+         SELECT p.state FROM sync_relay_share_proposals p
+          WHERE p.proposal_id = sync_relay_share_proposal_ops.proposal_id
+       )
+     WHERE state = 'open'
+       AND EXISTS (
+         SELECT 1 FROM sync_relay_share_proposals p
+          WHERE p.proposal_id = sync_relay_share_proposal_ops.proposal_id
+            AND p.state <> 'open'
+       )
+  `);
+  db.prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)").run(
+    PROPOSAL_OP_STATE_MIGRATION,
     Date.now(),
   );
 }

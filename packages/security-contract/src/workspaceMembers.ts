@@ -94,6 +94,24 @@ export interface WorkspaceGroupRule {
 export const FOLDER_RULE_STATES = ["covered", "marker-missing", "folder-missing"] as const;
 export type FolderRuleState = (typeof FOLDER_RULE_STATES)[number];
 
+/** Why the relay is hiding a folder from members because its access marker or rules failed closed. */
+export const BROKEN_FOLDER_MARKER_REASONS = [
+  "duplicate-marker",
+  "unreadable-marker",
+  "unknown-rule",
+  "rule-conflict",
+] as const;
+export type BrokenFolderMarkerReason = (typeof BROKEN_FOLDER_MARKER_REASONS)[number];
+
+/** Opt-in request header/query value for receiving optional `brokenMarkers` on Members views. */
+export const MEMBERS_INCLUDE_HEADER = "x-dohc-members-include";
+export const MEMBERS_INCLUDE_BROKEN_MARKERS = "brokenMarkers";
+
+export interface WorkspaceBrokenFolderMarker {
+  path: string;
+  reason: BrokenFolderMarkerReason;
+}
+
 export const FOLDER_RULE_CHANGED =
   "Someone changed this folder's access. Reload Members, check the rule, and save again.";
 
@@ -124,6 +142,12 @@ export interface WorkspaceMembersView {
   inviteLink: WorkspaceInviteLink | null;
   /** Present only for the owner and admins, since it names folders hidden from members. */
   folderRules: WorkspaceFolderRule[] | null;
+  /**
+   * Folders currently hidden from members because their `.dohc-access` marker
+   * is unreadable, duplicated, names an unknown rule, or conflicts with another
+   * rule. Present only for the owner and admins when non-empty.
+   */
+  brokenMarkers?: WorkspaceBrokenFolderMarker[];
   /**
    * Each Group with a rule. Present only for the owner and admins, since it
    * names Groups hidden from members. A Group not listed takes `memberLevel`.

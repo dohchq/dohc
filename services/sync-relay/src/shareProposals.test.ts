@@ -537,3 +537,300 @@ describe("the recipient's blob route", () => {
     ).toBe(denied[0]);
   });
 });
+
+describe("partial file acceptance (accept-selected)", () => {
+  it("accepts chosen files atomically, keeps the rest open, and tracks accepted/open counts cleanly", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await claimWorkspace(h);
+    const granter = new Granter(h);
+    const headA = await granter.write("object-a", "docs/a.md", "a1");
+    const headB = await granter.write("object-b", "docs/b.md", "b1");
+    const headC = await granter.write("object-c", "docs/c.md", "c1");
+    const shareId = await createShare(h, "edit");
+    await uploadShareBlob(h, shareId, "a2");
+    await uploadShareBlob(h, shareId, "b2");
+    await uploadShareBlob(h, shareId, "c2");
+
+    const sent = await submit(h, shareId, [
+      change({
+        basedOnPath: "docs/a.md",
+        basedOnBlobSha256: headA.blobSha256,
+        afterPath: "docs/a.md",
+        afterBlobSha256: sha256("a2"),
+        afterByteLength: 2,
+      }),
+      change({
+        basedOnPath: "docs/b.md",
+        basedOnBlobSha256: headB.blobSha256,
+        afterPath: "docs/b.md",
+        afterBlobSha256: sha256("b2"),
+        afterByteLength: 2,
+      }),
+      change({
+        basedOnPath: "docs/c.md",
+        basedOnBlobSha256: headC.blobSha256,
+        afterPath: "docs/c.md",
+        afterBlobSha256: sha256("c2"),
+        afterByteLength: 2,
+      }),
+    ]);
+    const proposalId = (await json(sent)).proposalId as string;
+
+    // Accept only opIndex 1 (`docs/b.md`).
+    const first = await h(
+      request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}/accept-selected`, {
+        method: "POST",
+        ...jsonBody({ opIndices: [1] }),
+      }),
+    );
+    expect(first.status, await first.clone().text()).toBe(200);
+    expect(await json(first)).toEqual({
+      ok: true,
+      proposalId,
+      state: "open",
+      inserted: 1,
+      remainingOps: 2,
+    });
+
+    // Accepting the same opIndex again fails with 409 conflict.
+    const dup = await h(
+      request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}/accept-selected`, {
+        method: "POST",
+        ...jsonBody({ opIndices: [1] }),
+      }),
+    );
+    expect(dup.status).toBe(409);
+
+    // Review listing and single-op route only serve remaining open ops (0 and 2).
+    const detail = await json(
+      await h(request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}`)),
+    );
+    expect(
+      ((detail.proposal as Record<string, unknown>).ops as Array<{ opIndex: number }>).map(
+        (row) => row.opIndex,
+      ),
+    ).toEqual([0, 2]);
+    expect(
+      (await h(request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}/ops/1`))).status,
+    ).toBe(404);
+
+    // Owner summary counts only remaining open ops; sender sees total, open, and accepted counts.
+    const ownerList = await json(await h(request(GRANTER, `/sync/${WORKSPACE}/proposals`)));
+    expect(ownerList.proposals).toMatchObject([{ proposalId, ops: 2 }]);
+    const senderList = await json(await h(request(RECIPIENT, `/sync/shares/${shareId}/proposals`)));
+    expect(senderList.proposals).toMatchObject([
+      { proposalId, state: "open", ops: 3, openOps: 2, acceptedOps: 1 },
+    ]);
+
+    // Accepting the rest via `/accept` only appends the remaining 2 ops and settles the proposal.
+    const rest = await settle(h, proposalId, "accept");
+    expect(rest.status, await rest.clone().text()).toBe(200);
+    expect(await json(rest)).toEqual({
+      ok: true,
+      proposalId,
+      state: "accepted",
+      inserted: 2,
+    });
+    const finalSender = await json(
+      await h(request(RECIPIENT, `/sync/shares/${shareId}/proposals`)),
+    );
+    expect(finalSender.proposals).toMatchObject([
+      { proposalId, state: "accepted", ops: 3, openOps: 0, acceptedOps: 3 },
+    ]);
+  });
+
+  it("refuses splitting a newly created Collection across partial accepts, and preserves acceptedOps on decline and share-removal Undo", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await claimWorkspace(h);
+    const shareId = await createShare(h, "edit");
+    await uploadShareBlob(h, shareId, '{"formatVersion":2}');
+    await uploadShareBlob(h, shareId, "CREATE TABLE t (id TEXT PRIMARY KEY);");
+    await uploadShareBlob(h, shareId, "standalone");
+
+    const sent = await submit(h, shareId, [
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/tasks/dataset.json",
+        afterBlobSha256: sha256('{"formatVersion":2}'),
+        afterByteLength: 19,
+      }),
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/tasks/schema.sql",
+        afterBlobSha256: sha256("CREATE TABLE t (id TEXT PRIMARY KEY);"),
+        afterByteLength: 38,
+      }),
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/note.md",
+        afterBlobSha256: sha256("standalone"),
+        afterByteLength: 10,
+      }),
+    ]);
+    const proposalId = (await json(sent)).proposalId as string;
+
+    // Selecting only dataset.json without schema.sql fails with 400.
+    const split = await h(
+      request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}/accept-selected`, {
+        method: "POST",
+        ...jsonBody({ opIndices: [0] }),
+      }),
+    );
+    expect(split.status).toBe(400);
+
+    // Accepting the standalone note succeeds while keeping the Collection open.
+    const noteOnly = await h(
+      request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}/accept-selected`, {
+        method: "POST",
+        ...jsonBody({ opIndices: [2] }),
+      }),
+    );
+    expect(noteOnly.status, await noteOnly.clone().text()).toBe(200);
+    expect(await json(noteOnly)).toMatchObject({ state: "open", inserted: 1, remainingOps: 2 });
+
+    // Revoking and undoing the share reopens only the two Collection ops, never re-opening op 2.
+    const removed = await h(request(GRANTER, `/sync/shares/${shareId}/revoke`, { method: "POST" }));
+    expect(removed.status, await removed.clone().text()).toBe(200);
+    const undoId = ((await json(removed)).undo as { undoId: string }).undoId;
+    const undone = await h(
+      request(GRANTER, `/sync/shares/${shareId}/undo`, {
+        method: "POST",
+        ...jsonBody({ undoId }),
+      }),
+    );
+    expect(undone.status, await undone.clone().text()).toBe(200);
+
+    const reopened = await json(
+      await h(request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}`)),
+    );
+    expect(
+      ((reopened.proposal as Record<string, unknown>).ops as Array<{ opIndex: number }>).map(
+        (row) => row.opIndex,
+      ),
+    ).toEqual([0, 1]);
+
+    // Declining the remaining ops keeps acceptedOps === 1 for the sender.
+    expect((await settle(h, proposalId, "decline")).status).toBe(200);
+    const sender = await json(await h(request(RECIPIENT, `/sync/shares/${shareId}/proposals`)));
+    expect(sender.proposals).toMatchObject([
+      { proposalId, state: "declined", ops: 3, openOps: 0, acceptedOps: 1 },
+    ]);
+  });
+
+  it("groups root and nested new Collections atomically and preserves acceptedOps on withdraw", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await claimWorkspace(h);
+    const rootShare = await createShare(h, "edit", { paths: ["dataset.json", "schema.sql"] });
+    await uploadShareBlob(h, rootShare, '{"formatVersion":2}');
+    await uploadShareBlob(h, rootShare, "CREATE TABLE r (id TEXT PRIMARY KEY);");
+    const rootSent = await submit(h, rootShare, [
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "dataset.json",
+        afterBlobSha256: sha256('{"formatVersion":2}'),
+        afterByteLength: 19,
+      }),
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "schema.sql",
+        afterBlobSha256: sha256("CREATE TABLE r (id TEXT PRIMARY KEY);"),
+        afterByteLength: 38,
+      }),
+    ]);
+    const rootProposal = (await json(rootSent)).proposalId as string;
+    expect(
+      (
+        await h(
+          request(GRANTER, `/sync/${WORKSPACE}/proposals/${rootProposal}/accept-selected`, {
+            method: "POST",
+            ...jsonBody({ opIndices: [0] }),
+          }),
+        )
+      ).status,
+    ).toBe(400);
+
+    // Nested Collection creates under docs/outer + docs/outer/inner collapse to one group,
+    // while an unrelated file can be accepted and the rest withdrawn cleanly.
+    const nestedShare = await createShare(h, "edit", { paths: ["docs"] });
+    await uploadShareBlob(h, nestedShare, "name: outer\n");
+    await uploadShareBlob(h, nestedShare, '{"formatVersion":2}');
+    await uploadShareBlob(h, nestedShare, "CREATE TABLE n (id TEXT PRIMARY KEY);");
+    await uploadShareBlob(h, nestedShare, "other");
+    const nestedSent = await submit(h, nestedShare, [
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/outer/collection.yaml",
+        afterBlobSha256: sha256("name: outer\n"),
+        afterByteLength: 12,
+      }),
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/outer/inner/dataset.json",
+        afterBlobSha256: sha256('{"formatVersion":2}'),
+        afterByteLength: 19,
+      }),
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/outer/inner/schema.sql",
+        afterBlobSha256: sha256("CREATE TABLE n (id TEXT PRIMARY KEY);"),
+        afterByteLength: 38,
+      }),
+      change({
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        afterPath: "docs/loose.md",
+        afterBlobSha256: sha256("other"),
+        afterByteLength: 5,
+      }),
+    ]);
+    const nestedProposal = (await json(nestedSent)).proposalId as string;
+    // Selecting only the inner Collection without outer fails with 400.
+    expect(
+      (
+        await h(
+          request(GRANTER, `/sync/${WORKSPACE}/proposals/${nestedProposal}/accept-selected`, {
+            method: "POST",
+            ...jsonBody({ opIndices: [1, 2] }),
+          }),
+        )
+      ).status,
+    ).toBe(400);
+    // Accepting loose.md succeeds, then sender withdraws the rest while keeping acceptedOps === 1.
+    expect(
+      (
+        await h(
+          request(GRANTER, `/sync/${WORKSPACE}/proposals/${nestedProposal}/accept-selected`, {
+            method: "POST",
+            ...jsonBody({ opIndices: [3] }),
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await h(
+          request(RECIPIENT, `/sync/shares/${nestedShare}/proposals/${nestedProposal}/withdraw`, {
+            method: "POST",
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    const withdrawnList = await json(
+      await h(request(RECIPIENT, `/sync/shares/${nestedShare}/proposals`)),
+    );
+    expect(withdrawnList.proposals).toMatchObject([
+      { proposalId: nestedProposal, state: "withdrawn", ops: 4, openOps: 0, acceptedOps: 1 },
+    ]);
+  });
+});

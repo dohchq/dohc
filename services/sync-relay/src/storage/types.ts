@@ -542,6 +542,7 @@ export interface ShareProposalOpRow {
   afterContentKind: "text" | "binary" | null;
   afterByteLength: number | null;
   recordedAtMs: number;
+  state?: ShareProposalState;
 }
 
 // One moment the granter's log holds for one object, as the base rewrite needs
@@ -2009,6 +2010,7 @@ export interface SyncRelayStorage {
   changeFolderRule: FolderRulesMethod<"changeFolderRule">;
   removeFolderMarkers: FolderRulesMethod<"removeFolderMarkers">;
   readFolderRules: FolderRulesMethod<"readFolderRules">;
+  readBrokenFolderMarkers: FolderRulesMethod<"readBrokenFolderMarkers">;
   shareHasActiveGrants(shareId: string): boolean;
   getShareLabels(
     shareId: string,
@@ -2187,7 +2189,7 @@ export interface SyncRelayStorage {
   listShareProposalsForShare(
     shareId: string,
     proposedByUserId: string,
-  ): Array<ShareProposalRow & { opCount: number }>;
+  ): Array<ShareProposalRow & { opCount: number; openOpCount: number; acceptedOpCount: number }>;
   // The granter's open proposals, as counts rather than op rows. The review
   // surface polls this on a timer and renders a sender and a count from it, so
   // serving every op of every open proposal would resolve a base per op on
@@ -2196,6 +2198,17 @@ export interface SyncRelayStorage {
   listShareProposalsForWorkspace(
     workspaceId: string,
   ): Array<ShareProposalRow & { opCount: number }>;
+  // Atomically accept all remaining open ops (opIndices === null) or a chosen
+  // subset of open ops inside one write transaction.
+  acceptShareProposalOps(input: {
+    workspaceId: string;
+    proposalId: string;
+    actorUserId: string;
+    opIndices: readonly number[] | null;
+    summary: string | null;
+    nowMs: number;
+    newId: () => string;
+  }): { state: "open" | "accepted"; inserted: number; remainingOps: number };
   // Move a proposal out of `open`. Returns false when it already moved, which
   // is how a double accept, a decline racing an accept, and a withdraw racing
   // either one all lose without a second check.
