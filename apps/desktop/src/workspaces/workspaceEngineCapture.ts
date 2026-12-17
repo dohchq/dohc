@@ -23,7 +23,9 @@ import {
   HistoryStillPausedError,
   livePageBody,
   livePageTitle,
+  readError,
   RESTORE_REFUSAL_WORDS,
+  UNKNOWN_ERROR_WORDS,
   type LivePageAction,
   type RestoreRefusalKind,
 } from "../ipc/errorWords";
@@ -8366,11 +8368,7 @@ export function createWorkspaceEngineCapture(
       }
 
       if (inspectOptions.hasOtherWindow?.()) {
-        pushSkipped(
-          path,
-          "other-window",
-          "Open in another window. Close that window and try again.",
-        );
+        pushSkipped(path, "other-window", RESTORE_REFUSAL_WORDS["other-window"]);
         continue;
       }
 
@@ -8437,7 +8435,7 @@ export function createWorkspaceEngineCapture(
 
       const liveSession = liveYDocSessions.get(path);
       if (liveSession && !(inspectOptions.isClosableLiveSession?.(path) && liveSession.isClean())) {
-        pushSkipped(path, "live-editing", "Open for live editing. Close this file and try again.");
+        pushSkipped(path, "live-editing", RESTORE_REFUSAL_WORDS["live-editing"]);
         continue;
       }
       if (reviewPaths.has(path)) {
@@ -8452,11 +8450,7 @@ export function createWorkspaceEngineCapture(
       try {
         retainedDraft = await options.hasRetainedLiveDraft?.(path, entry.objectId);
       } catch {
-        pushSkipped(
-          path,
-          "local-changes",
-          "Could not check saved drafts on this device. Try again.",
-        );
+        pushSkipped(path, "local-changes", RESTORE_REFUSAL_WORDS["drafts-unreadable"]);
         continue;
       }
       if (detachedLockedDebts.has(path) || retainedDraft) {
@@ -9843,7 +9837,7 @@ export function createWorkspaceEngineCapture(
             skipped.push({
               path: item.path,
               reason: "other-window",
-              detail: "Open in another window. Close that window and try again.",
+              detail: RESTORE_REFUSAL_WORDS["other-window"],
             });
             dynamicSkipAdded = true;
             continue;
@@ -9882,10 +9876,7 @@ export function createWorkspaceEngineCapture(
               },
             );
           } catch (error) {
-            failed.push({
-              path: item.path,
-              detail: error instanceof Error ? error.message : String(error),
-            });
+            failed.push({ path: item.path, detail: readError(error).words ?? UNKNOWN_ERROR_WORDS });
             continue;
           }
           if (outcome.kind === "restored") {
