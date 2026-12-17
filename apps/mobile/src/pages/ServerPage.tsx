@@ -3,6 +3,7 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { noticesWords } from "@dohc/interface-words/notices";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import type { LinkKind } from "@dohc/workspace-contracts/link-resolution";
@@ -53,11 +54,13 @@ import {
   documentCollectionWrites,
   readDocumentRecordLinks,
 } from "../server/phoneDocumentCollections";
+import { offerFileShareLink } from "../server/phoneShareLinks";
+import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
-import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
+import { useFeed, useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { documentActions, exportMarkdownFile } from "./documentActions";
 import { cachedEditorHtmlUri, editorFolderUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
 import { FileCommentsSheet } from "./FileCommentsSheet";
@@ -421,7 +424,8 @@ function PageScreen(props: {
     canWriteProps &&
     objectId !== null &&
     liveState.phase === "refused" &&
-    liveState.reason === "live-document-without-lineage";
+    (liveState.reason === "live-document-without-lineage" ||
+      liveState.reason === "live-seed-fidelity-refused");
   const propertiesEditable = liveProps || fallbackProps;
   useEffect(() => {
     if (!painted) return;
@@ -643,13 +647,7 @@ function PageScreen(props: {
   const openLink = (href: string, linkKind: LinkKind) => {
     const token = (linkRequest.current += 1);
     const filesState = data?.state(views.files);
-    const immediate = resolvePageLink(
-      href,
-      path,
-      filesState?.value ?? null,
-      data?.joined ?? true,
-      linkKind,
-    );
+    const immediate = resolvePageLink(href, path, filesState?.value ?? null, linkKind);
     if (immediate) {
       navigateLink(immediate, path);
       return;
@@ -673,7 +671,6 @@ function PageScreen(props: {
           href,
           targetPath,
           targetData.state(views.files).value ?? null,
-          targetData.joined,
           linkKind,
         );
         if (loaded) navigateLink(loaded, targetPath);
@@ -965,11 +962,48 @@ function PageScreen(props: {
   }, [editsLive, webShown, live, data, signIn, path, expectedObjectId]);
 
   // What stopped editing, under the header, with Try again when another open may work.
+  const { state: feedState } = useFeed();
+  const prevReach = useRef(feedState.reach);
+  useEffect(() => {
+    const prior = prevReach.current;
+    prevReach.current = feedState.reach;
+    if (
+      prior !== "answering" &&
+      feedState.reach === "answering" &&
+      liveState.phase === "lost" &&
+      (liveState.reason === "offline" || liveState.reason === "connection")
+    ) {
+      live?.retry();
+    }
+  }, [feedState.reach, liveState.phase, liveState.reason, live]);
+
+  const canShareLink = writesIn(data) && !deleted;
+  const shareLink = () => {
+    if (!data || !canShareLink) return;
+    void offerFileShareLink({
+      signIn,
+      client: signIn.client,
+      workspaceId: data.workspaceId,
+      path,
+      subjectName: name,
+      ...(objectId ? { expectedObjectId: objectId } : {}),
+      isLive: () => mountedRef.current && data.isOpen(),
+      showToast,
+    });
+  };
+
   const lostReason = liveState.phase === "lost" ? liveState.reason : null;
   const liveStrip =
     liveState.phase === "refused" &&
     (liveState.reason !== "read-only" || liveState.shown || liveState.unsent) ? (
-      <Strip theme={theme} icon="lock" text={explanationOf(markKey)} />
+      <Strip
+        theme={theme}
+        icon="lock"
+        text={explanationOf(markKey)}
+        {...(liveState.reason === "live_host_full"
+          ? { action: documentWords.tryAgain, onAction: () => live?.retry() }
+          : {})}
+      />
     ) : lostReason !== null ? (
       <Strip
         theme={theme}
@@ -986,10 +1020,12 @@ function PageScreen(props: {
   // the latest actions when pressed.
   const headerActions = useLatest({
     endEditing,
+    shareLink,
     copyMarkdown,
     exportMarkdown,
     startRename,
     startDelete,
+    canShareLink,
     canRenameFile,
     canEditFiles,
   });
@@ -1045,6 +1081,7 @@ function PageScreen(props: {
                     onPress={() => {
                       const actions = headerActions.current;
                       void documentActions({
+                        ...(actions.canShareLink ? { shareLink: actions.shareLink } : {}),
                         copyMarkdown: () => actions.copyMarkdown(),
                         exportMarkdown: () => actions.exportMarkdown(),
                         ...(actions.canRenameFile ? { rename: actions.startRename } : {}),
@@ -1080,6 +1117,14 @@ function PageScreen(props: {
             icon={copied ? "checkmark" : "ellipsis"}
             accessibilityLabel={documentWords.documentActions}
           >
+            {canShareLink ? (
+              <Stack.Toolbar.MenuAction
+                icon="link"
+                onPress={() => headerActions.current.shareLink()}
+              >
+                {sharingWords.shareLink}
+              </Stack.Toolbar.MenuAction>
+            ) : null}
             <Stack.Toolbar.MenuAction
               icon="doc.on.doc"
               onPress={() => headerActions.current.copyMarkdown()}
@@ -1112,7 +1157,7 @@ function PageScreen(props: {
           </Stack.Toolbar.Menu>
         </Stack.Toolbar>
       ),
-    [showsText, typing, deleted, copied, canRenameFile, canEditFiles, headerActions],
+    [showsText, typing, deleted, copied, canShareLink, canRenameFile, canEditFiles, headerActions],
   );
 
   return (

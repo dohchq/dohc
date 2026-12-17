@@ -121,10 +121,12 @@ describe("which Notice offers Reply", () => {
       listed([{ ...trip, showOnPhone: false }]),
       listed([{ ...trip, canOpen: false }]),
       listed([]),
-      listed([trip], ["w1"]),
-      { status: "loading" } as const,
     ]) {
       expect(actionFor(mention, verified, { list })).toEqual({ kind: "elsewhere" });
+      expect(replyCandidate(mention, list)).toBeNull();
+    }
+    for (const list of [listed([trip], ["w1"]), { status: "loading" } as const]) {
+      expect(actionFor(mention, verified, { list })).toEqual({ kind: "pending" });
       expect(replyCandidate(mention, list)).toBeNull();
     }
   });
@@ -245,7 +247,7 @@ describe("the reads behind Reply", () => {
       kind: "elsewhere",
     });
     expect(actionFor(mention, read, { list: listed([trip], ["w1"]) })).toEqual({
-      kind: "elsewhere",
+      kind: "pending",
     });
   });
 });

@@ -771,6 +771,11 @@ export interface SyncRelayStorage {
   /** Reclaims the documents only recorded demand keeps that went unused for the retention period. Returns those it reclaimed. */
   reclaimIdleLiveDocuments(
     nowMs: number,
+    options?: {
+      reclaimableStarting?: (
+        row: import("./serviceHostEnrollment").ServiceHostEnrollment,
+      ) => boolean;
+    },
   ): readonly import("./serviceHostEnrollment").ServiceHostEnrollment[];
   listServiceHostEnrollments(
     workspaceId?: string,

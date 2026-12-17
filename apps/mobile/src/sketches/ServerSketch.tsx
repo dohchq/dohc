@@ -1,10 +1,11 @@
 import type { ElementSnapshot } from "@dohc/excalidraw-scene";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import * as Crypto from "expo-crypto";
 import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
-import { EllipsisVertical } from "../icons";
+import { EllipsisVertical, Link2 } from "../icons";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Alert, Platform, StyleSheet, useColorScheme, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
@@ -13,10 +14,12 @@ import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { HeaderButton } from "../AndroidHeader";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { useFileLifecycle } from "../home/FileNameSheet";
+import { useShowToast } from "../notices/Toast";
 import { isOutOfSpace } from "../pages/editorFile";
 import { PageLoading, pageStyles, Strip } from "../pages/pageParts";
 import { shownProblem } from "../server/client";
 import { canWriteFiles, isLifecycleManagedPath } from "../server/fileWrites";
+import { offerFileShareLink } from "../server/phoneShareLinks";
 import {
   nextSaveAttempt,
   preserveLostElements,
@@ -50,7 +53,6 @@ export function ServerSketch() {
   }>();
   const path = typeof params.path === "string" ? params.path : "";
   const workspace = typeof params.workspace === "string" ? params.workspace : undefined;
-  const joinedOptions = useMemo(() => ({ title: sketchTitle(path) }), [path]);
   if (
     (workspace !== undefined && data?.workspaceId !== workspace) ||
     (params.instance !== undefined && params.instance !== String(data?.instance))
@@ -68,14 +70,6 @@ export function ServerSketch() {
         <NoWorkspace />
       </View>
     );
-  if (data.joined) {
-    return (
-      <View style={[pageStyles.screen, { backgroundColor: theme.bg }]}>
-        <Stack.Screen options={joinedOptions} />
-        <ScreenFailure text={workspaceWords.sketchUnavailableJoined} />
-      </View>
-    );
-  }
   return (
     <SketchScreen
       key={JSON.stringify([data.instance, path, params.objectId])}
@@ -94,6 +88,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const signIn = useSignIn();
   const { current: currentWorkspace } = useShownWorkspaces();
   const lifecycle = useFileLifecycle(currentWorkspace?.name ?? "");
+  const showToast = useShowToast();
   const gap = useWorkspaceGap();
   const web = useRef<ComponentRef<typeof WebView>>(null);
 
@@ -198,6 +193,14 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   );
 
   useEffect(() => {
+    if (data?.joined && refusal !== null) {
+      loadedIntoWeb.current = false;
+      startedWithInitial.current = false;
+      sceneRef.current = null;
+      setWebPhase("idle");
+      if (latchedScene !== null) setLatchedScene(null);
+      return;
+    }
     if (!checkedMountRef.current) {
       checkedMountRef.current = true;
       if (data?.state(sketchView).loading) {
@@ -599,9 +602,24 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       });
   };
 
-  const headerActions = useRef({ performSave, openActions: () => {} });
+  const canShareLink = writesIn(data) && !remoteGone && objectId !== null;
+  const shareLink = () => {
+    if (!data || !canShareLink) return;
+    void offerFileShareLink({
+      signIn,
+      client: signIn.client,
+      workspaceId: data.workspaceId,
+      path,
+      subjectName: sketchTitle(path),
+      ...(objectId ? { expectedObjectId: objectId } : {}),
+      isLive: () => data.isOpen(),
+      showToast,
+    });
+  };
+  const headerActions = useRef({ performSave, shareLink, openActions: () => {} });
   headerActions.current = {
     performSave,
+    shareLink,
     openActions: () => {
       if (objectId)
         lifecycle.openActions({
@@ -625,7 +643,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       headerStyle: { backgroundColor: theme.bg },
       headerShadowVisible: false,
       headerRight:
-        Platform.OS === "android" && (canSave || canEditFiles)
+        Platform.OS === "android" && (canSave || canShareLink || canEditFiles)
           ? () => (
               <View style={styles.headerRight}>
                 {canSave ? (
@@ -640,6 +658,13 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
                     />
                   )
                 ) : null}
+                {canShareLink ? (
+                  <HeaderButton
+                    icon={Link2}
+                    label={sharingWords.shareLink}
+                    onPress={() => headerActions.current.shareLink()}
+                  />
+                ) : null}
                 {showFileActions ? (
                   <HeaderButton
                     icon={EllipsisVertical}
@@ -651,13 +676,13 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
             )
           : undefined,
     }),
-    [path, theme.bg, canSave, canEditFiles, saving, showFileActions],
+    [path, theme.bg, canSave, canShareLink, canEditFiles, saving, showFileActions],
   );
 
   return (
     <View style={[pageStyles.screen, { backgroundColor: theme.bg }]}>
       <Stack.Screen options={screenOptions} />
-      {Platform.OS === "ios" && (canSave || canEditFiles) ? (
+      {Platform.OS === "ios" && (canSave || canShareLink || canEditFiles) ? (
         <Stack.Toolbar placement="right">
           {canSave ? (
             edit.saving ? (
@@ -670,14 +695,23 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
               </Stack.Toolbar.Button>
             )
           ) : null}
-          {canEditFiles ? (
+          {canShareLink || canEditFiles ? (
             <Stack.Toolbar.Menu icon="ellipsis" accessibilityLabel={documentWords.documentActions}>
-              <Stack.Toolbar.MenuAction icon="pencil" onPress={startRename}>
-                {documentWords.rename}
-              </Stack.Toolbar.MenuAction>
-              <Stack.Toolbar.MenuAction icon="trash" destructive onPress={startDelete}>
-                {confirmWords.delete}
-              </Stack.Toolbar.MenuAction>
+              {canShareLink ? (
+                <Stack.Toolbar.MenuAction icon="link" onPress={shareLink}>
+                  {sharingWords.shareLink}
+                </Stack.Toolbar.MenuAction>
+              ) : null}
+              {canEditFiles ? (
+                <Stack.Toolbar.MenuAction icon="pencil" onPress={startRename}>
+                  {documentWords.rename}
+                </Stack.Toolbar.MenuAction>
+              ) : null}
+              {canEditFiles ? (
+                <Stack.Toolbar.MenuAction icon="trash" destructive onPress={startDelete}>
+                  {confirmWords.delete}
+                </Stack.Toolbar.MenuAction>
+              ) : null}
             </Stack.Toolbar.Menu>
           ) : null}
         </Stack.Toolbar>

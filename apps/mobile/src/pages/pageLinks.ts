@@ -36,14 +36,12 @@ function resolverFor(files: readonly WorkspaceFile[]): LinkResolver {
 
 /**
  * A link's `href` from the page at `currentPath`, or a `[[wikilink]]`'s target: a heading on this page, a web or mail
- * link, or a file `files` lists, found by the engine's rule for its `kind` (`linkResolver`). A member who joined the
- * workspace sees a sketch as a file.
+ * link, or a file `files` lists, found by the engine's rule for its `kind` (`linkResolver`).
  */
 export function resolvePageLink(
   rawHref: string,
   currentPath: string,
   files: readonly WorkspaceFile[] | null,
-  joined: boolean,
   linkKind: LinkKind = "markdown",
 ): ResolvedPageLink | null {
   const href = rawHref.trim();
@@ -72,6 +70,6 @@ export function resolvePageLink(
   const heading = hash === -1 ? "" : decoded(href.slice(hash + 1)).trim();
   const kind = fileKindForPath(matched).displayKind;
   if (kind === "markdown") return { kind: "page", path: matched, ...(heading ? { heading } : {}) };
-  if (kind === "drawing" && !joined) return { kind: "sketch", path: matched };
+  if (kind === "drawing") return { kind: "sketch", path: matched };
   return { kind: "file", path: matched };
 }

@@ -44,6 +44,7 @@ export { default as Image } from "lucide-react-native/icons/image";
 export { default as Inbox } from "lucide-react-native/icons/inbox";
 export { default as Laptop } from "lucide-react-native/icons/laptop";
 export { default as Layers } from "lucide-react-native/icons/layers";
+export { default as Link2 } from "lucide-react-native/icons/link-2";
 export { default as List } from "lucide-react-native/icons/list";
 export { default as ListFilter } from "lucide-react-native/icons/list-filter";
 export { default as LoaderCircle } from "lucide-react-native/icons/loader-circle";

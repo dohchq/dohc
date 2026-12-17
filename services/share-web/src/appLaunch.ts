@@ -71,6 +71,8 @@ const MAX_BUNDLE = APP_PUBLICATION_MAX_BUNDLE_BYTES,
   MAX_DOCUMENT = APP_PUBLICATION_MAX_DOCUMENT_BYTES;
 /** An app session: long enough for a 100 MiB upload at the relay's slowest allowed rate, about 14 minutes. */
 export const APP_SESSION_MS = 30 * 60_000;
+/** Hard upper bound on a sliding phone app session so abandoned screens cannot hold launch slots indefinitely. */
+export const PHONE_APP_MAX_SESSION_MS = 12 * 60 * 60_000;
 /** How long a launch waits for its page to start the app session. */
 export const APP_HANDOFF_MS = 30_000;
 const MAX_LAUNCHES = 512,
@@ -195,6 +197,7 @@ interface Launch {
   material: LaunchMaterial;
   revision: number;
   expires: number;
+  maxExpires?: number;
   handoffHash?: string;
   cookieHash?: string;
   proofHash?: string;
@@ -538,6 +541,11 @@ export function createAppLaunchHandler(options: {
   // Like any launch, a phone's never outlives its handoff and one session; the relay ends its launch ID then too.
   const phoneLaunch = (launch: Launch) =>
     namedMaterial(launch.material) && launch.material.phone !== undefined;
+  const extendPhoneLaunch = (launch: Launch, nowMs: number) => {
+    const cap = launch.maxExpires ?? launch.expires;
+    const next = Math.min(cap, nowMs + APP_SESSION_MS);
+    if (next > launch.expires) launch.expires = next;
+  };
   // Signing in or out is a trip to the link's share page, where only dohc's own page takes the address and code.
   const hostActions = (launch: Launch) => {
     if (phoneLaunch(launch)) return PHONE_HOST_ACTIONS;
@@ -1134,11 +1142,16 @@ export function createAppLaunchHandler(options: {
           const proof = token();
           launch.cookieHash = hash(cookie);
           launch.proofHash = hash(proof);
+          const isPhone = phoneLaunch(launch);
           if (request.method === "POST") {
-            launch.expires = now() + APP_SESSION_MS;
+            const started = now();
+            launch.expires = started + APP_SESSION_MS;
+            if (isPhone) launch.maxExpires = started + PHONE_APP_MAX_SESSION_MS;
             options.onLaunched?.(namedMaterial(launch.material) ? "named" : "link");
+          } else if (isPhone) {
+            extendPhoneLaunch(launch, now());
           }
-          const script = `(()=>{history.replaceState(null,'','/bootstrap');const proof=${JSON.stringify(proof)};let stopped=false,over=false,polling=false,pollTimer=0;const frame=document.createElement('iframe');frame.title='Shared app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.allow='fullscreen';frame.allowFullscreen=true;frame.style='display:block;border:0;width:100%;height:100vh;height:100dvh';const lifetime=new AbortController();addEventListener('message',e=>{const s=e.data?.kind==='dohc-color-scheme'?e.data.scheme:null;if(frame.contentWindow&&e.source===frame.contentWindow&&(s==='light'||s==='dark'))frame.style.colorScheme=s;},{signal:lifetime.signal});const broker=(${appBrokerSource})(frame,(body,signal)=>{const upload=body.op==='backend.upload';const{bytes,...meta}=upload?body:{bytes:null};return fetch(body.op==='backend.file'?'/file':body.op.startsWith('backend.')?'/backend':'/collection',{method:'POST',headers:{'content-type':upload?'application/octet-stream':'application/json',...(upload?{'x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))}:{}),'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:upload?bytes:JSON.stringify(body),signal}).then(r=>{if(r.status===410)gone();return r;});},lifetime.signal${hostActions(launch)});const stop=()=>{stopped=true;clearTimeout(pollTimer);lifetime.abort();frame.remove();document.body.dataset.state='stopped';document.getElementById('status').textContent=${JSON.stringify(SESSION_ENDED)};${phoneLaunch(launch) ? PHONE_ENDED : ""}};const gone=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_collection_missing.error)};};const updated=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_updated.error)};};const call=path=>fetch(path,{method:'POST',headers:{'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store'});const readDocument=async()=>{let r=await call('/document');if(r.status===503)r=await call('/document');return r;};readDocument().then(async r=>{if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();const html=await r.text();if(stopped)return;frame.srcdoc=html;document.body.append(frame);document.body.dataset.state='running';document.getElementById('status').textContent='';${seen ? "void watch();" : ""}}).catch(stop);const watch=async()=>{const since=${JSON.stringify(seen ?? {})};let wait=500;while(!stopped){try{const r=await fetch('/events',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:JSON.stringify({since}),signal:lifetime.signal});if(r.status===410){gone();return;}if(r.status===404)return;if(!r.ok)throw Error();for(const{dataset,revision}of(await r.json()).changed){since[dataset]=revision;broker.notifyDatasetChanged(dataset,revision);}wait=500;}catch{if(stopped)return;await new Promise(ok=>setTimeout(ok,wait));wait=Math.min(wait*2,30000);}}};let misses=0;const poll=async()=>{if(stopped||polling)return;polling=true;clearTimeout(pollTimer);try{const r=await call('/status');if(r.status===404){stop();return;}if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();misses=0;}catch{if(++misses>=2)stop();}finally{polling=false;}if(!stopped){clearTimeout(pollTimer);pollTimer=setTimeout(poll,15000);}};pollTimer=setTimeout(poll,15000);setTimeout(stop,${Math.max(1, launch.expires - now())});addEventListener('pagehide',e=>{if(!e.persisted){over=true;stop();}});addEventListener('pageshow',e=>{if(e.persisted&&!stopped)void poll();});})();`;
+          const script = `(()=>{history.replaceState(null,'','/bootstrap');const proof=${JSON.stringify(proof)};let stopped=false,over=false,polling=false,pollTimer=0,expTimer=0;const frame=document.createElement('iframe');frame.title='Shared app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.allow='fullscreen';frame.allowFullscreen=true;frame.style='display:block;border:0;width:100%;height:100vh;height:100dvh';const lifetime=new AbortController();addEventListener('message',e=>{const s=e.data?.kind==='dohc-color-scheme'?e.data.scheme:null;if(frame.contentWindow&&e.source===frame.contentWindow&&(s==='light'||s==='dark'))frame.style.colorScheme=s;},{signal:lifetime.signal});const broker=(${appBrokerSource})(frame,(body,signal)=>{const upload=body.op==='backend.upload';const{bytes,...meta}=upload?body:{bytes:null};return fetch(body.op==='backend.file'?'/file':body.op.startsWith('backend.')?'/backend':'/collection',{method:'POST',headers:{'content-type':upload?'application/octet-stream':'application/json',...(upload?{'x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))}:{}),'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:upload?bytes:JSON.stringify(body),signal}).then(r=>{if(r.status===410)gone();return r;});},lifetime.signal${hostActions(launch)});const stop=()=>{stopped=true;clearTimeout(pollTimer);clearTimeout(expTimer);lifetime.abort();frame.remove();document.body.dataset.state='stopped';document.getElementById('status').textContent=${JSON.stringify(SESSION_ENDED)};${isPhone ? PHONE_ENDED : ""}};const arm=()=>{clearTimeout(expTimer);expTimer=setTimeout(stop,${Math.max(1, launch.expires - now())});};const gone=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_collection_missing.error)};};const updated=()=>{over=true;stop();document.getElementById('status').textContent=${JSON.stringify(LINK_REFUSALS.app_updated.error)};};const call=path=>fetch(path,{method:'POST',headers:{'x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store'});const readDocument=async()=>{let r=await call('/document');if(r.status===503)r=await call('/document');return r;};readDocument().then(async r=>{if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();const html=await r.text();if(stopped)return;frame.srcdoc=html;document.body.append(frame);document.body.dataset.state='running';document.getElementById('status').textContent='';${seen ? "void watch();" : ""}}).catch(stop);const watch=async()=>{const since=${JSON.stringify(seen ?? {})};let wait=500;while(!stopped){try{const r=await fetch('/events',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},credentials:'same-origin',cache:'no-store',body:JSON.stringify({since}),signal:lifetime.signal});if(r.status===410){gone();return;}if(r.status===404)return;if(!r.ok)throw Error();for(const{dataset,revision}of(await r.json()).changed){since[dataset]=revision;broker.notifyDatasetChanged(dataset,revision);}wait=500;}catch{if(stopped)return;await new Promise(ok=>setTimeout(ok,wait));wait=Math.min(wait*2,30000);}}};let misses=0;const poll=async()=>{if(stopped||polling)return;polling=true;clearTimeout(pollTimer);try{const r=await call('/status');if(r.status===404){stop();return;}if(r.status===410){gone();return;}if(r.status===409){updated();return;}if(!r.ok)throw Error();misses=0;${isPhone ? "arm();" : ""}}catch{if(++misses>=2)stop();}finally{polling=false;}if(!stopped){clearTimeout(pollTimer);pollTimer=setTimeout(poll,15000);}};pollTimer=setTimeout(poll,15000);arm();addEventListener('pagehide',e=>{if(!e.persisted){over=true;stop();}});addEventListener('pageshow',e=>{if(e.persisted&&!stopped)void poll();});})();`;
           const source = `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
           const csp = `default-src 'none'; script-src ${source} ${doc.scriptSources.join(" ")}; style-src 'unsafe-inline'; connect-src https: http: wss: ws:; img-src data: blob: https: http:; font-src data: https: http:; media-src data: blob: https: http:; frame-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
           return new Response(
@@ -1230,12 +1243,43 @@ export function createAppLaunchHandler(options: {
             signal,
             fetchRelay: (request) => fetchForLaunch(launch, request, true),
           });
-          if (url.pathname !== "/file" || answer.status !== 200 || !answer.body) return answer;
+          let response = answer;
+          if (phoneLaunch(launch) && answer.ok && launches.get(host) === launch) {
+            const t = now();
+            extendPhoneLaunch(launch, t);
+            if (launch.expires > t) {
+              const refreshed = new Headers(answer.headers);
+              refreshed.append(
+                "set-cookie",
+                `${COOKIE}=${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.max(1, Math.ceil((launch.expires - t) / 1000))}`,
+              );
+              response = new Response(answer.body, {
+                status: answer.status,
+                statusText: answer.statusText,
+                headers: refreshed,
+              });
+            }
+          }
+          if (url.pathname !== "/file" || response.status !== 200 || !response.body)
+            return response;
           held = true;
-          return new Response(answer.body.pipeThrough(renewing(done)), answer);
+          return new Response(response.body.pipeThrough(renewing(done)), response);
         }
         if (url.pathname === "/status") {
           await descriptor(launch, signal);
+          if (phoneLaunch(launch) && launches.get(host) === launch) {
+            const t = now();
+            extendPhoneLaunch(launch, t);
+            if (launch.expires > t) {
+              return new Response(null, {
+                status: 204,
+                headers: {
+                  ...headers,
+                  "set-cookie": `${COOKIE}=${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.max(1, Math.ceil((launch.expires - t) / 1000))}`,
+                },
+              });
+            }
+          }
           return new Response(null, { status: 204, headers });
         }
         if (url.pathname !== "/document") return refusal();

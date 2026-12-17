@@ -36,6 +36,7 @@ import { currentAccountFeedCursor, hiddenFile } from "./accountFeed";
 import type { AutomationReplica } from "./automationReplicas";
 import { badRequest, notFound } from "./errors";
 import { untilAborted } from "./namedLiveFrameHost";
+import { pathShown, type PhoneMember } from "./phoneMember";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import { MAX_SHARE_PATH_CHARS } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
@@ -869,6 +870,8 @@ export async function runPhoneSketchOperation(
   server: { storage: SyncRelayStorage; copies: ServerCopies },
   input: {
     owner: string;
+    member?: PhoneMember | null;
+    resolveMember?: () => PhoneMember | null;
     workspaceId: string;
     operation: PhoneSketchOperation;
     args: unknown;
@@ -879,10 +882,18 @@ export async function runPhoneSketchOperation(
   const parsed = parseSketchRequest(input.operation, input.args);
   const signal = input.visitor.signal;
   const authorize = () => untilAborted(input.authorize(), signal);
-  if (parsed.operation !== "createSketch" && !isAllowedSketchPath(parsed.path)) {
+  const currentMember = () =>
+    input.resolveMember ? input.resolveMember() : (input.member ?? null);
+  const initialMember = currentMember();
+  if (initialMember !== null && parsed.operation !== "readSketch") throw notFound();
+  if (
+    parsed.operation !== "createSketch" &&
+    (!isAllowedSketchPath(parsed.path) ||
+      (initialMember !== null && !pathShown(initialMember, parsed.path)))
+  ) {
     return {
       result: missingSketch(parsed.path),
-      cursor: currentAccountFeedCursor(server.storage, input.workspaceId, null),
+      cursor: currentAccountFeedCursor(server.storage, input.workspaceId, initialMember),
     };
   }
   return await server.copies.withServerCopy(
@@ -892,8 +903,23 @@ export async function runPhoneSketchOperation(
     (replica) =>
       replica.withRecordWork(async () => {
         await authorize();
+        // For reads, capture the cursor before sync so it never overtakes changes the copy hasn't synced.
+        const readCursor =
+          parsed.operation === "readSketch"
+            ? currentAccountFeedCursor(server.storage, input.workspaceId, currentMember())
+            : null;
         await replica.sync(signal);
         await authorize();
+        const syncedMember = currentMember();
+        if (
+          syncedMember !== null &&
+          (parsed.operation !== "readSketch" || !pathShown(syncedMember, parsed.path))
+        ) {
+          return {
+            result: missingSketch(parsed.path),
+            cursor: currentAccountFeedCursor(server.storage, input.workspaceId, syncedMember),
+          };
+        }
         const result = await untilAborted<PhoneSketchResult>(
           parsed.operation === "readSketch"
             ? readSketchInCopy(replica, input.workspaceId, parsed.path, signal)
@@ -910,10 +936,21 @@ export async function runPhoneSketchOperation(
           signal,
         );
         await authorize();
+        const finalMember = currentMember();
+        if (
+          finalMember !== null &&
+          (parsed.operation !== "readSketch" || !pathShown(finalMember, parsed.path))
+        ) {
+          return {
+            result: missingSketch(parsed.path),
+            cursor: currentAccountFeedCursor(server.storage, input.workspaceId, finalMember),
+          };
+        }
         if (result.ok) server.copies.hold(input.visitor.userId, input.workspaceId);
         return {
           result,
-          cursor: currentAccountFeedCursor(server.storage, input.workspaceId, null),
+          cursor:
+            readCursor ?? currentAccountFeedCursor(server.storage, input.workspaceId, finalMember),
         };
       }),
   );

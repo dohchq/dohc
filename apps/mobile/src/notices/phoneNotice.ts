@@ -135,11 +135,33 @@ export function listedWorkspace(
   return index.get(workspaceId);
 }
 
+/** Whether the notice's target kind can open on a phone once its workspace list finishes loading. */
+export function isWorkspacePendingForTarget(record: NoticeRecord, list: WorkspaceList): boolean {
+  const target = record.target;
+  if (!target || target.settings === "agents" || record.workspaceId === null) return false;
+  const pending =
+    list.status === "loading" || (list.status === "ready" && list.pending.has(record.workspaceId));
+  if (!pending) return false;
+  if (target.thread !== undefined) return true;
+  if (target.path === undefined || target.automation !== undefined) return false;
+  switch (fileKindForPath(target.path).displayKind) {
+    case "markdown":
+    case "drawing":
+    case "image":
+    case "pdf":
+    case "csv":
+    case "text":
+    case "audio":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /**
  * Where the phone can open a Notice's target, or null when only a computer can. A thread or file opens only in a
  * workspace the account's list, as the server last confirmed it, shows on this phone and can open. The Notice's
- * placement alone proves nothing. A sketch opens only in a workspace the account owns, as Home opens one; an automation's
- * file and a file the phone has no viewer for open only on a computer.
+ * placement alone proves nothing. An automation's file and a file the phone has no viewer for open only on a computer.
  */
 export function phoneTarget(record: NoticeRecord, list: WorkspaceList): PhoneTarget | null {
   const target = record.target;
@@ -162,7 +184,7 @@ export function phoneTarget(record: NoticeRecord, list: WorkspaceList): PhoneTar
     case "markdown":
       return { kind: "page", workspaceId, path };
     case "drawing":
-      return entry.role === "owner" ? { kind: "sketch", workspaceId, path } : null;
+      return { kind: "sketch", workspaceId, path };
     case "image":
     case "pdf":
     case "csv":
@@ -187,10 +209,11 @@ export const noticePages = (
 const openWord = (target: PhoneTarget): NonNullable<PhoneNotice["open"]> =>
   target.kind === "page" ? "openNote" : "open";
 
-/** The row's first action from its target alone: Open where the phone shows it, else only a computer opens it. */
+/** The row's first action from its target alone: Open where the phone shows it, pending while loading, else computer-only. */
 const openAction = (record: NoticeRecord, list: WorkspaceList): NoticeAction => {
   const target = phoneTarget(record, list);
-  return target ? { kind: "open", target, readFailed: false } : { kind: "elsewhere" };
+  if (target) return { kind: "open", target, readFailed: false };
+  return isWorkspacePendingForTarget(record, list) ? { kind: "pending" } : { kind: "elsewhere" };
 };
 
 /**
@@ -247,7 +270,9 @@ export function presentNotice(
                 ? { retryTarget: () => retryTarget(record) }
                 : {}),
             }
-          : { elsewhere: true }),
+          : action.kind === "pending"
+            ? {}
+            : { elsewhere: true }),
     // A wake waits for a computer: the phone offers it no swipe and no Done, though its scope leaves wakes out.
     dismissible: record.kind !== "automation-wake",
     ...(record.kind === "automation-failed" ? { failed: true } : {}),

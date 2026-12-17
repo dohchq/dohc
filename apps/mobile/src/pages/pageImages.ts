@@ -45,7 +45,7 @@ export function resolvePageImage(
   pagePath: string,
   files: readonly WorkspaceFile[] | null,
 ): string | null {
-  const link = resolvePageLink(src, pagePath, files, true);
+  const link = resolvePageLink(src, pagePath, files);
   return link?.kind === "file" && typeOf(link.path) && nameOf(link.path) === decodedName(src)
     ? link.path
     : null;

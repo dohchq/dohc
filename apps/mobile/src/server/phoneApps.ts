@@ -179,16 +179,19 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
     !text(result.appRoot) ||
     !text(result.sourceRevision, 128) ||
     !revision(result.createdAtMs) ||
+    (result.approved !== undefined && typeof result.approved !== "boolean") ||
     (result.approval !== null && !isFields(result.approval)) ||
     typeof result.revocable !== "boolean" ||
     !AUDIENCE.includes(result.audience)
   )
     return null;
+  const approved =
+    typeof result.approved === "boolean" ? result.approved : result.approval !== null;
   const member =
     result.author === null && result.consent === null && result.scopeDigest === null
       ? null
       : isPublication(result.scopeDigest)
-        ? (memberOf({ ...result, approved: result.approval !== null }) ?? undefined)
+        ? (memberOf({ ...result, approved }) ?? undefined)
         : undefined;
   if (member === undefined) return null;
   const by = result.publishedByAgent;
@@ -256,7 +259,7 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
         authorityRevision: result.authorityRevision,
         appRoot: result.appRoot,
         sourceRevision: result.sourceRevision,
-        approved: result.approval !== null,
+        approved,
         audience: audience(result.audience),
         member,
         createdAtMs: result.createdAtMs,

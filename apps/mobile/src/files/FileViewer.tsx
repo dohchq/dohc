@@ -1,8 +1,9 @@
 import { documentWords } from "@dohc/interface-words/documents";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { File } from "expo-file-system";
 import { Stack, useLocalSearchParams } from "expo-router";
-import { ExternalLink, File as FileIcon, Share as ShareIcon } from "../icons";
+import { ExternalLink, File as FileIcon, Link2, Share as ShareIcon } from "../icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -28,16 +29,26 @@ import {
   type FilePreview,
 } from "../server/binaryFiles";
 import { ServerError, shownProblem } from "../server/client";
+import { offerFileShareLink } from "../server/phoneShareLinks";
+import { writesIn } from "../server/phoneWrites";
+import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { RipplePressable } from "../RipplePressable";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { ScreenFailure } from "../workspace/ListStates";
-import { useProblemText } from "../workspace/useView";
+import { useProblemText, useView } from "../workspace/useView";
 import { CsvTable } from "./CsvTable";
 import { parseCsv } from "./csvParse";
 import { ZoomableImage } from "./ZoomableImage";
 
-type Loaded = { uri: string; file: File; remove(): void; size: number; preview: FilePreview };
+type Loaded = {
+  uri: string;
+  file: File;
+  remove(): void;
+  size: number;
+  preview: FilePreview;
+  pinnedObjectId?: string | null;
+};
 type State =
   | { status: "loading" }
   | { status: "ready"; loaded: Loaded }
@@ -81,6 +92,14 @@ export function FileViewerScreen() {
       : null;
   const paramPath = typeof params.path === "string" ? params.path : undefined;
   const filePath = !attachment && paramPath ? paramPath : null;
+  const { state: filesState } = useView(
+    filePath !== null && typeof params.objectId !== "string" ? views.files : null,
+  );
+  const awaitingObjectId =
+    filePath !== null &&
+    typeof params.objectId !== "string" &&
+    filesState.value === null &&
+    (filesState.loading || (filesState.problem === null && filesState.failures === 0));
   const title = params.name || (filePath ? filePath.slice(filePath.lastIndexOf("/") + 1) : "File");
   const [state, setState] = useState<State>({ status: "loading" });
   const [imageError, setImageError] = useState(false);
@@ -96,6 +115,10 @@ export function FileViewerScreen() {
       setState({ status: "missing" });
       return;
     }
+    if (awaitingObjectId) {
+      setState({ status: "loading" });
+      return;
+    }
     const controller = new AbortController();
     let cleanup: (() => void) | null = null;
     setState({ status: "loading" });
@@ -103,12 +126,17 @@ export function FileViewerScreen() {
       try {
         let loaded: Loaded | null;
         if (filePath) {
+          const pinnedObjectId =
+            typeof params.objectId === "string"
+              ? params.objectId
+              : (data?.state(views.files).value?.find((file) => file.path === filePath)?.objectId ??
+                null);
           const bytes = await downloadWorkspaceFile(
             signIn.client,
             workspaceId,
             filePath,
             controller.signal,
-            params.objectId,
+            pinnedObjectId ?? undefined,
           );
           if (controller.signal.aborted || !signIn.isCurrent()) return;
           const cached = await writeCachedBinary(title, bytes);
@@ -116,6 +144,7 @@ export function FileViewerScreen() {
             ...cached,
             size: bytes.byteLength,
             preview: classifyFilePreview(title, bytes),
+            pinnedObjectId,
           };
         } else {
           loaded = await downloadCollectionAttachment(
@@ -151,6 +180,8 @@ export function FileViewerScreen() {
     workspaceId,
     filePath,
     params.objectId,
+    awaitingObjectId,
+    data,
     attachment?.datasetId,
     attachment?.tableId,
     attachment?.recordId,
@@ -193,6 +224,22 @@ export function FileViewerScreen() {
     () => (preview?.kind === "csv" ? parseCsv(preview.text, preview.delimiter) : null),
     [preview],
   );
+  const pinnedObjectId = loaded?.pinnedObjectId ?? null;
+  const canShareLink =
+    filePath !== null && !attachment && writesIn(data) && !elsewhere && pinnedObjectId !== null;
+  const shareLink = useCallback(() => {
+    if (!workspaceId || !filePath || !canShareLink || !pinnedObjectId) return;
+    void offerFileShareLink({
+      signIn,
+      client: signIn.client,
+      workspaceId,
+      path: filePath,
+      subjectName: title,
+      expectedObjectId: pinnedObjectId,
+      isLive: () => data?.isOpen() === true,
+      showToast,
+    });
+  }, [workspaceId, filePath, canShareLink, pinnedObjectId, signIn, data, title, showToast]);
   const options = useMemo(
     () => ({
       title: elsewhere ? "" : title,
@@ -202,26 +249,45 @@ export function FileViewerScreen() {
       headerRight: loaded
         ? () =>
             Platform.OS === "android" ? (
-              <HeaderButton
-                icon={ExternalLink}
-                label={actionLabel}
-                onPress={() => void openExternal(loaded)}
-              />
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                {canShareLink ? (
+                  <HeaderButton icon={Link2} label={sharingWords.shareLink} onPress={shareLink} />
+                ) : null}
+                <HeaderButton
+                  icon={ExternalLink}
+                  label={actionLabel}
+                  onPress={() => void openExternal(loaded)}
+                />
+              </View>
             ) : (
-              <Pressable
-                onPress={() => void openExternal(loaded)}
-                hitSlop={8}
-                android_ripple={ripple(theme, true)}
-                style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
-                accessibilityRole="button"
-                accessibilityLabel={actionLabel}
-              >
-                <ShareIcon size={20} color={theme.ink} strokeWidth={2} />
-              </Pressable>
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                {canShareLink ? (
+                  <Pressable
+                    onPress={shareLink}
+                    hitSlop={8}
+                    android_ripple={ripple(theme, true)}
+                    style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
+                    accessibilityRole="button"
+                    accessibilityLabel={sharingWords.shareLink}
+                  >
+                    <Link2 size={20} color={theme.ink} strokeWidth={2} />
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  onPress={() => void openExternal(loaded)}
+                  hitSlop={8}
+                  android_ripple={ripple(theme, true)}
+                  style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
+                  accessibilityRole="button"
+                  accessibilityLabel={actionLabel}
+                >
+                  <ShareIcon size={20} color={theme.ink} strokeWidth={2} />
+                </Pressable>
+              </View>
             )
         : undefined,
     }),
-    [title, elsewhere, theme, loaded, actionLabel, openExternal],
+    [title, elsewhere, theme, loaded, actionLabel, openExternal, canShareLink, shareLink],
   );
 
   if (elsewhere) {

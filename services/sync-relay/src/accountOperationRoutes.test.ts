@@ -2018,8 +2018,8 @@ describe("a Member's phone reads in a workspace they joined", () => {
       "createPage",
       "renameFile",
       "deleteFile",
+      "createSketch",
       "saveSketch",
-      "readSketch",
       "listDocumentCollections",
       "createDocumentCollectionRecord",
     ])

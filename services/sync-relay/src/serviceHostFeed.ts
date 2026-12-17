@@ -179,7 +179,7 @@ function hostedWriter(
     return record.contentKind === "richdoc" &&
       (retiring ||
         record.isBaseState !== true ||
-        (scope.shared.get(objectId) === path && scope.editShared.has(objectId)))
+        (scope.shared.get(objectId) === path && scope.seedable.has(objectId)))
       ? objectId
       : null;
   if (opKind !== "moment.append") return objectId;

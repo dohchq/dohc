@@ -14,8 +14,15 @@ import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import type { LiveTicketScope } from "./liveBrowserContext";
 import { binding, scope } from "./liveTickets.test-helper";
 import { personalRouteFixture } from "./personalLiveDocumentRoutes.test-helper";
+import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { parseAccessRule } from "@dohc/security-contract/access-rules";
-import { createPhoneMemberLiveSessions, createPhonePages } from "./phonePages";
+import { liveEditors } from "./liveEditors";
+import { RECLAIM_MIN_HOLD_MS } from "./liveHostingLimits";
+import {
+  createPhoneMemberLiveSessions,
+  createPhonePages,
+  PHONE_OWNER_DOCUMENTS_PER_ACCOUNT,
+} from "./phonePages";
 import { pauseLiveRoom } from "./storage/liveRoomPauses";
 import { WORKSPACE_SHARE_SELECTOR_JSON } from "./storage/workspaceMembers";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
@@ -58,7 +65,15 @@ const SHARE_WEB = "https://share.test",
  * host, behind the account operation route on a server that keeps no copies.
  * docs/a.md has a live lineage on main, as a desktop's first open leaves it.
  */
-async function phone(options: { waitMs?: number } = {}) {
+async function phone(
+  options: {
+    waitMs?: number;
+    blocked?: (doc: {
+      workspaceId: string;
+      objectId: string;
+    }) => "seed-fidelity" | "without-lineage" | undefined;
+  } = {},
+) {
   // Without the agents' route, whose readiness would attach a second history authority to the same storage.
   const f = await personalRouteFixture(
     (close) => {
@@ -66,7 +81,7 @@ async function phone(options: { waitMs?: number } = {}) {
     },
     { live: false },
   );
-  const now = 2_000;
+  let now = 2_000;
   // The session table, as the uncached read finds it. The phone's sign-in ends sooner than its resolver says.
   const stored = new Map<string, StoredAccountSession>([
     ["phone-1", { userId: "owner-1", expiresAtMs: 2_020, clientKind: "phone" }],
@@ -105,7 +120,11 @@ async function phone(options: { waitMs?: number } = {}) {
   const pages = createPhonePages({
     storage: f.storage,
     history: createLiveJournalHistoryAuthority({ namespace, reconciled: true }),
-    host: { ...f.host, reconcile },
+    host: {
+      ...f.host,
+      ...(options.blocked ? { blocked: options.blocked } : {}),
+      reconcile,
+    },
     supported: () => true,
     tickets: { mint },
     sessions,
@@ -164,7 +183,19 @@ async function phone(options: { waitMs?: number } = {}) {
     ).catch((error: unknown) => errorResponse(error));
     return { status: response.status, body: (await response.json()) as unknown };
   }
-  return { ...f, open, browserOpen, mint, sessions, stored, publish, reconcile };
+  return {
+    ...f,
+    open,
+    browserOpen,
+    mint,
+    sessions,
+    stored,
+    publish,
+    reconcile,
+    setNow: (value: number) => {
+      now = value;
+    },
+  };
 }
 
 const answer = (result: unknown) => ({ status: 200, body: { ok: true, result } });
@@ -658,4 +689,162 @@ it("invalidates pending phone member sessions on stopPhoneWorkspace, stopSession
       token: "member-ticket",
     }),
   ).toBeNull();
+});
+
+it("enrolls unopened Markdown pages for server-side seeding on phone open while excluding desktop owner-open and oversized notes", async () => {
+  const f = await phone();
+  f.revoke();
+  f.seed("notes/cli-created.md", "obj-cli");
+  f.seed("notes/desktop-opened.md", "obj-desk");
+  f.seed("notes/huge.md", "obj-huge");
+  f.raw
+    .prepare(
+      "UPDATE sync_relay_object_moments SET byte_length=? WHERE workspace_id=? AND object_id=?",
+    )
+    .run(LIVE_MARKDOWN_SEED_MAX_BYTES + 1, scope.workspaceId, "obj-huge");
+  f.seed("notes/mismatched.md", "obj-mismatch");
+  f.raw
+    .prepare(
+      "UPDATE sync_relay_object_moments SET blob_sha256=? WHERE workspace_id=? AND object_id=?",
+    )
+    .run("0".repeat(64), scope.workspaceId, "obj-mismatch");
+
+  // Phone open on an unopened Markdown page enrolls it and marks it seedable.
+  expect(await f.open("notes/cli-created.md")).toEqual(preparing);
+  expect(f.storage.readServiceHostFeedScope(scope.workspaceId)?.seedable.has("obj-cli")).toBe(true);
+
+  // Desktop owner-open (without allowServerSeed) enrolls it WITHOUT adding it to seedable.
+  f.storage.ensureOwnedLiveDocument({
+    workspaceId: scope.workspaceId,
+    path: "notes/desktop-opened.md",
+    intent: "owner-open",
+    ownerUserId: "owner-1",
+    nowMs: 2_000,
+    guard() {},
+  });
+  expect(f.storage.readServiceHostFeedScope(scope.workspaceId)?.seedable.has("obj-desk")).toBe(
+    false,
+  );
+
+  // Oversized Markdown without lineage refuses live-document-too-large and enrolls nothing.
+  expect(await f.open("notes/huge.md")).toEqual(refused("live-document-too-large"));
+  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "notes/huge.md")).toBeNull();
+
+  // Mismatched blob without lineage refuses live-document-without-lineage and enrolls nothing.
+  expect(await f.open("notes/mismatched.md")).toEqual(refused("live-document-without-lineage"));
+  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "notes/mismatched.md")).toBeNull();
+
+  // Stale without-lineage host block on a seedable desktop-opened page returns preparing instead of terminal refusal.
+  const fBlock = await phone({
+    blocked: (doc) => (doc.objectId === "obj-stale" ? "without-lineage" : undefined),
+  });
+  fBlock.revoke();
+  fBlock.seed("notes/stale.md", "obj-stale");
+  expect(await fBlock.open("notes/stale.md")).toEqual(preparing);
+});
+
+it("evicts idle, disconnected, share-covered, and fidelity-blocked owner enrollments at the 16-page cap while protecting active editors", async () => {
+  const blockedIds = new Set<string>();
+  const f = await phone({
+    blocked: (doc) => (blockedIds.has(doc.objectId) ? "seed-fidelity" : undefined),
+  });
+  f.revoke();
+  const markLive = (objectId: string) =>
+    f.raw
+      .prepare(
+        "UPDATE sync_relay_service_host_enrollments SET state='live', reason=NULL WHERE workspace_id=? AND object_id=?",
+      )
+      .run(scope.workspaceId, objectId);
+
+  // Fill all 16 owner-demand slots with freshly opened pages.
+  for (let i = 0; i < PHONE_OWNER_DOCUMENTS_PER_ACCOUNT; i++) {
+    const path = `notes/p${i}.md`;
+    const objectId = `obj-p${i}`;
+    f.seed(path, objectId);
+    f.publish(objectId);
+    f.setNow(2_000 + i * 10);
+    expect(await f.open(path)).toEqual(preparing);
+    markLive(objectId);
+  }
+  f.seed("notes/p16.md", "obj-p16");
+  f.publish("obj-p16");
+
+  // All 16 are freshly enrolled within RECLAIM_MIN_HOLD_MS with no completed editor session: refuses live_host_full.
+  expect(await f.open("notes/p16.md")).toEqual(refused("live_host_full"));
+
+  // Tier 3: once p0 completes a live editor session and disconnects, reopening p0 protects it from immediate eviction.
+  const editors = liveEditors(f.storage);
+  editors.acquire({ workspaceId: scope.workspaceId, objectId: "obj-p0" })();
+  f.setNow(2_500);
+  expect(await f.open("notes/p0.md")).toEqual(preparing);
+  markLive("obj-p0");
+  expect(await f.open("notes/p16.md")).toEqual(refused("live_host_full"));
+  // Once p0 disconnects AFTER its latest open, opening p16 evicts p0 immediately.
+  editors.acquire({ workspaceId: scope.workspaceId, objectId: "obj-p0" })();
+  expect(await f.open("notes/p16.md")).toEqual(preparing);
+  markLive("obj-p16");
+  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "notes/p0.md")?.retired).toBe(true);
+  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "notes/p16.md")?.retired).toBe(
+    false,
+  );
+
+  // Tier 2: advancing past RECLAIM_MIN_HOLD_MS evicts LRU p2 when p1 has an active connected editor.
+  const keepP1 = editors.acquire({ workspaceId: scope.workspaceId, objectId: "obj-p1" });
+  f.seed("notes/p17.md", "obj-p17");
+  f.publish("obj-p17");
+  f.setNow(2_000 + RECLAIM_MIN_HOLD_MS + 1_000);
+  expect(await f.open("notes/p17.md")).toEqual(preparing);
+  markLive("obj-p17");
+  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "notes/p1.md")?.retired).toBe(
+    false,
+  );
+  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "notes/p2.md")?.retired).toBe(true);
+  keepP1();
+
+  // Tier 1: 16 seed-fidelity-blocked starting pages do not wedge the 16-page cap.
+  const f2 = await phone({
+    blocked: (doc) => (blockedIds.has(doc.objectId) ? "seed-fidelity" : undefined),
+  });
+  f2.revoke();
+  for (let i = 0; i < PHONE_OWNER_DOCUMENTS_PER_ACCOUNT; i++) {
+    const path = `lossy/l${i}.md`;
+    const objectId = `obj-l${i}`;
+    f2.seed(path, objectId);
+    f2.setNow(2_000 + i * 10);
+    expect(await f2.open(path)).toEqual(preparing);
+    blockedIds.add(objectId);
+  }
+  f2.seed("lossy/clean.md", "obj-clean");
+  expect(await f2.open("lossy/clean.md")).toEqual(preparing);
+  expect(f2.storage.readServiceHostEnrollment(scope.workspaceId, "lossy/l0.md")?.retired).toBe(
+    true,
+  );
+  expect(f2.storage.readServiceHostEnrollment(scope.workspaceId, "lossy/clean.md")?.retired).toBe(
+    false,
+  );
+
+  // Tier 0: when an owner-demand doc is covered by an active Edit share, drops owner_demand=0 without retiring it.
+  const f3 = await phone();
+  f3.seed("docs/shared-0.md", "obj-s0");
+  f3.publish("obj-s0");
+  expect(await f3.open("docs/shared-0.md")).toEqual(preparing);
+  for (let i = 1; i < PHONE_OWNER_DOCUMENTS_PER_ACCOUNT; i++) {
+    const path = `notes/o${i}.md`;
+    const objectId = `obj-o${i}`;
+    f3.seed(path, objectId);
+    f3.publish(objectId);
+    f3.setNow(2_000 + i * 10);
+    expect(await f3.open(path)).toEqual(preparing);
+  }
+  f3.seed("notes/extra.md", "obj-extra");
+  f3.publish("obj-extra");
+  expect(await f3.open("notes/extra.md")).toEqual(preparing);
+  expect(f3.storage.readServiceHostEnrollment(scope.workspaceId, "docs/shared-0.md")).toMatchObject(
+    { retired: false, enabled: true, ownerDemand: false },
+  );
+  expect(f3.storage.readServiceHostEnrollment(scope.workspaceId, "notes/extra.md")).toMatchObject({
+    retired: false,
+    enabled: true,
+    ownerDemand: true,
+  });
 });

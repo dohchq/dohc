@@ -232,15 +232,29 @@ it("ends at once only the phone launches a purge names, so a late purge leaves a
   expect((await reopened.call("/status")).status).toBe(404);
 });
 
-it("ends a phone launch's session thirty minutes after its bootstrap, however often it is checked", async () => {
+it("renews an active phone launch past thirty minutes, aligns its cookie on every renewal, expires idle launches, and caps at twelve hours", async () => {
   const f = fixture();
   const app = await f.open();
-  for (let minute = 0; minute < 29; minute++) {
+  // Active polling keeps the session alive past 30 minutes and keeps the cookie Max-Age aligned on every renewal.
+  for (let minute = 0; minute < 45; minute++) {
     f.tick(60_000);
-    expect((await app.call("/status")).status).toBe(204);
+    const response = await app.call("/status");
+    expect(response.status).toBe(204);
+    expect(response.headers.get("set-cookie")).toContain("__Host-dohc-app=");
+    expect(response.headers.get("set-cookie")).toContain("Max-Age=1800");
   }
-  f.tick(60_000);
-  expect((await app.call("/status")).status).toBe(404);
+  // Idle for 30 minutes ends the session.
+  const idle = await f.open();
+  f.tick(30 * 60_000);
+  expect((await idle.call("/status")).status).toBe(404);
+  // Active polling still stops at the 12-hour hard cap.
+  const capped = await f.open();
+  for (let step = 0; step < 71; step++) {
+    f.tick(10 * 60_000);
+    expect((await capped.call("/status")).status).toBe(204);
+  }
+  f.tick(10 * 60_000);
+  expect((await capped.call("/status")).status).toBe(404);
 });
 
 it("holds only the relay's launch ID for a phone, never the phone's sign-in", async () => {

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AccountSession, AccountSessions } from "@dohc/workspace-auth/session";
+import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { validateUserWritePath } from "@dohc/workspace-core";
@@ -17,14 +18,14 @@ import { accountIsFenced } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import type { LiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import { liveRoomPaused } from "./storage/liveRoomPauses";
+import { hostedSeedSource } from "./storage/objectIndex";
 import { LiveHostingRefusal, type ServiceHostEnrollment } from "./storage/serviceHostEnrollment";
 
 // The phone, or the owner's browser through share-web, opens one of its account's pages to edit it live. The account
 // route has already checked the sign-in, its fence, the workspace's
-// owner or joined member and, for a phone, Show on phone. This enrolls a page that already has live history
-// as the owner's or member's open, and once the live host is ready, mints the one-use
-// ticket the phone connection presents. A page no computer has opened
-// live is refused, as it is for agents: its owner opens it on a desktop first.
+// owner or joined member and, for a phone, Show on phone. This enrolls a page as the owner's or member's open
+// (marking bounded Markdown pages without prior Y.Doc lineage for safe server-side seeding on owner opens),
+// and once the live host is ready, mints the one-use ticket the phone connection presents.
 
 /** The account's documents the live host keeps for its owner's opens. Past it, a phone enrolls no new one. */
 export const PHONE_OWNER_DOCUMENTS_PER_ACCOUNT = 16;
@@ -279,17 +280,6 @@ export function createPhonePages(options: {
       : null;
   }
 
-  // Whether enrolling the page would add one more document the live host keeps for the account's opens, past its bound.
-  function pastAccountBound(userId: string, workspaceId: string, objectId: string): boolean {
-    const hosted = storage.listServiceHostEnrollments();
-    if (hosted.some((row) => row.workspaceId === workspaceId && row.objectId === objectId))
-      return false;
-    return (
-      hosted.filter((row) => row.ownerUserId === userId && row.ownerDemand).length >=
-      PHONE_OWNER_DOCUMENTS_PER_ACCOUNT
-    );
-  }
-
   return {
     async open({ caller, member = null, workspaceId, args, authorize, signal }) {
       if (
@@ -313,11 +303,18 @@ export function createPhonePages(options: {
       )
         return refused("live_hosting_unsupported");
       if (deny !== null) return refused(deny);
-      // Only a page some computer opened live has a lineage to host. The server makes none, so it enrolls nothing here.
-      if (!storage.mainLiveLineageExists({ workspaceId, objectId }))
-        return refused("live-document-without-lineage");
-      if (!member && pastAccountBound(caller.userId, workspaceId, objectId))
-        return refused("live_host_full");
+      // A page without prior Y.Doc lineage can be seeded server-side when it has a valid, bounded Markdown source.
+      if (
+        !storage.mainLiveLineageExists({ workspaceId, objectId }) &&
+        hostedSeedSource(storage, { workspaceId, objectId, path }) === null
+      ) {
+        const moment = storage.objectMoment({ workspaceId, objectId, versionId: "main" });
+        return refused(
+          moment?.byteLength != null && moment.byteLength > LIVE_MARKDOWN_SEED_MAX_BYTES
+            ? "live-document-too-large"
+            : "live-document-without-lineage",
+        );
+      }
       let row: ServiceHostEnrollment;
       try {
         const base = {
@@ -330,7 +327,14 @@ export function createPhonePages(options: {
         row = storage.ensureOwnedLiveDocument(
           member
             ? { ...base, intent: "member-open", userId: caller.userId }
-            : { ...base, intent: "owner-open", ownerUserId: caller.userId },
+            : {
+                ...base,
+                intent: "owner-open",
+                ownerUserId: caller.userId,
+                allowServerSeed: true,
+                ownerAccountLimit: PHONE_OWNER_DOCUMENTS_PER_ACCOUNT,
+                reclaimableStarting: (enrollment) => host.blocked(enrollment) === "seed-fidelity",
+              },
         );
       } catch (error) {
         if (error instanceof LiveHostingRefusal) return refused(error.reason);
@@ -344,8 +348,17 @@ export function createPhonePages(options: {
       if (now.status === "ready")
         return await mint(caller, member, row, now.document.binding, authorize, signal);
       if (now.status === "paused") return refused(member ? "live_paused_by_owner" : "paused");
-      // Preparing, or unavailable without a reason: the host is still activating the page, or not running yet.
-      if (now.status === "preparing" || now.reason === undefined) return preparing;
+      // Preparing, unavailable without a reason, or holding a stale without-lineage block on a now-seedable owner page:
+      // wait for the live host reconciliation pass to seed and activate it.
+      if (
+        now.status === "preparing" ||
+        now.reason === undefined ||
+        (!member &&
+          now.reason === "live-document-without-lineage" &&
+          hostedSeedSource(storage, { workspaceId, objectId: row.objectId, path: row.path }) !==
+            null)
+      )
+        return preparing;
       return refused(now.reason);
     },
   };

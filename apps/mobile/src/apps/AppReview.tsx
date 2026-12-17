@@ -306,8 +306,7 @@ function Review({
   const tag = (text: string | null) =>
     text ? <Text style={[styles.mark, { color: theme.warning }]}> {text}</Text> : null;
   const controls = reviewControls(review);
-  const revocable =
-    !review.restorable && (controls.revoke || apps.copiesToRevoke(review).length > 1);
+  const revocable = !review.restorable && controls.revoke;
   const working =
     running === "open"
       ? documentWords.opening

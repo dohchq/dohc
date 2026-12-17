@@ -86,9 +86,7 @@ describe("the sample's budget", () => {
     expect(budget?.kind === "page" && budget.markdown).toContain(
       "[[packing-list|The packing list]]",
     );
-    expect(
-      resolvePageLink("packing-list", "trip/budget.md", sampleFiles, false, "wikilink"),
-    ).toEqual({
+    expect(resolvePageLink("packing-list", "trip/budget.md", sampleFiles, "wikilink")).toEqual({
       kind: "page",
       path: LIVE_PAGE,
     });

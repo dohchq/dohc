@@ -173,18 +173,25 @@ sign-in, its account fence, the workspace's owner, and Show on phone.
    pace and its account's. A secret file's path and a path with no page answer
    the same `missing`. The relay checks the path before it enrolls anything.
    - **A page with no live history.** If no computer has opened the page live,
-     the relay holds no Y.Doc lineage for it on main. The open answers
-     `live-document-without-lineage` and enrolls nothing: its owner opens it on
-     a desktop first. The server makes no lineage of its own, for a phone or
-     for a personal agent.
+     the relay checks for a bounded, valid Markdown source on `main`
+     (`hostedSeedSource`). When present, a phone or browser `owner-open` marks
+     the enrollment server-seedable (`seedable`), and the self-hosted live host
+     creates the canonical initial Y.Doc lineage safely, refusing lossy Markdown
+     with `live-seed-fidelity-refused` and oversized Markdown with
+     `live-document-too-large`. Desktop `owner-open` and personal agents do not
+     request server seeding.
    - **A page with history.** The open enrolls it as the owner's open. It never
      resumes a Pause or Stop. A page enrolled before at another path answers
-     `document-unavailable`. A phone's open creates no new enrollment once its
-     account has 16 pages enrolled by its owner's opens. A desktop open counts
-     toward those 16, but the limit never stops one, so after 16 desktop
-     opens a phone's open of a new page answers `live_host_full`. Pages
-     enrolled only through a share or an agent don't count, and neither does
-     the page being opened if it is already enrolled. Until the live host
+     `document-unavailable`. An account keeps at most 16 owner-demand pages
+     concurrently; when at capacity, the enrollment transaction atomically frees
+     a slot in tiered order (clearing `owner_demand` on an Edit-share-covered
+     page, reclaiming a `seed-fidelity`-blocked starting page, reclaiming the
+     least-recently-used disconnected page past `RECLAIM_MIN_HOLD_MS`, or
+     reclaiming the oldest disconnected page that finished a live session)
+     without evicting actively connected editors or in-flight opens. If all 16
+     slots are actively held or draining, the open answers `live_host_full`.
+     Pages enrolled only through a share or an agent don't count, and neither
+     does the page being opened if it is already enrolled. Until the live host
      activates the page, the open answers `preparing`.
    - **Checks.** The open checks access again after reading the body, and
      before and after minting.
@@ -401,8 +408,14 @@ request itself; its own load of the address does nothing. The phone has no
 History, so the bootstrap answers a History request false. The same way, when a
 phone launch's session ends with its app still there, the bootstrap loads
 `/ended`, and the phone launches the app again if it's still the running app and
-still approved, as a tap on Open would. Each launch keeps its own thirty minutes
-and the relay's checks, and one that ends within a minute isn't opened again.
+still launchable, as a tap on Open would. Active phone launches slide their
+thirty-minute idle window forward on authenticated `/status`, `/backend`, and
+`/file` activity (and align the launch cookie's `Max-Age` on every renewal) up to a hard
+12-hour cap, still enforcing revocation, sign-out, Show on phone, and authority
+checks on every call; one that ends within a minute isn't opened again. The
+owner's own current publications and official workspace apps launch directly
+without a duplicate phone review ceremony, while Member apps still require
+explicit viewer consent (`consent === "current"`) before launch.
 
 - iOS uses react-native-webview: incognito, a navigation rule for every frame,
   and a separate web content process.
@@ -424,11 +437,15 @@ workspace only on their own phones and never ends the owner's copy, and the
 owner hiding it never hides it from them.
 
 The relay refuses a Member's or an Admin's read marks, wake reads and retries,
-conversation contexts, owner-only chat writes, and file, sketch, or Document
+conversation contexts, owner-only chat writes, single-file link creation
+(`shareFileLink`), and file, sketch, or Document
 Collection lifecycle writes exactly as it refuses a workspace that does not
-exist. A phone Member or Admin can open a rich page for live editing through
+exist. A Member or Admin can view sketches (`readSketch`) within their folder
+reach (rechecked before and after copy sync, with member-scoped cursors), and
+cannot create or save them. A phone Member or Admin can open a rich page for live editing through
 `openPage` only when their active workspace-share grant gives Edit reach to that
-non-hidden path and the page already has live history. `openPage` enrolls the
+non-hidden path (including server-seeded Markdown pages covered by their Edit
+grant). `openPage` enrolls the
 page via `member-open` without touching `ServerCopies`, mints a phone-only named
 live ticket and one-use session discriminator bound to the phone Bearer session,
 grant, share, workspace, and document lineage, and connects on
@@ -458,6 +475,16 @@ Member's own limit and never the owner's.
 
 See the [Member phone read tests](../../services/sync-relay/src/accountOperationRoutes.test.ts)
 and the [joined workspace list tests](../../services/sync-relay/src/accountWorkspaceRoutes.test.ts).
+
+## A phone shares a single file by link
+
+An owner's phone session may create or reuse a single-file `view` or `comment`
+share link for one visible, non-hidden current file on `main` via
+`POST /sync/:workspaceId/ops/shareFileLink`. The route requires a phone Bearer
+session, owner role, `Show on phone`, non-fenced account standing, a non-intake
+workspace, and an optional `expectedObjectId` match checked inside the commit
+transaction, and answers with `Cache-Control: no-store`. Member mutation routes
+and broader share-link creation remain refused for phone sessions.
 
 ## A phone changes its account's personal agents
 

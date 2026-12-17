@@ -312,7 +312,9 @@ export async function startSelfHostedLiveHost(options: {
   function sweep() {
     if (signal.aborted) return;
     try {
-      storage.reclaimIdleLiveDocuments(Date.now());
+      storage.reclaimIdleLiveDocuments(Date.now(), {
+        reclaimableStarting: (row) => current?.blocked(row) === "seed-fidelity",
+      });
     } catch (error) {
       if (!signal.aborted) options.onError?.(error);
     }
@@ -482,7 +484,7 @@ export async function startSelfHostedLiveHost(options: {
         if (block === "seed-fidelity") return undefined;
         if (
           hostedSeedSource(storage, row) &&
-          storage.readServiceHostFeedScope(row.workspaceId)?.editShared.has(row.objectId) &&
+          storage.readServiceHostFeedScope(row.workspaceId)?.seedable.has(row.objectId) &&
           !(block === "without-lineage" && storage.mainLiveLineageExists(row))
         )
           return current?.failing(row) ? "failing" : undefined;

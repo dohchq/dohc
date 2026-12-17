@@ -394,7 +394,6 @@ export const views = {
   sketch(path: string): View<SketchReadResult> {
     return {
       id: `sketch:${path}`,
-      ownerOnly: true,
       codec: SketchReadResult,
       read: (client, workspaceId, signal) => readSketch(client, workspaceId, path, signal),
       affectedBy: (changes) => changes.files !== undefined,

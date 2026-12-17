@@ -12,7 +12,7 @@ import type {
   MissingChat,
   Read,
 } from "../server/workspaceReads";
-import { phoneTarget, type PhoneTarget } from "./phoneNotice";
+import { isWorkspacePendingForTarget, phoneTarget, type PhoneTarget } from "./phoneNotice";
 
 // Which action a Notice's row offers first, and the reads that decide it. A mention's row offers Reply only once a
 // current read of its thread shows the exact message it names. An agent-run Notice's row offers Answer only once a
@@ -147,6 +147,7 @@ export type NoticeAction =
   | { readonly kind: "reply"; readonly target: MessageTarget }
   | { readonly kind: "answer"; readonly question: VerifiedQuestion }
   | { readonly kind: "open"; readonly target: PhoneTarget; readonly readFailed: boolean }
+  | { readonly kind: "pending" }
   | { readonly kind: "elsewhere" };
 
 /** The row's first action, from the latest list, sign-in, reads and this phone's answers. Checked again on action. */
@@ -161,7 +162,10 @@ export function noticeAction(
   },
 ): NoticeAction {
   const target = phoneTarget(record, context.list);
-  if (!target) return { kind: "elsewhere" };
+  if (!target)
+    return isWorkspacePendingForTarget(record, context.list)
+      ? { kind: "pending" }
+      : { kind: "elsewhere" };
   const candidate = context.signIn?.isCurrent() === true ? candidateOf(record, context.list) : null;
   const read = candidate ? context.reads.get(targetKey(candidate)) : undefined;
   if (candidate && candidate.answer !== true && shows(candidate, read))

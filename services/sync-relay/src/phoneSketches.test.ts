@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { parseAccessRule } from "@dohc/security-contract/access-rules";
 import {
   UnauthorizedError,
   type AccountSession,
@@ -198,7 +199,6 @@ describe("owner-only sketch ops inside /ops/*", () => {
 
     for (const user of ["ben", "cara"] as const) {
       for (const [operation, args] of [
-        ["readSketch", { path: "a.excalidraw" }],
         ["createSketch", { path: "a.excalidraw", requestId: "req-1" }],
         [
           "saveSketch",
@@ -268,7 +268,7 @@ describe("owner-only sketch ops inside /ops/*", () => {
     expect(oversizedSave.status).toBe(413);
   });
 
-  it("answers 503 server_busy to owners and 404 to joined Members when server copies are unavailable", async () => {
+  it("answers 503 server_busy on readSketch and 404 on write ops to joined Members when server copies are unavailable", async () => {
     const { storage, h } = await setup({ copies: false });
     inviteJoined(storage, "ben", "member");
     inviteJoined(storage, "cara", "admin");
@@ -284,11 +284,51 @@ describe("owner-only sketch ops inside /ops/*", () => {
       expect(response.status, operation).toBe(503);
       expect(await json(response)).toMatchObject({ ok: false, code: "server_busy" });
       for (const user of ["ben", "cara"] as const) {
-        expect(await denialBytes(await h(op("trip", operation, args, signedIn(user))))).toBe(
-          missing,
-        );
+        const joinedResponse = await h(op("trip", operation, args, signedIn(user)));
+        if (operation === "readSketch") {
+          expect(joinedResponse.status, `${user}:${operation}`).toBe(503);
+          expect(await json(joinedResponse)).toMatchObject({ ok: false, code: "server_busy" });
+        } else {
+          expect(await denialBytes(joinedResponse)).toBe(missing);
+        }
       }
     }
+  });
+
+  it("lets joined Members readSketch only within folder reach and always returns a member-scoped cursor", async () => {
+    const { storage, h, syncs } = await setup();
+    inviteJoined(storage, "ben", "member");
+    expect(
+      storage.changeFolderRule({
+        workspaceId: "trip",
+        actorUserId: "ana",
+        change: {
+          kind: "create",
+          folder: "private",
+          rule: parseAccessRule("people:\n  cara@dohc.test: edit\n")!,
+        },
+        nowMs: 2,
+      }),
+    ).toMatchObject({ ok: true });
+    // Out-of-reach sketch returns missing before touching server copies and returns a 4-part member-scoped cursor.
+    const hidden = await h(
+      op("trip", "readSketch", { path: "private/secret.excalidraw" }, signedIn("ben")),
+    );
+    expect(hidden.status).toBe(200);
+    expect(await json(hidden)).toMatchObject({
+      ok: true,
+      result: { ok: false, refusal: "missing" },
+      cursor: expect.stringMatching(/^\d+\.\d+\.\d+\.[0-9a-f]{16}$/u),
+    });
+    // Disallowed non-sketch path also returns a member-scoped cursor without touching server copies.
+    const disallowed = await h(op("trip", "readSketch", { path: "docs/.env" }, signedIn("ben")));
+    expect(disallowed.status).toBe(200);
+    expect(await json(disallowed)).toMatchObject({
+      ok: true,
+      result: { ok: false, refusal: "missing" },
+      cursor: expect.stringMatching(/^\d+\.\d+\.\d+\.[0-9a-f]{16}$/u),
+    });
+    expect(syncs).toEqual([]);
   });
 
   it("validates operation arguments strictly and hides disallowed paths on read/save", async () => {

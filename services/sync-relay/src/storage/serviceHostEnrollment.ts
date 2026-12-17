@@ -287,7 +287,16 @@ interface EnsureOwnedLiveDocumentCommon {
 export type EnsureOwnedLiveDocumentInput = EnsureOwnedLiveDocumentCommon &
   (
     | { intent: "share"; ownerUserId: string; shareId: string }
-    | { intent: "owner-open"; ownerUserId: string }
+    | {
+        intent: "owner-open";
+        ownerUserId: string;
+        /** When true, the self-hosted live host may seed initial Y.Doc lineage for this phone/browser open. */
+        allowServerSeed?: boolean;
+        /** Account-scoped owner-demand document cap; enforces tiered on-demand LRU eviction atomically inside the tx. */
+        ownerAccountLimit?: number;
+        /** Identifies starting rows (such as `seed-fidelity` refusals) eligible for on-demand reclamation. */
+        reclaimableStarting?: (row: ServiceHostEnrollment) => boolean;
+      }
     /** `held` is the host's snapshot of a document it holds for an unadmitted live edit. Its Resume retires that activation. */
     | { intent: "owner-resume"; ownerUserId: string; held?: ServiceHostHeldActivation }
     /** The agent's credential at the fence its request read. The transaction reads its authority and reach again. */
@@ -783,7 +792,9 @@ export function failLapsedLiveNoteStarts(
       move: "start-failed",
       cause: failure,
     }).moved
-      ? [readByObject(storage, workspaceId, objectId)!]
+      ? (clearServerSeedRequested(storage, enrollment),
+        liveEditors(storage).forgetLastDisconnected(enrollment),
+        [readByObject(storage, workspaceId, objectId)!])
       : [];
   });
 }
@@ -1237,16 +1248,144 @@ function agentOnly(
  * Member opens also fit their workspace cap for MEMBER_OPEN_DEMAND_MS.
  * A member-held open needs only the member cap: its enrollment already occupies room.
  */
+const serverSeedRequests = new WeakMap<object, Set<string>>();
+const seedRequestKey = (document: { workspaceId: string; objectId: string }) =>
+  `${document.workspaceId}\0${document.objectId}`;
+
+/** Whether a phone/browser owner-open explicitly requested server-side initial Y.Doc seeding for this document. */
+export function isServerSeedRequested(
+  storage: object,
+  document: { workspaceId: string; objectId: string },
+): boolean {
+  return serverSeedRequests.get(storage)?.has(seedRequestKey(document)) ?? false;
+}
+
+function markServerSeedRequested(
+  storage: object,
+  document: { workspaceId: string; objectId: string },
+): void {
+  let set = serverSeedRequests.get(storage);
+  if (!set) {
+    set = new Set();
+    serverSeedRequests.set(storage, set);
+  }
+  set.add(seedRequestKey(document));
+}
+
+function clearServerSeedRequested(
+  storage: object,
+  document: { workspaceId: string; objectId: string },
+): void {
+  serverSeedRequests.get(storage)?.delete(seedRequestKey(document));
+}
+
+type OwnerAccountCapacity = {
+  readonly ownerUserId: string;
+  readonly limit: number;
+  readonly exclude?: { readonly workspaceId: string; readonly objectId: string };
+  readonly held?: boolean;
+  readonly reclaimableStarting?: (row: ServiceHostEnrollment) => boolean;
+};
+
 function assertCapacity(
   storage: StorageContext,
   workspaceId: string,
   full: () => Error,
   nowMs: number,
+  afterCommit: Array<() => void>,
+  onEvicted?: (enrollment: ServiceHostEnrollment) => void,
   enrolling?: Parameters<typeof agentOnly>[1] | "member" | "member-held",
+  ownerAccount?: OwnerAccountCapacity,
 ): void {
-  const all = storage.db
+  let all = storage.db
     .prepare(`SELECT * FROM ${SERVICE_HOST_ENROLLMENTS} WHERE retired=0 LIMIT ?`)
     .all(SERVICE_HOST_MAX_DOCUMENTS + 1);
+  if (ownerAccount !== undefined) {
+    const owned = all
+      .map(row)
+      .filter(
+        (enrollment) =>
+          enrollment.ownerUserId === ownerAccount.ownerUserId &&
+          enrollment.ownerDemand &&
+          !(
+            ownerAccount.exclude &&
+            enrollment.workspaceId === ownerAccount.exclude.workspaceId &&
+            enrollment.objectId === ownerAccount.exclude.objectId
+          ),
+      );
+    if (owned.length >= ownerAccount.limit) {
+      const activityAt = (enrollment: ServiceHostEnrollment) =>
+        Math.max(enrollment.demandAtMs ?? 0, lastAdmittedAtMs(storage, enrollment));
+      // Tier 0: drop owner_demand from an Edit-share-covered row (share keeps it hosted with zero disruption).
+      const shareCovered = owned
+        .filter(
+          (enrollment) => enrollment.ownerStop === null && coveredByEditGrant(storage, enrollment),
+        )
+        .sort((a, b) => activityAt(a) - activityAt(b))[0];
+      if (shareCovered) {
+        storage.db
+          .prepare(
+            `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET owner_demand=0 WHERE workspace_id=? AND object_id=?`,
+          )
+          .run(shareCovered.workspaceId, shareCovered.objectId);
+        afterCommit.push(() => clearServerSeedRequested(storage, shareCovered));
+      } else {
+        if (departingAtLimit(storage)) throw full();
+        const editors = liveEditors(storage);
+        const reclaimableOwnerOnly = (enrollment: ServiceHostEnrollment) =>
+          enrollment.ownerStop === null &&
+          !editors.connected(enrollment) &&
+          !coveredByEditGrant(storage, enrollment) &&
+          !serviceActivationRetirementOpen(storage, enrollment) &&
+          !activationPending(storage, enrollment);
+        // Tier 1: reclaim a starting row that cannot complete (e.g., seed-fidelity refusal).
+        const blockedStarting = ownerAccount.reclaimableStarting
+          ? owned
+              .filter(
+                (enrollment) =>
+                  enrollment.note.state === "starting" &&
+                  reclaimableOwnerOnly(enrollment) &&
+                  ownerAccount.reclaimableStarting!(enrollment),
+              )
+              .sort((a, b) => activityAt(a) - activityAt(b))[0]
+          : undefined;
+        // Tier 2: reclaim LRU disconnected owner-only row idle past RECLAIM_MIN_HOLD_MS.
+        const idleBefore = nowMs - RECLAIM_MIN_HOLD_MS;
+        const pastHold = !blockedStarting
+          ? owned
+              .flatMap((enrollment) => {
+                const since = idleSince(storage, enrollment, idleBefore);
+                return since === null ? [] : [{ enrollment, since }];
+              })
+              .sort((a, b) => a.since - b.since)[0]?.enrollment
+          : undefined;
+        // Tier 3: reclaim LRU disconnected owner-only row that finished a live editor session after its latest demand.
+        const disconnected =
+          !blockedStarting && !pastHold
+            ? owned
+                .flatMap((enrollment) => {
+                  const leftAt = editors.lastDisconnectedAtMs(enrollment);
+                  return enrollment.note.state !== "starting" &&
+                    leftAt !== undefined &&
+                    leftAt >= (enrollment.demandAtMs ?? 0) &&
+                    !memberOpened(storage, enrollment) &&
+                    reclaimableOwnerOnly(enrollment)
+                    ? [{ enrollment, leftAt }]
+                    : [];
+                })
+                .sort((a, b) => a.leftAt - b.leftAt)[0]?.enrollment
+            : undefined;
+        const victim = blockedStarting ?? pastHold ?? disconnected;
+        if (!victim) throw full();
+        reclaim(storage, victim, nowMs, afterCommit, onEvicted);
+        all = all.filter(
+          (entry) =>
+            !(entry.workspace_id === victim.workspaceId && entry.object_id === victim.objectId),
+        );
+      }
+    }
+    if (ownerAccount.held) return;
+  }
   const personal = typeof enrolling === "object" ? enrolling : undefined;
   if (enrolling === "member" || enrolling === "member-held") {
     const opened = all
@@ -1314,7 +1453,7 @@ function assertCapacity(
     fits(rows.filter((enrollment) => enrollment !== candidate.enrollment)),
   );
   if (!freeing) throw full();
-  reclaim(storage, freeing.enrollment, nowMs);
+  reclaim(storage, freeing.enrollment, nowMs, afterCommit, onEvicted);
 }
 /** Whether the host is still letting go of as many retired documents as reclaim may add to. */
 const departingAtLimit = (storage: StorageContext) =>
@@ -1362,12 +1501,13 @@ function idleSince(
   storage: StorageContext,
   enrollment: ServiceHostEnrollment,
   idleBefore: number,
+  reclaimableStarting?: (row: ServiceHostEnrollment) => boolean,
 ): number | null {
   const { demandAtMs } = enrollment;
   if (
     enrollment.retired ||
     enrollment.ownerStop !== null ||
-    enrollment.note.state === "starting" ||
+    (enrollment.note.state === "starting" && !reclaimableStarting?.(enrollment)) ||
     demandAtMs === null ||
     demandAtMs >= idleBefore ||
     liveEditors(storage).connected(enrollment)
@@ -1387,13 +1527,24 @@ function idleSince(
  * demand. Its slot is free at commit. The host drains it, and the next open
  * of any intent enrolls it again.
  */
-function reclaim(storage: StorageContext, enrollment: ServiceHostEnrollment, nowMs: number): void {
+function reclaim(
+  storage: StorageContext,
+  enrollment: ServiceHostEnrollment,
+  nowMs: number,
+  afterCommit: Array<() => void>,
+  onEvicted?: (enrollment: ServiceHostEnrollment) => void,
+): void {
   endServiceHostRun(storage, enrollment, nowMs);
   openServiceActivationRetirement(storage, enrollment, nowMs);
   storage.db
     .prepare(`UPDATE ${SERVICE_HOST_ENROLLMENTS} SET enabled=0,retired=1,owner_demand=0,demand_at_ms=NULL,updated_at_ms=max(updated_at_ms,?),${ACCESS_ENDED}
     WHERE workspace_id=? AND object_id=?`)
     .run(nowMs, nowMs, enrollment.workspaceId, enrollment.objectId);
+  afterCommit.push(() => {
+    clearServerSeedRequested(storage, enrollment);
+    liveEditors(storage).forgetLastDisconnected(enrollment);
+    onEvicted?.(enrollment);
+  });
   // As after Stop, the retirement it opened keeps the host's upload proof until it completes.
   forgetIdleServiceHostUploads(storage, enrollment.workspaceId);
 }
@@ -1408,9 +1559,11 @@ function reclaim(storage: StorageContext, enrollment: ServiceHostEnrollment, now
 export function reclaimIdleLiveDocuments(
   storage: StorageContext,
   nowMs: number,
+  options?: { reclaimableStarting?: (row: ServiceHostEnrollment) => boolean },
 ): readonly ServiceHostEnrollment[] {
   const now = timestamp(nowMs),
     idleBefore = now - RECLAIM_RETENTION_MS,
+    reclaimableStarting = options?.reclaimableStarting,
     standing = storage.captureStanding();
   const idle = storage.db
     .prepare(
@@ -1418,20 +1571,29 @@ export function reclaimIdleLiveDocuments(
     )
     .all(idleBefore, SERVICE_HOST_MAX_DOCUMENTS)
     .map(row)
-    .filter((enrollment) => idleSince(storage, enrollment, idleBefore) !== null);
-  return idle.flatMap((enrollment) =>
-    storage.tx(() => {
+    .filter(
+      (enrollment) => idleSince(storage, enrollment, idleBefore, reclaimableStarting) !== null,
+    );
+  return idle.flatMap((enrollment) => {
+    const afterCommit: Array<() => void> = [];
+    const reclaimed = storage.tx(() => {
       standing();
       const value = storage.db
         .prepare(`SELECT * FROM ${SERVICE_HOST_ENROLLMENTS} WHERE workspace_id=? AND object_id=?`)
         .get(enrollment.workspaceId, enrollment.objectId);
       const current = value ? row(value) : null;
-      if (!current || idleSince(storage, current, idleBefore) === null || departingAtLimit(storage))
+      if (
+        !current ||
+        idleSince(storage, current, idleBefore, reclaimableStarting) === null ||
+        departingAtLimit(storage)
+      )
         return [];
-      reclaim(storage, current, now);
+      reclaim(storage, current, now, afterCommit);
       return [read(storage, current.workspaceId, current.path)!];
-    }),
-  );
+    });
+    for (const run of afterCommit) run();
+    return reclaimed;
+  });
 }
 
 /** Checks automatic enrollment without changing retained documents or consuming capacity. */
@@ -1503,8 +1665,9 @@ export function checkServiceHostDocuments(
 export function ensureOwnedLiveDocument(
   storage: StorageContext,
   input: EnsureOwnedLiveDocumentInput,
+  onEvicted?: (enrollment: ServiceHostEnrollment) => void,
 ): ServiceHostEnrollment {
-  return ensureOwnedLiveDocuments(storage, [input])[0]!;
+  return ensureOwnedLiveDocuments(storage, [input], onEvicted)[0]!;
 }
 /**
  * Asks for hosting of each document, in one transaction: a folder selection
@@ -1516,14 +1679,18 @@ export function ensureOwnedLiveDocument(
 export function ensureOwnedLiveDocuments(
   storage: StorageContext,
   inputs: readonly EnsureOwnedLiveDocumentInput[],
+  onEvicted?: (enrollment: ServiceHostEnrollment) => void,
 ): readonly ServiceHostEnrollment[] {
   if (inputs.length > SERVICE_HOST_MAX_DOCUMENTS)
     throw badRequest("This server supports up to 64 live documents.");
   const standing = storage.captureStanding();
-  return storage.tx(() => {
+  const afterCommit: Array<() => void> = [];
+  const results = storage.tx(() => {
     standing();
-    return inputs.map((input) => ensureInsideTransaction(storage, input));
+    return inputs.map((input) => ensureInsideTransaction(storage, input, afterCommit, onEvicted));
   });
+  for (const run of afterCommit) run();
+  return results;
 }
 /** The owner the intent acts for, once its caller may ask for hosting in the workspace. */
 function authorizeIntent(
@@ -1568,6 +1735,8 @@ function memberEditsPath(selector: AnyShareSelector, path: string): boolean {
 function ensureInsideTransaction(
   storage: StorageContext,
   input: EnsureOwnedLiveDocumentInput,
+  afterCommit: Array<() => void>,
+  onEvicted?: (enrollment: ServiceHostEnrollment) => void,
 ): ServiceHostEnrollment {
   const workspaceId = parseWorkspaceId(input.workspaceId),
     path = canonicalPath(input.path),
@@ -1682,7 +1851,8 @@ function ensureInsideTransaction(
       !(
         current.note.cause === "no-lineage" &&
         (input.intent === "owner-open" ||
-          (input.intent === "share" && canRestartSeed(storage, current)))
+          ((input.intent === "share" || input.intent === "member-open") &&
+            canRestartSeed(storage, current)))
       )
     ) {
       input.changed?.(false);
@@ -1696,19 +1866,38 @@ function ensureInsideTransaction(
       (current.retired ||
         memberOpened(storage, current) ||
         (current.demandAtMs === null && !coveredByEditGrant(storage, current, false)));
+    const ownerAccount: OwnerAccountCapacity | undefined =
+      input.intent === "owner-open" && input.ownerAccountLimit !== undefined
+        ? {
+            ownerUserId,
+            limit: input.ownerAccountLimit,
+            exclude: { workspaceId, objectId },
+            ...(input.reclaimableStarting
+              ? { reclaimableStarting: input.reclaimableStarting }
+              : {}),
+          }
+        : undefined;
     if (current.retired)
       assertCapacity(
         storage,
         workspaceId,
         full,
         nowMs,
+        afterCommit,
+        onEvicted,
         input.intent === "personal-open" ? current : memberTakes ? "member" : undefined,
+        ownerAccount,
       );
     else if (
       memberTakes &&
       !(memberOpened(storage, current) && recentMemberDemand(current.demandAtMs, nowMs))
     ) {
-      assertCapacity(storage, workspaceId, full, nowMs, "member-held");
+      assertCapacity(storage, workspaceId, full, nowMs, afterCommit, onEvicted, "member-held");
+    } else if (ownerAccount && !current.ownerDemand) {
+      assertCapacity(storage, workspaceId, full, nowMs, afterCommit, onEvicted, undefined, {
+        ...ownerAccount,
+        held: true,
+      });
     }
     if (held) retireHeldActivation(storage, current, identity, held, nowMs);
     if (enabling) start(storage, current, nowMs, input);
@@ -1719,7 +1908,7 @@ function ensureInsideTransaction(
         )
         .run(membersShareId, workspaceId, objectId);
     }
-    if (input.intent === "member-open" ? memberTakes : input.intent !== "share")
+    if (input.intent === "member-open" ? memberTakes : input.intent !== "share") {
       recordDemand(
         storage,
         { workspaceId, objectId },
@@ -1727,6 +1916,12 @@ function ensureInsideTransaction(
         owner,
         !memberTakes && memberOpened(storage, current),
       );
+      afterCommit.push(() =>
+        liveEditors(storage).forgetLastDisconnected({ workspaceId, objectId }),
+      );
+    }
+    if (input.intent === "owner-open" && input.allowServerSeed)
+      afterCommit.push(() => markServerSeedRequested(storage, { workspaceId, objectId }));
     input.changed?.(enabling);
     return read(storage, workspaceId, effectivePath)!;
   }
@@ -1740,11 +1935,20 @@ function ensureInsideTransaction(
     workspaceId,
     full,
     nowMs,
+    afterCommit,
+    onEvicted,
     input.intent === "personal-open"
       ? { workspaceId, ownerUserId, path, shareId, ownerDemand: false }
       : input.intent === "member-open"
         ? "member"
         : undefined,
+    input.intent === "owner-open" && input.ownerAccountLimit !== undefined
+      ? {
+          ownerUserId,
+          limit: input.ownerAccountLimit,
+          ...(input.reclaimableStarting ? { reclaimableStarting: input.reclaimableStarting } : {}),
+        }
+      : undefined,
   );
   const charge =
     Buffer.byteLength(
@@ -1784,6 +1988,9 @@ function ensureInsideTransaction(
     .prepare("UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes+? WHERE workspace_id=?")
     .run(charge, workspaceId);
   start(storage, read(storage, workspaceId, path)!, nowMs, input);
+  afterCommit.push(() => liveEditors(storage).forgetLastDisconnected({ workspaceId, objectId }));
+  if (input.intent === "owner-open" && input.allowServerSeed)
+    afterCommit.push(() => markServerSeedRequested(storage, { workspaceId, objectId }));
   input.changed?.(true);
   return read(storage, workspaceId, path)!;
 }
@@ -2092,7 +2299,7 @@ export function setServiceHostEnrollmentEnabled(
     throw badRequest("Invalid service host enrollment state.");
   }
   const standing = storage.captureStanding();
-  return storage.tx(() => {
+  const result = storage.tx(() => {
     standing();
     input.guard();
     const value =
@@ -2181,6 +2388,11 @@ export function setServiceHostEnrollmentEnabled(
       ...(input.retire ? { changed: !current.retired } : {}),
     };
   });
+  if (result) {
+    clearServerSeedRequested(storage, result);
+    liveEditors(storage).forgetLastDisconnected(result);
+  }
+  return result;
 }
 
 export type RetireIdleServiceHostEnrollmentResult =
@@ -2311,58 +2523,81 @@ export function retireIdleServiceHostEnrollment(
   const target = input.toPath === undefined ? null : canonicalPath(input.toPath);
   let release: (() => void) | undefined;
   try {
-    return ownedObjectTx(storage, input, (workspaceId, objectId) => {
-      if (liveEditors(storage).connected({ workspaceId, objectId })) return { status: "active" };
-      if (hasPendingLiveState(storage.db, workspaceId, objectId)) return { status: "unsettled" };
-      const current = readByObject(storage, workspaceId, objectId);
-      if (current && hasServiceHostConflictEffect(storage, current)) return { status: "unsettled" };
-      if (target !== null) {
-        const occupant = read(storage, workspaceId, target);
-        if (
-          occupant &&
-          occupant.objectId !== objectId &&
-          !clearDrainedDeletedInTx(storage, workspaceId, occupant.objectId)
-        )
-          return { status: "unsettled" };
-        if (current && current.path !== target && !canRebindPreMutation(storage, current, target))
-          return { status: "unsettled" };
-      }
-      if (!current) {
-        release = acquireMutationFence(storage, workspaceId, objectId);
-        return { status: "none", release };
-      }
-      const hosted = isHostedForLiveEditing(storage, workspaceId, objectId);
-      if (!current.retired) {
-        openServiceActivationRetirement(
-          storage,
-          { workspaceId, objectId },
-          nowMs,
-          verifyPreparedRetirement(input.prepared),
-        );
-        endServiceHostRun(storage, current, nowMs);
-        const drainedAt =
-          input.drainNow && !hosted ? (current.hostDrainedAtMs ?? nowMs) : current.hostDrainedAtMs;
-        storage.db
-          .prepare(
-            `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET enabled=0,retired=1,owner_demand=0,demand_at_ms=NULL,host_drained_at_ms=?,updated_at_ms=max(updated_at_ms,?),${ACCESS_ENDED} WHERE workspace_id=? AND object_id=?`,
-          )
-          .run(drainedAt, nowMs, nowMs, workspaceId, objectId);
-        forgetIdleServiceHostUploads(storage, workspaceId);
-      } else if (input.drainNow && current.hostDrainedAtMs === null && !hosted) {
-        storage.db
-          .prepare(
-            `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET host_drained_at_ms=?,updated_at_ms=max(updated_at_ms,?) WHERE workspace_id=? AND object_id=?`,
-          )
-          .run(nowMs, nowMs, workspaceId, objectId);
-      }
-      if (input.hold) holdIdleRetired(storage, workspaceId, objectId);
-      release = acquireMutationFence(storage, workspaceId, objectId);
-      return {
-        status: "retired",
-        enrollment: readByObject(storage, workspaceId, objectId)!,
-        release,
+    const result: RetireIdleServiceHostEnrollmentResult =
+      ownedObjectTx<RetireIdleServiceHostEnrollmentResult>(
+        storage,
+        input,
+        (workspaceId, objectId) => {
+          if (liveEditors(storage).connected({ workspaceId, objectId }))
+            return { status: "active" };
+          if (hasPendingLiveState(storage.db, workspaceId, objectId))
+            return { status: "unsettled" };
+          const current = readByObject(storage, workspaceId, objectId);
+          if (current && hasServiceHostConflictEffect(storage, current))
+            return { status: "unsettled" };
+          if (target !== null) {
+            const occupant = read(storage, workspaceId, target);
+            if (
+              occupant &&
+              occupant.objectId !== objectId &&
+              !clearDrainedDeletedInTx(storage, workspaceId, occupant.objectId)
+            )
+              return { status: "unsettled" };
+            if (
+              current &&
+              current.path !== target &&
+              !canRebindPreMutation(storage, current, target)
+            )
+              return { status: "unsettled" };
+          }
+          if (!current) {
+            release = acquireMutationFence(storage, workspaceId, objectId);
+            return { status: "none", release };
+          }
+          const hosted = isHostedForLiveEditing(storage, workspaceId, objectId);
+          if (!current.retired) {
+            openServiceActivationRetirement(
+              storage,
+              { workspaceId, objectId },
+              nowMs,
+              verifyPreparedRetirement(input.prepared),
+            );
+            endServiceHostRun(storage, current, nowMs);
+            const drainedAt =
+              input.drainNow && !hosted
+                ? (current.hostDrainedAtMs ?? nowMs)
+                : current.hostDrainedAtMs;
+            storage.db
+              .prepare(
+                `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET enabled=0,retired=1,owner_demand=0,demand_at_ms=NULL,host_drained_at_ms=?,updated_at_ms=max(updated_at_ms,?),${ACCESS_ENDED} WHERE workspace_id=? AND object_id=?`,
+              )
+              .run(drainedAt, nowMs, nowMs, workspaceId, objectId);
+            forgetIdleServiceHostUploads(storage, workspaceId);
+          } else if (input.drainNow && current.hostDrainedAtMs === null && !hosted) {
+            storage.db
+              .prepare(
+                `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET host_drained_at_ms=?,updated_at_ms=max(updated_at_ms,?) WHERE workspace_id=? AND object_id=?`,
+              )
+              .run(nowMs, nowMs, workspaceId, objectId);
+          }
+          if (input.hold) holdIdleRetired(storage, workspaceId, objectId);
+          release = acquireMutationFence(storage, workspaceId, objectId);
+          return {
+            status: "retired",
+            enrollment: readByObject(storage, workspaceId, objectId)!,
+            release,
+          };
+        },
+      );
+    if (result.status === "retired") {
+      const targetRef = {
+        workspaceId: result.enrollment.workspaceId,
+        objectId: result.enrollment.objectId,
       };
-    });
+      clearServerSeedRequested(storage, targetRef);
+      liveEditors(storage).forgetLastDisconnected(targetRef);
+    }
+    return result;
   } catch (error) {
     release?.();
     throw error;

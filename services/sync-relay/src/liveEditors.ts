@@ -8,6 +8,7 @@ const documentKey = (document: Document) =>
 /** Counts the live connections to each document across every live route. A host unloads only documents with none. */
 export class LiveEditors {
   readonly #connections = new Map<string, number>();
+  readonly #lastDisconnectedAt = new Map<string, number>();
   readonly #listeners = new Set<(document: Document) => void>();
 
   /** Counts one connection until the returned release runs. Each change notifies listeners. */
@@ -15,6 +16,7 @@ export class LiveEditors {
     const document = { workspaceId: value.workspaceId, objectId: value.objectId },
       key = documentKey(document);
     this.#connections.set(key, (this.#connections.get(key) ?? 0) + 1);
+    this.#lastDisconnectedAt.delete(key);
     this.#notify(document);
     let released = false;
     return () => {
@@ -22,7 +24,10 @@ export class LiveEditors {
       released = true;
       const remaining = this.#connections.get(key)! - 1;
       if (remaining) this.#connections.set(key, remaining);
-      else this.#connections.delete(key);
+      else {
+        this.#connections.delete(key);
+        this.#lastDisconnectedAt.set(key, Date.now());
+      }
       this.#notify(document);
     };
   }
@@ -38,6 +43,14 @@ export class LiveEditors {
 
   connected(document: Document): boolean {
     return this.#connections.has(documentKey(document));
+  }
+
+  lastDisconnectedAtMs(document: Document): number | undefined {
+    return this.#lastDisconnectedAt.get(documentKey(document));
+  }
+
+  forgetLastDisconnected(document: Document): void {
+    this.#lastDisconnectedAt.delete(documentKey(document));
   }
 
   subscribe(listener: (document: Document) => void): () => void {
