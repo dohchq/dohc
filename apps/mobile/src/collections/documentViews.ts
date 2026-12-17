@@ -1,6 +1,9 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import type { FieldDefinition, ViewSort } from "@dohc/workspace-contracts/collection";
-import { compareDocumentRecords } from "@dohc/workspace-contracts/document-views";
+import {
+  compareDocumentRecords,
+  documentViewShape,
+} from "@dohc/workspace-contracts/document-views";
 import type { RecordValue } from "../server/phoneCollections";
 import type {
   DocumentCollectionRecord,
@@ -10,6 +13,27 @@ import { dateOf, dayOf, rowText, shownValue } from "./collectionFields";
 
 // How a document Collection's records show on the phone: its views, the filter, and the groups a board or a calendar
 // puts them in. Everything here reads only the records the phone has read.
+
+/** How many records the phone reads across pages before it sorts, filters or groups them, as the relay's search scans. */
+export const SORT_SCAN_LIMIT = 200;
+
+/**
+ * What to say above records that are only a sample: those a search read before it stopped scanning, or those a
+ * sort, filter, board or calendar read with more left unread. Null when nothing was left unread.
+ */
+export function sampleNotice(read: {
+  readonly truncated: boolean;
+  readonly readsAll: boolean;
+  readonly more: boolean;
+  readonly filtered: boolean;
+  readonly count: number;
+}): string | null {
+  if (read.truncated) return collectionWords.searchedFirst(SORT_SCAN_LIMIT);
+  if (!read.readsAll || !read.more) return null;
+  return read.filtered
+    ? collectionWords.filteredFirst(read.count, SORT_SCAN_LIMIT)
+    : collectionWords.firstRecords(read.count, SORT_SCAN_LIMIT);
+}
 
 /** A sort the phone applies to the records it has read: by title when `field` is null. */
 export type RecordSort = { readonly field: string | null; readonly ascending: boolean };
@@ -22,39 +46,31 @@ export type PhoneView = { readonly name: string; readonly sort: readonly ViewSor
 );
 
 /**
- * The Collection's saved views, as the phone can show them, then the ones the phone adds: a List when no saved view
- * lists the records, a Board by the first select field and a Calendar by the first date field when no saved view is
- * one. A board whose field is gone groups by the first select field, and a calendar's falls back to the first date
- * field, as on the desktop; one with neither is left out.
+ * The Collection's saved views, as the phone can show them, then the ones the phone adds: a List when no view lists
+ * the records, a Board by the first select field when no saved view is a Board, and a Calendar by the first date
+ * field when no saved view is a Calendar. A saved view shows as `documentViewShape` says, as on the desktop: a Board
+ * without its grouping field is a list, and a Calendar without any date field is left out.
  */
 export function phoneViews(collection: DocumentCollectionSummary): readonly PhoneView[] {
   const { fields } = collection;
-  const select = fields.find((field) => field.type === "select");
-  const dates = fields.filter((field) => field.type === "date");
+  const saved = (collection.views ?? []).filter((view) => view !== null);
   const views: PhoneView[] = [];
-  for (const view of collection.views ?? []) {
-    if (!view) continue;
+  for (const view of saved) {
     const base = { name: view.name, sort: view.sort };
-    if (view.kind === "table") views.push({ ...base, kind: "list" });
-    else if (view.kind === "board") {
-      const field = fields.find((f) => f.name === view.groupBy && f.type !== "button") ?? select;
-      if (field) views.push({ ...base, kind: "board", field });
-    } else {
-      const field = dates.find((f) => f.name === view.dateField) ?? dates[0];
-      if (field) views.push({ ...base, kind: "calendar", field: field.name });
-    }
+    const shape = documentViewShape(view, fields);
+    if (shape.kind === "table") views.push({ ...base, kind: "list" });
+    else if (shape.kind === "board") views.push({ ...base, kind: "board", field: shape.field });
+    else if (shape.field) views.push({ ...base, kind: "calendar", field: shape.field.name });
   }
-  const has = (kind: PhoneView["kind"]) => views.some((view) => view.kind === kind);
-  if (!has("list")) views.unshift({ name: collectionWords.list, sort: [], kind: "list" });
-  if (!has("board") && select)
+  const select = fields.find((field) => field.type === "select");
+  const date = fields.find((field) => field.type === "date");
+  const savedKind = (kind: "board" | "calendar") => saved.some((view) => view.kind === kind);
+  if (!views.some((view) => view.kind === "list"))
+    views.unshift({ name: collectionWords.list, sort: [], kind: "list" });
+  if (!savedKind("board") && select)
     views.push({ name: collectionWords.board, sort: [], kind: "board", field: select });
-  if (!has("calendar") && dates[0])
-    views.push({
-      name: collectionWords.calendar,
-      sort: [],
-      kind: "calendar",
-      field: dates[0].name,
-    });
+  if (!savedKind("calendar") && date)
+    views.push({ name: collectionWords.calendar, sort: [], kind: "calendar", field: date.name });
   return views;
 }
 
@@ -107,7 +123,10 @@ function compareValues(a: RecordValue, b: RecordValue): number {
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
 }
 
-/** The records in `sort`'s order, with empty values last in either direction. */
+/**
+ * The records in `sort`'s order, text in the phone's locale with numbers inside it read as numbers. Empty values
+ * come first ascending and last descending, where the desktop's query puts them.
+ */
 export function sortRecords(
   records: readonly DocumentCollectionRecord[],
   sort: RecordSort | null,
@@ -121,9 +140,11 @@ export function sortRecords(
     const y = valueOf(b);
     const xEmpty = isEmptyValue(x);
     const yEmpty = isEmptyValue(y);
-    if (xEmpty || yEmpty || x === undefined || y === undefined)
-      return Number(xEmpty) - Number(yEmpty);
-    return ascending ? compareValues(x, y) : compareValues(y, x);
+    const order =
+      xEmpty || yEmpty || x === undefined || y === undefined
+        ? Number(yEmpty) - Number(xEmpty)
+        : compareValues(x, y);
+    return ascending ? order : -order;
   });
 }
 

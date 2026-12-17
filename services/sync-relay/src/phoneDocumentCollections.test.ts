@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
+import viewCases from "../../../crates/dohc-engine-domain/tests/fixtures/collection-view-cases.json";
 import * as Y from "yjs";
 import {
   UnauthorizedError,
@@ -336,6 +337,26 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     expect(await searched("early")).toMatchObject({ nextPath: null, truncated: true });
     expect((await searched("early")).records).toHaveLength(200);
     expect(await searched("last")).toMatchObject({ records: [], truncated: true });
+  });
+
+  it("searches as the shared View cases say: the title and the text of text, url and select fields", async () => {
+    const storage = (await testStorage()) as StorageContext;
+    const h = testHandler(storage, { resolvePhoneCapableAccountSession: resolveAccountSession });
+    await claimWorkspace(h, "ana", "cases");
+    await seedTextFiles(h, "cases", [
+      { path: `${viewCases.collectionPath}/collection.yaml`, text: viewCases.schemaYaml },
+      ...viewCases.records.map((record) => ({ path: record.path, text: record.markdown })),
+    ]);
+    for (const { name, search, expectedPaths } of viewCases.searches) {
+      const response = await h(
+        postOp("cases", "documentCollectionRecords", "ana", {
+          collectionPath: viewCases.collectionPath,
+          search,
+        }),
+      );
+      const { result } = (await response.json()) as { result: { records: { path: string }[] } };
+      expect([name, result.records.map((record) => record.path)]).toEqual([name, expectedPaths]);
+    }
   });
 
   it("refuses invalid query arguments and allows deleteFile inside collection.yaml while blocking dataset.json", async () => {

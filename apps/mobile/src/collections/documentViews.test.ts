@@ -12,6 +12,7 @@ import {
   filterChoices,
   filterRecords,
   phoneViews,
+  sampleNotice,
   sortRecords,
   sortViewRecords,
   splitRelation,
@@ -94,7 +95,20 @@ describe("phoneViews", () => {
     ]);
   });
 
-  it("falls back as the desktop does: a board to the first select, a calendar to the first date field, else drops it", () => {
+  it("shows a saved Board without its grouping field as a list, as the desktop shows it as a Table", () => {
+    const views = phoneViews(
+      collection(
+        [status, due],
+        [{ name: "Lanes", kind: "board", groupBy: null, dateField: null, sort: [] }],
+      ),
+    );
+    expect(views.map((view) => [view.name, view.kind])).toEqual([
+      ["Lanes", "list"],
+      ["Calendar", "calendar"],
+    ]);
+  });
+
+  it("falls back as the desktop does: a board without its field to a list, a calendar to the first date field, else drops it", () => {
     const views = phoneViews(
       collection(
         [
@@ -107,7 +121,7 @@ describe("phoneViews", () => {
         ],
       ),
     );
-    expect(views).toEqual([{ name: "List", sort: [], kind: "list" }]);
+    expect(views).toEqual([{ name: "Lanes", sort: [], kind: "list" }]);
     expect(
       phoneViews(
         collection(
@@ -216,12 +230,36 @@ describe("sortRecords", () => {
     ]);
   });
 
-  it("sorts by a field or the title, with empty values last either way", () => {
+  it("sorts by a field or the title, with empty values first ascending and last descending, as the desktop", () => {
     const records = [record("b", { N: 2 }), record("a", {}), record("c", { N: 10 })];
-    expect(titles(sortRecords(records, { field: "N", ascending: true }))).toEqual(["b", "c", "a"]);
+    expect(titles(sortRecords(records, { field: "N", ascending: true }))).toEqual(["a", "b", "c"]);
     expect(titles(sortRecords(records, { field: "N", ascending: false }))).toEqual(["c", "b", "a"]);
+    expect(titles(sortViewRecords(records, [{ field: "N", direction: "asc" }]))).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
     expect(titles(sortRecords(records, { field: null, ascending: true }))).toEqual(["a", "b", "c"]);
     expect(sortRecords(records, null)).toBe(records);
+  });
+});
+
+describe("sampleNotice", () => {
+  const read = { truncated: false, readsAll: true, more: true, filtered: false, count: 230 };
+
+  it("says a sorted or grouped view holds only the records read, with the limit and the count", () => {
+    expect(sampleNotice(read)).toBe(
+      "This order covers only the 230 records read. The phone reads up to 200 records to sort or group, and there are more.",
+    );
+    expect(sampleNotice({ ...read, filtered: true })).toContain("only the 230 records read");
+    expect(sampleNotice({ ...read, truncated: true })).toBe(
+      "Searched only the first 200 records, and there are more.",
+    );
+  });
+
+  it("says nothing when every record was read or the list pages as it scrolls", () => {
+    expect(sampleNotice({ ...read, more: false })).toBeNull();
+    expect(sampleNotice({ ...read, readsAll: false })).toBeNull();
   });
 });
 
