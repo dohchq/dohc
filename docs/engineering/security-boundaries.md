@@ -1192,14 +1192,16 @@ every method, answers `404 not_found` like an unknown route, signed in or not. `
 reserved workspace id, so no workspace can take those paths. No relay code reads or writes the old
 tables, and no Direct message alert is sent, including ones queued before the upgrade.
 
-A relay that ran Direct messages keeps their tables, rows and attachment bytes; none is dropped or
-emptied, and no migration touches them. A fresh relay never creates them. Deleting an account on
-such a relay still removes its queued Direct message alerts (as recipient or sender), its uploads
-that were never sent, its own rows in the other tables, and every conversation no account holds any
-more, with its messages, attachments and receipts. Messages and attachments it sent stay with the
-person who received them. Uploads that were never sent stay until their account is deleted.
-[Self-hosting](../how-to/self-host.md#direct-messages-left-on-an-upgraded-server) lists the tables.
-See the [stored data tests](../../services/sync-relay/src/directMessageLeftovers.test.ts) and the
+Starting a relay deletes everything Direct messages left on it. It drops their eleven tables,
+then overwrites every free page in the database with zeros in 64 MiB writes, so the words and
+attachment bytes leave the file, including copies that were freed before the upgrade. Dropping the
+tables and creating the table that holds the free pages commit together, so a restart finishes an
+interrupted overwrite. Every relay, fresh or upgraded, keeps the three Direct message migration
+markers and adds `direct-messages-removed-v1`, so a release from before the removal refuses to
+start rather than creating empty tables again. Account deletion no longer names these tables.
+[Self-hosting](../how-to/self-host.md#stored-direct-messages-are-deleted-on-upgrade) tells
+operators what the upgrade deletes. See the
+[stored data tests](../../services/sync-relay/src/directMessageRemoval.test.ts) and the
 [removed route tests](../../services/sync-relay/src/phoneSessions.test.ts).
 
 ## Decision numbers in existing code

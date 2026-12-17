@@ -1749,8 +1749,6 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeOwnerAppRollback(db);
   initializeLinkPublicationMoves(db);
   initializePublicationFeed(db);
-  // Direct messages were removed. A relay that ran them keeps their tables, rows and markers
-  // (direct-messages-v1, direct-messages-v2, push-direct-deliveries-v1); a fresh one never creates them.
   initializeGroupRuleSchema(db);
   initializeDeletedMessageSchema(db);
   initializeWorkspaceSecretSchema(db);

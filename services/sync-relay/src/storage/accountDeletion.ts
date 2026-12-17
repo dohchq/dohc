@@ -248,13 +248,6 @@ export function fenceAccount(
     storage.db
       .prepare("DELETE FROM sync_relay_push_deliveries WHERE account_user_id=?")
       .run(userId);
-    // A relay that ran Direct messages keeps their alert queue; the person's alerts go now, as before.
-    if (hasTable(storage, "sync_relay_direct_push_deliveries"))
-      storage.db
-        .prepare(
-          "DELETE FROM sync_relay_direct_push_deliveries WHERE account_user_id=? OR sender_key='user:'||?",
-        )
-        .run(userId, userId);
     storage.db
       .prepare("DELETE FROM sync_relay_push_sender_rate WHERE sender_key='user:'||?")
       .run(userId);
@@ -299,9 +292,6 @@ export const RETAINED_ACCOUNT_HISTORY = new Set([
   "sync_relay_live_update_struct_provenance",
   "sync_relay_live_author_clients",
   "sync_relay_share_discussion_messages",
-  // What a deleted account said in a Direct message stays with the people it said it to (deleteLeftoverDirectMessages).
-  "sync_relay_direct_messages",
-  "sync_relay_direct_attachments",
 ]);
 const identifier = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 export function purgeAccountRows(
@@ -488,7 +478,6 @@ export function purgeAccountRows(
           .prepare("DELETE FROM " + identifier(table) + " WHERE lower(principal_email)=?")
           .run(normalizeEmail(email));
     }
-    deleteLeftoverDirectMessages(storage, userId);
     return [
       ...new Set([
         ...manifest.workspaces.map((row) => row.workspaceId),
@@ -496,25 +485,4 @@ export function purgeAccountRows(
       ]),
     ];
   });
-}
-
-const hasTable = (storage: StorageContext, table: string) =>
-  storage.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
-
-// Direct messages were removed, and a relay that ran them keeps their tables; a fresh relay has none. Deleting an
-// account there still removes its staged uploads never sent, and every conversation no account holds any more, with
-// its messages and attachments. The fence removed its alerts and the sweep above its other rows.
-function deleteLeftoverDirectMessages(storage: StorageContext, userId: string): void {
-  if (hasTable(storage, "sync_relay_direct_attachments"))
-    storage.db
-      .prepare(
-        "DELETE FROM sync_relay_direct_attachments WHERE uploader_user_id=? AND conversation_id IS NULL",
-      )
-      .run(userId);
-  if (hasTable(storage, "sync_relay_direct_conversations"))
-    storage.db
-      .prepare(
-        "DELETE FROM sync_relay_direct_conversations WHERE NOT EXISTS (SELECT 1 FROM sync_relay_direct_people p WHERE p.conversation_id=sync_relay_direct_conversations.conversation_id)",
-      )
-      .run();
 }
