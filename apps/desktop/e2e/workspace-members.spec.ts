@@ -615,13 +615,13 @@ async function openMembership(
   return app;
 }
 
-// Group chat in a joined workspace. A member posts in a Group while the owner
-// reads it, and the owner's reply reaches the member as unread. The member
-// comments on a file, and the member's agent posts in the Group through the
-// CLI; the owner reads both. The owner
-// moves members to View with the member's window open, and the composer goes
-// with a toast. An admin then creates a Group that the member sees, and
-// invites someone from the joined workspace's Members page.
+// Group chat in a joined workspace. The shared view has no Chats, so the
+// member's agent posts and reads in the Group with the member's session, and
+// comments on a file. The owner's agent reads both and replies, and the reply
+// reaches the member's agent. The owner moves members to View with the
+// member's window open: the shared view names the change, and the agent can
+// no longer post. An admin's agent then creates a Group the member's agent
+// sees, and the admin invites someone while a member cannot.
 test("@two-client a member posts in a Group, follows a level change, and sees an admin's new Group", async () => {
   test.setTimeout(600_000);
   const ownerTemp = await createTempWorkspace();
@@ -634,13 +634,21 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
   let member: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   let admin: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   const shot = (name: string) => test.info().outputPath(`${name}.png`);
-  const themed = async (page: Page, name: string, ready: () => Promise<void>) => {
-    for (const theme of ["Light", "Dark"] as const) {
-      await setTheme(page, theme);
-      await ready();
-      await page.screenshot({ path: shot(`${name}-${theme.toLowerCase()}`) });
-    }
-  };
+  // A refused call reads as nothing, so only a real answer can pass.
+  const read = (where: { homeDir: string; rootPath: string }, args: string[]) =>
+    runDohcCli(where, args).then(
+      (run) => run.stdout,
+      () => "",
+    );
+  // A call that must be refused gives its refusal; one that runs gives null.
+  const refusal = (where: { homeDir: string; rootPath: string }, args: string[]) =>
+    runDohcCli(where, args).then(
+      () => null,
+      (error: unknown) => {
+        expect(error).toBeInstanceOf(DohcCliFailure);
+        return (error as DohcCliFailure).stderr;
+      },
+    );
 
   try {
     relay = await spawnSyncRelay({ dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite") });
@@ -667,15 +675,9 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
     await page.emulateMedia({ reducedMotion: "reduce" });
 
     // --- The owner's Group, and two people: Sam a member, Kai an admin ----
-    await openChatsView(page);
-    await page.getByTestId("chats-new-channel").click();
-    await page.getByTestId("chats-new-channel-name").fill("Launch team");
-    await page.getByTestId("chats-new-channel-submit").click();
-    await expect(page.getByTestId("chats-channel-title")).toHaveText("Launch team");
-    await page.getByTestId("chats-new-thread-composer").fill("Kickoff: read the plan.");
-    await page.getByTestId("chats-new-thread-composer").press("Enter");
-    await expect(page.getByTestId("chats-message-body")).toContainText("Kickoff: read the plan.");
-    await page.getByTestId("chats-thread-back").click();
+    await waitForCliEndpoint(ownerTemp.homeDir);
+    await runDohcCli(ownerTemp, ["chat", "create-group", "Launch team"]);
+    await runDohcCli(ownerTemp, ["chat", "post", "Launch team", "Kickoff: read the plan."]);
     for (const account of [MEMBER, ADMIN]) {
       const invited = await relayJson(
         relay.baseUrl,
@@ -719,76 +721,45 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
       )
       .toBe("served");
 
-    // --- Sam, at Comment, posts in the Group --------------------------------
+    // --- Sam, at Comment, opens the workspace; Sam's agent works in it ------
     member = await openMembership(relay, memberTemp, MEMBER, workspaceName, syncEnv);
     const mine = member.page;
-    const samPanel = await openChatsView(mine);
-    const samGroup = samPanel.getByTestId("chats-channel").filter({ hasText: "Launch team" });
-    await expect(samGroup).toBeVisible({ timeout: 60_000 });
-    await expect(samPanel.getByTestId("chats-new-channel")).toHaveCount(0);
-    await samGroup.click();
-    // The owner's post shows the owner's name, never "You" or an email.
-    const kickoff = mine.getByTestId("chats-thread").filter({ hasText: "Kickoff: read the plan." });
-    await expect(kickoff).toBeVisible({ timeout: 60_000 });
-    await kickoff.click();
-    const ownerAuthor = mine
-      .locator('article[data-testid="chats-message"]')
-      .first()
-      .getByTestId("chats-message-author");
-    await expect(ownerAuthor).toBeVisible();
-    await expect(ownerAuthor).not.toHaveText("You");
-    await expect(ownerAuthor).not.toContainText("@");
-    await mine.getByTestId("chats-thread-back").click();
-    const composer = mine.getByTestId("chats-new-thread-composer");
-    await themed(mine, "group-comment", () => expect(composer).toBeVisible());
-    await composer.fill("Sam here: the plan reads well.");
-    await composer.press("Enter");
-    const samPost = mine
-      .locator('article[data-testid="chats-message"]')
-      .filter({ hasText: "Sam here: the plan reads well." });
-    await expect(samPost).toBeVisible();
-    await expect(samPost.getByTestId("chats-message-author")).toHaveText("You");
-    await mine.getByTestId("chats-thread-back").click();
-
-    // Home lists the Group's posts.
-    await (await openChatsView(mine)).getByTestId("chats-feed-link").click();
-    const home = mine.getByTestId("chats-personal-feed");
-    await themed(mine, "home", () =>
-      expect(home.getByTestId("chats-feed-item").filter({ hasText: "Sam here" })).toBeVisible({
-        timeout: 30_000,
-      }),
-    );
-    await expect(samGroup.getByTestId("chats-channel-unread")).toHaveCount(0, { timeout: 30_000 });
-
-    // --- Sam comments on the plan ------------------------------------------
-    await revealExplorerPath(mine, "notes/plan.md");
-    await explorerRow(mine, "notes/plan.md").click();
-    await openAboutPanel(mine);
-    // Access lists the workspace's people by role, the member as You.
-    await expect(mine.getByTestId("about-access-person").filter({ hasText: "You" })).toContainText(
-      "Member",
-      { timeout: 30_000 },
-    );
-    const newComment = mine.getByTestId("linked-chat-new");
-    await expect(newComment).toBeVisible({ timeout: 30_000 });
-    // The keyboard reaches the comment control.
-    await newComment.focus();
-    await mine.keyboard.press("Enter");
-    const commentBox = mine.getByTestId("linked-chat-new-composer");
-    await commentBox.fill("Dates\nCan we move day 2?");
-    await commentBox.press("Enter");
-    await expect(mine.getByTestId("linked-chat-title")).toHaveText("Dates");
-    await expect(mine.getByTestId("linked-chat-message-body")).toContainText("Can we move day 2?");
-    await themed(mine, "file-comment", () =>
-      expect(mine.getByTestId("linked-chat-composer")).toBeVisible(),
-    );
-    await mine.getByTestId("linked-chat-back").click();
-    await themed(mine, "file-comments", () => expect(newComment).toBeVisible());
-
-    // --- Sam's agent posts in the Group through the CLI ---------------------
-    // The agent acts with Sam's session in the joined workspace's folder.
+    await expect(mine.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
+      timeout: 120_000,
+    });
+    await expectJoinedWorkspace(mine, workspaceName);
+    const band = mine.getByTestId("shared-view-banner");
+    await expect(band).toHaveAttribute("data-access", "comment");
     await waitForCliEndpoint(memberTemp.homeDir);
     const samCli = { homeDir: memberTemp.homeDir, rootPath: await joinedRoot(memberTemp) };
+    type Threads = { threads: { id: string; title: string; unread: boolean }[] };
+    type Shown = { messages: { author: { kind: string; displayName: string }; body: string }[] };
+    const thread = async (
+      where: { homeDir: string; rootPath: string },
+      title: string,
+      agent = false,
+    ) => {
+      const listed = await read(where, [
+        ...(agent ? ["--as-agent"] : []),
+        "--json",
+        "chat",
+        "threads",
+        "Launch team",
+      ]);
+      return listed
+        ? (JSON.parse(listed) as Threads).threads.find((entry) => entry.title.includes(title))
+        : undefined;
+    };
+    const shown = async (where: { homeDir: string; rootPath: string }, threadId: string) =>
+      JSON.parse(await read(where, ["--json", "chat", "show", threadId, "--peek"])) as Shown;
+    // The owner's post shows the owner's name, never an email.
+    await expect
+      .poll(async () => (await thread(samCli, "Kickoff"))?.id ?? "", { timeout: 60_000 })
+      .not.toBe("");
+    const kickoff = await shown(samCli, (await thread(samCli, "Kickoff"))!.id);
+    expect(kickoff.messages[0]!.body).toBe("Kickoff: read the plan.");
+    expect(kickoff.messages[0]!.author.kind).not.toBe("agent");
+    expect(kickoff.messages[0]!.author.displayName).toBe(OWNER.user);
     await runDohcCli(samCli, [
       "chat",
       "post",
@@ -796,196 +767,152 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
       "--as-agent",
       "Sam's agent: the dates line up.",
     ]);
-    const general = await runDohcCli(samCli, [
-      "chat",
-      "post",
-      "general",
-      "--as-agent",
-      "Hello",
-    ]).then(
-      () => null,
-      (error: unknown) => error,
-    );
-    expect(general).toBeInstanceOf(DohcCliFailure);
-    // A joined workspace has no General, as in the member's Chats.
-    expect((general as DohcCliFailure).stderr).toContain(
+    // A joined workspace has no General.
+    expect(await refusal(samCli, ["chat", "post", "general", "--as-agent", "Hello"])).toContain(
       "No Group matches general. Run dohc chat groups to list them.",
     );
-    // The agent reads the plan's History, as Sam's History panel lists it.
-    expect(
-      (await runDohcCli(samCli, ["--json", "history", "list", "notes/plan.md"])).stdout,
-    ).toContain("notes/plan.md");
-    const link = await runDohcCli(samCli, ["chat", "link", "--path", "notes/plan.md"]).then(
-      () => null,
-      (error: unknown) => error,
-    );
-    expect(link).toBeInstanceOf(DohcCliFailure);
-    expect((link as DohcCliFailure).stderr).toContain(
+    // The agent reads the plan's History.
+    const planChanges = async () => {
+      const listed = await read(samCli, ["--json", "history", "list", "notes/plan.md"]);
+      return listed ? (JSON.parse(listed) as { count: number }).count : 0;
+    };
+    await expect.poll(planChanges, { timeout: 60_000 }).toBeGreaterThan(0);
+    expect(await refusal(samCli, ["chat", "link", "--path", "notes/plan.md"])).toContain(
       "Agents can't make links in a joined workspace yet.",
     );
-    await openChatsView(mine);
+    // Sam's agent comments on the plan.
+    await runDohcCli(samCli, [
+      "document",
+      "comment",
+      "notes/plan.md",
+      "--title",
+      "Dates",
+      "--text",
+      "Can we move day 2?",
+    ]);
+    for (const theme of ["light", "dark"] as const) {
+      await sharedViewTheme(mine, theme);
+      await mine.screenshot({ path: shot(`joined-comment-${theme}`) });
+    }
 
-    // --- The owner reads Sam's post and replies -----------------------------
-    const ownerGroup = page.getByTestId("chats-channel").filter({ hasText: "Launch team" });
-    const samThread = page
-      .getByTestId("chats-thread")
-      .filter({ hasText: "Sam here: the plan reads well." });
-    await expect(async () => {
-      // The Group opens in its own tab, so each try goes back to Chats first.
-      await openChatsView(page);
-      await ownerGroup.click();
-      await expect(samThread).toBeVisible({ timeout: 5_000 });
-    }).toPass({ timeout: 120_000, intervals: [2_000] });
-    await samThread.click();
-    await expect(
-      page
-        .locator('article[data-testid="chats-message"]')
-        .first()
-        .getByTestId("chats-message-author"),
-    ).not.toHaveText("You");
-    await page.getByTestId("chats-composer").fill("Welcome, Sam.");
-    await page.getByTestId("chats-composer").press("Enter");
-    await expect(
-      page.getByTestId("chats-message-body").filter({ hasText: "Welcome, Sam." }),
-    ).toBeVisible();
-    await page.getByTestId("chats-thread-back").click();
-    const samAgentPost = page
-      .getByTestId("chats-thread")
-      .filter({ hasText: "Sam's agent: the dates line up." });
-    await expect(samAgentPost).toBeVisible({ timeout: 120_000 });
-    // An agent that gave no name goes by whose it is, as the relay recorded it.
-    await expect(samAgentPost.getByTestId("chats-post-author")).toHaveText(/^\S.*'s agent$/u);
-
-    // The owner reads Sam's comment on the plan. About reads a file's
-    // comments when it opens.
-    await revealExplorerPath(page, "notes/plan.md");
-    await explorerRow(page, "notes/plan.md").click();
-    const ownerComment = page.getByTestId("about-panel").getByText("Dates");
-    await expect(async () => {
-      if (await page.getByTestId("about-rail").isVisible())
-        await page.getByTestId("titlebar-about-sidebar").click();
-      await openAboutPanel(page);
-      await expect(ownerComment).toBeVisible({ timeout: 5_000 });
-    }).toPass({ timeout: 120_000, intervals: [2_000] });
-    await openChatsView(page);
-
-    // The reply reaches Sam as unread.
-    await expect(samGroup.getByTestId("chats-channel-unread")).toBeVisible({ timeout: 120_000 });
-    await themed(mine, "unread", () =>
-      expect(samGroup.getByTestId("chats-channel-unread")).toBeVisible(),
+    // --- The owner reads Sam's agent's post and comment, and replies --------
+    const ownerThreads = () => read(ownerTemp, ["--json", "chat", "threads", "Launch team"]);
+    await expect
+      .poll(ownerThreads, { timeout: 120_000, intervals: [2_000] })
+      .toContain("Sam's agent: the dates line up.");
+    await expect
+      .poll(() => read(ownerTemp, ["document", "chats", "notes/plan.md"]), {
+        timeout: 120_000,
+        intervals: [2_000],
+      })
+      .toContain("Dates");
+    await expect
+      .poll(async () => (await thread(ownerTemp, "Sam's agent"))?.id ?? "", { timeout: 120_000 })
+      .not.toBe("");
+    const threadId = (await thread(ownerTemp, "Sam's agent"))!.id;
+    // The owner reads it as the agent's post, not Sam's own, and with no email.
+    const agentPost = await shown(ownerTemp, threadId);
+    expect(agentPost.messages[0]!.body).toBe("Sam's agent: the dates line up.");
+    expect(agentPost.messages[0]!.author.kind).toBe("agent");
+    expect(JSON.stringify(agentPost)).not.toContain("@dohc.test");
+    // Sam's agent has read its own thread, so only the reply can mark it unread.
+    expect((await thread(samCli, "Sam's agent", true))?.unread).toBe(false);
+    await runDohcCli(ownerTemp, ["chat", "reply", threadId, "Welcome, Sam."]);
+    // The reply reaches Sam's agent as unread, and it reads it.
+    await expect
+      .poll(async () => (await thread(samCli, "Sam's agent", true))?.unread ?? false, {
+        timeout: 120_000,
+        intervals: [2_000],
+      })
+      .toBe(true);
+    const samThreadId = (await thread(samCli, "Sam's agent", true))!.id;
+    expect(await read(samCli, ["--as-agent", "chat", "show", samThreadId])).toContain(
+      "Welcome, Sam.",
     );
-    await samGroup.click();
-    await mine.getByTestId("chats-thread").filter({ hasText: "Sam here" }).click();
-    await expect(
-      mine.getByTestId("chats-message-body").filter({ hasText: "Welcome, Sam." }),
-    ).toBeVisible({ timeout: 30_000 });
-    await mine.getByTestId("chats-thread-back").click();
-    await expect(composer).toBeVisible();
 
     // --- The owner moves members to View while Sam's window is open ---------
-    // The toast's dark picture comes from the pages test.
-    await setTheme(mine, "Light");
-    const members = await openMembers(page);
-    await members
-      .getByTestId("settings-members-level-control")
-      .getByRole("radio", { name: "View" })
-      .click();
-    await expect
-      .poll(async () => (await membersView(relay!, OWNER.token, workspaceId)).memberLevel)
-      .toBe("view");
-    await page.getByRole("button", { name: "Close settings", exact: true }).click();
-    const note = mine.getByTestId("chats-readonly-note");
-    await expect(note).toHaveText("Only admins and the owner post in Launch team.", {
-      timeout: 120_000,
-    });
-    await expect(composer).toHaveCount(0);
-    // The test relay names each account by its id.
+    const setLevel = await relayJson(
+      relay.baseUrl,
+      OWNER.token,
+      `/sync/${workspaceId}/members/level`,
+      {
+        method: "POST",
+        body: JSON.stringify({ level: "view", workspaceName: "Members chat" }),
+      },
+    );
+    expect(setLevel.status, setLevel.body).toBe(200);
+    await expect(band).toHaveAttribute("data-access", "view", { timeout: 120_000 });
     const changed = `${OWNER.user} now lets members view only.`;
     const toast = mine
       .getByTestId("notice-toasts")
       .getByTestId("workspace-shell-notice")
       .filter({ hasText: changed });
     await expect(toast).toBeVisible({ timeout: 30_000 });
-    await mine.screenshot({ path: shot("level-toast-light") });
-    for (const theme of ["Light", "Dark"] as const) {
-      await setTheme(mine, theme);
-      await mine.getByTestId("notice-center-toggle").click();
-      await expect(mine.getByTestId("notice-center").getByText(changed)).toBeVisible();
-      await mine.screenshot({ path: shot(`level-notices-${theme.toLowerCase()}`) });
-      await mine.keyboard.press("Escape");
-      await expect(note).toBeVisible();
-      await mine.screenshot({ path: shot(`group-view-${theme.toLowerCase()}`) });
+    for (const theme of ["light", "dark"] as const) {
+      await sharedViewTheme(mine, theme);
+      await mine.screenshot({ path: shot(`level-toast-${theme}`) });
     }
+    // At View, Sam's agent can no longer post in the Group.
+    expect(
+      await refusal(samCli, ["chat", "post", "launch-team", "--as-agent", "One more thing."]),
+    ).toContain("Only people who can comment post here.");
 
     expect(owner.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
     await owner.close();
     owner = null;
 
-    // --- Kai, an admin, creates a Group that Sam then sees ------------------
+    // --- Kai, an admin, creates a Group that Sam's agent then sees ----------
     admin = await openMembership(relay, adminTemp, ADMIN, workspaceName, syncEnv);
-    const kai = admin.page;
-    const kaiPanel = await openChatsView(kai);
-    await expect(
-      kaiPanel.getByTestId("chats-channel").filter({ hasText: "Launch team" }),
-    ).toBeVisible({ timeout: 60_000 });
-    const newGroup = kaiPanel.getByTestId("chats-new-channel");
-    await themed(kai, "admin-new-group", () => expect(newGroup).toBeVisible({ timeout: 30_000 }));
-    await newGroup.click();
-    await kai.getByTestId("chats-new-channel-name").fill("Field notes");
-    await kai.getByTestId("chats-new-channel-submit").click();
-    await expect(kai.getByTestId("chats-channel-title")).toHaveText("Field notes", {
-      timeout: 60_000,
-    });
-    const samChats = await openChatsView(mine);
-    await expect(
-      samChats.getByTestId("chats-channel").filter({ hasText: "Field notes" }),
-    ).toBeVisible({ timeout: 120_000 });
-    await expect(samChats.getByTestId("chats-new-channel")).toHaveCount(0);
-
-    // --- Kai invites someone from the joined workspace ----------------------
-    const kaiMembers = await openMembers(kai);
-    await expect(kaiMembers).toHaveAttribute("data-viewer-role", "admin", { timeout: 30_000 });
-    await kaiMembers.getByTestId("settings-members-invite-email").fill(GUEST);
-    await kaiMembers.getByTestId("settings-members-invite-send").click();
-    await expect(kaiMembers.getByTestId("settings-members-invite-email")).toHaveValue("", {
-      timeout: 30_000,
-    });
-    // The test relay knows every account, so the invite makes them a member at once.
+    await waitForCliEndpoint(adminTemp.homeDir);
+    const kaiCli = { homeDir: adminTemp.homeDir, rootPath: await joinedRoot(adminTemp) };
     await expect
-      .poll(
-        async () =>
-          (await membersView(relay!, OWNER.token, workspaceId)).people.find(
-            (person) => person.email === GUEST,
-          )?.state,
-      )
-      .toBe("active");
-    await expect(kaiMembers.getByTestId("settings-members-people")).toContainText(GUEST);
-    await kai.getByRole("button", { name: "Close settings", exact: true }).click();
-    // Members in each theme. Settings closes between them.
-    const membersShots = async (
-      desktop: Page,
-      name: string,
-      check: (members: Locator) => Promise<void>,
-    ) => {
-      for (const theme of ["Light", "Dark"] as const) {
-        await setTheme(desktop, theme);
-        await check(await openMembers(desktop));
-        await desktop.screenshot({ path: shot(`${name}-${theme.toLowerCase()}`) });
-        await desktop.getByRole("button", { name: "Close settings", exact: true }).click();
-      }
-    };
-    await membersShots(kai, "members-admin", (members) =>
-      expect(members.getByTestId("settings-members-people")).toContainText(GUEST),
+      .poll(() => read(kaiCli, ["chat", "groups"]), { timeout: 60_000 })
+      .toContain("Launch team");
+    await runDohcCli(kaiCli, ["chat", "create-group", "Field notes"]);
+    await expect
+      .poll(() => read(samCli, ["chat", "groups"]), { timeout: 120_000, intervals: [2_000] })
+      .toContain("Field notes");
+    // A member cannot create a Group.
+    expect(await refusal(samCli, ["chat", "create-group", "Side chat"])).toContain(
+      "only admins create Groups here.",
     );
 
-    // Sam sees names and roles, with no emails and nothing to manage.
-    await membersShots(mine, "members-member", async (members) => {
-      await expect(members).toHaveAttribute("data-viewer-role", "member");
-      await expect(members.getByTestId("settings-members-people")).toContainText(OWNER.user);
-      await expect(members.getByTestId("settings-members-invite-email")).toHaveCount(0);
-      await expect(members.getByTestId("settings-members-invites")).toHaveCount(0);
-      await expect(members).not.toContainText("@dohc.test");
-    });
+    // --- Kai invites someone; Sam cannot, and sees no emails ----------------
+    const kaiInvite = await relayJson(
+      relay.baseUrl,
+      ADMIN.token,
+      `/sync/${workspaceId}/members/invites`,
+      {
+        method: "POST",
+        body: JSON.stringify({ email: GUEST, workspaceName }),
+      },
+    );
+    expect(kaiInvite.status, kaiInvite.body).toBe(200);
+    // The test relay knows every account, so the invite makes them a member at once.
+    const ownerView = await membersView(relay, OWNER.token, workspaceId);
+    expect(ownerView.people.find((person) => person.email === GUEST)?.state).toBe("active");
+    const samInvite = await relayJson(
+      relay.baseUrl,
+      MEMBER.token,
+      `/sync/${workspaceId}/members/invites`,
+      {
+        method: "POST",
+        body: JSON.stringify({ email: "e2e-members-max@dohc.test", workspaceName }),
+      },
+    );
+    expect(samInvite.status, samInvite.body).toBe(403);
+    expect(samInvite.body).toContain("members_forbidden");
+    // Sam sees names and roles, with no emails and no invite link.
+    const samView = await membersView(relay, MEMBER.token, workspaceId);
+    expect(samView.people.map((person) => person.role).sort()).toEqual([
+      "admin",
+      "member",
+      "member",
+      "owner",
+    ]);
+    expect(samView.people.map((person) => person.email)).toEqual([null, null, null, null]);
+    expect(JSON.stringify(samView)).not.toContain("@dohc.test");
+    expect(samView.inviteLink).toBeNull();
 
     expect(member.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
     expect(admin.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
