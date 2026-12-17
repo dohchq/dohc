@@ -230,6 +230,7 @@ import {
   createOwnerDatasetCopyRegistry,
   datasetCopyOwnerKey,
 } from "./workspaces/ownerDatasetCopyRegistry";
+import { createUnpersistedOfflineWritesTracker } from "./workspaces/offlineCollectionWrites";
 import {
   collectionsServer,
   createServerHomeData,
@@ -1748,6 +1749,8 @@ const ownerDatasetCopies = createOwnerDatasetCopyRegistry({
   workspaces: () => listWorkspaces().map((workspace) => workspace.rootPath),
   onLeftover: () => windowEmit.collectionCopiesLeftChanged(),
 });
+const unpersistedOfflineWrites = createUnpersistedOfflineWritesTracker();
+const watchedOfflineWriteSenders = new Set<number>();
 const namedDatasetPages = createNamedDatasetCacheRegistry({
   directory: () => join(stateDir(), "named-dataset-pages"),
 });
@@ -2065,10 +2068,13 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
       )
       .catch((error) => console.error("Collection copy cleanup failed", error));
     // A credential load publishes a temporary null first. Keep saved pages until the account is known.
-    if (snapshot.credentials)
+    if (snapshot.credentials) {
+      const nextOwnerKey = datasetCopyOwnerKey(snapshot.credentials);
+      unpersistedOfflineWrites.clearOtherOwners(nextOwnerKey);
       void namedDatasetPages
-        .credentialsChanged(datasetCopyOwnerKey(snapshot.credentials))
+        .credentialsChanged(nextOwnerKey)
         .catch((error) => console.error("Saved Collection page cleanup failed", error));
+    }
     shareHandoffRedemption.credentialsChanged();
     // The notice list shows the signed-in account's notices.
     notifyNoticesChanged();
@@ -11143,9 +11149,13 @@ function registerIpcHandlers(): AgentDoors {
     },
     usableRoot,
     confirmAccountSwitch: async (credentials, event) => {
-      const pending = await ownerDatasetCopies.pendingOfflineWritesForOtherAccount(
-        datasetCopyOwnerKey(credentials),
-      );
+      const nextOwnerKey = datasetCopyOwnerKey(credentials);
+      const pendingKeys =
+        await ownerDatasetCopies.pendingOfflineWriteKeysForOtherAccount(nextOwnerKey);
+      for (const key of unpersistedOfflineWrites.pendingKeysForOtherAccount(nextOwnerKey)) {
+        pendingKeys.add(key);
+      }
+      const pending = pendingKeys.size;
       if (pending === 0) return true;
       const owner = BrowserWindow.fromWebContents(event.sender);
       const options = {
@@ -11914,21 +11924,60 @@ function registerIpcHandlers(): AgentDoors {
       if (!opened) return { writes: [], hostEpochMismatch: false, serverOnline: false };
       return opened.copy.readOfflineWrites(tableId, operation.signal, { verifyServer });
     },
-    saveOfflineCollectionWrites: async ({ datasetId, tableId, writes }, { operation }) => {
-      const opened = await openCopyForOfflineWrites(
-        operation.workspace,
-        datasetId,
-        operation.signal,
-        true,
-      );
-      operation.assertCurrent();
-      if (!opened) {
-        if (writes.length === 0) return;
-        throw new Error("Could not save offline Collection changes on this device.");
+    saveOfflineCollectionWrites: async ({ datasetId, tableId, writes }, { event, operation }) => {
+      const remote = collectionsServer(operation.workspace);
+      const ownerKey = remote
+        ? datasetCopyOwnerKey({ serverUrl: remote.serverUrl, userId: remote.ownerUserId })
+        : cachedCredentials
+          ? datasetCopyOwnerKey(cachedCredentials)
+          : null;
+      const senderId = event.sender.id;
+      const scope = `${operation.workspace.workspaceId}\0${datasetId}\0${tableId}`;
+      let saveToken: number | null = null;
+      if (ownerKey !== null) {
+        if (!watchedOfflineWriteSenders.has(senderId)) {
+          watchedOfflineWriteSenders.add(senderId);
+          event.sender.once("destroyed", () => {
+            watchedOfflineWriteSenders.delete(senderId);
+            unpersistedOfflineWrites.clearSender(senderId);
+          });
+        }
+        saveToken = unpersistedOfflineWrites.beginSave(
+          senderId,
+          scope,
+          ownerKey,
+          writes.map((write) => write.key),
+        );
       }
-      await opened.copy.saveOfflineWrites(tableId, writes, operation.signal, {
-        allowSubsetOnly: opened.signedOut,
-      });
+      try {
+        const opened = await openCopyForOfflineWrites(
+          operation.workspace,
+          datasetId,
+          operation.signal,
+          true,
+        );
+        operation.assertCurrent();
+        if (!opened) {
+          if (writes.length === 0) {
+            if (saveToken !== null) {
+              unpersistedOfflineWrites.saveSucceeded(senderId, scope, saveToken);
+            }
+            return;
+          }
+          throw new Error("Could not save offline Collection changes on this device.");
+        }
+        await opened.copy.saveOfflineWrites(tableId, writes, operation.signal, {
+          allowSubsetOnly: opened.signedOut,
+        });
+        if (saveToken !== null) {
+          unpersistedOfflineWrites.saveSucceeded(senderId, scope, saveToken);
+        }
+      } catch (error) {
+        if (saveToken !== null) {
+          unpersistedOfflineWrites.saveFailed(senderId, scope, saveToken);
+        }
+        throw error;
+      }
     },
   });
   const cliDataset = createDatasetHandler<

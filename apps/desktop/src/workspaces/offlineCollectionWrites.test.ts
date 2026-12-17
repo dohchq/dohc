@@ -10,6 +10,8 @@ import {
 import {
   countPendingOfflineWritesInFolder,
   createOfflineCollectionWriteStore,
+  createUnpersistedOfflineWritesTracker,
+  pendingOfflineWriteKeysInFolder,
 } from "./offlineCollectionWrites";
 
 const field = {
@@ -173,5 +175,81 @@ describe("offlineCollectionWrites", () => {
     await expect(
       store.save("table-1", [second, extra], signal, { allowSubsetOnly: true }),
     ).rejects.toThrow("Sign in to your server before adding offline Collection changes.");
+  });
+
+  it("round-trips uncertain sent requests and tracks unpersisted saves for account switches", async () => {
+    const store = createOfflineCollectionWriteStore({
+      directory: dir,
+      binding: "owner-binding-1",
+      hostEpoch: () => "epoch-1",
+      authorize: () => {},
+    });
+    const key = "88888888-8888-4888-8888-888888888888";
+    const uncertainCreate: PersistedOfflineWrite = {
+      key,
+      kind: "create",
+      record: null,
+      operationId: "create",
+      values: { name: { value: "Ada", under: field } },
+      baseVersion: 0,
+      sent: 0,
+      uncertain: true,
+      sentRequest: {
+        workspaceId: "ws-1",
+        datasetId: "ds-1",
+        revision: 3,
+        revisionSha256: "rev-3-sha",
+        operationId: "create",
+        input: { values: { name: "Ada" } },
+        idempotencyKey: key,
+      },
+      label: "Created a record",
+      undo: false,
+    };
+    await store.save("table-1", [uncertainCreate], signal);
+    expect(await store.read("table-1", signal)).toEqual({
+      writes: [uncertainCreate],
+      hostEpochMismatch: false,
+    });
+    expect(await pendingOfflineWriteKeysInFolder(dir)).toEqual([key]);
+
+    const tracker = createUnpersistedOfflineWritesTracker();
+    const t1 = tracker.beginSave(1, "ws-1\0ds-1\0table-1", "owner-a", [
+      "99999999-9999-4999-8999-999999999999",
+    ]);
+    // In-flight save counts for another account, not the same account.
+    expect([...tracker.pendingKeysForOtherAccount("owner-b")]).toEqual([
+      "99999999-9999-4999-8999-999999999999",
+    ]);
+    expect([...tracker.pendingKeysForOtherAccount("owner-a")]).toEqual([]);
+
+    // Failed save stays tracked for account-switch warning until succeeded, cleared, or sender closes.
+    tracker.saveFailed(1, "ws-1\0ds-1\0table-1", t1);
+    expect([...tracker.pendingKeysForOtherAccount("owner-b")]).toEqual([
+      "99999999-9999-4999-8999-999999999999",
+    ]);
+
+    // Stale success from an older token cannot clear a newer failed save.
+    const t2 = tracker.beginSave(1, "ws-1\0ds-1\0table-1", "owner-a", [
+      "99999999-9999-4999-8999-999999999999",
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    ]);
+    tracker.saveSucceeded(1, "ws-1\0ds-1\0table-1", t1);
+    tracker.saveFailed(1, "ws-1\0ds-1\0table-1", t2);
+    expect([...tracker.pendingKeysForOtherAccount("owner-b")].sort()).toEqual([
+      "99999999-9999-4999-8999-999999999999",
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    ]);
+
+    // Clearing other owners on adopting account B clears account A's entries.
+    tracker.clearOtherOwners("owner-b");
+    expect([...tracker.pendingKeysForOtherAccount("owner-b")]).toEqual([]);
+
+    // Closing the sender clears its unpersisted entries.
+    const t3 = tracker.beginSave(2, "ws-1\0ds-1\0table-1", "owner-b", [key]);
+    tracker.saveFailed(2, "ws-1\0ds-1\0table-1", t3);
+    expect([...tracker.pendingKeysForOtherAccount("owner-a")]).toEqual([key]);
+    tracker.clearSender(2);
+    expect([...tracker.pendingKeysForOtherAccount("owner-a")]).toEqual([]);
   });
 });

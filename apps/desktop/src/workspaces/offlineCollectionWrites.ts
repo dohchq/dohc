@@ -39,13 +39,94 @@ async function parseOfflineWritesFile(filePath: string): Promise<StoredFile | nu
   }
 }
 
+/** Collects valid queued offline Collection write keys stored inside one copy directory. */
+export async function pendingOfflineWriteKeysInFolder(directory: string): Promise<string[]> {
+  const stored = await parseOfflineWritesFile(join(directory, OFFLINE_WRITES_FILE));
+  if (!stored) return [];
+  const keys: string[] = [];
+  for (const table of Object.values(stored.tables)) {
+    for (const write of table.writes) keys.push(write.key);
+  }
+  return keys;
+}
+
 /** Counts valid queued offline Collection writes stored inside one copy directory. */
 export async function countPendingOfflineWritesInFolder(directory: string): Promise<number> {
-  const stored = await parseOfflineWritesFile(join(directory, OFFLINE_WRITES_FILE));
-  if (!stored) return 0;
-  let total = 0;
-  for (const table of Object.values(stored.tables)) total += table.writes.length;
-  return total;
+  return (await pendingOfflineWriteKeysInFolder(directory)).length;
+}
+
+export interface UnpersistedOfflineWritesTracker {
+  beginSave(senderId: number, scope: string, ownerKey: string, keys: readonly string[]): number;
+  saveSucceeded(senderId: number, scope: string, token: number): void;
+  saveFailed(senderId: number, scope: string, token: number): void;
+  clearSender(senderId: number): void;
+  clearOtherOwners(nextOwnerKey: string): void;
+  pendingKeysForOtherAccount(nextOwnerKey: string): Set<string>;
+}
+
+/**
+ * Tracks offline Collection writes that a renderer tried to persist in this
+ * process while the save is in flight or after saving failed, so switching to
+ * another account warns before the session broadcast clears renderer memory.
+ */
+export function createUnpersistedOfflineWritesTracker(): UnpersistedOfflineWritesTracker {
+  type Entry = {
+    token: number;
+    ownerKey: string;
+    keys: Set<string>;
+  };
+  let nextToken = 0;
+  const bySender = new Map<number, Map<string, Entry>>();
+
+  return {
+    beginSave(senderId, scope, ownerKey, keys) {
+      const token = ++nextToken;
+      let scopes = bySender.get(senderId);
+      if (!scopes) {
+        scopes = new Map();
+        bySender.set(senderId, scopes);
+      }
+      scopes.set(scope, { token, ownerKey, keys: new Set(keys) });
+      return token;
+    },
+    saveSucceeded(senderId, scope, token) {
+      const scopes = bySender.get(senderId);
+      const current = scopes?.get(scope);
+      if (!current || current.token !== token) return;
+      scopes!.delete(scope);
+      if (scopes!.size === 0) bySender.delete(senderId);
+    },
+    saveFailed(senderId, scope, token) {
+      const scopes = bySender.get(senderId);
+      const current = scopes?.get(scope);
+      if (!current || current.token !== token) return;
+      if (current.keys.size === 0) {
+        scopes!.delete(scope);
+        if (scopes!.size === 0) bySender.delete(senderId);
+      }
+    },
+    clearSender(senderId) {
+      bySender.delete(senderId);
+    },
+    clearOtherOwners(nextOwnerKey) {
+      for (const [senderId, scopes] of bySender) {
+        for (const [scope, entry] of scopes) {
+          if (entry.ownerKey !== nextOwnerKey) scopes.delete(scope);
+        }
+        if (scopes.size === 0) bySender.delete(senderId);
+      }
+    },
+    pendingKeysForOtherAccount(nextOwnerKey) {
+      const keys = new Set<string>();
+      for (const scopes of bySender.values()) {
+        for (const entry of scopes.values()) {
+          if (entry.ownerKey === nextOwnerKey) continue;
+          for (const key of entry.keys) keys.add(key);
+        }
+      }
+      return keys;
+    },
+  };
 }
 
 /**

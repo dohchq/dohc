@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
-import { countPendingOfflineWritesInFolder } from "./offlineCollectionWrites";
+import { pendingOfflineWriteKeysInFolder } from "./offlineCollectionWrites";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { localDatasetFolder } from "./localDatasetFolders";
 import type { SavedCollectionsList } from "./collectionsHome";
@@ -399,7 +399,7 @@ export function createOwnerDatasetCopyRegistry(options: {
       barrier = barrier.catch(() => undefined).then(() => sweep([], []));
       return barrier;
     },
-    async pendingOfflineWritesForOtherAccount(nextOwnerKey: string): Promise<number> {
+    async pendingOfflineWriteKeysForOtherAccount(nextOwnerKey: string): Promise<Set<string>> {
       await barrier.catch(() => undefined);
       if (!loaded) await load();
       const nextTag = ownerTag(nextOwnerKey);
@@ -409,7 +409,7 @@ export function createOwnerDatasetCopyRegistry(options: {
       } catch {
         roots = [...requested];
       }
-      let total = 0;
+      const keys = new Set<string>();
       for (const root of roots) {
         const found = await realFolder(join(resolve(root), ...COPIES)).catch(() => null);
         if (!found || found === "missing" || !found.real) continue;
@@ -418,10 +418,15 @@ export function createOwnerDatasetCopyRegistry(options: {
           if (!KEY.test(name)) continue;
           const tag = tagOf(name);
           if (tag === null || tag === nextTag) continue;
-          total += await countPendingOfflineWritesInFolder(join(found.folder, name));
+          for (const key of await pendingOfflineWriteKeysInFolder(join(found.folder, name))) {
+            keys.add(key);
+          }
         }
       }
-      return total;
+      return keys;
+    },
+    async pendingOfflineWritesForOtherAccount(nextOwnerKey: string): Promise<number> {
+      return (await this.pendingOfflineWriteKeysForOtherAccount(nextOwnerKey)).size;
     },
     // The workspaces where dohc could not remove a folder, and whether it
     // could not read its record of them.

@@ -1059,7 +1059,7 @@ describe("owner offline write queue", () => {
       expect(rules.onError).toHaveBeenCalledWith(
         "Disk full",
         expect.any(Error),
-        null,
+        expect.any(Function),
         expect.any(String),
       ),
     );
@@ -1140,5 +1140,156 @@ describe("owner offline write queue", () => {
     flush.resolve();
     await vi.waitFor(() => expect(hasWriteQueueForTests("flush-scope")).toBe(false));
     expect(tableChangesAtRisk()).toEqual([]);
+  });
+
+  it("retains failed removal persistence until retried and does not resurrect discarded writes", async () => {
+    let failRemoval = false;
+    const saved: Array<readonly { key: string }[]> = [];
+    const rules = host({
+      offline: true,
+      allowOfflineQueue: true,
+      persistOfflineWrites: async (entries) => {
+        if (entries.length === 0 && failRemoval) throw new Error("Disk read-only");
+        saved.push(entries);
+      },
+    });
+    const queue = writeQueueFor("failed-removal-scope");
+    const page = queue.page();
+    page.sync(rules);
+    const close = page.open();
+    queue.hydrateOfflineWrites([]);
+
+    const delId = queue.enqueue({
+      kind: "delete",
+      record: row(1, 2),
+      name: "Alice",
+      operationId: "delete",
+      values: {},
+      label: "Deleted Alice",
+    });
+    await vi.waitFor(() => expect(saved.at(-1)).toHaveLength(1));
+    const persistedEntry = saved.at(-1)![0]!;
+
+    failRemoval = true;
+    queue.discardQueued(delId);
+    close();
+
+    await vi.waitFor(() =>
+      expect(shell.onError).toHaveBeenCalledWith(
+        "Disk read-only",
+        expect.any(Error),
+        expect.any(Function),
+        expect.any(String),
+      ),
+    );
+    // Queue is retained (not pruned) and tableChangesAtRisk warns so closing won't silently resurrect the discarded deletion.
+    expect(hasWriteQueueForTests("failed-removal-scope")).toBe(true);
+    expect(tableChangesAtRisk().some((risk) => !risk.settling)).toBe(true);
+
+    // Even if hydration reads the stale disk file before retry succeeds, the discarded key stays retired.
+    queue.hydrateOfflineWrites([persistedEntry as never]);
+    expect(queue.size).toBe(0);
+
+    // Retrying once storage recovers clears the disk queue, settles the notice, clears close risk, and prunes the queue.
+    failRemoval = false;
+    const retry = (shell.onError.mock.calls.at(-1) as unknown[])[2] as () => void;
+    retry();
+    await vi.waitFor(() => expect(hasWriteQueueForTests("failed-removal-scope")).toBe(false));
+    expect(saved.at(-1)).toEqual([]);
+    expect(tableChangesAtRisk()).toEqual([]);
+  });
+
+  it("preserves sent requests and uncertainty across restarts and marks migrated creates uncertain instead of rebuilding", async () => {
+    const snapshots: Array<
+      readonly import("../ipc/offlineCollectionWritesContract").PersistedOfflineWrite[]
+    > = [];
+    const rulesV1 = host({
+      offline: true,
+      allowOfflineQueue: true,
+      revision: 1,
+      revisionSha256: "sha-v1",
+      persistOfflineWrites: (entries) => {
+        snapshots.push(entries);
+      },
+      verifyOfflineReplay: async () => ({ hostEpochMismatch: false, serverOnline: true }),
+    });
+    const queue1 = writeQueueFor("uncertain-create-scope");
+    const page1 = queue1.page();
+    page1.sync(rulesV1);
+    const close1 = page1.open();
+    queue1.hydrateOfflineWrites([]);
+
+    queue1.enqueue({
+      kind: "create",
+      record: null,
+      operationId: "create",
+      values: { name: { value: "Ada", under: name } },
+      label: "Created a record",
+    });
+    await vi.waitFor(() => expect(snapshots.at(-1)).toHaveLength(1));
+
+    // Reconnect and lose the reply while the create is in flight.
+    page1.sync({ ...rulesV1, offline: false });
+    await vi.waitFor(() => expect(rulesV1.calls).toHaveLength(1));
+    const originalRequest = rulesV1.calls[0]!.request;
+    rulesV1.calls[0]!.answer.reject(new Error("Connection reset"));
+    await vi.waitFor(() => expect(queue1.attention()[0]?.kind).toBe("unconfirmed"));
+
+    // Unconfirmed write is still reported atRisk even though persisted, and disk snapshot carries sentRequest + uncertain.
+    expect(queue1.atRisk().length).toBeGreaterThan(0);
+    const persisted = snapshots.at(-1)!;
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0]!.uncertain).toBe(true);
+    expect(persisted[0]!.sentRequest).toEqual(originalRequest);
+    close1();
+
+    // Restart on the SAME rules: restores as unconfirmed (no automatic send), and Retry sends the exact original request.
+    resetWriteQueuesForTests();
+    openShell();
+    const rulesSame = host({
+      offline: false,
+      allowOfflineQueue: true,
+      revision: 1,
+      revisionSha256: "sha-v1",
+      persistOfflineWrites: () => {},
+      verifyOfflineReplay: async () => ({ hostEpochMismatch: false, serverOnline: true }),
+    });
+    const queue2 = writeQueueFor("uncertain-create-same");
+    const page2 = queue2.page();
+    page2.sync(rulesSame);
+    page2.open();
+    queue2.hydrateOfflineWrites(persisted);
+    expect(rulesSame.calls).toHaveLength(0);
+    const unconfirmedItem = queue2.attention()[0];
+    expect(unconfirmedItem?.kind).toBe("unconfirmed");
+    queue2.retry((unconfirmedItem as { kind: "unconfirmed"; write: { id: number } }).write.id);
+    await vi.waitFor(() => expect(rulesSame.calls).toHaveLength(1));
+    expect(rulesSame.calls[0]!.request).toEqual(originalRequest);
+
+    // Restart AFTER a rules migration: never sends a rebuilt request with new revisionSha256 + old idempotencyKey;
+    // instead reports the create as uncertain under RULES_CHANGED.
+    resetWriteQueuesForTests();
+    openShell();
+    const rulesV2 = host({
+      offline: false,
+      allowOfflineQueue: true,
+      revision: 2,
+      revisionSha256: "sha-v2",
+      persistOfflineWrites: () => {},
+      verifyOfflineReplay: async () => ({ hostEpochMismatch: false, serverOnline: true }),
+    });
+    const queue3 = writeQueueFor("uncertain-create-migrated");
+    const page3 = queue3.page();
+    page3.sync(rulesV2);
+    page3.open();
+    queue3.hydrateOfflineWrites(persisted);
+    expect(rulesV2.calls).toHaveLength(0);
+    expect(queue3.size).toBe(0);
+    expect(queue3.attention()).toEqual([
+      expect.objectContaining({
+        kind: "record",
+        uncertain: true,
+      }),
+    ]);
   });
 });

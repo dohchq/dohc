@@ -51,6 +51,18 @@ const OfflineFieldSchema: z.ZodType<Omit<DatasetColumnField, "sqlColumn">> = z
   })
   .strict();
 
+const PersistedSentRequestSchema = z
+  .object({
+    workspaceId: z.string().min(1).max(200),
+    datasetId: z.string().min(1).max(200),
+    revision: z.number().int().nonnegative(),
+    revisionSha256: z.string().min(1).max(200),
+    operationId: z.string().min(1).max(200),
+    input: AppBackendJsonSchema,
+    idempotencyKey: z.string().uuid(),
+  })
+  .strict();
+
 export const PersistedOfflineWriteSchema = z
   .object({
     key: z.string().uuid(),
@@ -74,6 +86,9 @@ export const PersistedOfflineWriteSchema = z
         .strict(),
     ),
     baseVersion: z.number().int().nonnegative(),
+    sent: z.number().int().nonnegative().optional(),
+    uncertain: z.literal(true).optional(),
+    sentRequest: PersistedSentRequestSchema.optional(),
     label: z.string().min(1).max(200),
     undo: z.boolean(),
   })

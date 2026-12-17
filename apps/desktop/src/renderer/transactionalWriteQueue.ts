@@ -406,6 +406,7 @@ export class WriteQueue {
   private lastPersistedJson: string | null = null;
   private readonly persistInFlight = new Set<number>();
   private persistSeq = 0;
+  private persistFailed = false;
 
   constructor(private readonly scope: string) {}
 
@@ -696,6 +697,8 @@ export class WriteQueue {
     this.changed();
   }
   private toQueuedWrite(entry: PersistedOfflineWrite): QueuedWrite {
+    const restoredRequest = entry.sentRequest;
+    const uncertain = entry.uncertain === true || restoredRequest !== undefined;
     return {
       id: this.nextId++,
       kind: entry.kind,
@@ -704,18 +707,24 @@ export class WriteQueue {
       operationId: entry.operationId,
       values: entry.values,
       baseVersion: entry.baseVersion,
+      ...(entry.sent !== undefined ? { sent: entry.sent } : {}),
       key: entry.key,
       label: entry.label,
       undo: entry.undo,
-      state: "queued",
+      state: uncertain ? "unconfirmed" : "queued",
       offlineQueued: true,
+      ...(uncertain ? { doubted: true } : {}),
+      ...(restoredRequest ? { request: restoredRequest } : {}),
     };
   }
   private rejectOfflineForEpochReset(): void {
     const queued = this.writes.filter((write) => write.offlineQueued);
     if (queued.length === 0) return;
     this.outcome();
-    for (const write of queued) this.drop(write, HOST_EPOCH_RESET, true, true);
+    for (const write of queued) {
+      const ranNothing = !write.doubted && !write.request;
+      this.drop(write, HOST_EPOCH_RESET, true, ranNothing);
+    }
     this.lastPersistedJson = null;
     this.changed();
   }
@@ -726,7 +735,8 @@ export class WriteQueue {
       offline.length === 0 &&
       !this.persistenceReady &&
       this.persistedKeys.size === 0 &&
-      !this.hadPersistedEntries
+      !this.hadPersistedEntries &&
+      !this.persistFailed
     )
       return;
     if (this.flight?.write?.offlineQueued) {
@@ -741,6 +751,7 @@ export class WriteQueue {
     }
     this.persistSeq++;
     this.persistInFlight.clear();
+    this.persistFailed = false;
     this.offlineHeld = false;
     this.persistenceReady = false;
     this.epochVerified = false;
@@ -767,7 +778,8 @@ export class WriteQueue {
         this.outcome();
         for (const entry of fresh) {
           this.retiredKeys.add(entry.key);
-          this.drop(this.toQueuedWrite(entry), HOST_EPOCH_RESET, true, true);
+          const ranNothing = !entry.uncertain && !entry.sentRequest;
+          this.drop(this.toQueuedWrite(entry), HOST_EPOCH_RESET, true, ranNothing);
         }
         this.retain();
       }
@@ -790,8 +802,12 @@ export class WriteQueue {
         this.lastPersistedJson = JSON.stringify(this.serializeOfflineWrites());
       }
       this.retain();
-      this.changed();
-      this.pump();
+      if (this.rules) {
+        this.rulesChanged();
+      } else {
+        this.changed();
+        this.pump();
+      }
       return;
     }
     this.syncPersistence();
@@ -863,12 +879,25 @@ export class WriteQueue {
               settling: true,
             },
           ]
-        : [];
+        : this.persistFailed && this.hasPendingPersistenceRemoval()
+          ? [
+              {
+                key: `tx:${this.made}:persist-removal`,
+                label: `Removed offline changes in ${rules?.tableName ?? "a Data Collection"}`,
+                reason:
+                  "dohc could not update the saved offline changes on this device. Retry before closing so removed changes are not restored.",
+                settling: false,
+              },
+            ]
+          : [];
     return [
       ...flushing,
       ...this.writes.flatMap((write) => {
         const persisted =
           write.offlineQueued === true &&
+          write.state === "queued" &&
+          !write.request &&
+          !write.doubted &&
           rules?.allowOfflineQueue &&
           rules.persistOfflineWrites &&
           this.persistedKeys.has(write.key) &&
@@ -925,9 +954,29 @@ export class WriteQueue {
         operationId: write.operationId,
         values: write.values,
         baseVersion: write.sent ?? write.read ?? write.baseVersion,
+        ...(write.sent !== undefined ? { sent: write.sent } : {}),
+        ...(write.state === "unconfirmed" || write.doubted || write.state === "sending"
+          ? { uncertain: true as const }
+          : {}),
+        ...(write.request ? { sentRequest: write.request } : {}),
         label: write.label,
         undo: write.undo,
       }));
+  }
+  private hasPendingPersistenceRemoval(): boolean {
+    if (!this.hadPersistedEntries && this.persistedKeys.size === 0) return false;
+    const currentKeys = new Set(this.serializeOfflineWrites().map((entry) => entry.key));
+    if (this.hadPersistedEntries && currentKeys.size === 0) return true;
+    for (const key of this.persistedKeys) {
+      if (!currentKeys.has(key)) return true;
+    }
+    return false;
+  }
+  private retryPersistence(): void {
+    this.lastPersistedJson = null;
+    this.persistFailed = false;
+    this.syncPersistence();
+    for (const listener of [...anyChange]) listener();
   }
   private syncPersistence(): void {
     const rules = this.rules;
@@ -952,6 +1001,7 @@ export class WriteQueue {
       .then(
         () => {
           if (this.persistSeq === seq) {
+            this.persistFailed = false;
             this.persistedKeys.clear();
             for (const key of keys) this.persistedKeys.add(key);
             if (keys.length === 0) this.hadPersistedEntries = false;
@@ -960,12 +1010,18 @@ export class WriteQueue {
         },
         (error: unknown) => {
           if (this.persistSeq === seq) {
+            this.persistFailed = true;
             this.lastPersistedJson = null;
             const message =
               error instanceof Error && error.message
                 ? error.message
                 : "dohc could not save queued offline changes on this device.";
-            this.reports()?.onError(message, error, null, this.persistenceErrorIdentity());
+            this.reports()?.onError(
+              message,
+              error,
+              () => this.retryPersistence(),
+              this.persistenceErrorIdentity(),
+            );
           }
         },
       )
@@ -984,6 +1040,7 @@ export class WriteQueue {
    */
   resume(workspaceId: string): void {
     if (this.rules?.workspaceId !== workspaceId) return;
+    if (this.persistFailed) this.syncPersistence();
     this.remind(true);
     this.pump();
   }
@@ -1765,6 +1822,8 @@ export class WriteQueue {
       this.pages.size === 0 &&
       this.flight === null &&
       this.persistInFlight.size === 0 &&
+      !this.persistFailed &&
+      !this.hasPendingPersistenceRemoval() &&
       this.writes.length === 0 &&
       this.held.size === 0 &&
       this.records.length === 0 &&
