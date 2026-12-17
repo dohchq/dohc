@@ -1580,7 +1580,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
       false,
       visitorB,
     ),
-  ).rejects.toThrow("App operation failed.");
+  ).rejects.toThrow(/This file can't be attached\./);
 
   // Strict single-key { fileId } check matches the real share-link runtime.
   await expect(
