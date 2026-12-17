@@ -206,14 +206,15 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
       throw cloudSyncFolderCancelledError();
     }
     desktopMarks.mark("workspace-create-start");
-    // A folder that held files, or a manifest, is an existing folder,
-    // whichever button opened it: creation says whether it made this one.
+    // Create refuses a folder that already holds files, or a workspace:
+    // Open an existing folder adopts one. Creation says whether it made this one.
     const { workspace: created, fresh } = await createWorkspaceFolder({
       rootPath,
       homeDir: effectiveHome(),
       stateDir: stateDir(),
       computer: thisComputer(),
       kind: input.kind,
+      newFolderOnly: true,
     });
     desktopMarks.measureSince("workspace-create", "workspace-create-start");
     // Parse before register: a summary that fails the contract must never be

@@ -17,7 +17,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, type BigIntStats } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { dirname, join, parse, resolve } from "node:path";
+import { basename, dirname, join, parse, resolve } from "node:path";
 import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
 import { recordJoined, recordNeverSynced, recordSynced, type Computer } from "./syncHistory";
 import { recordNewCollectionsHolder } from "./collectionsHolder";
@@ -141,6 +141,8 @@ async function inspectManifest(metadataDir: string): Promise<ManifestState> {
 export const FOLDER_CHANGED = "The folder changed while dohc was opening it. Open it again.";
 export const DOHC_FOLDER_REFUSAL =
   "dohc could not open a folder inside a .dohc folder. Choose another folder.";
+export const existingFolderRefusal = (name: string) =>
+  `A folder named “${name}” is already there. Choose another name, or use Open an existing folder.`;
 
 // An existing folder is judged before anything is made, so a refused link
 // target gains nothing. Only a missing folder is created, and a file there
@@ -267,6 +269,9 @@ export async function createWorkspaceFolderWithFreshness(input: {
   // This installation, which runs a new workspace's schedules until it syncs
   // and keeps its Collections.
   computer: Computer;
+  // Create makes a new folder: one that already holds files, or a workspace,
+  // is refused before anything is written, so Create never adopts it.
+  newFolderOnly?: boolean;
 }): Promise<{ workspace: CreatedWorkspace; fresh: FreshWorkspaceFolder | null }> {
   const folderCheck = validateAttachedFolder(input.rootPath);
   if (!folderCheck.ok) {
@@ -293,6 +298,8 @@ export async function createWorkspaceFolderWithFreshness(input: {
   if (await isFilesystemRoot(folder)) throw new WorkspaceFolderRefusalError(DISK_ROOT_REFUSAL);
   if (await isDiskRoot(rootPath, folder)) throw new WorkspaceFolderRefusalError(DISK_ROOT_REFUSAL);
   const startedEmpty = (await readdir(rootPath)).length === 0;
+  if (input.newFolderOnly && !startedEmpty)
+    throw new WorkspaceFolderRefusalError(existingFolderRefusal(basename(rootPath)));
   // Node cannot create files relative to an open folder, so writes go by path.
   // Each step below first checks that the path still leads to the folder
   // judged above. That detects a folder or link put in its place before the
