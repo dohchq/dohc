@@ -53,6 +53,13 @@ describe("wikilinkTargets", () => {
     );
   });
 
+  it("keeps the path for a name the editor would read as an embed", () => {
+    const paths = [`${canvas}/Notes.md`, `${canvas}/!Packing.md`];
+    expect(wikilinkTarget(`${canvas}/Notes.md`, `${canvas}/!Packing.md`, paths)).toBe(
+      `${canvas}/!Packing`,
+    );
+  });
+
   it("links a note at the top of the home from the top when one beside the source shares its name", () => {
     const paths = [`${canvas}/Notes.md`, `${canvas}/Packing.md`, "Packing.md"];
     expect(wikilinkTarget(`${canvas}/Notes.md`, "Packing.md", paths)).toBe("/Packing");

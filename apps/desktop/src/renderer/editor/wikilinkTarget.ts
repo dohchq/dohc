@@ -57,10 +57,11 @@ export function wikilinkTargets(
     const name = path.slice(path.lastIndexOf("/") + 1);
     // Characters the engine reads as a fragment, query, alias, escape or
     // percent-encoding keep the full path, as before. So do a name the
-    // engine would read as a link scheme ("Re: Packing") and one it would trim.
+    // engine would read as a link scheme ("Re: Packing"), one it would trim,
+    // and one the editor would read as an embed ("!Packing").
     if (
       !name ||
-      name.startsWith(".") ||
+      /^[.!]/.test(name) ||
       /[#?%|[\]\\]/.test(name) ||
       /^[a-z][a-z0-9+.-]*:/i.test(name) ||
       name !== name.trim()
