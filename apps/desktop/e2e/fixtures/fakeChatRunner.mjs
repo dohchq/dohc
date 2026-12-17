@@ -263,6 +263,8 @@ function claudeReplyServer(args) {
         "--allowedTools",
         "Edit(/**)",
         "mcp__dohc",
+        // An agent added in Settings may also use the shell.
+        ...(args.includes("Bash") ? ["Bash", "PowerShell"] : []),
         "--disallowedTools",
         "Edit(/.dohc/**)",
         "Edit(/.codex/**)",

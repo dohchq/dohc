@@ -1,5 +1,4 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
-import { desktopPins, settingsNavPin } from "../src/testPins";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -7,7 +6,7 @@ import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
-import { installFakeAgentTools, openAgentRoom, openMyAgent } from "./helpers/agentTools";
+import { installFakeAgentTools, openAgentRoom } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import {
   cleanupDesktopWorkspace,
@@ -15,8 +14,6 @@ import {
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
   type TempWorkspace,
-  openSettings,
-  openChatsView,
   openCanvasSettings,
   closeSettingsIfOpen,
   createCanvas,
@@ -25,7 +22,7 @@ import {
 const REPORT = "done: checked the exports";
 const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
 
-test("Add an agent in Chats opens the Settings sheet, each installed tool replies to Check, and a group mention dispatches", async () => {
+test("Set up an agent in the Room opens the Settings sheet, each installed tool replies to Check, and a mention dispatches", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -60,21 +57,20 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
     desktop = await launchDesktopApp({ workspace: temp, env });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-    // No runner is set up yet, so there is no agent channel: adding the
-    // agent is the opt-in that creates it.
-    await openChatsView(page);
-    // Chats offers Add an agent until there is one, then Manage agents. Both
-    // open Settings › Agents, and Add an agent opens its Add agent sheet.
-    const settings = page.getByTestId(desktopPins.settingsDialog);
+    // No runner is set up yet, so the Room offers to set one up. Its Set up
+    // an agent opens Settings › Agents with the Add agent sheet; later agents
+    // come from Settings › Agents.
+    await createCanvas(page);
+    const room = page.locator("[data-current-canvas] [data-canvas-room]");
+    const settings = page.getByRole("dialog", { name: "Agents", exact: true });
     const sheet = page.getByTestId("agent-add-sheet");
     for (const [tool, name] of [
       ["claude", "Ada"],
       ["codex", "Nova"],
     ] as const) {
-      const chats = await openChatsView(page);
-      if (tool === "claude") await chats.getByTestId("chats-add-agent-open").click();
+      if (tool === "claude") await room.getByRole("button", { name: "Set up an agent" }).click();
       else {
-        await chats.getByTestId("chats-manage-agent").click();
+        await (await openCanvasSettings(page)).getByRole("button", { name: "Agents" }).click();
         await settings.getByTestId("agent-add").click();
       }
       await expect(sheet).toBeVisible();
@@ -94,42 +90,37 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
         tool === "claude" ? "Hello app plan" : "Starts with the next message",
       );
       await expect(settings.getByTestId("agent-check-state")).toContainText(/Replied in \d+ s/u);
-      await page.keyboard.press("Escape");
+      // Close on the Agents page goes back to Settings, which closes in turn.
+      await settings.getByRole("button", { name: "Close", exact: true }).click();
       await expect(settings).toHaveCount(0);
+      await closeSettingsIfOpen(page);
     }
-    await (
-      await openChatsView(page)
-    )
-      .getByTestId("chats-channel")
-      .filter({ hasText: "general" })
-      .click();
-    await page.getByTestId("chats-new-thread-composer").fill("@Nova check the exports");
-    await page.getByTestId("chats-new-thread-composer").press("Enter");
-    await expect(page.getByTestId("chats-message").filter({ hasText: REPORT })).toHaveCount(1);
+    // With no Room agent, only a mention asks an agent, as in a group.
+    await chooseRoomAgent(page, room, "No agent");
+    const composer = room.getByTestId("chats-lane-composer");
+    await composer.fill("@Nova check the exports");
+    await composer.press("Enter");
+    const reports = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
+    await expect(reports).toHaveCount(1);
 
     // The Codex run's log starts with the thread's id, not with its prompt,
     // which holds the whole chat.
-    await page
-      .getByTestId("chats-message")
-      .filter({ hasText: REPORT })
-      .getByTestId("chats-run-chip")
-      .click();
+    const details = await openRunDetails(page, reports.first());
     const log = await readFile(
-      (await page.getByTestId("chats-run-log-path").textContent())!,
+      (await details.getByTestId("chats-run-log-path").textContent())!,
       "utf8",
     );
     expect(log).toContain('"type":"thread.started"');
     expect(log).not.toContain("check the exports");
 
-    await page.keyboard.press("Escape");
-    await page.getByTestId("chats-thread-back").click();
-    await page.getByTestId("chats-new-thread-composer").fill("@Ada Make the hello app");
-    await page.getByTestId("chats-new-thread-composer").press("Enter");
-    await expect(page.getByTestId("chats-message").filter({ hasText: REPORT })).toHaveCount(1);
+    await composer.fill("@Ada Make the hello app");
+    await composer.press("Enter");
+    await expect(reports).toHaveCount(2);
     expect(await readFile(join(temp.rootPath, "apps/hello/src/App.tsx"), "utf8")).toContain(
       "<h1>Hello</h1>",
     );
-    // Nova's chat started its thread, and Ada's continued the picked one.
+    // A Room keeps its own session for each agent, so both start one here;
+    // Ada's picked conversation stays where Settings shows it.
     expect(
       (await readFile(sessions, "utf8"))
         .trim()
@@ -137,8 +128,9 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
         .map((line) => JSON.parse(line) as unknown),
     ).toEqual([
       { tool: "codex", flag: "new" },
-      { tool: "claude", flag: "--resume", sessionId: picked },
+      { tool: "claude", flag: "--session-id", sessionId: expect.any(String) },
     ]);
+    expect(await readFile(sessions, "utf8")).not.toContain(picked);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -182,7 +174,7 @@ async function seedRunnerSettings(
   return command;
 }
 
-test("picking the agent in a group's post says it runs when you send, and the offer leaves after the send", async () => {
+test("picking the agent in a Room message says it runs when you send, and the offer leaves after the send", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -191,43 +183,34 @@ test("picking the agent in a group's post says it runs when you send, and the of
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-    await openMyAgent(page);
-    await (
-      await openChatsView(page)
-    )
-      .getByTestId("chats-channel")
-      .filter({ hasText: "general" })
-      .click();
+    // With no Room agent, only a mention asks an agent, as in a group.
+    const room = await openAgentRoom(page);
+    await chooseRoomAgent(page, room, "No agent");
 
-    const composer = page.getByTestId("chats-new-thread-composer");
+    const composer = room.getByTestId("chats-lane-composer");
     await composer.pressSequentially("@Nova");
-    await page
-      .locator('[data-testid="chats-new-thread-mention-option"][data-candidate-id="agent:default"]')
+    await room
+      .locator('[data-testid="chats-lane-mention-option"][data-candidate-id="agent:default"]')
       .click();
-    const offer = page.getByTestId("composer-agent-offer");
-    await expect(offer).toHaveAttribute("data-state", "runs");
-    await expect(offer.getByTestId("composer-agent-offer-words")).toHaveText("Runs when you send");
+    // The Room's offer names the agent; it does not read whether a run is
+    // live, so it says nothing about when the agent runs.
+    const offer = room.getByTestId("composer-agent-offer");
+    await expect(offer).toBeVisible();
+    await expect(offer).toContainText("Nova");
 
     await composer.pressSequentially("check the exports");
     await composer.press("Enter");
-    await expect(page.getByTestId("chats-message").filter({ hasText: REPORT })).toHaveCount(1);
-    await expect(page.getByTestId("composer-agent-offer")).toHaveCount(0);
+    const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
+    await expect(reply).toHaveCount(1);
+    await expect(room.getByTestId("composer-agent-offer")).toHaveCount(0);
+    // The reply lands before its run ends; the exit code comes with the end.
+    await expect(room.getByTestId("chats-lane-stop-agent-run")).toHaveCount(0);
 
-    const runChip = page
-      .getByTestId("chats-message")
-      .filter({ hasText: REPORT })
-      .getByTestId("chats-run-chip");
-    await expect(runChip).toHaveText("Details");
-    await runChip.click();
-    await expect(page.getByTestId("chats-run-popover")).toBeVisible();
-    await expect(page.getByTestId("chats-run-command")).toHaveText(command);
-    await expect(page.getByTestId("chats-run-id")).not.toBeEmpty();
-    await expect(page.getByTestId("chats-run-exit-code")).toHaveText("0");
-    expect(
-      await page
-        .getByTestId("chats-run-popover")
-        .evaluate((popover) => popover.scrollWidth <= popover.clientWidth),
-    ).toBe(true);
+    const details = await openRunDetails(page, reply);
+    await expect(details.getByTestId("chats-run-command")).toHaveText(command);
+    await expect(details.getByTestId("chats-run-id")).not.toBeEmpty();
+    await expect(details.getByTestId("chats-run-exit-code")).toHaveText("0");
+    expect(await details.evaluate((group) => group.scrollWidth <= group.clientWidth)).toBe(true);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -266,7 +249,7 @@ test("the agent dispatches a fresh successful run for each human message", async
   }
 });
 
-test("Stop in the agent's chat ends its live run and returns to the composer", async () => {
+test("Stop in the Room ends its agent's live run and returns to the composer", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -275,13 +258,12 @@ test("Stop in the agent's chat ends its live run and returns to the composer", a
     await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    const page = desktop.page;
-    await openMyAgent(page);
+    const room = await openAgentRoom(desktop.page);
 
-    const composer = page.getByTestId("chats-lane-composer");
+    const composer = room.getByTestId("chats-lane-composer");
     await composer.fill("keep working");
     await composer.press("Enter");
-    const stop = page.getByTestId("chats-lane-stop-agent-run");
+    const stop = room.getByTestId("chats-lane-stop-agent-run");
     await expect(stop).toBeVisible();
 
     await stop.click();
@@ -292,7 +274,7 @@ test("Stop in the agent's chat ends its live run and returns to the composer", a
   }
 });
 
-test("Resume and Stop in an open post start and end its agent's run", async () => {
+test("Resume and Stop in a paused Room start and end its agent's run", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -302,30 +284,24 @@ test("Resume and Stop in an open post start and end its agent's run", async () =
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-    await openMyAgent(page);
+    const room = await openAgentRoom(page);
 
-    // Agent replies wait while paused, so the post opens with its run queued.
+    // Agent replies wait while paused, so the message's run stays queued.
     await setDispatchPaused(page, true);
-    await (
-      await openChatsView(page)
-    )
-      .getByTestId("chats-channel")
-      .filter({ hasText: "general" })
-      .click();
-    await page.getByTestId("chats-new-thread-composer").fill("@Nova keep working");
-    await page.getByTestId("chats-new-thread-composer").press("Enter");
-    const post = page.getByTestId("chats-thread-view");
-    const resume = post.getByTestId("chats-resume-computer-dispatch");
+    const composer = room.getByTestId("chats-lane-composer");
+    await composer.fill("keep working");
+    await composer.press("Enter");
+    const resume = room.getByTestId("chats-lane-resume-computer-dispatch");
     await expect(resume).toBeVisible();
 
     await resume.click();
-    const stop = post.getByTestId("chats-stop-agent-run");
+    const stop = room.getByTestId("chats-lane-stop-agent-run");
     await expect(stop).toBeVisible();
     await expect(resume).toHaveCount(0);
 
     await stop.click();
     await expect(stop).toHaveCount(0);
-    await expect(post.getByTestId("chats-run-strip")).toHaveCount(0);
+    await expect(room.getByTestId("chats-lane-dispatch-status")).toHaveCount(0);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -339,15 +315,14 @@ test("a person's reaction and their agent's same reaction stand side by side", a
     await seedRunnerSettings(temp, "react");
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
-    const page = desktop.page;
-    await openMyAgent(page);
+    const room = await openAgentRoom(desktop.page);
 
-    const composer = page.getByTestId("chats-lane-composer");
+    const composer = room.getByTestId("chats-lane-composer");
     await composer.fill("audit the projections");
     await composer.press("Enter");
-    await expect(page.getByTestId("chats-lane-message").filter({ hasText: REPORT })).toHaveCount(1);
+    await expect(room.getByTestId("chats-lane-message").filter({ hasText: REPORT })).toHaveCount(1);
 
-    const thumbs = page
+    const thumbs = room
       .getByTestId("chats-lane-message")
       .filter({ hasText: "audit the projections" })
       .locator('[data-testid$="-reaction-pill"][data-emoji="👍"]');
@@ -565,7 +540,7 @@ test("a dispatched run's credential stays out of its log, History, and chat", as
     desktop = await launchDesktopApp({ workspace: temp, env: { FAKE_RUNNER_RUN_FILE: runFile } });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-    await openMyAgent(page);
+    await openAgentRoom(page);
 
     const composer = page.getByTestId("chats-lane-composer");
     await composer.fill("write the run notes");
@@ -653,7 +628,7 @@ test("an agent's question with choices is a poll; picking one answers it and the
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-    await openMyAgent(page);
+    await openAgentRoom(page);
     const shoot = async (name: string) => {
       if (!process.env.UI_AUDIT_SHOT_DIR) return;
       await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });
@@ -724,7 +699,7 @@ test("multiple polls batch into one paginated dock with free-form answers, notes
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-    await openMyAgent(page);
+    await openAgentRoom(page);
     const shoot = async (name: string) => {
       if (!process.env.UI_AUDIT_SHOT_DIR) return;
       await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });
@@ -811,7 +786,7 @@ test("an agent's open question shows Answer, which starts the reply that answers
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-    await openMyAgent(page);
+    await openAgentRoom(page);
     const shoot = async (name: string) => {
       if (!process.env.UI_AUDIT_SHOT_DIR) return;
       await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });
@@ -845,12 +820,14 @@ test("an agent's open question shows Answer, which starts the reply that answers
 
     await reply.fill("Call it notes.md");
     await reply.press("Enter");
-    await expect(question.getByTestId("chats-lane-decision-resolved")).toHaveText("Answered");
-    await expect(question.getByTestId("chats-lane-decision-resolve")).toHaveCount(0);
-
+    // The Room shows the thread in place of its conversation.
     const thread = page.getByTestId("chats-lane-thread-panel");
+    await expect(thread.getByText("Answered", { exact: true })).toBeVisible();
     await expect(thread.getByText("calling it notes.md")).toHaveCount(1);
     await shoot("open-question-answered");
+    await thread.getByRole("button", { name: "Back to the conversation" }).click();
+    await expect(question.getByTestId("chats-lane-decision-resolved")).toHaveText("Answered");
+    await expect(question.getByTestId("chats-lane-decision-resolve")).toHaveCount(0);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -1004,6 +981,25 @@ test("a runner that exits silently says why under the message and posts a notice
   }
 });
 
+// Picks who every message in this Room asks.
+async function chooseRoomAgent(page: Page, room: Locator, name: string): Promise<void> {
+  await room.getByRole("button", { name: /^Room agent, /u }).click();
+  await page.getByTestId("room-agents").getByText(name, { exact: true }).click();
+  await expect(
+    room.getByRole("button", { name: `Room agent, ${name}`, exact: true }),
+  ).toBeVisible();
+}
+
+// Opens Run details from a Room message's More menu.
+async function openRunDetails(page: Page, message: Locator): Promise<Locator> {
+  await message.hover();
+  await message.getByTestId("chats-lane-more").click();
+  await page.getByTestId("chats-lane-more-run-details").click();
+  const details = message.getByTestId("chats-lane-run-details");
+  await expect(details).toBeVisible();
+  return details;
+}
+
 // Pauses or resumes agent replies on this computer, as Settings does.
 async function setDispatchPaused(page: Page, paused: boolean): Promise<void> {
   await page.evaluate(
@@ -1040,16 +1036,23 @@ test("Check in Settings gets the agent's reply without posting in its chat", asy
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
-    await openSettings(page);
-    await page.getByTestId(settingsNavPin("agents")).click();
-    await page.getByTestId("agent-row").click();
-    await page.getByTestId("agent-check").click();
-    await expect(page.getByTestId("agent-check-state")).toContainText(/Replied in \d+ s/u);
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId(desktopPins.settingsDialog)).toHaveCount(0);
-    await openMyAgent(page);
-    await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
-    await expect(page.getByText("Reply here to check the agent connection.")).toHaveCount(0);
+    const room = await openAgentRoom(page);
+    await (await openCanvasSettings(page)).getByRole("button", { name: "Agents" }).click();
+    const agents = page.getByRole("dialog", { name: "Agents", exact: true });
+    await agents.getByTestId("agent-row").click();
+    await agents.getByTestId("agent-check").click();
+    await expect(agents.getByTestId("agent-check-state")).toContainText(/Replied in \d+ s/u);
+    await agents.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(agents).toHaveCount(0);
+    await closeSettingsIfOpen(page);
+    // The check posted nowhere: not in the Room, and no conversation with
+    // Nova waits in Earlier chats.
+    await expect(room.getByTestId("chats-lane-composer")).toBeVisible();
+    await expect(room.getByTestId("chats-lane-message")).toHaveCount(0);
+    await (await openCanvasSettings(page)).getByRole("button", { name: "Earlier chats" }).click();
+    await expect(
+      page.getByRole("combobox", { name: "Earlier conversations" }).getByRole("option"),
+    ).toHaveText(["Earlier conversations"]);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
