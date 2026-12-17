@@ -133,6 +133,9 @@ describe("ServerAccountDeleteDialog", () => {
       screen.getByRole("button", { name: "Set a password first to confirm account deletion" }),
     );
     expect(notice.textContent).toContain("This account signs in without a password.");
+    expect(notice.textContent).toContain(
+      "Setting one signs this computer out, so sign in again before you delete.",
+    );
     expect(opened).toHaveBeenCalledWith(`${server}/account/forgot-password`);
   });
 

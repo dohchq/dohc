@@ -4345,8 +4345,15 @@ export type CloudLoginStartPayload = z.infer<typeof CloudLoginStartPayload>;
 export const CloudLoginStartResult = z.object({
   userCode: z.string().min(1),
   verificationUri: z.string().min(1),
+  // Polls that name it answer only for this sign-in.
+  attempt: z.number().int().nonnegative(),
 });
 export type CloudLoginStartResult = z.infer<typeof CloudLoginStartResult>;
+
+export const CloudLoginPollPayload = z
+  .object({ attempt: z.number().int().nonnegative().optional() })
+  .strict();
+export type CloudLoginPollPayload = z.infer<typeof CloudLoginPollPayload>;
 
 export const CloudLoginPollResult = z.object({
   status: z.enum(["pending", "complete", "denied", "expired"]),
@@ -9309,7 +9316,7 @@ export interface DohcDesktopBridge
   getSitePackage(payload: SitePackagePayload): Promise<SitePackageResult>;
   openExternalUrl(payload: OpenExternalUrlPayload): Promise<void>;
   cloudLoginStart(payload: CloudLoginStartPayload): Promise<CloudLoginStartResult>;
-  cloudLoginPoll(): Promise<CloudLoginPollResult>;
+  cloudLoginPoll(payload?: CloudLoginPollPayload): Promise<CloudLoginPollResult>;
   cloudStatus(payload?: CloudStatusPayload): Promise<CloudStatusResult>;
   cloudLogout(): Promise<void>;
   onShareHandoffStatus(listener: (status: ShareHandoffStatus) => void): () => void;

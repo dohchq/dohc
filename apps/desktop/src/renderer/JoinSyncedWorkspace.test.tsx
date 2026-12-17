@@ -12,6 +12,8 @@ const bridgeMock = {
   cloudLoginPoll: vi.fn(),
   cloudLogout: vi.fn(),
   openExternalUrl: vi.fn(),
+  listCloudSyncedHomes: vi.fn(),
+  onCloudSessionChanged: vi.fn(),
 };
 
 vi.mock("./bridge", () => ({
@@ -33,6 +35,8 @@ beforeEach(() => {
   });
   bridgeMock.pickWorkspaceRoot.mockResolvedValue("/home/sam/dohc/notes");
   bridgeMock.cloudJoinWorkspace.mockResolvedValue({ workspace: JOINED });
+  bridgeMock.listCloudSyncedHomes.mockResolvedValue({ homes: [] });
+  bridgeMock.onCloudSessionChanged.mockReturnValue(() => undefined);
 });
 
 afterEach(() => {
@@ -191,6 +195,33 @@ describe("JoinSyncedWorkspace", () => {
       expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
         syncCode: "dohc-sync:ws-other:http://localhost:1788",
         rootPath: "/home/sam/dohc/other",
+      }),
+    );
+  });
+
+  it("starts over when a synced home is picked after a passphrase prompt", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listCloudSyncedHomes.mockResolvedValue({
+      homes: [{ workspaceId: "ws-home", name: "Studio", relayUrl: "https://relay.example.test" }],
+    });
+    bridgeMock.cloudJoinWorkspace
+      .mockRejectedValueOnce(new Error("Passphrase could not unlock synced secrets."))
+      .mockResolvedValueOnce({ workspace: JOINED });
+    render(<JoinSyncedWorkspace onWorkspaceReady={() => {}} onBack={() => {}} />);
+    await fillJoinForm(user);
+    await user.click(screen.getByTestId("join-workspace-start"));
+    await user.type(await screen.findByTestId("join-sync-passphrase"), "workspace A passphrase");
+
+    await user.click(await screen.findByRole("button", { name: "Studio" }));
+    expect(screen.queryByTestId("join-sync-passphrase")).toBeNull();
+    expect(screen.queryByTestId("join-sync-passphrase-error")).toBeNull();
+    const picked = (screen.getByTestId("join-sync-code") as HTMLInputElement).value;
+    expect(picked).toContain("ws-home");
+    await user.click(screen.getByTestId("join-workspace-start"));
+    await waitFor(() =>
+      expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
+        syncCode: picked,
+        rootPath: "/home/sam/dohc/notes",
       }),
     );
   });

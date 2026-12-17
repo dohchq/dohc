@@ -84,8 +84,11 @@ export function createAccountDeletion(options: {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      // An emailed sign-in link keeps the address as the start of a JSON
+      // value, under the token's hash.
       await client.query(
-        'DELETE FROM "verification" WHERE value=$1 OR lower(identifier)=lower($2)',
+        `DELETE FROM "verification" WHERE value=$1 OR lower(identifier)=lower($2)
+          OR starts_with(lower(value), '{"email":' || to_json(lower($2::text))::text)`,
         [user.id, user.email],
       );
       await client.query(

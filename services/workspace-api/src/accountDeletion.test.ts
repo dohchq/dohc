@@ -96,6 +96,7 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
         sent.push(message.text);
       },
       accountDeletion: deletion,
+      magicLink: true,
     });
     const email = randomUUID() + "@dohc.test",
       clientIp = "192.0.2." + ++fixtureNumber;
@@ -284,6 +285,10 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
       `INSERT INTO "deviceCode" (id,"deviceCode","userCode","userId","expiresAt",status) VALUES($1,$1,$1,$2,now()+interval '10 minutes','approved')`,
       ["approved-device", f.userId],
     );
+    // An emailed sign-in link asked for before deletion, by any spelling of the address.
+    expect((await f.post("/sign-in/magic-link", { email: f.email.toUpperCase() })).status).toBe(
+      200,
+    );
     const device = await f.post("/device/code", { client_id: "dohc-desktop" });
     const codes = (await device.json()) as { user_code: string };
     expect(device.status).toBe(200);
@@ -314,6 +319,20 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
     expect(
       (await f.post("/device/approve", { userCode: codes.user_code })).status,
     ).toBeGreaterThanOrEqual(400);
+    // A link asked for while deletion waits can't sign in.
+    await f.post("/sign-in/magic-link", { email: f.email });
+    const link = new URL(/https?:\/\/\S+/.exec(f.sent.at(-1)!)![0]);
+    const opened = await f.auth.handler(
+      new Request(
+        baseURL +
+          "/api/auth/magic-link/verify?" +
+          new URLSearchParams({ token: link.searchParams.get("token")!, callbackURL: "/account" }),
+      ),
+    );
+    expect(opened.headers.getSetCookie().join()).not.toContain("session_token=");
+    expect(
+      (await pool.query('SELECT * FROM "session" WHERE "userId"=$1', [f.userId])).rows,
+    ).toHaveLength(0);
     await expect(
       pool.query(
         `INSERT INTO "session" (id,token,"expiresAt","createdAt","updatedAt","userId","clientKind") VALUES('raced-session','raced-token',now()+interval '1 day',now(),now(),$1,'desktop')`,
@@ -334,7 +353,7 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
     ]) {
       const rows = (await pool.query('SELECT * FROM "' + table + '"')).rows;
       expect(JSON.stringify(rows)).not.toContain(f.userId);
-      expect(JSON.stringify(rows)).not.toContain(f.email);
+      expect(JSON.stringify(rows).toLowerCase()).not.toContain(f.email);
     }
   });
   it("removes organizations left with no members and keeps organizations with another member", async () => {

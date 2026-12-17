@@ -111,7 +111,8 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
         if (!body || typeof body !== "object") return;
         // An ID token from the client would skip the browser round trip, and
         // with it the provider's own consent screen.
-        if (ctx.path === "/sign-in/social" && "idToken" in body) refuseSignInKind();
+        if ((ctx.path === "/sign-in/social" || ctx.path === "/link-social") && "idToken" in body)
+          refuseSignInKind();
         if (ctx.path === "/sign-in/magic-link") {
           // Anyone could type the name for someone else's address.
           delete (body as { name?: unknown }).name;
@@ -167,7 +168,33 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
             if (context?.path === "/magic-link/verify" && data.emailVerified === true)
               return { data: { ...data, name: "" } };
           },
+          // Better Auth leaves desktop sign-ins approved before then, so they go
+          // too, with any session a desktop collected in the meantime. This
+          // runs once the request is done, so it keeps only the session the
+          // link just created.
+          after: async (updated, context) => {
+            if (context?.path !== "/magic-link/verify" || updated.emailVerified !== true) return;
+            const { adapter } = await auth.$context;
+            const kept = context.context.newSession?.session.id;
+            await adapter.deleteMany({
+              model: "deviceCode",
+              where: [{ field: "userId", value: updated.id }],
+            });
+            await adapter.deleteMany({
+              model: "session",
+              where: [
+                { field: "userId", value: updated.id },
+                ...(kept ? [{ field: "id", operator: "ne" as const, value: kept }] : []),
+              ],
+            });
+          },
         },
+      },
+      // dohc asks a provider only who is signing in and never calls its API,
+      // so it keeps none of the provider's tokens.
+      account: {
+        create: { before: async (account) => withoutProviderTokens(account) },
+        update: { before: async (account) => withoutProviderTokens(account) },
       },
       session: {
         // The kind goes into the same insert that creates the session, so no
@@ -201,12 +228,14 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
     baseURL: options.baseURL,
     secret: options.secret,
     basePath: "/api/auth",
-    // Its answer carries every session's token. The relay lists sessions without them.
-    disabledPaths: ["/list-sessions"],
+    // Its answer carries every session's token. The relay lists sessions without
+    // them. dohc keeps no provider tokens, so the routes that use them are off.
+    disabledPaths: ["/list-sessions", "/get-access-token", "/refresh-token", "/account-info"],
     database: options.pool,
     ...(options.socialProviders ? { socialProviders: options.socialProviders } : {}),
     // Linking a provider to an existing account needs that account's address
-    // verified (Better Auth's default), and provider tokens are stored encrypted.
+    // verified (Better Auth's default). Provider tokens are dropped before
+    // they are stored; encryption stays on in case one ever is.
     account: { encryptOAuthTokens: true, accountLinking: { requireLocalEmailVerified: true } },
     // A failed provider or link sign-in comes back to the sign-in page, which
     // shows fixed words and never the error it was sent.
@@ -525,12 +554,24 @@ function isOAuthCallback(path: string | undefined): boolean {
 }
 
 async function hasPassword(
-  adapter: { findAccounts(userId: string): Promise<{ providerId: string }[]> },
+  adapter: {
+    findAccounts(userId: string): Promise<{ providerId: string; password?: string | null }[]>;
+  },
   userId: string,
 ): Promise<boolean> {
   return (await adapter.findAccounts(userId)).some(
-    (account) => account.providerId === "credential",
+    (account) =>
+      account.providerId === "credential" &&
+      typeof account.password === "string" &&
+      account.password.length > 0,
   );
+}
+
+const PROVIDER_TOKENS = ["accessToken", "refreshToken", "idToken"] as const;
+
+function withoutProviderTokens(account: Record<string, unknown>) {
+  if (PROVIDER_TOKENS.every((field) => account[field] == null)) return;
+  return { data: { ...account, accessToken: null, refreshToken: null, idToken: null } };
 }
 
 /**

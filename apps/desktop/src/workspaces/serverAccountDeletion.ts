@@ -31,7 +31,7 @@ const RATE_LIMITED =
 // The server's preview token lives five minutes.
 const REVIEW_MS = 5 * 60_000;
 // Server codes whose message is written for the person deleting.
-const SERVER_WORDS = new Set(["DELETION_UNAVAILABLE", "DELETION_PENDING"]);
+const SERVER_WORDS = new Set(["DELETION_UNAVAILABLE", "DELETION_PENDING", "PASSWORD_NOT_SET"]);
 const Deleted = z.union([
   z.object({ finished: z.literal(true) }),
   z.object({ finished: z.literal(false), pending: z.literal(true) }),

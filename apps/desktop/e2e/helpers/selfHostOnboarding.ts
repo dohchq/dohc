@@ -1346,6 +1346,7 @@ export async function createVerifiedAccount(
   const before = server.mail.messages.length;
   if (approvalUrl) await page.getByRole("link", { name: /create (an )?account|sign up/i }).click();
   else await page.goto(`${server.origin}/account/sign-up`);
+  await usePassword(page);
   await page.getByLabel(/^name$/i).fill(account.name ?? "Self-host desktop proof");
   await page.getByLabel(/^email$/i).fill(account.email);
   await page.getByLabel(/^password$/i).fill(account.password);
@@ -1417,10 +1418,19 @@ export function trustFixtureCa(ca: string) {
   };
 }
 
+// With email on, the password form folds under the quicker ways to sign in.
+async function usePassword(page: Page) {
+  const fold = page.locator("details.password:not([open]) > summary");
+  if (await fold.isVisible()) await fold.click();
+}
+
 export async function approveDesktop(page: Page, account: { email: string; password: string }) {
   const password = page.getByLabel(/^password$/i);
   const approve = page.getByRole("button", { name: /^approve|allow/i });
-  await expect(password.or(approve).first()).toBeVisible();
+  await expect(
+    password.or(approve).or(page.locator("details.password > summary")).first(),
+  ).toBeVisible();
+  await usePassword(page);
   if (await password.isVisible()) {
     await page.getByLabel(/^email$/i).fill(account.email);
     await password.fill(account.password);

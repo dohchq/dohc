@@ -68,6 +68,26 @@ describe("dohc account deletePreview", () => {
     );
   });
 
+  it("sends an account without a password to set one and preview again, not to delete", async () => {
+    const result = await executeCli({
+      argv: ["account", "deletePreview"],
+      env: {},
+      request: async () => ({ ...preview, hasPassword: false }),
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain("dohc account delete --server");
+    expect(result.stdout).not.toContain(preview.previewToken);
+    expect(result.stdout).toContain(
+      [
+        "This account signs in without a password. Set one first to confirm deletion:",
+        `  ${server}/account/forgot-password`,
+        "Setting a password signs this computer out. Sign in again, then run dohc account deletePreview for a new preview.",
+        "",
+      ].join("\n"),
+    );
+  });
+
   it("prints the same preview as JSON", async () => {
     const result = await executeCli({
       argv: ["account", "deletePreview", "--json"],

@@ -269,6 +269,7 @@ function Delete(props: ServerAccountDeleteDialogProps) {
                   >
                     Set a password first to confirm account deletion
                   </button>
+                  . Setting one signs this computer out, so sign in again before you delete.
                 </p>
               ) : (
                 <div className="flex flex-col gap-1">

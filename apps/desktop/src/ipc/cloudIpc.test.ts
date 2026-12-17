@@ -116,6 +116,7 @@ async function harness() {
     start: vi.fn<CloudLogin["start"]>(async () => ({
       userCode: "ABCD",
       verificationUri: "https://account.example.test/verify",
+      attempt: 1,
     })),
     poll: vi.fn<CloudLogin["poll"]>(async () => ({ status: "pending" })),
     status: vi.fn<CloudLogin["status"]>(async () => ({

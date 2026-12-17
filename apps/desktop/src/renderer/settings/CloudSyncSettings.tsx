@@ -45,7 +45,7 @@ export const SYNC_OFF_KEEPS =
   "Turning this off keeps your work, History, and shares. Groups you joined keep syncing.";
 export const SYNC_OFF_KEEPS_WITH_RECEIVED =
   "Turning this off keeps your work, History, and shares. Groups you joined and received shares keep syncing.";
-// Why the switch cannot turn on while nobody is signed in. Connect server sits
+// Why the switch cannot turn on while nobody is signed in. The Server row sits
 // in the row above.
 export const SYNC_ON_NEEDS_SERVER = "Connect your server to turn sync on.";
 
@@ -58,7 +58,8 @@ export type CloudSettings = {
   // Reads the status again. The shell ignores a call made for a workspace
   // it no longer shows.
   onChanged: () => void;
-  onConnect: () => void;
+  // Opens server sign-in, at the given server when there is one.
+  onConnect: (serverUrl?: string) => void;
   // The server stopped accepting this computer's sign-in, which only the
   // workspace's sync status knows: the saved session still matches.
   signInExpired?: boolean;
@@ -93,7 +94,7 @@ type PassphrasePurpose = "protect" | "unlock";
 type DriveSignIn =
   | { kind: "idle" }
   | { kind: "starting" }
-  | { kind: "waiting"; userCode: string }
+  | { kind: "waiting"; userCode: string; verificationUri: string }
   | { kind: "refused"; reason: string };
 
 const DRIVE_POLL_MS = 3000;
@@ -117,6 +118,12 @@ export function CloudSyncSettings(props: {
   // Bumped on a workspace switch and when the page closes, so an answer that
   // arrives after either paints nothing here.
   const requests = useRequestSequence([props.workspaceId]);
+  // Drive's sign-in waits on the browser, so it counts apart: pausing sync
+  // meanwhile neither ends it nor leaves it hanging.
+  const driveRequests = useRequestSequence([props.workspaceId]);
+  // Read between polls: a sign-in finished elsewhere ends Drive's wait.
+  const connected = useRef(status?.connected === true);
+  connected.current = status?.connected === true;
   // Protect and Unlock turn sync on, which needs an account, so signing out
   // also drops an enable still waiting: its answer must not reopen the form.
   // Counted apart from requests, so stops and enables still supersede each other.
@@ -154,7 +161,7 @@ export function CloudSyncSettings(props: {
   const held = unconfirmed || expired;
   // The buttons go when either action works or the account is confirmed on
   // its own. Focus they held moves to the switch that takes their place once
-  // it can be used, or to Connect server while signed out, where the switch
+  // it can be used, or to the Server row while signed out, where the switch
   // can't turn on. Focus the person moved to another control stays there.
   // A busy switch or a status still loading has nothing to focus yet, so the
   // move waits for the next answer.
@@ -262,21 +269,32 @@ export function CloudSyncSettings(props: {
   }
 
   // One click: sign in to dohc Drive in the browser, then sync this workspace.
-  // Enabling asks for the passphrase here when protected files need one.
+  // Enabling asks for the passphrase here when protected files need one. Each
+  // poll names this sign-in, so one started for another server, here or in
+  // another window, never completes it.
   async function turnOnDrive() {
-    const request = requests.next();
-    const here = () => requests.isCurrent(request);
+    const request = driveRequests.next();
+    const here = () => driveRequests.isCurrent(request);
     const cloud = props.cloud;
+    const stop = () => {
+      if (here()) driveRequests.next();
+      setDrive({ kind: "idle" });
+    };
     setDrive({ kind: "starting" });
     try {
       const started = await bridge().cloudLoginStart({ serverUrl: DRIVE_SERVER_ORIGIN });
       if (!here()) return;
-      setDrive({ kind: "waiting", userCode: started.userCode });
+      setDrive({
+        kind: "waiting",
+        userCode: started.userCode,
+        verificationUri: started.verificationUri,
+      });
       void openLinkExternally(started.verificationUri);
       for (;;) {
         await new Promise((resolve) => setTimeout(resolve, DRIVE_POLL_MS));
         if (!here()) return;
-        const result = await bridge().cloudLoginPoll();
+        if (connected.current) return stop();
+        const result = await bridge().cloudLoginPoll({ attempt: started.attempt });
         if (!here()) return;
         if (result.status === "pending") continue;
         if (result.status !== "complete") {
@@ -295,7 +313,10 @@ export function CloudSyncSettings(props: {
       cloud.onChanged();
       if (!props.sharedView) await enableSync();
     } catch (cause) {
-      if (here()) setDrive({ kind: "idle" });
+      if (!here()) return;
+      // Another sign-in took over this one; there is nothing to report.
+      if (connected.current) return stop();
+      setDrive({ kind: "idle" });
       cloud.onError({
         message: ipcErrorMessage(cause, "dohc could not reach dohc Drive."),
         cause,
@@ -372,8 +393,35 @@ export function CloudSyncSettings(props: {
     );
   }
 
-  const driveBusy = drive.kind === "starting" || drive.kind === "waiting";
-  const connectRow = (
+  // Signed out of a workspace that already syncs with another server: the way
+  // back is that server, not Drive.
+  const workspaceServer = status.connected
+    ? null
+    : canonicalCloudOrigin(
+        status.workspaceServerUrl ?? "",
+        bridge().insecureLoopbackServersForTests,
+      );
+  const otherServer =
+    workspaceServer !== null && workspaceServer !== DRIVE_SERVER_ORIGIN ? workspaceServer : null;
+  const connectRow = otherServer ? (
+    <SettingRow
+      title="Server"
+      testId="settings-row-server"
+      description={
+        <span data-testid="settings-workspace-server">
+          This workspace syncs with {new URL(otherServer).host}.
+        </span>
+      }
+    >
+      <PrimaryButton
+        ref={connectButton}
+        data-testid="settings-cloud-connect"
+        onClick={() => props.cloud.onConnect(otherServer)}
+      >
+        Connect server
+      </PrimaryButton>
+    </SettingRow>
+  ) : (
     <SettingRow
       title="Server"
       testId="settings-row-server"
@@ -390,21 +438,43 @@ export function CloudSyncSettings(props: {
         ) : undefined
       }
     >
-      <SecondaryButton
-        data-testid="settings-cloud-connect"
-        disabled={driveBusy}
-        onClick={props.cloud.onConnect}
-      >
-        Use a different server
-      </SecondaryButton>
-      <PrimaryButton
-        ref={connectButton}
-        data-testid="settings-cloud-drive"
-        disabled={driveBusy}
-        onClick={() => void turnOnDrive()}
-      >
-        {driveBusy ? "Waiting for sign-in…" : "Turn on dohc Drive"}
-      </PrimaryButton>
+      {drive.kind === "waiting" ? (
+        <>
+          <SecondaryButton
+            data-testid="settings-drive-cancel"
+            onClick={() => {
+              driveRequests.next();
+              setDrive({ kind: "idle" });
+            }}
+          >
+            Cancel
+          </SecondaryButton>
+          <PrimaryButton
+            data-testid="settings-drive-open-browser"
+            onClick={() => void openLinkExternally(drive.verificationUri)}
+          >
+            Open browser
+          </PrimaryButton>
+        </>
+      ) : (
+        <>
+          <SecondaryButton
+            data-testid="settings-cloud-connect"
+            disabled={drive.kind === "starting"}
+            onClick={() => props.cloud.onConnect()}
+          >
+            Use a different server
+          </SecondaryButton>
+          <PrimaryButton
+            ref={connectButton}
+            data-testid="settings-cloud-drive"
+            disabled={drive.kind === "starting"}
+            onClick={() => void turnOnDrive()}
+          >
+            {drive.kind === "starting" ? "Starting…" : "Turn on dohc Drive"}
+          </PrimaryButton>
+        </>
+      )}
     </SettingRow>
   );
   // Signed out, a workspace this computer's person owns still offers its
@@ -457,7 +527,7 @@ export function CloudSyncSettings(props: {
             testId="settings-row-sync-workspace"
             description={
               unconfirmed && !status.connected ? (
-                // Disconnecting is a choice, not a fault: Connect server sits
+                // Disconnecting is a choice, not a fault: the Server row sits
                 // in the row above.
                 <span data-testid="cloud-workspace-not-connected">{SYNC_NOT_CONNECTED}</span>
               ) : held ? (

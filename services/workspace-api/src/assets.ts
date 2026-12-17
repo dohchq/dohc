@@ -196,7 +196,7 @@ button.secondary:hover { background: var(--panel-2); color: var(--ink); }
 
 .quick { display: grid; gap: 0.5rem; margin-bottom: 1rem; }
 .quick form { margin-top: 0.5rem; }
-.provider { color: var(--ink) !important; }
+button.secondary.provider { color: var(--ink); }
 details.password summary { margin-bottom: 0.875rem; color: var(--muted); font-size: 12px; cursor: pointer; }
 details.password summary:hover { color: var(--ink); }
 
@@ -423,10 +423,11 @@ for (const button of document.querySelectorAll("button[data-provider]")) {
     button.disabled = true;
     setStatus("working", "Opening sign-in\u2026");
     try {
+      const next = samePath(document.body.dataset.next);
       const data = await call("/api/auth/sign-in/social", {
         provider: button.dataset.provider,
-        callbackURL: samePath(document.body.dataset.next) || "/account",
-        errorCallbackURL: "/account/sign-in?error=1",
+        callbackURL: next || "/account",
+        errorCallbackURL: "/account/sign-in?error=1" + (next ? "&next=" + encodeURIComponent(next) : ""),
       });
       if (typeof data.url !== "string" || !data.url.startsWith("https://")) throw new Error("The server could not start this sign-in. Try again.");
       location.assign(data.url);
@@ -434,6 +435,13 @@ for (const button of document.querySelectorAll("button[data-provider]")) {
       setStatus("error", error.message);
       button.disabled = false;
     }
+  });
+}
+
+// Opening the password form puts the cursor in its first field.
+for (const fold of document.querySelectorAll("details.password")) {
+  fold.addEventListener("toggle", () => {
+    if (fold.open) fold.querySelector("input")?.focus();
   });
 }
 

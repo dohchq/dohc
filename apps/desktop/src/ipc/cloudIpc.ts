@@ -12,6 +12,7 @@ import {
   CloudJoinWorkspaceResult,
   CloudLoginStartPayload,
   CloudLoginStartResult,
+  CloudLoginPollPayload,
   CloudLoginPollResult,
   CloudStatusPayload,
   CloudStatusResult,
@@ -204,13 +205,15 @@ export function registerCloudIpcHandlers<
     return CloudLoginStartResult.parse(await cloudLogin().start(input.serverUrl));
   });
 
-  registerHandler(CHANNELS.cloudLoginPoll, async (event) => {
+  registerHandler(CHANNELS.cloudLoginPoll, async (event, payload) => {
     assertTrustedSender(event);
-    const result = await cloudLogin().poll(
-      confirmAccountSwitch
+    const input = CloudLoginPollPayload.parse(payload ?? {});
+    const result = await cloudLogin().poll({
+      ...(input.attempt !== undefined ? { attempt: input.attempt } : {}),
+      ...(confirmAccountSwitch
         ? { confirmCredentials: (incoming) => confirmAccountSwitch(incoming, event) }
-        : undefined,
-    );
+        : {}),
+    });
     if (result.status === "complete") {
       // The incoming session's identity, computed before anything is
       // cleared: the immediate broadcast says where the session is going, so

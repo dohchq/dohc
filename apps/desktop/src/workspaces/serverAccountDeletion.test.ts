@@ -135,6 +135,19 @@ describe("server account deletion", () => {
     expect(h.disconnect).toHaveBeenCalledTimes(3);
   });
 
+  it("passes on the server's words when the account has no password yet", async () => {
+    const h = await reviewed(() =>
+      json(400, {
+        code: "PASSWORD_NOT_SET",
+        message: "Set a password first to confirm account deletion.",
+      }),
+    );
+    await expect(h.deletion.delete(deleteInput)).rejects.toThrow(
+      /^Set a password first to confirm account deletion\.$/u,
+    );
+    expect(h.disconnect).not.toHaveBeenCalled();
+  });
+
   it("never sends the password after the session moved to another server", async () => {
     const h = await reviewed(() => json(200, { finished: true }));
     h.switchTo({ ...credentials, serverUrl: "https://other.example.test" });

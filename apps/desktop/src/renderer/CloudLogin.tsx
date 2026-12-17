@@ -234,13 +234,13 @@ export function CloudLogin(
     // A notice can retry a different address while this panel is already open.
   }, [props.initialServerUrl, statusAttempt]);
 
-  function pollUntilDone(session: number, origin: string) {
+  function pollUntilDone(session: number, origin: string, attempt: number) {
     pollTimer.current = setTimeout(() => {
       void bridge()
-        .cloudLoginPoll()
+        .cloudLoginPoll({ attempt })
         .then((result) => {
           if (!sessionRef.isCurrent(session)) return;
-          if (result.status === "pending") return pollUntilDone(session, origin);
+          if (result.status === "pending") return pollUntilDone(session, origin, attempt);
           if (result.status === "complete") {
             renewedRef.current = true;
             void bridge()
@@ -320,8 +320,12 @@ export function CloudLogin(
     try {
       const started = await bridge().cloudLoginStart({ serverUrl: origin });
       if (!sessionRef.isCurrent(session)) return;
-      setPhase({ kind: "code", ...started });
-      pollUntilDone(session, origin);
+      setPhase({
+        kind: "code",
+        userCode: started.userCode,
+        verificationUri: started.verificationUri,
+      });
+      pollUntilDone(session, origin, started.attempt);
     } catch (cause) {
       if (!sessionRef.isCurrent(session)) return;
       setPhase({ kind: "disconnected" });
@@ -507,7 +511,7 @@ export function CloudLogin(
                 dohc Drive
               </p>
               <p className="m-0 mt-1 text-[12px] leading-relaxed text-muted">
-                dohc handles hosting, setup, and maintenance.
+                dohc handles hosting, setup, and maintenance. During the alpha, it needs an invite.
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <SecondaryButton

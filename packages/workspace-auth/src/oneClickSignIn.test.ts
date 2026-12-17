@@ -79,7 +79,10 @@ function authWith(
       sent.push(message);
     },
     magicLink: true,
-    socialProviders: { github: { clientId: "github-client", clientSecret: "github-secret" } },
+    socialProviders: {
+      github: { clientId: "github-client", clientSecret: "github-secret" },
+      google: { clientId: "google-client", clientSecret: "google-secret" },
+    },
     onAuthEvent: (event) => options.events?.push(event.kind),
     accountDeletion: {
       preview: async () => ({ previewToken: "preview", passwordRequired: true }),
@@ -152,17 +155,19 @@ async function openLink(auth: WorkspaceAuth, email: string): Promise<Response> {
 
 async function githubSignIn(
   auth: WorkspaceAuth,
-  profile: { email: string; verified: boolean },
+  profile: { email: string; verified: boolean; id?: number },
+  errorCallbackURL?: string,
 ): Promise<Response> {
   const start = await post(auth, "/sign-in/social", {
     provider: "github",
     callbackURL: "/account",
+    ...(errorCallbackURL ? { errorCallbackURL } : {}),
   });
   expect(start.status).toBe(200);
   const { url } = (await start.json()) as { url: string };
   const state = new URL(url).searchParams.get("state") ?? "";
   const realFetch = globalThis.fetch;
-  const id = Math.floor(Math.random() * 1e9);
+  const id = profile.id ?? Math.floor(Math.random() * 1e9);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (href.startsWith("https://github.com/login/oauth/access_token"))
@@ -178,6 +183,61 @@ async function githubSignIn(
       headers: { cookie: cookieOf(start), [CLIENT_IP_HEADER]: clientIp() },
     }),
   );
+}
+
+// An unsigned ID token: Better Auth reads the code flow's token without checking it.
+const idToken = (claims: Record<string, unknown>) =>
+  [{ alg: "none" }, claims]
+    .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+    .join(".") + ".";
+
+async function googleSignIn(
+  auth: WorkspaceAuth,
+  profile: { email: string; verified: boolean },
+): Promise<Response> {
+  const start = await post(auth, "/sign-in/social", {
+    provider: "google",
+    callbackURL: "/account",
+  });
+  expect(start.status).toBe(200);
+  const { url } = (await start.json()) as { url: string };
+  const state = new URL(url).searchParams.get("state") ?? "";
+  const realFetch = globalThis.fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (href.startsWith("https://oauth2.googleapis.com/token"))
+      return Response.json({
+        access_token: "google-plain-access-token",
+        refresh_token: "google-plain-refresh-token",
+        id_token: idToken({
+          sub: String(Math.floor(Math.random() * 1e9)),
+          email: profile.email,
+          email_verified: profile.verified,
+          name: "Goo Gle",
+        }),
+        token_type: "Bearer",
+        expires_in: 3600,
+      });
+    return realFetch(input, init);
+  });
+  return auth.handler(
+    new Request(`${BASE}/api/auth/callback/google?code=code&state=${encodeURIComponent(state)}`, {
+      headers: { cookie: cookieOf(start), [CLIENT_IP_HEADER]: clientIp() },
+    }),
+  );
+}
+
+async function storedTokens(userId: string, providerId: string) {
+  return (
+    await pool.query<{
+      accessToken: string | null;
+      refreshToken: string | null;
+      idToken: string | null;
+    }>(
+      `SELECT "accessToken", "refreshToken", "idToken" FROM account WHERE "userId" = $1 AND "providerId" = $2`,
+      [userId, providerId],
+    )
+  ).rows;
 }
 
 describeWithPostgres("emailed sign-in links", () => {
@@ -243,6 +303,42 @@ describeWithPostgres("emailed sign-in links", () => {
       auth.api.signInEmail({ body: { email, password: "squatter-password-1" } }),
     ).rejects.toMatchObject({ statusCode: 401 });
   });
+
+  it("drops a desktop sign-in the unverified account approved before its owner opened the link", async () => {
+    const auth = authWith();
+    const email = unique();
+    const squatter = await auth.api.signUpEmail({
+      body: { email, password: "squatter-password-1", name: "Squatter" },
+      returnHeaders: true,
+    });
+    const squatterCookie = squatter.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const device = await auth.api.deviceCode({ body: { client_id: "dohc-desktop" } });
+    const claimed = await auth.handler(
+      new Request(`${BASE}/api/auth/device?user_code=${encodeURIComponent(device.user_code)}`, {
+        headers: { cookie: squatterCookie, [CLIENT_IP_HEADER]: clientIp() },
+      }),
+    );
+    expect(claimed.status).toBe(200);
+    expect(
+      (await post(auth, "/device/approve", { userCode: device.user_code }, squatterCookie)).status,
+    ).toBe(200);
+
+    await post(auth, "/sign-in/magic-link", { email });
+    expect((await openLink(auth, email)).status).toBe(302);
+
+    const collected = await post(auth, "/device/token", {
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: device.device_code,
+      client_id: "dohc-desktop",
+    });
+    expect(collected.status).toBeGreaterThanOrEqual(400);
+    const owner = await user(email);
+    const kinds = await pool.query<{ clientKind: string }>(
+      'SELECT "clientKind" FROM session WHERE "userId" = $1',
+      [owner!.id],
+    );
+    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
+  });
 });
 
 describeWithPostgres("emailed sign-in links on a closed server", () => {
@@ -292,25 +388,29 @@ describeWithPostgres("emailed sign-in links on a closed server", () => {
 });
 
 describeWithPostgres("GitHub sign-in", () => {
-  it("creates a verified browser sign-in and stores the provider's token encrypted", async () => {
+  it("creates a verified browser sign-in and keeps none of the provider's tokens", async () => {
     const auth = authWith();
     const email = unique();
-    const response = await githubSignIn(auth, { email, verified: true });
+    const id = Math.floor(Math.random() * 1e9);
+    const response = await githubSignIn(auth, { email, verified: true, id });
     expect(response.status).toBe(302);
     expect(response.headers.get("location")).toMatch(/\/account$/);
     const created = await user(email);
     expect(created).toMatchObject({ emailVerified: true, name: "Octo Cat" });
-    const account = await pool.query<{ accessToken: string | null }>(
-      `SELECT "accessToken" FROM account WHERE "userId" = $1 AND "providerId" = 'github'`,
-      [created!.id],
-    );
-    expect(account.rows[0]?.accessToken).toBeTruthy();
-    expect(account.rows[0]?.accessToken).not.toContain("gh-plain-access-token");
+    expect(await storedTokens(created!.id, "github")).toEqual([
+      { accessToken: null, refreshToken: null, idToken: null },
+    ]);
+    // Signing in again would refresh them.
+    vi.restoreAllMocks();
+    expect((await githubSignIn(auth, { email, verified: true, id })).status).toBe(302);
+    expect(await storedTokens(created!.id, "github")).toEqual([
+      { accessToken: null, refreshToken: null, idToken: null },
+    ]);
     const kinds = await pool.query<{ clientKind: string }>(
       'SELECT "clientKind" FROM session WHERE "userId" = $1',
       [created!.id],
     );
-    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
+    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser", "browser"]);
   });
 
   it("refuses an address the provider has not verified", async () => {
@@ -320,6 +420,17 @@ describeWithPostgres("GitHub sign-in", () => {
     expect(response.status).toBe(302);
     expect(response.headers.get("location")).toContain("/account/sign-in?error=1");
     expect(await user(email)).toBeUndefined();
+  });
+
+  it("returns a refused sign-in to the page the sign-in page continues", async () => {
+    const response = await githubSignIn(
+      authWith(),
+      { email: unique(), verified: false },
+      "/account/sign-in?error=1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
+    );
+    const failed = new URL(response.headers.get("location")!, BASE);
+    expect(failed.pathname).toBe("/account/sign-in");
+    expect(failed.searchParams.get("next")).toBe("/device?user_code=ABCD-EFGH");
   });
 
   it("asks a closed server whether to admit the address", async () => {
@@ -332,13 +443,60 @@ describeWithPostgres("GitHub sign-in", () => {
     expect(await user(email)).toBeUndefined();
   });
 
-  it("refuses an ID token in place of the browser round trip", async () => {
-    const response = await post(authWith(), "/sign-in/social", {
+  it("refuses an ID token in place of the browser round trip, for sign-in and linking", async () => {
+    const auth = authWith();
+    const response = await post(auth, "/sign-in/social", {
       provider: "github",
       idToken: { token: "forged" },
     });
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ code: "SIGN_IN_KIND_UNKNOWN" });
+
+    const email = unique();
+    await post(auth, "/sign-in/magic-link", { email });
+    const cookie = cookieOf(await openLink(auth, email));
+    const linked = await post(
+      auth,
+      "/link-social",
+      { provider: "google", idToken: { token: idToken({ email }), accessToken: "plain" } },
+      cookie,
+    );
+    expect(linked.status).toBe(403);
+    expect(await linked.json()).toMatchObject({ code: "SIGN_IN_KIND_UNKNOWN" });
+    expect(await storedTokens((await user(email))!.id, "google")).toEqual([]);
+  });
+
+  it("turns off the routes that hand out provider tokens", async () => {
+    for (const path of ["/get-access-token", "/refresh-token", "/account-info"])
+      expect((await post(authWith(), path, { providerId: "github" })).status).toBe(404);
+  });
+});
+
+describeWithPostgres("Google sign-in", () => {
+  it("creates a verified browser sign-in and keeps none of Google's tokens", async () => {
+    const auth = authWith();
+    const email = unique();
+    const response = await googleSignIn(auth, { email, verified: true });
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toMatch(/\/account$/);
+    const created = await user(email);
+    expect(created).toMatchObject({ emailVerified: true, name: "Goo Gle" });
+    expect(await storedTokens(created!.id, "google")).toEqual([
+      { accessToken: null, refreshToken: null, idToken: null },
+    ]);
+    const columns = await pool.query(
+      `SELECT "accessToken", "refreshToken", "idToken" FROM account WHERE "userId" = $1`,
+      [created!.id],
+    );
+    expect(JSON.stringify(columns.rows)).not.toMatch(/google-plain|eyJ/);
+  });
+
+  it("refuses an address Google has not verified", async () => {
+    const auth = authWith();
+    const email = unique();
+    const response = await googleSignIn(auth, { email, verified: false });
+    expect(response.headers.get("location")).toContain("/account/sign-in?error=1");
+    expect(await user(email)).toBeUndefined();
   });
 });
 
@@ -358,6 +516,14 @@ describeWithPostgres("deleting an account without a password", () => {
     );
     expect(refused.status).toBe(400);
     expect(await refused.json()).toMatchObject({ code: "PASSWORD_NOT_SET" });
+
+    // A credential row without a password is still no password.
+    await pool.query(
+      `INSERT INTO account (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt") VALUES ($1, $2, 'credential', $2, '', now(), now())`,
+      [`empty-${Date.now()}`, (await user(email))!.id],
+    );
+    const emptyPreview = await post(auth, "/account/deletion-preview", {}, cookie);
+    expect(await emptyPreview.json()).toMatchObject({ hasPassword: false });
 
     const withPassword = unique();
     const signedUp = await auth.api.signUpEmail({

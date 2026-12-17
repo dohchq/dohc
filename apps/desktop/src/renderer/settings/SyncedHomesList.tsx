@@ -9,13 +9,29 @@ type Home = CloudSyncedHomesResult["homes"][number] & { code: string };
 
 // The homes this account keeps on its server that this computer doesn't have
 // yet. Picking one fills in its workspace code. A failed read lists nothing,
-// and the code field still works.
-export function SyncedHomesList(props: { onPick: (code: string) => void; disabled?: boolean }) {
+// and the code field still works. `account` names the signed-in account; a
+// change of account, here or in another window, clears the list and reads
+// it again, so no other account's homes stay on screen.
+export function SyncedHomesList(props: {
+  account: string;
+  onPick: (code: string) => void;
+  disabled?: boolean;
+}) {
   const [homes, setHomes] = useState<Home[]>([]);
+  const [reads, setReads] = useState(0);
+  useEffect(
+    () =>
+      bridge().onCloudSessionChanged(({ phase }) => {
+        setHomes([]);
+        if (phase === "ready") setReads((count) => count + 1);
+      }),
+    [],
+  );
   useEffect(() => {
     let current = true;
-    Promise.resolve()
-      .then(() => bridge().listCloudSyncedHomes({}))
+    setHomes([]);
+    bridge()
+      .listCloudSyncedHomes({})
       .then(({ homes: listed }) => {
         if (!current) return;
         setHomes(
@@ -32,7 +48,7 @@ export function SyncedHomesList(props: { onPick: (code: string) => void; disable
     return () => {
       current = false;
     };
-  }, []);
+  }, [props.account, reads]);
   if (homes.length === 0) return null;
   return (
     <div data-testid="synced-homes" className="flex flex-col gap-1.5">

@@ -1,8 +1,14 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { startAccountServer } from "./harness";
 import { mailLinks } from "./smtpCapture";
 
 let server: Awaited<ReturnType<typeof startAccountServer>>;
+
+// With email on, the password form folds under the quicker ways to sign in.
+async function usePassword(page: Page) {
+  const fold = page.locator("details.password:not([open]) > summary");
+  if (await fold.isVisible()) await fold.click();
+}
 test.beforeAll(async ({}, testInfo) => {
   server = await startAccountServer({ signal: AbortSignal.timeout(testInfo.timeout - 10_000) });
 });
@@ -33,6 +39,7 @@ test("a new account verifies email, approves desktop, denies another device, and
   ).json();
   await page.goto(device.verification_uri_complete);
   await page.getByRole("link", { name: /create (an )?account|sign up/i }).click();
+  await usePassword(page);
   await page.getByLabel(/^name$/i).fill("Browser account proof");
   await page.getByLabel(/^email$/i).fill(email);
   await page.getByLabel(/^password$/i).fill(password);
@@ -50,8 +57,12 @@ test("a new account verifies email, approves desktop, denies another device, and
   await page.getByRole("link", { name: "Continue connecting your device" }).click();
   const signInPassword = page.getByLabel(/^password$/i);
   await expect(
-    signInPassword.or(page.getByRole("button", { name: /^approve|allow/i })).first(),
+    signInPassword
+      .or(page.getByRole("button", { name: /^approve|allow/i }))
+      .or(page.locator("details.password > summary"))
+      .first(),
   ).toBeVisible();
+  await usePassword(page);
   if (await signInPassword.isVisible()) {
     await page.getByLabel(/^email$/i).fill(email);
     await signInPassword.fill(password);
@@ -130,6 +141,7 @@ test("a new account verifies email, approves desktop, denies another device, and
     ).json(),
   ).toBeNull();
   await page.goto(`${server.origin}/account/sign-in`);
+  await usePassword(page);
   await page.getByLabel(/^email$/i).fill(email);
   await page.getByLabel(/^password$/i).fill(replacement);
   await page.getByRole("button", { name: /^sign in$/i }).click();
@@ -149,6 +161,7 @@ test("account pages fit mobile and support keyboard use in both themes", async (
     await expect(page.locator(".server")).toHaveText(
       `This account belongs to ${new URL(server.origin).host}.`,
     );
+    await usePassword(page);
     await expect(page.getByLabel("Name", { exact: true })).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(page.getByLabel("Email", { exact: true })).toBeFocused();
@@ -166,6 +179,7 @@ test("failed SMTP shows a recoverable error after signup and password reset", as
   const email = `delivery-failure-${Date.now()}@example.test`;
   server.mail.refuseNextMessage();
   await page.goto(`${server.origin}/account/sign-up`);
+  await usePassword(page);
   await page.getByLabel("Name", { exact: true }).fill("Mail failure proof");
   await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByLabel("Password", { exact: true }).fill("mail-failure-password-123");

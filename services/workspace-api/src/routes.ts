@@ -95,8 +95,9 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     providers: (["google", "github"] as const).filter(
       (provider) => options.signIn?.providers[provider] !== undefined,
     ),
-    magicLink: options.signIn?.magicLink === true && options.emailTransport !== "none",
+    magicLink: options.signIn?.magicLink === true,
   };
+  const ownOrigin = new URL(options.descriptor.authUrl).origin;
 
   return async function handle(request: Request): Promise<Response> {
     try {
@@ -147,15 +148,14 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
         });
       }
       const response = await options.auth.handler(bounded);
-      // The emailed link's button opens this in the browser, so a refusal
-      // returns to the sign-in page's fixed words instead of a JSON body.
-      if (path === "/api/auth/magic-link/verify" && response.status >= 400) {
-        await response.body?.cancel();
-        return redirect("/account/sign-in?error=1");
-      }
       response.headers.set("cache-control", "no-store");
       for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
       return response;
+    }
+
+    if (path === "/account/magic-link" && request.method === "POST") {
+      mark("/account/magic-link");
+      return spendMagicLink(request, url);
     }
 
     if (path === CRASH_REPORT_PATH && options.crashReports) {
@@ -260,6 +260,43 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     }
     return page(notFoundPage(), 404);
   }
+
+  // The emailed link's page posts its token here from the same origin. A mail
+  // scanner follows links but doesn't submit forms, and another site can't
+  // sign a browser in to someone else's account.
+  async function spendMagicLink(request: Request, url: URL): Promise<Response> {
+    const site = request.headers.get("sec-fetch-site");
+    if (request.headers.get("origin") !== ownOrigin || (site !== null && site !== "same-origin"))
+      return page(notFoundPage(), 403);
+    const read = await withBodyAtMost(request, AUTH_BODY_MAX_BYTES);
+    const form = read ? new URLSearchParams(await read.text()) : new URLSearchParams();
+    const next = isAccountNextPath(form.get("next"));
+    const failed = signInFailedPath(next);
+    const token = form.get("token");
+    if (!token) return redirect(failed);
+    const headers = new Headers(request.headers);
+    for (const name of ["content-type", "content-length", "origin"]) headers.delete(name);
+    const verify = new URL("/api/auth/magic-link/verify", url);
+    verify.search = new URLSearchParams({
+      token,
+      callbackURL: next ?? "/account",
+      errorCallbackURL: failed,
+    }).toString();
+    const response = await options.auth.handler(new Request(verify, { headers }));
+    // A refusal from a hook answers with JSON; the browser gets the sign-in
+    // page's fixed words instead.
+    if (response.status >= 400) {
+      await response.body?.cancel();
+      return redirect(failed);
+    }
+    response.headers.set("cache-control", "no-store");
+    return response;
+  }
+}
+
+/** The sign-in page's fixed failure words, keeping the page it continues to. */
+export function signInFailedPath(next: string | null): string {
+  return `/account/sign-in?error=1${next ? `&next=${encodeURIComponent(next)}` : ""}`;
 }
 
 // The device page claims the code server-side: a person must be signed in, and

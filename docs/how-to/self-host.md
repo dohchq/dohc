@@ -170,7 +170,7 @@ Without a data disk, the relay deployment stays in the Docker volumes on its ori
 
 ## Connect the desktop app
 
-1. Open **Settings → Sync and sharing** and select **Connect server**.
+1. Open **Settings → Sync and sharing** and select **Use a different server**.
 2. Enter the HTTPS address you configured above.
 3. Follow the browser sign-in flow.
 4. Create an account on your server and open the link in the email it sends.

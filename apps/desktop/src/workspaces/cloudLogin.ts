@@ -46,8 +46,11 @@ export interface CloudLoginOptions {
 }
 
 export interface CloudLogin {
-  start(serverUrl: string): Promise<{ userCode: string; verificationUri: string }>;
+  // `attempt` names this sign-in. A poll that names an attempt answers only for
+  // it, so a sign-in started elsewhere can't finish someone else's.
+  start(serverUrl: string): Promise<{ userCode: string; verificationUri: string; attempt: number }>;
   poll(options?: {
+    attempt?: number;
     confirmCredentials?: (credentials: CloudCredentials) => Promise<boolean>;
   }): Promise<{ status: "pending" | "complete" | "denied" | "expired"; email?: string }>;
   status(): Promise<{
@@ -530,12 +533,15 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       return {
         userCode: data.user_code,
         verificationUri: verificationUri.href,
+        attempt: epoch,
       };
     },
 
     poll(pollOptions) {
       const attempt = pending;
       if (!attempt) return Promise.reject(new Error("No cloud login in progress"));
+      if (pollOptions?.attempt !== undefined && attempt.epoch !== pollOptions.attempt)
+        return Promise.reject(new Error("Server sign-in was cancelled."));
       if (pollInFlight?.attempt === attempt) return pollInFlight.promise;
       const promise = pollAttempt(attempt, pollOptions?.confirmCredentials).finally(() => {
         if (pollInFlight?.promise === promise) pollInFlight = null;

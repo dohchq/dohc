@@ -92,8 +92,13 @@ const SIGN_IN_FAILED =
   '<p class="status error" role="alert">dohc could not sign you in that way. Try again, or choose another way to sign in. If this server accepts only approved addresses, ask its owner to approve yours.</p>';
 
 // Provider buttons and the emailed link come first. The password form folds
-// away under them, and stays open when the server offers nothing else.
-function quickSignIn(quick: QuickSignIn | undefined, passwordForm: string): string {
+// away under them, and stays open when the server offers nothing else or the
+// page asks for it.
+function quickSignIn(
+  quick: QuickSignIn | undefined,
+  passwordForm: string,
+  passwordOpen = false,
+): string {
   if (!quick || (quick.providers.length === 0 && !quick.magicLink)) return passwordForm;
   const buttons = quick.providers
     .map(
@@ -103,12 +108,14 @@ function quickSignIn(quick: QuickSignIn | undefined, passwordForm: string): stri
     .join("\n");
   const link = quick.magicLink
     ? `<form id="magic-form">
-${field("magic-email", "Email", 'type="email" name="email" autocomplete="username" required')}
+${field("magic-email", "Email for sign-in link", 'type="email" name="email" autocomplete="username" required')}
 <button type="submit">Email me a sign-in link</button>
 </form>`
     : "";
-  return `<div class="quick">${buttons}
-${link}</div>
+  const quickBlock = `<div class="quick">${buttons}
+${link}</div>`;
+  if (passwordOpen) return `${quickBlock}\n${passwordForm}`;
+  return `${quickBlock}
 <details class="password"><summary>Use a password instead</summary>
 ${passwordForm}
 </details>`;
@@ -145,6 +152,10 @@ export function signUpPage(
   options: { next?: string; closed?: boolean; serverName?: string; quick?: QuickSignIn } = {},
 ): string {
   const { next, closed } = options;
+  // An invite link's sign-up rides on this form. A closed server admits the
+  // address only with it, so there the other ways would be refused.
+  const joining = next === "/join";
+  const quick = joining && closed ? undefined : options.quick;
   return shell({
     title: "Create an account",
     page: "sign-up",
@@ -152,13 +163,14 @@ export function signUpPage(
     main: `<h1>Create your dohc account</h1>
 ${newHere(next, options.serverName)}
 ${quickSignIn(
-  options.quick,
+  quick,
   `<form id="form">
 ${closed ? "" : field("name", "Name", 'type="text" name="name" autocomplete="name" required autofocus')}
 ${field("email", "Email", `type="email" name="email" autocomplete="username" required${closed ? " autofocus" : ""}`)}
 ${closed ? "" : field("password", "Password", 'type="password" name="password" autocomplete="new-password" minlength="8" required')}
 <button type="submit">Create account</button>
 </form>`,
+  joining,
 )}
 ${STATUS}
 <p class="links"><a href="${escapeHtml(next ? `/account/sign-in?next=${encodeURIComponent(next)}` : "/account/sign-in")}">Sign in instead</a>${closed ? "" : `<a href="${escapeHtml(`/account/verify-email?next=${encodeURIComponent(next ?? "/account")}`)}">Send a verification link</a>`}</p>`,
@@ -203,6 +215,7 @@ ${STATUS}
 
 // The emailed sign-in link opens this page rather than signing in, so a mail
 // scanner that fetches every link can't use up the token.
+// The button posts back here, so nothing on the page is a link that spends it.
 export function magicLinkPage(options: { token?: string; next?: string } = {}): string {
   if (!options.token) {
     return shell({
@@ -213,17 +226,16 @@ export function magicLinkPage(options: { token?: string; next?: string } = {}): 
 <p class="links"><a href="/account/sign-in">Back to sign in</a></p>`,
     });
   }
-  const verify = `/api/auth/magic-link/verify?${new URLSearchParams({
-    token: options.token,
-    callbackURL: options.next ?? "/account",
-    errorCallbackURL: "/account/sign-in?error=1",
-  }).toString()}`;
   return shell({
     title: "Sign in",
     page: "magic-link",
     main: `<h1>Sign in to dohc</h1>
 <p>Continue to sign in with the link dohc emailed you.</p>
-<a class="button-link" rel="nofollow" href="${escapeHtml(verify)}">Sign in to dohc</a>`,
+<form method="post" action="/account/magic-link">
+<input type="hidden" name="token" value="${escapeHtml(options.token)}">
+${options.next ? `<input type="hidden" name="next" value="${escapeHtml(options.next)}">` : ""}
+<button type="submit">Continue to sign in</button>
+</form>`,
   });
 }
 
