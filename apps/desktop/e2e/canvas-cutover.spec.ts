@@ -1187,3 +1187,99 @@ test("@canvas-cutover @canvas-cutover-shares joined workspace grants Edit to the
     await cleanupDesktopWorkspace(owner, ownerTemp);
   }
 });
+
+function pdfWith(pages: number) {
+  const kids = Array.from({ length: pages }, (_, i) => `${3 + i} 0 R`).join(" ");
+  const objects = Array.from(
+    { length: pages },
+    (_, i) => `${3 + i} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n`,
+  ).join("");
+  return (
+    "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+    `2 0 obj << /Type /Pages /Kids [${kids}] /Count ${pages} >> endobj\n${objects}` +
+    "trailer << /Root 1 0 R >>\n%%EOF\n"
+  );
+}
+
+test("@canvas-cutover @canvas-synced-save a placed file in a synced home shows a save made outside dohc", async () => {
+  test.setTimeout(300_000);
+  const temp = await createTempWorkspace();
+  let relay: SyncRelayHandle | null = null;
+  let desktop: LaunchedDesktopApp | null = null;
+  const OWNER = "e2e-synced-save-owner";
+  const WS = "synced-save-owner";
+  try {
+    await seedWorkspaceManifest(temp, WS);
+    await writeWorkspaceFiles(temp, [{ path: "Notes.txt", contents: "Tote bag 12\n" }]);
+    await writeFile(join(temp.rootPath, "Flyer.pdf"), pdfWith(1));
+    relay = await spawnSyncRelay({
+      dbPath: join(temp.baseDir, "relay", "relay.sqlite"),
+      linkBoundary: {
+        linkKey: randomBytes(32).toString("base64url"),
+        relayExchangeKey: randomBytes(32).toString("base64url"),
+        publicViewerOrigin: "http://127.0.0.1:4199",
+      },
+    });
+    await claimRelayWorkspace({ baseUrl: relay.baseUrl, token: `test:${OWNER}`, workspaceId: WS });
+    await seedWorkspaceRegistry(temp, [
+      {
+        workspaceId: WS,
+        rootPath: temp.rootPath,
+        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
+      },
+    ]);
+    await seedCloudCredentials(temp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${OWNER}@dohc.test`,
+      userId: OWNER,
+      token: `test:${OWNER}`,
+    });
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, temp);
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async (workspaceId) => {
+            const status = await (
+              window as unknown as { dohcDesktop: Bridge }
+            ).dohcDesktop.getSyncStatus({ workspaceId });
+            return status.state === "synced" && status.lastSyncedAtMs != null;
+          }, WS),
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+    await createCanvas(page);
+    for (const name of [/^Preview Notes\.txt/, /^Preview Flyer\.pdf/]) {
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      const library = page.getByRole("dialog", { name: "Add to canvas" });
+      await library
+        .getByRole("navigation", { name: "Categories" })
+        .getByRole("button", { name: "Files", exact: true })
+        .click();
+      await library.getByRole("button", { name }).click();
+      await library.getByRole("button", { name: "Add to canvas", exact: true }).click();
+      await expect(library).toBeHidden();
+    }
+    const notes = page.locator("[data-cv-id]").filter({ hasText: "Notes" });
+    await expect(notes).toContainText("Tote bag 12");
+    // The sync engine's notice of a save names no paths, and it shares a batch
+    // with the save's own notice, so the widget learns of the save only from it.
+    const flyer = page.locator("[data-cv-id]").filter({ hasText: "Flyer" });
+    await expect(flyer).toContainText("1 / 1");
+    for (const n of [2, 3, 4]) {
+      await writeFile(join(temp.rootPath, "Flyer.pdf.tmp"), pdfWith(n));
+      await rename(join(temp.rootPath, "Flyer.pdf.tmp"), join(temp.rootPath, "Flyer.pdf"));
+      await expect(flyer).toContainText(`1 / ${n}`, { timeout: 10_000 });
+    }
+    for (const n of [13, 14]) {
+      await writeFile(join(temp.rootPath, ".Notes.txt.tmp"), `Tote bag ${n}\n`);
+      await rename(join(temp.rootPath, ".Notes.txt.tmp"), join(temp.rootPath, "Notes.txt"));
+      await expect(notes).toContainText(`Tote bag ${n}`, { timeout: 10_000 });
+    }
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+    await relay?.stop();
+  }
+});
