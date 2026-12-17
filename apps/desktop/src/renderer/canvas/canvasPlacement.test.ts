@@ -112,8 +112,67 @@ it("keeps a list placed after a note clear of the Room's body", () => {
   const table = layout.cards[2]!.bounds;
   const r = room.bounds;
   expect(
-    table.x >= r.x + r.width || table.y >= r.y + r.height || table.x + table.width <= r.x,
+    table.x >= r.x + r.width ||
+      table.x + table.width <= r.x ||
+      table.y >= r.y + r.height ||
+      table.y + table.height <= r.y,
   ).toBe(true);
+});
+
+it("keeps a multi-file import clear of the Room's body", () => {
+  const room = {
+    id: crypto.randomUUID(),
+    reference: "room",
+    bounds: { x: -217, y: -305, width: 434, height: 610 },
+    z: 1,
+  };
+  const before = Layout.parse({ ...newCanvas("Notes"), cards: [room] });
+  const batch = ["one.pdf", "two.pdf"].map((path, i) => ({
+    source: { kind: "file" as const, path },
+    reference: String(i + 1).repeat(43),
+  }));
+  const area = viewport({ width: 1440, height: 880 });
+  const { layout } = placeCards(before, batch, { x: 0, y: 0 }, area);
+  const r = room.bounds;
+  for (const card of layout.cards.slice(1)) {
+    const b = card.bounds;
+    expect(
+      b.x >= r.x + r.width ||
+        b.x + b.width <= r.x ||
+        b.y >= r.y + r.height ||
+        b.y + b.height <= r.y,
+    ).toBe(true);
+  }
+});
+
+it("keeps widgets in a panned viewport instead of pulling them back beside a distant Room", () => {
+  const room = {
+    id: crypto.randomUUID(),
+    reference: "room",
+    bounds: { x: -217, y: -305, width: 434, height: 610 },
+    z: 1,
+  };
+  const before = Layout.parse({ ...newCanvas("Notes"), cards: [room] });
+  const area = viewport({ width: 1280, height: 802 });
+  const panned = { x: 3000, y: 0 };
+  const table = {
+    source: {
+      kind: "table" as const,
+      path: "stock/dataset.json",
+      datasetId: "stock",
+      tableId: "items",
+    },
+    reference: "t".repeat(43),
+  };
+  const pdf = {
+    source: { kind: "file" as const, path: "guide.pdf" },
+    reference: "p".repeat(43),
+  };
+  const afterTable = placeCards(before, [table], panned, area).layout;
+  const afterPdf = placeCards(afterTable, [pdf], panned, area).layout;
+  const placed = afterPdf.cards[2]!.bounds;
+  expect(placed.x).toBeGreaterThan(panned.x - area.width / 2);
+  expect(placed.x + placed.width).toBeLessThanOrEqual(panned.x + area.width / 2);
 });
 
 it("keeps placing files beyond the first screen without reusing coordinates", () => {

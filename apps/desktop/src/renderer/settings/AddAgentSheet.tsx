@@ -201,7 +201,6 @@ export function AddAgentSheet(props: {
   // Each tool's readiness, or null while dohc looks or when it could not.
   toolState: (tool: ProfileTool) => ToolTileState | null;
   detectionFailed: boolean;
-  // Looks for the tools again, such as after installing or signing in to one.
   onDetectAgain: () => void;
   hue: AgentHue;
   mcpConfig: (agentId: string) => string | null;
@@ -243,12 +242,7 @@ export function AddAgentSheet(props: {
   const choice = picked ?? start;
   const recheckable =
     !looking &&
-    (props.detectionFailed ||
-      tools.some((tool) =>
-        ["unchecked", "sign-in", "not-found", "update"].includes(
-          props.toolState(tool)?.status ?? "",
-        ),
-      ));
+    (props.detectionFailed || tools.some((tool) => props.toolState(tool)?.status !== "ready"));
   const [setup, setSetup] = useState(false);
   const onSetup = setup && choice !== null && HAS_SETUP.has(choice);
   const formRef = useRef<HTMLFormElement>(null);
@@ -570,7 +564,6 @@ export function AddAgentSheet(props: {
               type="button"
               size="compact"
               onClick={() => {
-                // Choose again from what the new look finds.
                 setInitial(null);
                 props.onDetectAgain();
               }}

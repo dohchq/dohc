@@ -154,17 +154,15 @@ function position(
   const left = cx - ((span - 1) * (width + 20)) / 2;
   const top =
     cy - Math.min(Math.max(0, (size.height - height) / 2), Math.floor((batch - 1) / span) * 24);
-  // Keep new widgets off the Room's body so its conversation stays readable.
   const room =
     source.kind === "room" ? undefined : cards.find((c) => c.reference === "room")?.bounds;
   const offsets = Array.from({ length: span }, (_, i) => left + i * (width + 20));
   if (span === 1) {
     const space = Math.max(0, (size.width - width) / 2);
     offsets.push(cx + space, cx - space);
-    if (room) offsets.push(room.x + room.width + 20);
   }
   const ordered = cards.map((c) => c.bounds).sort((a, b) => a.y - b.y);
-  const candidates = offsets.map((x) => {
+  const candidate = (x: number) => {
     let y = top;
     for (const b of ordered) {
       if (b.y >= y + height + 16) break;
@@ -178,15 +176,19 @@ function position(
       width,
       height: remaining >= 360 ? Math.min(height, remaining) : height,
     };
-  });
-  const clear = candidates.filter(
-    (b) =>
-      !room ||
-      b.x >= room.x + room.width + 16 ||
-      b.x + b.width + 16 <= room.x ||
-      b.y >= room.y + room.height + 16 ||
-      b.y + b.height + 16 <= room.y,
-  );
+  };
+  const clearOfRoom = (b: Bounds) =>
+    !room ||
+    b.x >= room.x + room.width + 16 ||
+    b.x + b.width + 16 <= room.x ||
+    b.y >= room.y + room.height + 16 ||
+    b.y + b.height + 16 <= room.y;
+  const candidates = offsets.map(candidate);
+  const clear = candidates.filter(clearOfRoom);
+  if (!clear.length && room) {
+    const beside = candidate(room.x + room.width + 20);
+    if (clearOfRoom(beside)) clear.push(beside);
+  }
   return (clear.length ? clear : candidates).reduce((best, b) => (b.y < best.y ? b : best));
 }
 

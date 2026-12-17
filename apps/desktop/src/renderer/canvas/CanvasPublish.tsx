@@ -382,7 +382,7 @@ export function CanvasPublish({
                       </button>
                       {failure?.action === "publish" &&
                         !review.error &&
-                        active?.phase !== "live" &&
+                        active?.phase === "starting" &&
                         draft && (
                           <button
                             className="cv-primary"

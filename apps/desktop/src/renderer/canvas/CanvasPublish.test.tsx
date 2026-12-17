@@ -446,14 +446,18 @@ it("refreshes pre-sync links on Back and hides Review again on syncedHome failur
 const rawFetchFailed =
   "Error invoking remote method 'desktop:publish-intake': TypeError: fetch failed";
 
-it("words a raw IPC failure on first publish and retries the same reviewed draft", async () => {
-  const digest = "a".repeat(64);
+it("words a raw IPC failure on first publish and retries the saved starting draft", async () => {
+  const digest = scoped.digest;
   let fails = true;
+  let saved = false;
   const { publishIntake } = setup(async (input) => {
-    if (input.action === "publish" && fails) throw new Error(rawFetchFailed);
+    if (input.action === "publish" && fails) {
+      saved = true;
+      throw new Error(rawFetchFailed);
+    }
     return {
       account,
-      items: [],
+      items: saved ? [{ ...scoped, phase: "starting" }] : [],
       ...(input.action === "review" ? { review: { ...form, digest } } : {}),
     };
   }, form.appRoot);
@@ -472,13 +476,34 @@ it("words a raw IPC failure on first publish and retries the same reviewed draft
   ]);
 });
 
-it("stops Try again for review when the draft changed after a failed publish", async () => {
-  let digest = "a".repeat(64);
-  const { publishIntake } = setup(async (input) => {
-    if (input.action === "publish") throw new Error("Network interrupted.");
+it("offers only Review again when first publish fails before saving a starting link", async () => {
+  setup(async (input) => {
+    if (input.action === "publish") throw new Error("Review this app again before publishing.");
     return {
       account,
       items: [],
+      ...(input.action === "review" ? { review: { ...form, digest: "a".repeat(64) } } : {}),
+    };
+  }, form.appRoot);
+  fireEvent.click(await screen.findByRole("button", { name: "Publish app" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Review this app again before publishing.",
+  );
+  expect(screen.getByRole("button", { name: "Review again" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+it("stops Try again for review when the draft changed after a failed publish", async () => {
+  let digest = scoped.digest;
+  let saved = false;
+  const { publishIntake } = setup(async (input) => {
+    if (input.action === "publish") {
+      saved = true;
+      throw new Error("Network interrupted.");
+    }
+    return {
+      account,
+      items: saved ? [{ ...scoped, phase: "starting" }] : [],
       ...(input.action === "review" ? { review: { ...form, digest } } : {}),
     };
   }, form.appRoot);

@@ -599,7 +599,6 @@ function BrokenAgentRow(props: { problem: AgentProblem; onOpenSettingsFile: () =
   );
 }
 
-// From the Room, the sheet goes back to it, saying whether an agent was added.
 type AddRequest = { add: true; onBackToRoom?: (added: boolean) => void };
 export type AgentsOpen = { agentId: string } | AddRequest;
 // Settings mounts the list again each time it comes back to Agents, with the
