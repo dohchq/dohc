@@ -12,11 +12,11 @@ import { withEngineDb } from "./helpers/engineDb";
 import { spawnSyncRelay } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  closeHomeFile,
   createTempWorkspace,
-  explorerRow,
+  openHomeFile,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
-  showExplorerFiles,
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
@@ -85,7 +85,6 @@ async function joinWorkspace(
     await chooseJoinFolder(desktop.page);
     await desktop.page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(desktop.page);
-    await showExplorerFiles(desktop.page);
     await waitForWorkspaceFile(desktop.page, workspaceId, "shared.md");
     return desktop;
   } catch (error) {
@@ -122,11 +121,11 @@ async function logSyncStatus(
 }
 
 async function openLiveDocument(page: Page) {
-  await explorerRow(page, "shared.md").click();
-  await expect(page.getByTestId("markdown-source-toggle")).toBeVisible();
-  await expect(page.getByTestId("markdown-open-state")).toHaveCount(0);
-  await expect(page.getByTestId("markdown-save-state")).toHaveAttribute("data-state", "saved");
-  await expect(page.getByTestId("markdown-editor")).toHaveAttribute("contenteditable", "true");
+  const document = await openHomeFile(page, "shared.md");
+  await expect(document.getByTestId("markdown-source-toggle")).toBeVisible();
+  await expect(document.getByTestId("markdown-open-state")).toHaveCount(0);
+  await expect(document.getByTestId("markdown-save-state")).toHaveAttribute("data-state", "saved");
+  await expect(document.getByTestId("markdown-editor")).toHaveAttribute("contenteditable", "true");
 }
 
 async function typeAtEnd(page: Page, text: string) {
@@ -221,8 +220,8 @@ test("@two-client two desktops resolve conflicting offline edits and keep the ch
     else left = receiver;
     await openWorkspaceFromFirstRun(receiver.page, receivingWorkspace);
     await waitForWorkspaceFile(receiver.page, workspaceId, "shared.md");
-    await explorerRow(receiver.page, "shared.md").click();
-    await expect(receiver.page.getByTestId("markdown-editor")).toContainText(incomingText.trim());
+    const reopened = await openHomeFile(receiver.page, "shared.md");
+    await expect(reopened.getByTestId("markdown-editor")).toContainText(incomingText.trim());
     expect(await readFile(join(receivingWorkspace.rootPath, "shared.md"), "utf8")).toBe(
       incomingText,
     );
@@ -316,7 +315,7 @@ test("@two-client two desktops that open a document offline each show the other'
         )
         .toBe(true);
     }
-    for (const desktop of [left, right]) await desktop.page.keyboard.press("ControlOrMeta+w");
+    for (const desktop of [left, right]) await closeHomeFile(desktop.page);
 
     const everyEdit = ["# Shared", ...typed];
     await expect
