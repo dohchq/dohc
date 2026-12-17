@@ -250,6 +250,7 @@ interface Entry {
   launch?: LocalAppLaunchSession;
   actions?: AppLaunchActions;
   live?: Live;
+  enablingLive?: { promise: Promise<void>; cancelled: boolean };
   baselinePending?: { all: boolean; paths: Set<string> };
   guest?: WebContents;
   lastPress?: number;
@@ -437,6 +438,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     entry.closed = true;
     clearTimeout(entry.live?.timer);
     entry.live = undefined;
+    if (entry.enablingLive) entry.enablingLive.cancelled = true;
+    entry.enablingLive = undefined;
     entry.baselinePending = undefined;
     if (!keepVisitorSession && entry.visitorSessionId) {
       const sessionId = entry.visitorSessionId;
@@ -902,71 +905,95 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         throw Error("Open this app before turning on live reload.");
       const live = entry.live;
       if (input.on && !live) {
-        if (!entry.guest || !(await liveReloadable(entry, operation.workspace)))
-          throw Error(LIVE_RELOAD_UNAVAILABLE);
-        operation.assertCurrent();
-        if (entry.closed || !entry.guest || entry.guest.isDestroyed())
-          throw Error("Open this app before turning on live reload.");
-        if (entry.live) return { kind: "liveReload", viewId: input.viewId, on: input.on };
-        if (dependencies.liveBaseline) {
-          const pendingChanges = { all: false, paths: new Set<string>() };
-          entry.baselinePending = pendingChanges;
-          let baseline: LiveBaseline;
-          try {
-            baseline = await dependencies.liveBaseline({
-              workspaceId: entry.workspaceId,
-              appRoot: entry.appRoot,
-              publicationId: entry.publicationId,
-            });
-          } finally {
-            if (entry.baselinePending === pendingChanges) entry.baselinePending = undefined;
-          }
+        const existing = entry.enablingLive;
+        if (existing) {
+          await existing.promise;
           operation.assertCurrent();
-          if (entry.closed || !entry.guest || entry.guest.isDestroyed())
+          if (entry.closed || !entry.guest || entry.guest.isDestroyed() || !entry.live)
             throw Error("Open this app before turning on live reload.");
-          if (entry.live) return { kind: "liveReload", viewId: input.viewId, on: input.on };
-          if (baseline.kind === "ready") {
-            entry.live = {
-              inputs: new Set(baseline.inputs),
-              remoteChangesBaseline: baseline.remoteChanges,
-              running: false,
-              again: false,
-            };
-            if (
-              pendingChanges.all ||
-              [...pendingChanges.paths].some(
-                (path) => entry.live!.inputs.has(path) || path.startsWith(`${entry.appRoot}/`),
-              )
-            ) {
-              schedule(entry);
+          return { kind: "liveReload", viewId: input.viewId, on: input.on };
+        }
+        const enabling = { cancelled: false, promise: Promise.resolve() };
+        enabling.promise = (async () => {
+          if (!entry.guest || !(await liveReloadable(entry, operation.workspace)))
+            throw Error(LIVE_RELOAD_UNAVAILABLE);
+          operation.assertCurrent();
+          if (enabling.cancelled || entry.closed || !entry.guest || entry.guest.isDestroyed())
+            throw Error("Open this app before turning on live reload.");
+          if (entry.live) return;
+          if (dependencies.liveBaseline) {
+            const pendingChanges = { all: false, paths: new Set<string>() };
+            entry.baselinePending = pendingChanges;
+            let baseline: LiveBaseline;
+            try {
+              baseline = await dependencies.liveBaseline({
+                workspaceId: entry.workspaceId,
+                appRoot: entry.appRoot,
+                publicationId: entry.publicationId,
+              });
+            } finally {
+              if (entry.baselinePending === pendingChanges) entry.baselinePending = undefined;
             }
-          } else if (baseline.kind === "needs-review") {
-            entry.live = {
-              inputs: new Set(baseline.inputs ?? []),
-              remoteDirty: Boolean(baseline.latch),
-              running: false,
-              again: false,
-            };
-            emit(entry, { kind: "live-needs-review", viewId: entry.viewId });
+            operation.assertCurrent();
+            if (enabling.cancelled || entry.closed || !entry.guest || entry.guest.isDestroyed())
+              throw Error("Open this app before turning on live reload.");
+            if (entry.live) return;
+            if (baseline.kind === "ready") {
+              entry.live = {
+                inputs: new Set(baseline.inputs),
+                remoteChangesBaseline: baseline.remoteChanges,
+                running: false,
+                again: false,
+              };
+              if (
+                pendingChanges.all ||
+                [...pendingChanges.paths].some(
+                  (path) => entry.live!.inputs.has(path) || path.startsWith(`${entry.appRoot}/`),
+                )
+              ) {
+                schedule(entry);
+              }
+            } else if (baseline.kind === "needs-review") {
+              entry.live = {
+                inputs: new Set(baseline.inputs ?? []),
+                remoteDirty: Boolean(baseline.latch),
+                running: false,
+                again: false,
+              };
+              emit(entry, { kind: "live-needs-review", viewId: entry.viewId });
+            } else {
+              entry.live = { inputs: new Set(), running: false, again: false };
+              void rebuild(entry, entry.live);
+            }
           } else {
             entry.live = { inputs: new Set(), running: false, again: false };
             void rebuild(entry, entry.live);
           }
-        } else {
-          entry.live = { inputs: new Set(), running: false, again: false };
-          void rebuild(entry, entry.live);
+        })();
+        entry.enablingLive = enabling;
+        try {
+          await enabling.promise;
+        } finally {
+          if (entry.enablingLive === enabling) entry.enablingLive = undefined;
         }
-      } else if (!input.on && live) {
-        entry.live = undefined;
-        clearTimeout(live.timer);
-        // The tab goes back to the approved app, or closes, so no unreviewed source runs once the switch is off.
-        if (live.revision !== undefined)
-          await relaunch(entry, live, false).catch(async (error: unknown) => {
-            await close(entry);
-            throw Error("dohc could not open the approved app again. Open it again.", {
-              cause: error,
+      } else if (!input.on) {
+        if (entry.enablingLive) {
+          entry.enablingLive.cancelled = true;
+          entry.enablingLive = undefined;
+          entry.baselinePending = undefined;
+        }
+        if (live) {
+          entry.live = undefined;
+          clearTimeout(live.timer);
+          // The tab goes back to the approved app, or closes, so no unreviewed source runs once the switch is off.
+          if (live.revision !== undefined)
+            await relaunch(entry, live, false).catch(async (error: unknown) => {
+              await close(entry);
+              throw Error("dohc could not open the approved app again. Open it again.", {
+                cause: error,
+              });
             });
-          });
+        }
       }
       return { kind: "liveReload", viewId: input.viewId, on: input.on };
     }

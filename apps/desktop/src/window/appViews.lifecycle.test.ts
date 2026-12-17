@@ -1335,19 +1335,22 @@ it("establishes liveBaseline before liveReload returns so an immediate local edi
   const remoteChanges = 7;
   let sourceRevision = "approved-rev";
   let resolveBaseline!: (value: LiveBaseline) => void;
+  let baselineCalls = 0;
   let baselineResolved = false;
   let resolveBuild!: () => void;
   const seenBaselines: Array<number | undefined> = [];
 
   const f = fixture({
     liveReloadAllowed: () => true,
-    liveBaseline: () =>
-      new Promise<LiveBaseline>((resolve) => {
+    liveBaseline: () => {
+      baselineCalls += 1;
+      return new Promise<LiveBaseline>((resolve) => {
         resolveBaseline = (value) => {
           baselineResolved = true;
           resolve(value);
         };
-      }),
+      });
+    },
     liveLaunch: async (input) => {
       if (!input.build) {
         return {
@@ -1428,10 +1431,17 @@ it("establishes liveBaseline before liveReload returns so an immediate local edi
   expect(sent().filter((event) => event.kind === "live-needs-review")).toEqual([]);
   expect(sent().at(-1)).toEqual({ kind: "live-reloaded", viewId: "delayed" });
 
-  // 3. A save arriving while liveBaseline is still compiling schedules a follow-up rebuild once the clean baseline finishes.
+  // 3. Overlapping enable requests coalesce onto one baseline capture, and a save arriving mid-capture schedules a follow-up rebuild.
   await f.invoke({ action: "liveReload", workspaceId: "w", viewId: "delayed", on: false });
   const loadsBeforeMidSave = guest.loadURL.mock.calls.length;
-  const turnOnWithMidSave = f.invoke({
+  const baselineCallsBeforeOverlap = baselineCalls;
+  const turnOnWithMidSaveA = f.invoke({
+    action: "liveReload",
+    workspaceId: "w",
+    viewId: "delayed",
+    on: true,
+  });
+  const turnOnWithMidSaveB = f.invoke({
     action: "liveReload",
     workspaceId: "w",
     viewId: "delayed",
@@ -1439,10 +1449,11 @@ it("establishes liveBaseline before liveReload returns so an immediate local edi
   });
   await Promise.resolve();
   await Promise.resolve();
+  expect(baselineCalls).toBe(baselineCallsBeforeOverlap + 1);
   sourceRevision = "local-v3";
   f.manager.filesChanged("w", ["shared/extra.ts"]);
   resolveBaseline({ kind: "ready", remoteChanges, inputs: ["app/main.tsx", "shared/extra.ts"] });
-  await turnOnWithMidSave;
+  await Promise.all([turnOnWithMidSaveA, turnOnWithMidSaveB]);
   await vi.advanceTimersByTimeAsync(300);
   expect(seenBaselines).toEqual([7, 7]);
   resolveBuild();
