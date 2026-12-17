@@ -100,6 +100,16 @@ test("@canvas-cutover-home Settings returns to the selected row when a section c
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const dialog = page.getByRole("dialog");
     await openWorkspaceFromFirstRun(page, workspace);
+    await button("Settings").click();
+    for (const name of ["Files", "History"]) {
+      const row = button(name);
+      await row.click();
+      await expect(page.getByRole("dialog", { name, exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveAccessibleName("Settings", { timeout: 3000 });
+      await expect(row).toBeFocused();
+    }
+    await page.keyboard.press("Escape");
     await createCanvas(page);
     await button("Workspace menu").click();
     await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
