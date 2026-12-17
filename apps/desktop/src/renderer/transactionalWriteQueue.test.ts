@@ -62,7 +62,16 @@ type Answer = Deferred<{ result: AppBackendJson }>;
 type Rules = Partial<
   Pick<
     WriteQueueHost,
-    "primaryKeyFieldId" | "revision" | "revisionSha256" | "fields" | "operations"
+    | "primaryKeyFieldId"
+    | "revision"
+    | "revisionSha256"
+    | "fields"
+    | "operations"
+    | "offline"
+    | "allowOfflineQueue"
+    | "signedOut"
+    | "offlineHost"
+    | "persistOfflineWrites"
   >
 >;
 function host(overrides: Rules = {}) {
@@ -789,5 +798,162 @@ describe("what quitting would lose", () => {
     expect(queue.atRisk()).toEqual([]);
     expect(state(page, 1, name)).toBeUndefined();
     expect(rules.calls).toHaveLength(1);
+  });
+});
+
+describe("owner offline write queue", () => {
+  it("queues consecutive offline edits, chains expectedVersion on reconnect, and persists across restarts", async () => {
+    const saved: unknown[][] = [];
+    const rules = host({
+      offline: true,
+      allowOfflineQueue: true,
+      offlineHost: "relay.test",
+      persistOfflineWrites: (entries) => {
+        saved.push(entries.map((entry) => ({ key: entry.key, values: entry.values })));
+      },
+    });
+    const { queue, page } = open(rules);
+    queue.hydrateOfflineWrites([]);
+
+    queue.enqueue(edit(row(1, 7), name, "Alicia"));
+    queue.enqueue(edit(row(1, 7), amount, 42));
+    expect(rules.calls).toHaveLength(0);
+    expect(queue.offlineQueuedCount()).toBe(2);
+    expect(page.statuses.get("1", "name")).toEqual({
+      state: "waiting",
+      value: "Alicia",
+      reason: "Waiting to sync when relay.test is reachable",
+    });
+    expect(page.statuses.get("1", "amount")).toEqual({
+      state: "waiting",
+      value: 42,
+      reason: "Waiting to sync when relay.test is reachable",
+    });
+    expect(saved.at(-1)).toHaveLength(2);
+
+    // Reconnect: sends in strict FIFO order and chains version 7 -> 8 -> 9.
+    page.sync({ ...rules, offline: false });
+    expect(rules.calls).toHaveLength(1);
+    expect(rules.calls[0]!.request.input).toEqual({
+      id: 1,
+      expectedVersion: 7,
+      values: { name: "Alicia" },
+    });
+    rules.calls[0]!.answer.resolve({ result: { id: 1, version: 8 } });
+    await vi.waitFor(() => expect(rules.calls).toHaveLength(2));
+    expect(rules.calls[1]!.request.input).toEqual({
+      id: 1,
+      expectedVersion: 8,
+      values: { amount: 42 },
+    });
+    rules.calls[1]!.answer.resolve({ result: { id: 1, version: 9 } });
+    await vi.waitFor(() => expect(queue.size).toBe(0));
+    expect(saved.at(-1)).toEqual([]);
+  });
+
+  it("refuses offline edits cleanly on server version conflict without overwriting another person's newer version", async () => {
+    const rules = host({ offline: true, allowOfflineQueue: true, offlineHost: "relay.test" });
+    const { queue, page } = open(rules);
+    queue.enqueue(edit(row(1, 7), name, "Alicia"));
+    queue.enqueue(edit(row(1, 7), amount, 42));
+
+    page.sync({ ...rules, offline: false });
+    rules.calls[0]!.answer.reject(refusal("Version conflict."));
+    await vi.waitFor(() => expect(rules.calls).toHaveLength(2));
+    // Second edit still sends expectedVersion 7 (never advances without a confirmed step).
+    expect(rules.calls[1]!.request.input).toEqual({
+      id: 1,
+      expectedVersion: 7,
+      values: { amount: 42 },
+    });
+    rules.calls[1]!.answer.reject(refusal("Version conflict."));
+    await vi.waitFor(() => expect(queue.size).toBe(0));
+    expect(page.statuses.get("1", "name")).toMatchObject({
+      state: "refused",
+      value: "Alicia",
+      stored: true,
+    });
+    expect(page.statuses.get("1", "amount")).toMatchObject({
+      state: "refused",
+      value: 42,
+      stored: true,
+    });
+  });
+
+  it("holds a mid-request never-sent offline refusal without spinning and replays after reconnect", async () => {
+    const rules = host({ offline: false, allowOfflineQueue: true, offlineHost: "relay.test" });
+    const { queue, page } = open(rules);
+    queue.enqueue(edit(row(1, 2), name, "Alicia"));
+    const words =
+      "dohc did not save this change. This Collection is read-only until relay.test is reachable.";
+    rules.calls[0]!.answer.reject(
+      Object.assign(new Error(words), {
+        code: "operation_refused",
+        refusal: { code: "offline", message: words },
+      }),
+    );
+    await vi.waitFor(() => expect(queue.offlineQueuedCount()).toBe(1));
+    expect(rules.calls).toHaveLength(1);
+    expect(rules.describe).toHaveBeenCalledOnce();
+
+    // Flip offline -> online triggers replay once.
+    page.sync({ ...rules, offline: true });
+    expect(rules.calls).toHaveLength(1);
+    page.sync({ ...rules, offline: false });
+    expect(rules.calls).toHaveLength(2);
+    rules.calls[1]!.answer.resolve({ result: { id: 1, version: 3 } });
+    await vi.waitFor(() => expect(queue.size).toBe(0));
+  });
+
+  it("moves hydrated writes to held attention instead of replaying when hostEpochMismatch is true", () => {
+    const saved: unknown[][] = [];
+    const rules = host({
+      offline: false,
+      allowOfflineQueue: true,
+      persistOfflineWrites: (entries) => {
+        saved.push([...entries]);
+      },
+    });
+    const { queue, page } = open(rules);
+    queue.hydrateOfflineWrites(
+      [
+        {
+          key: "55555555-5555-4555-8555-555555555555",
+          kind: "edit",
+          record: { id: 1, key: "1" },
+          name: "Alice",
+          operationId: "edit",
+          values: { name: { value: "Alicia", under: name } },
+          baseVersion: 2,
+          label: "Saved the edit",
+          undo: false,
+        },
+      ],
+      { hostEpochMismatch: true },
+    );
+    expect(rules.calls).toHaveLength(0);
+    expect(queue.size).toBe(0);
+    expect(page.statuses.get("1", "name")).toMatchObject({
+      state: "refused",
+      value: "Alicia",
+      reason:
+        "The Collection's server copy was reset while you were offline. Check the records before saving again.",
+    });
+    expect(saved.at(-1)).toEqual([]);
+  });
+
+  it("discards an unsent offline write before reconnect and holds writes through sign-out", () => {
+    const rules = host({ offline: true, allowOfflineQueue: true, offlineHost: "relay.test" });
+    const { queue, page } = open(rules);
+    const id = queue.enqueue(edit(row(1, 2), name, "Alicia"));
+    page.sync({ ...rules, offline: true, signedOut: true });
+    expect(queue.size).toBe(1);
+    expect(page.statuses.get("1", "name")).toMatchObject({
+      state: "waiting",
+      reason: "Waiting for you to sign in to sync",
+    });
+    queue.discardQueued(id);
+    expect(queue.size).toBe(0);
+    expect(page.statuses.get("1", "name")).toBeUndefined();
   });
 });

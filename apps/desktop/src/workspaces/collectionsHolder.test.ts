@@ -266,7 +266,7 @@ describe("keeping the Collections on this computer", () => {
     expect(refused.refusal).toEqual({ kind: "joined" });
     expect(refused.code).toBe("collections-joined");
     expect(refused.message).toBe(
-      "Another computer keeps this workspace's Collections. Open this workspace there to use them.",
+      "Turn sync back on in Settings › Sync to use this workspace's Collections, or open this workspace on the computer that keeps them.",
     );
     expect(kept.confirm).not.toHaveBeenCalled();
     expect(await exists(recordPath()), "nothing kept").toBe(false);
@@ -314,5 +314,14 @@ describe("keeping the Collections of an earlier installation of dohc on this com
       detail:
         "Laptop keeps these Collections. If Laptop was this computer before dohc was set up again, keep them here. If Laptop is another computer that still uses them, cancel, or its changes can be lost.",
     });
+  });
+
+  it("refuses before asking to confirm when this computer does not have the recorded store copy", async () => {
+    await named(laptop, storeId);
+    const kept = steps({ storeIdHere: async () => null });
+    await expect(keepCollectionsHere(root, workspaceId, here, kept)).rejects.toThrow(
+      "This computer does not have Laptop's copy of the Collections.",
+    );
+    expect(kept.confirm).not.toHaveBeenCalled();
   });
 });

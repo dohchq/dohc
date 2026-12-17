@@ -99,7 +99,7 @@ function collectionsRefusalMessage(refusal: CollectionsRefusal): string {
         sameName: refusal.sameName,
       });
     case "joined":
-      return "Another computer keeps this workspace's Collections. Open this workspace there to use them.";
+      return "Turn sync back on in Settings › Sync to use this workspace's Collections, or open this workspace on the computer that keeps them.";
     case "unreadable":
       return refusal.words;
     case "missing":
@@ -464,6 +464,10 @@ export async function keepCollectionsHere(
   if (elsewhere !== null) {
     if (elsewhere.storeId === null && (await collectionsStorePresent(rootPath)))
       throw refuseElsewhere(elsewhere);
+    if (elsewhere.storeId !== null && (await steps.storeIdHere()) !== elsewhere.storeId)
+      throw new Error(
+        `This computer does not have ${elsewhere.computer.label}'s copy of the Collections.`,
+      );
     question = { kind: "earlier-installation", computer: elsewhere.computer };
   } else {
     const madeBy = await steps.madeBy();

@@ -5,6 +5,11 @@ import {
   DesktopDatasetResult,
 } from "@dohc/cli/dataset";
 import { WorkspaceIdPayload } from "./bridgeContract";
+import {
+  MAX_OFFLINE_WRITES_PER_TABLE,
+  OfflineCollectionWritesReadResult,
+  PersistedOfflineWriteSchema,
+} from "./offlineCollectionWritesContract";
 import type { OperationTable } from "./operationTable";
 
 export const datasetOperations = {
@@ -31,5 +36,30 @@ export const datasetOperations = {
     guard: "active-workspace",
     scope: "workspace",
     inactiveMessage: "Open this workspace to keep its Collections on this computer.",
+  },
+  readOfflineCollectionWrites: {
+    capabilityId: "dataset.offline.writes.read",
+    channel: "desktop:read-offline-collection-writes",
+    reads: true,
+    payload: WorkspaceIdPayload.extend({
+      datasetId: z.string().uuid(),
+      tableId: z.string().min(1).max(200),
+    }).strict(),
+    result: OfflineCollectionWritesReadResult,
+    guard: "active-workspace",
+    scope: "workspace",
+    inactiveMessage: "Open this workspace to read queued Collection changes.",
+  },
+  saveOfflineCollectionWrites: {
+    capabilityId: "dataset.offline.writes.save",
+    channel: "desktop:save-offline-collection-writes",
+    payload: WorkspaceIdPayload.extend({
+      datasetId: z.string().uuid(),
+      tableId: z.string().min(1).max(200),
+      writes: z.array(PersistedOfflineWriteSchema).max(MAX_OFFLINE_WRITES_PER_TABLE),
+    }).strict(),
+    guard: "active-workspace",
+    scope: "workspace",
+    inactiveMessage: "Open this workspace to save queued Collection changes.",
   },
 } as const satisfies OperationTable;

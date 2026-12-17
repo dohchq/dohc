@@ -1,6 +1,10 @@
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { WidgetViews } from "./canvas/WidgetSettings";
 import type { CurrentWorkTarget } from "../ipc/bridgeContract";
+import type {
+  OfflineCollectionWritesRead,
+  PersistedOfflineWrite,
+} from "../ipc/offlineCollectionWritesContract";
 import {
   Fragment,
   memo,
@@ -199,6 +203,10 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   /** Shared named views for this table. */
   views?: TransactionalViewControls;
   copy?: DatasetCopyStatus;
+  /** Durably queued offline changes loaded from the owner's copy folder. */
+  offlineWrites?: OfflineCollectionWritesRead;
+  /** Saves unsent offline changes to the owner's copy folder. */
+  onSaveOfflineWrites?(writes: readonly PersistedOfflineWrite[]): Promise<void> | void;
   /** Who approved the rules the Collection runs, beside the copy's status. */
   rulesStatus?: ReactNode;
   /** What the Owner can do about those rules, above the records. */
@@ -454,6 +462,7 @@ function UnshownChanges({
   items,
   onRetry,
   onDiscard,
+  onDiscardQueued,
   onClear,
   onClearRecord,
   onDismissDeletion,
@@ -461,6 +470,7 @@ function UnshownChanges({
   items: readonly WriteAttention[];
   onRetry(id: number): void;
   onDiscard(id: number): void;
+  onDiscardQueued(id: number): void;
   onClear(recordKey: string, fieldId: string): void;
   onClearRecord(id: number): void;
   onDismissDeletion(id: number): void;
@@ -488,7 +498,16 @@ function UnshownChanges({
             </SecondaryButton>
           </div>
         ) : item.kind === "waiting" ? (
-          <span key={`waiting:${item.write.id}`}>{waitingWords(item.write, item.reason)}</span>
+          item.discardable ? (
+            <div key={`waiting:${item.write.id}`} className="flex flex-wrap items-center gap-2">
+              <span>{waitingWords(item.write, item.reason)}</span>
+              <SecondaryButton size="row" onClick={() => onDiscardQueued(item.write.id)}>
+                Discard
+              </SecondaryButton>
+            </div>
+          ) : (
+            <span key={`waiting:${item.write.id}`}>{waitingWords(item.write, item.reason)}</span>
+          )
         ) : item.kind === "deletion" ? (
           <div key={`deletion:${item.id}`} className="flex flex-wrap items-center gap-2">
             <span>
@@ -637,9 +656,22 @@ export function clearRememberedFieldLookupsForTests(): void {
 function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const { workspaceId, dataset, tableId, invoke, onError, confirmDelete, onCustomAction } = props;
   const offline = props.copy?.offline ?? false;
+  const savedPages =
+    props.copy !== undefined && "coverage" in props.copy && props.copy.coverage === "saved-pages";
+  const allowOfflineQueue =
+    props.owner === true && props.copy !== undefined && !props.copy.updateFailed && !savedPages;
+  const canQueueOffline = offline && allowOfflineQueue && !props.copy?.signedOut;
+  const readOnlyOffline = offline && !canQueueOffline;
   const table = dataset.tables.find((table) => table.tableId === tableId);
   const operations = dataset.operations.filter(
-    (operation) => operation.tableId === tableId && (!offline || operation.readOnly),
+    (operation) =>
+      operation.tableId === tableId &&
+      (!offline ||
+        operation.readOnly ||
+        (canQueueOffline &&
+          (operation.kind === "create" ||
+            operation.kind === "edit" ||
+            operation.kind === "delete"))),
   );
   const read = tableRead(operations, tableId);
   const create = operations.find((operation) => operation.kind === "create" && !operation.readOnly);
@@ -655,7 +687,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     ) ?? [];
   const canInput = (field: TransactionalField) =>
     supportsInput(field) ||
-    (field.type === "attachment" && !!props.uploadFile) ||
+    (!offline && field.type === "attachment" && !!props.uploadFile) ||
     (field.type === "relation" && !!field.relation && !!props.resolveRelation);
   const canCreate = create && createFields.every(canInput);
   const scope: CollectionResourceScope = {
@@ -942,6 +974,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       primaryKeyFieldId: table?.primaryKeyFieldId,
       operations,
       offline,
+      allowOfflineQueue,
+      signedOut: props.copy?.signedOut ?? false,
+      offlineHost: props.copy?.host,
+      persistOfflineWrites: props.onSaveOfflineWrites,
       invoke,
       onError,
       onSettled: props.onSettled,
@@ -955,6 +991,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // A page that closes leaves the queue to go on without it: it sends what is unsent, and what it could not
   // confirm is on its cells when a page of the table opens again.
   useLayoutEffect(() => view.open(), [view]);
+  useEffect(() => {
+    if (!props.offlineWrites) return;
+    queue.hydrateOfflineWrites(props.offlineWrites.writes, {
+      hostEpochMismatch: props.offlineWrites.hostEpochMismatch,
+    });
+  }, [queue, props.offlineWrites]);
   const contractKey = JSON.stringify([
     dataset.revision,
     dataset.revisionSha256,
@@ -1665,6 +1707,20 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const values: Record<string, Typed> = Object.fromEntries(
       form.map(({ field, value }) => [field.fieldId, { value, under: field }]),
     );
+    if (canQueueOffline) {
+      queue.enqueue(
+        {
+          kind: "create",
+          record: null,
+          operationId: formOperation.operationId,
+          values,
+          label: "Created a record",
+        },
+        view,
+      );
+      closeEditor();
+      return;
+    }
     // The panel waits from before the change is queued, since the queue can answer as it takes the change.
     awaitingRef.current = queue.nextWrite;
     setAwaiting(queue.nextWrite);
@@ -2708,9 +2764,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       {fieldError(entry)}
     </div>
   );
-  const canCreateForm = operations.some(isFormCreate);
-  const savedPages =
-    props.copy && "coverage" in props.copy && props.copy.coverage === "saved-pages";
+  const canCreateForm = !offline && operations.some(isFormCreate);
   // The page's own controls wait for a read or a new record open in the panel. A menu row says why.
   const paused = disabled || editor !== null;
   const why = (needsRecords = false) =>
@@ -2896,7 +2950,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         nameText={nameText}
         nameLabel={nameField?.name}
         nameField={nameField?.fieldId}
-        canRename={nameField !== undefined && !offline && editableIds.includes(nameField.fieldId)}
+        canRename={
+          nameField !== undefined && !readOnlyOffline && editableIds.includes(nameField.fieldId)
+        }
         onNameChange={
           nameField &&
           ((value) => {
@@ -2939,7 +2995,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 fieldMarks={tableMarks}
                 onCellChange={changeCell}
                 onDraftAbandoned={keepDraft}
-                editingDisabled={offline}
+                editingDisabled={readOnlyOffline}
                 canEditCell={canEditCell}
                 cellStatuses={view.statuses}
                 acknowledgedWriteId={view.acknowledged}
@@ -2968,13 +3024,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           ) : undefined
         }
         footer={
-          offline
-            ? props.copy?.updateFailed
-              ? "Copy on this device, read-only"
-              : "Offline copy, read-only"
-            : editableIds.length === 0 && recordActions.length === 0
-              ? "No edit action is available for this record."
-              : undefined
+          canQueueOffline
+            ? `Offline — changes sync when ${props.copy?.host ?? "your server"} is reachable`
+            : offline
+              ? props.copy?.updateFailed
+                ? "Copy on this device, read-only"
+                : "Offline copy, read-only"
+              : editableIds.length === 0 && recordActions.length === 0
+                ? "No edit action is available for this record."
+                : undefined
         }
       />
     );
@@ -3168,15 +3226,22 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             ) : null}
             {props.copy ? (
               <span role="status" className="truncate text-[12px] text-muted">
-                {savedPages
-                  ? "Offline, saved pages only. Saved"
-                  : props.copy.signedOut
-                    ? "Offline copy, read-only until you connect your server. Saved"
-                    : props.copy.updateFailed
-                      ? "Copy on this device, read-only until dohc can update it. Saved"
-                      : props.copy.offline
-                        ? `Offline copy, read-only${props.copy.host ? ` until ${props.copy.host} is reachable` : ""}. Saved`
-                        : `${props.copy.host ? `From ${props.copy.host}, saved` : "Saved"} on this device`}{" "}
+                {(() => {
+                  const queued = queue.offlineQueuedCount();
+                  return savedPages
+                    ? "Offline, saved pages only. Saved"
+                    : props.copy.signedOut
+                      ? "Offline copy, read-only until you connect your server. Saved"
+                      : props.copy.updateFailed
+                        ? "Copy on this device, read-only until dohc can update it. Saved"
+                        : canQueueOffline
+                          ? queued > 0
+                            ? `Offline — ${queued} ${queued === 1 ? "change" : "changes"} queued${props.copy.host ? ` for ${props.copy.host}` : ""}. Saved`
+                            : `Offline — changes sync when ${props.copy.host ?? "your server"} is reachable. Saved`
+                          : props.copy.offline
+                            ? `Offline copy, read-only${props.copy.host ? ` until ${props.copy.host} is reachable` : ""}. Saved`
+                            : `${props.copy.host ? `From ${props.copy.host}, saved` : "Saved"} on this device`;
+                })()}{" "}
                 {new Date(props.copy.savedAtMs).toLocaleString()}
               </span>
             ) : null}
@@ -3231,7 +3296,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               },
             ]
           : []),
-        ...(onCustomAction
+        ...(onCustomAction && !offline
           ? operations
               .filter((operation) => operation.kind === "action")
               .map((operation) => ({
@@ -3385,6 +3450,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               items={unshown}
               onRetry={(id) => queue.retry(id)}
               onDiscard={(id) => queue.discard(id)}
+              onDiscardQueued={(id) => queue.discardQueued(id)}
               onClear={(recordKey, fieldId) => queue.dismiss(recordKey, fieldId)}
               onClearRecord={(id) => queue.dismissRecord(id)}
               onDismissDeletion={(id) => queue.dismissDeletion(id)}
@@ -3511,7 +3577,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               onSortChange={sortTable}
               onAddField={props.onReviewSchema}
               onAddRecord={canCreate ? startRecord : undefined}
-              onPasteRows={create ? props.onPasteRows : undefined}
+              onPasteRows={create && !offline ? props.onPasteRows : undefined}
               actionsDisabled={writeDisabled || editor !== null}
               rowOffset={rowOffset}
               canSortField={names.canSortField}
@@ -3519,7 +3585,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               recordName={nameRecord}
               onCellChange={changeCell}
               onDraftAbandoned={keepDraft}
-              editingDisabled={offline}
+              editingDisabled={readOnlyOffline}
               canEditCell={canEditCell}
               cellStatuses={view.statuses}
               changeMarks={transactionalChangeMarks}

@@ -458,6 +458,22 @@ it.each(["delete", "status", "closing"])(
           (error) => ({ error }),
         );
       await started;
+      await copy.saveOfflineWrites(
+        "items",
+        [
+          {
+            key: "66666666-6666-4666-8666-666666666666",
+            kind: "edit",
+            record: { id: 1, key: "1" },
+            operationId: id(5),
+            values: {},
+            baseVersion: 1,
+            label: "Saved the edit",
+            undo: false,
+          },
+        ],
+        signal,
+      );
       host.archiveDataset(actor, scope);
       const preview = host.deletePreview(actor, scope),
         deletion = {
@@ -491,6 +507,7 @@ it.each(["delete", "status", "closing"])(
           (name) =>
             name.startsWith("read-") ||
             name === "archived.json" ||
+            name === "offline-writes.json" ||
             /^[a-f0-9-]{36}\.sqlite$/.test(name),
         ),
       ).toHaveLength(0);

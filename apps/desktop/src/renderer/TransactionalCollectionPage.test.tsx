@@ -1807,4 +1807,71 @@ describe("what a change that did not save leaves for the person", () => {
       expect.anything(),
     );
   });
+
+  it("lets owners edit, create, and delete offline, keeps custom actions disabled, and syncs on reconnect", async () => {
+    const saved = vi.fn();
+    const invoke = vi.fn(async (req: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+      if (req.operationId === read) return { result: twoRecords() };
+      if (req.operationId === edit) return { result: { id: 1, version: 3 } };
+      if (req.operationId === create) return { result: { id: 3, version: 1 } };
+      return { result: { id: 2, version: 2 } };
+    });
+    const onCustomAction = vi.fn();
+    const { props, rerender } = setup({
+      owner: true,
+      invoke,
+      onCustomAction,
+      confirmDelete: async () => true,
+      copy: { offline: true, savedAtMs: 1_700_000_000_000, host: "sync.example.test" },
+      offlineWrites: { writes: [], hostEpochMismatch: false },
+      onSaveOfflineWrites: saved,
+    });
+    await screen.findByText("Alice");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Offline — changes sync when sync.example.test is reachable",
+    );
+
+    // Owner can edit a cell offline; nothing is sent yet.
+    type("Name", "Alicia");
+    expect(sent(invoke, edit)).toHaveLength(0);
+    expect(mark("Name")).toBe("waiting");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Offline — 1 change queued for sync.example.test",
+    );
+    expect(saved).toHaveBeenCalled();
+
+    // Reconnect automatically drains the queued edit.
+    rerender(
+      <TransactionalCollectionPage
+        {...props}
+        copy={{ offline: false, savedAtMs: 1_700_000_001_000, host: "sync.example.test" }}
+      />,
+    );
+    await waitFor(() => expect(sent(invoke, edit)).toHaveLength(1));
+    expect(sent(invoke, edit)[0]!.input).toEqual({
+      id: 1,
+      expectedVersion: 2,
+      values: { [name]: "Alicia" },
+    });
+  });
+
+  it("keeps signed-out and update-failed owner copies strictly read-only", async () => {
+    setup({
+      owner: true,
+      copy: {
+        offline: true,
+        signedOut: true,
+        savedAtMs: 1_700_000_000_000,
+        host: "sync.example.test",
+      },
+    });
+    await screen.findByText("Alice");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Offline copy, read-only until you connect your server",
+    );
+    expect(screen.queryByRole("button", { name: "New record" })).toBeNull();
+    fireEvent.click(cell("Name"));
+    press("Enter");
+    expect(editor()).toBeNull();
+  });
 });

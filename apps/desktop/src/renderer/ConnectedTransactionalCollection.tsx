@@ -63,6 +63,7 @@ import {
 } from "./collections/collectionChangeFlow";
 import type { MigrationDataPreviewProps } from "./CollectionMigrationDataPreview";
 import { DatasetTransferDialog } from "./DatasetTransferDialog";
+import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import { pastedRecords, type CsvTable } from "./datasetCsv";
 import { CollectionHistoryPanel } from "./CollectionHistoryPanel";
 import { useCollectionHistoryUndo } from "./useCollectionHistoryUndo";
@@ -517,6 +518,32 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     void rereadApproval();
   }, [dataset, rereadApproval]);
   const approvalRead = approval.value;
+  const offlineWrites = useWorkspaceQuery(useWorkspaceSession(), {
+    key: `${datasetId}\0${tableId}\0${owner && copy !== undefined ? "owner" : "none"}`,
+    load: async (): Promise<OfflineCollectionWritesRead | null> => {
+      if (!owner || !datasetId || copy === undefined) return null;
+      const read = bridge().readOfflineCollectionWrites;
+      if (!read) return null;
+      return read({ workspaceId, datasetId, tableId }).catch(() => null);
+    },
+  });
+  const saveOfflineWrites = useMemo(
+    () =>
+      owner && datasetId && copy !== undefined
+        ? (
+            writes: Parameters<
+              NonNullable<TransactionalCollectionPageProps["onSaveOfflineWrites"]>
+            >[0],
+          ) =>
+            bridge().saveOfflineCollectionWrites?.({
+              workspaceId,
+              datasetId,
+              tableId,
+              writes: [...writes],
+            })
+        : undefined,
+    [owner, datasetId, copy !== undefined, workspaceId, tableId],
+  );
   useEffect(() => {
     if (approvalRead && !approvalRead.needsOwnerConfirmation) onSettled?.(approvalIdentity);
   }, [approvalRead, approvalIdentity, onSettled]);
@@ -1050,6 +1077,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           views={views ?? undefined}
           onOpenSource={() => onOpenFile(datasetPath)}
           copy={copy}
+          offlineWrites={offlineWrites.value ?? undefined}
+          onSaveOfflineWrites={saveOfflineWrites}
           rulesStatus={
             shownApproval?.approvedBy?.role === "admin" ? (
               <CollectionApprovedBy approvedBy={shownApproval.approvedBy} />

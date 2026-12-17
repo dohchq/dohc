@@ -11795,6 +11795,44 @@ function registerIpcHandlers(): AgentDoors {
       },
     );
   });
+  const ownerCopyForOfflineWrites = async (
+    workspace: RegistryEntry,
+    datasetId: string,
+    signal: AbortSignal,
+    allowSignedOut: boolean,
+  ) => {
+    const remote = collectionsServer(workspace);
+    if (!remote) return null;
+    await warmCredentialCache();
+    if (cachedCredentials) {
+      const session = await remoteForWorkspace(workspace, { allowPaused: true }).catch(() => null);
+      if (!session?.credentials.relayUrl) return null;
+      const origin = new URL(session.credentials.relayUrl).origin;
+      const opened = await openOwnerCopy(workspace, session, origin, datasetId, signal);
+      return opened?.copy ?? null;
+    }
+    if (!allowSignedOut) return null;
+    const ownerKey = datasetCopyOwnerKey({
+      serverUrl: remote.serverUrl,
+      userId: remote.ownerUserId,
+    });
+    const origin = await ownerDatasetCopies.signedOutOrigin(ownerKey);
+    if (origin === null) return null;
+    return withCopyWorkspace(workspace, signal, (copyWorkspace, lifetime) =>
+      ownerDatasetCopies.get({
+        ...copyWorkspace,
+        datasetId,
+        origin,
+        ownerKey,
+        lifetime,
+        signal,
+        assertOwner: () => {
+          if (cachedCredentials) throw new Error("Your server session changed. Try again.");
+        },
+        runtime: datasetCopyRuntime(),
+      }),
+    ).catch(() => null);
+  };
   registerOperations(operationBoundary, datasetOperations, {
     dataset: (request, { event }) => datasetHandler(event.sender, request),
     keepCollectionsHere: async (_input, { event, operation }) => {
@@ -11820,6 +11858,28 @@ function registerIpcHandlers(): AgentDoors {
       operation.assertCurrent();
       if (kept) notifyRenderer({ workspaceId: workspace.workspaceId });
       return { kept };
+    },
+    readOfflineCollectionWrites: async ({ datasetId, tableId }, { operation }) => {
+      const copy = await ownerCopyForOfflineWrites(
+        operation.workspace,
+        datasetId,
+        operation.signal,
+        true,
+      );
+      operation.assertCurrent();
+      if (!copy) return { writes: [], hostEpochMismatch: false };
+      return copy.readOfflineWrites(tableId, operation.signal);
+    },
+    saveOfflineCollectionWrites: async ({ datasetId, tableId, writes }, { operation }) => {
+      const copy = await ownerCopyForOfflineWrites(
+        operation.workspace,
+        datasetId,
+        operation.signal,
+        writes.length === 0,
+      );
+      operation.assertCurrent();
+      if (!copy) return;
+      await copy.saveOfflineWrites(tableId, writes, operation.signal);
     },
   });
   const cliDataset = createDatasetHandler<

@@ -3,6 +3,7 @@ import type { DatasetOperation } from "@dohc/security-contract/dataset";
 import type { TableCellStatus, TableCellStatuses } from "@dohc/collection-views/table";
 import type { CollectionRecord, CollectionValue } from "@dohc/workspace-contracts";
 import { isCollectionRulesReplaced } from "../ipc/errorWords";
+import type { PersistedOfflineWrite } from "../ipc/offlineCollectionWritesContract";
 import {
   closeCollectionChangeShellsForTests,
   collectionChangeShell,
@@ -64,9 +65,17 @@ export interface WriteQueueRules {
   fields: readonly TransactionalField[];
   /** The field a read finds one record by, when the table has one. */
   primaryKeyFieldId?: string;
-  /** The operations that may run now. An offline copy has none that change records. */
+  /** The operations that may run now. An offline copy has none that change records unless offline queueing is enabled. */
   operations: readonly DatasetOperation[];
   offline: boolean;
+  /** True when the owner's synced Collection may hold unsent writes while offline and replay them on reconnect. */
+  allowOfflineQueue?: boolean;
+  /** True when the owner's copy is currently signed out (keeps already-queued writes waiting instead of dropping them). */
+  signedOut?: boolean;
+  /** Host name shown in offline waiting copy. */
+  offlineHost?: string;
+  /** Durably saves unsent offline writes to the owner's copy folder. */
+  persistOfflineWrites?(writes: readonly PersistedOfflineWrite[]): Promise<void> | void;
   invoke(request: TransactionalInvoke, signal: AbortSignal): Promise<{ result: AppBackendJson }>;
 }
 
@@ -94,7 +103,7 @@ export interface WriteQueueHost
 /** A change that needs the person, for the page to list when no cell shows it. */
 export type WriteAttention =
   | { kind: "unconfirmed"; write: QueuedWrite }
-  | { kind: "waiting"; write: QueuedWrite; reason: string }
+  | { kind: "waiting"; write: QueuedWrite; reason: string; discardable?: true }
   | {
       kind: "held";
       recordKey: string;
@@ -151,6 +160,12 @@ const REFUSED = "The Collection refused this change.";
 const NOT_SAVED = "dohc has not saved this change yet.";
 let queuesMade = 0;
 const WAITING_BEHIND = "Waiting for an earlier change to this record";
+const WAITING_OFFLINE = "Waiting to sync when back online";
+const waitingOffline = (host?: string) =>
+  host ? `Waiting to sync when ${host} is reachable` : WAITING_OFFLINE;
+const WAITING_SIGN_IN = "Waiting for you to sign in to sync";
+const HOST_EPOCH_RESET =
+  "The Collection's server copy was reset while you were offline. Check the records before saving again.";
 /** What an offline copy says of a change it did not send. dohc keeps no change to send later. */
 const OFFLINE =
   "dohc did not save this change. This Collection is read-only until it is back online.";
@@ -366,6 +381,13 @@ export class WriteQueue {
   private readonly listeners = new Set<() => void>();
   private readonly retiredListeners = new Set<(id: number) => void>();
   private changes = 0;
+  private offlineHeld = false;
+  private persistenceReady = false;
+  private readonly retiredKeys = new Set<string>();
+  private readonly persistedKeys = new Set<string>();
+  private lastPersistedJson: string | null = null;
+  private persistPending = 0;
+  private persistSeq = 0;
 
   constructor(private readonly scope: string) {}
 
@@ -448,7 +470,14 @@ export class WriteQueue {
           return;
         this.rules = host;
         this.rulesFrom = page;
-        if (was && was.offline !== host.offline) {
+        if (was && was.offline && !host.offline) this.offlineHeld = false;
+        if (
+          was &&
+          (was.offline !== host.offline ||
+            was.allowOfflineQueue !== host.allowOfflineQueue ||
+            was.signedOut !== host.signedOut ||
+            was.offlineHost !== host.offlineHost)
+        ) {
           this.changed();
           this.pump();
         }
@@ -512,6 +541,7 @@ export class WriteQueue {
           }
         }
         if (page.unread !== null && page.unread <= token) page.unread = null;
+        if (this.offlineHeld && !this.rules?.offline) this.offlineHeld = false;
         this.changed();
         this.pump();
       },
@@ -623,13 +653,106 @@ export class WriteQueue {
     this.changed();
     this.pump();
   }
+  /** Gives up an unsent change queued while offline, before it ever reaches the host. */
+  discardQueued(id: number): void {
+    const write = this.find(id);
+    if (!write || write.state !== "queued" || write.request) return;
+    const at = this.writes.indexOf(write);
+    if (at >= 0) this.writes.splice(at, 1);
+    this.retiredKeys.add(write.key);
+    this.retire(write.id);
+    this.reports()?.onSettled?.(this.identity(write));
+    this.changed();
+  }
+  /** Restores durably saved offline writes from the owner's copy folder without duplicating active or finished ones. */
+  hydrateOfflineWrites(
+    entries: readonly PersistedOfflineWrite[],
+    options?: { hostEpochMismatch?: boolean },
+  ): void {
+    this.persistenceReady = true;
+    const seen = new Set(this.writes.map((write) => write.key));
+    const fresh = entries.filter(
+      (entry) => !seen.has(entry.key) && !this.retiredKeys.has(entry.key),
+    );
+    if (options?.hostEpochMismatch) {
+      if (fresh.length > 0) {
+        this.outcome();
+        for (const entry of fresh) {
+          this.retiredKeys.add(entry.key);
+          const temp: QueuedWrite = {
+            id: this.nextId++,
+            kind: entry.kind,
+            record: entry.record,
+            name: entry.name,
+            operationId: entry.operationId,
+            values: entry.values,
+            baseVersion: entry.baseVersion,
+            key: entry.key,
+            label: entry.label,
+            undo: entry.undo,
+            state: "queued",
+          };
+          this.drop(temp, HOST_EPOCH_RESET, true, true);
+        }
+        this.retain();
+      }
+      this.lastPersistedJson = null;
+      this.changed();
+      return;
+    }
+    if (fresh.length > 0) {
+      const restored: QueuedWrite[] = fresh.map((entry) => {
+        this.persistedKeys.add(entry.key);
+        return {
+          id: this.nextId++,
+          kind: entry.kind,
+          record: entry.record,
+          name: entry.name,
+          operationId: entry.operationId,
+          values: entry.values,
+          baseVersion: entry.baseVersion,
+          key: entry.key,
+          label: entry.label,
+          undo: entry.undo,
+          state: "queued",
+        };
+      });
+      const firstUnsent = this.writes.findIndex(
+        (write) => write.state === "queued" && !write.request,
+      );
+      if (firstUnsent < 0) this.writes.push(...restored);
+      else this.writes.splice(firstUnsent, 0, ...restored);
+      if (this.writes.length === restored.length) {
+        this.lastPersistedJson = JSON.stringify(this.serializeOfflineWrites());
+      }
+      this.retain();
+      this.changed();
+      this.pump();
+      return;
+    }
+    this.syncPersistence();
+  }
+  /** The number of unsent changes currently waiting to sync when back online. */
+  offlineQueuedCount(): number {
+    if (!this.isHeldOffline()) return 0;
+    return this.writes.filter((write) => write.state === "queued" && !write.request).length;
+  }
   /** The changes that need the person: those dohc could not confirm, those that wait, the values and new records it did not save, and the deletions that did not happen. */
   attention(): WriteAttention[] {
     const waiting: WriteAttention[] = [];
+    const heldOffline = this.isHeldOffline();
     for (const write of this.writes) {
       const reason = this.waits.get(write.id);
       if (write.state === "unconfirmed") waiting.push({ kind: "unconfirmed", write });
-      else if (reason !== undefined) waiting.push({ kind: "waiting", write, reason });
+      else if (reason !== undefined)
+        waiting.push({
+          kind: "waiting",
+          write,
+          reason,
+          ...(heldOffline && write.state === "queued" && !write.request
+            ? { discardable: true as const }
+            : {}),
+        });
     }
     for (const [recordKey, fields] of this.held)
       for (const [fieldId, held] of fields)
@@ -663,15 +786,27 @@ export class WriteQueue {
     return [
       ...this.writes.flatMap((write) => {
         if (write.kind === "delete") return [];
+        if (
+          write.state === "queued" &&
+          !write.request &&
+          rules?.allowOfflineQueue &&
+          rules.persistOfflineWrites &&
+          this.persistedKeys.has(write.key) &&
+          this.persistPending === 0
+        )
+          return [];
         const what = write.record
           ? `${Object.values(write.values)
               .map((typed) => typed.under.name)
               .join(", ")} of ${recordOf(write)}`
           : "New record";
         const waits = this.waits.get(write.id);
-        return write.state === "unconfirmed"
-          ? [risk(write.id, what, NOT_CONFIRMED)]
-          : [risk(write.id, what, waits ?? NOT_SAVED, sends && !waits, false)];
+        if (write.state === "unconfirmed") return [risk(write.id, what, NOT_CONFIRMED)];
+        if (write.state === "queued" && !write.request && rules?.allowOfflineQueue) {
+          const saving = this.persistPending > 0;
+          return [risk(write.id, what, waits ?? NOT_SAVED, saving, !saving)];
+        }
+        return [risk(write.id, what, waits ?? NOT_SAVED, sends && !waits, false)];
       }),
       ...[...this.held.values()].flatMap((cells) =>
         [...cells.values()].map((held) =>
@@ -683,9 +818,64 @@ export class WriteQueue {
   }
   private letGo(id: number): void {
     this.discard(id);
+    this.discardQueued(id);
     for (const [recordKey, fields] of this.held)
       for (const [fieldId, held] of fields) if (held.id === id) take(this.held, recordKey, fieldId);
     this.dismissRecord(id);
+  }
+  private isHeldOffline(): boolean {
+    return Boolean(
+      this.rules && (this.rules.offline || this.offlineHeld) && this.rules.allowOfflineQueue,
+    );
+  }
+  private serializeOfflineWrites(): PersistedOfflineWrite[] {
+    return this.writes
+      .filter((write) => write.state === "queued" && !write.request)
+      .map((write) => ({
+        key: write.key,
+        kind: write.kind,
+        record: write.record,
+        ...(write.name !== undefined ? { name: write.name } : {}),
+        operationId: write.operationId,
+        values: write.values,
+        baseVersion: write.baseVersion,
+        label: write.label,
+        undo: write.undo,
+      }));
+  }
+  private syncPersistence(): void {
+    const rules = this.rules;
+    if (!rules?.allowOfflineQueue || !rules.persistOfflineWrites || !this.persistenceReady) return;
+    const entries = this.serializeOfflineWrites();
+    if (rules.signedOut && entries.length > 0) return;
+    const json = JSON.stringify(entries);
+    if (json === this.lastPersistedJson) return;
+    this.lastPersistedJson = json;
+    const seq = ++this.persistSeq;
+    const keys = entries.map((entry) => entry.key);
+    this.persistPending++;
+    let saving: Promise<void>;
+    try {
+      saving = Promise.resolve(rules.persistOfflineWrites(entries));
+    } catch (error) {
+      saving = Promise.reject(error);
+    }
+    saving
+      .then(
+        () => {
+          if (this.persistSeq === seq) {
+            this.persistedKeys.clear();
+            for (const key of keys) this.persistedKeys.add(key);
+          }
+        },
+        () => {
+          if (this.persistSeq === seq) this.lastPersistedJson = null;
+        },
+      )
+      .finally(() => {
+        this.persistPending--;
+        for (const listener of [...anyChange]) listener();
+      });
   }
 
   /**
@@ -819,7 +1009,10 @@ export class WriteQueue {
   private pump(): void {
     const rules = this.rules;
     // Until main has admitted this workspace's session, it refuses the workspace's changes, so they wait unsent.
-    if (rules?.offline) return this.refuseUnsent(OFFLINE);
+    if (rules?.offline || this.offlineHeld) {
+      if (rules?.allowOfflineQueue) return;
+      return this.refuseUnsent(OFFLINE);
+    }
     if (!rules || this.flight || !collectionChangesAdmitted(rules.workspaceId)) return;
     let waitsForRead = false,
       stuck = false;
@@ -1069,6 +1262,7 @@ export class WriteQueue {
     const rules = this.rules!;
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
+    this.retiredKeys.add(write.key);
     this.outcome();
     if (write.record) {
       const version = receiptVersion(write, receipt);
@@ -1122,12 +1316,21 @@ export class WriteQueue {
       cause.code === "operation_refused";
     const offline = refused && isOfflineRefusal(cause);
     if (offline && !write.doubted) {
-      // This computer refused the change, as the Collection's server is out of reach: nothing ran, and the changes after it would meet the same.
-      this.outcome();
-      const reason = cause instanceof Error && cause.message ? cause.message : OFFLINE;
-      this.drop(write, reason, true);
-      this.refuseUnsent(reason, false);
-      reports?.onError(open ? reason : `${rules.tableName}: ${reason}`, cause, null);
+      if (rules.allowOfflineQueue) {
+        // The connection never opened, so the server ran nothing. Keep this write and later ones queued until reconnect.
+        write.request = undefined;
+        write.sent = undefined;
+        write.state = "queued";
+        this.offlineHeld = true;
+        for (const page of this.pages) page.host?.describe();
+      } else {
+        // This computer refused the change, as the Collection's server is out of reach: nothing ran, and the changes after it would meet the same.
+        this.outcome();
+        const reason = cause instanceof Error && cause.message ? cause.message : OFFLINE;
+        this.drop(write, reason, true);
+        this.refuseUnsent(reason, false);
+        reports?.onError(open ? reason : `${rules.tableName}: ${reason}`, cause, null);
+      }
     } else if (refused && !offline) {
       this.outcome();
       this.drop(
@@ -1161,9 +1364,18 @@ export class WriteQueue {
     } else {
       write.state = "unconfirmed";
       write.doubted = true;
-      // A try of this change before the refused one may have run, so it keeps its Try again; the changes after it are refused.
-      if (offline)
-        this.refuseUnsent(cause instanceof Error && cause.message ? cause.message : OFFLINE, false);
+      // A try of this change before the refused one may have run, so it keeps its Try again; the changes after it wait or are refused.
+      if (offline) {
+        if (rules.allowOfflineQueue) {
+          this.offlineHeld = true;
+          for (const page of this.pages) page.host?.describe();
+        } else {
+          this.refuseUnsent(
+            cause instanceof Error && cause.message ? cause.message : OFFLINE,
+            false,
+          );
+        }
+      }
       if (reports) this.ownRows.add(write);
       for (const page of this.pages) page.host?.unconfirmed(write);
       const words = open
@@ -1231,6 +1443,7 @@ export class WriteQueue {
   private drop(write: QueuedWrite, reason: string, refused = false, ranNothing = refused): void {
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
+    this.retiredKeys.add(write.key);
     this.retire(write.id);
     // Its Try again in Notices has nothing left to send.
     this.reports()?.onSettled?.(this.identity(write));
@@ -1331,6 +1544,10 @@ export class WriteQueue {
     // Later changes to a cell show over earlier ones. A record's first change dohc could not confirm holds the rest.
     const blocked = new Set<string>(),
       waits = new Map<number, string>();
+    const heldOffline = this.isHeldOffline();
+    const offlineReason = this.rules?.signedOut
+      ? WAITING_SIGN_IN
+      : waitingOffline(this.rules?.offlineHost);
     for (const write of this.writes) {
       const record = write.record?.key;
       const behind = record !== undefined && blocked.has(record);
@@ -1342,7 +1559,9 @@ export class WriteQueue {
             ? WAITING_BEHIND
             : record !== undefined && this.unknown.get(record)?.stuck
               ? WAITING_READ
-              : undefined;
+              : heldOffline && write.state === "queued" && !write.request
+                ? offlineReason
+                : undefined;
       if (typeof reason === "string") waits.set(write.id, reason);
       if (record === undefined) continue;
       for (const [field, typed] of Object.entries(write.values)) {
@@ -1386,6 +1605,7 @@ export class WriteQueue {
       reports?.onSettled?.(this.recordRow(key));
     }
     this.remind();
+    this.syncPersistence();
     for (const listener of [...this.listeners]) listener();
     // A queue with no page open and nothing left to keep goes.
     if (
