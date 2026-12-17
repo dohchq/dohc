@@ -219,6 +219,10 @@ interface Live {
   running: boolean;
   again: boolean;
 }
+export type LiveBaseline =
+  | { kind: "ready"; remoteChanges: number; inputs: readonly string[] }
+  | { kind: "needs-review"; latch?: boolean; inputs?: readonly string[] }
+  | { kind: "build" };
 export type LiveLaunch =
   | {
       kind: "launched";
@@ -385,6 +389,12 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   ): Promise<LocalAppLaunchSession>;
   /** Whether the owner can turn on live reload in this workspace. */
   liveReloadAllowed?(workspace: Workspace): boolean | Promise<boolean>;
+  /** Establishes the initial approved baseline before live reload reports active on synced workspaces. */
+  liveBaseline?(input: {
+    workspaceId: string;
+    appRoot: string;
+    publicationId: string;
+  }): Promise<LiveBaseline>;
   /** Releases isolated in-memory visitor preview state for a closed or exited preview session. */
   releaseVisitorPreview?(workspaceId: string, sessionId: string): void;
   /** Launches the approved app again, or with `build`, a build of its current source within what its approval allows. */
@@ -896,8 +906,39 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         if (entry.closed || !entry.guest || entry.guest.isDestroyed())
           throw Error("Open this app before turning on live reload.");
         if (entry.live) return { kind: "liveReload", viewId: input.viewId, on: input.on };
-        entry.live = { inputs: new Set(), running: false, again: false };
-        void rebuild(entry, entry.live);
+        if (dependencies.liveBaseline) {
+          const baseline = await dependencies.liveBaseline({
+            workspaceId: entry.workspaceId,
+            appRoot: entry.appRoot,
+            publicationId: entry.publicationId,
+          });
+          operation.assertCurrent();
+          if (entry.closed || !entry.guest || entry.guest.isDestroyed())
+            throw Error("Open this app before turning on live reload.");
+          if (entry.live) return { kind: "liveReload", viewId: input.viewId, on: input.on };
+          if (baseline.kind === "ready") {
+            entry.live = {
+              inputs: new Set(baseline.inputs),
+              remoteChangesBaseline: baseline.remoteChanges,
+              running: false,
+              again: false,
+            };
+          } else if (baseline.kind === "needs-review") {
+            entry.live = {
+              inputs: new Set(baseline.inputs ?? []),
+              remoteDirty: Boolean(baseline.latch),
+              running: false,
+              again: false,
+            };
+            emit(entry, { kind: "live-needs-review", viewId: entry.viewId });
+          } else {
+            entry.live = { inputs: new Set(), running: false, again: false };
+            void rebuild(entry, entry.live);
+          }
+        } else {
+          entry.live = { inputs: new Set(), running: false, again: false };
+          void rebuild(entry, entry.live);
+        }
       } else if (!input.on && live) {
         entry.live = undefined;
         clearTimeout(live.timer);

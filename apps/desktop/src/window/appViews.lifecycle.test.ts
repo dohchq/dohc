@@ -25,6 +25,7 @@ import {
   appFilePath,
   appViewPartition,
   registerAppViews,
+  type LiveBaseline,
   type LiveLaunch,
 } from "./appViews";
 import { installWebviewGate, registerWebviewKind } from "./webviewGate";
@@ -52,7 +53,12 @@ function fakeDebugger() {
 function fixture(
   extra: Pick<
     Parameters<typeof registerAppViews>[0],
-    "askAgent" | "appFile" | "liveLaunch" | "liveReloadAllowed" | "releaseVisitorPreview"
+    | "askAgent"
+    | "appFile"
+    | "liveBaseline"
+    | "liveLaunch"
+    | "liveReloadAllowed"
+    | "releaseVisitorPreview"
   > = {},
   limit?: number,
 ) {
@@ -1321,4 +1327,123 @@ it("keeps a Canvas widget's visitor preview session across visitor switches and 
       allowInternet: false,
     }),
   ).toEqual([{ address: "127.0.0.1", family: 4 }]);
+});
+
+it("establishes liveBaseline before liveReload returns so an immediate local edit after turning on rebuilds cleanly", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  cleanups.push(async () => void vi.useRealTimers());
+  const remoteChanges = 7;
+  let sourceRevision = "approved-rev";
+  let resolveBaseline!: (value: LiveBaseline) => void;
+  let baselineResolved = false;
+  let resolveBuild!: () => void;
+  const seenBaselines: Array<number | undefined> = [];
+
+  const f = fixture({
+    liveReloadAllowed: () => true,
+    liveBaseline: () =>
+      new Promise<LiveBaseline>((resolve) => {
+        resolveBaseline = (value) => {
+          baselineResolved = true;
+          resolve(value);
+        };
+      }),
+    liveLaunch: async (input) => {
+      if (!input.build) {
+        return {
+          kind: "launched",
+          launch: (await f.launch(undefined, "approved", {})) as never,
+        };
+      }
+      seenBaselines.push(input.baselineRemoteChanges);
+      input.onSelected(["app/main.tsx"]);
+      // Simulate delayed capture on the follow-up edit.
+      await new Promise<void>((resolve) => {
+        resolveBuild = resolve;
+      });
+      const verdict = checkLiveReloadSourceProvenance({
+        syncedOrPaused: true,
+        matchesApproved: sourceRevision === "approved-rev",
+        baselineRemoteChanges: input.baselineRemoteChanges,
+        beforeCaptureRemoteChanges: remoteChanges,
+        afterCaptureRemoteChanges: remoteChanges,
+      });
+      if (verdict !== "allow") return { kind: "needs-review", latch: true };
+      return {
+        kind: "launched",
+        launch: (await f.launch(undefined, "approved", {})) as never,
+        sourceRevision,
+        remoteChanges,
+      };
+    },
+  });
+
+  const opened = (await f.open("delayed", true)) as { url: string };
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
+    loadURL: vi.fn(async () => {}),
+    navigationHistory: { clear: vi.fn() },
+    debugger: fakeDebugger(),
+  });
+  app.emit("web-contents-created", {}, guest);
+  const sent = () =>
+    f.owner.send.mock.calls
+      .filter(([channel]) => channel === CHANNELS.appViewEvent)
+      .map(([, event]) => event as { kind: string; viewId: string });
+
+  // 1. Turning on Live Reload must not resolve until liveBaseline finishes establishing the baseline.
+  let turnOnFinished = false;
+  const turnOn = f
+    .invoke({ action: "liveReload", workspaceId: "w", viewId: "delayed", on: true })
+    .then(() => {
+      turnOnFinished = true;
+    });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(turnOnFinished).toBe(false);
+  expect(baselineResolved).toBe(false);
+
+  resolveBaseline({ kind: "ready", remoteChanges, inputs: ["app/main.tsx"] });
+  await turnOn;
+  expect(turnOnFinished).toBe(true);
+  // No redundant initial liveLaunch ran because the approved source already matched.
+  expect(seenBaselines).toEqual([]);
+
+  // 2. An immediate local edit right after liveReload resolves sees baselineRemoteChanges === 7 and rebuilds cleanly.
+  sourceRevision = "local-v2";
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenBaselines).toEqual([7]);
+  resolveBuild();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(guest.loadURL).toHaveBeenCalledTimes(1);
+  expect(sent().filter((event) => event.kind === "live-needs-review")).toEqual([]);
+  expect(sent().at(-1)).toEqual({ kind: "live-reloaded", viewId: "delayed" });
+
+  // 3. If liveBaseline finds an unreviewed diff on a synced home, it emits live-needs-review immediately and latches.
+  await f.invoke({ action: "liveReload", workspaceId: "w", viewId: "delayed", on: false });
+  const beforeLatchCount = seenBaselines.length;
+  const turnOnDirty = f.invoke({
+    action: "liveReload",
+    workspaceId: "w",
+    viewId: "delayed",
+    on: true,
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  resolveBaseline({ kind: "needs-review", latch: true, inputs: ["app/main.tsx"] });
+  await turnOnDirty;
+  expect(sent().at(-1)).toEqual({ kind: "live-needs-review", viewId: "delayed" });
+  f.manager.filesChanged("w", ["app/main.tsx"]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(seenBaselines).toHaveLength(beforeLatchCount);
+  expect(sent().at(-1)).toEqual({ kind: "live-needs-review", viewId: "delayed" });
 });
