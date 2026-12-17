@@ -107,9 +107,13 @@ test("@canvas-cutover-home Settings returns to the selected row when a section c
       const row = button(name);
       await row.click();
       await expect(dialog).toHaveAccessibleName(name);
-      if (name === "Agents")
+      if (name === "Agents") {
+        await page.getByTestId("agent-add").click();
+        await expect(page.getByTestId("agent-add-sheet")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveAccessibleName("Agents");
         await dialog.getByRole("button", { name: "Close", exact: true }).click();
-      else if (name === "Published apps") await page.keyboard.press("Escape");
+      } else if (name === "Published apps") await page.keyboard.press("Escape");
       else if (name === "Earlier chats") await page.mouse.click(8, 80);
       else await button("Back to Settings").click();
       await expect(dialog).toHaveAccessibleName("Settings", { timeout: 3000 });
@@ -123,11 +127,6 @@ test("@canvas-cutover-home Settings returns to the selected row when a section c
     await (await app.browserWindow(manager)).evaluate((window) => window.close());
     await closed;
     await expect(dialog).toHaveAccessibleName("Settings");
-    await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0);
-
-    await button("Set up an agent").click();
-    await expect(dialog).toHaveAccessibleName("Agents");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
   } finally {
