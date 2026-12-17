@@ -434,7 +434,6 @@ import {
   ShareHandoffStatus,
   crashReportOperations,
   collectionCopiesLeftOperations,
-  workspaceTrustOperations,
   oldWindowOperations,
   reportingOperations,
   usageRecordOperations,
@@ -1046,13 +1045,7 @@ import {
   type CrashEvent,
 } from "./crashReports/crashReport";
 import { confirmCrashReportSend } from "./crashReports/crashReportConsent";
-import {
-  confirmWorkspaceTrust,
-  createWorkspaceTrust,
-  folderIdentity,
-} from "./workspaces/workspaceTrust";
 import { createForgottenShareViews } from "./workspaces/forgottenShareViews";
-import { workspaceTrustHandlers } from "./ipc/workspaceTrustIpc";
 import { createCrashReportPreview } from "./crashReports/crashReportPreview";
 import { createCrashReportStore, crashReportEndpoint } from "./crashReports/crashReportStore";
 import { REPORTING_BUILD, resolveReporting } from "./telemetry/reportingConfig";
@@ -1156,35 +1149,11 @@ const crashReports = createCrashReportStore({
   codeFrame: createCodeFrames(codeRoots, process.platform),
   onChanged: () => windowEmit.crashReportChanged(),
 });
-// Whether this computer runs each workspace's app commands. Main's own
-// record, in this computer's dohc profile: nothing in a workspace sets it.
-const workspaceTrust = createWorkspaceTrust({
-  file: join(stateDir(), "workspace-trust.json"),
-  onChange: (workspaceId, trusted) => agentTrustChanged(workspaceId, trusted),
-});
 // Share views the person forgot here, so their folders open as those shares
 // again. Main's own record, in this computer's dohc profile.
 const forgottenShareViews = createForgottenShareViews({
   file: join(stateDir(), "forgotten-share-views.json"),
 });
-
-// Every trust change, from the dialog, Settings, Forget, or New workspace:
-// the held notice and the ask on a send come once per change, and requests
-// Restricted Mode held start once trusted, without another message.
-function agentTrustChanged(workspaceId: string, trusted: boolean): void {
-  chatDispatchService.trustChanged(workspaceId);
-  chatDispatchNotices.clear(workspaceId, "restricted");
-  if (!trusted) return;
-  chatWakes.resume();
-  void chatDispatchService
-    .scanWorkspace(workspaceId)
-    .catch(logUnlessClosedCopy("[desktop] chat dispatch scan after trust:"));
-}
-
-// The windows showing a workspace follow its trust at once.
-function notifyWorkspaceTrustChanged(workspaceId: string, trusted: boolean): void {
-  windowEmit.workspaceTrustChanged({ workspaceId, trusted });
-}
 
 // A preview left by a dohc that ended while its dialog was open goes now.
 const crashReportPreview = createCrashReportPreview({
@@ -3239,7 +3208,6 @@ const forgetWorkspace = createWorkspaceForget({
   currentBinding: (workspaceId) => workspaceAuthorities.currentBinding(workspaceId),
   findWorkspace,
   removePhysicalWorkspace,
-  trust: workspaceTrust,
   forgottenShareViews,
   clearNotices: (workspaceId) => chatDispatchNotices.clearWorkspace(workspaceId),
   notifyRenderer,
@@ -4683,14 +4651,13 @@ async function chatWakeThreadVisibilityIn(
 }
 
 // The candidate's agent as settings have it now. Dispatch admits it while
-// replies aren't paused here and the workspace is trusted.
+// replies aren't paused here.
 function chatWakeAgent(
-  workspace: AttachedEngineWorkspace,
+  _workspace: AttachedEngineWorkspace,
   agentId: string,
 ): Promise<ChatWakeAgent | null> {
   return currentChatWakeAgent({
     agentId,
-    trusted: () => workspaceTrust.isTrusted(workspace),
     agents: async () => listAgents((await readCachedUserSettingsFile(stateDir())).settings),
     repliesPaused: () => chatDispatchService.isPaused(),
   });
@@ -5089,14 +5056,10 @@ const canvasBuildCheck = createCanvasBuildCheck({
     const capture = activity.engineCaptureFor(workspaceId, rootPath);
     return capture ? (await capture.listVersions()).activeVersionId : null;
   },
-  assertTrusted: (workspace) => workspaceTrust.assertTrusted(workspace),
 });
 const chatDispatchService = createChatDispatchService({
   roomWorkspace: findWorkspace,
   canvasBuildCheck,
-  // An agent runs in the workspace folder, where its CLI may follow the
-  // folder's own settings, so it starts only where app commands may run.
-  assertMayStartAgent: (workspace) => workspaceTrust.assertTrusted(workspace),
   onDispatchNotice: (workspace, notice) => {
     withWorkspaceAttachment(workspace, () =>
       chatDispatchNotices.report(workspace.workspaceId, notice),
@@ -10726,7 +10689,6 @@ function registerIpcHandlers(): AgentDoors {
     thisComputer,
     createWorkspaceFolder: createWorkspaceFolderWithFreshness,
     forgetWorkspace,
-    trustNewWorkspace: (workspace, fresh) => workspaceTrust.trust(workspace, fresh),
     showItemInFolder: (path) => shell.showItemInFolder(path),
     forgetAccessSaved: async (workspaceId) => {
       const view = findWorkspace(workspaceId)?.shareView;
@@ -13174,29 +13136,6 @@ function registerIpcHandlers(): AgentDoors {
     },
   });
 
-  registerOperations(
-    operationBoundary,
-    workspaceTrustOperations,
-    workspaceTrustHandlers<IpcMainInvokeEvent, DesktopRendererWorkspaceOperation>({
-      trust: workspaceTrust,
-      identify: folderIdentity,
-      isSharedView: (workspaceId) => !!sharedViewOf(workspaceId),
-      confirm: (event, workspace) => {
-        const window = BrowserWindow.fromWebContents(event.sender);
-        return confirmWorkspaceTrust(
-          {
-            showMessageBox: (options) => showMessageBox(options, window),
-          },
-          workspace,
-        );
-      },
-      stopAgents: (workspaceId) => chatDispatchService.stopForRestrictedMode(workspaceId),
-      onAsk: (workspaceId) => chatDispatchService.trustAsked(workspaceId),
-      wasAsked: (workspaceId) => chatDispatchService.trustWasAsked(workspaceId),
-      notifyChanged: notifyWorkspaceTrustChanged,
-    }),
-  );
-
   registerOpenWorkspaceIpcHandler<
     WebContents,
     IpcMainInvokeEvent,
@@ -13310,8 +13249,6 @@ function registerIpcHandlers(): AgentDoors {
     ensureGroupFolder: async (workspace, folderPath) => {
       await createFolder(workspace.rootPath, folderPath);
     },
-    agentWaitsForTrust: (workspaceId, messageId) =>
-      chatDispatchService.waitsForTrust(workspaceId, messageId),
     rememberRunModel: runModels.remember,
     liveThreadIdForWorkspace: (workspaceId) =>
       withWorkspaceAttachment({ workspaceId }, (lease) => {

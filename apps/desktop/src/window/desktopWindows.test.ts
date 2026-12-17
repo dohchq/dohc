@@ -409,7 +409,6 @@ describe("desktop native menus", () => {
       createWorkspaceFolder,
       registerPhysicalWorkspace: registry.register,
       thisComputer: () => ({ installId: "install-here", label: "This Mac" }),
-      trustNewWorkspace: async () => undefined,
       forgetWorkspace: async () => undefined,
       showItemInFolder: () => undefined,
       forgetAccessSaved: async () => undefined,

@@ -19,7 +19,6 @@ import {
 } from "@dohc/workspace-contracts/chat-identity-values";
 import {
   AGENT_TOOLS,
-  AGENTS_RESTRICTED_MESSAGE,
   launchProfile,
   supportsAgentProfile,
   type AgentToolsResult,
@@ -50,7 +49,6 @@ import type { AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { relativeTime } from "../relativeTime";
-import { RestrictedAgentsBand } from "../RestrictedMode";
 import type { ErrorDetailField } from "../shell/copyDetails";
 import { EmptyState, IconButton, RetryRow, SecondaryButton } from "../ui/controls";
 import { AgentGlyph } from "../ui/KindGlyph";
@@ -115,11 +113,9 @@ export function ProblemText(props: { text: string }) {
 export function runnerEngineNote(
   sharedView: boolean,
   sessionRecorderOn: boolean | undefined,
-  restricted = false,
 ): string | null {
   // A received share and a joined workspace both have no recorder here.
   if (sharedView) return "Send test works only in a workspace you own.";
-  if (restricted) return AGENTS_RESTRICTED_MESSAGE;
   return sessionRecorderOn === false
     ? "The workspace engine starts when dohc starts. Restart dohc to check an agent."
     : null;
@@ -127,18 +123,12 @@ export function runnerEngineNote(
 
 const PAUSED_CHECK_REASON = "Agents are paused. Resume them, then try again.";
 
-// Why a check from a closed panel can't start: main's trust and pause, read
-// now. Main still refuses what else holds it back.
-async function closedPanelBlock(workspaceId: string): Promise<string | null> {
-  const [trust, pause] = await Promise.all([
-    bridge()
-      .readWorkspaceTrust({ workspaceId })
-      .catch(() => null),
-    bridge()
-      .readChatDispatchPaused({})
-      .catch(() => null),
-  ]);
-  if (trust?.trusted === false) return AGENTS_RESTRICTED_MESSAGE;
+// Why a check from a closed panel can't start: main's pause, read now. Main
+// still refuses what else holds it back.
+async function closedPanelBlock(): Promise<string | null> {
+  const pause = await bridge()
+    .readChatDispatchPaused({})
+    .catch(() => null);
   return pause?.paused ? PAUSED_CHECK_REASON : null;
 }
 
@@ -640,8 +630,6 @@ export function AgentList(props: {
   // A failed move says `failure` when given, with why.
   onOrder: (order: readonly string[], failure?: string) => Promise<boolean>;
   onOpenSettingsFile: () => void;
-  // Workspace trust: false holds every agent back. null is still reading and holds nothing back.
-  trust?: { trusted: boolean | null; asking: boolean; onTrust: () => void };
   // A report with an identity replaces the row of that identity in Notices.
   onError?: (
     message: string,
@@ -789,8 +777,6 @@ export function AgentList(props: {
   const choosing =
     rows.filter((row) => row.kind === "agent" && row.agent.launch !== undefined).length > 1;
   const fileOrder = rows.map(rowId);
-  const restricted = props.trust?.trusted === false;
-  const asking = props.trust?.asking ?? false;
   const page =
     opened === null
       ? null
@@ -885,29 +871,7 @@ export function AgentList(props: {
     });
   }, [localWanted, personal.state, wanted]);
 
-  // Set while main's dialog answers the band's Trust workspace. When it
-  // answers, focus that was on the band goes to the page's Send test, or the
-  // list's first agent, or the Agents heading when there is neither. It goes
-  // back to Trust workspace when the person stayed in Restricted Mode.
-  const trustPressed = useRef(false);
-  useEffect(() => {
-    if (!trustPressed.current || asking) return;
-    trustPressed.current = false;
-    const band = card.current?.querySelector(`[data-testid="restricted-agents-state"]`);
-    const active = document.activeElement;
-    if (active !== null && active !== document.body && !band?.contains(active)) return;
-    (restricted
-      ? card.current?.querySelector<HTMLElement>(`[data-testid="restricted-agents-state"] button`)
-      : (card.current?.querySelector<HTMLElement>(
-          `[data-testid="agent-check"]:not(:disabled), [data-testid="agent-row"]`,
-        ) ?? heading.current)
-    )?.focus();
-  }, [asking, restricted]);
-  const checkNote = runnerEngineNote(
-    Boolean(props.sharedView),
-    props.sessionRecorderOn,
-    restricted,
-  );
+  const checkNote = runnerEngineNote(Boolean(props.sharedView), props.sessionRecorderOn);
   // Why a check can't start now. Try again on a toast can come at such a time.
   const checkBlocked = useRef<string | null>(null);
   checkBlocked.current =
@@ -930,7 +894,7 @@ export function AgentList(props: {
   const check = useCallback(
     async (agent: Agent) => {
       const identity = checkIdentity(workspaceId, agent.id);
-      const blocked = open.current ? checkBlocked.current : await closedPanelBlock(workspaceId);
+      const blocked = open.current ? checkBlocked.current : await closedPanelBlock();
       if (blocked !== null) {
         onError?.(
           `dohc could not check ${agent.name}.`,
@@ -1196,18 +1160,6 @@ export function AgentList(props: {
     config && !("unavailable" in config) ? configSnippet(config, agentId) : null;
   const mcpUnavailable = config && "unavailable" in config ? config.message : null;
   const activeRun = props.run?.activeRun ?? null;
-  const restrictedBand =
-    restricted && props.trust ? (
-      <div className="mb-4 overflow-hidden rounded-lg border border-line">
-        <RestrictedAgentsBand
-          asking={asking}
-          onTrust={() => {
-            trustPressed.current = true;
-            props.trust?.onTrust();
-          }}
-        />
-      </div>
-    ) : null;
 
   const removeDialog = removing ? (
     <RemoveAgentDialog
@@ -1229,7 +1181,6 @@ export function AgentList(props: {
           Agents
         </h3>
         <div ref={card}>
-          {restrictedBand}
           <AgentPage
             agent={agent}
             agents={settings.agents}
@@ -1245,8 +1196,7 @@ export function AgentList(props: {
             // One check at a time: main runs one runner per workspace.
             canCheck={!paused && checking === null && checkNote === null}
             checkReason={checkNote ?? (paused ? PAUSED_CHECK_REASON : null)}
-            // The band already says why in Restricted Mode.
-            checkNote={restricted ? null : (checkNote ?? (paused ? PAUSED_CHECK_REASON : null))}
+            checkNote={checkNote ?? (paused ? PAUSED_CHECK_REASON : null)}
             agentName={(id) => settings.agents[id]?.name ?? "another agent"}
             run={props.run}
             nameField={
@@ -1372,7 +1322,6 @@ export function AgentList(props: {
         {none && personalKnown ? null : addAgent}
       </div>
       <div ref={card}>
-        {restrictedBand}
         {paused && anyLaunch ? (
           <p
             data-testid="agents-paused"
@@ -1465,7 +1414,7 @@ export function AgentList(props: {
             ))
           : null}
         {/* The note says why Send test is off, so it waits for an agent to test. */}
-        {checkNote && !restricted && listed.length > 0 ? (
+        {checkNote && listed.length > 0 ? (
           <p data-testid="agents-check-note" className="m-0 mt-2 text-[12px] text-muted">
             {checkNote}
           </p>

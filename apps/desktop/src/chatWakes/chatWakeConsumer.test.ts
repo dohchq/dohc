@@ -777,14 +777,14 @@ describe("fix round 1", () => {
 });
 
 describe("a won wake on the attachment it was held on", () => {
-  it("reads its agent after the trust lookup, so a rename during that lookup records nothing", async () => {
+  it("reads its agent fresh before recording, so a rename during the lookup records nothing", async () => {
     const w = await setup();
     w.relay.add();
     w.relay.offer(1);
     let agents = [{ id: "default", name: "Claude", enabled: true, launch: "configured" }];
     let lookups = 0;
     const entered = deferred<void>();
-    const trust = deferred<boolean>();
+    const gate = deferred<void>();
     const open: ChatWakeConsumerDeps["openWorkspace"] = async (workspaceId) => {
       const workspace = await w.mac.open(workspaceId);
       return (
@@ -793,14 +793,15 @@ describe("a won wake on the attachment it was held on", () => {
           agent: (agentId) =>
             currentChatWakeAgent({
               agentId,
-              trusted: () => {
+              agents: async () => {
                 lookups += 1;
                 // The second lookup is the one just before the trigger.
-                if (lookups < 2) return Promise.resolve(true);
-                entered.resolve();
-                return trust.promise;
+                if (lookups >= 2) {
+                  entered.resolve();
+                  await gate.promise;
+                }
+                return agents;
               },
-              agents: async () => agents,
               repliesPaused: () => false,
             }),
         }
@@ -811,7 +812,7 @@ describe("a won wake on the attachment it was held on", () => {
     consumer.start();
     await entered.promise;
     agents = [{ ...agents[0]!, name: "Claudia" }];
-    trust.resolve(true);
+    gate.resolve();
     await parked;
     expect(w.relay.state()).toBe("claimed");
     expect(w.mac.local.ledger.size).toBe(0);

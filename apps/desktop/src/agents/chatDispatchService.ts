@@ -6,7 +6,6 @@ import {
   type RunnerSelfTestResult,
 } from "../ipc/bridgeContract";
 import {
-  AGENTS_RESTRICTED_MESSAGE,
   launchCommand,
   launchProfile,
   profileTool,
@@ -60,7 +59,6 @@ import {
 } from "./awaitableAgentDispatchStore";
 import { buildRunnerThreadContext } from "./runnerThreadContext";
 import { handleForName } from "@dohc/workspace-contracts/chat-mentions";
-import { WorkspaceRestrictedError } from "../workspaces/workspaceTrust";
 
 type RunOutcome =
   | "finished"
@@ -70,12 +68,9 @@ type RunOutcome =
   | "not-started"
   | "restarted"
   | "quit"
-  | "stopped"
-  | "restricted";
+  | "stopped";
 
 const RUNNER_START_FAILURE = "runner failed to start";
-// A restrict that landed between the trust lookup and the spawn.
-const RESTRICTED_AT_START = "restricted-mode";
 const RUN_TIMEOUT = "timed out after";
 const MEMORY_MISSING = "memory-missing";
 
@@ -93,8 +88,6 @@ function savedRunOutcome(
       return "quit";
     case "user-stop":
       return "stopped";
-    case RESTRICTED_AT_START:
-      return "restricted";
     default:
       if (run.failureReason.startsWith(RUNNER_START_FAILURE)) return "not-started";
       return run.failureReason.startsWith(RUN_TIMEOUT) ? "timed-out" : "failed";
@@ -143,7 +136,6 @@ function endedRunTitle(
   return {
     finished: `${agent ?? "Your agent"} replied`,
     stopped: `Stopped ${agent === undefined ? "the run" : whose}`,
-    restricted: `Restricted Mode blocked ${whose}`,
   }[outcome];
 }
 
@@ -242,10 +234,6 @@ export const RUN_ID_LOG_TOKEN = "{runId}";
 export const RUN_LOG_SWEEP_MS = 24 * 60 * 60 * 1000;
 export const APP_QUIT_EXIT_CODE = 143;
 
-export const SELF_TEST_RESTRICTED_DETAIL = `${AGENTS_RESTRICTED_MESSAGE} Set Workspace trust to Trusted in Settings › Privacy. Then test again.`;
-// For the log. The restrict that asked for the stop words what the person reads.
-export const RUNNER_OUTLIVED_STOP = "The agent runner did not exit after dohc stopped it.";
-
 const PRESENCE_HEARTBEAT_MS = 10_000;
 const SELF_TEST_MARKER_PREFIX = "dohc-runner-self-test:";
 
@@ -279,10 +267,6 @@ export interface ChatDispatchRecovery {
 
 interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   workspaceFor(workspaceId: string): ChatDispatchWorkspace | null;
-  // Main's workspace trust, the same check app commands pass. Rejects with
-  // WorkspaceRestrictedError in Restricted Mode; the answer is a synchronous
-  // check that trust still holds, for the spawn itself.
-  assertMayStartAgent(workspace: ChatDispatchWorkspace): Promise<() => void>;
   // The version an agent's tool reports to --version, or null.
   agentToolVersion(tool: AgentLaunchProfile["tool"], executable: string): Promise<string | null>;
   listOpenWorkspaces(): ChatDispatchWorkspace[];
@@ -415,9 +399,7 @@ interface PendingPreRunFailure {
   claim: AgentDispatchClaim;
   reason: string;
   releaseWorkspace: (() => Promise<void>) | null;
-  // Restricted Mode stopped the start, so the request goes back in line.
-  requeue: boolean;
-  // The run's end is saved; a retry only requeues and settles its notice.
+  // The run's end is saved; a retry only settles its notice.
   failed: boolean;
 }
 
@@ -432,8 +414,6 @@ interface SelfTestState {
   killEscalation: ReturnType<typeof setTimeout> | null;
   resolve(result: RunnerSelfTestResult): void;
   reply(runAgentId: string | null): Promise<void>;
-  // Ends the self-test with this answer and stops its runner.
-  cancel(detail: string): Promise<void>;
 }
 
 function signalExitCode(signal: NodeJS.Signals | null): number {
@@ -559,15 +539,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
   const selfTestEnds = new Set<Promise<void>>();
   const memoryEnds = new Set<Promise<void>>();
   const budgetBypassThreads = new Set<string>();
-  // What this run of dohc told each restricted workspace's person: the
-  // notice that Restricted Mode holds a request, and main's dialog on their
-  // own send. Each happens once, until the workspace's trust changes.
-  const toldOfRestriction = new Map<string, { notice: boolean; asked: boolean }>();
-  const told = (workspaceId: string) => {
-    let state = toldOfRestriction.get(workspaceId);
-    if (!state) toldOfRestriction.set(workspaceId, (state = { notice: false, asked: false }));
-    return state;
-  };
   const workspaceChains = new Map<string, Promise<void>>();
   const sweptWorkspaces = new Set<string>();
   const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -659,40 +630,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       );
     }, delay);
     recoveryTimers.set(workspaceId, timer);
-  }
-
-  // The synchronous check for the spawn, or null in Restricted Mode. Any
-  // other failure, such as an unreadable trust file, starts nothing either:
-  // it throws, and the scan tries again later.
-  async function agentStartCheck(workspace: ChatDispatchWorkspace): Promise<(() => void) | null> {
-    try {
-      return await options.assertMayStartAgent(workspace);
-    } catch (error) {
-      if (error instanceof WorkspaceRestrictedError) return null;
-      throw error;
-    }
-  }
-
-  // In Restricted Mode a request waits unclaimed, so it keeps its place and
-  // its budget, and nothing fails. The person hears of it once per workspace
-  // until the workspace is trusted.
-  async function holdForTrust(
-    workspace: ChatDispatchWorkspace,
-    dispatch: AwaitableAgentDispatchStore,
-  ): Promise<void> {
-    if (told(workspace.workspaceId).notice) return;
-    const [held] = await dispatch.listPending(workspace.workspaceId);
-    if (!held) return;
-    told(workspace.workspaceId).notice = true;
-    try {
-      options.onDispatchNotice?.(workspace, {
-        reason: "restricted",
-        threadId: held.threadId,
-        message: AGENTS_RESTRICTED_MESSAGE,
-      });
-    } catch (error) {
-      reportError(error);
-    }
   }
 
   function threadKey(workspaceId: string, threadId: string): string {
@@ -1074,29 +1011,13 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           // After a restart, no in-memory check is left to mark it failed.
           if (outcome === "no-reply") await markRunFailureHandled(workspace, run);
         }
-        // A request Restricted Mode stopped whose requeue landed before
-        // dohc could drop the notice is back in line, so the notice is stale.
-        if (outcome !== "restricted" || !(await backInLine(dispatch, run))) {
-          await noticeRun(workspace, run, outcome, reply);
-        }
+        await noticeRun(workspace, run, outcome, reply);
       }
       await notices.owed.remove(workspaceId, runId);
     } catch (error) {
       reportError(error);
       scheduleRecoveryScan(workspace);
     }
-  }
-
-  // Whether a run's own request is pending again. A later run in its
-  // thread does not cover it: the engine coalesces only pending requests.
-  // Another agent's request for the same message is not this run's.
-  async function backInLine(
-    dispatch: AwaitableAgentDispatchStore,
-    run: AgentRunRecord,
-  ): Promise<boolean> {
-    return (await dispatch.listPending(run.workspaceId)).some(
-      (each) => each.triggerMessageId === run.triggerMessageId && each.agentId === run.agentId,
-    );
   }
 
   // Posts every notice this workspace still owes, after a crash or a failed
@@ -1297,14 +1218,10 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     await endPreRunFailure(failure);
   }
 
-  // Saves the run's end, then tells the person. A request Restricted Mode
-  // stopped goes back in line when the engine still allows it an attempt;
-  // its notice is owed from before the end is saved, so a crash before the
-  // requeue still tells the person, and it is dropped unseen once the
-  // requeue lands.
+  // Saves the run's end, then tells the person.
   async function endPreRunFailure(failure: PendingPreRunFailure): Promise<void> {
     const { workspace } = failure;
-    const { runId, triggerMessageId, agentId } = failure.claim.run;
+    const { runId } = failure.claim.run;
     if (!failure.failed) {
       await oweRunNotice(workspace, runId);
       await options.dispatchStoreFor(workspace).failRun({ runId, reason: failure.reason });
@@ -1315,19 +1232,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       );
       notifyRunUpdated(workspace);
     }
-    const requeued =
-      failure.requeue &&
-      (await options.requeueFailedTrigger?.({
-        workspaceId: workspace.workspaceId,
-        ...(workspace.attachmentId ? { attachmentId: workspace.attachmentId } : {}),
-        triggerMessageId,
-        agentId,
-        runId,
-      })) === true;
-    if (requeued) {
-      notifyRunUpdated(workspace);
-      await options.runNotices?.owed.remove(workspace.workspaceId, runId).catch(reportError);
-    } else await settleRunNotice(workspace, runId);
+    await settleRunNotice(workspace, runId);
   }
 
   async function recoverPreRunFailure(recovery: PendingPreRunFailure): Promise<boolean> {
@@ -1346,17 +1251,13 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     }
   }
 
-  // This decides only what a Room run is told. The run's start checks trust
-  // and the Room's privacy again, and each canvas command checks both again.
-  async function mayBuildOnCanvas(
-    workspace: ChatDispatchWorkspace,
-    wireId: string,
-    trusted: () => void,
-  ) {
+  // This decides only what a Room run is told. The run's start checks the
+  // Room's privacy again, and each canvas command checks it again.
+  async function mayBuildOnCanvas(workspace: ChatDispatchWorkspace, wireId: string) {
     const check = options.canvasBuildCheck;
     if (!check) return false;
     try {
-      (await check(workspace, wireId, trusted))();
+      (await check(workspace, wireId))();
       return true;
     } catch {
       return false;
@@ -1368,7 +1269,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     claim: AgentDispatchClaim,
     agent: AgentWithLaunch | undefined,
     releaseWorkspace: (() => Promise<void>) | null,
-    assertMayStart: () => void,
   ): Promise<void> {
     const dispatch = options.dispatchStoreFor(workspace);
     const logPath = actualLogPath(claim.run.runId, claim.run.logPath);
@@ -1458,9 +1358,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           )
         : undefined;
       const inRoom =
-        !!room &&
-        dohcTools === "all" &&
-        (await mayBuildOnCanvas(workspace, room.wireId, assertMayStart));
+        !!room && dohcTools === "all" && (await mayBuildOnCanvas(workspace, room.wireId));
       const canNameCanvas =
         !!room &&
         !!channel &&
@@ -1499,7 +1397,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         // quitting meanwhile.
         assertMayStart: () => {
           if (stopped) throw new Error("dohc is quitting before the runner can start.");
-          assertMayStart();
           checkRoom();
         },
       });
@@ -1575,18 +1472,12 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           )
           .catch(reportError);
       }
-      // A restrict that landed while the run was starting stops it here. Its
-      // request goes back in line, where the next drain holds it, or starts
-      // it when the workspace is trusted again. That costs one attempt; when
-      // the engine allows no more, it stays failed, and the person is told.
-      const restricted = error instanceof WorkspaceRestrictedError;
       const detail = error instanceof Error && error.message ? error.message : "unknown error";
       const failure: PendingPreRunFailure = {
         workspace,
         claim,
-        reason: restricted ? RESTRICTED_AT_START : `${RUNNER_START_FAILURE}: ${detail}`,
+        reason: `${RUNNER_START_FAILURE}: ${detail}`,
         releaseWorkspace,
-        requeue: restricted,
         failed: false,
       };
       try {
@@ -1645,11 +1536,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       }
     }
     if (runnable.size === 0) return;
-    const assertMayStart = await agentStartCheck(workspace);
-    if (!assertMayStart) {
-      await holdForTrust(workspace, dispatch);
-      return;
-    }
     if (stopped || paused || workspaceProcessReserved(workspace)) {
       return;
     }
@@ -1697,7 +1583,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           uncertainClaim,
           runnable.get(uncertainClaim.run.agentId),
           releaseWorkspace,
-          assertMayStart,
         );
         return;
       }
@@ -1774,13 +1659,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         await releaseWorkspaceLease(releaseWorkspace);
         continue;
       }
-      await startClaim(
-        workspace,
-        claim,
-        runnable.get(claim.run.agentId),
-        releaseWorkspace,
-        assertMayStart,
-      );
+      await startClaim(workspace, claim, runnable.get(claim.run.agentId), releaseWorkspace);
       return;
     }
   }
@@ -2040,71 +1919,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     return stoppedRun;
   }
 
-  function exitWithin(child: RunnerProcess, ms: number): Promise<boolean> {
-    if (child.hasExited()) return Promise.resolve(true);
-    return new Promise((resolveExit) => {
-      const timer = setTimeout(() => resolveExit(child.hasExited()), ms);
-      child.onExit(() => {
-        clearTimeout(timer);
-        resolveExit(true);
-      });
-    });
-  }
-
-  // Whether main should ask the person to trust the workspace for their own
-  // message: the dispatch holds it in Restricted Mode, and main's dialog has
-  // not opened for it since its trust last changed. A trusted workspace
-  // answers at once; a restricted one answers behind the scan the message's
-  // post queued.
-  async function waitsForTrust(workspaceId: string, messageId: string): Promise<boolean> {
-    const workspace = options.workspaceFor(workspaceId);
-    if (stopped || !workspace || told(workspaceId).asked || (await agentStartCheck(workspace)))
-      return false;
-    let waits = false;
-    await enqueue(workspaceId, async () => {
-      const current = options.workspaceFor(workspaceId);
-      if (stopped || !current || told(workspaceId).asked) return;
-      const pending = await options.dispatchStoreFor(current).listPending(workspaceId);
-      waits =
-        pending.some((each) => each.triggerMessageId === messageId) &&
-        (await agentStartCheck(current)) === null;
-    });
-    return waits;
-  }
-
-  function trustAsked(workspaceId: string): void {
-    told(workspaceId).asked = true;
-  }
-  const trustWasAsked = (workspaceId: string): boolean =>
-    toldOfRestriction.get(workspaceId)?.asked === true;
-
-  // The workspace was trusted or restricted: a later hold tells the person
-  // again, and their next held message asks again.
-  function trustChanged(workspaceId: string): void {
-    toldOfRestriction.delete(workspaceId);
-  }
-
-  // Restricted Mode stops the workspace's agent: its run, through the
-  // person's own Stop, and a self-test. Resolves once each runner exited;
-  // rejects when one outlived its kill. The caller has already restricted
-  // the workspace, so no runner starts after this looks.
-  async function stopForRestrictedMode(workspaceId: string): Promise<void> {
-    const live = liveRuns.get(workspaceId);
-    const test = selfTests.get(workspaceId);
-    if (live && !live.finalized) {
-      // A failed save of the run's end is retried when the runner exits.
-      await stopAgentRun(workspaceId, live.claim.run.runId).catch(reportError);
-    }
-    await test?.cancel(SELF_TEST_RESTRICTED_DETAIL);
-    const exits = await Promise.all(
-      // oxlint-disable-next-line typescript/await-thenable -- await needed: some entries are promises
-      [live?.child, test?.child].map((child) =>
-        child ? exitWithin(child, RUNNER_KILL_GRACE_MS + 1_000) : true,
-      ),
-    );
-    if (exits.includes(false)) throw new Error(RUNNER_OUTLIVED_STOP);
-  }
-
   async function resumeThreadDispatch(workspaceId: string, threadId: string): Promise<void> {
     await enqueue(workspaceId, async () => {
       const workspace = options.workspaceFor(workspaceId);
@@ -2348,8 +2162,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       );
       if (!agent?.launch) return { ok: false, detail: "Add an agent command first." };
       const command = launchCommand(agent.launch);
-      const assertMayStart = await agentStartCheck(workspace);
-      if (!assertMayStart) return { ok: false, detail: SELF_TEST_RESTRICTED_DETAIL };
       const profile = launchProfile(agent.launch);
       const update = await updateNeeded(profile);
       if (update) return { ok: false, detail: `Update ${update} or later to use this agent.` };
@@ -2388,7 +2200,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
               : "An agent became active before the test could start.",
           };
         }
-        assertMayStart();
         // The same reply form as a real run, so passing proves replies work.
         const prompt =
           replyFormFor(profile?.tool) === "mcp"
@@ -2416,7 +2227,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           runSecret: secret,
           assertMayStart: () => {
             if (shuttingDown) throw new Error("Agent dispatch is stopping.");
-            assertMayStart();
           },
         });
         return await new Promise<RunnerSelfTestResult>((resolveResult) => {
@@ -2499,7 +2309,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
             killEscalation: null,
             resolve: resolveResult,
             reply,
-            cancel: (detail) => complete({ ok: false, detail }),
           };
           selfTests.set(workspaceId, state);
           child.onError((error) => {
@@ -2527,9 +2336,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         reportError(error);
         // A launch that failed can leave its log behind.
         await markRunLogEnded(logPath, nowMs()).catch(reportError);
-        // A restrict that landed while the self-test was starting stops it here.
-        if (error instanceof WorkspaceRestrictedError)
-          return { ok: false, detail: SELF_TEST_RESTRICTED_DETAIL };
         return {
           ok: false,
           detail: `Test could not start.${
@@ -2692,11 +2498,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     recordTrigger,
     betweenScans,
     stopAgentRun,
-    stopForRestrictedMode,
-    waitsForTrust,
-    trustAsked,
-    trustWasAsked,
-    trustChanged,
     resumeThreadDispatch,
     dispatchStateForThread,
     retryStoppedRun,

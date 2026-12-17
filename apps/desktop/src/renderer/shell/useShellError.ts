@@ -81,7 +81,6 @@ export type ShellErrorKind =
   | "live-edit-refused"
   | "chat-no-runner"
   | "chat-budget-paused"
-  | "chat-restricted"
   | "chat-wake-unreadable"
   | "chat-wake-dropped"
   | "chat-wake-parked"

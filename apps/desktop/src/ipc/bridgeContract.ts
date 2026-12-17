@@ -2896,9 +2896,6 @@ export type SavedChatMessage = z.infer<typeof SavedChatMessage>;
 export const SendChatMessageResult = z.union([
   z.object({
     message: ChatMessageRecord,
-    // The message asks an agent, and Restricted Mode holds it until the person
-    // trusts the workspace.
-    waitsForTrust: z.literal(true).optional(),
     // The question or poll the message asked, read back after the write.
     // Absent when it asked none, or when that read failed.
     decision: ChatDecisionRecord.optional(),
@@ -3297,8 +3294,6 @@ export const StartChannelThreadResult = z.union([
     viewerAuthorId: OPAQUE_ID,
     // As on SendChatMessageResult: the opening message's question or poll.
     decision: ChatDecisionRecord.optional(),
-    // As on SendChatMessageResult.
-    waitsForTrust: z.literal(true).optional(),
   }),
   // The opening message saved. Its threadId names the new thread.
   SavedChatMessage,
@@ -7488,51 +7483,6 @@ export const crashReportOperations = {
   },
 } satisfies OperationTable;
 
-// Workspace trust. A trusted workspace runs its apps' own commands on this
-// computer; one in Restricted Mode shows apps only through dohc's static file
-// server. Main keeps trust in this computer's dohc profile and checks it
-// before it runs any app command. The renderer can read it, open main's trust
-// dialog, and put the workspace back in Restricted Mode. Only the person's
-// answer in that dialog trusts a workspace.
-export const WorkspaceTrustAnswer = z.object({
-  workspaceId: WORKSPACE_ID,
-  trusted: z.boolean(),
-});
-export type WorkspaceTrustAnswer = z.infer<typeof WorkspaceTrustAnswer>;
-export const WorkspaceTrustChangedEvent = WorkspaceTrustAnswer;
-export const workspaceTrustOperations = {
-  readWorkspaceTrust: {
-    capabilityId: "workspace.trust.read",
-    channel: "desktop:read-workspace-trust",
-    payload: WorkspaceIdPayload,
-    result: WorkspaceTrustAnswer,
-    guard: "active-workspace",
-    scope: "workspace",
-    inactiveMessage: "Open this workspace to see whether it is trusted.",
-  },
-  // Opens main's dialog. Trusted is true only when the person chose Trust
-  // workspace there. Automatic: a send asked for it, not the person.
-  requestWorkspaceTrust: {
-    capabilityId: "workspace.trust.request",
-    channel: "desktop:request-workspace-trust",
-    payload: WorkspaceIdPayload.extend({ automatic: z.literal(true).optional() }),
-    result: WorkspaceTrustAnswer,
-    guard: "active-workspace",
-    scope: "workspace",
-    inactiveMessage: "Open this workspace to trust it.",
-  },
-  // Stops the workspace's app commands as well.
-  restrictWorkspace: {
-    capabilityId: "workspace.trust.restrict",
-    channel: "desktop:restrict-workspace",
-    payload: WorkspaceIdPayload,
-    result: WorkspaceTrustAnswer,
-    guard: "active-workspace",
-    scope: "workspace",
-    inactiveMessage: "Open this workspace to put it in Restricted Mode.",
-  },
-} as const satisfies OperationTable;
-
 // A window left showing a workspace after Forget can no longer edit it.
 // OpenElsewhere: another window shows that workspace now. Null for a window
 // that shows its workspace as it is open now. Both rows read only the sending
@@ -7955,7 +7905,6 @@ export const ChatDispatchNotice = z.object({
   reason: z.enum([
     "no-runner",
     "budget-paused",
-    "restricted",
     "wake-unreadable",
     "wake-dropped",
     "wake-parked",
@@ -9227,11 +9176,6 @@ export const windowEvents = {
     channel: "desktop:agents-listening",
     payload: AgentsListeningEvent,
     audience: "every-window",
-  },
-  workspaceTrustChanged: {
-    channel: "desktop:workspace-trust-changed",
-    payload: WorkspaceTrustChangedEvent,
-    audience: "workspace",
   },
   // Automation runs finished, an Undo put records back, a claim failed, or a
   // retry queued one, so run history and dataset records may have changed.

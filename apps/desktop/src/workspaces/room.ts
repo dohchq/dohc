@@ -5,7 +5,7 @@
 // they ask and holds what a Room run is told.
 //
 // Two rules stay apart on purpose. A private Room may ask a local agent.
-// Building on the canvas also needs a local home, on Main, that is trusted.
+// Building on the canvas also needs a local home on Main.
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import type { ChatChannel, ChatThread, LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispatchStore";
@@ -85,35 +85,24 @@ export interface CanvasBuildHost {
   home(workspaceId: string): RoomWorkspace | null;
   // The version open in the home, or null when its engine isn't running.
   activeVersionId(home: CanvasBuildHome): Promise<string | null>;
-  // Main's workspace trust. The answer checks that trust still holds.
-  assertTrusted(home: CanvasBuildHome): Promise<() => void>;
 }
 
-// May an agent build on this canvas: a local home, on Main, trusted, with a
-// private Room. The answer is a synchronous check that all of it still holds,
-// for the moment the build happens. A run's start already holds Main's trust
-// check and passes it as `trusted`; it then hears about a home that isn't
-// local before any lookup. The canvas verbs look up Main and trust first, so
-// their refusal words stay in that order.
-export type CanvasBuildCheck = (
-  home: CanvasBuildHome,
-  wireId: string,
-  trusted?: () => void,
-) => Promise<() => void>;
+// May an agent build on this canvas: a local home, on Main, with a private Room.
+// The answer is a synchronous check that all of it still holds, for the moment
+// the build happens.
+export type CanvasBuildCheck = (home: CanvasBuildHome, wireId: string) => Promise<() => void>;
 
 export function createCanvasBuildCheck(host: CanvasBuildHost): CanvasBuildCheck {
-  return async (home, wireId, trusted) => {
+  return async (home, wireId) => {
     const localHome = () => {
       const owner = host.home(home.workspaceId);
       if (!isLocalRoomHome(owner)) throw new CanvasBuildRefusal("Choose a private local home.");
       return owner;
     };
-    if (trusted) localHome();
+    localHome();
     if ((await host.activeVersionId(home)) !== "main")
       throw new CanvasBuildRefusal("Open the owning home on Main and ask again.");
-    const stillTrusted = trusted ?? (await host.assertTrusted(home));
     return () => {
-      stillTrusted();
       assertPrivateRoom(localHome(), wireId);
     };
   };

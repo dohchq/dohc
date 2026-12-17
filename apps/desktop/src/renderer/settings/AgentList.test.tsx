@@ -34,10 +34,6 @@ const bridgeMock = {
     settings: SETTINGS,
     source: "stored",
   })),
-  readWorkspaceTrust: vi.fn(async ({ workspaceId }: { workspaceId: string }) => ({
-    workspaceId,
-    trusted: true,
-  })),
   setUserSettings: vi.fn(
     async (payload: {
       settings: DesktopUserSettings;

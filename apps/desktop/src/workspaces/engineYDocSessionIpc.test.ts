@@ -1054,7 +1054,6 @@ describe("a window left from before Forget", () => {
           throw error;
         },
       }),
-      trust: { restrict: async () => undefined },
       forgottenShareViews: { remember: async () => undefined },
       clearNotices: () => undefined,
       notifyRenderer: () => undefined,

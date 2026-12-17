@@ -49,8 +49,6 @@ import {
 import { type AwaitableAgentDispatchStore } from "./awaitableAgentDispatchStore";
 import { createLiveAgentDispatchStore } from "./liveAgentDispatchStore";
 import { createLiveLinkedChatStore } from "../workspaces/liveLinkedChatStore";
-import { AGENTS_RESTRICTED_MESSAGE } from "./agentToolCatalog";
-import { createWorkspaceTrust, type WorkspaceTrust } from "../workspaces/workspaceTrust";
 
 const WORKSPACE_ID = "workspace-chat-dispatch";
 const CHAT_START_MS = Date.parse("2026-07-10T04:05:06.000Z");
@@ -140,9 +138,6 @@ interface FixtureOptions {
   syncPaused?: boolean;
   // Each record of an owed notice takes the next error, if any, and fails.
   owedAddFailures?: Error[];
-  restricted?: boolean;
-  // Runs after each trust lookup resolves, before its spawn check.
-  afterTrustLookup?: (trust: WorkspaceTrust) => void | Promise<void>;
 }
 
 interface Fixture {
@@ -209,7 +204,6 @@ interface Fixture {
   claimStarted?: Promise<void>;
   releaseClaim?(): void;
   closeDispatch(): Promise<void>;
-  trust: WorkspaceTrust;
 }
 
 const fixtures: Fixture[] = [];
@@ -521,21 +515,6 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const runActivity = { acquires: 0, releases: 0 };
   const storeResolves = { chat: 0, dispatch: 0 };
   const dispatchDaemon = await fakeDispatchDaemon(workspace, now, options);
-  let trustText: string | null = null;
-  let changes: ChatDispatchService | null = null;
-  const trust = createWorkspaceTrust({
-    file: "workspace-trust.json",
-    onChange: (workspaceId) => changes?.trustChanged(workspaceId),
-    identify: async () => "1:1",
-    readText: async () => {
-      if (trustText === null) throw Object.assign(new Error("missing"), { code: "ENOENT" });
-      return trustText;
-    },
-    writeText: async (_file, text) => {
-      trustText = text;
-    },
-  });
-  if (!options.restricted) await trust.trust(workspace);
   const {
     chat,
     dispatch,
@@ -557,18 +536,12 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
 
   const serviceOptions: ChatDispatchServiceOptions = {
     workspaceFor: (workspaceId) => (workspaceId === WORKSPACE_ID ? workspace : null),
-    assertMayStartAgent: async (dispatchWorkspace) => {
-      const check = await trust.assertTrusted(dispatchWorkspace);
-      await options.afterTrustLookup?.(trust);
-      return check;
-    },
     listOpenWorkspaces: () => [],
     listSyncWorkspaces: () => options.pumpWorkspaces ?? (options.pumpWorkspace ? [workspace] : []),
     roomWorkspace: () => ({}),
     canvasBuildCheck: createCanvasBuildCheck({
       home: (workspaceId) => serviceOptions.roomWorkspace?.(workspaceId) ?? null,
       activeVersionId: async () => "main",
-      assertTrusted: (dispatchWorkspace) => trust.assertTrusted(dispatchWorkspace),
     }),
     chatStoreFor: () => {
       if (options.chatStoreClosed?.closed) throw new Error("This workspace is closed.");
@@ -679,7 +652,6 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     },
   };
   const service = createChatDispatchService(serviceOptions);
-  changes = service;
 
   const fixture: Fixture = {
     root,
@@ -731,7 +703,6 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     ...(claimStarted ? { claimStarted } : {}),
     ...(releaseClaim ? { releaseClaim } : {}),
     closeDispatch,
-    trust,
   };
   fixtures.push(fixture);
   return fixture;
@@ -1200,7 +1171,6 @@ describe("chatDispatchService", () => {
           fixture.serviceOptions.canvasBuildCheck = createCanvasBuildCheck({
             home: () => ({}),
             activeVersionId: async () => "branch",
-            assertTrusted: async () => () => {},
           });
         else
           fixture.serviceOptions.roomWorkspace = () => ({
@@ -2103,80 +2073,5 @@ describe("chatDispatchService", () => {
     expect(await readdir(join(fixture.stateRoot, "run-logs"))).toContain(
       `${call.options.env.DOHC_RUN_ID}.log.ended`,
     );
-  });
-
-  describe("in a workspace in Restricted Mode", () => {
-    it("holds each request unclaimed and unfailed, tells the person once, and starts it once trusted", async () => {
-      const fixture = await createFixture({ restricted: true });
-      const first = await createAgentThread(fixture, {
-        body: "Plan the trip.",
-        authorUserId: "user_local",
-      });
-      await activate(fixture);
-      const second = await createAgentThread(fixture, {
-        body: "Book the hotel.",
-        authorUserId: "user_local",
-      });
-      await fixture.service.scanWorkspace(WORKSPACE_ID);
-      await fixture.service.scanWorkspace(WORKSPACE_ID);
-
-      expect(fixture.spawnCalls).toEqual([]);
-      expect(await fixture.dispatch.openRuns(WORKSPACE_ID)).toEqual([]);
-      expect(
-        (await fixture.dispatch.listPending(WORKSPACE_ID))
-          .map((record) => record.triggerMessageId)
-          .sort(),
-      ).toEqual([first.messageId, second.messageId].sort());
-      expect(
-        await fixture.dispatch.recentDispatchCount({
-          workspaceId: WORKSPACE_ID,
-          threadId: first.threadId,
-          sinceMs: 0,
-        }),
-      ).toBe(0);
-      expect(fixture.notices).toEqual([]);
-      expect(
-        await fixture.chat.listMessages({ workspaceId: WORKSPACE_ID, threadId: first.threadId }),
-      ).toEqual([expect.objectContaining({ id: first.messageId })]);
-      expect(fixture.dispatchNotices.map(({ notice }) => notice)).toEqual([
-        { reason: "restricted", threadId: first.threadId, message: AGENTS_RESTRICTED_MESSAGE },
-      ]);
-
-      await fixture.trust.trust(fixture.workspace);
-      await fixture.service.scanWorkspace(WORKSPACE_ID);
-      expect(fixture.spawnCalls).toHaveLength(1);
-      expect([first.threadId, second.threadId]).toContain(
-        fixture.spawnCalls[0]!.options.env.DOHC_CHAT_THREAD,
-      );
-      expect(fixture.dispatchNotices).toHaveLength(1);
-    });
-
-    it("stops a live run when the workspace is restricted, and starts nothing after it exits", async () => {
-      const fixture = await createFixture();
-      const trigger = await createAgentThread(fixture, {
-        body: "Long task.",
-        authorUserId: "user_local",
-      });
-      await activate(fixture);
-      const process = fixture.spawnCalls[0]!.process;
-
-      fixture.trust.revoke(WORKSPACE_ID);
-      const stopping = fixture.service.stopForRestrictedMode(WORKSPACE_ID);
-      await vi.waitFor(() =>
-        expect(fixture.killCalls).toEqual([{ pid: -process.pid!, signal: "SIGTERM" }]),
-      );
-      process.emitExit(null, "SIGTERM");
-      await expect(stopping).resolves.toBeUndefined();
-      expect(fixture.readDispatch(trigger.messageId, trigger.threadId).state).toBe("failed");
-      await vi.waitFor(() =>
-        expect(fixture.notices.map((notice) => notice.title)).toEqual([
-          'Stopped Nova\'s run in "Long task."',
-        ]),
-      );
-
-      await createAgentThread(fixture, { body: "Next task.", authorUserId: "user_local" });
-      await fixture.service.scanWorkspace(WORKSPACE_ID);
-      expect(fixture.spawnCalls).toHaveLength(1);
-    });
   });
 });

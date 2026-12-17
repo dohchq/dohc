@@ -4,7 +4,6 @@ import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { createJoinedWorkspaceRunner } from "./createJoinedWorkspace";
 import type { ForgottenShareViews } from "./forgottenShareViews";
 import type { RegistryEntry } from "./registryStore";
-import { createWorkspaceTrust } from "./workspaceTrust";
 
 function harness(
   registeredInitially = true,
@@ -39,27 +38,11 @@ function harness(
     onError,
     confirmRemoval,
   });
-  const files = new Map<string, string>();
-  const writeText = vi.fn(async (file: string, text: string) => {
-    files.set(file, text);
-  });
-  const trust = createWorkspaceTrust({
-    file: "workspace-trust.json",
-    identify: async () => "folder",
-    readText: async (file) => {
-      const text = files.get(file);
-      if (text === undefined) throw Object.assign(new Error("no trust file"), { code: "ENOENT" });
-      return text;
-    },
-    writeText: (file, text) => writeText(file, text),
-  });
-  const restrict = vi.spyOn(trust, "restrict");
   const remember = vi.fn<ForgottenShareViews["remember"]>(async () => {});
   const forget = createWorkspaceForget({
     currentBinding: (workspaceId) => owner.currentBinding(workspaceId),
     findWorkspace: () => registered,
     removePhysicalWorkspace: remove,
-    trust,
     forgottenShareViews: { remember },
     clearNotices,
     notifyRenderer,
@@ -73,20 +56,9 @@ function harness(
     removeDrafts,
     removeSecrets,
     onError,
-    trust,
-    restrict,
     remember,
-    writeText,
-    files,
     clearNotices,
     notifyRenderer,
-    trustIt: () => trust.trust(workspace, { folder: "folder" }),
-    grants: () =>
-      (
-        JSON.parse(files.get("workspace-trust.json") ?? '{"trusted":[]}') as {
-          trusted: { workspaceId: string }[];
-        }
-      ).trusted.map((grant) => grant.workspaceId),
     current: () => registered,
     setRegistered: (next: RegistryEntry | null) => {
       registered = next;
@@ -171,56 +143,6 @@ it("takes a failed join's entry out of the list without asking, and keeps its ty
   expect(logError.mock.calls[0]?.[1]).toBe(joinError);
 });
 
-it("restricts a forgotten workspace after its typing question and while it is still open, and a failed restrict removes nothing", async () => {
-  const confirm = vi.fn(async () => true);
-  const h = harness(true, confirm);
-  await h.trustIt();
-  const error = new Error("trust file is busy");
-  h.writeText.mockImplementationOnce(async () => {
-    h.owner.acquire("workspace").release();
-    throw error;
-  });
-  await expect(h.forget("workspace")).rejects.toBe(error);
-  expect(h.grants()).toEqual(["workspace"]);
-  expect(confirm.mock.invocationCallOrder[0]).toBeLessThan(h.restrict.mock.invocationCallOrder[0]!);
-  expect(h.current()).toEqual(h.workspace);
-  expect(h.owner.workspaceIds()).toEqual(["workspace"]);
-  expect(h.removeWorkspace).not.toHaveBeenCalled();
-  expect(h.removeDrafts).not.toHaveBeenCalled();
-  expect(h.clearNotices).not.toHaveBeenCalled();
-  expect(h.notifyRenderer).not.toHaveBeenCalled();
-
-  await h.forget("workspace");
-  expect(h.restrict).toHaveBeenCalledTimes(3);
-  expect(h.restrict.mock.invocationCallOrder[1]).toBeLessThan(
-    h.removeWorkspace.mock.invocationCallOrder[0]!,
-  );
-  expect(h.restrict.mock.invocationCallOrder[2]).toBeLessThan(
-    h.removeWorkspace.mock.invocationCallOrder[0]!,
-  );
-  expect(h.current()).toBeNull();
-  expect(h.grants()).toEqual([]);
-  expect(h.clearNotices).toHaveBeenCalledExactlyOnceWith("workspace");
-});
-
-it("leaves no grant behind when a Trust is given during the typing question", async () => {
-  let answer!: (forget: boolean) => void;
-  const confirm = vi.fn(
-    () =>
-      new Promise<boolean>((resolve) => {
-        answer = resolve;
-      }),
-  );
-  const h = harness(true, confirm);
-  const forgetting = h.forget("workspace");
-  expect(confirm).toHaveBeenCalledOnce();
-  expect(await h.trustIt()).toBe(true);
-  answer(true);
-  await forgetting;
-  expect(h.grants()).toEqual([]);
-  expect(h.current()).toBeNull();
-});
-
 const shareView = {
   shareId: "share-1",
   granterEmail: "alex@example.com",
@@ -240,9 +162,6 @@ it("saves a share view's record after it closes and before its row goes, and sav
   expect(h.remember).toHaveBeenCalledExactlyOnceWith(
     { workspaceId: "workspace", rootPath: "root" },
     shareView,
-  );
-  expect(h.restrict.mock.invocationCallOrder[1]).toBeLessThan(
-    h.remember.mock.invocationCallOrder[0]!,
   );
   expect(h.remember.mock.invocationCallOrder[0]).toBeLessThan(
     h.removeWorkspace.mock.invocationCallOrder[0]!,

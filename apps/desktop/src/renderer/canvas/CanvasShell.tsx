@@ -1568,13 +1568,7 @@ function Desk({
         retryRef={deliveryRetryRef}
         onProblem={setDeliveryProblem}
       />
-      <PendingSendNotices
-        onAgentWaitsForTrust={(workspaceId) =>
-          void bridge()
-            .requestWorkspaceTrust({ workspaceId, automatic: true })
-            .catch((error) => report("Couldn’t open trust settings.", error))
-        }
-      />
+      <PendingSendNotices />
       {visited.map((record) => {
         const canvas = record.layout.id;
         const visible = canvas === id;

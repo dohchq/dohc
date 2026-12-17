@@ -239,12 +239,7 @@ it("opens a View share read-only, refuses Collection writes and creates nothing"
   );
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, NO_EDIT);
   expect(called("openWorkspace")).toEqual([[{ workspaceId: ID }]]);
-  for (const name of [
-    "requestWorkspaceTrust",
-    "createWorkspaceFolder",
-    "createWorkspaceFile",
-    "createChatChannel",
-  ])
+  for (const name of ["createWorkspaceFolder", "createWorkspaceFile", "createChatChannel"])
     expect(called(name)).toEqual([]);
 });
 

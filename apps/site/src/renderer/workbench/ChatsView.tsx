@@ -546,9 +546,6 @@ export function ChatsView(props: {
   onSetupAgent?: (agentId?: string) => void;
   // Opens Settings › Agents with its Add agent sheet.
   onAddAgent?: () => void;
-  // A sent message asks an agent that Restricted Mode holds. The shell opens
-  // main's trust dialog for the workspace named.
-  onAgentWaitsForTrust?: (workspaceId: string) => void;
   // The user settings the add-agent form writes, and the save that persists
   // them. Absent in embedded surfaces, which then offer no add-agent form.
   userSettings?: DesktopUserSettings | null;
@@ -1550,7 +1547,6 @@ export function ChatsView(props: {
         : "",
     onError: props.onError,
     onThreadRead,
-    onAgentWaitsForTrust: props.onAgentWaitsForTrust,
     // The post's Group lists one fewer open question.
     onResolved: (resolved) =>
       setChannelThreads((current) =>
@@ -4898,7 +4894,6 @@ export function ChatsView(props: {
             revision={props.threadRevision ?? 0}
             agentSetup={props.agentSetup}
             agents={settingsAgents}
-            onAgentWaitsForTrust={props.onAgentWaitsForTrust}
             workspacePath={props.workspacePath}
             {...(nav.focusMessageId === undefined ? {} : { focusMessageId: nav.focusMessageId })}
             {...(nav.focusThreadId === undefined ? {} : { focusThreadId: nav.focusThreadId })}

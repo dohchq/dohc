@@ -9,7 +9,6 @@ import {
   createTempWorkspace,
   openGraphView,
   openWorkspaceFromFirstRun,
-  trustOpenWorkspace,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
   openExplorerView,
@@ -91,7 +90,6 @@ test("@readme-shots capture the README screenshots", async () => {
       window.setContentSize(1600, 1000);
     });
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
-    await trustOpenWorkspace(desktop);
     await waitForWorkspaceFile(page, workspaceId, "tournament/app.publish.json");
 
     await runDohcCli(workspace, [

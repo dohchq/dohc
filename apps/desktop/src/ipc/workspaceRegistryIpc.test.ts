@@ -29,7 +29,6 @@ async function registryHarness() {
   const summaries: WorkspaceSummary[] = [];
   const steps: string[] = [];
   const emptyFolders = new Set<string>();
-  const trusted: Array<{ workspaceId: string; folder: string | null }> = [];
   const createFolder = vi.fn(
     async ({
       homeDir,
@@ -94,10 +93,6 @@ async function registryHarness() {
     createWorkspaceFolder: createFolder,
     registerPhysicalWorkspace: register,
     thisComputer: () => ({ installId: "install-here", label: "This Mac" }),
-    trustNewWorkspace: async (workspace, fresh) => {
-      steps.push("trust");
-      trusted.push({ workspaceId: workspace.workspaceId, folder: fresh.folder });
-    },
     forgetWorkspace: forget,
     showItemInFolder: reveal,
     forgetAccessSaved,
@@ -140,7 +135,6 @@ async function registryHarness() {
     summaries,
     invoke,
     emptyFolders,
-    trusted,
   };
 }
 
@@ -187,22 +181,6 @@ describe("registered workspace registry handlers", () => {
       h.invoke(CHANNELS.attachWorkspaceFolder, { rootPath: join(h.home, "unapproved") }),
     ).rejects.toThrow("chosen through dohc");
     expect(h.createFolder).toHaveBeenCalledOnce();
-  });
-
-  it("trusts a new workspace only when creation made it from nothing, bound to that folder", async () => {
-    const h = await registryHarness();
-    const root = (await h.invoke(CHANNELS.getDefaultWorkspaceRoot)) as string;
-    const fresh = h.roots.usableRoot(join(root, "fresh"));
-    h.emptyFolders.add(fresh);
-    await h.invoke(CHANNELS.createLocalWorkspace, { rootPath: fresh, kind: "personal" });
-    expect(h.trusted).toEqual([{ workspaceId: "workspace", folder: "7:42" }]);
-    expect(h.steps.slice(-4)).toEqual(["measure", "trust", "register", "refresh"]);
-
-    // Open folder never trusts, empty or not.
-    const picked = (await h.invoke(CHANNELS.pickWorkspaceRoot)) as string;
-    h.emptyFolders.add(h.roots.usableRoot(picked));
-    await h.invoke(CHANNELS.attachWorkspaceFolder, { rootPath: picked });
-    expect(h.trusted).toEqual([{ workspaceId: "workspace", folder: "7:42" }]);
   });
 
   it("has Create refuse a folder that already holds files, and Open adopt one", async () => {
@@ -381,7 +359,6 @@ describe("pickWorkspaceRoot confirmation", () => {
       createWorkspaceFolder,
       registerPhysicalWorkspace: vi.fn(),
       thisComputer: () => ({ installId: "install-here", label: "This PC" }),
-      trustNewWorkspace: vi.fn(async () => undefined),
       forgetWorkspace: vi.fn(async () => undefined),
       showItemInFolder: vi.fn(),
       forgetAccessSaved: vi.fn(async () => undefined),

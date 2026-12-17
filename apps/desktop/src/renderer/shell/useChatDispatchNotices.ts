@@ -8,7 +8,6 @@ import type { ShellErrorKind, useShellError } from "./useShellError";
 const kinds = {
   "no-runner": "chat-no-runner",
   "budget-paused": "chat-budget-paused",
-  restricted: "chat-restricted",
   "wake-unreadable": "chat-wake-unreadable",
   "wake-dropped": "chat-wake-dropped",
   "wake-parked": "chat-wake-parked",
@@ -37,14 +36,10 @@ export function useChatDispatchNotices(
   report: ReturnType<typeof useShellError>["reportShellFailure"],
   clear: ReturnType<typeof useShellError>["clearKind"],
   clearIdentity: ReturnType<typeof useShellError>["clearIdentity"],
-  // Opens main's trust dialog, for a request Restricted Mode holds.
-  trustWorkspace: () => void,
   openChat: (nav: ChatsNav) => void,
 ) {
   const currentWorkspace = useRef(workspaceId);
   currentWorkspace.current = workspaceId;
-  const trustRef = useRef(trustWorkspace);
-  trustRef.current = trustWorkspace;
   const openChatRef = useRef(openChat);
   openChatRef.current = openChat;
   useEffect(() => {
@@ -123,18 +118,6 @@ export function useChatDispatchNotices(
             ? {
                 retry: () => {
                   if (isCurrent()) retryWakes();
-                },
-              }
-            : {}),
-          // Nothing failed: the request waits for the person.
-          ...(reason === "restricted"
-            ? {
-                tone: "warning" as const,
-                action: {
-                  label: "Trust workspace",
-                  run: () => {
-                    if (isCurrent()) trustRef.current();
-                  },
                 },
               }
             : {}),

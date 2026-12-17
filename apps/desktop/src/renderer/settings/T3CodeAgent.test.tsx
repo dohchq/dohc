@@ -47,10 +47,6 @@ const bridgeMock = {
     settings: SETTINGS,
     source: "stored",
   })),
-  readWorkspaceTrust: vi.fn(async ({ workspaceId }: { workspaceId: string }) => ({
-    workspaceId,
-    trusted: true,
-  })),
   readChatDispatchPaused: vi.fn(async () => ({ paused: false })),
   onChatDispatchPaused: vi.fn(() => () => {}),
   listChatChannels: vi.fn(async () => ({ channels: [], fileThreads: [] })),

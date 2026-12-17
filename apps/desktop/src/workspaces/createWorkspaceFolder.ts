@@ -21,7 +21,7 @@ import { basename, dirname, join, parse, resolve } from "node:path";
 import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
 import { recordJoined, recordNeverSynced, recordSynced, type Computer } from "./syncHistory";
 import { recordNewCollectionsHolder } from "./collectionsHolder";
-import { identityOf } from "./workspaceTrust";
+import { identityOf } from "./folderIdentity";
 import { inDohcFolder } from "./workspaceFiles";
 
 export interface CreatedWorkspace {

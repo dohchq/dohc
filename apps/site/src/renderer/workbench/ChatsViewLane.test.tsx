@@ -15,7 +15,6 @@ import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 
 const onError = vi.fn();
 const onThreadRead = vi.fn();
-const onAgentWaitsForTrust = vi.fn();
 const onOpenAgentSettings = vi.fn();
 function lane(
   id = "channel-1",
@@ -39,7 +38,6 @@ function lane(
             onThreadRead={onThreadRead}
             revision={0}
             dispatchPaused={dispatchPaused}
-            onAgentWaitsForTrust={onAgentWaitsForTrust}
             onOpenAgentSettings={onOpenAgentSettings}
             {...extra}
           />
@@ -56,7 +54,6 @@ function send(body: string) {
 beforeEach(() => {
   onError.mockReset();
   onThreadRead.mockReset();
-  onAgentWaitsForTrust.mockReset();
   onOpenAgentSettings.mockReset();
   bridgeMock.onWorkspaceActivity.mockImplementation(() => vi.fn());
   // An agent DM also lists its earlier posts; these tests have none.

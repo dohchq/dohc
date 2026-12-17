@@ -397,11 +397,6 @@ function Room({
           focusMessageId={focusMessageId}
           focusThreadId={focusThreadId}
           onFocusLanded={onFocusLanded}
-          onAgentWaitsForTrust={(workspaceId) =>
-            void bridge()
-              .requestWorkspaceTrust({ workspaceId, automatic: true })
-              .catch((error) => report("Could not open workspace trust settings.", error))
-          }
         />
       </WorkReferences.Provider>
     </div>

@@ -35,7 +35,6 @@ async function harness(platform: NodeJS.Platform = "win32", packaged = false) {
     workspaceFor: () => null,
     listOpenWorkspaces: () => [],
     listSyncWorkspaces: () => [],
-    assertMayStartAgent: async () => () => undefined,
     agentToolVersion: async () => null,
     chatStoreFor: () => {
       throw new Error("No workspace should be opened");
