@@ -163,6 +163,25 @@ it("retries a temporary marker read failure without abandoning the original room
   desk.files.delete(key);
   expect((await loadHome(home)).unavailable).toContain(plan.id);
 });
+it("reads the layout again when an agent's write replaces it mid-read", async () => {
+  const first = await createCanvas(home, newCanvas("Shop"));
+  let replaced = false;
+  const reads = vi.spyOn(desk, "readWorkspaceText").mockImplementation(async ({ relativePath }) => {
+    if (!replaced && relativePath === `canvas-${first.layout.id}/canvas.dohc.json`) {
+      replaced = true;
+      throw new Error(
+        "Error invoking remote method 'desktop:read-workspace-text': Error: This file changed while dohc was reading it. Try again.",
+      );
+    }
+    const text = desk.files.get(relativePath)!;
+    return { text, contentHash: text, truncated: false };
+  });
+  const read = await loadHome(home);
+  reads.mockRestore();
+  expect(replaced).toBe(true);
+  expect(read.unavailable).not.toContain(first.layout.id);
+  expect(read.records.map((r) => r.layout.id)).toContain(first.layout.id);
+});
 it("leaves a damaged unfinished marker intact and permits a fresh creation", async () => {
   const plan = newCanvas("Orders");
   const folder = "canvas-" + plan.id;
