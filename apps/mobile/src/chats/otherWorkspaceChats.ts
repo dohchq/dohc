@@ -115,19 +115,15 @@ function expandSection(
   ];
 }
 
-/** Flattens active and other-workspace sections, keeping active loading/error/empty states and "Other workspaces" label. */
+/** Flattens active and other-workspace sections, keeping the active loading/error/empty state and "Other workspaces" label. */
 export function buildChatsListItems(input: {
   readonly sections: readonly ChatSection[] | null;
   readonly otherSections?: readonly OtherWorkspaceSection[];
-  readonly showActiveState?: boolean;
   readonly toggled: ReadonlySet<string>;
 }): ChatsListItem[] {
-  const { sections, otherSections = [], showActiveState, toggled } = input;
+  const { sections, otherSections = [], toggled } = input;
   const primary: ChatsListItem[] = sections?.length
-    ? [
-        ...sections.flatMap((s, i) => expandSection(s, i === 0, toggled)),
-        ...(showActiveState ? [{ type: "state" as const, key: "state" }] : []),
-      ]
+    ? sections.flatMap((s, i) => expandSection(s, i === 0, toggled))
     : [{ type: "state", key: "state" }];
   return otherSections.length === 0
     ? primary

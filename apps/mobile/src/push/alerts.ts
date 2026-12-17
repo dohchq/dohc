@@ -430,6 +430,9 @@ export async function openTap(
   generation: () => number | null,
   list: Pick<WorkspaceListStore, "fresh"> | null,
 ) {
+  // A push that names no workspace chat, such as an old direct message's, opens Home without reading the list.
+  if (!isFields(data) || !id(data.workspaceId) || !id(data.threadId) || !id(data.messageId))
+    return signIn.isCurrent() ? "home" : null;
   try {
     const workspaces = await (list ? list.fresh() : listWorkspaces(signIn.client));
     if (!signIn.isCurrent()) return null;

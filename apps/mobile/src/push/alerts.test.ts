@@ -415,11 +415,13 @@ describe("a tapped alert", () => {
     expect(workspaces.state()).toMatchObject({ workspaces: [{ showOnPhone: false }] });
   });
 
-  it("opens Home for a push that names no workspace chat, such as an old direct message's", async () => {
-    const { server, signIn, listed } = tapping();
-    server.on("GET", "/sync/account/workspaces", listed(list));
+  it("opens Home for a push that names no workspace chat, such as an old direct message's, even offline", async () => {
+    const { server, signIn, end } = tapping();
+    server.on("GET", "/sync/account/workspaces", "offline");
     const stale = { generation: 4, directConversationId: "dm-conv-1", messageId: "m-1" };
     expect(alertTarget(stale, 4, list)).toBeNull();
     expect(await openTap(signIn, stale, () => 4, null)).toBe("home");
+    end();
+    expect(await openTap(signIn, stale, () => 4, null)).toBeNull();
   });
 });

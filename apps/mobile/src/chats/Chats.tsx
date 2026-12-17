@@ -188,8 +188,8 @@ export function ServerChats() {
           .join("\n")
       : "";
   const keepRow = useKeptRows();
-  const { sections, activeState } = useMemo(() => {
-    if (!current) return { sections: [], activeState: undefined };
+  const sections = useMemo(() => {
+    if (!current) return [];
     const marked = new Set(unsent ? unsent.split("\n") : []);
     const row = (group: ChatGroup) =>
       keepRow({
@@ -202,11 +202,7 @@ export function ServerChats() {
           rows: groups.filter((group) => sectionOf(group) === section.key).map(row),
         })).filter((section) => section.rows.length > 0)
       : null;
-    if (!workspaceSections) return { sections: null, activeState: "loading" as const };
-    return {
-      sections: workspaceSections,
-      activeState: workspaceSections.length === 0 ? ("empty" as const) : undefined,
-    };
+    return workspaceSections;
   }, [current, groups, unsent, keepRow]);
   const otherSections = useMemo(
     () =>
@@ -248,7 +244,6 @@ export function ServerChats() {
       current={current}
       sections={sections}
       otherSections={otherSections}
-      activeState={activeState}
       onPressIn={current ? prefetch : undefined}
       onSwitchWorkspace={chooseWorkspace}
       notice={
@@ -320,7 +315,6 @@ export function ChatsScreen({
   current,
   sections,
   otherSections,
-  activeState,
   failure,
   notice,
   list,
@@ -333,8 +327,6 @@ export function ChatsScreen({
   sections: readonly ChatSection[] | null;
   /** Collapsible sections for other eligible workspaces. */
   otherSections?: readonly OtherWorkspaceSection[];
-  /** Active workspace's own loading/empty state when other workspaces' sections are also shown. */
-  activeState?: "loading" | "empty";
   /** Why the chats could not be read, with Try again. */
   failure?: { readonly label: string; onRetry(): void } | null;
   /** Between the header and the list: why no workspace is open, or the sample's band. */
@@ -369,10 +361,9 @@ export function ChatsScreen({
       buildChatsListItems({
         sections,
         otherSections,
-        showActiveState: activeState !== undefined,
         toggled,
       }),
-    [sections, otherSections, activeState, toggled],
+    [sections, otherSections, toggled],
   );
   // One toggle per section, kept across renders, so a section's header draws again only when it changes.
   const [toggles] = useState(() => new Map<string, () => void>());
@@ -419,12 +410,12 @@ export function ChatsScreen({
     () =>
       failure ? (
         <RetryRow label={failure.label} onRetry={failure.onRetry} />
-      ) : (activeState ?? (sections ? "empty" : "loading")) === "empty" ? (
+      ) : sections ? (
         <EmptyLine text={workspaceWords.noChats} />
       ) : (
         <HoldRow />
       ),
-    [failure, activeState, sections],
+    [failure, sections],
   );
   const renderItem = useCallback(
     ({ item }: { item: ChatsListItem }) =>
