@@ -49,7 +49,8 @@ async function waitFor(label, ms = 30_000) {
   while (Date.now() < until) {
     if (!alive()) return "the app is not running";
     try {
-      if (screenText().includes(label)) return "";
+      const text = screenText();
+      if (typeof label === "string" ? text.includes(label) : label.test(text)) return "";
     } catch {
       // uiautomator fails while the screen changes; read it again.
     }
@@ -153,23 +154,25 @@ async function wikilink() {
   shell(
     `am start -W -a android.intent.action.VIEW -d 'dohc:///page?path=trip%2Fbudget.md' ${app} > /dev/null`,
   );
-  const label = 'text="The packing list"';
-  const missing = await waitFor(label);
-  writeFileSync(
-    `${out}/wikilink.png`,
-    execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-  );
-  if (missing) return missing;
-  const [, left, top, , bottom] = screenText()
-    .match(/text="The packing list"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u)
-    .map(Number);
+  // A web view's node carries its words as text or as a description, alone or with the rest of its line.
+  const link =
+    /(?:text|content-desc)="[^"]*The packing list[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u;
+  const shot = (name) =>
+    writeFileSync(
+      `${out}/${name}.png`,
+      execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
+    );
+  const missing = await waitFor(link);
+  shot("wikilink");
+  if (missing) {
+    writeFileSync(`${out}/wikilink-ui.xml`, screenText());
+    return missing;
+  }
+  const [, left, top, , bottom] = screenText().match(link).map(Number);
   // Near the text's start, as a paragraph's node can be wider than its words.
   shell(`input tap ${left + 24} ${(top + bottom) / 2}`);
   const opened = await waitFor('text="First-aid kit"');
-  writeFileSync(
-    `${out}/wikilink-opened.png`,
-    execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-  );
+  shot("wikilink-opened");
   return opened && `after a tap on the wikilink, ${opened}`;
 }
 shell("cmd uimode night no");
