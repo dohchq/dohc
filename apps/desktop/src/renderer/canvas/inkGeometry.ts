@@ -17,12 +17,60 @@ export function inkBounds(boxes: Bounds[]): Bounds | undefined {
   return { x, y, width: right - x, height: bottom - y };
 }
 
-export function arrowBend(a: Point, b: Point) {
+function arrowBend(a: Point, b: Point) {
   const dx = b.x - a.x,
     dy = b.y - a.y;
   const bow = Math.min(0.22, 62 / Math.max(1, Math.hypot(dx, dy)));
   return { x: (a.x + b.x) / 2 + dy * bow, y: (a.y + b.y) / 2 - dx * bow };
 }
+function arrowTips(a: Point, b: Point) {
+  const dx = b.x - a.x,
+    dy = b.y - a.y;
+  const k = Math.min(0.35, 19 / Math.hypot(dx, dy)),
+    u = dx * k,
+    v = dy * k;
+  return [-1, 1].map((side) => ({
+    control: { x: b.x - 0.5 * u - side * 0.18 * v, y: b.y - 0.5 * v + side * 0.18 * u },
+    end: { x: b.x - u - side * 0.51 * v, y: b.y - v + side * 0.51 * u },
+  }));
+}
+
+// A quadratic's control point is usually outside the visible curve. Include
+// extrema inside the segment, including those of the two open arrow tips.
+export function strokeBounds(type: string, points: Point[]): Bounds {
+  let left = Infinity,
+    top = Infinity,
+    right = -Infinity,
+    bottom = -Infinity;
+  function include({ x, y }: Point) {
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x);
+    bottom = Math.max(bottom, y);
+  }
+  function curve(a: Point, c: Point, b: Point) {
+    include(b);
+    for (const axis of ["x", "y"] as const) {
+      const t = (a[axis] - c[axis]) / (a[axis] - 2 * c[axis] + b[axis]);
+      if (t > 0 && t < 1) {
+        const at = (key: "x" | "y") =>
+          (1 - t) ** 2 * a[key] + 2 * (1 - t) * t * c[key] + t ** 2 * b[key];
+        include({ x: at("x"), y: at("y") });
+      }
+    }
+  }
+  points.forEach(include);
+  if (type === "arrow" && points.length >= 2) {
+    const first = points[0]!,
+      last = points.at(-1)!;
+    const bend = points.length === 2 ? arrowBend(first, last) : undefined;
+    if (bend) curve(first, bend, last);
+    for (const { control, end } of arrowTips(bend ?? points.at(-2)!, last))
+      curve(last, control, end);
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
 export function inkPathData(type: string, b: Bounds, points: Point[]) {
   const { x, y, width: w, height: h } = b;
   const r = x + w,
@@ -49,17 +97,8 @@ export function inkPathData(type: string, b: Bounds, points: Point[]) {
   }
   if (!bend) result += ` L${last.x} ${last.y}`;
   if (type === "arrow") {
-    const a = bend ?? points.at(-2)!,
-      dx = last.x - a.x,
-      dy = last.y - a.y,
-      len = Math.hypot(dx, dy);
-    if (!len) return result;
-    const k = Math.min(0.35, 19 / len),
-      u = dx * k,
-      v = dy * k;
-    const tip = (side: number) =>
-      `M${last.x} ${last.y} q${-0.5 * u - side * 0.18 * v} ${-0.5 * v + side * 0.18 * u} ${-u - side * 0.51 * v} ${-v + side * 0.51 * u}`;
-    result += tip(-1) + tip(1);
+    for (const { control, end } of arrowTips(bend ?? points.at(-2)!, last))
+      result += `M${last.x} ${last.y} Q${control.x} ${control.y} ${end.x} ${end.y}`;
   }
   return result;
 }

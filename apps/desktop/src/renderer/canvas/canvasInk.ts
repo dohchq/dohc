@@ -8,7 +8,7 @@ import { drawingRevisions, summarizeDrawing } from "@dohc/excalidraw-scene/agent
 import type { CanvasMark, DrawingElementInput } from "@dohc/workspace-contracts/drawing";
 import type * as Y from "yjs";
 import type { z } from "zod";
-import { arrowBend } from "./inkGeometry";
+import { strokeBounds } from "./inkGeometry";
 import type { Bounds, Placement, Point } from "./types";
 
 export type InkTool = "Pen" | "Arrow" | "Rectangle" | "Ellipse" | "Text" | "Erase" | "Select";
@@ -120,24 +120,7 @@ export function inkScene(
     if (points.length) {
       if (start) points[0] = start;
       if (end) points[points.length - 1] = end;
-      let left = Infinity,
-        top = Infinity,
-        right = -Infinity,
-        bottom = -Infinity;
-      for (const { x, y } of points) {
-        left = Math.min(left, x);
-        top = Math.min(top, y);
-        right = Math.max(right, x);
-        bottom = Math.max(bottom, y);
-      }
-      if (e.type === "arrow" && points.length === 2) {
-        const bend = arrowBend(points[0]!, points[1]!);
-        left = Math.min(left, bend.x);
-        right = Math.max(right, bend.x);
-        top = Math.min(top, bend.y);
-        bottom = Math.max(bottom, bend.y);
-      }
-      box = { x: left, y: top, width: right - left, height: bottom - top };
+      box = strokeBounds(e.type, points);
     }
     return [
       {

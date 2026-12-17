@@ -229,7 +229,8 @@ export function CanvasInk(props: Props) {
   const [tool, setTool] = useState<InkTool>("Pen");
   const [color, setColor] = useState<string>(inks.Graphite);
   const [fill, setFill] = useState(0);
-  const [label, setLabel] = useState<Point & { containerId?: string; mark?: Mark }>();
+  const labelEdit = useRef(0);
+  const [label, setLabel] = useState<Point & { edit: number; containerId?: string; mark?: Mark }>();
   const [selected, setSelected] = useState<Bounds>();
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Point[]>([]);
@@ -337,6 +338,10 @@ export function CanvasInk(props: Props) {
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
     return { x: p.x, y: p.y };
   }
+  function finishLabel() {
+    setLabel(undefined);
+    surface.current?.closest<HTMLElement>(".cv-stage")?.focus({ preventScroll: true });
+  }
   function down(e: PointerEvent<SVGSVGElement>) {
     if (
       !active ||
@@ -348,16 +353,15 @@ export function CanvasInk(props: Props) {
     )
       return;
     e.preventDefault();
-    e.currentTarget.closest<HTMLElement>(".cv-stage")?.focus({ preventScroll: true });
     const at = point(e);
     if (!at) return;
-    setLabel(undefined);
     setSelected(undefined);
     const id = (e.target as Element).closest("[data-mark]")?.getAttribute("data-mark");
     const mark = marks.find((m) => m.id === id);
     if (tool === "Text") {
+      const edit = ++labelEdit.current;
       if (mark?.type === "text" && !mark.proposal) {
-        setLabel({ ...at, mark });
+        setLabel({ ...at, edit, mark });
         return;
       }
       const bind =
@@ -365,9 +369,10 @@ export function CanvasInk(props: Props) {
         !mark.proposal &&
         ["rectangle", "ellipse", "arrow"].includes(mark.type) &&
         !marks.some((m) => m.containerId === id);
-      setLabel(bind ? { ...at, containerId: mark.id } : at);
+      setLabel({ ...at, edit, containerId: bind ? mark.id : undefined });
       return;
     }
+    finishLabel();
     if (tool === "Erase") {
       if (mark && !mark.proposal && session) attempt(() => session.erase([mark]));
       return;
@@ -456,8 +461,7 @@ export function CanvasInk(props: Props) {
       });
       if (!request.isCurrent(token)) return;
       ctx.refresh();
-      appendDrawingDraft(ctx, [relativePath, details]);
-      close();
+      if (appendDrawingDraft(ctx, [relativePath, details])) close();
     } catch (error) {
       if (request.isCurrent(token)) ctx.report("Couldn’t prepare the drawing for Room.", error);
     } finally {
@@ -541,7 +545,7 @@ export function CanvasInk(props: Props) {
             />
           )}
           {active && label && (
-            <foreignObject x={label.x} y={label.y} width={310} height={48}>
+            <foreignObject key={label.edit} x={label.x} y={label.y} width={310} height={48}>
               <input
                 className="cv-ink-input"
                 aria-label="Drawing text"
@@ -552,7 +556,7 @@ export function CanvasInk(props: Props) {
                   if (e.nativeEvent.isComposing) return;
                   if (e.key === "Escape") {
                     e.preventDefault();
-                    setLabel(undefined);
+                    finishLabel();
                   }
                   if (e.key === "Enter" && writable) {
                     const text = e.currentTarget.value.trim();
@@ -574,7 +578,7 @@ export function CanvasInk(props: Props) {
                               ),
                             ),
                       );
-                    setLabel(undefined);
+                    finishLabel();
                   }
                 }}
               />

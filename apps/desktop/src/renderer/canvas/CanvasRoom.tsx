@@ -2,7 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArrowRight, Bot, ChevronDown, MessageCircle, Settings2 } from "lucide-react";
 import { z } from "zod";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
-import { formatChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
+import { CHAT_FILE_REFERENCES_MAX } from "../../ipc/bridgeContract";
+import {
+  extractChatFileReferences,
+  formatChatFileReferenceToken,
+} from "@dohc/workspace-contracts/chat-mentions";
 import {
   agentMentionCandidates,
   firstAgent,
@@ -104,17 +108,27 @@ function AgentSymbol({ agent }: { agent?: Agent }) {
 const roomScope = (workspaceId: string, channel: CanvasContext["channel"]) =>
   "dohc:room:" + JSON.stringify([workspaceId, channel.wireId ?? channel.id]);
 
-export function appendDrawingDraft(ctx: CanvasContext, paths: string[]) {
+export function appendDrawingDraft(
+  ctx: Pick<CanvasContext, "workspaceId" | "channel" | "report" | "open">,
+  paths: string[],
+) {
   const draft = roomDraft(roomScope(ctx.workspaceId, ctx.channel), ctx.report);
   const { text, files } = splitComposerDraft(draft.get());
   const question = "What connections do you see? Sketch your suggestion on this canvas.";
-  draft.set(
-    joinComposerDraft(text ? text + "\n\n" + question : question, [
-      ...files,
-      ...paths.map((path) => ({ text: formatChatFileReferenceToken({ path }) })),
-    ]),
-  );
+  const next = joinComposerDraft(text ? text + "\n\n" + question : question, [
+    ...files,
+    ...paths.map((path) => ({ text: formatChatFileReferenceToken({ path }) })),
+  ]);
+  const count = extractChatFileReferences(next).length;
+  if (count > CHAT_FILE_REFERENCES_MAX) {
+    ctx.report(
+      `This selection would bring your draft to ${count} files. Room allows ${CHAT_FILE_REFERENCES_MAX}. Remove files from the draft and try again.`,
+    );
+    return false;
+  }
+  draft.set(next);
   ctx.open({ kind: "room" });
+  return true;
 }
 
 // Only a newly created Room can await first setup. No key means no agent,

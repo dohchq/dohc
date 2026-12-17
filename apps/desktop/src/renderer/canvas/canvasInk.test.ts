@@ -32,6 +32,27 @@ function open() {
   const marks = () => inkScene(ink.current(), cards, folder);
   return { doc, ink, marks };
 }
+it("uses the visible arrow curve and both sides of the tip for selection", () => {
+  const { ink, marks } = open();
+  ink.add(
+    createMark(
+      "Arrow",
+      [
+        { x: 100, y: 300 },
+        { x: 500, y: 300 },
+      ],
+      "#203b39",
+      [],
+      folder,
+      0,
+    ),
+  );
+  const { x, y, width, height } = marks()[0]!.box;
+  expect([x, y, width]).toEqual([100, 269, 400]);
+  expect(y + height).toBeGreaterThan(303);
+  expect(y + height).toBeLessThan(305);
+});
+
 it("preserves distinct placements through export and never rebinds a missing endpoint by source", () => {
   const { ink, doc } = open();
   ink.add(arrow);
