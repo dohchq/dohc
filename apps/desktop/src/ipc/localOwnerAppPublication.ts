@@ -4,11 +4,8 @@ import {
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  OwnerAppPublicationRequest,
-  OwnerAppPublicationResult,
-  type StagedAppSummary,
-} from "@dohc/cli/app-publication";
+import type { OwnerAppPublicationRequest } from "./ownerAppPublicationContract";
+import { OwnerAppPublicationResult, type StagedAppSummary } from "@dohc/cli/app-publication";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
@@ -195,8 +192,14 @@ export function createLocalOwnerAppPublicationHandler<
     attribution?: ApprovalAgent | null,
     /** True only from the window's own registration. */
     fromWindow = false,
+    room?: import("../cli/canvas").RoomBuild,
   ): Promise<OwnerAppPublicationResult | null> => {
     const agent = parseApprovalAgent(attribution);
+    if (room) {
+      room.check();
+      if (!agent || !["prepareLocal", "approve", "cancel"].includes(input.action))
+        throw new Error("A Room can only open its own new local apps.");
+    }
     if (
       input.action !== "prepareLocal" &&
       input.action !== "listLocal" &&
@@ -218,6 +221,7 @@ export function createLocalOwnerAppPublicationHandler<
     const current = () => {
       operation.signal.throwIfAborted();
       operation.assertCurrent();
+      room?.check();
     };
     const appSource = (adapter: VersionedLiveAdapter): SourceAdapter =>
       deps.appSource?.(operation.workspace, adapter) ?? adapter;
@@ -483,7 +487,11 @@ export function createLocalOwnerAppPublicationHandler<
       if (input.candidateDigest !== entry.digest)
         throw new Error("The app candidate changed. Review it again.");
       if (entry.expectedAuthorityRevision !== undefined && (await activeVersionId()) !== "main")
-        throw new Error("Switch to Main to restore an earlier app version.");
+        throw new Error(
+          entry.expectedAuthorityRevision === 0
+            ? "Switch to Main to open this app."
+            : "Switch to Main to restore an earlier app version.",
+        );
       entry.clear();
       const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
       current();
@@ -495,6 +503,7 @@ export function createLocalOwnerAppPublicationHandler<
               operation.signal,
               agent,
               entry.expectedAuthorityRevision,
+              room?.check,
             );
       current();
       return OwnerAppPublicationResult.parse({
@@ -573,12 +582,17 @@ export function createLocalOwnerAppPublicationHandler<
         ...(staged ? { staged } : {}),
       });
     }
-    if (preparing.has(callerKey))
+    const opening =
+      input.action === "prepareLocal" && "opening" in input ? input.opening : undefined;
+    if (opening && (!fromWindow || versionId !== "main" || deps.appSource))
+      throw new Error("Open this app on Main in the owning home.");
+    const preparingKey = opening === "inspect" ? JSON.stringify([callerKey, appRoot]) : callerKey;
+    if (preparing.has(preparingKey))
       throw new Error("This caller is already preparing an app. Wait for it to finish.");
-    pruneCallerPending(callerKey, workspaceId, appRoot, versionId);
+    if (opening !== "inspect") pruneCallerPending(callerKey, workspaceId, appRoot, versionId);
     if (pending.size + preparing.size >= 8)
       throw new Error("Too many apps await approval. Cancel another preparation and try again.");
-    preparing.add(callerKey);
+    preparing.add(preparingKey);
     try {
       const datasets = new Map<string, { revision: DatasetRevision; schemaSql: string }>();
       let newCollection = false;
@@ -598,7 +612,7 @@ export function createLocalOwnerAppPublicationHandler<
         datasets.set(datasetId, approved);
         return approved.revision;
       };
-      const expectedAuthorityRevision = storedHistory?.rootRevision;
+      const expectedAuthorityRevision = room || opening ? 0 : storedHistory?.rootRevision;
       const rebindHistory = async (
         stored: NonNullable<typeof storedHistory>,
       ): Promise<Prepared> => {
@@ -667,7 +681,12 @@ export function createLocalOwnerAppPublicationHandler<
       // An app whose Collection is new reviews and creates it as a staged review, as `stage` does. Staged reviews
       // live on Main under the workspace's root, and never for Personal apps.
       const stageable =
-        !storedHistory && versionId === "main" && !deps.appSource && !!operation.workspace.rootPath;
+        !opening &&
+        !room &&
+        !storedHistory &&
+        versionId === "main" &&
+        !deps.appSource &&
+        !!operation.workspace.rootPath;
       const prepared = storedHistory
         ? await rebindHistory(storedHistory)
         : await deps
@@ -717,8 +736,48 @@ export function createLocalOwnerAppPublicationHandler<
       const candidate = prepared.candidate;
       const refused = appGrantRefusal("approve", candidate, fromWindow);
       if (refused) throw new Error(refused.reason);
+      if (
+        room &&
+        (candidate.versionId !== "main" ||
+          candidate.signIn ||
+          prepared.likelySecrets.length ||
+          candidate.capabilities.some(
+            (cap) =>
+              cap.kind !== "dataset" || room.created.get(cap.datasetId) !== cap.revisionSha256,
+          ))
+      )
+        throw new Error("Place this app on the canvas. Its owner can allow access there.");
       const approvalId = randomUUID(),
         digest = createHash("sha256").update(JSON.stringify(candidate)).digest("hex");
+      const shown = candidate.capabilities.map((capability) => {
+        const dataset =
+          capability.kind === "dataset" ? datasets.get(capability.datasetId) : undefined;
+        return capability.kind === "dataset" && dataset
+          ? displayAppDatasetCapability(
+              capability,
+              dataset.revision,
+              hasGeneratedDatasetSources(dataset.revision, dataset.schemaSql),
+            )
+          : capability;
+      });
+      if (opening) {
+        if (
+          candidate.external ||
+          candidate.workSummary ||
+          candidate.agent ||
+          candidate.signIn ||
+          prepared.likelySecrets.length ||
+          candidate.capabilities.some((cap) => cap.kind !== "dataset")
+        )
+          throw new Error("Open App access to choose what this app can use.");
+        if (opening === "inspect")
+          return OwnerAppPublicationResult.parse({
+            kind: "openingAccess",
+            candidateDigest: digest,
+            capabilities: shown,
+          });
+        if (opening !== digest) throw new Error("The app changed. Check its access again.");
+      }
       const clear = () => {
         pending.delete(approvalId);
         operation.signal.removeEventListener("abort", clear);
@@ -737,17 +796,6 @@ export function createLocalOwnerAppPublicationHandler<
         clear,
       });
       operation.signal.addEventListener("abort", clear, { once: true });
-      const shown = candidate.capabilities.map((capability) => {
-        const dataset =
-          capability.kind === "dataset" ? datasets.get(capability.datasetId) : undefined;
-        return capability.kind === "dataset" && dataset
-          ? displayAppDatasetCapability(
-              capability,
-              dataset.revision,
-              hasGeneratedDatasetSources(dataset.revision, dataset.schemaSql),
-            )
-          : capability;
-      });
       return OwnerAppPublicationResult.parse({
         kind: "prepared",
         approvalId,
@@ -766,7 +814,7 @@ export function createLocalOwnerAppPublicationHandler<
         local: true,
       });
     } finally {
-      preparing.delete(callerKey);
+      preparing.delete(preparingKey);
     }
   };
   return Object.assign(handle, {

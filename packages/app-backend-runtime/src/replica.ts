@@ -572,29 +572,38 @@ export async function createDatasetReplica(options: {
         authorize(signal);
         const state = read();
         if (!state) return null;
-        const path = join(root, state.snapshot);
-        const info = await lstat(path);
-        if (!info.isFile() || info.isSymbolicLink() || info.size > maximum)
+        if ((await digestFile(join(root, state.snapshot), signal)) !== state.sha256)
           throw Error("The Collection copy changed. Download it again.");
-        const handle = await open(path, "r");
-        let raw: Buffer;
-        try {
-          const opened = await handle.stat();
-          if (!opened.isFile() || opened.size > maximum)
-            throw Error("The Collection copy changed. Download it again.");
-          raw = await handle.readFile({ signal });
-        } finally {
-          await handle.close();
-        }
-        const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-        if (createHash("sha256").update(bytes).digest("hex") !== state.sha256)
-          throw Error("The Collection copy changed. Download it again.");
-        authorize(signal);
-        return {
-          bytes,
-          checkpoint: state.checkpoint,
-          cursor: state.cursor,
-        };
+        // The worker's saved copy includes its private replay cursor. As in recovery
+        // export, make a schema-checked copy without that table for the app runtime.
+        return withReadWorker(state, signal, async (active) => {
+          const path = join(root, `${randomUUID()}.sqlite`);
+          try {
+            await active.migrateCheckpoint({
+              path,
+              schemaSql: state.checkpoint.schemaSql,
+              tables: revision(state.checkpoint).definition.tables.map((table) => table.sqlName),
+              migrationSql: "SELECT 1;",
+            });
+            authorize(signal);
+            const handle = await open(path, "r");
+            try {
+              const info = await handle.stat();
+              if (!info.isFile() || info.size > maximum)
+                throw Error("Invalid Collection copy file.");
+              const raw = await handle.readFile({ signal });
+              return {
+                bytes: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+                checkpoint: state.checkpoint,
+                cursor: state.cursor,
+              };
+            } finally {
+              await handle.close();
+            }
+          } finally {
+            await rm(path, { force: true });
+          }
+        });
       });
     },
     async revoke() {

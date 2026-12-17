@@ -7,9 +7,9 @@ import { launchDesktopApp, desktopRoot } from "./helpers/desktopApp";
 import { createCanvas, cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
 
 const first =
-  "Build an editable Requests form headed “Ask the garden team” and a private Requests list. Use required Name and Request text fields, without defaults or uniqueness. Keep the list read owner-only. Use createForm and bind the form only to records.create, a link-eligible create operation for those two fields. Verify the frontend and put both on this canvas. Leave approval and publication to me.";
+  "Build an editable Requests form headed “Ask the garden team” and a private Requests list. Use required Name and Request text fields, without defaults or uniqueness. Keep the list read owner-only. Use createForm and bind the form only to records.create, a link-eligible create operation for those two fields. Verify the frontend and put both on this canvas. Open it here without publishing.";
 const second =
-  "Find the existing Requests app and list in my Library. Reuse both on this canvas. Change the form heading to the text in headline.txt and verify the result. Keep the same records and access. Leave approval to me.";
+  "Find the existing Requests app and list in my Library. Reuse both on this canvas. Change the form heading to the text in headline.txt and verify the result. Keep the same records and access.";
 const currentRoom = (page: Page) => page.locator("[data-current-canvas] [data-canvas-room]");
 const composer = (page: Page) => currentRoom(page).getByTestId("chats-lane-composer");
 
@@ -35,12 +35,6 @@ async function closeDesktop(desktop: Awaited<ReturnType<typeof launchDesktopApp>
     .catch(() => {});
   await desktop.close();
   await confirm;
-}
-async function approve(page: Page) {
-  const dialog = page.getByTestId("app-publication-dialog");
-  await expect(dialog.getByTestId("app-access")).toContainText("Adds records");
-  await dialog.getByTestId("app-publication-approve").click();
-  await expect(dialog).toBeHidden();
 }
 test("@canvas-room-agent two scripted agents build and revise one working form in separate Rooms", async () => {
   test.setTimeout(240_000);
@@ -100,8 +94,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await waitForReply();
     await expect(active(page)).toHaveText("Garden Requests");
     expect(await active(page).evaluate((tab) => tab.scrollWidth <= tab.clientWidth)).toBe(true);
-    const review = page.getByTestId("app-view-review");
-    await expect(review).toBeInViewport();
+    await expect(page.getByTestId("app-view-webview")).toBeInViewport();
     await expect
       .poll(() =>
         currentRoom(page)
@@ -114,9 +107,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
       .toBe(true);
     await expect(box).toBeFocused();
     await expect(box).toHaveValue("Hold this thought");
-    await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
-    await review.click();
-    await approve(page);
+    await expect(page.getByTestId("app-publication-dialog")).toHaveCount(0);
     const inForm = async (script: string) => {
       const view = desktop!.page.getByTestId("app-view-webview").filter({ visible: true });
       const id = await view.evaluate((el) =>
@@ -152,7 +143,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
         y: box.y + (target.y * box.height) / target.h,
       };
     }
-    async function click(selector: string) {
+    async function hoverControl(selector: string) {
       // The guest can lay out its controls before Electron displays the new frame.
       // Wait until the control actually receives the pointer before clicking once.
       await expect
@@ -162,6 +153,9 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
           return inForm(`document.querySelector(${JSON.stringify(selector)})?.matches(":hover")`);
         })
         .toBe(true);
+    }
+    async function click(selector: string) {
+      await hoverControl(selector);
       await page.mouse.down();
       await page.mouse.up();
     }
@@ -202,23 +196,76 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await click("button:not([type=submit])");
     await send("Sage", "Mint seeds");
     await expect(list(page)).toContainText("Mint seeds");
+    await click("button:not([type=submit])");
+    await click("input");
+    await page.keyboard.type("Unfinished");
     await page.getByRole("button", { name: "Fit to canvas" }).click();
     await writeFile(join(root, "headline.txt"), "Garden requests");
     await ask(page, "River", second);
     await waitForReply();
     await expect(active(page)).toHaveText("Form Revision");
-    await page.screenshot({ path: test.info().outputPath("room-titles.png") });
+    // Playwright scales embedded webviews incorrectly when the canvas is zoomed.
+    const captureCanvas = async (name: string) => {
+      const png = await desktop!.app.evaluate(async ({ BrowserWindow }) =>
+        (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage())
+          .toPNG()
+          .toString("base64"),
+      );
+      await writeFile(test.info().outputPath(name), Buffer.from(png, "base64"));
+    };
+    await captureCanvas("room-titles.png");
     await expect(list(page)).toContainText("Two pear trees");
-    await expect.poll(heading).toBe("Ask the garden team");
-    await page.getByRole("button", { name: "Review changes" }).click();
-    await approve(page);
+    await expect(page.getByTestId("app-publication-dialog")).toHaveCount(0);
     await expect.poll(heading).toBe("Garden requests");
     await page
       .locator(".cv-tabs")
       .getByRole("button", { name: "Garden Requests", exact: true })
       .click();
+    const ready = page.getByTestId("app-view-live-issue").filter({ visible: true });
+    await expect(ready).toContainText("Update ready");
+    expect(await inForm("document.querySelector('input').value")).toBe("Unfinished");
+    await expect
+      .poll(() => inForm("innerWidth"))
+      .toBeLessThanOrEqual(await guestElement.evaluate((el) => el.clientWidth + 1));
+    await hoverControl("input");
+    await captureCanvas("draft-update.png");
+    await ready.getByRole("button", { name: "Reload app" }).click();
     await expect.poll(heading).toBe("Garden requests");
     await expect(list(page)).toContainText("Two pear trees");
+    // Answer the native warning first with Cancel, then with Turn off and reload.
+    const warnings = await desktop.app.evaluateHandle(({ dialog }) => {
+      const original = dialog.showMessageBox;
+      const messages: string[] = [];
+      dialog.showMessageBox = async (
+        owner: Electron.BaseWindow | Electron.MessageBoxOptions,
+        options?: Electron.MessageBoxOptions,
+      ) => {
+        const box = options ?? owner;
+        if (!("message" in box)) throw Error("Missing warning");
+        messages.push(box.message);
+        if (messages.length === 2) dialog.showMessageBox = original;
+        return { response: messages.length - 1, checkboxChecked: false };
+      };
+      return messages;
+    });
+    await click("input");
+    await page.keyboard.type("Save me");
+    const toggle = async () => {
+      await page
+        .locator('article[data-cv-kind="app"]:visible')
+        .getByRole("button", { name: "Widget settings" })
+        .click();
+      await page.getByRole("menuitemradio", { name: "Live reload", exact: true }).click();
+    };
+    await toggle();
+    await expect
+      .poll(() => warnings.jsonValue())
+      .toEqual(["Turn off live reload and reopen the approved version?"]);
+    expect(await inForm("document.querySelector('input').value")).toBe("Save me");
+    await toggle();
+    await expect.poll(heading).toBe("Ask the garden team");
+    expect(await warnings.jsonValue()).toHaveLength(2);
+    await warnings.dispose();
     const files = (await readdir(root)).filter((f) => f.startsWith("canvas-"));
     expect(files).toHaveLength(2);
     const refs = await Promise.all(

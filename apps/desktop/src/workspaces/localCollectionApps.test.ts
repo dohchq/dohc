@@ -11,6 +11,7 @@ import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
+import { canAutoUpdateApp } from "./liveReloadPolicy";
 import { compileClosedApp } from "./closedAppCompiler";
 import { generateDatasetFormSources } from "./datasetFormGenerator";
 import { generateDatasetSources } from "./datasetGenerator";
@@ -410,6 +411,21 @@ describe("local document Collection apps", () => {
     await expect(f.list({ limit: 1 }, f.host, f.published.authorityRevision + 1)).rejects.toThrow(
       /approval changed/,
     );
+  });
+
+  it("keeps document forms on manual live reload from first open through later saves", async () => {
+    const f = await fixture();
+    for (const prepared of [await f.unconnectedApp(), await f.collectionApp()]) {
+      const expected = prepared.candidate.capabilities.length === 0;
+      await f.host.apps.activate(prepared, signal());
+      const result = OwnerAppPublicationResult.parse({
+        kind: "localListed",
+        publications: f.host.apps.list("trip", "main"),
+      });
+      if (result.kind !== "localListed") throw Error("Expected a local app listing");
+      expect(canAutoUpdateApp(result.publications.find((app) => app.active)!)).toBe(expected);
+      expect(canAutoUpdateApp(prepared.candidate)).toBe(expected);
+    }
   });
 
   it("validates creates against the pinned schema and approved fields", async () => {

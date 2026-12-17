@@ -634,6 +634,7 @@ import { syncPauseFor } from "./workspaces/syncPauseFor";
 import { createShareRosters, createHistoryLabels } from "./automations/shareRoster";
 import { listRosterGrants, lookupHistoryAccounts } from "@dohc/automation-executor/roster-listing";
 import {
+  canAutoUpdateApp,
   checkLiveReloadSourceProvenance,
   isSoloPersonalLiveReloadAllowed,
 } from "./workspaces/liveReloadPolicy";
@@ -12353,10 +12354,17 @@ function registerIpcHandlers(): AgentDoors {
       return false;
     }
   };
+  const automaticSourceAllowed = async (workspaceId: string) => {
+    const entry = findWorkspace(workspaceId);
+    if (!entry || entry.pausedRemote) return false;
+    const capture = activity.engineCaptureFor(workspaceId, entry.rootPath);
+    return !!capture && (await capture.listVersions()).activeVersionId === "main";
+  };
   const captureLiveBuild = async (input: {
     operation: Pick<DesktopRendererWorkspaceOperation, "workspace" | "signal" | "assertCurrent">;
     appRoot: string;
     publicationId: string;
+    automatic?: boolean;
     after: string | undefined;
     baselineRemoteChanges: number | undefined;
     onSelected(paths: readonly string[]): void;
@@ -12384,9 +12392,8 @@ function registerIpcHandlers(): AgentDoors {
     ) {
       return { kind: "needs-review", latch: true };
     }
-    const approved = (await localDatasetHostFor(workspace, signal)).apps.verificationPublication(
-      publicationId,
-    ).candidate;
+    const apps = (await localDatasetHostFor(workspace, signal)).apps;
+    const approved = apps.verificationPublication(publicationId).candidate;
     const scrub = createDiagnosticScrubber(workspace.rootPath ?? []);
     const prepared = await (async () => {
       const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
@@ -12436,6 +12443,19 @@ function registerIpcHandlers(): AgentDoors {
     }
     if (prepared.candidate.sourceRevision === (after ?? approved.sourceRevision))
       return { kind: "unchanged", remoteChanges: afterCaptureRemoteChanges! };
+    if (
+      input.automatic &&
+      (!canAutoUpdateApp(approved) ||
+        prepared.likelySecrets.length ||
+        prepared.candidate.inputs.some((input) => !input.path.startsWith(appRoot + "/")) ||
+        apps
+          .history(appRoot, "main")
+          .some((old) => old.sourceRevision === prepared.candidate.sourceRevision) ||
+        !(await liveReloadAllowed(workspaceId)) ||
+        !(await automaticSourceAllowed(workspaceId)))
+    )
+      return { kind: "needs-review" };
+    current();
     return {
       kind: "built",
       files: prepared.files,
@@ -12469,6 +12489,9 @@ function registerIpcHandlers(): AgentDoors {
         ? {
             publicationId: active.publicationId,
             versionId: active.versionId,
+            autoUpdate:
+              canAutoUpdateApp(active) &&
+              (await automaticSourceAllowed(operation.workspace.workspaceId).catch(() => false)),
             agent: active.agent === true,
             signIn:
               active.signIn === true &&
@@ -12550,6 +12573,7 @@ function registerIpcHandlers(): AgentDoors {
       publicationId,
       actions,
       build,
+      automatic,
       after,
       baselineRemoteChanges,
       onSelected,
@@ -12567,6 +12591,7 @@ function registerIpcHandlers(): AgentDoors {
             operation,
             appRoot,
             publicationId,
+            automatic,
             after,
             baselineRemoteChanges,
             onSelected,
@@ -12745,8 +12770,25 @@ function registerIpcHandlers(): AgentDoors {
     callerKey: (caller) => localOwnerCliCaller(caller.key),
     withWorkspaceOperation: inAdmittedOperation,
   });
-  const agentAppPublication: AgentDoors["ownerAppPublication"] = (operation, input, agent) =>
-    cliOwnerPublication({ key: operation.workspace.workspaceId, operation }, input, agent);
+  const agentAppPublication: AgentDoors["ownerAppPublication"] = async (
+    operation,
+    input,
+    agent,
+    room,
+  ) => {
+    if (!room)
+      return cliOwnerPublication({ key: operation.workspace.workspaceId, operation }, input, agent);
+    const result = await localPublication(
+      input,
+      "room:" + room.runId,
+      operation,
+      agent,
+      false,
+      room,
+    );
+    if (!result) throw new Error("Prepare the app in this Room run before opening it.");
+    return result;
+  };
   workspaceShareMoves = createWorkspaceShareMoves(
     (target, move) =>
       withPhysicalWorkspaceOperation(target.workspaceId, async (operation) => {

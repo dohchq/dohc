@@ -1166,9 +1166,24 @@ describe("CLI socket server", () => {
         .soft(invokeAny("fileDelete", { ...fileOp, path: target }))
         .resolves.toMatchObject(blocked);
     }
-    context.appPublication = async () => {
-      throw Error("Unexpected approval");
+    context.appPublication = async (_input, _agent, build) => {
+      if (!build) throw Error("Unexpected approval");
+      build.check();
+      expect(build.runId).toBe("run-1");
+      throw Error("Bound to this Room");
     };
+    await expect(
+      invokeAny("appPublication", {
+        ...reader,
+        request: {
+          action: "approve",
+          workspaceId,
+          approvalId: id,
+          candidateDigest: "a".repeat(64),
+        },
+      }),
+    ).rejects.toThrow(/Bound to this Room/);
+    callerRunSecret = undefined;
     await expect(
       invokeAny("appPublication", {
         ...reader,
@@ -1192,6 +1207,7 @@ describe("CLI socket server", () => {
         },
       }),
     ).rejects.toThrow(/owner to review/);
+    callerRunSecret = RUN_SECRET;
     await writeFile(target, JSON.stringify({ ...layout, roomId: "other" }));
     await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/no longer match/);
   });

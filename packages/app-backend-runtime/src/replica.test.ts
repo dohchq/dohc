@@ -499,7 +499,17 @@ it("returns verified snapshot bytes for preview seeding and fails closed if tamp
   expect(snap).not.toBeNull();
   expect(snap!.cursor).toEqual(f.head());
   expect(snap!.checkpoint.source).toBeTruthy();
-  expect(snap!.bytes.byteLength).toBeGreaterThan(0);
+  const preview = join(f.directory, "preview.sqlite");
+  await writeFile(preview, snap!.bytes);
+  const db = new DatabaseSync(preview, { readOnly: true });
+  try {
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all()).toEqual([
+      { name: "items" },
+    ]);
+    expect(db.prepare("SELECT value FROM items").all()).toEqual([{ value: "seeded" }]);
+  } finally {
+    db.close();
+  }
 
   // Tampering the on-disk snapshot invalidates the hash check and rejects.
   const replicaDir = join(f.directory, "copy");

@@ -202,6 +202,7 @@ export function createLocalApps({
       signal: AbortSignal,
       agent?: ApprovalAgent | null,
       expectedAuthorityRevision?: number,
+      check?: () => void,
     ) {
       const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS);
       const blocked = candidate.external
@@ -220,6 +221,7 @@ export function createLocalApps({
         );
       // Replacing a Collection app first settles the responses it admitted.
       await collection.settleRoot(candidate.appRoot);
+      check?.();
       const declared = candidate.capabilities[0];
       const result = await byKind[
         !declared ? "unconnected" : declared.kind === "collection-create" ? "collection" : "dataset"
@@ -306,12 +308,13 @@ export function routeLocalApps(main: LocalApps, preview: LocalApps): LocalApps {
       preview.has(id) ? null : (main.workSummary?.(id, revision) ?? null),
     setWorkSummary: (appRoot, on) => main.setWorkSummary(appRoot, on),
     ...(main.localBudget ? { localBudget: main.localBudget } : {}),
-    activate: (prepared, signal, agent, expectedAuthorityRevision) =>
+    activate: (prepared, signal, agent, expectedAuthorityRevision, check) =>
       (prepared.candidate.versionId === "main" ? main : preview).activate(
         prepared,
         signal,
         agent,
         expectedAuthorityRevision,
+        check,
       ),
     has: (id) => main.has(id) || preview.has(id),
     history: (appRoot, versionId) => main.history(appRoot, versionId),

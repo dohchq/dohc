@@ -18,6 +18,7 @@ import {
   type AppOpenCollection,
 } from "./AppView";
 import { AppReviewCollectionContext } from "./appReviewCollectionContext";
+import { WidgetFrame } from "./canvas/WidgetSettings";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 configure({ asyncUtilTimeout: 10_000 });
@@ -47,6 +48,7 @@ type AppViewResult =
       visitors: boolean;
     }
   | { kind: "unapproved"; viewId: string }
+  | { kind: "liveReload"; viewId: string; on: boolean }
   | { kind: "closed"; viewId: string }
   | { kind: "colorScheme" };
 type AppViewEvent =
@@ -179,6 +181,7 @@ const toolbar = () => within(screen.getByTestId("app-view-host").querySelector("
 
 const notices = { report: vi.fn(), clear: vi.fn(), appNotice: vi.fn() };
 type HarnessProps = {
+  canvasPlacementId?: string;
   workspaceId?: string;
   siteRoot?: string;
   visible?: boolean;
@@ -198,6 +201,7 @@ function AppViewHost(props: HarnessProps) {
     visible: props.visible ?? true,
     focused: props.focused ?? true,
     focusRequest: 0,
+    ...(props.canvasPlacementId && { canvasPlacementId: props.canvasPlacementId }),
     approvals: reviewHost?.localApprovals(appRoot, "main") ?? 0,
     holdFocus: false,
     notices,
@@ -282,6 +286,32 @@ describe("an owner app in its tab", () => {
     guest.canGoForward.mockReturnValue(true);
     publishOwnerApp.mockImplementation(publication);
   });
+
+  it.each(["canvas button", "widget menu"])(
+    "keeps focus on the %s when the app finishes opening",
+    async (target) => {
+      const answer = deferred<AppViewResult>();
+      appView.mockImplementationOnce(() => answer.promise);
+      render(
+        <WidgetFrame
+          title="Orders"
+          actions={[{ id: "publish", label: "Publish app", onSelect: vi.fn() }]}
+        >
+          <Page canvasPlacementId="orders" />
+        </WidgetFrame>,
+      );
+      await waitFor(() => expect(opens()).toBe(1));
+      const button = screen.getByRole("button", { name: "Widget settings" });
+      if (target === "widget menu") await userEvent.setup().click(button);
+      else button.focus();
+      const active = document.activeElement;
+      expect(active).not.toBe(document.body);
+      await act(async () => answer.resolve(opened(appView.mock.calls[0]![0] as OpenRequest)));
+      await openedView();
+      expect(guest.focus).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(active);
+    },
+  );
 
   it("shows dohc's paper while it checks, then loads the app in a guarded webview", async () => {
     const answer = deferred<AppViewResult>();
@@ -413,7 +443,7 @@ describe("an owner app in its tab", () => {
     emit({ viewId: viewIdOf(), kind: "approval-ended" });
     expect(notices.clear).toHaveBeenCalledWith(download.identity);
     expect(
-      await screen.findByText("This app's approval ended. Review it to open again."),
+      await screen.findByText("Access ended. Choose what this app can use to open it again."),
     ).toBeTruthy();
     expect(opens()).toBe(2);
     expect(screen.queryByTestId("app-view-webview")).toBeNull();
@@ -432,7 +462,7 @@ describe("an owner app in its tab", () => {
         within(screen.getByTestId("app-view-retry")).getByRole("button", { name: "Try again" }),
       );
     expect(
-      await screen.findByText("This app's approval ended. Review it to open again."),
+      await screen.findByText("Access ended. Choose what this app can use to open it again."),
     ).toBeTruthy();
   });
 
@@ -443,7 +473,9 @@ describe("an owner app in its tab", () => {
     await waitFor(() => expect(opens()).toBe(2));
     await openedView();
     expect(webview().getAttribute("src")).toBe("http://127.0.0.1:43102/");
-    expect(screen.queryByText("This app's approval ended. Review it to open again.")).toBeNull();
+    expect(
+      screen.queryByText("Access ended. Choose what this app can use to open it again."),
+    ).toBeNull();
   });
 
   it("forwards a Collection open only from a visible app with no modal", async () => {
@@ -576,8 +608,12 @@ describe("an owner app in its tab", () => {
     render(<Page onOpenCollection={() => undefined} />);
     const toggle = await screen.findByTestId("app-view-live-reload");
     const user = userEvent.setup();
-    await user.click(toggle);
     const viewId = viewIdOf();
+    appView.mockImplementationOnce(async () => {
+      emit({ viewId, kind: "live-needs-review" } as never);
+      return { kind: "colorScheme" };
+    });
+    await user.click(toggle);
     expect(appView).toHaveBeenLastCalledWith({
       action: "liveReload",
       workspaceId: "ws-shop",
@@ -585,6 +621,7 @@ describe("an owner app in its tab", () => {
       on: true,
     });
     await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
+    expect(screen.getByTestId("app-view-live-issue")).toBeTruthy();
     emit({ viewId, kind: "live-error", message: 'main.tsx:3:1: Expected ";"' } as never);
     expect(screen.getByTestId("app-view-live-issue").textContent).toBe(
       `${LIVE_BUILD_FAILED}main.tsx:3:1: Expected ";"`,
@@ -602,8 +639,12 @@ describe("an owner app in its tab", () => {
     expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
     emit({ viewId, kind: "live-needs-review" } as never);
     expect(
-      within(screen.getByTestId("app-view-live-issue")).getByRole("button", { name: "Review" }),
+      within(screen.getByTestId("app-view-live-issue")).getByRole("button", { name: "App access" }),
     ).toBeTruthy();
+    appView.mockResolvedValueOnce({ kind: "liveReload", viewId, on: true });
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("app-view-live-issue")).toBeTruthy();
     await user.click(toggle);
     expect(appView).toHaveBeenLastCalledWith(expect.objectContaining({ on: false }));
     await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));

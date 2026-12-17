@@ -435,7 +435,7 @@ test("@apps finds an app declared only by app.publish.json and publishes it agai
       await explorerAppRow(page, root).click();
       await page
         .getByTestId("site-preview-page")
-        .getByRole("button", { name: "Review and open app", exact: true })
+        .getByRole("button", { name: "App access", exact: true })
         .click();
       const publication = page.getByTestId("app-publication-dialog");
       const approve = publication.getByTestId("app-publication-approve");
@@ -585,7 +585,7 @@ test("@apps keeps an approved app off this computer and local networks, and lets
     await explorerAppRow(page, "probe").click();
     await page
       .getByTestId("site-preview-page")
-      .getByRole("button", { name: "Review and open app", exact: true })
+      .getByRole("button", { name: "App access", exact: true })
       .click();
     const publication = page.getByTestId("app-publication-dialog");
     const approve = publication.getByTestId("app-publication-approve");

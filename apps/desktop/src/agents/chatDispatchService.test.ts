@@ -1158,7 +1158,7 @@ describe("chatDispatchService", () => {
       expect(prompt).toContain("Do not suggest syncing the home");
       expect(prompt).toContain("For owner-only writes, use dohc_create_app");
       expect(prompt).not.toContain("owner for private use");
-      expect(prompt).toContain("Review and open app");
+      expect(prompt).toContain("prepareLocal then approve");
       expect(prompt).not.toContain("Don't ask the person to approve anything");
     });
 

@@ -288,13 +288,28 @@ of work already deleted before the restore point.
 
 ## App approval pins code and capabilities
 
-A manifest requests capabilities. Only an immutable, owner-approved publication
-grants them. Changed source, dependencies, or capabilities require a new review.
-Apps receive only approved data and operations, subject to current grants and
-server policy. Their browser origins remain isolated from viewer credentials.
+Only an immutable publication grants the operations an app requests. Opening a
+canvas or placing a widget grants nothing. The widget shows what a new app
+can use. Opening it prepares the same digest again and checks that the app
+has never held access here. App access under the widget menu handles earlier
+decisions, sensitive grants, staged changes and withdrawal.
 
-Live reload is the one exception, and it stays inside the approval. The owner
-turns it on for a Main app (in its own tab or on a Canvas widget), only in a
+A person can ask a private Room to build and open a new local app. Only the
+authenticated run on Main in the owning home can open it, and only with no
+data or the exact Collection revisions it created. The local store checks the
+root's authority revision at commit. An existing or withdrawn root cannot
+become a new app this way. A Room cannot approve staged changes, sign-in,
+likely secrets, outside services, work summaries or agent messaging.
+
+Ordinary canvas apps on Main follow saved changes automatically through live
+reload. This excludes paused sync, sign-in, outside services, agent messaging,
+work summaries and changes with likely secrets or inputs outside the app folder.
+Automatic updates recheck eligibility after compilation and skip versions in
+the app's history so a restore holds. Once someone interacts with a widget,
+the update waits for Reload app to protect unfinished work.
+
+Owners can also toggle live reload on a Main app in its own tab or on the
+canvas. Both automatic and manual live reload are limited to a
 personal workspace this computer created where no other person or share link can
 edit files (an unsynced home, a paused-sync personal home without edit grants, or
 a solo synced personal home verified against the fresh relay roster), so no one
