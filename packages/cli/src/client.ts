@@ -213,9 +213,11 @@ function responseWaitMs(verb: CliVerb): number | undefined {
   if (verb === "accountDelete") return 120_000;
   // The server may take 5 minutes to prepare an earlier store, and dohc waits up to 6.
   if (verb === "saveRecoveryCopy") return 420_000;
-  // A paced Access refresh waits up to a minute for the next roster check.
+  // A paced Access refresh waits up to a minute for the next roster check. A
+  // Group made through the relay waits up to 30 s more for it to arrive here.
   if (
     verb === "historyUndo" ||
+    verb === "groupCreate" ||
     verb === "accessRefresh" ||
     verb === "dataset" ||
     verb === "appPublication" ||
