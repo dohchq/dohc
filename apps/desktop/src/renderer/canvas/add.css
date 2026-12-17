@@ -374,6 +374,11 @@
   & .cv-browser-page {position:relative;display:flex;flex:1;min-height:0}
   & webview {flex:1;min-height:0}
   & .cv-browser-hint {position:absolute;top:10px;left:50%;translate:-50% 0;margin:0;padding:5px 10px;border-radius:8px;background:#000b;color:#fff;font-size:12px;pointer-events:none}
+  & .cv-browser-auth {position:absolute;top:16px;left:50%;translate:-50% 0;z-index:20;display:grid;gap:8px;width:min(300px,calc(100% - 24px));padding:14px;border:1px solid var(--cv-line);border-radius:10px;background:var(--cv-card);box-shadow:0 8px 24px #0003;color:var(--cv-ink);font-size:13px}
+  & .cv-browser-auth p {margin:0;color:var(--cv-muted);font-size:12px;overflow-wrap:anywhere}
+  & .cv-browser-auth label {display:grid;gap:3px;color:var(--cv-muted);font-size:12px}
+  & .cv-browser-auth input {height:28px;padding:0 8px;border:1px solid var(--cv-line);border-radius:7px;background:var(--cv-hover);color:var(--cv-ink)}
+  & .cv-browser-auth div {display:flex;justify-content:flex-end;gap:6px}
 }
 .cv-browser-badge {padding:1px 7px;border-radius:99px;background:var(--cv-hover);color:var(--cv-muted);font-size:11px;font-weight:550;white-space:nowrap}
 .cv-browser-cover {
