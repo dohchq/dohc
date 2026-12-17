@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
 import { createCacheRows, type SavedView } from "./cacheRows";
 import { createServerClient } from "./client";
@@ -687,15 +687,49 @@ describe("what a relaunch restores from cache.db", () => {
       expect(reads()).toBe(1);
     });
 
-    it("reads again only once its spacing has passed", async () => {
+    // Only the clock moves; timers stay real.
+    const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+    afterEach(() => vi.useRealTimers());
+
+    it("reads again only once the server's answer is older than its spacing", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
       const { data, reads } = await launch([saved(false)], [ok("Sign-ups"), ok("Members")]);
-      checkCollections(data, Date.now() + 1_000);
+      later(1_000);
+      checkCollections(data);
       expect(reads()).toBe(1);
-      checkCollections(data, Date.now() + COLLECTIONS_RECHECK_MS + 1);
+      later(COLLECTIONS_RECHECK_MS);
+      checkCollections(data);
       await vi.waitFor(() =>
         expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Members" }]),
       );
       expect(reads()).toBe(2);
+    });
+
+    it("reads a list Chats fetched ahead a minute before Home first shows", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const server = testServer();
+      server.on("POST", LIST, ok("Registrations"), ok("Sign-ups"));
+      server.on("GET", feedPath("ws-a", "0.5.2"), held);
+      const { data } = open(server);
+      data.prefetchAhead([views.collections]);
+      await vi.waitFor(() => expect(data.state(views.collections).value).not.toBeNull());
+      later(60_000);
+      data.subscribe(views.collections, () => checkCollections(data));
+      checkCollections(data);
+      await vi.waitFor(() =>
+        expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Sign-ups" }]),
+      );
+      expect(count(server, LIST)).toBe(2);
+    });
+
+    it("reads once for a pull to refresh, however long since Home last checked", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const { data, reads } = await launch([saved(false)], [ok("Sign-ups"), ok("Members")]);
+      later(COLLECTIONS_RECHECK_MS + 10_000);
+      await data.refresh(views.collections);
+      checkCollections(data);
+      expect(reads()).toBe(2);
+      expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Members" }]);
     });
   });
 

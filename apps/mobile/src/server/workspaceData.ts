@@ -81,6 +81,8 @@ export interface ViewState<T> {
   /** How many reads have failed, so each failure is reported once. */
   readonly failures: number;
   readonly fromCache?: boolean;
+  /** When the server gave the value, in ms since the epoch: none for a value from the cache. */
+  readonly readAt?: number;
   /** The value may predate a newer change; a fresh read will replace it when observed. */
   readonly stale?: boolean;
 }
@@ -1240,6 +1242,7 @@ export function createWorkspaceData(options: {
           loading: false,
           problem: null,
           failures: target.state.failures,
+          readAt: Date.now(),
         });
         if (target.view.messages) options.onMessages?.(target.view.messages(value));
         if (target.view.threads) options.onThreads?.(target.view.threads(value));
