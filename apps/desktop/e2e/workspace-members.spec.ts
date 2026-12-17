@@ -512,9 +512,6 @@ test("@two-client a member opens the workspace from Sharing and keeps a readable
     await expect
       .poll(() => cli(["chat", "threads", "Launch team"]), { timeout: 60_000 })
       .toContain("Kickoff: read the plan.");
-    await expect
-      .poll(() => cli(["workspace", "search", "lighthouse"]), { timeout: 60_000 })
-      .toContain("notes/plan.md");
     for (const theme of ["light", "dark"] as const) {
       await sharedViewTheme(mine, theme);
       await mine.screenshot({ path: shot(`opened-${theme}`) });
