@@ -1,5 +1,5 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
-import { desktopPins, editorTabTestId, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { test, expect, type Page } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -8,12 +8,15 @@ import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp"
 import { installFakeAgentTools } from "./helpers/agentTools";
 import {
   cleanupDesktopWorkspace,
+  createCanvas,
   createTempWorkspace,
-  explorerRow,
+  openCanvasSettings,
+  openHomeFile,
+  openSettings,
   openWorkspaceFromFirstRun,
+  setCanvasTheme,
   writeWorkspaceFiles,
   type TempWorkspace,
-  openSettings,
 } from "./helpers/workspace";
 
 const FATAL_LOG_PATTERNS = [
@@ -42,8 +45,9 @@ async function openWorkspace(
 }
 
 async function closeSettings(page: Page) {
-  await page.getByRole("button", { name: "Close settings" }).click();
-  await expect(page.getByTestId(desktopPins.settingsDialog)).toHaveCount(0);
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(settings).toHaveCount(0);
 }
 
 test("@settings-smoke opens settings and survives a basic appearance edit", async () => {
@@ -52,15 +56,15 @@ test("@settings-smoke opens settings and survives a basic appearance edit", asyn
 
   try {
     desktop = await openWorkspace(temp);
-    await openSettings(desktop.page);
-    await expect(desktop.page.getByTestId(desktopPins.settingsSearch)).toBeVisible();
-    await expect(desktop.page.getByTestId(settingsNavPin("appearance"))).toBeVisible();
-    await desktop.page.getByTestId(settingsNavPin("appearance")).click();
-    await expect(desktop.page.getByTestId(settingsSectionPin("appearance"))).toBeVisible();
-    await desktop.page.getByRole("radio", { name: "Dark" }).click();
-    await closeSettings(desktop.page);
-    await openSettings(desktop.page);
-    await expect(desktop.page.getByTestId(desktopPins.settingsDialog)).toBeVisible();
+    const page = desktop.page;
+    await setCanvasTheme(page, "dark");
+    const settings = await openCanvasSettings(page);
+    await expect(settings.getByRole("button", { name: "dark", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await closeSettings(page);
+    await openCanvasSettings(page);
     expect(fatalLogs(desktop)).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
@@ -74,9 +78,10 @@ test("draws a switch's thumb inside its track, on and off", async () => {
   try {
     desktop = await openWorkspace(temp);
     const page = desktop.page;
-    await openSettings(page);
-    await page.getByTestId(settingsNavPin("privacy")).click();
-    const toggle = page.getByRole("switch", { name: "Confirm external links" });
+    await (await openCanvasSettings(page)).getByTestId("canvas-settings-privacy").click();
+    const privacy = page.getByRole("dialog", { name: "Privacy", exact: true });
+    const toggle = privacy.getByRole("switch", { name: "Ask before opening external links" });
+    await expect(toggle).toBeEnabled();
     // Where the thumb sits: inside the track, at the end for its state.
     const thumbPlace = () =>
       toggle.evaluate((element) => {
@@ -124,12 +129,7 @@ test("theme setting persists across a restart", async () => {
 
   try {
     desktop = await openWorkspace(temp);
-    await openSettings(desktop.page);
-    await desktop.page.getByTestId(settingsNavPin("appearance")).click();
-    await desktop.page.getByRole("radio", { name: "Dark" }).click();
-    await expect
-      .poll(() => desktop!.page.evaluate(() => document.documentElement.dataset.theme))
-      .toBe("dark");
+    await setCanvasTheme(desktop.page, "dark");
 
     await desktop.close();
     desktop = await openWorkspace(temp);
@@ -147,10 +147,16 @@ test("MCP config copies the canonical workspace path", async () => {
 
   try {
     desktop = await openWorkspace(temp, await installFakeAgentTools(temp));
-    await openSettings(desktop.page);
-    await desktop.page.getByTestId(settingsNavPin("agents")).click();
-    const canonicalRootPath = canonicalWorkspaceRoot(temp.rootPath);
     const page = desktop.page;
+    // Agents shows on a canvas.
+    await createCanvas(page);
+    await (
+      await openCanvasSettings(page)
+    )
+      .getByRole("button", { name: "Agents", exact: true })
+      .click();
+    await expect(page.getByRole("dialog", { name: "Agents", exact: true })).toBeVisible();
+    const canonicalRootPath = canonicalWorkspaceRoot(temp.rootPath);
     await page.getByTestId("agent-add").click();
     const sheet = page.getByTestId("agent-add-sheet");
     await sheet.getByTestId("agent-runs-with-mcp").click();
@@ -198,20 +204,40 @@ test("corrupt settings recover with a warning and a usable dialog", async () => 
   try {
     await writeFile(join(temp.homeDir, "dohc-settings.json"), "{not json");
     desktop = await openWorkspace(temp);
-    await openSettings(desktop.page);
-    await expect(desktop.page.getByTestId(desktopPins.settingsWarning).first()).toBeVisible();
-    await expect(desktop.page.getByTestId(desktopPins.settingsDialog)).toBeVisible();
+    const page = desktop.page;
+    // The warning names the file and is filed in Notices.
+    await page.getByTestId("notice-center-toggle").click();
+    const notices = page.getByRole("dialog", { name: "Notices", exact: true });
+    const warning = notices
+      .locator("[data-notice-row]")
+      .filter({ hasText: "dohc-settings.json" })
+      .filter({ hasText: "it is not valid JSON" });
+    await expect(warning).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(notices).toHaveCount(0);
+    // Settings still opens and reads the defaults.
+    const settings = await openCanvasSettings(page);
+    await expect(settings.getByRole("button", { name: "system", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(fatalLogs(desktop)).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
 
-const THEMED_SURFACES = {
-  "active tab": '[data-testid="editor-tabs"] [role="tab"][aria-selected="true"]',
-  "other tab": '[data-testid="editor-tabs"] [role="tab"][aria-selected="false"]',
-  editor: ".cm-editor",
-  gutter: ".cm-gutters",
+// The canvas tabs fade their fill, so a theme change that let transitions
+// run would paint them from the old colors while the rest changed at once.
+const TABS = {
+  "active tab": '.cv-tabs button[aria-current="page"]',
+  "other tab": ".cv-tabs button:not([aria-current])",
+};
+const SETTINGS_SURFACES = { ...TABS, settings: ".cv-panel" };
+const EDITOR_SURFACES = {
+  ...TABS,
+  "note window": '[data-testid="canvas-file-modal"]',
+  editor: '[data-testid="canvas-file-modal"] [data-testid="markdown-editor"]',
 };
 
 interface ThemeWatch {
@@ -219,18 +245,21 @@ interface ThemeWatch {
   firstFrame: Promise<Record<string, string>>;
 }
 
-async function watchNextThemeChange(page: Page): Promise<void> {
+async function watchNextThemeChange(page: Page, surfaces: Record<string, string>): Promise<void> {
   await page.evaluate((surfaces) => {
     const colors = () =>
       Object.fromEntries(
         Object.entries(surfaces).flatMap(([name, selector]) => {
-          const style = getComputedStyle(document.querySelector(selector)!);
+          const element = document.querySelector(selector);
+          if (!element) throw new Error(`no ${name} on the page`);
+          const style = getComputedStyle(element);
           return [
             [`${name} fill`, style.backgroundColor],
             [`${name} text`, style.color],
           ];
         }),
       );
+    colors();
     const firstFrame = new Promise<Record<string, string>>((resolve) => {
       const observer = new MutationObserver(() => {
         observer.disconnect();
@@ -242,7 +271,7 @@ async function watchNextThemeChange(page: Page): Promise<void> {
       });
     });
     (window as Window & { themeWatch?: ThemeWatch }).themeWatch = { colors, firstFrame };
-  }, THEMED_SURFACES);
+  }, surfaces);
 }
 
 async function expectThemeChangeInOneFrame(page: Page): Promise<void> {
@@ -262,68 +291,68 @@ async function expectThemeChangeInOneFrame(page: Page): Promise<void> {
   expect(first).toEqual(settled);
 }
 
-test("a theme change repaints open tabs and the editor in one frame", async () => {
+test("a theme change repaints the canvas tabs and an open note in one frame", async () => {
   const temp = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
 
   try {
-    const lines = Array.from(
-      { length: 120 },
-      (_, index) => `export const limit${index} = ${index};`,
-    );
+    const lines = Array.from({ length: 120 }, (_, index) => `Line ${index} of the plan.`);
     await writeWorkspaceFiles(temp, [
-      { path: "notes.md", contents: "# Notes\n\nA paragraph.\n" },
-      { path: "limits.js", contents: `${lines.join("\n")}\n` },
+      { path: "notes.md", contents: `# Notes\n\n${lines.join("\n\n")}\n` },
     ]);
     desktop = await openWorkspace(temp);
     const page = desktop.page;
-    await explorerRow(page, "notes.md").click();
-    await expect(page.getByTestId(editorTabTestId("notes.md"))).toBeVisible();
-    await explorerRow(page, "limits.js").click();
-    await expect(page.getByTestId(editorTabTestId("limits.js"))).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(page.locator(".cm-content")).toBeVisible();
+    // Two canvases, so one tab is current and one is not.
+    await createCanvas(page);
+    await createCanvas(page);
+    await expect(page.locator(".cv-tabs button")).toHaveCount(2);
 
-    await openSettings(page);
-    await page.getByTestId(settingsNavPin("appearance")).click();
-    await page.getByRole("radio", { name: "Light" }).click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await watchNextThemeChange(page);
-    await page.getByRole("radio", { name: "Dark" }).click();
+    await setCanvasTheme(page, "light");
+    const settings = await openCanvasSettings(page);
+    await watchNextThemeChange(page, SETTINGS_SURFACES);
+    await settings.getByRole("button", { name: "dark", exact: true }).click();
     await expectThemeChangeInOneFrame(page);
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
     // Following the system, the change keeps the editor, its scroll and its
     // selection. Playwright's page starts with a light color scheme.
-    await page.getByRole("radio", { name: "System" }).click();
+    await settings.getByRole("button", { name: "system", exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await closeSettings(page);
-    await page.locator(".cm-scroller").evaluate((scroller) => {
+    const note = await openHomeFile(page, "notes.md");
+    // A note opens to read, and its editor takes edits once the engine binds
+    // it. Before that, Shift+End selects nothing.
+    const editor = note.locator(
+      '[data-testid="markdown-editor"][data-note-format="2"][contenteditable="true"]',
+    );
+    await expect(editor).toContainText("Line 119 of the plan.");
+    // The note window scrolls its editor.
+    await editor.evaluate((element) => {
+      let scroller: HTMLElement | null = element as HTMLElement;
+      while (scroller && scroller.scrollHeight <= scroller.clientHeight) {
+        scroller = scroller.parentElement;
+      }
+      if (!scroller) throw new Error("nothing scrolls the note");
+      scroller.dataset.themedScroller = "";
       scroller.scrollTop = 600;
+      (window as Window & { themedEditor?: Element }).themedEditor = element;
     });
-    await page
-      .locator(".cm-line", { hasText: /^export const limit40 =/ })
-      .click({ position: { x: 4, y: 6 } });
+    await editor.getByText("Line 40 of the plan.", { exact: true }).click();
+    await page.keyboard.press("Home");
     await page.keyboard.press("Shift+End");
-    await page.locator(".cm-editor").evaluate((editor) => {
-      (window as Window & { themedEditor?: Element }).themedEditor = editor;
-    });
     const editorState = () =>
       page.evaluate(() => ({
         sameEditor:
-          document.querySelector(".cm-editor") ===
-          (window as Window & { themedEditor?: Element }).themedEditor,
-        scrollTop: document.querySelector(".cm-scroller")!.scrollTop,
+          document.querySelector(
+            '[data-testid="canvas-file-modal"] [data-testid="markdown-editor"][data-note-format="2"][contenteditable="true"]',
+          ) === (window as Window & { themedEditor?: Element }).themedEditor,
+        scrollTop: document.querySelector<HTMLElement>("[data-themed-scroller]")!.scrollTop,
         selection: getSelection()?.toString(),
       }));
     const before = await editorState();
-    expect(before).toEqual({
-      sameEditor: true,
-      scrollTop: 600,
-      selection: "export const limit40 = 40;",
-    });
+    expect(before.sameEditor).toBe(true);
+    expect(before.scrollTop).toBeGreaterThan(0);
+    expect(before.selection).toBe("Line 40 of the plan.");
     await page.evaluate(async () => {
       const element = document.body.appendChild(document.createElement("div"));
       element.id = "running-transition";
@@ -332,7 +361,7 @@ test("a theme change repaints open tabs and the editor in one frame", async () =
       element.style.opacity = "0";
       await element.getAnimations()[0]!.ready;
     });
-    await watchNextThemeChange(page);
+    await watchNextThemeChange(page, EDITOR_SURFACES);
     await page.emulateMedia({ colorScheme: "dark" });
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     expect(
@@ -393,8 +422,7 @@ test("settings remains usable down to the minimum supported renderer viewport", 
       await expect
         .poll(() => desktop!.page.evaluate(() => ({ width: innerWidth, height: innerHeight })))
         .toEqual({ width, height });
-      await openSettings(desktop.page);
-      const dialog = desktop.page.getByTestId(desktopPins.settingsDialog);
+      const dialog = await openCanvasSettings(desktop.page);
       await expect
         .poll(() =>
           dialog.evaluate((element) => {
@@ -408,14 +436,11 @@ test("settings remains usable down to the minimum supported renderer viewport", 
           }),
         )
         .toBe(true);
-      const search = desktop.page.getByTestId(desktopPins.settingsSearch);
-      await expect(search).toBeVisible();
-      await expect(search).toBeInViewport({ ratio: 1 });
-      await search.click();
-      await search.fill("theme");
-      await expect(desktop.page.getByTestId(settingsSectionPin("appearance"))).toBeVisible();
-      await search.fill("");
-      const closeButton = desktop.page.getByRole("button", { name: "Close settings" });
+      // Its last row can be reached.
+      const last = dialog.getByRole("button", { name: "Open settings file", exact: true });
+      await last.scrollIntoViewIfNeeded();
+      await expect(last).toBeInViewport({ ratio: 1 });
+      const closeButton = dialog.getByRole("button", { name: "Close", exact: true });
       await expect(closeButton).toBeVisible();
       await expect(closeButton).toBeInViewport({ ratio: 1 });
       await closeSettings(desktop.page);
@@ -432,27 +457,32 @@ test("a press outside closes the dialog on top, then Settings", async () => {
   try {
     desktop = await openWorkspace(temp);
     const page = desktop.page;
-    await openSettings(page);
-    await page.getByTestId(settingsNavPin("agents")).click();
+    // Agents shows on a canvas.
+    await createCanvas(page);
+    await (
+      await openCanvasSettings(page)
+    )
+      .getByRole("button", { name: "Agents", exact: true })
+      .click();
+    const agents = page.getByRole("dialog", { name: "Agents", exact: true });
+    await expect(agents).toBeVisible();
     await page.getByTestId("agent-add").click();
     const addSheet = page.getByTestId("agent-add-sheet");
     await expect(addSheet).toBeVisible();
-    // An open dialog leaves the titlebar dragging the window.
-    expect(
-      await page
-        .getByTestId(desktopPins.titlebar)
-        .evaluate((element) => getComputedStyle(element).getPropertyValue("-webkit-app-region")),
-    ).toBe("drag");
     // The bottom-left corner of the window: outside both panels.
     const pressOutside = async () =>
       page.mouse.click(8, (await page.evaluate(() => innerHeight)) - 8);
 
     await pressOutside();
     await expect(addSheet).toBeHidden();
-    await expect(page.getByTestId(desktopPins.settingsDialog)).toBeVisible();
+    await expect(agents).toBeVisible();
+
+    // Agents is a page of Settings, so the next press goes back to Settings.
+    await pressOutside();
+    await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toBeVisible();
 
     await pressOutside();
-    await expect(page.getByTestId(desktopPins.settingsDialog)).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
