@@ -1,6 +1,4 @@
-import { isSharedWithMePath } from "@dohc/workspace-core";
 import { isLoopbackHostname } from "../security/loopback";
-import type { SiteAuthority } from "./sitePackage";
 import { errorMessage } from "./workspaceError";
 
 // Case-insensitive for both the inline (--host=X) and separate-token
@@ -11,17 +9,6 @@ import { errorMessage } from "./workspaceError";
 // it silently (on the chance some tool does accept it) would not.
 const HOST_BIND_FLAG_PATTERN = /^(?:--host|--hostname|-H)(?:=(.*))?$/i;
 const MAX_SHELL_NESTING_DEPTH = 3;
-
-/**
- * Whether `candidate` (a workspace-relative path) falls within `authority`'s
- * bounds. A workspace-authority site excludes shared-with-me/ entirely — its
- * own files can never legitimately reference into someone else's share. A
- * share-authority site is confined to its own mount root.
- */
-export function isPathAllowedForAuthority(authority: SiteAuthority, candidate: string): boolean {
-  if (authority.kind === "workspace") return !isSharedWithMePath(candidate);
-  return candidate === authority.mountRoot || candidate.startsWith(`${authority.mountRoot}/`);
-}
 
 export function splitCommandLine(commandLine: string): { command: string; args: string[] } {
   const tokens: string[] = [];

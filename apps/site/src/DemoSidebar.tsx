@@ -57,7 +57,6 @@ const APPS: SitePackageInfo[] = DEMO_APPS.map((app) => ({
   configuredBuildOutput: null,
   buildOutputs: [],
   sourceFiles: Object.keys(app.files),
-  shareManifest: { ok: false, reason: "no-runnable-artifact" },
   diagnostics: [],
   authority: { kind: "workspace" },
 }));

@@ -1297,6 +1297,20 @@ const {
   ownedWorkspaceReadsFor,
 } = createDesktopWorkspaceReads({
   listDiskFiles: (rootPath, scope) => workspaceFilesWorker.list(rootPath, scope),
+  listCachedFiles: (workspace, load) =>
+    withWorkspaceActivityState(
+      workspace.workspaceId,
+      (lease) =>
+        lease.binding.attachmentId === workspace.attachmentId &&
+        workspaceActivity.isOpen(lease.state.activity),
+    )
+      ? workspaceFileListings.list({
+          workspaceId: workspace.workspaceId,
+          attachmentId: workspace.attachmentId,
+          allowCached: true,
+          load,
+        })
+      : load(),
   withPhysicalWorkspaceOperation,
   isRecordValue,
   get desktopEngine(): DesktopWorkspaceReadsDependencies["desktopEngine"] {
@@ -2969,6 +2983,11 @@ interface DesktopWorkspaceAuthorityState extends DesktopChatBookmarkProjectionSt
   backgroundHolds: number;
   activityOpening: Promise<SyncStatusResult> | null;
   activityClosing: Promise<void> | null;
+  activityBootstrap: {
+    entry: object;
+    capture: object | null;
+  } | null;
+  outageTypingRecoveredForEntry: object | null;
   pendingCliRunMessageLinks: Set<string>;
   lastEngineStoreRebuildResult: RebuildEngineStoreResult | null;
 }
@@ -3022,6 +3041,8 @@ function createDesktopWorkspaceAuthorityState(
     backgroundHolds: 0,
     activityOpening: null,
     activityClosing: null,
+    activityBootstrap: null,
+    outageTypingRecoveredForEntry: null,
     pendingCliRunMessageLinks: new Set(),
     lastEngineStoreRebuildResult: null,
     collectionsSendUp: collectionsSendUpFor(binding),
@@ -3089,6 +3110,7 @@ const workspaceAuthorities = createWorkspaceAuthorityOwner({
     workspaceHosts.close(binding.workspaceId);
     pressWindows.forget(binding.workspaceId);
     state.relayedPresses.stop();
+    workspaceFileListings.invalidate({ workspaceId: binding.workspaceId });
     await closeActivityFirst(
       () =>
         workspaceActivity.close(physicalWorkspace, state.activity, {
@@ -3999,9 +4021,10 @@ const activity = {
     },
   ) => {
     if (!findWorkspace(workspaceId)) return Promise.resolve(false);
-    return workspaceAuthorities.withAuthority(workspaceId, (lease) =>
-      workspaceActivity.close(canonicalWorkspaceFor(lease), lease.state.activity, options),
-    );
+    return workspaceAuthorities.withAuthority(workspaceId, (lease) => {
+      workspaceFileListings.invalidate({ workspaceId });
+      return workspaceActivity.close(canonicalWorkspaceFor(lease), lease.state.activity, options);
+    });
   },
   enableCloud: (workspace: RegistryEntry, options?: { joinBootstrap?: boolean }) =>
     workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) =>
@@ -4872,7 +4895,11 @@ async function ensureWorkspaceActivityOpenBody(
     }
   }
   await options.whileEngineStoreLockHeld?.();
-  void recoverOutageTyping(workspace);
+  const openEntry = lease.state.activity.entry;
+  if (openEntry !== null && lease.state.outageTypingRecoveredForEntry !== openEntry) {
+    lease.state.outageTypingRecoveredForEntry = openEntry;
+    void recoverOutageTyping(workspace);
+  }
   return status;
 }
 
@@ -5239,13 +5266,26 @@ async function openWorkspaceActivityForOperation(
   const result = await ensureOpen(canonicalWorkspace, options);
   await options.afterActivityOpen?.();
   operation.assertCurrent();
-  void chatDispatchService
-    .scanWorkspace(canonicalWorkspace.workspaceId, canonicalWorkspace.attachmentId)
-    .catch(logUnlessClosedCopy("[desktop] chat dispatch workspace-open scan:"));
-  queueChatBookmarkProjection(canonicalWorkspace.workspaceId);
-  shareRosters.open(canonicalWorkspace.workspaceId);
+  const openEntry = operation.state.activity.entry;
+  const capture = activity.engineCaptureFor(canonicalWorkspace.workspaceId);
+  // Run workspace-open startup hooks only when the activity session newly
+  // opens or newly acquires engine capture, not on every subsequent read/chat IPC.
+  if (openEntry !== null && operation.state.activityBootstrap?.entry !== openEntry) {
+    operation.state.activityBootstrap = { entry: openEntry, capture: null };
+    void chatDispatchService
+      .scanWorkspace(canonicalWorkspace.workspaceId, canonicalWorkspace.attachmentId)
+      .catch(logUnlessClosedCopy("[desktop] chat dispatch workspace-open scan:"));
+    queueChatBookmarkProjection(canonicalWorkspace.workspaceId);
+    shareRosters.open(canonicalWorkspace.workspaceId);
+  }
   // Automations run where changes are captured: never in a shared view.
-  if (activity.engineCaptureFor(canonicalWorkspace.workspaceId)) {
+  if (
+    openEntry !== null &&
+    capture !== null &&
+    operation.state.activityBootstrap?.entry === openEntry &&
+    operation.state.activityBootstrap.capture !== capture
+  ) {
+    operation.state.activityBootstrap = { entry: openEntry, capture };
     automationHosts.open(canonicalWorkspace.workspaceId);
     void operation.state.collectionAutomations.open();
     operation.state.relayedPresses.start();

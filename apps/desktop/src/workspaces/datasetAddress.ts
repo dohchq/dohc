@@ -2,6 +2,7 @@ import type { DesktopDatasetRequest } from "@dohc/cli/dataset";
 import { createHash } from "node:crypto";
 import { parseDatasetPath, type DatasetDescription } from "@dohc/security-contract/dataset";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import { isWorkspaceVisibilityPolicyPath } from "../ipc/bridgeContract";
 
 export type ResolvedDatasetRequest<T = DesktopDatasetRequest> = T extends { datasetPath: string }
   ? Omit<T, "datasetPath" | "expectedDatasetId"> & { datasetId: string }
@@ -25,8 +26,30 @@ const maxBytes = 256 * 1024;
 export const isDatasetDescriptor = (path: string) =>
   path === "dataset.json" || path.endsWith("/dataset.json");
 
+function pathAffectsDatasetAddresses(path: string, platform: NodeJS.Platform): boolean {
+  const normalized = path.replaceAll("\\", "/");
+  if (isWorkspaceVisibilityPolicyPath(normalized, platform)) return true;
+  return isDatasetDescriptor(platform === "win32" ? normalized.toLowerCase() : normalized);
+}
+
 const catalogs = new Map<string, { workspaceId: string; value: Promise<Map<string, Address>> }>();
-export function invalidateDatasetAddresses(scope?: { workspaceId?: string }) {
+export function invalidateDatasetAddresses(
+  scope?: {
+    workspaceId?: string;
+    paths?: readonly string[];
+    pathSetChanged?: boolean;
+  },
+  platform: NodeJS.Platform = process.platform,
+) {
+  if (
+    scope?.workspaceId &&
+    scope.pathSetChanged === false &&
+    scope.paths &&
+    scope.paths.length > 0 &&
+    !scope.paths.some((path) => pathAffectsDatasetAddresses(path, platform))
+  ) {
+    return;
+  }
   for (const [key, entry] of catalogs)
     if (!scope?.workspaceId || entry.workspaceId === scope.workspaceId) catalogs.delete(key);
 }

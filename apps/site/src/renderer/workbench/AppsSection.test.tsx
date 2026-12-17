@@ -23,7 +23,6 @@ const app: SitePackageInfo = {
   configuredBuildOutput: null,
   buildOutputs: ["dist"],
   sourceFiles: ["client-portal/index.html", "client-portal/package.json"],
-  shareManifest: { ok: false, reason: "no-runnable-artifact" },
   diagnostics: [],
   authority: { kind: "workspace" },
 };

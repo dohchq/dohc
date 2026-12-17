@@ -67,7 +67,7 @@ describe("owned site catalog", () => {
     });
 
     await expect(catalog.list({ rootPath: root })).rejects.toThrow("Canonical owner unavailable.");
-    await expect(catalog.get({ rootPath: root }, "unowned-site", undefined)).rejects.toThrow(
+    await expect(catalog.get({ rootPath: root }, "unowned-site")).rejects.toThrow(
       "Canonical owner unavailable.",
     );
     expect(listFiles).not.toHaveBeenCalled();
@@ -128,7 +128,7 @@ it("matches the old catalog for files, folders, missing paths, nested apps, and 
   ]) {
     catalog.prepare.mockClear();
     vi.mocked(catalog.reads.listFiles).mockClear();
-    expect(await catalog.get({ rootPath: root }, path, undefined)).toEqual(
+    expect(await catalog.get({ rootPath: root }, path)).toEqual(
       await selectListedSitePackage(path, old),
     );
     expect(catalog.prepare).not.toHaveBeenCalled();
@@ -149,7 +149,7 @@ it("keeps a root app's complete inventory after bounded discovery and rejects ex
   const old = await catalog.list({ rootPath: root });
   const { selectListedSitePackage } = await import("../testing/sitePackageTestOracle");
   for (const path of [".", "note.txt", "missing", "unowned-site", ".dohc/private", "./note.txt"]) {
-    expect(await catalog.get({ rootPath: root }, path, undefined)).toEqual(
+    expect(await catalog.get({ rootPath: root }, path)).toEqual(
       await selectListedSitePackage(path, old),
     );
   }
@@ -179,9 +179,9 @@ it("reads declaredCollections on workspace list() and skips them on share views 
   });
   const sharedListed = await catalog.list({ rootPath: root, shareView: { shareId: "s-1" } });
   expect(sharedListed[0]?.declaredCollections).toBeUndefined();
-  const single = await catalog.get({ rootPath: root }, "money", undefined);
+  const single = await catalog.get({ rootPath: root }, "money");
   expect(single?.declaredCollections).toBeUndefined();
-  const singleIncluded = await catalog.get({ rootPath: root }, "money", undefined, {
+  const singleIncluded = await catalog.get({ rootPath: root }, "money", {
     includeDeclaredCollections: true,
   });
   expect(singleIncluded?.declaredCollections).toEqual({
@@ -191,7 +191,6 @@ it("reads declaredCollections on workspace list() and skips them on share views 
   const sharedSingleIncluded = await catalog.get(
     { rootPath: root, shareView: { shareId: "s-1" } },
     "money",
-    undefined,
     { includeDeclaredCollections: true },
   );
   expect(sharedSingleIncluded?.declaredCollections).toBeUndefined();

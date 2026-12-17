@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SitePackageInfo } from "../workspaces/sitePackage";
-import type { SitePreviewMode } from "./bridgeContract";
 import { createSitesIpcHandlers, type SitesIpcDependencies } from "./sitesIpc";
 
 interface TestEvent {
@@ -30,11 +29,7 @@ function harness() {
     return [] as SitePackageInfo[];
   });
   const get = vi.fn(
-    async (
-      authorized: TestWorkspace,
-      path: string,
-      _effectiveMode: SitePreviewMode | null | undefined,
-    ): Promise<SitePackageInfo | null> => {
+    async (authorized: TestWorkspace, path: string): Promise<SitePackageInfo | null> => {
       trace.push(`get:${authorized.ownerMarker}:${path}`);
       return null;
     },
@@ -149,7 +144,7 @@ describe("sites IPC handlers", () => {
       expectedVersionId: "ver-1",
     });
     expect(lockCalls).toEqual(["ver-1"]);
-    expect(test.get).toHaveBeenCalledWith(test.workspace, "money", undefined, {
+    expect(test.get).toHaveBeenCalledWith(test.workspace, "money", {
       includeDeclaredCollections: true,
     });
 

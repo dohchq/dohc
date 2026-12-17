@@ -42,19 +42,6 @@ export function presentBuildOutput(site: SitePackageDerivedFactsInput): string |
   return null;
 }
 
-export function needsBuiltArtifact(site: SitePackageDerivedFactsInput): boolean {
-  return Boolean(
-    site.scripts.dev ||
-    site.scripts.start ||
-    site.scripts.build ||
-    site.configuredScripts.dev ||
-    site.configuredScripts.start ||
-    site.configuredScripts.build ||
-    site.configuredBuildOutput ||
-    site.buildOutputs.length > 0,
-  );
-}
-
 export interface SiteDiagnostic {
   path: string;
   severity: "warning" | "error";

@@ -817,29 +817,32 @@ export function registerChatsIpcHandlers<
     // The "Files" grouping: file-linked Chats with their current path (the
     // stable object id resolved through the active version), falling back
     // to the captured hint when the engine no longer owns the file.
-    const threads = await store.listThreads({
-      workspaceId: workspace.workspaceId,
-    });
-    operation.assertCurrent();
-    const fileThreads = threads.filter((thread) => thread.linkedFile);
+    let fileThreads: Awaited<ReturnType<typeof store.listThreads>> = [];
     let pathByObjectId = new Map<string, string>();
-    if (fileThreads.length > 0) {
-      try {
-        const ids = [...new Set(fileThreads.map((thread) => thread.linkedFile!.objectId))];
-        const resolved = await resolveEngineFiles(
-          workspace,
-          ids.flatMap((objectId) => workspaceFileRefs(workspace, objectId)),
-        );
-        pathByObjectId = new Map(
-          resolved.flatMap((file) =>
-            file.status === "found" ? [[file.objectId, file.path] as const] : [],
-          ),
-        );
-      } catch {
-        // Path resolution is display-only; the hint fallback keeps the
-        // listing honest enough.
-      }
+    if (!input.omitFileThreads) {
+      const threads = await store.listThreads({
+        workspaceId: workspace.workspaceId,
+      });
       operation.assertCurrent();
+      fileThreads = threads.filter((thread) => thread.linkedFile);
+      if (fileThreads.length > 0) {
+        try {
+          const ids = [...new Set(fileThreads.map((thread) => thread.linkedFile!.objectId))];
+          const resolved = await resolveEngineFiles(
+            workspace,
+            ids.flatMap((objectId) => workspaceFileRefs(workspace, objectId)),
+          );
+          pathByObjectId = new Map(
+            resolved.flatMap((file) =>
+              file.status === "found" ? [[file.objectId, file.path] as const] : [],
+            ),
+          );
+        } catch {
+          // Path resolution is display-only; the hint fallback keeps the
+          // listing honest enough.
+        }
+        operation.assertCurrent();
+      }
     }
     // What each Group's messages may link, read from the same shares the send checks.
     const shares =

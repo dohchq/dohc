@@ -27,7 +27,6 @@ const app = {
   configuredBuildOutput: null,
   buildOutputs: [],
   sourceFiles: ["trip/index.html"],
-  shareManifest: { ok: false, reason: "no-runnable-artifact" },
   diagnostics: [],
   authority: { kind: "workspace" },
 } as unknown as SitePackageInfo;
