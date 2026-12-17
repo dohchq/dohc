@@ -43,8 +43,11 @@ function appendTableRebuild(
   sql.push(triggerStart < 0 ? schemaSql : schemaSql.slice(0, triggerStart));
   for (const { table: old, copy } of copies) {
     const nextTable = next.tables.find((candidate) => candidate.tableId === old.tableId)!;
+    const nextColumns = new Set(datasetColumnFields(nextTable).map((field) => field.sqlColumn));
     const columns = [
-      ...datasetColumnFields(nextTable).map((field) => field.sqlColumn),
+      ...datasetColumnFields(old)
+        .map((field) => field.sqlColumn)
+        .filter((column) => nextColumns.has(column)),
       "_record_version",
     ];
     const expressions = columns.map((column) => columnExpr(old.tableId, column));
