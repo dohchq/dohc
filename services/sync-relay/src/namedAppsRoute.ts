@@ -12,7 +12,7 @@ import { isWorkspaceSelector } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
-import { MemberAppRefusal, workspaceAppPage } from "./storage/memberApps";
+import { workspaceAppPage } from "./storage/memberApps";
 
 export const NAMED_APPS_PATH = "/sync/live/named-apps";
 
@@ -159,13 +159,9 @@ export function createNamedAppsRoute(options: {
       if (!datasetHost) return null;
       let served: ReturnType<Pick<RelayDatasetHost, "servedPublication">["servedPublication"]>;
       try {
-        served = datasetHost.servedPublication(auth, publicationId, true);
+        served = datasetHost.servedPublication(auth, publicationId);
       } catch (error) {
-        if (
-          error instanceof RelayError ||
-          error instanceof DatasetHostError ||
-          error instanceof MemberAppRefusal
-        ) {
+        if (error instanceof RelayError || error instanceof DatasetHostError) {
           return null;
         }
         throw error;
