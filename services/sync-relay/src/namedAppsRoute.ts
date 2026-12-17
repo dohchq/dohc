@@ -19,6 +19,8 @@ export const NAMED_APPS_PATH = "/sync/live/named-apps";
 const MAX_REQUEST_BYTES = 4096;
 const MAX_APP_PAGES = 20;
 const MAX_RETURNED_APPS = 200;
+const APP_ROUTE_WORKSPACE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const APP_ROUTE_PUBLICATION_ID = /^[a-f0-9]{64}$/;
 
 export interface NamedBrowserApp {
   publicationId: string;
@@ -186,13 +188,14 @@ export function createNamedAppsRoute(options: {
       publisherUserId: string;
     }> = [];
 
-    if (datasetHost) {
+    if (datasetHost && APP_ROUTE_WORKSPACE_ID.test(workspaceId)) {
       const context = storage as StorageContext;
       let cursor: string | null = "w";
       for (let pageIndex = 0; cursor !== null && pageIndex < MAX_APP_PAGES; pageIndex += 1) {
         const page = workspaceAppPage(context, workspaceId, cursor);
         for (const row of page.rows) {
           if (candidates.length >= MAX_RETURNED_APPS) break;
+          if (!APP_ROUTE_PUBLICATION_ID.test(row.publicationId)) continue;
           const served = reachablePublication(row.publicationId);
           if (!served) continue;
           const fallbackName =
@@ -225,7 +228,6 @@ export function createNamedAppsRoute(options: {
     }
     holds();
 
-    const encodedWorkspaceId = encodeURIComponent(workspaceId);
     const apps: NamedBrowserApp[] = [];
     for (const item of candidates) {
       if (!reachablePublication(item.publicationId)) continue;
@@ -234,7 +236,7 @@ export function createNamedAppsRoute(options: {
         name: item.name,
         kind: item.kind,
         authorName: item.kind === "member" ? (authorNames.get(item.publisherUserId) ?? null) : null,
-        url: `/s/apps/${encodedWorkspaceId}/${encodeURIComponent(item.publicationId)}`,
+        url: `/s/apps/${workspaceId}/${item.publicationId}`,
       });
     }
 

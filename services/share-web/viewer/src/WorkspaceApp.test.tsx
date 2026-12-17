@@ -1655,6 +1655,44 @@ describe("workspace Collections and Apps", () => {
     await click("Keep reviewing");
   });
 
+  it("re-arms draft protection after a failed sign-out discards a Collection draft", async () => {
+    const fetch = server({
+      level: "edit",
+      session: "owner.ws-1",
+      collections: [{ datasetId: "ds-tasks", name: "Tasks" }],
+    });
+    const baseFetch = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => {
+      if (new URL(String(input), "https://share.test").pathname === "/api/account/sign-out") {
+        return new Response(null, { status: 500 });
+      }
+      return baseFetch(input, init);
+    });
+    await render({ kind: "owner", workspaceId: "ws-1" });
+    await settle(() => text().includes("Tasks"));
+    await click("Tasks");
+    await settle(() => text().includes("Ship browser Collections"));
+    await click("New record");
+    await settle(() => container.querySelector("form.named-create-form") !== null);
+
+    // Confirm discarding draft on Sign out, then Sign out fails.
+    await click("Sign out");
+    await settle(() => container.querySelector("dialog") !== null);
+    await click("Discard draft and continue");
+    await settle(() => text().includes("dohc could not sign you out"));
+    expect(container.querySelector("form.named-create-form")).toBeNull();
+
+    // Starting a new draft again re-arms BOTH beforeunload and Sign out confirmation.
+    await click("New record");
+    await settle(() => container.querySelector("form.named-create-form") !== null);
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    await click("Sign out");
+    await settle(() => container.querySelector("dialog") !== null);
+    await click("Keep reviewing");
+  });
+
   it("lists Collections and reachable Apps for a joined workspace member using grantId", async () => {
     const fetch = server({
       level: "edit",

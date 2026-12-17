@@ -353,9 +353,9 @@ it("supports creating and deleting records, editing multi-select and relation fi
   act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
   await settle(() => host.textContent!.includes("Dinner"));
 
-  // Delete record with inline confirm.
+  // Delete record with inline confirm (warns deletion cannot be undone).
   act(() => button("Delete")!.click());
-  expect(host.textContent).toContain("restore it from the workspace's History");
+  expect(host.textContent).toContain("This cannot be undone.");
   act(() => button("Confirm delete")!.click());
   await settle(() => calls.some((c) => c.operation === "collectionDelete"));
   expect(calls.find((c) => c.operation === "collectionDelete")?.args.recordId).toBe("r1");
@@ -501,4 +501,80 @@ it("recovers relation picker when search is unsupported, blocks Enter submission
   act(() => button("Refresh")!.click());
   await settle(() => host.textContent!.includes("requires a field type"));
   expect(button("New record")!.disabled).toBe(true);
+});
+
+it("locks uncertain create drafts so retries reuse the exact attempt and warns on rulesChanged", async () => {
+  const creates: Array<Record<string, unknown>> = [];
+  let mode: "fail" | "rulesChanged" | "succeed" = "fail";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { operation, args } = JSON.parse(String(init?.body));
+      if (operation === "collection") {
+        return jsonResponse({
+          ok: true,
+          result: {
+            datasetId: "trip",
+            name: "Trip budget",
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            tables: [
+              {
+                tableId: "records",
+                name: "Expenses",
+                primaryFieldId: ITEM,
+                canCreate: true,
+                canDelete: false,
+                fields: [
+                  { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
+                ],
+                createFields: [{ fieldId: ITEM, name: "Item", type: "text", required: true }],
+              },
+            ],
+          },
+        });
+      }
+      if (operation === "collectionRecords") {
+        return jsonResponse({
+          ok: true,
+          result: { status: "ready", rows: [], nextCursor: null, files: {}, relations: {} },
+        });
+      }
+      if (operation === "collectionCreate") {
+        creates.push(args);
+        if (mode === "fail") throw new Error("network down");
+        if (mode === "rulesChanged")
+          return jsonResponse({ ok: true, result: { rulesChanged: true } });
+        return jsonResponse({ ok: true, result: { saved: { id: "r2", version: 1 } } });
+      }
+      throw new Error(`Unexpected op ${operation}`);
+    }),
+  );
+
+  act(() =>
+    root.render(
+      <CollectionTable
+        target={{ workspaceId: "ws-1" }}
+        collection={{ datasetId: "trip", name: "Trip budget" }}
+        onDirty={() => {}}
+      />,
+    ),
+  );
+  await settle(() => button("New record") !== undefined);
+  act(() => button("New record")!.click());
+  const input = host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!;
+  setControlValue(input, "Lunch");
+  act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
+  await settle(() => host.textContent!.includes("dohc could not confirm the save."));
+  // Draft input is locked while uncertain so the user can only retry the exact same attempt or cancel.
+  expect(host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!.disabled).toBe(
+    true,
+  );
+  expect(button("Try again")).toBeDefined();
+  mode = "rulesChanged";
+  act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
+  await settle(() => host.textContent!.includes("while retrying an unconfirmed save"));
+  expect(creates).toHaveLength(2);
+  expect(creates[0]!.idempotencyKey).toBe(creates[1]!.idempotencyKey);
+  expect(creates[0]!.revisionSha256).toBe(creates[1]!.revisionSha256);
 });

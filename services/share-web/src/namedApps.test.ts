@@ -82,21 +82,23 @@ it("refuses cross-site, wrong-origin, signed-out, and malformed requests before 
   expect(f.sent).toEqual([]);
 });
 
-it("refuses malformed app entries or non-/s/apps/ URLs from the relay", async () => {
-  const f = client(() =>
-    Response.json({
-      ok: true,
-      workspaceId: "ws-1",
-      apps: [
-        {
-          publicationId: "a".repeat(64),
-          name: "Bad",
-          kind: "workspace",
-          authorName: null,
-          url: "https://evil.test/phish",
-        },
-      ],
-    }),
-  );
-  expect((await f.call({ workspaceId: "ws-1" })).status).toBe(404);
+it("refuses malformed app entries or unopenable /s/apps/ URLs from the relay", async () => {
+  for (const url of ["https://evil.test/phish", `/s/apps/ws%3A1/${"a".repeat(64)}`]) {
+    const f = client(() =>
+      Response.json({
+        ok: true,
+        workspaceId: "ws-1",
+        apps: [
+          {
+            publicationId: "a".repeat(64),
+            name: "Bad",
+            kind: "workspace",
+            authorName: null,
+            url,
+          },
+        ],
+      }),
+    );
+    expect((await f.call({ workspaceId: "ws-1" })).status, url).toBe(404);
+  }
 });

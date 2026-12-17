@@ -10,7 +10,7 @@ import { insertShareGrant } from "./storage/shares";
 
 const VIEWER = "https://share.test";
 const EXCHANGE = "named-apps-exchange-key-of-32-chars";
-const WORKSPACE = "ws:apps";
+const WORKSPACE = "ws-apps";
 
 afterEach(closeTestStorages);
 
@@ -119,8 +119,8 @@ describe("namedAppsRoute", () => {
       ["b".repeat(64)]: { appRoot: ".dohc/hidden", capabilities: [{ kind: "dataset" }] },
       ["c".repeat(64)]: { appRoot: "member/calc", capabilities: [{ kind: "dataset" }] },
       ["e".repeat(64)]: {
-        appRoot: "apps/external",
-        capabilities: [{ kind: "dataset" }, { kind: "external" }],
+        appRoot: "apps/creator",
+        capabilities: [{ kind: "dataset" }, { kind: "collection-create" }],
       },
     };
     const seenAuths: Array<Record<string, unknown>> = [];
@@ -181,8 +181,6 @@ describe("namedAppsRoute", () => {
     };
 
     // Owner gets official tracker + reachable Member app calc, omitting hidden, non-dataset, & unreachable apps.
-    // Workspace ID with special chars is URL-encoded.
-    const encodedWorkspace = encodeURIComponent(WORKSPACE);
     const ownerRes = await call({ workspaceId: WORKSPACE });
     expect(ownerRes).toEqual({
       status: 200,
@@ -195,17 +193,28 @@ describe("namedAppsRoute", () => {
             name: "tracker",
             kind: "workspace",
             authorName: null,
-            url: `/s/apps/${encodedWorkspace}/${"a".repeat(64)}`,
+            url: `/s/apps/${WORKSPACE}/${"a".repeat(64)}`,
           },
           {
             publicationId: "c".repeat(64),
             name: "calc",
             kind: "member",
             authorName: "Ben",
-            url: `/s/apps/${encodedWorkspace}/${"c".repeat(64)}`,
+            url: `/s/apps/${WORKSPACE}/${"c".repeat(64)}`,
           },
         ],
       },
+    });
+    for (const app of ownerRes.body.apps as Array<{ url: string }>) {
+      expect(app.url).toMatch(/^\/s\/apps\/[A-Za-z0-9_-]{1,128}\/[a-f0-9]{64}$/);
+    }
+
+    // Workspaces with non-URL-safe IDs that /s/apps/:workspaceId/:publicationId cannot open return no broken links.
+    storage.workspaces.claim({ workspaceId: "ws:unsafe", ownerUserId: "ana", createdAtMs: 1 });
+    const unsafeRes = await call({ workspaceId: "ws:unsafe" });
+    expect(unsafeRes).toEqual({
+      status: 200,
+      body: { ok: true, workspaceId: "ws:unsafe", apps: [] },
     });
 
     // Member with whole-workspace grant gets the same reachable apps, and member auth carries grantId.

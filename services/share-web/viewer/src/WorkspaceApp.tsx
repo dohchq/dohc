@@ -305,16 +305,22 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
   useEffect(() => writeUnsent(unsent), [unsent]);
   // Closing the tab loses the kept text or unsaved Collection edits, so the browser asks first while any remains.
   const [collectionDirty, setCollectionDirty] = useState(false);
+  const collectionDirtyRef = useRef(false);
+  const updateCollectionDirty = useCallback((dirty: boolean) => {
+    collectionDirtyRef.current = dirty;
+    setCollectionDirty(dirty);
+  }, []);
   const holding = unsent.some((item) => !item.discarded) || collectionDirty;
   useEffect(() => {
     if (!holding) return;
     const warn = (event: BeforeUnloadEvent) => {
+      if (!collectionDirtyRef.current && !unsent.some((item) => !item.discarded)) return;
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [holding]);
+  }, [holding, unsent]);
   const kept = shown.length ? (
     <UnsentEdits
       unsent={shown}
@@ -328,7 +334,7 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
       <MemberEntry
         target={target}
         onUnsent={keep}
-        onCollectionDirty={setCollectionDirty}
+        onCollectionDirty={updateCollectionDirty}
         onAccount={setSignedIn}
         toastSlot={toastSlot}
         kept={kept}
@@ -780,6 +786,7 @@ function MemberWorkspace({
   }, [failures]);
   const [selectedPath, setSelectedPath] = useState("");
   const [selectedCollection, setSelectedCollection] = useState<Collection | null>(null);
+  const [tableReset, setTableReset] = useState(0);
   const [leavingCollection, setLeavingCollection] = useState<(() => void) | null>(null);
   const tableDirty = useRef(false);
   const [tab, setTab] = useState<Tab>("page"),
@@ -1171,7 +1178,7 @@ function MemberWorkspace({
             <div className="column">
               {selectedCollection ? (
                 <CollectionTable
-                  key={selectedCollection.datasetId}
+                  key={`${selectedCollection.datasetId}:${tableReset}`}
                   target={collectionTarget}
                   collection={selectedCollection}
                   onDirty={(dirty) => {
@@ -1353,6 +1360,7 @@ function MemberWorkspace({
             const action = leavingCollection;
             tableDirty.current = false;
             onCollectionDirty(false);
+            setTableReset((n) => n + 1);
             setLeavingCollection(null);
             action();
           }}

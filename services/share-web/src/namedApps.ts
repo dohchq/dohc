@@ -9,6 +9,7 @@ import { createNamedRelayCalls } from "./namedRelayCalls";
 export const NAMED_APPS_API = "/api/named/apps";
 const REQUEST_BYTES = 4096;
 const RESPONSE_BYTES = 512 * 1024;
+const APP_URL_PATTERN = /^\/s\/apps\/[A-Za-z0-9_-]{1,128}\/[a-f0-9]{64}$/;
 const cacheHeaders = { "cache-control": "private, no-store" };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -125,7 +126,8 @@ export function createNamedAppsClient(options: {
             (item.kind === "workspace" || item.kind === "member") &&
             (item.authorName === null || typeof item.authorName === "string") &&
             typeof item.url === "string" &&
-            item.url.startsWith("/s/apps/"),
+            APP_URL_PATTERN.test(item.url) &&
+            item.url === `/s/apps/${result.workspaceId}/${item.publicationId}`,
         )
       ) {
         return refuse();

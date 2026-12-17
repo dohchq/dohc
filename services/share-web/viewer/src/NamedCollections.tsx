@@ -70,6 +70,7 @@ type Deleting = {
   rowId: string;
   version: number;
   saving?: boolean;
+  uncertain?: boolean;
   notice?: string;
   attempt?: DeleteAttempt;
 };
@@ -87,6 +88,7 @@ type CreateAttempt = {
 type Creating = {
   drafts: Record<string, DraftValue>;
   saving?: boolean;
+  uncertain?: boolean;
   notice?: string;
   attempt?: CreateAttempt;
 };
@@ -666,36 +668,41 @@ export function CollectionTable(props: {
   const submitCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!described || !table || !creating || creating.saving) return;
-    const values: Record<string, unknown> = {};
-    for (const field of supportedCreateFields) {
-      const value = fromDraft(field, creating.drafts[field.fieldId] ?? "");
-      if (field.type === "number" && typeof value === "number" && !Number.isFinite(value)) {
-        return setCreating({ ...creating, notice: `Enter a number for ${field.name}` });
+    const wasUncertain = creating.uncertain === true;
+    let attempt: CreateAttempt;
+    if (wasUncertain && creating.attempt) {
+      attempt = creating.attempt;
+    } else {
+      const values: Record<string, unknown> = {};
+      for (const field of supportedCreateFields) {
+        const value = fromDraft(field, creating.drafts[field.fieldId] ?? "");
+        if (field.type === "number" && typeof value === "number" && !Number.isFinite(value)) {
+          return setCreating({ ...creating, notice: `Enter a number for ${field.name}` });
+        }
+        if (
+          field.required &&
+          (value === null || value === "" || (Array.isArray(value) && value.length === 0))
+        ) {
+          return setCreating({ ...creating, notice: `${field.name} is required.` });
+        }
+        values[field.fieldId] = value;
       }
-      if (
-        field.required &&
-        (value === null || value === "" || (Array.isArray(value) && value.length === 0))
-      ) {
-        return setCreating({ ...creating, notice: `${field.name} is required.` });
-      }
-      values[field.fieldId] = value;
+      const serialized = JSON.stringify(values);
+      attempt =
+        creating.attempt && creating.attempt.serialized === serialized
+          ? creating.attempt
+          : {
+              serialized,
+              args: {
+                datasetId: collection.datasetId,
+                tableId: table.tableId,
+                values,
+                revision: described.revision,
+                revisionSha256: described.revisionSha256,
+                idempotencyKey: crypto.randomUUID(),
+              },
+            };
     }
-    const serialized = JSON.stringify(values);
-    const wasUncertain = creating.notice === NOTICES.uncertain;
-    const attempt: CreateAttempt =
-      creating.attempt && creating.attempt.serialized === serialized
-        ? creating.attempt
-        : {
-            serialized,
-            args: {
-              datasetId: collection.datasetId,
-              tableId: table.tableId,
-              values,
-              revision: described.revision,
-              revisionSha256: described.revisionSha256,
-              idempotencyKey: crypto.randomUUID(),
-            },
-          };
     writes.current?.abort();
     const controller = (writes.current = new AbortController());
     const sending: Creating = {
@@ -711,7 +718,12 @@ export function CollectionTable(props: {
       answer = (await call(target, "collectionCreate", attempt.args, controller.signal)) as Answer;
     } catch {
       if (controller.signal.aborted) return;
-      return setCreating({ ...sending, saving: false, notice: NOTICES.uncertain });
+      return setCreating({
+        ...sending,
+        saving: false,
+        uncertain: true,
+        notice: NOTICES.uncertain,
+      });
     }
     if (controller.signal.aborted) return;
     if (answer.saved) {
@@ -729,6 +741,7 @@ export function CollectionTable(props: {
         setCreating({
           ...sending,
           saving: false,
+          uncertain: false,
           attempt: undefined,
           notice: "The Collection's rules changed. Check the values and save again.",
         });
@@ -738,13 +751,15 @@ export function CollectionTable(props: {
     setCreating({
       ...sending,
       saving: false,
-      notice: answer.refused?.message ?? NOTICES.uncertain,
+      uncertain: false,
+      attempt: undefined,
+      notice: answer.refused?.message ?? "dohc could not save this record.",
     });
   };
 
   const confirmDelete = async (item: Deleting) => {
     if (!described || !table || item.saving) return;
-    const wasUncertain = item.notice === "dohc could not confirm the delete. Try again.";
+    const wasUncertain = item.uncertain === true;
     const attempt: DeleteAttempt = item.attempt ?? {
       datasetId: collection.datasetId,
       tableId: table.tableId,
@@ -767,6 +782,7 @@ export function CollectionTable(props: {
       return setDeleting({
         ...sending,
         saving: false,
+        uncertain: true,
         notice: "dohc could not confirm the delete. Try again.",
       });
     }
@@ -799,6 +815,7 @@ export function CollectionTable(props: {
     setDeleting({
       ...sending,
       saving: false,
+      uncertain: false,
       attempt: undefined,
       notice: refused?.message ?? "dohc could not delete this row.",
     });
@@ -994,6 +1011,7 @@ export function CollectionTable(props: {
             disabled={dirty}
             onChange={(event) => {
               setSaved(null);
+              setEditing(null);
               setCreating(null);
               setDeleting(null);
               void load(undefined, event.target.value);
@@ -1056,18 +1074,19 @@ export function CollectionTable(props: {
                 field.name,
                 (next) =>
                   !creating.saving &&
+                  !creating.uncertain &&
                   setCreating({
                     ...creating,
                     notice: undefined,
                     drafts: { ...creating.drafts, [field.fieldId]: next },
                   }),
-                { autoFocus: index === 0, disabled: creating.saving },
+                { autoFocus: index === 0, disabled: creating.saving || creating.uncertain },
               )}
             </div>
           ))}
           <div className="named-create-actions">
             <button type="submit" className="handoff-button primary" disabled={creating.saving}>
-              {creating.saving ? "Saving…" : "Save record"}
+              {creating.saving ? "Saving…" : creating.uncertain ? "Try again" : "Save record"}
             </button>
             <button
               type="button"
@@ -1160,10 +1179,7 @@ export function CollectionTable(props: {
                     <td>
                       {deleting?.rowId === row.id ? (
                         <div className="named-delete-confirm">
-                          <p>
-                            Delete this record? You can restore it from the workspace&apos;s History
-                            in dohc.
-                          </p>
+                          <p>Delete this record? This cannot be undone.</p>
                           <button
                             type="button"
                             className="handoff-button danger"
