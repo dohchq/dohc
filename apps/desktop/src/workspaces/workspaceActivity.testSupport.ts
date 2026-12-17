@@ -112,6 +112,8 @@ export function createInMemoryWorkspaceActivity(
       const authority = requireAuthority(workspaceId);
       return service.getStatus(authority.workspace, authority.state);
     },
+    checkFolderNow: (workspaceId: string) =>
+      service.checkFolderNow(requireAuthority(workspaceId).state),
     recordShareViewStoreRefusal: (
       workspaceId: string,
       refusal: EngineStoreRefusal | null,

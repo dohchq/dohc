@@ -1,8 +1,4 @@
-import {
-  activityAffectsFiles,
-  engineStoreRefusalRecovery,
-  ISLAND_APP_ROOT,
-} from "./ipc/bridgeConstants";
+import { activityAffectsFiles, ISLAND_APP_ROOT } from "./ipc/bridgeConstants";
 import { createChatLinksReader } from "./workspaces/chatLinks";
 import { workspaceRootForOperation, workspaceRootsMatch } from "./workspaces/workspaceRootsMatch";
 import { createActorPresentationRequest } from "./workspaces/actorPresentation";
@@ -60,7 +56,7 @@ import {
   workLinkOperations,
   type WorkspaceActivatedMessage,
 } from "./ipc/bridgeContract";
-import { stoppedWorkspaceCall } from "./ipc/stoppedWorkspaceCalls";
+import { statusStopsWorkspace, stoppedWorkspaceCall } from "./ipc/stoppedWorkspaceCalls";
 import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLinks";
 import { makeAfterCapture, makeFolderReference } from "./workspaces/folderReference";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
@@ -4121,6 +4117,10 @@ const activity = {
   retryFileObservation: (workspaceId: string): Promise<void> =>
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.retryFileObservation(lease.state.activity),
+    ),
+  checkFolderNow: (workspaceId: string): Promise<void> =>
+    withWorkspaceActivityState(workspaceId, (lease) =>
+      workspaceActivity.checkFolderNow(lease.state.activity),
     ),
   syncNow: (workspaceId: string): Promise<void> =>
     withWorkspaceActivityState(workspaceId, (lease) =>
@@ -10243,6 +10243,7 @@ function handleIpc(channel: string, listener: Parameters<typeof ipcMain.handle>[
       }
       return result;
     } catch (error) {
+      await checkFolderAfterRefusal(event.sender, error);
       throw ipcWireError(
         withPrivacyDenial(error),
         stoppedWorkspaceCall(channel, args[0], () => workspaceStoppedIn(event.sender)),
@@ -10252,15 +10253,26 @@ function handleIpc(channel: string, listener: Parameters<typeof ipcMain.handle>[
 }
 
 // The workspace a window shows its stop for in place of its workbench:
-// Forget left the window showing it, or its store needs a newer dohc.
+// Forget left the window showing it, or its status stops it.
 function workspaceStoppedIn(sender: WebContents): string | null {
   const old = oldWindows.read(sender);
   if (old) return old.workspaceId;
   const session = rendererWorkspaceSessions.current(sender);
-  const refusal = session && activity.getStatus(session.workspaceId).engineStoreRefused;
-  return session && refusal != null && engineStoreRefusalRecovery(refusal) === "update"
-    ? session.workspaceId
-    : null;
+  if (!session) return null;
+  return statusStopsWorkspace(activity.getStatus(session.workspaceId)) ? session.workspaceId : null;
+}
+
+// A refusal may be the first sign of a folder dohc can't open. Checking
+// first lets the window drop the failed read instead of filing it.
+async function checkFolderAfterRefusal(sender: WebContents, error: unknown): Promise<void> {
+  const code =
+    error instanceof Error ? (Reflect.get(error, "code") ?? Reflect.get(error, "wireCode")) : null;
+  if (code !== "EACCES" && code !== "EPERM") return;
+  const session = rendererWorkspaceSessions.current(sender);
+  if (!session) return;
+  await Promise.resolve()
+    .then(() => activity.checkFolderNow(session.workspaceId))
+    .catch(() => undefined);
 }
 
 function assertTrustedSender(event: IpcMainInvokeEvent): void {

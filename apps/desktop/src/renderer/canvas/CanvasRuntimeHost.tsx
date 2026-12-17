@@ -258,7 +258,9 @@ export function CanvasRuntimeHost(props: {
       ? syncStatus.engineStoreRefused
       : null;
   const stoppedRef = useRef(false);
-  const workspaceStopped = storeUpdateRefusal !== null || folderMissing;
+  // Unlike a missing folder, this stop lifts by itself.
+  const folderUnreadable = !folderMissing && syncStatus?.workspaceFolderUnreadable === true;
+  const workspaceStopped = storeUpdateRefusal !== null || folderMissing || folderUnreadable;
   stoppedRef.current = workspaceStopped;
 
   const { shown: dialog, set: setDialog, stop: stopDialogs } = useShellDialogs(stoppedRef);
@@ -643,6 +645,7 @@ export function CanvasRuntimeHost(props: {
             deskFiles={deskFiles}
             deskFolders={deskFolders}
             folderMissing={folderMissing}
+            folderUnreadable={folderUnreadable}
             storeUpdateRefusal={storeUpdateRefusal}
             workspaceStopped={workspaceStopped}
             stoppedRef={stoppedRef}
@@ -708,6 +711,7 @@ function RuntimeInner(props: {
   deskFiles: readonly WorkspaceFileEntry[] | null;
   deskFolders: readonly string[] | null;
   folderMissing: boolean;
+  folderUnreadable: boolean;
   storeUpdateRefusal: NonNullable<SyncStatusResult["engineStoreRefused"]> | null;
   workspaceStopped: boolean;
   stoppedRef: { readonly current: boolean };
@@ -1367,8 +1371,12 @@ function RuntimeInner(props: {
           onRunUpdate={notices.desktopUpdate.run}
           onManageWorkspaces={manageWorkspaces}
         />
-      ) : props.folderMissing ? (
-        <WorkspaceFolderMissingCover workspace={workspace} onManageWorkspaces={manageWorkspaces} />
+      ) : props.folderMissing || props.folderUnreadable ? (
+        <WorkspaceFolderMissingCover
+          workspace={workspace}
+          unreadable={!props.folderMissing}
+          onManageWorkspaces={manageWorkspaces}
+        />
       ) : null}
 
       {!props.workspaceStopped && props.homeFilesModal ? (

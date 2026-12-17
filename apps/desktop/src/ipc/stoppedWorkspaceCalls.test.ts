@@ -16,7 +16,7 @@ import {
 } from "./errorWords";
 import { heldChangeOperations } from "./heldChangeOperations";
 import { relayShareOperations } from "./shareOperations";
-import { stoppedWorkspaceCall } from "./stoppedWorkspaceCalls";
+import { statusStopsWorkspace, stoppedWorkspaceCall } from "./stoppedWorkspaceCalls";
 
 const INACTIVE = "This workspace is no longer open in this window.";
 
@@ -74,5 +74,16 @@ describe("a call on the workspace its window has stopped", () => {
     expect(stopped).not.toHaveBeenCalled();
     const failure = new Error(INACTIVE);
     expect(ipcWireError(failure, undefined)).toBe(failure);
+  });
+});
+
+describe("statusStopsWorkspace", () => {
+  it("stops a workspace whose folder is gone or can't be opened, and one whose store needs a newer dohc", () => {
+    expect(statusStopsWorkspace({})).toBe(false);
+    expect(statusStopsWorkspace({ workspaceFolderMissing: true })).toBe(true);
+    expect(statusStopsWorkspace({ workspaceFolderUnreadable: true })).toBe(true);
+    expect(statusStopsWorkspace({ engineStoreRefused: "migrated-by-newer-build" })).toBe(true);
+    expect(statusStopsWorkspace({ engineStoreRefused: "state-corrupt" })).toBe(false);
+    expect(statusStopsWorkspace({ engineStoreRefused: null })).toBe(false);
   });
 });

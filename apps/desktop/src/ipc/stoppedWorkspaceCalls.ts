@@ -1,3 +1,5 @@
+import type { SyncStatusResult } from "./bridgeContract";
+import { engineStoreRefusalRecovery } from "./bridgeConstants";
 import { CHANNELS } from "./channels";
 import { datasetOperations } from "./datasetOperations";
 import type { StoppedWorkspaceCall } from "./errorWords";
@@ -71,4 +73,15 @@ export function stoppedWorkspaceCall(
       ? DATASET_READS.has(field(payload, "action"))
       : READ_CHANNELS.has(channel);
   return read ? "read" : "call";
+}
+
+// Whether a workspace's status stops it in its window: its folder is gone or
+// can't be opened, or its store waits for a newer dohc.
+export function statusStopsWorkspace(status: Partial<SyncStatusResult>): boolean {
+  const refusal = status.engineStoreRefused;
+  return (
+    status.workspaceFolderMissing === true ||
+    status.workspaceFolderUnreadable === true ||
+    (refusal != null && engineStoreRefusalRecovery(refusal) === "update")
+  );
 }

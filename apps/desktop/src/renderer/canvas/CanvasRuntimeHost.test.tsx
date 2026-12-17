@@ -345,6 +345,30 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(api.openWorkspaceManager).toHaveBeenCalledTimes(1));
   });
 
+  it("covers a workspace whose folder dohc can't open, and lifts the cover once it opens", async () => {
+    let unreadable = true;
+    let activity: ((event: { workspaceId?: string }) => void) | null = null;
+    setupBridge({
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> =>
+        unreadable ? { ...SYNCED, workspaceFolderUnreadable: true } : SYNCED,
+      ),
+      onWorkspaceActivity: vi.fn((listener: (event: { workspaceId?: string }) => void) => {
+        activity = listener;
+        return () => undefined;
+      }),
+    });
+    renderHost();
+
+    const cover = await screen.findByTestId("workspace-folder-unreadable");
+    expect(cover.textContent).toContain("dohc can't read this workspace's folder");
+    expect(screen.getByTestId("canvas-body").parentElement?.hasAttribute("inert")).toBe(true);
+
+    unreadable = false;
+    act(() => activity?.({ workspaceId: WORKSPACE.workspaceId }));
+    await waitFor(() => expect(screen.queryByTestId("workspace-folder-unreadable")).toBeNull());
+    expect(screen.getByTestId("canvas-body").parentElement?.hasAttribute("inert")).toBe(false);
+  });
+
   it("loads sync status when ready transitions false -> true and supports engine-store rebuild when statusReady is true", async () => {
     const rebuildEngineStore = vi.fn(async () => ({ outcome: "moved" as const }));
     const onEngineStoreRebuilt = vi.fn();
