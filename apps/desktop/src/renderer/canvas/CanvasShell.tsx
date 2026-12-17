@@ -1116,8 +1116,8 @@ function Desk({
           placedHere.current.add(added.id);
         const focus = placed.focus;
         if (focus && selected.current === canvas) {
-          setActive(focus.id);
-          // A newer note took over the typing, and its editor takes focus.
+          // A newer note took over, and its editor takes focus.
+          if (!hold?.replaced) setActive(focus.id);
           if (intent === "edit" && placed.layout !== now && !hold?.replaced) {
             // Library returns focus to Add. Space must not reopen it while the editor loads.
             const target = document.activeElement;

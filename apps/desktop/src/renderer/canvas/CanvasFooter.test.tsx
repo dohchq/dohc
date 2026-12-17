@@ -112,3 +112,12 @@ it("tells a note placed after a newer one started that the newer one takes focus
   expect((ctx.open.mock.calls[0]![3] as TypeAheadHold).replaced).toBe(true);
   expect(newer.replaced).toBe(false);
 });
+
+it("tells an earlier note it was replaced even when a press ended its typing first", () => {
+  const older = holdTypeAhead();
+  // Clicking Markdown again presses before the newer note asks for typing.
+  fireEvent.pointerDown(document.body);
+  const newer = holdTypeAhead();
+  expect(older.replaced).toBe(true);
+  expect(newer.replaced).toBe(false);
+});

@@ -12,13 +12,14 @@ const FIELD = "input, textarea, select, [contenteditable]:not([contenteditable=f
 // `replaced`: a newer note asked for typing, so this note no longer takes focus.
 export type TypeAheadHold = { text: string; replaced: boolean; end: () => void };
 let held: TypeAheadHold | null = null;
+// The newest note, even after a press ended its typing.
+let newest: TypeAheadHold | null = null;
 
 export function holdTypeAhead(): TypeAheadHold {
-  if (held) {
-    held.replaced = true;
-    held.end();
-  }
+  if (newest) newest.replaced = true;
+  held?.end();
   const hold = { text: "", replaced: false, end };
+  newest = hold;
   const timer = setTimeout(end, HOLD_MS);
   function onKey(event: KeyboardEvent) {
     if (event.target instanceof Element && event.target.closest(FIELD)) return end();
