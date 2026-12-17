@@ -1,5 +1,6 @@
 @import "../../desktop/src/renderer/styles.css";
 @source "../../desktop/src/renderer";
+@source "./renderer";
 
 :host {
   display: block;

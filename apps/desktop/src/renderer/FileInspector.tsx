@@ -1,4 +1,3 @@
-import type { AppLookup } from "./workbench/AppsSection";
 import type { SaveState } from "@dohc/workspace-contracts/save-state";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import type { RecordHistoryTarget } from "./collections/RecordButtonsRow";
@@ -30,7 +29,7 @@ import {
   openExternally,
 } from "./fileInspectorUi";
 import { TextEditorView } from "./TextEditorView";
-import { HtmlPreviewView } from "./HtmlPreviewView";
+import { HtmlPreviewView, type AppLookup } from "./HtmlPreviewView";
 import type { PendingFileUndo } from "./fileEditorUndo";
 import { CsvControls, CsvView } from "./CsvView";
 import { ImageView } from "./ImageView";

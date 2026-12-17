@@ -9,15 +9,15 @@ import {
   type ReactNode,
 } from "react";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../desktop/src/ipc/bridgeContract";
-import { ActivityBar } from "../../desktop/src/renderer/workbench/ActivityBar";
+import { ActivityBar } from "./renderer/workbench/ActivityBar";
 import {
   CHATS_TAB_PATH,
   GRAPH_TAB_PATH,
 } from "../../desktop/src/renderer/workbench/workbenchState";
-import type { ExplorerApps } from "../../desktop/src/renderer/workbench/AppsSection";
-import { Explorer } from "../../desktop/src/renderer/workbench/Explorer";
-import { SidePanel } from "../../desktop/src/renderer/workbench/SidePanel";
-import { useWorkspaceSearch } from "../../desktop/src/renderer/workbench/useWorkspaceSearch";
+import type { ExplorerApps } from "./renderer/workbench/AppsSection";
+import { Explorer } from "./renderer/workbench/Explorer";
+import { SidePanel } from "./renderer/workbench/SidePanel";
+import { useWorkspaceSearch } from "./renderer/workbench/useWorkspaceSearch";
 import {
   projectTreePath,
   type PendingTreeChange,

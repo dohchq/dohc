@@ -1,5 +1,5 @@
-import { CommandPalette, type Command } from "../../desktop/src/renderer/CommandPalette";
+import { CommandPalette, type Command } from "./renderer/CommandPalette";
 import { DeleteCollectionRecordDialog } from "../../desktop/src/renderer/DeleteCollectionRecordDialog";
-import { QuickOpenPalette } from "../../desktop/src/renderer/QuickOpenPalette";
+import { QuickOpenPalette } from "./renderer/QuickOpenPalette";
 
 export { CommandPalette, DeleteCollectionRecordDialog, QuickOpenPalette, type Command };

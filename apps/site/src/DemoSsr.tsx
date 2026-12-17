@@ -4,7 +4,7 @@ import { PageIdentity } from "../../desktop/src/renderer/PageIdentity";
 import { PropertiesPanel } from "../../desktop/src/renderer/PropertiesPanel";
 import { Titlebar } from "../../desktop/src/renderer/Titlebar";
 import { parseFrontmatter } from "../../desktop/src/renderer/markdown/frontmatter";
-import { EditorTabs } from "../../desktop/src/renderer/workbench/EditorTabs";
+import { EditorTabs } from "./renderer/workbench/EditorTabs";
 import { NoticeCenter } from "../../desktop/src/renderer/workbench/NoticeCenter";
 import { EditorGroupFrame } from "../../desktop/src/renderer/workbench/tabRowActions";
 import { WorkspaceSyncStatus } from "../../desktop/src/renderer/workbench/WorkspaceSyncStatus";

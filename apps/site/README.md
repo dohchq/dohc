@@ -1,11 +1,17 @@
 # dohc marketing site
 
 The dohc marketing site is mostly plain HTML and CSS, with one deliberately
-real product surface: the interactive demo mounts the desktop app's own title
-bar, tabs, panels, palettes, and WYSIWYG editor inside an isolated shadow root.
-They therefore stay in sync with `apps/desktop`. The demo's bridge
-(`src/demoDesktopBridge.ts`) answers the calls those parts make, in the
+real product surface: the interactive demo mounts real dohc views and the
+desktop app's WYSIWYG editor inside an isolated shadow root. The demo's bridge
+(`src/demoDesktopBridge.ts`) answers the calls those views make, in the
 browser.
+
+`src/renderer` holds the old workbench views that only the demo mounts: the
+Chats view, Explorer, Graph, Search, the palettes and the editor tabs. They
+moved here from `apps/desktop/src/renderer`, which now mounts the canvas
+instead, and keep its folder layout. They and the rest of the demo import
+everything else from the desktop renderer by relative path. Their tests run
+with the desktop's renderer test setup (`vite.config.ts`).
 
 ## Run locally
 

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatsNav } from "../workbench/ChatsView";
-import { canonicalChatsNav, chatsNavigationLeavesConversation } from "./chatsNav";
+import { canonicalChatsNav, chatsNavigationLeavesConversation, type ChatsNav } from "./chatsNav";
 
 describe("targeted chat navigation", () => {
   const threadNav = (threadId: string, focusMessageId?: string): ChatsNav => ({

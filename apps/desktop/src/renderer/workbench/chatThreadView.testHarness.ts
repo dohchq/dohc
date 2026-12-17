@@ -11,13 +11,18 @@ import type {
   SendChatMessageResult,
   WorkspaceActivityEvent,
 } from "../../ipc/bridgeContract";
-import type { ChatListPort } from "./chatList";
 import type { ChatThreadPort } from "./chatThreadView";
 
 // The Room also starts threads and follows the signed-in account.
 type Port = ChatThreadPort &
-  ChatListPort &
-  Pick<DohcDesktopBridge, "startChannelThread" | "onCloudSessionChanged">;
+  Pick<
+    DohcDesktopBridge,
+    | "listChatChannels"
+    | "listChatChannelShares"
+    | "listJoinedSharedChannels"
+    | "startChannelThread"
+    | "onCloudSessionChanged"
+  >;
 type Method = keyof Port;
 
 interface Thread {

@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { useAgentOffer } from "./AgentOffer";
 import { RoomLane } from "./ChatLane.testHarness";
-import { bridgeMock, channel } from "./ChatsView.testHarness";
+import { bridgeMock, channel } from "./chatBridgeMock.testHarness";
 import { inMemoryChat } from "./chatThreadView.testHarness";
 import { PendingSendsProvider } from "./pendingSends";
 import { ReactionStoreProvider } from "./reactionStore";

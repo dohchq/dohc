@@ -5,8 +5,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatDispatchStateForThreadResult } from "../../ipc/bridgeContract";
 import type { AgentAddressedOffer, AgentOfferState } from "../offers/agentAddressed";
-import { AgentOffer, NEW_CONVERSATION, useAgentOffer } from "./AgentOffer";
-import type { AgentSetupSummary } from "./ChatsView";
+import { AgentOffer, NEW_CONVERSATION, useAgentOffer, type AgentSetupSummary } from "./AgentOffer";
 import { MentionComposer } from "./MentionComposer";
 
 // Counts the offer's renders: in a stream composer only the offer draws an avatar.

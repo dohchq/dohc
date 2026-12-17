@@ -3,7 +3,13 @@
 // {path, kind} wire shape and folders are plain path strings (the pre-pivot
 // _id/title/source fabrication is gone). Pure: pending changes are projected
 // onto (files, folders) until a listing after main's answer settles them.
-import type { FileRow, FolderInput } from "./path-tree";
+import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+
+export type FileRow = WorkspaceFileEntry;
+
+// Explicit folder paths keep empty folders visible in the tree — exactly why
+// listWorkspaceFiles returns a folders array beside files.
+export type FolderInput = string;
 
 export type PendingTreeMove = {
   id: string;

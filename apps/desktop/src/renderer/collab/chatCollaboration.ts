@@ -1,6 +1,23 @@
-import type { ChatPresenceCollaboration } from "../workbench/ChatsView";
 import type { PresenceScopeInput } from "../../ipc/bridgeContract";
 import { createIpcPresenceTransport } from "./ipcPresenceTransport";
+import type { PresenceTransport } from "./presenceChannel";
+
+// Multi-user chat presence is opt-in: only under collaboration
+// (signedIn && relayConnected) is a transport supplied, so a solo/offline user
+// constructs no presence at all. Absent => today's exact single-user Chats.
+//
+// The collaboration hands back a transport PER SCOPE rather than a single baked
+// one: a participant viewing a channel shared TO them must publish into a SHARE
+// scope (which the relay maps to the granter's workspace) so they land in the
+// same relay presence scope as the owner (who publishes into their WORKSPACE
+// scope). See the scope/topic derivation in the site demo's ChatsView
+// (apps/site/src/renderer/workbench/ChatsView.tsx). Still null when
+// solo/offline — the transport factory is simply never called.
+export interface ChatPresenceCollaboration {
+  transportForScope: (scope: PresenceScopeInput) => PresenceTransport;
+  clientId: string;
+  displayName: string;
+}
 
 interface ChatCollaborationInput {
   // From cloudStatus: a signed-in relay session is required for any presence.

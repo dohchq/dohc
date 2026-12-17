@@ -61,8 +61,7 @@ import {
 import { titleRepeatsFirstLine } from "@dohc/workspace-contracts/post-text";
 import { SaveAsFileActions } from "./PostCard";
 import { WorkLinkText } from "./workReferences";
-import type { ChatsNav } from "./ChatsView";
-import { threadHeading } from "../shell/chatsNav";
+import { threadHeading, type ChatsNav } from "../shell/chatsNav";
 import { buildThreadCommentTree, type ThreadCommentNode } from "./threadCommentTree";
 import { FailedRunLine, failedRunEnd, WaitingLine } from "./ChatThreadPanel";
 import { AS_REPORTED, reportedProduct } from "./reportedAgent";

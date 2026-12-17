@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
-import { bridgeMock, channel, message, thread } from "./ChatsView.testHarness";
+import { bridgeMock, channel, message, thread } from "./chatBridgeMock.testHarness";
 import { RoomLane } from "./ChatLane.testHarness";
 import { agentMentionId } from "../../settings/userSettings";
 import { ipcErrorMessage } from "../ipcError";

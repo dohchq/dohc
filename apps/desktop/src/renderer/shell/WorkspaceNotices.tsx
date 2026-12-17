@@ -32,7 +32,7 @@ import {
   type RowOpen,
   type WorkspaceErrorNotice,
 } from "../workbench/NoticeCenter";
-import type { ChatsNav } from "../workbench/ChatsView";
+import type { ChatsNav } from "./chatsNav";
 import type { ConnectionErrorReport } from "./connectionNotices";
 import { fileObservationFailureCopy } from "./capabilityOffCopy";
 import { noticeRows } from "./noticeRows";

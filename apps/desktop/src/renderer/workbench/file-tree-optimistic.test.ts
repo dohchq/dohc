@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { FileRow, FolderInput } from "./path-tree";
 import {
   applyPendingTreeMoves,
   pendingTreeChangeSettled,
   projectTreePath,
   type AnsweredTreeChange,
+  type FileRow,
+  type FolderInput,
   type PendingTreeChange,
   type PendingTreeMove,
 } from "./file-tree-optimistic";
