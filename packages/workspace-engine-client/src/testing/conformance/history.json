@@ -2,15 +2,26 @@
   "engine": "versioned",
   "preludes": {
     "page": [
-      { "method": "versions.ensureMain", "params": { "workspaceId": "workspace" } },
+      {
+        "method": "versions.ensureMain",
+        "params": {
+          "workspaceId": "workspace"
+        }
+      },
       {
         "method": "history.page",
         "save": "first",
-        "params": { "workspaceId": "workspace" },
+        "params": {
+          "workspaceId": "workspace"
+        },
         "expect": {
           "result": {
             "moments": [],
-            "startCursor": { "format": 1, "workspaceId": "workspace", "versionId": "main" },
+            "startCursor": {
+              "format": 1,
+              "workspaceId": "workspace",
+              "versionId": "main"
+            },
             "nextCursor": null
           }
         }
@@ -24,8 +35,19 @@
       "steps": [
         {
           "method": "history.page",
-          "params": { "workspaceId": "workspace", "cursor": { "$ref": "first.startCursor" } },
-          "expect": { "result": { "startCursor": { "$ref": "first.startCursor" } } }
+          "params": {
+            "workspaceId": "workspace",
+            "cursor": {
+              "$ref": "first.startCursor"
+            }
+          },
+          "expect": {
+            "result": {
+              "startCursor": {
+                "$ref": "first.startCursor"
+              }
+            }
+          }
         }
       ]
     },
@@ -37,9 +59,16 @@
           "method": "history.page",
           "params": {
             "workspaceId": "workspace",
-            "cursor": { "$ref": "first.startCursor", "$with": { "workspaceId": "another" } }
+            "cursor": {
+              "$ref": "first.startCursor",
+              "$with": {
+                "workspaceId": "another"
+              }
+            }
           },
-          "expect": { "error": "invalid-input" }
+          "expect": {
+            "error": "invalid-input"
+          }
         }
       ]
     },
@@ -51,9 +80,16 @@
           "method": "history.page",
           "params": {
             "workspaceId": "workspace",
-            "cursor": { "$ref": "first.startCursor", "$with": { "engineUuid": "another" } }
+            "cursor": {
+              "$ref": "first.startCursor",
+              "$with": {
+                "engineUuid": "another"
+              }
+            }
           },
-          "expect": { "error": "invalid-input" }
+          "expect": {
+            "error": "invalid-input"
+          }
         }
       ]
     },
@@ -65,9 +101,16 @@
           "method": "history.page",
           "params": {
             "workspaceId": "workspace",
-            "cursor": { "$ref": "first.startCursor", "$with": { "versionId": "another" } }
+            "cursor": {
+              "$ref": "first.startCursor",
+              "$with": {
+                "versionId": "another"
+              }
+            }
           },
-          "expect": { "error": "invalid-input" }
+          "expect": {
+            "error": "invalid-input"
+          }
         }
       ]
     },
@@ -79,9 +122,16 @@
           "method": "history.page",
           "params": {
             "workspaceId": "workspace",
-            "cursor": { "$ref": "first.startCursor", "$with": { "objectId": "another" } }
+            "cursor": {
+              "$ref": "first.startCursor",
+              "$with": {
+                "objectId": "another"
+              }
+            }
           },
-          "expect": { "error": "invalid-input" }
+          "expect": {
+            "error": "invalid-input"
+          }
         }
       ]
     },
@@ -93,9 +143,16 @@
           "method": "history.page",
           "params": {
             "workspaceId": "workspace",
-            "cursor": { "$ref": "first.startCursor", "$with": { "pathPrefix": "notes" } }
+            "cursor": {
+              "$ref": "first.startCursor",
+              "$with": {
+                "pathPrefix": "notes"
+              }
+            }
           },
-          "expect": { "error": "invalid-input" }
+          "expect": {
+            "error": "invalid-input"
+          }
         }
       ]
     },
@@ -106,10 +163,17 @@
         {
           "method": "history.page",
           "save": "folder",
-          "params": { "workspaceId": "workspace", "pathPrefix": "notes" },
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "notes"
+          },
           "expect": {
             "result": {
-              "startCursor": { "pathPrefix": "notes", "markerFence": -1, "protectedFence": -1 }
+              "startCursor": {
+                "pathPrefix": "notes",
+                "markerFence": -1,
+                "protectedFence": -1
+              }
             }
           }
         },
@@ -118,9 +182,17 @@
           "params": {
             "workspaceId": "workspace",
             "pathPrefix": "notes",
-            "cursor": { "$ref": "folder.startCursor" }
+            "cursor": {
+              "$ref": "folder.startCursor"
+            }
           },
-          "expect": { "result": { "startCursor": { "$ref": "folder.startCursor" } } }
+          "expect": {
+            "result": {
+              "startCursor": {
+                "$ref": "folder.startCursor"
+              }
+            }
+          }
         }
       ]
     },
@@ -130,8 +202,149 @@
       "steps": [
         {
           "method": "history.page",
-          "params": { "workspaceId": "workspace", "pathPrefix": "" },
-          "expect": { "error": "invalid-input" }
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": ""
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        }
+      ]
+    },
+    {
+      "name": "History refuses a folder outside the workspace's own paths",
+      "prelude": "page",
+      "steps": [
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": ".."
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        },
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "../escape"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        },
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "notes/../secret"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        },
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "/leading"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        },
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "trailing/"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        },
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "a//b"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        },
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "a\\b"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        },
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "C:apps"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        },
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "a\u0000b"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        },
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": ".dohc"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        },
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "apps/.dohc/state"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
+        }
+      ]
+    },
+    {
+      "name": "History takes a folder whose name has two dots inside it",
+      "prelude": "page",
+      "steps": [
+        {
+          "method": "history.page",
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "a/b/c..d"
+          },
+          "expect": {
+            "result": {
+              "startCursor": {
+                "pathPrefix": "a/b/c..d"
+              }
+            }
+          }
         }
       ]
     },
@@ -141,8 +354,14 @@
       "steps": [
         {
           "method": "history.page",
-          "params": { "workspaceId": "workspace", "pathPrefix": "notes", "objectId": "object-1" },
-          "expect": { "error": "invalid-input" }
+          "params": {
+            "workspaceId": "workspace",
+            "pathPrefix": "notes",
+            "objectId": "object-1"
+          },
+          "expect": {
+            "error": "invalid-input"
+          }
         }
       ]
     },
@@ -157,7 +376,9 @@
             "pathPrefix": "notes",
             "operationId": "operation-1"
           },
-          "expect": { "error": "invalid-input" }
+          "expect": {
+            "error": "invalid-input"
+          }
         }
       ]
     }
