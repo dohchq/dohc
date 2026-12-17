@@ -32,6 +32,32 @@ function open() {
   const marks = () => inkScene(ink.current(), cards, folder);
   return { doc, ink, marks };
 }
+it("fits a rotated Sketch mark into the selection and Room picture", () => {
+  const { ink } = open();
+  ink.add(
+    createMark(
+      "Rectangle",
+      [
+        { x: 0, y: 0 },
+        { x: 400, y: 40 },
+      ],
+      "#203b39",
+      [],
+      folder,
+      0,
+    ),
+  );
+  const [rotated] = inkScene(
+    ink.current().map((e) => ({ ...e, angle: Math.PI / 2 })),
+    [],
+    folder,
+  );
+  expect(rotated!.box.height).toBeCloseTo(400);
+  expect(rotated!.box.width).toBeCloseTo(40);
+  expect(rotated!.box.x).toBeCloseTo(180);
+  expect(rotated!.box.y).toBeCloseTo(-180);
+});
+
 it("uses the visible arrow curve and both sides of the tip for selection", () => {
   const { ink, marks } = open();
   ink.add(

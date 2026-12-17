@@ -129,8 +129,8 @@ export async function selectionImage(marks: Mark[], cards: { bounds: Bounds }[])
   for (const m of marks) {
     g.save();
     if (m.angle) {
-      const x = m.box.x + m.box.width / 2,
-        y = m.box.y + m.box.height / 2;
+      const x = m.localBox.x + m.localBox.width / 2,
+        y = m.localBox.y + m.localBox.height / 2;
       g.translate(x, y);
       g.rotate(m.angle);
       g.translate(-x, -y);
@@ -140,9 +140,9 @@ export async function selectionImage(marks: Mark[], cards: { bounds: Bounds }[])
     if (m.type === "text") {
       g.font = "20px CanvasHand, sans-serif";
       for (const [i, line] of (m.text ?? "").split("\n").entries())
-        g.fillText(line, m.box.x, m.box.y + 20 + i * 25);
+        g.fillText(line, m.localBox.x, m.localBox.y + 20 + i * 25);
     } else {
-      const path = new Path2D(inkPathData(m.type, m.box, m.points));
+      const path = new Path2D(inkPathData(m.type, m.localBox, m.points));
       if (m.backgroundColor?.match(/^#[a-f0-9]{6}$/i)) {
         g.fillStyle = m.backgroundColor;
         g.globalAlpha = 0.35;

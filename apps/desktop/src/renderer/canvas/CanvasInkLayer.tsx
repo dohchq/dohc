@@ -79,8 +79,8 @@ const safe = (color: string | undefined) =>
 
 const Shape = memo(function Shape({ m }: { m: Mark }) {
   const uid = useId();
-  const { x, y, width, height } = m.box;
-  const d = inkPathData(m.type, m.box, m.points);
+  const { x, y, width, height } = m.localBox;
+  const d = inkPathData(m.type, m.localBox, m.points);
   const fill = safe(m.backgroundColor);
   const color = safe(m.strokeColor) ?? inks.Graphite;
   const radius = Math.min(height / 4, width / 4, 15);

@@ -125,6 +125,7 @@ export function inkScene(
     return [
       {
         ...e,
+        localBox: box,
         box,
         points,
         bind,
@@ -139,12 +140,24 @@ export function inkScene(
   for (const mark of marks) {
     const parent = mark.containerId && parents.get(mark.containerId);
     if (parent && mark.type === "text")
-      mark.box = {
-        ...mark.box,
-        x: parent.box.x + (parent.box.width - mark.width) / 2,
+      mark.localBox = {
+        ...mark.localBox,
+        x: parent.localBox.x + (parent.localBox.width - mark.width) / 2,
         y:
-          parent.box.y + (parent.box.height - mark.height) / 2 - (parent.type === "arrow" ? 20 : 0),
+          parent.localBox.y +
+          (parent.localBox.height - mark.height) / 2 -
+          (parent.type === "arrow" ? 20 : 0),
       };
+    // Paint in local coordinates. Select, fit and crop in canvas coordinates.
+    mark.box = mark.localBox;
+    if (mark.angle) {
+      const { x, y, width: w, height: h } = mark.localBox;
+      const cos = Math.abs(Math.cos(mark.angle)),
+        sin = Math.abs(Math.sin(mark.angle));
+      const width = w * cos + h * sin,
+        height = w * sin + h * cos;
+      mark.box = { x: x + (w - width) / 2, y: y + (h - height) / 2, width, height };
+    }
   }
   return marks;
 }
