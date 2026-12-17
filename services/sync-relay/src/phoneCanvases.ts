@@ -19,6 +19,29 @@ import type { AutomationReplica } from "./automationReplicas";
 import { RelayError } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 
+function readLayout(text: string) {
+  try {
+    return Layout.parse(JSON.parse(text));
+  } catch {
+    return null;
+  }
+}
+
+async function hasConflict(files: VersionedLiveAdapter, workspaceId: string, path: string) {
+  let afterConflictId: string | undefined;
+  do {
+    const page = await files.listTextConflicts({
+      workspaceId,
+      status: "open",
+      bodies: "withheld",
+      afterConflictId,
+    });
+    if (page.conflicts.some((c) => c.targetVersionId === "main" && c.path === path)) return true;
+    afterConflictId = page.nextAfterConflictId ?? undefined;
+  } while (afterConflictId);
+  return false;
+}
+
 // A locally created channel's wire ID is its channel ID. Reserve the folder with
 // the complete layout so a retry never has to overwrite a later desktop edit.
 export async function createPhoneCanvas(
@@ -75,11 +98,11 @@ export async function createPhoneCanvas(
       receipt.versionId !== "main"
     )
       return null;
-    const original = Layout.parse(JSON.parse(receipt.afterText));
-    const saved = Layout.parse(JSON.parse(current.text));
+    const original = readLayout(receipt.afterText);
+    const saved = readLayout(current.text);
     if (
-      original.title !== title ||
-      saved.id !== id ||
+      original?.title !== title ||
+      saved?.id !== id ||
       saved.channelName !== name ||
       saved.roomId !== roomId ||
       saved.deleted
@@ -125,11 +148,10 @@ export async function createPhoneCanvas(
     );
   }
   await replica.sync(signal);
-  const conflicts = await files.listTextConflicts({ workspaceId, status: "open" });
   if (
     storage.objectIdAtPathInVersion(target) !== objectId ||
     storage.findChannelCreateFolderPath(workspaceId, roomId) !== folderPath ||
-    conflicts.conflicts.some((c) => c.targetVersionId === "main" && c.path === path)
+    (await hasConflict(files, workspaceId, path))
   )
     throw new RelayError(
       "server_busy",

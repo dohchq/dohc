@@ -654,7 +654,7 @@ describe.skipIf(engine.missing)(
       async () => {
         const stack = await startRealStack();
         const requestId = randomUUID();
-        const args = { requestId, title: "Plan a trip" };
+        const args = { requestId, title: "a".repeat(62) + "🎨" };
         const path = marker(requestId);
         const create = () =>
           stack.phoneOp<{ ok: true; path: string; objectId: string }>("createCanvas", args);
@@ -709,27 +709,31 @@ describe.skipIf(engine.missing)(
             await chats.getChannelWireId({ workspaceId, channelId: rooms[0]!.channelId }),
           ).toBe(layout.roomId);
         });
-        const changeTitle = async (deleted = false) => {
+        const writeLayout = async (text: string) => {
           await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
             const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
             await files.writeTextFile({
               workspaceId,
               versionId: "main",
               path,
-              text: JSON.stringify({ ...layout, title: "Revised", ...(deleted && { deleted }) }),
+              text,
               publish: true,
               metadata: { origin: "api" },
             });
           });
           for (let more = true; more;) more = (await relay.push()).hasMore;
         };
-        await changeTitle();
+        await writeLayout(JSON.stringify({ ...layout, title: "Revised" }));
         expect(await create()).toEqual(first);
         await model.refresh();
         expect(model.snapshot().canvases).toMatchObject([
           { id: requestId, status: "ready", layout: { title: "Revised" } },
         ]);
-        await changeTitle(true);
+        for (const broken of ["{", "{}"]) {
+          await writeLayout(broken);
+          expect(await create()).toMatchObject({ ok: false, refusal: "path-exists" });
+        }
+        await writeLayout(JSON.stringify({ ...layout, deleted: true }));
         expect(await create()).toMatchObject({ ok: false });
         await model.refresh();
         expect(model.snapshot().canvases).toEqual([]);

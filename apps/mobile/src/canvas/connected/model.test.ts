@@ -272,30 +272,43 @@ const change = (cursor: number, changed: object): Answer => ({
   body: { ok: true, cursor: `0.${cursor}.0`, changed },
 });
 
-it("recovers on retry without waiting for a change in an idle home", async () => {
-  const { open, server } = fixture();
-  let waits = 0;
-  const held = deferred<void>();
-  const { model, data, rows } = open("owner", async () => {
-    if (++waits === FEED_FAILURES_SHOWN) await held.promise;
-  });
-  await expect.poll(() => rows()[0]?.status).toBe("ready");
-  server.on("GET", feedPath(1), { status: 503 });
-  data.resume();
-  await expect.poll(() => model.snapshot().status).toBe("error");
-  server.on("GET", feedPath(1), () => deferred<Answer>().promise);
-  server.on("GET", prefix + "changes?since=0.1.0&hold=0", change(1, {}));
-  await model.refresh();
-  await expect.poll(() => rows()[0]?.status).toBe("ready");
-  expect(
-    server
-      .paths()
-      .filter((path) => path.startsWith("GET "))
-      .slice(-2),
-  ).toEqual(["GET " + prefix + "changes?since=0.1.0&hold=0", "GET " + feedPath(1)]);
-  data.stop();
-  held.resolve();
-});
+it.each(["refresh", "create"])(
+  "recovers on %s without waiting for a change in an idle home",
+  async (action) => {
+    const { open, server, signIn } = fixture();
+    let waits = 0;
+    const held = deferred<void>();
+    const { model, data, rows } = open("owner", async () => {
+      if (++waits === FEED_FAILURES_SHOWN) await held.promise;
+    });
+    await expect.poll(() => rows()[0]?.status).toBe("ready");
+    server.on("GET", feedPath(1), { status: 503 });
+    data.resume();
+    await expect.poll(() => model.snapshot().status).toBe("error");
+    server.on("GET", feedPath(1), () => deferred<Answer>().promise);
+    server.on("GET", prefix + "changes?since=0.1.0&hold=0", change(1, {}));
+    if (action === "create") {
+      const roomId = createdRoomId(id);
+      server.on("POST", prefix + "createCanvas", op({ ok: true, path, objectId: "a" }));
+      server.on("POST", prefix + "groupsFull", chats({ ...group, channelWireId: roomId }));
+      server.on("POST", prefix + "readText", read({ ...layout, roomId }));
+      expect(await canvasCreation(data, signIn, { requestId: id, title: layout.title })()).toBe(
+        "ready",
+      );
+    } else {
+      await model.refresh();
+    }
+    await expect.poll(() => rows()[0]?.status).toBe("ready");
+    expect(
+      server
+        .paths()
+        .filter((path) => path.startsWith("GET "))
+        .slice(-2),
+    ).toEqual(["GET " + prefix + "changes?since=0.1.0&hold=0", "GET " + feedPath(1)]);
+    data.stop();
+    held.resolve();
+  },
+);
 
 it("withholds a changing marker until the last feed read while a sibling Room stays usable", async () => {
   const { open, server } = fixture();

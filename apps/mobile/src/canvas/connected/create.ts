@@ -1,6 +1,7 @@
 import { createdRoomId, marker, type CreateCanvas } from "@dohc/workspace-contracts/canvas";
 import type { SignIn } from "../../server/account";
 import { fileWriteOperations } from "../../server/fileWrites";
+import { writesIn } from "../../server/phoneWrites";
 import { views, type WorkspaceData } from "../../server/workspaceData";
 import { connectedCanvases } from "./model";
 
@@ -12,8 +13,7 @@ export function canvasCreation(
   input: CreateCanvas,
 ) {
   const id = input.requestId;
-  const current = () =>
-    data.role === "owner" && !data.joined && data.isOpen() && signIn.isCurrent();
+  const current = () => writesIn(data) && data.isOpen() && signIn.isCurrent();
   let objectId: string | undefined;
   return async () => {
     if (!current()) return "closed";
@@ -27,6 +27,7 @@ export function canvasCreation(
         if (result.path !== marker(id)) return "failed";
         objectId = result.objectId;
       }
+      if (data.feed().problem) data.retryFeed();
       await Promise.all([data.refresh(views.files), data.refresh(views.chats)]);
       if (!current()) return "closed";
       const file = data.state(views.files).value?.find((file) => file.path === marker(id));

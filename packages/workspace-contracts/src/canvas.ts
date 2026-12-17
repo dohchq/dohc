@@ -178,7 +178,7 @@ export const CreateCanvas = z.strictObject({
   title: Layout.shape.title
     .normalize()
     .max(64)
-    .refine((value) => !/\p{Cc}/u.test(value)),
+    .refine((value) => !/[\p{Cc}\p{Cs}]/u.test(value)),
 });
 export type CreateCanvas = z.infer<typeof CreateCanvas>;
 

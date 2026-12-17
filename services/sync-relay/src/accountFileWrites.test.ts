@@ -58,7 +58,11 @@ describe("owner file write path allowlist & argument validation", () => {
     const requestId = "0715ae67-adaa-4454-bcbf-a1e7112d65b2";
     const args = { title: "  Plan  ", requestId };
     expect(parseAccountFileWrite("createCanvas", args)).toMatchObject({ title: "Plan", requestId });
+    const title = "a".repeat(62) + "🎨";
+    expect(parseAccountFileWrite("createCanvas", { requestId, title })).toMatchObject({ title });
     for (const extra of [
+      { title: ("a".repeat(63) + "🎨").slice(0, 64) },
+      { title: "\udc00" },
       { title: "" },
       { title: "x".repeat(65) },
       { title: "trip\nnotes" },
