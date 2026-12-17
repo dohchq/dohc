@@ -1,18 +1,16 @@
 import { expect, test } from "@playwright/test";
 import { cp, mkdir, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { readmeShotsChats, readmeShotsSeed } from "./fixtures/readmeShotsSeed";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli } from "./helpers/dohcCli";
 import {
   cleanupDesktopWorkspace,
+  createCanvas,
   createTempWorkspace,
-  openGraphView,
   openWorkspaceFromFirstRun,
+  placeCanvasApp,
   waitForWorkspaceFile,
-  writeWorkspaceFiles,
-  openExplorerView,
-  explorerAppRow,
+  widgetMenu,
 } from "./helpers/workspace";
 
 const SHOT_DIR = process.env.README_SHOT_DIR ?? "";
@@ -73,7 +71,6 @@ test("@readme-shots capture the README screenshots", async () => {
   const workspace = { ...temp, rootPath: join(temp.baseDir, "Riverside Pickleball Club") };
   let desktop: Desktop | null = null;
   try {
-    await writeWorkspaceFiles(workspace, readmeShotsSeed);
     await cp(
       resolve(desktopRoot, "../../examples/tournament"),
       join(workspace.rootPath, "tournament"),
@@ -98,37 +95,16 @@ test("@readme-shots capture the README screenshots", async () => {
       JSON.stringify({ workspaceId, appRoot: "tournament", agentLabel: "Club agent" }),
       "--as-agent",
     ]);
-    await runDohcCli(workspace, [
-      "chat",
-      "create-group",
-      "Charity Open",
-      "--purpose",
-      "Planning the autumn open",
-    ]);
-    for (const chat of readmeShotsChats) {
-      await runDohcCli(workspace, [
-        "chat",
-        "post",
-        "Charity Open",
-        "--title",
-        chat.title,
-        ...chat.attach.flatMap((path) => ["--attach", path]),
-        "--",
-        chat.body,
-      ]);
-    }
-
-    await openExplorerView(page);
-    const row = explorerAppRow(page, "tournament");
-    await expect(row).toBeVisible({ timeout: 20_000 });
-    await row.click();
-    await page.getByTestId("app-view-review").click();
+    // The tournament app sits beside the canvas's Room.
+    await createCanvas(page);
+    const app = await placeCanvasApp(page, "tournament");
+    await widgetMenu(app, "App access");
     const dialog = page.getByTestId("app-publication-dialog");
     await expect(dialog.getByTestId("staged-app-review-card")).toBeVisible({ timeout: 20_000 });
     await dialog.getByTestId("staged-app-approve").click();
     await expect(dialog).toBeHidden({ timeout: 30_000 });
-    await expect(page.getByTestId("app-view-webview")).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByTestId("app-view-loading")).toHaveCount(0, { timeout: 20_000 });
+    await expect(app.getByTestId("app-view-webview")).toBeVisible({ timeout: 20_000 });
+    await expect(app.getByTestId("app-view-loading")).toHaveCount(0, { timeout: 20_000 });
 
     const appText = () => inApp(desktop!, "document.body.innerText");
     await expect.poll(appText, { timeout: 30_000 }).toContain("Load the 16-player demo");
@@ -137,35 +113,11 @@ test("@readme-shots capture the README screenshots", async () => {
       `[...document.querySelectorAll("button")].find((b) => b.textContent.includes("16-player demo")).click()`,
     );
     await expect.poll(appText, { timeout: 30_000 }).toContain("LIVE");
-    await shoot(desktop, "app");
+    await shoot(desktop, "canvas");
 
-    const graph = await openGraphView(page);
-    await page.getByTestId("titlebar-primary-sidebar").click();
-    await graph.getByTestId("graph-chat-mentions-toggle").click();
-    await graph.getByTestId("graph-settings-toggle").click();
-    await page.getByRole("switch", { name: "Show each Collection's records" }).click();
-    const settings = page.getByTestId("graph-settings");
-    if (!(await settings.getByText("New color rule").isVisible()))
-      await settings.getByText("Color rules").click();
-    for (const folder of [
-      "planning/",
-      "meetings/",
-      "club/",
-      "weekly/",
-      "events/",
-      "Roster/",
-      "Sponsors/",
-    ]) {
-      await settings.getByText("New color rule").click();
-      await settings.getByLabel("Color rule search").last().fill(folder);
-    }
-    await graph.getByTestId("graph-settings-toggle").click();
-    await expect(graph).toContainText(/58 items,\s*140 links/, { timeout: 30_000 });
-    await expect(graph.locator('canvas[data-settled="true"]')).toBeVisible({ timeout: 30_000 });
-    for (let step = 0; step < 3; step += 1) {
-      await graph.getByRole("button", { name: "Zoom in" }).click();
-    }
-    await shoot(desktop, "graph");
+    await app.locator(".cv-grip").dblclick();
+    await expect(app).toHaveAttribute("data-cv-expanded", "");
+    await shoot(desktop, "app");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
