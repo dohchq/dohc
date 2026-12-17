@@ -149,7 +149,7 @@ const LINK_GET_PATH =
   /^\/sync\/(?:link\/(?:share|current|log|discussion(?:\/activity)?|chat\/(?:channels|messages))|named-chat\/.+)$/u;
 const LINK_ANY_PATH = /^\/sync\/live\/named-(?:documents|collections)$/u;
 const BEARER_GLOBAL_GET =
-  /^\/sync\/(?:account\/workspaces|notices|shares|direct\/conversations(?:\/[^/]+\/messages)?|shares\/[^/]+\/(?:log|discussion(?:\/activity)?|blobs\/(?!have$)[^/]+))$/u;
+  /^\/sync\/(?:account\/workspaces|notices|shares|shares\/[^/]+\/(?:log|discussion(?:\/activity)?|blobs\/(?!have$)[^/]+))$/u;
 const WS_GET_SUBPATH =
   /^(?:log|live-pauses|proposals|blobs\/(?!have$)[^/]+|hosted\/(?:log|blobs\/(?!have$)[^/]+)|live-host(?:\/(?:kept-edits|journal))?|ops\/(?:changes|wakeChanges)|app-publications(?:\/.+)?)$/u;
 

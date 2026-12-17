@@ -117,7 +117,7 @@ export function authorizeNamedLiveEditShareGrant(input: {
   return { ...validated, effectiveSelector: validated.effectiveSelector };
 }
 
-// Direct messages are relay conversations now. A share of an old engine one
+// No app opens an old engine direct message (a `dm` channel). A share of one
 // stays out of Received, even after it ends.
 export function isOldDirectMessageShare(
   storage: Pick<SyncRelayStorage, "findChannelCreateKind">,
@@ -147,9 +147,8 @@ export function selectorTargetsBlockedChannel(
   // message has no folder, and a grant minted before the log named the
   // channel must not follow it into one.
   if (selector.kind === "group") return channelKind !== "channel";
-  // Direct messages are relay conversations now, and no app opens an old
-  // engine one. Received leaves it out so it can't pass for a Group
-  // invitation; its stream stays until the old direct messages are removed.
+  // No app opens an old engine direct message. Received leaves it out so it
+  // can't pass for a Group invitation; its stream stays.
   if (use === "received" && channelKind === "dm") return true;
   return channelKind === "agent" || channelKind === null;
 }

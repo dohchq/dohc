@@ -60,7 +60,6 @@ import {
 } from "./namedLiveBrowserHttp";
 import {
   UnauthorizedError,
-  type AccountSession,
   type AccountSessions,
   type ResolveAccountSession,
   type ResolveActor,
@@ -179,7 +178,6 @@ import {
 } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createWorkspaceMemberRoutes, type WorkspaceMemberRoute } from "./workspaceMemberRoutes";
-import { createDirectMessageRoutes, type DirectMessageRoute } from "./directMessageRoutes";
 import { PresenceHub } from "./presence";
 import { ReplicaWatches } from "./replicaWatches";
 import { createPresenceRoutes } from "./presenceRoutes";
@@ -325,8 +323,6 @@ export interface CreateSyncRelayHandlerOptions {
   onWorkspaceCreated?: () => void;
   /** Test-only override for the relay's shared in-flight blob transfer budget. */
   inFlightBlobBudget?: { maxTotalBytes?: number; maxPerCallerBytes?: number };
-  /** Test-only override for direct attachment upload body receipt timeout. */
-  directUploadBodyReceiptMs?: number;
 }
 
 const MAX_LINK_CURRENT_FILES = 5_000;
@@ -451,7 +447,6 @@ export function createSyncRelayHandler({
   relayPublicOrigin,
   onWorkspaceCreated,
   inFlightBlobBudget,
-  directUploadBodyReceiptMs,
 }: CreateSyncRelayHandlerOptions): SyncRelayHandler & {
   resolveNamedBrowserSession: ReturnType<typeof createNamedLiveBrowserHttp>["resolve"];
   /** The browser sessions share-web's live socket resolves, when named browser sessions are enabled. */
@@ -1037,17 +1032,6 @@ export function createSyncRelayHandler({
     emailInvitation,
     browserOrigin: namedBrowser ? shareWebOrigin : undefined,
     reachChanged: (workspaceId) => phoneApps.end({ joined: true, workspaceId }),
-  });
-  const respondToDirectMessages = createDirectMessageRoutes({
-    storage,
-    activity: discussionActivity,
-    nowMs,
-    newId,
-    lookupUserDisplayName,
-    admitBlobBytes: admitLinkBlobBytes,
-    ...(directUploadBodyReceiptMs === undefined
-      ? {}
-      : { uploadBodyReceiptMs: directUploadBodyReceiptMs }),
   });
   const respondToNamedShareTransport = createNamedShareTransportRoutes(
     storage,
@@ -1848,26 +1832,6 @@ export function createSyncRelayHandler({
     route.route === "live-notes"
       ? await respondToLiveNotes(request, route, actor.userId)
       : await respondToLivePauses(request, route, actor.userId);
-  const respondToDirect: RelayRouteHandler<DirectMessageRoute["route"]> = async (
-    request,
-    route,
-  ) => {
-    const actor = resolvePhoneCapableAccountSession
-      ? await bearerAccountSession(storage, resolvePhoneCapableAccountSession, request)
-      : await (async () => {
-          const authorization = request.headers.get("authorization");
-          if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-            throw notFound();
-          return await resolveActor(
-            new Request(request.url, {
-              headers: { authorization: authorization! },
-              signal: request.signal,
-            }),
-            "",
-          );
-        })();
-    return await respondToDirectMessages(request, route, actor);
-  };
   // Desktop and agent credentials only, never ambient browser cookies. A read with `scope` or `wait` takes the account session itself.
   const respondToNoticeRoute: RelayRouteHandler<"notices" | "notice-marks"> = async (
     request,
@@ -2035,39 +1999,24 @@ export function createSyncRelayHandler({
     "account-sessions": respondToAccountSessions,
     "account-session-revoke": respondToAccountSessions,
     "account-operation": respondToAccountOperation,
-    "direct-conversations": respondToDirect,
-    "direct-resolve": respondToDirect,
-    "direct-send": respondToDirect,
-    "direct-send-attached": respondToDirect,
-    "direct-upload-attachment": respondToDirect,
-    "direct-staged-attachment": respondToDirect,
-    "direct-attachment": respondToDirect,
-    "direct-activity": respondToDirect,
-    "direct-messages": respondToDirect,
-    "direct-read": respondToDirect,
-    "direct-block": respondToDirect,
     members: async (request, route) => {
+      // Phones released with Direct messages read this list for New message; answer like the removed routes
+      // rather than with a 401, which would sign them out.
       if (
         request.method === "GET" &&
         resolvePhoneCapableAccountSession &&
         !request.headers.has("cookie") &&
         /^Bearer [^\s]+$/.test(request.headers.get("authorization") ?? "")
       ) {
-        let session: AccountSession | null = null;
-        try {
-          session = await bearerAccountSession(storage, resolvePhoneCapableAccountSession, request);
-        } catch (error) {
-          if (!(error instanceof UnauthorizedError)) throw error;
-        }
-        if (session?.clientKind === "phone") {
-          if (!storage.showsOnPhone(session.userId, route.workspaceId)) {
-            throw notFound();
-          }
-          return await respondToWorkspaceMembers(request, route, session, {
-            phone: true,
-            stillAllowed: () => storage.showsOnPhone(session.userId, route.workspaceId),
-          });
-        }
+        const session = await bearerAccountSession(
+          storage,
+          resolvePhoneCapableAccountSession,
+          request,
+        ).catch((error: unknown) => {
+          if (error instanceof UnauthorizedError) return null;
+          throw error;
+        });
+        if (session?.clientKind === "phone") throw notFound();
       }
       return await respondToWorkspaceMembers(
         request,

@@ -12,7 +12,6 @@ import { APP_SIGN_IN_BODY_BYTES } from "./appSignInRoutes";
 import { AUTOMATION_SERVER_MAX_BODY_BYTES } from "./automationServerRoutes";
 import { datasetReplicaRequestBytes } from "./datasetReplicaRoutes";
 import { datasetRequestBytes } from "./datasetRoutes";
-import { DIRECT_MESSAGE_ROUTE_DECLARATIONS } from "./directMessageRoutes";
 import { MAX_INCOMING_WEBHOOK_ADMIN_BODY_BYTES } from "./incomingWebhookRoutes";
 import { LINK_EXCHANGE_MAX_BODY_BYTES } from "./linkCredentialRoutes";
 import { isLinkEndpointPath } from "./linkEndpointPath";
@@ -382,7 +381,6 @@ export const RELAY_ROUTES = {
     pattern: "/sync/:workspaceId/proposals/:proposalId/:decision",
   },
   ...WORKSPACE_MEMBER_ROUTE_DECLARATIONS,
-  ...DIRECT_MESSAGE_ROUTE_DECLARATIONS,
 } as const satisfies RelayRouteDeclarations<SyncRelayRoute>;
 
 /** The declaration of a parsed route. Each entry takes its own route, so the parsed one fits it. */

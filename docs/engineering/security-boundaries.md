@@ -459,26 +459,6 @@ Member's own limit and never the owner's.
 See the [Member phone read tests](../../services/sync-relay/src/accountOperationRoutes.test.ts)
 and the [joined workspace list tests](../../services/sync-relay/src/accountWorkspaceRoutes.test.ts).
 
-## A phone reads and sends account direct messages
-
-Direct messages between two accounts on a server (`/sync/direct/*`) belong to no workspace and take
-a cookie-less Bearer account session (`resolvePhoneCapableAccountSession`, desktop or phone).
-Browser cookies remain refused with 404.
-
-To start a new direct message from a workspace's member list, `GET /sync/:workspaceId/members`
-accepts a phone Bearer session only when the account belongs to the workspace and that person's own
-`Show on phone` is on for it (rechecked after async display-name lookups). Hidden, unowned, deleted,
-or non-member workspaces answer 404, and every member mutation route still refuses phone sessions
-with 401. Picking a person by `{ workspaceId, memberId }` on `/sync/direct/resolve` or
-`/sync/direct/send` enforces the same `Show on phone` check for phone sessions; existing
-conversations reached by `conversationId` stay accessible regardless of workspace visibility.
-
-Sending a new direct message queues an APNs push delivery for the recipient under the `dm` alert
-category when the recipient has not blocked the sender and has not muted direct-message alerts.
-Delivery rechecks the phone session, block status, read mark, and alert preferences before sending.
-See the [phone session tests](../../services/sync-relay/src/phoneSessions.test.ts) and the
-[direct message tests](../../services/sync-relay/src/directMessages.test.ts).
-
 ## A phone changes its account's personal agents
 
 `/sync/personal-agents` and `/sync/personal-agents/:agentId/:action` take a cookie-less Bearer
@@ -1169,27 +1149,23 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   See the [incoming webhook route and drain tests](../../services/sync-relay/src/incomingWebhookRoutes.test.ts)
   and the [Collection action webhook tests](../../services/sync-relay/src/datasetWebhooks.test.ts).
 
-## Direct messages and attachments
+## Direct messages were removed
 
-Account direct messages (`/sync/direct/*`) belong to two accounts on one server and to no
-workspace. The relay accepts only cookie-less desktop or phone Bearer sign-ins
-(`bearerAccountSession` with `resolvePhoneCapableAccountSession`), refusing ambient browser
-cookies and fenced accounts. Every conversation read, write, attachment download, and attachment
-delete rechecks that the authenticated account belongs to the conversation inside its SQLite
-transaction; non-participants receive the same `404` as a conversation that does not exist.
+Account Direct messages, the one-to-one conversations between two accounts on one server, were
+removed. Chats with people inside a workspace are unaffected. Every old `/sync/direct/*` path, for
+every method, answers `404 not_found` like an unknown route, signed in or not. `direct` stays a
+reserved workspace id, so no workspace can take those paths. No relay code reads or writes the old
+tables, and no Direct message alert is sent, including ones queued before the upgrade.
 
-Attachment uploads (`POST /sync/direct/attachments`) stream raw bytes up to 10 MiB under the
-relay's shared in-flight transfer budget (64 MiB per account, 256 MiB aggregate) and a pre-body
-per-account upload rate limit independent of attachment deletion. The relay marks an attachment
-`previewable` only when its `Content-Type` is PNG, JPEG, WebP, or GIF and its bytes match that
-format's magic bytes; SVG and HTML are never previewable, and spoofed raster uploads are stored as
-`application/octet-stream`. Downloads stream guarded chunks with `X-Content-Type-Options: nosniff`,
-`Cache-Control: private, no-store`, RFC 5987 `Content-Disposition: attachment`, non-previewable
-`application/octet-stream` content types, and a drain timeout so stalled readers release shared
-transfer capacity. On account deletion, staged unattached uploads and upload rate events are
-purged immediately, bound attachments remain for the surviving participant's retained history, and
-all messages, receipts, and attachment BLOBs cascade-delete once neither participant holds the
-conversation. See the [direct message tests](../../services/sync-relay/src/directMessages.test.ts).
+A relay that ran Direct messages keeps their tables, rows and attachment bytes; none is dropped or
+emptied, and no migration touches them. A fresh relay never creates them. Deleting an account on
+such a relay still removes its queued Direct message alerts (as recipient or sender), its uploads
+that were never sent, its own rows in the other tables, and every conversation no account holds any
+more, with its messages, attachments and receipts. Messages and attachments it sent stay with the
+person who received them. Uploads that were never sent stay until their account is deleted.
+[Self-hosting](../how-to/self-host.md#direct-messages-left-on-an-upgraded-server) lists the tables.
+See the [stored data tests](../../services/sync-relay/src/directMessageLeftovers.test.ts) and the
+[removed route tests](../../services/sync-relay/src/phoneSessions.test.ts).
 
 ## Decision numbers in existing code
 

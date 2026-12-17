@@ -57,7 +57,7 @@ export interface WorkspacePerson {
   /** The account's name. Null for an invite, or when the account has no name. */
   name: string | null;
   /**
-   * The person's colour, the one presence and direct messages give the same account.
+   * The person's colour, the one presence gives the same account.
    * An invite, which has no account yet, takes it from `memberId`.
    */
   paletteSlot: number;
