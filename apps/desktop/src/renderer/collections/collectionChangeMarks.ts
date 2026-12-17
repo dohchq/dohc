@@ -16,7 +16,7 @@ import { relativeTime } from "../relativeTime";
 import { display, type TransactionalDatasetDescription } from "../transactionalCollectionModel";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import type { RecordHistoryTarget } from "./useRecordHistory";
+import type { RecordHistoryTarget } from "./RecordButtonsRow";
 
 const MAX_RECORD_HISTORY_LOOKUPS = 10;
 const RECORD_HISTORY_CONCURRENCY = 4;

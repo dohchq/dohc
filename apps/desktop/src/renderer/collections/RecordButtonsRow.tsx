@@ -10,13 +10,19 @@ import { TOPMATTER_MEASURE, TOPMATTER_ROW } from "../pageTopmatter";
 import { SecondaryButton } from "../ui/controls";
 import { RecordButton } from "./RecordButton";
 import { useAutomationButtons, type ReportButtonError } from "./useAutomationButtons";
-import type { RecordHistoryTarget } from "./useRecordHistory";
 
 // The record view's row above the record's properties, for a file that is a
 // record in a Collection: its Button fields, and History. Main says which
 // record the file is. What each button does comes only from the
 // Collection's button store, which the table shares. The shell holds the
 // History dialog, so a failed read's Try again in Notices outlives this view.
+
+/** A record whose History a person opens, and the name its page shows. */
+export interface RecordHistoryTarget {
+  collectionPath: string;
+  recordId: string;
+  recordName: string;
+}
 
 export function RecordButtonsRow(props: {
   workspaceId: string;
