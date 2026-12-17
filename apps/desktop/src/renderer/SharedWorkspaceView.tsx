@@ -271,17 +271,25 @@ function View(props: SharedWorkspaceViewProps) {
   useEffect(() => {
     if (!ready) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let collections = false;
     const stop = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== workspaceId) return;
       if (!event.pathSetChanged && !event.paths?.length) return;
+      // A Collection added or changed after the view opened needs the list
+      // that opens it as a Collection, not as its descriptor file.
+      collections ||= !event.paths || event.paths.some(isDatasetDescriptor);
       clearTimeout(timer);
-      timer = setTimeout(() => void reloadFiles(), 150);
+      timer = setTimeout(() => {
+        void reloadFiles();
+        if (collections && !damaged) void reloadDatasets();
+        collections = false;
+      }, 150);
     });
     return () => {
       stop();
       clearTimeout(timer);
     };
-  }, [ready, workspaceId, reloadFiles]);
+  }, [ready, damaged, workspaceId, reloadFiles, reloadDatasets]);
   const filesFailed = files.error;
   useEffect(() => {
     if (filesFailed)
