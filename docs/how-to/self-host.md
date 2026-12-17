@@ -673,7 +673,7 @@ The session host also checks a document before it starts live editing on it.
 When that check runs out of heap, the document shows Stopped by the server until its owner chooses Resume.
 
 These limits fit 20 people with three documents open each, with capacity left for owners and other devices.
-They remain provisional until the launch server is measured.
+They remain provisional until measured on your deployment.
 The numbers come from [the live editing profile](../../services/sync-relay/src/selfHostLiveProfile.ts).
 Custom deployments must supply the same buffer budget to all live routes.
 

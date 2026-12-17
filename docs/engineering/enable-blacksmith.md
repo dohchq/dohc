@@ -74,7 +74,7 @@ The cloud timing targets and ceilings apply to these runs. Read the timing verdi
 
 Compare cold and warm runs before choosing larger runners or shorter timeouts.
 Record elapsed time, billed cost, peak memory, and disk use for each gate.
-The first Linux cloud run remains a launch check; local verification cannot establish its runtime or cost.
+Measure the first Blacksmith run on Linux cloud runners; local verification cannot establish its runtime or cost.
 
 Run the first benchmark on `main`, then repeat it to measure cache reuse.
 PRs can restore caches from their base branch and the default branch.
@@ -94,7 +94,7 @@ Keep focused local checks for platform-specific behavior.
 Review spending, runs per PR, and cancelled runner minutes each week.
 Cancellation stops future work; Blacksmith still bills time already used.
 Count all gate jobs across every run on each PR, including cancelled runs. The 2-vCPU selection and verdict jobs add cost beyond the test-job minutes.
-The free allowance is shared across the organization; check its remaining balance before including it in the budget.
+The free allowance is shared across the organization; check its remaining balance before counting on it against your monthly limit.
 When the spending alert fires, compare the month's projected spend with your monthly limit.
 If projected spending exceeds it, reduce unnecessary reruns or follow the shutdown procedure below.
 PR checks continue on GitHub-hosted runners after Blacksmith is off.
