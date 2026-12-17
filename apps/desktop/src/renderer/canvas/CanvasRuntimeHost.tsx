@@ -812,8 +812,13 @@ function RuntimeInner(props: {
     },
     [notices.reportFailure],
   );
-  const { cloudStatus, cloudStatusUnreadable, refreshCloudStatus, readCloudStatusAgainIfBusy } =
-    useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
+  const {
+    chatCollaboration,
+    cloudStatus,
+    cloudStatusUnreadable,
+    refreshCloudStatus,
+    readCloudStatusAgainIfBusy,
+  } = useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
   useEffect(() => {
     const ref = props.refreshCloudStatusRef;
     ref.current = refreshCloudStatus;
@@ -1434,6 +1439,7 @@ function RuntimeInner(props: {
           revision={props.fileRevision}
           versionEpoch={props.versionEpoch}
           mountContentEpoch={notices.shareMounts.mountContentEpoch}
+          presence={chatCollaboration}
           report={report}
           notice={notices.showSuccess}
           onOpenPath={props.openHomeFile}
