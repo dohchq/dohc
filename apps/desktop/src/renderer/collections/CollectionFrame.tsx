@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -37,6 +38,7 @@ import { MENU_EDGE_PX, MENU_GAP_PX, Menu, type MenuEntry, type MenuItem } from "
 import { useDismiss } from "../ui/useDismiss";
 import { ObjectGlyph } from "../ui/KindGlyph";
 import { IconPicker } from "../IconPicker";
+import { PortalOverlays } from "../Overlay";
 import { inputClass, selectClass } from "./FieldForm";
 import { SidePanelHidden } from "./sidePanelHidden";
 
@@ -1070,7 +1072,10 @@ export function Popover(props: {
       maxHeight: Math.max(0, window.innerHeight - top - MENU_EDGE_PX),
     });
   }, [props.anchor]);
-  return (
+  // On the canvas, the plane's transform is the containing block for a fixed
+  // panel, so it draws over the page there, as the canvas's dialogs do.
+  const onCanvas = useContext(PortalOverlays);
+  const shown = (
     <div
       ref={panel}
       role="dialog"
@@ -1090,6 +1095,7 @@ export function Popover(props: {
       {props.children}
     </div>
   );
+  return onCanvas ? createPortal(shown, document.body) : shown;
 }
 
 const NAME_MISSING = "Give the view a name.";

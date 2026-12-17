@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PortalOverlays } from "../Overlay";
 import {
   CollectionFrame,
   type CollectionFrameMenuSection,
@@ -122,4 +123,29 @@ it("explains how to select and copy cells, returns focus on Escape and stays out
   expect(document.activeElement).toBe(help);
   await user.click(tab("By status"));
   expect(screen.queryByRole("button", { name: "Table shortcuts" })).toBeNull();
+});
+
+// On the canvas, the plane's transform is the containing block for fixed
+// panels, so the frame's menus and popovers draw over the page instead.
+it("opens its menus and popovers over the page on the canvas", async () => {
+  const user = userEvent.setup();
+  render(
+    <PortalOverlays.Provider value>
+      <Frame views={savedViews()} />
+    </PortalOverlays.Provider>,
+  );
+  await user.click(screen.getByRole("button", { name: "Collection actions" }));
+  // jsdom has no top layer, so the open menu reads as hidden, and nameless, to role queries.
+  const actions = document.querySelector('[role="menu"][aria-label="Collection actions"]');
+  expect(actions?.getAttribute("popover")).toBe("manual");
+  await user.keyboard("{Escape}");
+  await user.click(addView());
+  const adding = screen.getByRole("dialog", { name: "Add a view" });
+  expect(adding.parentElement).toBe(document.body);
+  // Its field still takes focus as it opens, so Escape reaches it.
+  expect(adding.contains(document.activeElement)).toBe(true);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Table shortcuts" }));
+  expect(screen.getByRole("dialog", { name: "Table shortcuts" }).parentElement).toBe(document.body);
 });

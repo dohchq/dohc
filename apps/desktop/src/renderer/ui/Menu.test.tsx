@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PortalOverlays } from "../Overlay";
 import { Menu, type MenuEntry, type MenuItem } from "./Menu";
 
 function Harness(props: {
@@ -72,5 +73,25 @@ describe("Menu", () => {
     await user.click(disabled);
     expect(remove).not.toHaveBeenCalled();
     expect(screen.queryByRole("menu")).not.toBeNull();
+  });
+
+  // The canvas plane's transform is the containing block for a fixed list, so
+  // window coordinates would land the list away from its trigger.
+  it("opens over the page on the canvas, and in place elsewhere", async () => {
+    const user = userEvent.setup();
+    const page = render(<Harness items={items} />);
+    await user.click(screen.getByTestId("row-menu"));
+    expect(screen.getByRole("menu").getAttribute("popover")).toBeNull();
+    await user.keyboard("{Escape}");
+    page.unmount();
+
+    render(
+      <PortalOverlays.Provider value>
+        <Harness items={items} />
+      </PortalOverlays.Provider>,
+    );
+    await user.click(screen.getByTestId("row-menu"));
+    // jsdom has no top layer, so the open list reads as hidden to role queries.
+    expect(screen.getByRole("menu", { hidden: true }).getAttribute("popover")).toBe("manual");
   });
 });

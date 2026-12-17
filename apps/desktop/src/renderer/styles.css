@@ -1539,6 +1539,26 @@ body {
   animation: dohc-pop-in var(--dohc-duration-enter) var(--dohc-ease-settle) both;
 }
 
+/* On the canvas, the editor's fixed popovers draw in this top-layer box over
+ * the whole window (CanvasTopLayer.tsx). The box takes no clicks; the
+ * popovers in it do. */
+.dohc-canvas-top-layer {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  pointer-events: none;
+}
+.dohc-canvas-top-layer > * {
+  pointer-events: auto;
+}
+
 /* Where the slash menu and the wikilink picker sit. Their frames, options and
  * entrance are the Menu part's recipe (slashCommands.tsx, WikilinkPicker.tsx). */
 .dohc-slash-menu {
