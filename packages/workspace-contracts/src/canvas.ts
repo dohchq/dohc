@@ -100,6 +100,6 @@ export const CanvasReadResult = z.strictObject({
   title: z.string(),
   folder: z.string(),
   references: z.array(WorkReference),
-  widgets: z.array(placement.pick({ id: true, bounds: true }).extend({ reference: WorkReference })),
+  widgets: z.array(KnownCard.pick({ id: true, bounds: true }).extend({ reference: WorkReference })),
   drawing: z.string().optional(),
 });
