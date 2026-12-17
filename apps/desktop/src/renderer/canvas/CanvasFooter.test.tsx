@@ -187,7 +187,7 @@ it("keeps the drop marker while dragging over a tab's own label", () => {
   expect(fair!.dataset.drop).toBeUndefined();
 });
 
-it("scrolls the current tab back into view when the focus-mode strip collapses", () => {
+it("scrolls the current tab back into view when the focus-mode strip collapses", async () => {
   const actions = [{ id: "rename", label: "Rename", onSelect: vi.fn() }];
   const menuTabs = tabs.map((tab) => ({ ...tab, actions: () => actions }));
   const scrollIntoView = vi.fn();
@@ -244,13 +244,25 @@ it("scrolls the current tab back into view when the focus-mode strip collapses",
   expect(scrollIntoView).not.toHaveBeenCalled();
   fireEvent.blur(fair, { relatedTarget: document.body });
   expect(scrollIntoView).toHaveBeenCalledOnce();
-  // Dismissing a tab's context menu while not hovering also brings the current tab back.
+  // Escape from a tab's context menu returns keyboard focus to that tab instead of scrolling it away.
   fireEvent.contextMenu(fair, { clientX: 20, clientY: 20 });
   const item = screen.getByRole("menuitem", { name: "Rename", hidden: true });
   item.focus();
   scrollIntoView.mockClear();
   fireEvent.keyDown(item, { key: "Escape" });
   expect(screen.queryByRole("menu", { hidden: true })).toBeNull();
+  await Promise.resolve();
+  expect(document.activeElement).toBe(fair);
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  // Dismissing the menu by clicking outside leaves no :focus-visible in the strip and reveals the current tab.
+  vi.spyOn(fair, "matches").mockImplementation(
+    (selector: string) => selector !== ":focus-visible" && origMatches(selector),
+  );
+  fireEvent.contextMenu(fair, { clientX: 20, clientY: 20 });
+  scrollIntoView.mockClear();
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole("menu", { hidden: true })).toBeNull();
+  await Promise.resolve();
   expect(scrollIntoView).toHaveBeenCalledOnce();
   // Closing an open All canvases popover whose input unmounts without blur reveals the current tab too.
   rerender(view(true));
@@ -259,5 +271,6 @@ it("scrolls the current tab back into view when the focus-mode strip collapses",
   fireEvent.pointerLeave(strip);
   expect(scrollIntoView).not.toHaveBeenCalled();
   rerender(view(false));
+  await Promise.resolve();
   expect(scrollIntoView).toHaveBeenCalledOnce();
 });

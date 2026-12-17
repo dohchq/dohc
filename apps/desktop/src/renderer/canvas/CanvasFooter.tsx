@@ -192,8 +192,15 @@ export function CanvasFooter({
     const isExpanded = !!menu || !!strip.current?.querySelector('[aria-expanded="true"]');
     const wasExpanded = expandedControl.current;
     expandedControl.current = isExpanded;
-    if (wasExpanded && !isExpanded && !strip.current?.matches(":hover"))
-      revealCurrent(document.activeElement);
+    if (!wasExpanded || isExpanded) return;
+    let cancelled = false;
+    // Run after useFocusReturn restores focus when a menu or popover unmounts.
+    queueMicrotask(() => {
+      if (!cancelled && !strip.current?.matches(":hover")) revealCurrent(document.activeElement);
+    });
+    return () => {
+      cancelled = true;
+    };
   });
   function renderStrip() {
     if (tabs.length < 2) return null;
