@@ -87,54 +87,54 @@ test("@canvas-cutover an app added as soon as its folder appears lands, and clea
   let desktop: LaunchedDesktopApp | null = null;
   try {
     desktop = await launchDesktopApp({ workspace });
-    const { page } = desktop;
+    const { app, page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await button("Open an existing folder").click();
     await button("New canvas").click();
-    const folder = join(workspace.rootPath, "tally");
-    const appear = async () => {
+    const appear = async (name: string) => {
+      const folder = join(workspace.rootPath, name);
       await mkdir(folder);
       await writeFile(join(folder, "main.ts"), 'document.body.textContent = "0";\n');
       const manifest = { entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} };
       await writeFile(join(folder, "app.publish.json"), JSON.stringify(manifest));
     };
-    const listed = async () => {
+    const add = async (name: string) => {
       await button("Add").click();
-      await page.getByLabel("Search library").fill("tally");
-      return page.getByRole("button", { name: /^Add .+, app, tally$/ });
+      await page.getByLabel("Search library").fill(name);
+      await page.getByRole("button", { name: new RegExp(`^Add .+, app, ${name}$`) }).click();
     };
-    // The Library lists the app, then its folder goes before it is added.
-    await appear();
-    const entry = await listed();
-    await expect(entry).toBeVisible();
-    await rm(folder, { recursive: true });
-    const workspaceId = await page.evaluate(
-      async () => (await window.dohcDesktop!.getWorkspaceRegistry()).workspaces[0]!.workspaceId,
-    );
-    await expect
-      .poll(() =>
-        page.evaluate(
-          (id) =>
-            window
-              .dohcDesktop!.makeWorkReference({
-                workspaceId: id,
-                target: { kind: "app", path: "tally" },
-              })
-              .then(
-                () => "found",
-                () => "gone",
-              ),
-          workspaceId,
-        ),
-      )
-      .toBe("gone");
-    await entry.click();
-    const failure = page.getByRole("alert").filter({ hasText: "Couldn’t add tally" });
+    const apps = page.locator('[data-cv-kind="app"]');
+    // Added from the Library as soon as its folder appears, before the engine
+    // has captured it.
+    await appear("tally");
+    await add("tally");
+    await expect(apps).toHaveCount(1);
+    await expect(page.getByRole("alert").filter({ hasText: "Couldn’t add" })).toHaveCount(0);
+    // Main refuses the next app's first add once. Adding it again replaces
+    // that failure, and the app landing clears it.
+    await app.evaluate(({ ipcMain }) => {
+      type InvokeHandler = (...args: unknown[]) => unknown;
+      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, InvokeHandler> })
+        ._invokeHandlers;
+      const channel = "desktop:make-work-reference";
+      const original = handlers.get(channel);
+      if (!original) throw new Error(`main has no handler for ${channel}`);
+      let refused = false;
+      handlers.set(channel, async (...args: unknown[]) => {
+        const target = (args[1] as { target?: { kind?: string; path?: string } }).target;
+        if (!refused && target?.kind === "app" && target.path === "score") {
+          refused = true;
+          throw new Error("This item could not be found.");
+        }
+        return await original(...args);
+      });
+    });
+    await appear("score");
+    await add("score");
+    const failure = page.getByRole("alert").filter({ hasText: "Couldn’t add score" });
     await expect(failure).toBeVisible();
-    // Back on disk and added at once, before the engine has captured it.
-    await appear();
-    await (await listed()).click();
-    await expect(page.locator('[data-cv-kind="app"]')).toHaveCount(1);
+    await add("score");
+    await expect(apps).toHaveCount(2);
     await expect(failure).toBeHidden();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
