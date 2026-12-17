@@ -147,21 +147,27 @@ export function CanvasFileModal(props: {
         </div>
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {list && !showSchema ? (
-          <DatasetList
-            workspaceId={workspaceId}
-            path={path}
-            report={props.report}
-            notice={props.notice}
-            // Open source in Manage list asks for this file: show it here, as a List widget opens it.
-            onOpenPath={(target) =>
-              target === path ? setShowSchema(true) : props.onOpenPath(target)
-            }
-            onOpenSettings={props.onOpenSettings ?? NOOP}
-            onTitle={setListTitle}
-            onNotList={() => setNotList(true)}
-          />
-        ) : collectionFolder !== null && !showSchema ? (
+        {list ? (
+          // Stays mounted under the source view, so Back to list keeps the person's List and view.
+          <div
+            className={`${showSchema ? "hidden" : "flex"} min-h-0 flex-1 flex-col overflow-hidden`}
+          >
+            <DatasetList
+              workspaceId={workspaceId}
+              path={path}
+              report={props.report}
+              notice={props.notice}
+              // Open source in Manage list asks for this file: show it here, as a List widget opens it.
+              onOpenPath={(target) =>
+                target === path ? setShowSchema(true) : props.onOpenPath(target)
+              }
+              onOpenSettings={props.onOpenSettings ?? NOOP}
+              onTitle={setListTitle}
+              onNotList={() => setNotList(true)}
+            />
+          </div>
+        ) : null}
+        {list && !showSchema ? null : collectionFolder !== null && !showSchema ? (
           <>
             {props.onOpenToEdit ? <EditCopyNotice onOpenToEdit={props.onOpenToEdit} /> : null}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -229,9 +235,12 @@ function DatasetList(props: {
         includeArchived: true,
       }),
   });
+  // Only a descriptor no Collection reads becomes a file. Other failures, such as a
+  // synced home that is offline, keep the List with Try again.
+  const notList = isNotList(described.error);
   useEffect(() => {
-    if (described.error) onNotList();
-  }, [described.error, onNotList]);
+    if (notList) onNotList();
+  }, [notList, onNotList]);
   const dataset = described.value?.kind === "description" ? described.value.dataset : null;
   const tables = dataset?.tables;
   const [selected, setSelected] = useState<string | null>(null);
@@ -239,7 +248,7 @@ function DatasetList(props: {
   // A view names its table's fields, so each List starts from its plain table.
   const [view, setView] = useState(tableView);
   if (!table)
-    return described.value === undefined ? (
+    return described.value === undefined && !described.error ? (
       <p role="status" className="m-auto text-[13px] text-muted">
         Opening list…
       </p>
@@ -292,6 +301,10 @@ function DatasetList(props: {
     </>
   );
 }
+
+// The host's refusal for a path whose descriptor no Collection reads.
+const isNotList = (error: unknown) =>
+  error instanceof Error && /\bCollection reference broken\b/i.test(error.message);
 
 function tableView(): CollectionTableView {
   return {

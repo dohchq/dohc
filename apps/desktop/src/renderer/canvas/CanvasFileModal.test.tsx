@@ -449,15 +449,21 @@ describe("CanvasFileModal", () => {
     expect(screen.getByTestId("mock-file-inspector").dataset.path).toBe("Stock/dataset.json");
     expect(screen.getByRole("heading", { name: "dataset.json" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Back to list" }));
-    expect(await screen.findByTestId("mock-list")).toBeTruthy();
+    // Back to list returns to the List the person was on.
+    expect(screen.getByTestId("mock-list").dataset.table).toBe("table-2");
+    expect(screen.getByRole("tab", { name: "Sales" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByTestId("mock-file-inspector")).toBeNull();
     expect(onOpenPath).toHaveBeenCalledTimes(1);
+    expect(dataset).toHaveBeenCalledTimes(1);
   });
 
   it("opens a dataset.json no Collection reads as a file", async () => {
     vi.stubGlobal("dohcDesktop", {
       platform: "win32",
       dataset: vi.fn(async () => {
-        throw new Error("No Collection uses this path.");
+        throw new Error(
+          "Error invoking remote method 'desktop:dataset': Error: Collection reference broken: exports/dataset.json. Choose its current dataset.json path.",
+        );
       }),
     });
     render(
@@ -480,6 +486,37 @@ describe("CanvasFileModal", () => {
       "exports/dataset.json",
     );
     expect(screen.queryByText("Back to list")).toBeNull();
+  });
+
+  it("keeps a Collection it can't reach as a List with Try again, not editable JSON", async () => {
+    const dataset = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Couldn't reach the server. Try again when online."))
+      .mockResolvedValue({
+        kind: "description",
+        dataset: { datasetId: "dataset-1", tables: [{ tableId: "table-1", name: "Stock" }] },
+      });
+    vi.stubGlobal("dohcDesktop", { platform: "win32", dataset });
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-offline-list">
+        <CanvasFileModal
+          workspaceId="ws-offline-list"
+          path="Stock/dataset.json"
+          files={[{ path: "Stock/dataset.json", kind: "file" }]}
+          revision={0}
+          versionEpoch={0}
+          mountContentEpoch={0}
+          report={vi.fn()}
+          notice={vi.fn()}
+          onOpenPath={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </WorkspaceSessionProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(screen.queryByTestId("mock-file-inspector")).toBeNull();
+    expect((await screen.findByTestId("mock-list")).dataset.table).toBe("table-1");
+    expect(screen.queryByTestId("mock-file-inspector")).toBeNull();
   });
 
   it("keeps a received copy's dataset.json in the file view", async () => {
