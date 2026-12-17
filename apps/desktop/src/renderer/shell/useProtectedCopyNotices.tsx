@@ -9,8 +9,6 @@ type ProtectedCopyRow = readonly [path: string, id: string, keptAtMs: number];
 
 const identityOf = (id: string) => `protected-copy:${id}`;
 const READ_ERROR_IDENTITY = "protected-copy-list";
-// Lost permission, such as on the workspace folder, says nothing about a kept change.
-const NO_PERMISSION = /\b(?:EACCES|EPERM)\b/;
 
 // The title names what failed and the error says why. An error with no words
 // gets one untitled sentence, so the row doesn't say it twice.
@@ -163,17 +161,9 @@ export function useProtectedCopyNotices(
     reportShellFailure({
       identity: READ_ERROR_IDENTITY,
       kind: "protected-copy-read",
-      ...(NO_PERMISSION.test(readError)
-        ? {
-            title: "dohc can't read this workspace's folder",
-            message:
-              "dohc does not have permission to read it. Give dohc access to the folder, then Try again.",
-          }
-        : {
-            title: "dohc could not list every kept change",
-            message:
-              "dohc could not read a kept change to a protected file. It stays in .dohc/local/protected-copies on this computer.",
-          }),
+      title: "dohc could not list every kept change",
+      message:
+        "dohc could not read a kept change to a protected file. It stays in .dohc/local/protected-copies on this computer.",
       details: [["Cause", readError]],
       retry: retryRead,
     });
