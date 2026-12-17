@@ -1,5 +1,12 @@
 import { Ellipsis, Minimize2 } from "lucide-react";
-import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Menu, type MenuEntry, type MenuItem } from "../ui/Menu";
 import type { CollectionTableView } from "../collectionTableViews";
 
@@ -18,11 +25,31 @@ const ViewContext = createContext<((views: Views | null) => void) | null>(null);
 // The mounted table owns the eligible layouts and knows when an edit blocks switching.
 export function WidgetViews(props: Views) {
   const publish = useContext(ViewContext);
+  const latest = useRef(props);
+  latest.current = props;
+  const { kinds, current, disabled, fields } = props;
+  const kindsKey = kinds.join(",");
+  // Publish only when what the menu shows changes; actions always reach the latest props.
   useLayoutEffect(() => {
     if (!publish) return;
-    publish(props);
-    return () => publish(null);
-  }, [publish, props]);
+    const { fields } = latest.current;
+    publish({
+      ...latest.current,
+      select: (kind) => latest.current.select(kind),
+      ...(fields && { fields: { ...fields, onSelect: () => latest.current.fields?.onSelect() } }),
+    });
+  }, [
+    publish,
+    kindsKey,
+    current,
+    disabled,
+    fields?.id,
+    fields?.label,
+    fields?.disabled,
+    fields?.description,
+    fields?.title,
+  ]);
+  useLayoutEffect(() => () => publish?.(null), [publish]);
   return null;
 }
 

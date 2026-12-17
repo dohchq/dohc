@@ -156,6 +156,8 @@ export function useCanvasLayouts(
     });
     const writing = file.writing
       .then(async () => {
+        // A newer checkpoint, or the copy's removal, makes this one moot.
+        if (file.writing !== writing || copies.current.get(id) !== file) return;
         if (
           file.raw !== raw &&
           !(await bridge().writeSetAsideDraft({ key: file.key, raw, ifCurrent: file.raw }))

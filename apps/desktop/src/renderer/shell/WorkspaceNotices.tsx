@@ -653,13 +653,18 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     }
   }, [observationFailure, reportShellFailure, clearIdentity]);
 
-  const syncFailureNotice = useSyncFailureNotice({
+  const { retry: retrySyncFailure, noteDismissed } = useSyncFailureNotice({
     workspaceId,
     failure: syncStatus === null ? undefined : (syncStatus.syncFailure ?? null),
     retryCloudSync,
     report: reportSyncFailure,
     clear: clearSyncFailure,
   });
+  // One identity while its steps keep theirs, so the handle stays put.
+  const syncFailureNotice = useMemo(
+    () => ({ retry: retrySyncFailure, noteDismissed }),
+    [retrySyncFailure, noteDismissed],
+  );
   const statusNotices = useStatusNotices({
     workspaceId,
     status: syncStatus,

@@ -37,6 +37,7 @@ const SYNCED: SyncStatusResult = {
 function setupBridge(overrides: Record<string, unknown> = {}) {
   let versionRound: ((message: VersionRoundMessage) => void) | null = null;
   let menuCommand: ((command: string) => void) | null = null;
+  const activity = new Set<(event: { workspaceId?: string; paths?: string[] }) => void>();
   const answerVersionRound = vi.fn(async () => undefined);
   const checkForUpdates = vi.fn(async () => ({
     status: "idle",
@@ -55,7 +56,10 @@ function setupBridge(overrides: Record<string, unknown> = {}) {
   const named: Record<string, unknown> = {
     platform: "win32",
     getSyncStatus,
-    onWorkspaceActivity: vi.fn(() => () => undefined),
+    onWorkspaceActivity: vi.fn((listener: (event: { paths?: string[] }) => void) => {
+      activity.add(listener);
+      return () => activity.delete(listener);
+    }),
     onCloudSessionChanged: vi.fn(() => () => undefined),
     cloudStatus: vi.fn(async () => ({
       connected: true,
@@ -112,6 +116,9 @@ function setupBridge(overrides: Record<string, unknown> = {}) {
     api: named,
     emitVersionRound: (message: VersionRoundMessage) => versionRound?.(message),
     emitMenuCommand: (command: string) => menuCommand?.(command),
+    emitActivity: (paths: string[]) => {
+      for (const listener of activity) listener({ workspaceId: WORKSPACE.workspaceId, paths });
+    },
   };
 }
 
@@ -185,6 +192,7 @@ function renderHost(
     openSearch?: () => void;
     closeTop?: () => boolean;
     desk?: ReactNode;
+    onRuntime?: (runtime: CanvasRuntimeHandle) => void;
   },
 ) {
   const accountDeletion = {
@@ -213,18 +221,21 @@ function renderHost(
         statusReady={options?.statusReady}
         onEngineStoreRebuilt={options?.onEngineStoreRebuilt}
       >
-        {(runtime) => (
-          <TestDesk
-            runtime={runtime}
-            openCanvasSettings={openCanvasSettings}
-            closeSheets={options?.closeSheets}
-            openChat={options?.openChat}
-            openSearch={options?.openSearch}
-            closeTop={options?.closeTop}
-          >
-            {options?.desk}
-          </TestDesk>
-        )}
+        {(runtime) => {
+          options?.onRuntime?.(runtime);
+          return (
+            <TestDesk
+              runtime={runtime}
+              openCanvasSettings={openCanvasSettings}
+              closeSheets={options?.closeSheets}
+              openChat={options?.openChat}
+              openSearch={options?.openSearch}
+              closeTop={options?.closeTop}
+            >
+              {options?.desk}
+            </TestDesk>
+          );
+        }}
       </CanvasRuntimeHost>
     </WorkspaceSessionProvider>,
   );
@@ -685,5 +696,27 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(cloudStopSync).toHaveBeenCalledOnce());
     await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(api.cloudStatus).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps one runtime and one menu subscription through an unchanged poll and canvas saves", async () => {
+    const { api, emitActivity } = setupBridge({
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({ ...SYNCED })),
+    });
+    const runtimes: CanvasRuntimeHandle[] = [];
+    renderHost(vi.fn(), { onRuntime: (runtime) => runtimes.push(runtime) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(runtimes.at(-1)?.syncStatus).not.toBeNull());
+    await act(async () => new Promise((done) => setTimeout(done, 50)));
+    const settled = runtimes.at(-1);
+    const renders = runtimes.length;
+
+    // A canvas card autosaves with no home file open: nothing here repaints.
+    act(() => emitActivity(["notes.md"]));
+    expect(runtimes.length).toBe(renders);
+    // Its coalesced status read answers the same status.
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(2));
+    await act(async () => new Promise((done) => setTimeout(done, 50)));
+    expect(runtimes.at(-1)).toBe(settled);
+    expect(api.onMenuCommand).toHaveBeenCalledTimes(1);
   });
 });

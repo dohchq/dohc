@@ -42,6 +42,29 @@ export function useIntakeDelivery({
   return enabled ? query : null;
 }
 
+// Polls in a leaf so a 3-second tick re-renders only this, not the canvas desk.
+export function IntakeDeliveryMonitor({
+  workspace,
+  retryRef,
+  onProblem,
+}: {
+  workspace: Pick<WorkspaceSummary, "workspaceId" | "sync">;
+  retryRef: { current: (() => Promise<void>) | null };
+  onProblem: (problem: boolean) => void;
+}) {
+  const query = useIntakeDelivery(workspace);
+  const problem = Boolean(query?.value?.items.some((item) => item.problem));
+  const retry = query?.retry ?? null;
+  useLayoutEffect(() => {
+    retryRef.current = retry;
+    return () => {
+      retryRef.current = null;
+    };
+  }, [retryRef, retry]);
+  useEffect(() => onProblem(problem), [onProblem, problem]);
+  return null;
+}
+
 const reason = (error: unknown) =>
   error instanceof Error ? error.message : "Couldn’t check the form. Try again.";
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RefreshShareMountsResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import {
   shareNoticePaths,
@@ -324,18 +324,29 @@ export function useShareMounts(
   unmountShareRef.current = unmountShare;
 
   // A mount was added or its record changed outside this hook.
-  const onMountsChanged = () => {
+  const onMountsChanged = useCallback(() => {
     void reloadShareMounts();
     void refreshFiles().catch(() => undefined);
-  };
+  }, [reloadShareMounts, refreshFiles]);
 
-  return {
-    shareMounts,
-    mountCount,
-    mountContentEpoch,
-    reloadShareMounts,
-    refreshShareMounts,
-    unmountShare,
-    onMountsChanged,
-  };
+  return useMemo(
+    () => ({
+      shareMounts,
+      mountCount,
+      mountContentEpoch,
+      reloadShareMounts,
+      refreshShareMounts,
+      unmountShare,
+      onMountsChanged,
+    }),
+    [
+      shareMounts,
+      mountCount,
+      mountContentEpoch,
+      reloadShareMounts,
+      refreshShareMounts,
+      unmountShare,
+      onMountsChanged,
+    ],
+  );
 }

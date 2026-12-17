@@ -1,6 +1,7 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { DohcMark } from "@dohc/brand";
 import {
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -55,6 +56,7 @@ import {
 import type {
   DesktopUserSettingsResult,
   WorkspaceActivatedMessage,
+  WorkspaceFileEntry,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
 import type { NoticeTarget } from "../../notices/noticeTarget";
@@ -100,7 +102,7 @@ import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./Canv
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile } from "./CanvasFile";
 import { CanvasHistory } from "./CanvasHistory";
-import { CanvasPublish, useIntakeDelivery } from "./CanvasPublish";
+import { CanvasPublish, IntakeDeliveryMonitor } from "./CanvasPublish";
 import {
   canvasFolder,
   createCanvas,
@@ -126,6 +128,8 @@ import {
 import { beside, viewport, world } from "./stageGeometry";
 import { takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
+
+type CanvasActions = Required<Pick<CanvasContext, "open" | "openSettings" | "changeView">>;
 
 type CanvasActivation = {
   id: number;
@@ -326,7 +330,7 @@ function Home(props: Props) {
   );
 }
 
-function HomeContent(
+const HomeContent = memo(function HomeContent(
   props: Props & {
     opened: (Awaited<ReturnType<typeof loadHome>> & { generation: number }) | null;
     blocked: Extract<Awaited<ReturnType<typeof settlePreviousWorkspace>>, object> | null;
@@ -433,6 +437,24 @@ function HomeContent(
       )}
     </main>
   );
+});
+
+const EMPTY_FOLDERS: readonly string[] = [];
+
+function sameFileEntries(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1)
+    if (a[i]?.path !== b[i]?.path || a[i]?.kind !== b[i]?.kind || a[i]?.icon !== b[i]?.icon)
+      return false;
+  return true;
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 function Desk({
@@ -513,8 +535,11 @@ function Desk({
   const [filter, setFilter] = useState("");
   const [recordsFor, setRecordsFor] = useState<string>();
   const [publishRoot, setPublishRoot] = useState<string>();
-  const delivery = useIntakeDelivery(workspace);
-  if (!delivery && sheet === "publish") setSheet(null);
+  // Form delivery polls in a leaf; the desk hears only when its problem flag flips.
+  const deliveryEnabled = !workspace.sync;
+  const [deliveryProblem, setDeliveryProblem] = useState(false);
+  const deliveryRetryRef = useRef<(() => Promise<void>) | null>(null);
+  if (!deliveryEnabled && sheet === "publish") setSheet(null);
   const [file, setFile] = useState("");
   const [earlierTarget, setEarlierTarget] = useState<{
     source?: string;
@@ -564,6 +589,8 @@ function Desk({
   const [waiting, setWaiting] = useState<View | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
   const namesFor = useRef(new Map<string, (title: string) => void>());
+  // Per-canvas actions keep one identity so memoized widgets skip unrelated desk renders.
+  const actionsFor = useRef(new Map<string, { latest: CanvasActions; stable: CanvasActions }>());
   const stage = useRef<CanvasStageHandle | null>(null);
   const [pendingPlan, setPendingPlan] = useState(() => readLocal(localKey + ":pending", Layout));
   const creatingPlan = useRef<Layout | null>(pendingPlan ?? null);
@@ -610,7 +637,15 @@ function Desk({
     load: () => bridge().listWorkspaceFiles({ workspaceId }),
   });
   const refresh = existing.retry;
-  const { files, folders = [] } = existing.value ?? initial.files;
+  const listed = existing.value ?? initial.files;
+  // Content-only saves trigger a fresh listing IPC; keep array identities when nothing changed.
+  const stableFiles = useRef(listed.files);
+  if (!sameFileEntries(stableFiles.current, listed.files)) stableFiles.current = listed.files;
+  const files = stableFiles.current;
+  const nextFolders = listed.folders ?? EMPTY_FOLDERS;
+  const stableFolders = useRef(nextFolders);
+  if (!sameStringList(stableFolders.current, nextFolders)) stableFolders.current = nextFolders;
+  const folders = stableFolders.current;
   const cameras = useRef<Record<string, Camera>>({});
   const zoomLabel = useRef<HTMLButtonElement>(null);
   const position = useRef<CanvasPosition | null>(null);
@@ -1203,7 +1238,24 @@ function Desk({
         return placed.layout;
       });
     };
+    const latest: CanvasActions = {
+      open,
+      openSettings: (action) => show(action === "add" ? "add-agent" : "agents"),
+      changeView: (key, view) => edit(canvas, (v) => changeView(v, key, view)),
+    };
+    let actions = actionsFor.current.get(canvas);
+    if (!actions) {
+      const call = () => actionsFor.current.get(canvas)!.latest;
+      const stable: CanvasActions = {
+        open: (...args) => call().open(...args),
+        openSettings: (action) => call().openSettings(action),
+        changeView: (key, view) => call().changeView(key, view),
+      };
+      actionsFor.current.set(canvas, (actions = { latest, stable }));
+    }
+    actions.latest = latest;
     return {
+      ...actions.stable,
       canvasTitles,
       workspaceId,
       channel,
@@ -1216,13 +1268,10 @@ function Desk({
       report,
       notice,
       refresh,
-      open,
-      openSettings: (action) => show(action === "add" ? "add-agent" : "agents"),
       sharePath: runtime.openSharePath,
       openToEditFor: runtime.openToEditFor,
       mountContentEpoch: runtime.mountContentEpoch,
       versionEpoch: runtime.versionEpoch,
-      changeView: (key, view) => edit(canvas, (v) => changeView(v, key, view)),
     };
   }
   const canvasTitles = useMemo(
@@ -1234,7 +1283,8 @@ function Desk({
   const showingAgents = section === "agents" || section === "add-agent";
   function settingsTitle() {
     if (showingAgents && ctx) return "Agents";
-    if (section === "publish" && delivery) return publishRoot ? "Publish app" : "Published apps";
+    if (section === "publish" && deliveryEnabled)
+      return publishRoot ? "Publish app" : "Published apps";
     if (section === "earlier") return "Earlier chats";
     if (section === "sync") return "Sync and sharing";
     if (section === "privacy") return "Privacy";
@@ -1504,6 +1554,11 @@ function Desk({
       data-cv-focus={id && focusMode ? "" : undefined}
       data-cv-paper={id && styleFor(id)}
     >
+      <IntakeDeliveryMonitor
+        workspace={workspace}
+        retryRef={deliveryRetryRef}
+        onProblem={setDeliveryProblem}
+      />
       <PendingSendNotices
         onAgentWaitsForTrust={(workspaceId) =>
           void bridge()
@@ -1580,7 +1635,7 @@ function Desk({
               }
               onExpand={(key) => setExpanded((old) => (old === key ? null : key))}
               onRemove={remove}
-              onPublish={delivery ? showPublish : undefined}
+              onPublish={deliveryEnabled ? showPublish : undefined}
               onShowRecords={(key) => {
                 show("records");
                 setRecordsFor(key);
@@ -2090,13 +2145,11 @@ function Desk({
                       <ChevronRight size={15} />
                     </button>
                   )}
-                  {delivery && (
+                  {deliveryEnabled && (
                     <button className="cv-row" onClick={() => setSettingsPage("publish")}>
                       <AppWindow size={16} />
                       Published apps
-                      {delivery.value?.items.some((item) => item.problem) && (
-                        <small>Check delivery</small>
-                      )}
+                      {deliveryProblem && <small>Check delivery</small>}
                       <ChevronRight size={15} />
                     </button>
                   )}
@@ -2182,11 +2235,11 @@ function Desk({
                   </button>
                 </div>
               )}
-              {section === "publish" && delivery && (
+              {section === "publish" && deliveryEnabled && (
                 <CanvasPublish
                   workspaceId={workspaceId}
                   appRoot={publishRoot}
-                  receive={delivery.retry}
+                  receive={async () => deliveryRetryRef.current?.()}
                 />
               )}
               {showingAgents && ctx && (

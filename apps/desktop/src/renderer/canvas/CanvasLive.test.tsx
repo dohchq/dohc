@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { collectionsRefusalError } from "../../ipc/errorWords";
@@ -8,7 +9,24 @@ import { CanvasAdd } from "./CanvasAdd";
 import { CanvasLive } from "./CanvasLive";
 import type { CanvasContext, Placement } from "./types";
 
+// A probe that stands in for the table only in the render-count test.
+const probe = vi.hoisted(() => ({ on: false, views: [] as unknown[] }));
+vi.mock("../shell/lazyViews", async (actual) => {
+  const real = await actual<typeof import("../shell/lazyViews")>();
+  const Table = real.LazyTransactionalCollection;
+  return {
+    ...real,
+    LazyTransactionalCollection: (props: ComponentProps<typeof Table>) => {
+      if (!probe.on) return <Table {...props} />;
+      probe.views.push(props.placementView);
+      return null;
+    },
+  };
+});
+
 afterEach(() => {
+  probe.on = false;
+  probe.views = [];
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -245,4 +263,41 @@ it("keeps a saved table bound to its original dataset on open, local storage con
     "stock",
   ]);
   expect(screen.queryByTestId("collection-page")).toBeNull();
+});
+
+it("re-renders a table widget only for its source, view and width", () => {
+  probe.on = true;
+  const stable = { open: vi.fn(), report: vi.fn(), notice: vi.fn(), refresh: vi.fn() };
+  const ctx = { workspaceId: "home", revision: 1, ...stable } as unknown as CanvasContext;
+  const source = {
+    kind: "table",
+    path: "orders/dataset.json",
+    datasetId: "stock",
+    tableId: "item",
+  };
+  const placement = { id: "slot", bounds: { x: 0, y: 0, width: 500, height: 400 }, z: 1, source };
+  const live = (
+    next: Partial<Placement>,
+    more: { ctx?: CanvasContext; focused?: boolean } = {},
+  ) => (
+    <CanvasLive
+      expanded={false}
+      ctx={more.ctx ?? ctx}
+      placement={{ ...placement, ...next } as Placement}
+      focused={more.focused ?? false}
+      visible
+    />
+  );
+  const view = render(live({}));
+  view.rerender(live({}, { focused: true }));
+  view.rerender(live({ bounds: { x: 40, y: 90, width: 500, height: 400 }, z: 7 }));
+  view.rerender(live({}, { ctx: { ...ctx, revision: 2, title: "Fair" } }));
+  expect(probe.views).toHaveLength(1);
+  view.rerender(live({ bounds: { x: 0, y: 0, width: 600, height: 400 } }));
+  expect(probe.views.at(-1)).toMatchObject({ compact: false });
+  view.rerender(
+    live({ source: { ...source, view: { kind: "table", search: "jam" } } as Placement["source"] }),
+  );
+  expect(probe.views.at(-1)).toMatchObject({ value: { search: "jam" } });
+  expect(probe.views).toHaveLength(3);
 });

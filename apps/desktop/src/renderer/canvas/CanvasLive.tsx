@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { registerCanvasApp } from "../RecoveryCloseGuard";
 import { createPortal } from "react-dom";
 import { AppViewBody, useAppView } from "../AppView";
@@ -11,6 +11,7 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { KeepTablesHere, useKeepTablesHere } from "./CanvasAdd";
 import { savedView, tableView } from "./canvasPlacement";
+import type { CollectionTableView } from "../collectionTableViews";
 import type { CanvasContext, Placement } from "./types";
 import "./add.css";
 
@@ -123,10 +124,50 @@ function CanvasApp({
   );
 }
 
-export function CanvasLive(props: LiveProps) {
+// Tables re-render only for their source, view and layout width; apps also follow focus and visibility.
+const sameLive = (a: LiveProps, b: LiveProps) => {
+  const [x, y] = [a.placement.source, b.placement.source];
+  const same = (keys: (keyof CanvasContext)[]) => keys.every((key) => a.ctx[key] === b.ctx[key]);
+  if (a.placement.id !== b.placement.id || a.onTitle !== b.onTitle) return false;
+  if (x?.kind === "app" && y?.kind === "app")
+    return (
+      x.path === y.path &&
+      a.expanded === b.expanded &&
+      a.focused === b.focused &&
+      a.visible === b.visible &&
+      same(["workspaceId", "title", "report", "refresh", "open"])
+    );
+  if (x?.kind === "table" && y?.kind === "table")
+    return (
+      x.path === y.path &&
+      x.datasetId === y.datasetId &&
+      x.tableId === y.tableId &&
+      JSON.stringify(x.view) === JSON.stringify(y.view) &&
+      compactFor(a) === compactFor(b) &&
+      same(["workspaceId", "report", "notice", "refresh", "open", "openSettings", "changeView"])
+    );
+  return x === y;
+};
+const compactFor = (props: LiveProps) => !props.expanded && props.placement.bounds.width < 520;
+
+export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   const { ctx, placement, onTitle } = props;
   const { keep, busy } = useKeepTablesHere(ctx);
   const { source } = placement;
+  const { open, changeView } = ctx;
+  const compact = compactFor(props);
+  // Saved search, filters and sort live in the view too, so key on all of it.
+  const viewKey = source?.kind === "table" ? JSON.stringify(source.view ?? null) : "";
+  const placementView = useMemo(
+    () => ({
+      compact,
+      value: tableView(placement.id, JSON.parse(viewKey || "null") ?? undefined),
+      change: (view: CollectionTableView) => changeView?.(placement.id, savedView(view)),
+    }),
+    [compact, placement.id, viewKey, changeView],
+  );
+  const onOpenFile = useCallback((path: string) => open({ kind: "file", path }), [open]);
+  const onFormCreated = useCallback((path: string) => open({ kind: "app", path }), [open]);
   if (source?.kind === "app")
     return <CanvasApp key={placement.id} {...props} appRoot={source.path} />;
   if (source?.kind !== "table") return null;
@@ -139,20 +180,16 @@ export function CanvasLive(props: LiveProps) {
           expectedDatasetId={source.datasetId}
           onKeepCollections={busy ? undefined : keep}
           tableId={source.tableId}
-          placementView={{
-            compact: !props.expanded && placement.bounds.width < 520,
-            value: tableView(placement.id, source.view),
-            change: (view) => ctx.changeView?.(placement.id, savedView(view)),
-          }}
+          placementView={placementView}
           onError={ctx.report}
           onTitle={onTitle}
           onNotice={ctx.notice}
           onLifecycleChanged={ctx.refresh}
-          onOpenFile={(path) => ctx.open({ kind: "file", path })}
-          onFormCreated={(path) => ctx.open({ kind: "app", path })}
+          onOpenFile={onOpenFile}
+          onFormCreated={onFormCreated}
           onOpenScheduleSettings={ctx.openSettings}
         />
       </PreloadableFallback>
     </div>
   );
-}
+}, sameLive);

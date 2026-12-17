@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CanvasFile } from "./CanvasFile";
 import type { CanvasContext } from "./types";
 
+const inspector = vi.hoisted(() => ({ renders: 0 }));
 vi.mock("../FileInspector", () => ({
   FileInspector: ({
     path,
@@ -13,11 +14,14 @@ vi.mock("../FileInspector", () => ({
     path: string;
     onOpenPath: (path: string) => void;
     refreshCauses: { history: number };
-  }) => (
-    <button onClick={() => onOpenPath("More.md")}>
-      {path} {refreshCauses.history}
-    </button>
-  ),
+  }) => {
+    inspector.renders++;
+    return (
+      <button onClick={() => onOpenPath("More.md")}>
+        {path} {refreshCauses.history}
+      </button>
+    );
+  },
 }));
 vi.mock("./DocumentPreview", () => ({
   DocumentPreview: ({ path }: { path: string }) => <article>{path}</article>,
@@ -115,4 +119,48 @@ it("locates the original opaque file through the admitted workspace operation", 
   expect(screen.getByText("ABC file")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Show in folder" }));
   expect(revealExplorerPath).toHaveBeenCalledWith({ workspaceId: "private", path });
+});
+
+it("skips re-rendering a file for desk changes it does not read", () => {
+  const ctx = { ...context(), files: [{ path: "Note.md", kind: "file" as const }] };
+  const view = render(<CanvasFile ctx={ctx} path="Note.md" revision={1} />);
+  const before = inspector.renders;
+  view.rerender(
+    <CanvasFile ctx={{ ...ctx, revision: 7, title: "Renamed" }} path="Note.md" revision={1} />,
+  );
+  view.rerender(
+    <CanvasFile ctx={{ ...ctx, settings: null, folders: [] }} path="Note.md" revision={1} />,
+  );
+  // A fresh listing array with the same markdown entries (e.g. after an autosave) does not re-render.
+  view.rerender(
+    <CanvasFile
+      ctx={{
+        ...ctx,
+        files: [
+          { path: "Note.md", kind: "file" },
+          { path: "Photo.png", kind: "file" },
+        ],
+      }}
+      path="Note.md"
+      revision={1}
+    />,
+  );
+  expect(inspector.renders).toBe(before);
+  // Adding a markdown file or changing its icon updates knownMarkdownFiles.
+  view.rerender(
+    <CanvasFile
+      ctx={{
+        ...ctx,
+        files: [
+          { path: "Note.md", kind: "file" },
+          { path: "Other.md", kind: "file" },
+        ],
+      }}
+      path="Note.md"
+      revision={1}
+    />,
+  );
+  expect(inspector.renders).toBe(before + 1);
+  view.rerender(<CanvasFile ctx={ctx} path="Note.md" revision={2} />);
+  expect(screen.getByRole("button", { name: "Note.md 2" })).toBeTruthy();
 });

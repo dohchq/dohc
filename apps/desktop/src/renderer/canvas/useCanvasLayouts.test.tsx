@@ -523,3 +523,22 @@ it.each(["live", "restart"])(
     expect(desk.disk).toMatchObject({ title: "Night market", cards: [app, card] });
   },
 );
+
+it("writes only the newest recovery copy after one pending write, however many edits queue", async () => {
+  const { desk, store, id, open } = fixture();
+  vi.spyOn(desk, "writeWorkspaceText").mockRejectedValue(Error("disk full"));
+  const copies = vi.spyOn(desk, "writeSetAsideDraft");
+  const release = store.hold();
+  const { result } = open();
+  try {
+    act(() => result.current.edit(id, (l) => ({ ...l, title: "Edit 1" })));
+    await waitFor(() => expect(copies).toHaveBeenCalledTimes(1));
+    for (let n = 2; n <= 10; n += 1)
+      act(() => result.current.edit(id, (l) => ({ ...l, title: `Edit ${n}` })));
+  } finally {
+    release();
+  }
+  await waitFor(() => expect(hasPendingEditorDrafts()).toBe(false));
+  expect(copies).toHaveBeenCalledTimes(2);
+  expect(store.rows()).toMatchObject([{ draft: { title: "Edit 10" } }]);
+});
