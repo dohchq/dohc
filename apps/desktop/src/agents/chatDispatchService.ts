@@ -21,12 +21,16 @@ import type { PostNoticeInput } from "../notices/noticeStore";
 import type { OwedRunNotices } from "./owedRunNotices";
 import {
   assertPrivateRoom,
-  isLocalRoomHome,
+  canvasTitleOffer,
+  offersCanvasTitle,
+  roomChannel,
+  roomOf,
+  roomRunInstructions,
+  type CanvasBuildCheck,
+  type CanvasTitleOffer,
+  type Room,
   type RoomWorkspace,
-} from "../workspaces/chatFileLinkScope";
-import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
-import { isCanvasFolder } from "../canvasFolder";
-import { awaitingTitle, readRoomLayout } from "../workspaces/roomLayout";
+} from "../workspaces/room";
 import { agentMemoryId, type AgentMemory, type MemoryTurn } from "./agentMemory";
 import { randomBytes, randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
@@ -285,7 +289,9 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   listSyncWorkspaces(): ChatDispatchWorkspace[];
   chatStoreFor(workspace: ChatDispatchWorkspace): LinkedChatStore;
   roomWorkspace?(workspaceId: string): RoomWorkspace | null;
-  roomOnMain?(workspace: ChatDispatchWorkspace): Promise<boolean>;
+  // May an agent build on a Room's canvas (room.ts). A run that may not
+  // still answers in the Room, without building.
+  canvasBuildCheck?: CanvasBuildCheck;
   dispatchStoreFor(workspace: ChatDispatchWorkspace): AwaitableAgentDispatchStore;
   // The person's agents, in the order the settings file lists them.
   readDispatchAgents(): Promise<Agent[]>;
@@ -372,7 +378,8 @@ interface ChatDispatchThreadState {
 }
 
 interface LiveRun {
-  canNameCanvas: boolean;
+  // The run's one chance to name its canvas, or null.
+  canvasTitle: CanvasTitleOffer | null;
   roomFolder?: string;
   workspace: ChatDispatchWorkspace;
   claim: AgentDispatchClaim;
@@ -479,18 +486,6 @@ function replyToolCall(
   return `the \`dohc_reply_to_chat\` tool of the \`${serverName(tool)}\` MCP server with \`threadId\` \`${threadId}\` and \`runId\` \`${runId}\``;
 }
 
-function roomInstructions(form: ReplyForm) {
-  const tools =
-    form === "mcp"
-      ? "Inspect this canvas with dohc_read_canvas and resolve its references with dohc_links_work. Use dohc_detect_apps and dohc_dataset list/describe to find reusable work. Read dohc://guides/apps and dohc://guides/collections for the formats. Use dohc_dataset create for new lists and set unique explicitly on each field. For a visitor form, createForm requires a link-eligible create operation. Pass a datasetPath ending in /dataset.json and an appRoot without spaces. Bind only the submitted fields. For owner-only writes, use dohc_create_app with an owner operation. Use it for custom apps too. Edit the frontend with dohc_write_file, then run dohc_publish_app action verifyFrontend. Call dohc_link with the app or list folder, then dohc_place_widget with its reference. "
-      : "Use dohc canvas show, dohc links work, dohc dataset and dohc app verifyFrontend. Get a work reference with dohc chat link --path <folder>, then run dohc canvas place <reference>. ";
-  return (
-    "You are working in a private canvas Room. When asked to build or change an app, make it here. " +
-    tools +
-    "Use existing records and authorized files where relevant. Keep existing paths and bindings. Create new reusable apps and durable lists in separate folders at the home root in your Library outside the canvas. Store records in Data Collections, using approved operations. Give the list an owner-only read operation. Keep private reads out of visitor forms. Edit the actual app source with current file hashes. Never edit canvas.dohc.json directly. Verify the frontend and place the app here, including after changes. A dry run can check form startup and inputs. Leave actual submission to the owner after review. Place a list too when requested. Do not approve, publish or share it. Do not suggest syncing the home to publish an app. Report the returned work link, what you verified, and what still needs Review and open app or Review changes. If a step fails, say what was saved and how to finish. "
-  );
-}
-
 // A Claude Code run loads only the person's own Claude Code settings
 // (claudeCodeTool.ts), a Codex run doesn't trust the workspace
 // (codexRunConfig.ts), and an OpenCode run loads none of the workspace's
@@ -515,12 +510,7 @@ function buildRunnerPrompt(
     form === "mcp" && dohcTools === "all"
       ? `To make and change things in this workspace, such as files, documents, Collections and their records, and chats, use the tools of the \`${serverName(tool)}\` MCP server. `
       : "";
-  const naming = canNameCanvas
-    ? "On your first reply, including a progress update, suggest a short project name in " +
-      (form === "mcp" ? "`canvasTitle`" : '`--canvas-title "<name>"`') +
-      ". Use the person's language, 1–3 words, at most 18 characters (9 wide characters). Omit it if the request is vague. Keep private details out. "
-    : "";
-  const canvas = inRoom ? roomInstructions(form) + naming : "";
+  const canvas = inRoom ? roomRunInstructions(form, canNameCanvas) : "";
   const approvals =
     form === "mcp" && !inRoom
       ? "Nobody can approve actions during this run, so anything that needs approval is refused. Do what you can without it. "
@@ -554,30 +544,6 @@ function buildRunnerPrompt(
 ## Report contract
 
 ${instructionsFile}Work on the request represented by this thread. ${workspaceTools}${canvas}${approvals}${report}${links}${replyInstruction}${quiet} On long tasks, post progress the way a teammate would. ${decisionInstruction}`;
-}
-
-async function firstCanvasRun(
-  { workspaceId, rootPath }: ChatDispatchWorkspace,
-  { channel, thread }: Awaited<ReturnType<LinkedChatStore["getThread"]>>,
-  wireId: string,
-  store: LinkedChatStore,
-  dispatch: AwaitableAgentDispatchStore,
-) {
-  if (!channel?.folderPath) return false;
-  const record = await readRoomLayout(rootPath, channel.folderPath, wireId);
-  if (!record || !awaitingTitle(record.layout)) return false;
-  // The claim is already recorded. A Room can span several chat threads.
-  if ((await dispatch.recentDispatchCount({ workspaceId, threadId: thread.id, sinceMs: 0 })) !== 1)
-    return false;
-  for (const { thread: other } of await store.listChannelThreads({
-    workspaceId,
-    channelId: channel.id,
-    lane: "chat",
-  })) {
-    if (other.id !== thread.id && (await dispatch.latestRunForThread(workspaceId, other.id)))
-      return false;
-  }
-  return true;
 }
 
 export function createChatDispatchService(options: ChatDispatchServiceOptions) {
@@ -1380,6 +1346,23 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     }
   }
 
+  // This decides only what a Room run is told. The run's start checks trust
+  // and the Room's privacy again, and each canvas command checks both again.
+  async function mayBuildOnCanvas(
+    workspace: ChatDispatchWorkspace,
+    wireId: string,
+    trusted: () => void,
+  ) {
+    const check = options.canvasBuildCheck;
+    if (!check) return false;
+    try {
+      (await check(workspace, wireId, trusted))();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function startClaim(
     workspace: ChatDispatchWorkspace,
     claim: AgentDispatchClaim,
@@ -1411,20 +1394,17 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       const store = options.chatStoreFor(workspace);
       const { workspaceId } = workspace;
       const source = await store.getThread({ workspaceId, threadId: claim.run.threadId });
-      let roomId: string | undefined;
-      if (
-        source.thread.lane === "chat" &&
-        source.channel?.kind === "channel" &&
-        source.channel.type === "chat" &&
-        isCanvasFolder(source.channel.folderPath)
-      ) {
-        const wire = await store.getChannelWireId({ workspaceId, channelId: source.channel.id });
-        if (!isWorkspaceGroup(wire, source.channel.kind))
-          throw new Error("Cannot verify this room.");
-        roomId = wire;
+      const channel = roomChannel(source);
+      let room: Room | null = null;
+      if (channel) {
+        room = roomOf(
+          channel,
+          await store.getChannelWireId({ workspaceId, channelId: channel.channelId }),
+        );
+        if (!room) throw new Error("Cannot verify this room.");
       }
       const checkRoom = () => {
-        if (roomId) assertPrivateRoom(options.roomWorkspace?.(workspaceId) ?? null, roomId);
+        if (room) assertPrivateRoom(options.roomWorkspace?.(workspaceId) ?? null, room.wireId);
       };
       checkRoom();
       await options.setRunAttribution(workspace, {
@@ -1433,9 +1413,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         depth: claim.chainDepth,
         dispatch: "run",
         threadId: claim.run.threadId,
-        ...(roomId && source.channel?.folderPath
-          ? { room: { wireId: roomId, folder: source.channel.folderPath } }
-          : {}),
+        ...(room ? { room } : {}),
         secret,
       });
       const markdown = await buildRunnerThreadContext({
@@ -1460,9 +1438,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           ? await options.agentMemory.take({
               workspaceId: workspace.workspaceId,
               agentId: agent.id,
-              roomId,
+              roomId: room?.wireId,
               memoryId: agentMemoryId(
-                roomId ? `${profile.tool}:${agent.memory ?? ""}` : agent.memory,
+                room ? `${profile.tool}:${agent.memory ?? ""}` : agent.memory,
                 profile,
                 workspace.rootPath,
               ),
@@ -1480,14 +1458,21 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           )
         : undefined;
       const inRoom =
-        !!roomId &&
+        !!room &&
         dohcTools === "all" &&
-        isLocalRoomHome(options.roomWorkspace?.(workspaceId) ?? null) &&
-        (await options.roomOnMain?.(workspace)) === true;
+        (await mayBuildOnCanvas(workspace, room.wireId, assertMayStart));
       const canNameCanvas =
+        !!room &&
+        !!channel &&
         inRoom &&
-        !!roomId &&
-        (await firstCanvasRun(workspace, source, roomId, store, dispatch).catch(() => false));
+        (await offersCanvasTitle(
+          workspace,
+          claim.run.threadId,
+          channel.channelId,
+          room,
+          store,
+          dispatch,
+        ).catch(() => false));
       const child = await spawnConfiguredRunner({
         rootPath: workspace.rootPath,
         threadId: claim.run.threadId,
@@ -1525,8 +1510,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       let memoryEnd: Promise<void> | null = null;
       const tool = profile ? profileTool(profile.tool) : null;
       const live: LiveRun = {
-        canNameCanvas,
-        roomFolder: roomId ? source.channel?.folderPath : undefined,
+        canvasTitle: canNameCanvas ? canvasTitleOffer(claim.run.runId, claim.run.threadId) : null,
+        roomFolder: room?.folder,
         workspace,
         claim,
         agentName: agent.name,
@@ -2717,17 +2702,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     retryStoppedRun,
     endRunQuietly,
     selfTestReply,
-    takeCanvasTitle(workspaceId: string, runId: string, threadId: string) {
-      const live = liveRuns.get(workspaceId);
-      if (
-        !live?.canNameCanvas ||
-        live.claim.run.runId !== runId ||
-        live.claim.run.threadId !== threadId
-      )
-        return false;
-      live.canNameCanvas = false;
-      return true;
-    },
+    takeCanvasTitle: (workspaceId: string, runId: string, threadId: string) =>
+      liveRuns.get(workspaceId)?.canvasTitle?.take(runId, threadId) ?? false,
     runnerSelfTest,
     setPaused,
     isPaused: () => paused,

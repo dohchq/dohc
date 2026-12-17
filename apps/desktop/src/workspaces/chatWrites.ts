@@ -1,5 +1,4 @@
 import { signalChatWrite } from "./chatWriteSignals";
-import { isCanvasFolder } from "../canvasFolder";
 import { SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
 import type {
   ChatMessage,
@@ -19,7 +18,6 @@ import { normalizeChatMessageBody } from "@dohc/workspace-contracts/chat-message
 import {
   agentIdForChannelWireId,
   GENERAL_CHANNEL_WIRE_ID,
-  isWorkspaceGroup,
 } from "@dohc/security-contract/chat-wire-ids";
 import { assertJoinedChannelWritable, joinedSharedChannelForWireId } from "./sharedChannels";
 import { shareViewIsPresent } from "./shareViewMarker";
@@ -37,12 +35,8 @@ import { CHAT_SESSION_HELD } from "../ipc/errorWords";
 import { AutomationChatSessionWait } from "@dohc/automation-executor/automation-chat";
 import { launchProfile, type ProfileTool } from "../agents/agentToolCatalog";
 import type { Agent } from "../settings/userSettings";
-import {
-  assertPrivateRoom,
-  chatFileLinkScope,
-  hasChatFileLink,
-  refuseChatFileLinks,
-} from "./chatFileLinkScope";
+import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
+import { assertPrivateRoom, roomChannel, roomOf } from "./room";
 import type {
   AnswerOutcome,
   AnswerStages,
@@ -666,15 +660,10 @@ export function createChatWrites(dependencies: {
               ),
               thread: input,
             };
-      if (
-        !isWorkspaceGroup(wireId, channel?.kind) ||
-        channel?.type !== "chat" ||
-        !isCanvasFolder(channel.folderPath) ||
-        thread.lane !== "chat"
-      )
-        throw new Error("Choose an agent in a room.");
-      assertPrivateRoom(findWorkspace(workspaceId), wireId);
-      admission.roomId = wireId;
+      const room = roomOf(roomChannel({ thread, channel }), wireId);
+      if (!room) throw new Error("Choose an agent in a room.");
+      assertPrivateRoom(findWorkspace(workspaceId), room.wireId);
+      admission.roomId = room.wireId;
       const agent = (await dependencies.readRoomAgents?.())?.find(
         ({ id }) => id === writer.targetAgentId,
       );

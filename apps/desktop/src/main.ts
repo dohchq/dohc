@@ -959,6 +959,7 @@ import {
   type ChatDispatchPresenceInput,
   type ChatDispatchWorkspace,
 } from "./agents/chatDispatchService";
+import { createCanvasBuildCheck } from "./workspaces/room";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
 import { createRunModels } from "./agents/runModels";
@@ -5152,15 +5153,18 @@ async function toolThreadAgent(agentId: string, rootPath: string) {
   return { profile, memoryId: agentMemoryId(agent.memory, profile, rootPath) };
 }
 
+// May an agent build on a Room's canvas. A run's prompt and each canvas command ask it.
+const canvasBuildCheck = createCanvasBuildCheck({
+  home: findWorkspace,
+  activeVersionId: async ({ workspaceId, rootPath }) => {
+    const capture = activity.engineCaptureFor(workspaceId, rootPath);
+    return capture ? (await capture.listVersions()).activeVersionId : null;
+  },
+  assertTrusted: (workspace) => workspaceTrust.assertTrusted(workspace),
+});
 const chatDispatchService = createChatDispatchService({
   roomWorkspace: findWorkspace,
-  roomOnMain: async ({ workspaceId, rootPath }) =>
-    (
-      await activity
-        .engineCaptureFor(workspaceId, rootPath)
-        ?.listVersions()
-        .catch(() => null)
-    )?.activeVersionId === "main",
+  canvasBuildCheck,
   // An agent runs in the workspace folder, where its CLI may follow the
   // folder's own settings, so it starts only where app commands may run.
   assertMayStartAgent: (workspace) => workspaceTrust.assertTrusted(workspace),
@@ -8594,7 +8598,7 @@ type AgentDoors = Pick<ButtonsIpc, "pressNamed" | "inspectNamed"> &
   };
 const agentDoors = Promise.withResolvers<AgentDoors>();
 const cliOptions = (doors: AgentDoors): CliOptions => ({
-  assertTrusted: (workspace) => workspaceTrust.assertTrusted(workspace),
+  canvasBuildCheck,
   accountReadOwner: async (workspace, store, threadId) => {
     await warmCredentialCache();
     return await accountReadReplicationOwner({

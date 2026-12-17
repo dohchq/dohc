@@ -8,7 +8,7 @@ import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp"
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { relayJson } from "./helpers/relayPeer";
 import { startServerProxy } from "./helpers/selfHostOnboarding";
-import { assertPrivateRoom } from "../src/workspaces/chatFileLinkScope";
+import { assertPrivateRoom } from "../src/workspaces/room";
 import type { RegistryEntry } from "../src/workspaces/registryStore";
 import {
   copyAppLink,

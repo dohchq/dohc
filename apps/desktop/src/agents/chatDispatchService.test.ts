@@ -36,6 +36,7 @@ import { createAgentMemory } from "./agentMemory";
 import { createRunModels, type RunModels } from "./runModels";
 import { EngineClientError, EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { createTestScratch } from "../workspaces/testTemp";
+import { createCanvasBuildCheck } from "../workspaces/room";
 import {
   APP_QUIT_EXIT_CODE,
   CHAT_DISPATCH_BUDGET_MAX,
@@ -564,7 +565,11 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     listOpenWorkspaces: () => [],
     listSyncWorkspaces: () => options.pumpWorkspaces ?? (options.pumpWorkspace ? [workspace] : []),
     roomWorkspace: () => ({}),
-    roomOnMain: async () => true,
+    canvasBuildCheck: createCanvasBuildCheck({
+      home: (workspaceId) => serviceOptions.roomWorkspace?.(workspaceId) ?? null,
+      activeVersionId: async () => "main",
+      assertTrusted: (dispatchWorkspace) => trust.assertTrusted(dispatchWorkspace),
+    }),
     chatStoreFor: () => {
       if (options.chatStoreClosed?.closed) throw new Error("This workspace is closed.");
       storeResolves.chat += 1;
@@ -1191,7 +1196,12 @@ describe("chatDispatchService", () => {
       async (state) => {
         const fixture = await memoryFixture();
         await activate(fixture);
-        if (state === "branch") fixture.serviceOptions.roomOnMain = async () => false;
+        if (state === "branch")
+          fixture.serviceOptions.canvasBuildCheck = createCanvasBuildCheck({
+            home: () => ({}),
+            activeVersionId: async () => "branch",
+            assertTrusted: async () => () => {},
+          });
         else
           fixture.serviceOptions.roomWorkspace = () => ({
             [state]: { serverUrl: "https://relay.test", ownerUserId: "owner" },

@@ -1,0 +1,184 @@
+// A Room is a canvas's conversation. Its chat is the chat lane of a Workspace
+// Group of type chat whose folder is the canvas folder. Three moments ask
+// about a Room, each at its own time: a send that picks an agent, a run's
+// start, and each canvas command the run makes. This module answers what
+// they ask and holds what a Room run is told.
+//
+// Two rules stay apart on purpose. A private Room may ask a local agent.
+// Building on the canvas also needs a local home, on Main, that is trusted.
+import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
+import type { ChatChannel, ChatThread, LinkedChatStore } from "@dohc/workspace-contracts/engine";
+import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispatchStore";
+import { isCanvasFolder } from "../canvasFolder";
+import { chatFileLinkScope } from "./chatFileLinkScope";
+import type { RegistryEntry } from "./registryStore";
+import { awaitingTitle, readRoomLayout } from "./roomLayout";
+
+export type RoomWorkspace = Pick<
+  RegistryEntry,
+  "remote" | "pausedRemote" | "shareView" | "sharedChannels" | "shareRoster"
+>;
+
+// The Room a run records at its start. Later checks compare against it.
+export interface Room {
+  wireId: string;
+  folder: string;
+}
+
+// The Group a Room would use, before its wire id is known.
+export interface RoomChannel {
+  channelId: string;
+  folder: string;
+}
+
+type RoomSource = {
+  thread: { lane?: ChatThread["lane"] };
+  channel?: Pick<ChatChannel, "id" | "kind" | "type" | "folderPath"> | null;
+};
+
+// Whether a thread sits where a Room lives, from the store's rows alone.
+export function roomChannel({ thread, channel }: RoomSource): RoomChannel | null {
+  return thread.lane === "chat" &&
+    channel?.kind === "channel" &&
+    channel.type === "chat" &&
+    channel.folderPath !== undefined &&
+    isCanvasFolder(channel.folderPath)
+    ? { channelId: channel.id, folder: channel.folderPath }
+    : null;
+}
+
+// The Room, once the channel's wire id shows it is a Workspace Group.
+export function roomOf(channel: RoomChannel | null, wireId: string | null): Room | null {
+  return channel && isWorkspaceGroup(wireId, "channel") ? { wireId, folder: channel.folder } : null;
+}
+
+function isLocalRoomHome(workspace: RoomWorkspace | null): workspace is RoomWorkspace {
+  return !!workspace && !workspace.remote && !workspace.pausedRemote && !workspace.shareView;
+}
+
+// A local agent can work across the home. A room with other readers cannot grant that access.
+export function assertPrivateRoom(workspace: RoomWorkspace | null, wireId: string): void {
+  const roster = workspace?.shareRoster;
+  if (
+    !workspace ||
+    workspace.shareView !== undefined ||
+    ((workspace.remote || workspace.pausedRemote) && !roster?.grants) ||
+    roster?.grants === null ||
+    roster?.grants.some((g) => g.status === "active" && g.selector.kind === "workspace") ||
+    roster?.links.some((link) => !link.ended && link.grant.selector.kind === "workspace") ||
+    chatFileLinkScope(workspace, { kind: "channel" }, wireId).kind !== "any"
+  )
+    throw new Error("You can only ask a local agent in a private room.");
+}
+
+// Why an agent may not build on this canvas, in words for the agent.
+export class CanvasBuildRefusal extends Error {
+  override name = "CanvasBuildRefusal";
+}
+
+export interface CanvasBuildHome {
+  workspaceId: string;
+  rootPath: string;
+}
+
+export interface CanvasBuildHost {
+  home(workspaceId: string): RoomWorkspace | null;
+  // The version open in the home, or null when its engine isn't running.
+  activeVersionId(home: CanvasBuildHome): Promise<string | null>;
+  // Main's workspace trust. The answer checks that trust still holds.
+  assertTrusted(home: CanvasBuildHome): Promise<() => void>;
+}
+
+// May an agent build on this canvas: a local home, on Main, trusted, with a
+// private Room. The answer is a synchronous check that all of it still holds,
+// for the moment the build happens. A run's start already holds Main's trust
+// check and passes it as `trusted`; it then hears about a home that isn't
+// local before any lookup. The canvas verbs look up Main and trust first, so
+// their refusal words stay in that order.
+export type CanvasBuildCheck = (
+  home: CanvasBuildHome,
+  wireId: string,
+  trusted?: () => void,
+) => Promise<() => void>;
+
+export function createCanvasBuildCheck(host: CanvasBuildHost): CanvasBuildCheck {
+  return async (home, wireId, trusted) => {
+    const localHome = () => {
+      const owner = host.home(home.workspaceId);
+      if (!isLocalRoomHome(owner)) throw new CanvasBuildRefusal("Choose a private local home.");
+      return owner;
+    };
+    if (trusted) localHome();
+    if ((await host.activeVersionId(home)) !== "main")
+      throw new CanvasBuildRefusal("Open the owning home on Main and ask again.");
+    const stillTrusted = trusted ?? (await host.assertTrusted(home));
+    return () => {
+      stillTrusted();
+      assertPrivateRoom(localHome(), wireId);
+    };
+  };
+}
+
+// What a run that may build on the canvas is told. `mcp` is a tool profile's
+// run, which uses dohc's MCP server. `argument` is a person's own command,
+// which uses the dohc CLI.
+export function roomRunInstructions(form: "argument" | "mcp", offersTitle: boolean): string {
+  const tools =
+    form === "mcp"
+      ? "Inspect this canvas with dohc_read_canvas and resolve its references with dohc_links_work. Use dohc_detect_apps and dohc_dataset list/describe to find reusable work. Read dohc://guides/apps and dohc://guides/collections for the formats. Use dohc_dataset create for new lists and set unique explicitly on each field. For a visitor form, createForm requires a link-eligible create operation. Pass a datasetPath ending in /dataset.json and an appRoot without spaces. Bind only the submitted fields. For owner-only writes, use dohc_create_app with an owner operation. Use it for custom apps too. Edit the frontend with dohc_write_file, then run dohc_publish_app action verifyFrontend. Call dohc_link with the app or list folder, then dohc_place_widget with its reference. "
+      : "Use dohc canvas show, dohc links work, dohc dataset and dohc app verifyFrontend. Get a work reference with dohc chat link --path <folder>, then run dohc canvas place <reference>. ";
+  const naming = offersTitle
+    ? "On your first reply, including a progress update, suggest a short project name in " +
+      (form === "mcp" ? "`canvasTitle`" : '`--canvas-title "<name>"`') +
+      ". Use the person's language, 1–3 words, at most 18 characters (9 wide characters). Omit it if the request is vague. Keep private details out. "
+    : "";
+  return (
+    "You are working in a private canvas Room. When asked to build or change an app, make it here. " +
+    tools +
+    "Use existing records and authorized files where relevant. Keep existing paths and bindings. Create new reusable apps and durable lists in separate folders at the home root in your Library outside the canvas. Store records in Data Collections, using approved operations. Give the list an owner-only read operation. Keep private reads out of visitor forms. Edit the actual app source with current file hashes. Never edit canvas.dohc.json directly. Verify the frontend and place the app here, including after changes. A dry run can check form startup and inputs. Leave actual submission to the owner after review. Place a list too when requested. Do not approve, publish or share it. Do not suggest syncing the home to publish an app. Report the returned work link, what you verified, and what still needs Review and open app or Review changes. If a step fails, say what was saved and how to finish. " +
+    naming
+  );
+}
+
+// Whether this run may name its canvas: the canvas still has its starting
+// title, and this is the Room's first run.
+export async function offersCanvasTitle(
+  { workspaceId, rootPath }: CanvasBuildHome,
+  threadId: string,
+  channelId: string,
+  room: Room,
+  store: Pick<LinkedChatStore, "listChannelThreads">,
+  dispatch: Pick<AwaitableAgentDispatchStore, "recentDispatchCount" | "latestRunForThread">,
+): Promise<boolean> {
+  const record = await readRoomLayout(rootPath, room.folder, room.wireId);
+  if (!record || !awaitingTitle(record.layout)) return false;
+  // The claim is already recorded. A Room can span several chat threads.
+  if ((await dispatch.recentDispatchCount({ workspaceId, threadId, sinceMs: 0 })) !== 1)
+    return false;
+  for (const { thread: other } of await store.listChannelThreads({
+    workspaceId,
+    channelId,
+    lane: "chat",
+  })) {
+    if (other.id !== threadId && (await dispatch.latestRunForThread(workspaceId, other.id)))
+      return false;
+  }
+  return true;
+}
+
+// A run's one chance to name its canvas. Its first reply in its own thread
+// takes the offer, with or without a title.
+export interface CanvasTitleOffer {
+  take(runId: string, threadId: string): boolean;
+}
+
+export function canvasTitleOffer(runId: string, threadId: string): CanvasTitleOffer {
+  let open = true;
+  return {
+    take(takenBy, inThread) {
+      if (!open || takenBy !== runId || inThread !== threadId) return false;
+      open = false;
+      return true;
+    },
+  };
+}
