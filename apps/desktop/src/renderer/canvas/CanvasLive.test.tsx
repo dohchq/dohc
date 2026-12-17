@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { collectionsRefusalError } from "../../ipc/errorWords";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -23,6 +23,13 @@ vi.mock("../shell/lazyViews", async (actual) => {
     },
   };
 });
+
+// The table loads lazily. Its first import transforms the collection module
+// graph, which took 15 to 25 s on a busy Windows machine. Loading it once here
+// keeps that cold transform out of the table test's own limit.
+beforeAll(async () => {
+  await import("../ConnectedTransactionalCollection");
+}, 120_000);
 
 afterEach(() => {
   probe.on = false;
@@ -222,7 +229,6 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
 });
 
 it("keeps a saved table bound to its original dataset on open, local storage consent and retry", async () => {
-  await import("../ConnectedTransactionalCollection");
   const ctx = { workspaceId: "home", report: vi.fn() } as unknown as CanvasContext;
   const placement: Placement = {
     id: "slot",
