@@ -118,6 +118,12 @@ describe("a widget without a source", () => {
     expect(step("a", answer(new Map()))).toBe(false);
   });
 
+  it("stays unavailable while later rechecks run", () => {
+    const step = opening("a", answer(new Map()));
+    expect(step("a", answer(new Map()))).toBe(false);
+    expect(step("a", { value: new Map(), pending: true, error: null })).toBe(false);
+  });
+
   it("is unavailable at once when the lookup fails", () => {
     const step = opening("a", { value: undefined, pending: true, error: null });
     expect(step("a", { value: undefined, pending: false, error: new Error("no") })).toBe(false);
