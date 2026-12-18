@@ -43,13 +43,6 @@ export async function openAppLink(page: Page, url: string) {
   await page.getByRole("button", { name: "Open app", exact: true }).click();
 }
 
-export async function openAppFromFolderLink(page: Page) {
-  const apps = page.getByRole("button", { name: "Apps", exact: true });
-  await expect(apps).toHaveAttribute("aria-expanded", "false");
-  await apps.click();
-  await page.getByRole("button", { name: "Open app", exact: true }).click();
-}
-
 /** Real HTTPS with a test-only certificate and browser-local DNS; no host settings change. */
 // Edit share links need the release and the live editor's limits; these are small test bounds.
 const editLinkOptions = {

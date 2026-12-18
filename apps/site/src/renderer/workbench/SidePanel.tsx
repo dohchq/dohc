@@ -1,4 +1,3 @@
-import { desktopPins } from "../../../../desktop/src/testPins";
 import { useRef } from "react";
 import { PanelHeader } from "../../../../desktop/src/renderer/ui/recipes";
 import {
@@ -37,7 +36,7 @@ export function SidePanel(props: {
       tabIndex={-1}
       hidden={props.hidden}
       data-focus-surface="panel"
-      data-testid={desktopPins.sidePanel}
+      data-testid="side-panel"
       className="relative flex min-h-0 flex-1 flex-col bg-panel"
       style={{ width }}
     >

@@ -1,17 +1,7 @@
 import { shortcutText } from "../shortcuts/shortcutRegistry";
 import { COMMAND_ROWS } from "./commands/commandRows";
-import { desktopPins } from "../testPins";
 import { DohcMark } from "@dohc/brand";
-import {
-  Check,
-  ChevronsUpDown,
-  Layers,
-  Link2,
-  PanelLeft,
-  PanelRight,
-  Search,
-  Users,
-} from "lucide-react";
+import { Check, ChevronsUpDown, Layers, Link2, PanelLeft, Search, Users } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceSummary } from "../ipc/bridgeContract";
 import { TITLEBAR_HEIGHT_PX } from "./tokens";
@@ -118,7 +108,6 @@ export function Titlebar(props: {
   onSwitchWorkspace?: (workspace: WorkspaceSummary) => void;
   onQuickOpen?: () => void;
   primarySidebar?: TitlebarPanelToggle;
-  aboutSidebar?: TitlebarPanelToggle;
   // The version breadcrumb after the workspace name, when versions are on.
   version?: ReactNode;
   workspaceStatus?: ReactNode;
@@ -194,14 +183,11 @@ export function Titlebar(props: {
   const rightInset = isMac
     ? "12px"
     : "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)))";
-  const hasRightGroup =
-    props.update !== undefined ||
-    props.primarySidebar !== undefined ||
-    props.aboutSidebar !== undefined;
+  const hasRightGroup = props.update !== undefined || props.primarySidebar !== undefined;
 
   return (
     <header
-      data-testid={desktopPins.titlebar}
+      data-testid="titlebar"
       className="titlebar-drag dohc-window-chrome relative flex shrink-0 items-center gap-2 bg-panel [--quick-open-width:20rem] [anchor-scope:--titlebar-names-end] max-[1100px]:[--quick-open-width:5rem]"
       style={{ height: TITLEBAR_HEIGHT_PX, paddingLeft: leftInset }}
     >
@@ -423,33 +409,21 @@ export function Titlebar(props: {
           {props.update ? (
             <div className="@container flex min-w-7 flex-1 justify-end">{props.update}</div>
           ) : null}
-          {props.primarySidebar || props.aboutSidebar ? (
+          {props.primarySidebar ? (
             <div
               data-testid="titlebar-layout-controls"
               role="group"
               aria-label="Layout controls"
               className="titlebar-no-drag flex shrink-0 items-center gap-0.5"
             >
-              {props.primarySidebar ? (
-                <LayoutToggle
-                  testId="titlebar-primary-sidebar"
-                  label={COMMAND_ROWS["toggle-sidebar"].label}
-                  pressed={props.primarySidebar.visible}
-                  onClick={props.primarySidebar.onToggle}
-                  onIntent={props.primarySidebar.onIntent}
-                  Icon={PanelLeft}
-                />
-              ) : null}
-              {props.aboutSidebar ? (
-                <LayoutToggle
-                  testId={desktopPins.titlebarAboutSidebar}
-                  label={COMMAND_ROWS["toggle-about"].label}
-                  pressed={props.aboutSidebar.visible}
-                  onClick={props.aboutSidebar.onToggle}
-                  onIntent={props.aboutSidebar.onIntent}
-                  Icon={PanelRight}
-                />
-              ) : null}
+              <LayoutToggle
+                testId="titlebar-primary-sidebar"
+                label={COMMAND_ROWS["toggle-sidebar"].label}
+                pressed={props.primarySidebar.visible}
+                onClick={props.primarySidebar.onToggle}
+                onIntent={props.primarySidebar.onIntent}
+                Icon={PanelLeft}
+              />
             </div>
           ) : null}
         </div>

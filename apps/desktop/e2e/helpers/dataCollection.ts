@@ -58,23 +58,6 @@ export async function createRecord(collection: Locator, firstField: string): Pro
 }
 
 /**
- * Types records into the table's new row one after another, each saved with
- * Enter, with no wait between them: the first key after each Enter is typed
- * in the next row.
- */
-export async function typeRecords(
-  collection: Locator,
-  firstFields: readonly string[],
-): Promise<void> {
-  await collection.getByRole("button", { name: "New record", exact: true }).first().click();
-  await expect(collection.locator("[data-cell-editor] input")).toBeFocused();
-  for (const firstField of firstFields) {
-    await collection.page().keyboard.type(firstField);
-    await collection.page().keyboard.press("Enter");
-  }
-}
-
-/**
  * The panel of a record that does not exist yet. New record opens it in
  * place of a row where the Collection's create needs a field no cell can
  * take, such as a required file.

@@ -8,11 +8,12 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { shortcutText } from "../../../../desktop/src/shortcuts/shortcutRegistry";
-import { activityPin, desktopPins } from "../../../../desktop/src/testPins";
 import { ROW_PRESS } from "../../../../desktop/src/renderer/ui/controls";
 import { middleClick } from "../../../../desktop/src/renderer/ui/middleClick";
 import { VIEW_IDENTITY } from "./viewIdentity";
 import type { ViewId } from "../../../../desktop/src/renderer/workbench/workbenchState";
+
+const activityPin = (view: string): string => `activity-${view}`;
 
 function ShelfButton(props: {
   kind: "panel" | "canvas" | "action";
@@ -123,7 +124,7 @@ export function ActivityBar(props: {
   const listLabel = listOpen ? "Hide chat list" : "Show chat list";
   return (
     <div
-      data-testid={desktopPins.activityBar}
+      data-testid="activity-bar"
       className={`dohc-window-chrome flex shrink-0 flex-col bg-panel ${wide ? "" : "w-12"}`}
     >
       <nav
