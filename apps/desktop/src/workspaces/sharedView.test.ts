@@ -84,6 +84,7 @@ let realpathOverride: ((path: string, resolved: string) => string | null) | null
 let failRenameToPathOnce: { path: string; error: Error } | null = null;
 let failReaddirPathOnce: { path: string; error: Error } | null = null;
 let beforeOpen: ((path: string) => Promise<void>) | null = null;
+let beforeWriteFile: ((path: string) => Promise<void>) | null = null;
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -116,6 +117,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       await beforeOpen?.(String(args[0]));
       return actual.open(...args);
     }) as typeof actual.open,
+    writeFile: (async (...args: Parameters<typeof actual.writeFile>) => {
+      if (typeof args[0] === "string") await beforeWriteFile?.(args[0]);
+      return actual.writeFile(...args);
+    }) as typeof actual.writeFile,
   };
 });
 
@@ -187,6 +192,7 @@ afterEach(async () => {
   failRenameToPathOnce = null;
   failReaddirPathOnce = null;
   beforeOpen = null;
+  beforeWriteFile = null;
   await Promise.all(harnesses.map((harness) => harness.closeAll()));
 });
 
@@ -793,6 +799,54 @@ describe("shared view refresh", () => {
     expect(harness.transport.requests.map((request) => request.method)).toContain(
       "share.view.pull",
     );
+  });
+
+  // #5679: a refresh removed a projected file before writing its new bytes, so
+  // anyone reading the shared view in between found no file at all.
+  it("keeps a projected file readable while a refresh rewrites it", async () => {
+    const rootDir = await createTestScratch("dohc-shared-view-desktop-");
+    const relay = new FakeShareRelay();
+    const harness = daemonHarness(relay);
+    const target = join(rootDir, "docs", "a.md");
+    relay.addWrite("docs/a.md", "first body");
+    await refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID });
+
+    const seen: string[] = [];
+    beforeWriteFile = async (path) => {
+      if (path.includes("a.md") || path.includes(".dohc-write-")) {
+        seen.push(
+          await readFile(target, "utf8").catch(
+            (error: NodeJS.ErrnoException) => error.code ?? "unreadable",
+          ),
+        );
+      }
+    };
+    relay.addWrite("docs/a.md", "second body");
+    await refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID });
+
+    expect(seen).toEqual(["first body"]);
+    expect(await readFile(target, "utf8")).toBe("second body");
+  });
+
+  it("keeps the projected file when its rewrite fails", async () => {
+    const rootDir = await createTestScratch("dohc-shared-view-desktop-");
+    const relay = new FakeShareRelay();
+    const harness = daemonHarness(relay);
+    relay.addWrite("docs/a.md", "first body");
+    await refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID });
+
+    beforeWriteFile = async (path) => {
+      if (path.includes("a.md") || path.includes(".dohc-write-")) {
+        throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      }
+    };
+    relay.addWrite("docs/a.md", "second body");
+    await expect(
+      refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID }),
+    ).rejects.toMatchObject({ code: "ENOSPC" });
+
+    expect(await readFile(join(rootDir, "docs", "a.md"), "utf8")).toBe("first body");
+    expect(await readdir(join(rootDir, "docs"))).toEqual(["a.md"]);
   });
 
   it("refuses to materialize a path that escapes the workspace root", async () => {
