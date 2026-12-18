@@ -382,10 +382,57 @@ async fn markdown_recovery_preparation_exhaustion_survives_workspace_restart_wit
     }
 }
 
-async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
-    let scratch = ScratchDir::new().unwrap();
+// These tests exercise a foreground save followed by a reader retry. An edit
+// already present at workspace open would instead start a background save.
+async fn record_reader_edit(
+    open: &OpenWorkspace,
+    key: &DocKey,
+    lineage: Option<String>,
+    update: Vec<u8>,
+) -> i64 {
+    open.actor
+        .ydoc_record_update(
+            key.clone(),
+            format!("{}.md", key.object_id),
+            ContentKind::Richdoc,
+            dohc_engine_collab::Regime::Replicated,
+            update,
+            None,
+            None,
+            lineage,
+            false,
+            None,
+            None,
+            4,
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap()
+        .outcome
+        .seq
+}
+
+fn connected_store(scratch: &ScratchDir) -> EngineStore {
     let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     crate::root_binding::write_root_binding(scratch.path(), token).unwrap();
+    let db = engine_db_path(scratch).unwrap();
+    let mut store = EngineStore::open(&db, 1).unwrap();
+    store.bind_root_token(token, &NoFaults).unwrap();
+    store.write_with(&NoFaults, |tx| tx.execute_batch(
+        "INSERT INTO sync_identity(workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) VALUES('w','origin','epoch','stream',1);
+         INSERT INTO sync_relay_push_state(workspace_id,origin_id,pushed_seq) VALUES('w','origin',0);"
+    ).map_err(StorageError::persist_public)).unwrap();
+    VersionedTextStore::new(&mut store)
+        .ensure_main_version("w", "main", 1, &NoFaults)
+        .unwrap();
+    store
+}
+
+async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = connected_store(&scratch);
     let db = engine_db_path(&scratch).unwrap();
     let data: Value = serde_json::from_str(include_str!(
         "../../../dohc-engine-collab/tests/reader-resolver.json"
@@ -406,15 +453,6 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
         .unwrap();
     wire.get_or_insert_map("meta")
         .remove(&mut wire.transact_mut(), "dohcLineageEpoch");
-    let mut store = EngineStore::open(&db, 1).unwrap();
-    store.bind_root_token(token, &NoFaults).unwrap();
-    store.write_with(&NoFaults, |tx| tx.execute_batch(
-        "INSERT INTO sync_identity(workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) VALUES('w','origin','epoch','stream',1);
-         INSERT INTO sync_relay_push_state(workspace_id,origin_id,pushed_seq) VALUES('w','origin',0);"
-    ).map_err(StorageError::persist_public)).unwrap();
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version("w", "main", 1, &NoFaults)
-        .unwrap();
     VersionedTextStore::new(&mut store)
         .write_text(
             &WriteText {
@@ -477,18 +515,6 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
     doc.apply(&wire.transact().encode_state_as_update_v1(&before))
         .unwrap();
     doc.richdoc_append_paragraph("Accepted edit awaiting preparation");
-    store
-        .write_with(&NoFaults, |tx| {
-            dohc_engine_collab::record_update_in_tx(
-                tx,
-                &key,
-                &doc.encode_full_state(),
-                None,
-                None,
-                4,
-            )
-        })
-        .unwrap();
     let marker = dohc_engine_collab::read_marker(&store, &key)
         .unwrap()
         .unwrap();
@@ -511,6 +537,13 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
     let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
     let open = service.open(Some(&handle)).unwrap();
     let gate = open.session_ops.lock().await;
+    let edit_seq = record_reader_edit(
+        &open,
+        &key,
+        marker.lineage_claim_id.clone(),
+        doc.encode_full_state(),
+    )
+    .await;
     let reader = Arc::new(dohc_engine_reader::Reader::new(Some(witness_reader(
         &scratch,
         "witness-safe",
@@ -690,7 +723,7 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
                 .unwrap()
                 .unwrap()
                 .head_update_seq,
-            marker.head_update_seq + 1
+            edit_seq + 1
         );
     }
     service.workspace_close(Some(handle)).await.unwrap();
@@ -707,15 +740,13 @@ struct FailingReaderSaves {
     open: Arc<OpenWorkspace>,
     reader: Arc<dohc_engine_reader::Reader>,
     source: String,
-    saves: Vec<(DocKey, Option<String>)>,
+    saves: Vec<(DocKey, Option<String>, Vec<u8>)>,
 }
 
 impl FailingReaderSaves {
     async fn new(mode: &str, objects: &[&str]) -> Self {
         let scratch = ScratchDir::new().unwrap();
-        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        crate::root_binding::write_root_binding(scratch.path(), token).unwrap();
-        let db = engine_db_path(&scratch).unwrap();
+        let mut store = connected_store(&scratch);
         let data: Value = serde_json::from_str(include_str!(
             "../../../dohc-engine-collab/tests/reader-resolver.json"
         ))
@@ -734,15 +765,6 @@ impl FailingReaderSaves {
             .unwrap();
         wire.get_or_insert_map("meta")
             .remove(&mut wire.transact_mut(), "dohcLineageEpoch");
-        let mut store = EngineStore::open(&db, 1).unwrap();
-        store.bind_root_token(token, &NoFaults).unwrap();
-        store.write_with(&NoFaults, |tx| tx.execute_batch(
-            "INSERT INTO sync_identity(workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) VALUES('w','origin','epoch','stream',1);
-             INSERT INTO sync_relay_push_state(workspace_id,origin_id,pushed_seq) VALUES('w','origin',0);"
-        ).map_err(StorageError::persist_public)).unwrap();
-        VersionedTextStore::new(&mut store)
-            .ensure_main_version("w", "main", 1, &NoFaults)
-            .unwrap();
         let mut saves = Vec::new();
         for object in objects {
             let key = DocKey::new("w", "main", *object).unwrap();
@@ -793,23 +815,11 @@ impl FailingReaderSaves {
             let doc = Ydoc::wire();
             doc.apply(&original.encode_full_state()).unwrap();
             doc.richdoc_append_paragraph("Accepted edit awaiting the reader");
-            store
-                .write_with(&NoFaults, |tx| {
-                    dohc_engine_collab::record_update_in_tx(
-                        tx,
-                        &key,
-                        &doc.encode_full_state(),
-                        None,
-                        None,
-                        4,
-                    )
-                })
-                .unwrap();
             let marker = dohc_engine_collab::read_marker(&store, &key)
                 .unwrap()
                 .unwrap();
             std::fs::write(scratch.path().join(&path), &source).unwrap();
-            saves.push((key, marker.lineage_claim_id));
+            saves.push((key, marker.lineage_claim_id, doc.encode_full_state()));
         }
         drop(store);
         let service = EngineService::new();
@@ -847,7 +857,8 @@ impl FailingReaderSaves {
     /// reader failed its first request and the immediate retry. A reader that
     /// did not start asks for a backoff; one that crashed twice is unavailable.
     async fn close_session(&self, index: usize) -> RuntimeError {
-        let (key, lineage) = &self.saves[index];
+        let (key, lineage, update) = &self.saves[index];
+        record_reader_edit(&self.open, key, lineage.clone(), update.clone()).await;
         let result = self
             .open
             .actor
@@ -1225,29 +1236,66 @@ async fn markdown_recovery_keeps_outside_replacements_and_truncations() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn markdown_recovery_saves_edits_after_a_clean_close_and_reseed() {
+async fn markdown_recovery_preserves_first_typing_in_a_connected_home() {
     let scratch = ScratchDir::new().unwrap();
+    drop(connected_store(&scratch));
     let file = scratch.path().join("note.md");
     std::fs::write(&file, "").unwrap();
     let home = Restart::open(&scratch, false).await;
-    let session = edit_note(&home, true).await;
-    home.service
-        .ydoc_close(
-            &RequestContext::unbounded(),
-            Some(home.handle.clone()),
-            session,
-        )
-        .await
-        .unwrap();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "typed ");
     edit_then_evict(&home, true).await;
     home.close().await;
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "typed ");
-
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+    {
+        let store = EngineStore::open_read_only(&engine_db_path(&scratch).unwrap()).unwrap();
+        let claimed = store.read_with(|conn| conn.query_row(
+            "SELECT regime='replicated' AND lineage_claim_id IS NOT NULL FROM ydoc_docs WHERE path='note.md'",
+            [], |row| row.get::<_, bool>(0),
+        )).unwrap();
+        assert!(claimed);
+        assert_eq!(store.table_row_count("moments").unwrap(), 0);
+    }
     let reopened = Restart::open(&scratch, true).await;
     assert_eq!(reopened.wait_for_recovery().await, None);
     reopened.close().await;
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "typed typed ");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "typed ");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_saves_edits_after_a_clean_close_and_reseed() {
+    for base in ["typed ", "from another tool"] {
+        let scratch = ScratchDir::new().unwrap();
+        let file = scratch.path().join("note.md");
+        std::fs::write(&file, "").unwrap();
+        let home = Restart::open(&scratch, false).await;
+        let session = edit_note(&home, true).await;
+        home.service
+            .ydoc_close(
+                &RequestContext::unbounded(),
+                Some(home.handle.clone()),
+                session,
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "typed ");
+        let home = if base == "typed " {
+            home
+        } else {
+            home.close().await;
+            std::fs::write(&file, base).unwrap();
+            Restart::open(&scratch, true).await
+        };
+        edit_then_evict(&home, true).await;
+        home.close().await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), base);
+
+        let reopened = Restart::open(&scratch, true).await;
+        assert_eq!(reopened.wait_for_recovery().await, None);
+        reopened.close().await;
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            format!("typed {base}")
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
