@@ -83,13 +83,27 @@ test("Set up an agent in the Room opens the Settings sheet, each installed tool 
       else await expect(sheet.getByTestId("tool-threads-empty")).toBeVisible();
       await sheet.getByTestId("agent-add-confirm").click();
       await expect(sheet).toHaveCount(0);
+      if (tool === "claude") {
+        // Set up from the Room goes back to the Room, with Ada as its agent.
+        await expect(settings).toHaveCount(0);
+        await expect(room).toContainText("Ask Ada to work on");
+        await (await openCanvasSettings(page)).getByRole("button", { name: "Agents" }).click();
+      }
       // Adding an agent dohc starts checks it at once. A second check started
       // before this one's runner exits would find the workspace busy.
       await settings.locator(`[data-testid="agent-row"][aria-label="${name}"]`).click();
       await expect(settings.getByTestId("agent-page-thread-title")).toContainText(
         tool === "claude" ? "Hello app plan" : "Starts with the next message",
       );
-      await expect(settings.getByTestId("agent-check-state")).toContainText(/Replied in \d+ s/u);
+      const checkState = settings.getByTestId("agent-check-state");
+      // Settings closed while Ada's first check ran, so her page shows no result.
+      // A test sent while that check still runs finds the workspace busy.
+      if (tool === "claude")
+        await expect(async () => {
+          await checkState.getByRole("button").click({ timeout: 5_000 });
+          await expect(checkState).toContainText(/Replied in \d+ s/u, { timeout: 10_000 });
+        }).toPass({ timeout: 60_000 });
+      await expect(checkState).toContainText(/Replied in \d+ s/u);
       // Close on the Agents page goes back to Settings, which closes in turn.
       await settings.getByRole("button", { name: "Close", exact: true }).click();
       await expect(settings).toHaveCount(0);
