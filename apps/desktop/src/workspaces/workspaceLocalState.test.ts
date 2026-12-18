@@ -1,4 +1,14 @@
-import { chmod, link, lstat, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonRefusalError, type Request, type Response } from "@dohc/workspace-engine-client";
@@ -95,6 +105,22 @@ describe("this computer's .dohc/local", () => {
     const elsewhere = { ...workspace, rootPath: await createTestScratch("dohc-local-state-") };
     await mkdir(join(elsewhere.rootPath, ".dohc", "local"), { recursive: true });
     expect(await refusal(localStateDir(elsewhere))).toBe("not-opened");
+  });
+
+  it("refuses a writer once the workspace closes, and until a reopen finishes", async () => {
+    const { daemon, sessions, workspace, open } = await engine();
+    await open();
+    await expect(localStateDir(workspace)).resolves.toMatch(/local$/);
+    await sessions.closeWorkspaceBinding(workspace);
+    expect(await refusal(localStateDir(workspace))).toBe("not-opened");
+
+    const held = Promise.withResolvers<void>();
+    daemon.hold = held.promise;
+    const reopening = open();
+    expect(await refusal(localStateDir(workspace))).toBe("not-opened");
+    held.resolve();
+    await reopening;
+    await expect(localStateDir(workspace)).resolves.toMatch(/local$/);
   });
 
   it("refuses a link at .dohc/local to writers and readers, and leaves its target alone", async () => {
@@ -216,5 +242,50 @@ describe("this computer's .dohc/local for a reader on Windows", () => {
 
     await sessions.closeWorkspace(workspace);
     expect(await refusal(ownedLocalStateDir(workspace.rootPath))).toBe("not-opened");
+  });
+
+  it("drops what a reader found when the open closes before the read ends, even if another open follows", async () => {
+    const { sessions, workspace, open } = await windowsEngine();
+    const local = join(workspace.rootPath, ".dohc", "local");
+    await mkdir(local, { recursive: true });
+    await writeFile(join(local, "settings.local.json"), "{}");
+    const settings = (dir: string | null) => readFile(join(dir!, "settings.local.json"), "utf8");
+    await open();
+    expect(
+      await refusal(
+        readOwnedLocalState(workspace.rootPath, async (dir) => {
+          await sessions.closeWorkspaceBinding(workspace);
+          return settings(dir);
+        }),
+      ),
+    ).toBe("not-opened");
+
+    await open();
+    expect(
+      await refusal(
+        readOwnedLocalState(workspace.rootPath, async (dir) => {
+          await sessions.closeWorkspaceBinding(workspace);
+          await open();
+          return settings(dir);
+        }),
+      ),
+    ).toBe("not-opened");
+    expect(await readOwnedLocalState(workspace.rootPath, settings)).toBe("{}");
+  });
+
+  it("refuses a local-state read before an open or once it closes", async () => {
+    const { sessions, workspace, open } = await windowsEngine();
+    const local = join(workspace.rootPath, ".dohc", "local");
+    await mkdir(local, { recursive: true });
+    await writeFile(join(local, "settings.local.json"), JSON.stringify({ privacy: {} }));
+    const readLocalJson = () =>
+      readOwnedLocalState(workspace.rootPath, async (dir) =>
+        dir ? JSON.parse(await readFile(join(dir, "settings.local.json"), "utf8")) : null,
+      );
+    expect(await refusal(readLocalJson())).toBe("not-opened");
+    await open();
+    expect(await readLocalJson()).toEqual({ privacy: {} });
+    await sessions.closeWorkspace(workspace);
+    expect(await refusal(readLocalJson())).toBe("not-opened");
   });
 });
