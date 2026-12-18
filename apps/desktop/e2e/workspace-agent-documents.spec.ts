@@ -497,6 +497,32 @@ test("an agent creates a document and comments on it where the person reads comm
     expect(read.ok && "messages" in read ? read.messages.map((m) => m.body) : []).toEqual([
       "> Friday 14\n\nBook the early train.",
     ]);
+
+    // The agent resolves the person's comment with a ✅, and it moves under Resolved.
+    const latest = read.ok && "messages" in read ? read.messages.at(-1) : undefined;
+    if (!latest) throw new Error("the person's comment has no message");
+    await expect(
+      agentCli(temp, "react", { message: latest.id, emoji: "✅" }),
+    ).resolves.toMatchObject({ state: "added" });
+    await expect(toggle).toHaveText("Comments1");
+    const resolved = modal.getByTestId("file-comments-resolved");
+    await expect(resolved.locator("summary")).toHaveText("Resolved (1)");
+    await resolved.locator("summary").click();
+    await expect(
+      resolved.locator(`[data-thread-id="${mine.id}"]`).getByTestId("file-comment-resolved-by"),
+    ).toContainText("Resolved by");
+
+    // The person resolves the agent's: its highlight goes, and the agent reads the ✅.
+    await card.getByTestId("file-comment-resolve").click();
+    await expect(toggle).toHaveText("Comments");
+    await expect(resolved.locator("summary")).toHaveText("Resolved (2)");
+    await expect(highlight).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const chat = await agentCli(temp, "chat", { threadId });
+        return chat.ok && "messages" in chat ? chat.messages.at(-1)?.reactions : undefined;
+      })
+      .toEqual([expect.objectContaining({ emoji: "✅", authorKind: "human" })]);
     await page.screenshot({ path: testInfo.outputPath("agent-comment.png") });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

@@ -2685,7 +2685,7 @@ With `--json`, prints `{ schemaVersion, ok: true, status: "queued", threadId }` 
 dohc chat react <message> <emoji> [options]
 ```
 
-Add your reaction to a message, or remove it if it is already there.
+Add your reaction to a message, or remove it if it is already there. A ✅ on the latest message of a file's comment resolves it, and a reply opens it again.
 
 With `--json`, prints `{ schemaVersion, threadId, messageId, emoji, state }`.
 

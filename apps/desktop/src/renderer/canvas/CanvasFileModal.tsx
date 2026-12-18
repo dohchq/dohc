@@ -22,7 +22,7 @@ import { pathAllows } from "../shell/pathAllows";
 import { PreloadableFallback } from "../preloadableLazy";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { FileCommentsColumn, useFileCommentThreads } from "./CanvasFileComments";
+import { FileCommentsColumn, unresolvedOf, useFileCommentThreads } from "./CanvasFileComments";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import { canvasFolderLabel, canvasPages } from "./canvasPages";
 import type { Report } from "./types";
@@ -107,12 +107,12 @@ export function CanvasFileModal(props: {
   // and a received file keeps no records here.
   const commentable = !list && collectionFolder === null && !allows.mounted;
   const threads = useFileCommentThreads({ workspaceId, path, enabled: commentable });
-  const commentCount = threads.ready?.comments.length ?? 0;
-  // Opens by itself when the file opens with comments; the window remounts per file.
+  // Counts and opens for open comments only; the window remounts per file.
+  const commentCount = threads.ready ? unresolvedOf(threads.ready.comments).length : 0;
   const [commentsOpen, setCommentsOpen] = useState<boolean | null>(null);
   useEffect(() => {
-    if (threads.ready && commentsOpen === null) setCommentsOpen(threads.ready.comments.length > 0);
-  }, [commentsOpen, threads.ready]);
+    if (threads.ready && commentsOpen === null) setCommentsOpen(commentCount > 0);
+  }, [commentCount, commentsOpen, threads.ready]);
   const showComments = commentable && commentsOpen === true;
   const openComments = useCallback(() => setCommentsOpen(true), []);
   const closeComments = useCallback(() => setCommentsOpen(false), []);
