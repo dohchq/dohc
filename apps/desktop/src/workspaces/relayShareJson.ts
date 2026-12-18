@@ -1,0 +1,169 @@
+import { markDatasetServerNotFound } from "../ipc/errorWords";
+import { liveStopHostCopy, liveStopRelayError } from "../ipc/liveEditingStop";
+import { publicationListUnavailable } from "../ipc/ownerAppPublicationIpc";
+import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetResponse";
+import { RelaySessionError } from "../mainChatIpcHandlers";
+import { SERVER_SESSION_ENDED, type RelayShareCredentials } from "./relayShareResponses";
+
+export function relayShareErrorCopy(
+  _status: number,
+  data: {
+    error?: string;
+    code?: string;
+    sessionHost?: unknown;
+    path?: unknown;
+    movedTo?: unknown;
+  } | null,
+): string {
+  switch (data?.code) {
+    case "host-paused":
+    case "host-diverged":
+    case "host-no-edit-grant":
+    case "host-moved":
+    case "host-start-failed":
+    case "host-not-loaded":
+      return liveStopHostCopy(data.code, data.sessionHost, data.path);
+    case "secret_path":
+      return "dohc cannot share secret files.";
+    case "recipient_not_found":
+      return "No account on this server matches that email. Ask them to create an account here, then share again.";
+    case "empty_selector":
+      return "Pick a file, folder, or version to share.";
+    case "invalid_path":
+      return "dohc cannot share that path.";
+    case "not_found":
+      return "That share is no longer available.";
+    // One relay code for every chat refusal, and the desktop refuses the
+    // general group, the agent lane, and direct-message-as-group before it
+    // asks the relay. What remains is a group the relay has not synced yet.
+    case "invalid_chat":
+      return "dohc cannot share this Group yet. Wait for it to sync, then try again.";
+    case "ambiguous_selector":
+      return "A Group is shared as it is now, not at a version. Share it without choosing a version.";
+    default:
+      return typeof data?.movedTo === "string"
+        ? data.error ===
+          "Live editing is still finishing Stop for this document. Wait a moment, then try again."
+          ? data.error
+          : `Live editing could not resume for ${data.movedTo}. Refresh Live documents and try again.`
+        : (data?.error ?? "dohc could not update this share. Try again.");
+  }
+}
+
+export type RelayShareRetainedDependentSetResult<T> =
+  | { kind: "success"; body: T }
+  | { kind: "dependents-changed"; body: unknown; status: number };
+
+export type RelayShareRetainedNotFoundResult<T> =
+  | { kind: "success"; body: T }
+  // `removed`: the relay said the owner removed this account's access, as
+  // opposed to a share it does not know.
+  | { kind: "missing"; removed: boolean };
+
+// `unavailable`: the relay itself answered not found, so it does not publish apps for this workspace and account.
+export type RelayShareRetainedUnavailableResult<T> =
+  | { kind: "success"; body: T }
+  | { kind: "unavailable" };
+
+export type RelayShareJsonOptions =
+  | { retainDependentSetConflict: true }
+  | { retainNotFound: true }
+  | { retainUnavailable: true };
+
+// A relay-share call that answers JSON: the signed-in session's bearer goes
+// only to the relay it signed in with, and a refusal becomes the error words
+// the person reads, unless `options` asks to keep that refusal as a result.
+export function createRelayShareJson(dependencies: {
+  fetch: typeof fetch;
+  // Ends the session when it is still the one that asked; true when it did.
+  unauthorized(credentials: RelayShareCredentials): Promise<boolean>;
+}) {
+  return async function relayShareJson(
+    credentials: RelayShareCredentials,
+    path: string,
+    init?: RequestInit,
+    options?: RelayShareJsonOptions,
+  ): Promise<unknown> {
+    if (!credentials.relayUrl) {
+      throw new Error("Reconnect your server to refresh its connection settings, then try again.");
+    }
+    const headers = new Headers(init?.headers);
+    if (init?.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+    headers.set("authorization", `Bearer ${credentials.token}`);
+    const response = await dependencies.fetch(
+      `${credentials.relayUrl.replace(/\/+$/, "")}${path}`,
+      {
+        ...init,
+        headers,
+      },
+    );
+    if (response.status === 401) {
+      // The relay proved a session invalid — but only the session this request
+      // used. `unauthorized` acts if and only if that is still the current one,
+      // and then completely: memory, broadcast, persistent store.
+      const sessionWasCurrent = await dependencies.unauthorized(credentials);
+      throw new RelaySessionError(SERVER_SESSION_ENDED, { sessionWasCurrent });
+    }
+    const datasetRoute = datasetResponseAction(path);
+    const data = (
+      datasetRoute
+        ? await readDatasetResponse(
+            response,
+            datasetRoute,
+            init?.signal ?? new AbortController().signal,
+          ).catch((error: unknown) => {
+            init?.signal?.throwIfAborted();
+            if (!response.ok && (response.status === 429 || response.status >= 500)) return null;
+            throw error;
+          })
+        : await response.json().catch(() => null)
+    ) as {
+      ok?: boolean;
+      error?: string;
+      code?: string;
+      [key: string]: unknown;
+    } | null;
+    if (!response.ok || data?.ok === false) {
+      if (
+        options &&
+        "retainDependentSetConflict" in options &&
+        response.status === 409 &&
+        data?.ok === false &&
+        data.code === "dependents_changed"
+      ) {
+        return { kind: "dependents-changed", body: data, status: response.status };
+      }
+      if (
+        options &&
+        "retainNotFound" in options &&
+        response.status === 404 &&
+        data?.ok === false &&
+        (data.code === "not_found" || data.code === "share_access_removed")
+      ) {
+        return { kind: "missing", removed: data.code === "share_access_removed" };
+      }
+      if (
+        options &&
+        "retainUnavailable" in options &&
+        publicationListUnavailable(response.status, data)
+      ) {
+        return { kind: "unavailable" };
+      }
+      const failure =
+        liveStopRelayError(data) ??
+        Object.assign(new Error(relayShareErrorCopy(response.status, data)), {
+          status: response.status,
+        });
+      throw datasetRoute
+        ? markDatasetServerNotFound(
+            failure,
+            response.status,
+            data,
+            response.headers.get("retry-after"),
+          )
+        : failure;
+    }
+    if (options) return { kind: "success", body: data };
+    return data;
+  };
+}

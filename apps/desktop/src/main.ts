@@ -106,21 +106,18 @@ import {
   type DesktopWorkspaceCallbacksDependencies,
 } from "./workspaces/desktopWorkspaceCallbacks";
 import { createWorkspaceFileProtocol } from "./security/workspaceFileProtocol";
-import { datasetResponseAction, readDatasetResponse } from "./ipc/readDatasetResponse";
 import {
   CollectionMoveUnfinishedError,
   CollectionServerUnreachableError,
   datasetOwnerOnlyError,
   ipcWireError,
   T3_CODE_CANNOT_ALLOW_HERE,
-  markDatasetServerNotFound,
   readError,
   USE_THIS_COMPUTER,
   withErrorWords,
   WORKSPACE_NOT_SYNCED,
 } from "./ipc/errorWords";
 import { parseShareLinkPublication } from "./workspaces/datasetBoundApps";
-import { liveStopHostCopy, liveStopRelayError } from "./ipc/liveEditingStop";
 import { assertRootNotPrivacyDenied, withPrivacyDenial } from "./workspaces/privacyDenial";
 import { onNetworkShare } from "./workspaces/networkShare";
 import {
@@ -169,7 +166,6 @@ import { detectAgentTools, toolVersion } from "./agents/agentToolDetection";
 import {
   registerOwnerAppPublicationIpc,
   createOwnerAppPublicationHandler,
-  publicationListUnavailable,
 } from "./ipc/ownerAppPublicationIpc";
 import { atSyncedHead, createPhoneAppSender } from "./workspaces/phoneAppSender";
 import {
@@ -500,7 +496,18 @@ import {
 import { createLocalAppExternal, type LocalAppExternal } from "./workspaces/localAppExternal";
 import { createLocalOutboundWebhookExecutor } from "./workspaces/localOutboundWebhookExecutor";
 import { sendWebhookThroughRelay } from "./workspaces/relayWebhookSend";
-import { createRelayShareResponses } from "./workspaces/relayShareResponses";
+import {
+  createRelayShareResponses,
+  type RelayShareCredentials,
+} from "./workspaces/relayShareResponses";
+import {
+  createRelayShareJson,
+  relayShareErrorCopy,
+  type RelayShareJsonOptions,
+  type RelayShareRetainedDependentSetResult,
+  type RelayShareRetainedNotFoundResult,
+  type RelayShareRetainedUnavailableResult,
+} from "./workspaces/relayShareJson";
 import { movedCollectionRemote } from "./workspaces/movedCollectionRemote";
 import {
   listIncomingWebhooks,
@@ -2297,86 +2304,28 @@ async function recordSyncedIfNeeded(workspace: RegistryEntry): Promise<void> {
 // Relay-share HTTP: grant-side calls go to the SYNC RELAY (not the
 // legacy workspace-api). The token is the same signed-in session bearer and
 // only ever goes to the relay this machine signed in with.
-function relayShareErrorCopy(
-  _status: number,
-  data: {
-    error?: string;
-    code?: string;
-    sessionHost?: unknown;
-    path?: unknown;
-    movedTo?: unknown;
-  } | null,
-): string {
-  switch (data?.code) {
-    case "host-paused":
-    case "host-diverged":
-    case "host-no-edit-grant":
-    case "host-moved":
-    case "host-start-failed":
-    case "host-not-loaded":
-      return liveStopHostCopy(data.code, data.sessionHost, data.path);
-    case "secret_path":
-      return "dohc cannot share secret files.";
-    case "recipient_not_found":
-      return "No account on this server matches that email. Ask them to create an account here, then share again.";
-    case "empty_selector":
-      return "Pick a file, folder, or version to share.";
-    case "invalid_path":
-      return "dohc cannot share that path.";
-    case "not_found":
-      return "That share is no longer available.";
-    // One relay code for every chat refusal, and the desktop refuses the
-    // general group, the agent lane, and direct-message-as-group before it
-    // asks the relay. What remains is a group the relay has not synced yet.
-    case "invalid_chat":
-      return "dohc cannot share this Group yet. Wait for it to sync, then try again.";
-    case "ambiguous_selector":
-      return "A Group is shared as it is now, not at a version. Share it without choosing a version.";
-    default:
-      return typeof data?.movedTo === "string"
-        ? data.error ===
-          "Live editing is still finishing Stop for this document. Wait a moment, then try again."
-          ? data.error
-          : `Live editing could not resume for ${data.movedTo}. Refresh Live documents and try again.`
-        : (data?.error ?? "dohc could not update this share. Try again.");
-  }
-}
-
-type RelayShareRetainedDependentSetResult<T> =
-  | { kind: "success"; body: T }
-  | { kind: "dependents-changed"; body: unknown; status: number };
-
-type RelayShareRetainedNotFoundResult<T> =
-  | { kind: "success"; body: T }
-  // `removed`: the relay said the owner removed this account's access, as
-  // opposed to a share it does not know.
-  | { kind: "missing"; removed: boolean };
-
-// `unavailable`: the relay itself answered not found, so it does not publish apps for this workspace and account.
-type RelayShareRetainedUnavailableResult<T> =
-  | { kind: "success"; body: T }
-  | { kind: "unavailable" };
-
-type RelayShareJsonOptions =
-  | { retainDependentSetConflict: true }
-  | { retainNotFound: true }
-  | { retainUnavailable: true };
 
 const relayShareFetch = relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS);
+
+const relayShareUnauthorized = (credentials: RelayShareCredentials) =>
+  handleRelayUnauthorized({
+    requestCredentials: credentials,
+    currentCredentials: cachedCredentials,
+    clearCachedCredentials: endSessionForServer,
+    ...cloudSessionChange(),
+    invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
+  });
 
 const relayShareResponses = createRelayShareResponses({
   fetch: relayShareFetch,
   sessionEnded: () => sessionEndedByServer,
   namedOffline: (send, signal, path) =>
     namedDatasetFetch(send, signal, isCollectionFilePath(path) ? null : undefined),
-  unauthorized: (credentials) =>
-    handleRelayUnauthorized({
-      requestCredentials: credentials,
-      currentCredentials: cachedCredentials,
-      clearCachedCredentials: endSessionForServer,
-      ...cloudSessionChange(),
-      invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
-    }),
+  unauthorized: relayShareUnauthorized,
+});
+const relayShareJsonTransport = createRelayShareJson({
+  fetch: relayShareFetch,
+  unauthorized: relayShareUnauthorized,
 });
 function relayShareResponseWithCredentials(
   credentials: CloudSessionCredentials,
@@ -2410,22 +2359,19 @@ async function relayShareJsonWithCredentials<T>(
   init: RequestInit | undefined,
   options: { retainUnavailable: true },
 ): Promise<RelayShareRetainedUnavailableResult<T>>;
-async function relayShareJsonWithCredentials<T>(
+async function relayShareJsonWithCredentials(
   credentials: CloudSessionCredentials,
   path: string,
   init?: RequestInit,
   options?: RelayShareJsonOptions,
-): Promise<
-  | T
-  | RelayShareRetainedDependentSetResult<T>
-  | RelayShareRetainedNotFoundResult<T>
-  | RelayShareRetainedUnavailableResult<T>
-> {
-  if (!credentials.relayUrl) {
-    throw new Error("Reconnect your server to refresh its connection settings, then try again.");
-  }
+): Promise<unknown> {
   const creation = /^\/sync\/([^/]+)\/shares(?:\/links)?$/.exec(path);
-  if (creation && init?.method === "POST" && typeof init.body === "string") {
+  if (
+    creation &&
+    credentials.relayUrl &&
+    init?.method === "POST" &&
+    typeof init.body === "string"
+  ) {
     const workspace = findWorkspace(decodeURIComponent(creation[1]!));
     if (workspace && !shareViewIsPresent(workspace.shareView)) {
       const input = JSON.parse(init.body) as Record<string, unknown>;
@@ -2433,89 +2379,7 @@ async function relayShareJsonWithCredentials<T>(
       init = { ...init, body: JSON.stringify({ ...input, ...labels }) };
     }
   }
-  const headers = new Headers(init?.headers);
-  if (init?.body && !headers.has("content-type")) headers.set("content-type", "application/json");
-  headers.set("authorization", `Bearer ${credentials.token}`);
-  const response = await relayShareFetch(`${normalizeServerUrl(credentials.relayUrl)}${path}`, {
-    ...init,
-    headers,
-  });
-  if (response.status === 401) {
-    // The relay proved a session invalid — but only the session this request
-    // used. handleRelayUnauthorized acts if and only if that is still the
-    // current one, and then completely: memory, broadcast, persistent store.
-    const sessionWasCurrent = await handleRelayUnauthorized({
-      requestCredentials: credentials,
-      currentCredentials: cachedCredentials,
-      clearCachedCredentials: endSessionForServer,
-      ...cloudSessionChange(),
-      invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
-    });
-    throw new RelaySessionError("Your server session expired. Sign in again, then try again.", {
-      sessionWasCurrent,
-    });
-  }
-  const datasetRoute = datasetResponseAction(path);
-  const data = (
-    datasetRoute
-      ? await readDatasetResponse(
-          response,
-          datasetRoute,
-          init?.signal ?? new AbortController().signal,
-        ).catch((error: unknown) => {
-          init?.signal?.throwIfAborted();
-          if (!response.ok && (response.status === 429 || response.status >= 500)) return null;
-          throw error;
-        })
-      : await response.json().catch(() => null)
-  ) as {
-    ok?: boolean;
-    error?: string;
-    code?: string;
-    [key: string]: unknown;
-  } | null;
-  if (!response.ok || data?.ok === false) {
-    if (
-      options &&
-      "retainDependentSetConflict" in options &&
-      response.status === 409 &&
-      data?.ok === false &&
-      data.code === "dependents_changed"
-    ) {
-      return { kind: "dependents-changed", body: data, status: response.status };
-    }
-    if (
-      options &&
-      "retainNotFound" in options &&
-      response.status === 404 &&
-      data?.ok === false &&
-      (data.code === "not_found" || data.code === "share_access_removed")
-    ) {
-      return { kind: "missing", removed: data.code === "share_access_removed" };
-    }
-    if (
-      options &&
-      "retainUnavailable" in options &&
-      publicationListUnavailable(response.status, data)
-    ) {
-      return { kind: "unavailable" };
-    }
-    const failure =
-      liveStopRelayError(data) ??
-      Object.assign(new Error(relayShareErrorCopy(response.status, data)), {
-        status: response.status,
-      });
-    throw datasetRoute
-      ? markDatasetServerNotFound(
-          failure,
-          response.status,
-          data,
-          response.headers.get("retry-after"),
-        )
-      : failure;
-  }
-  if (options) return { kind: "success", body: data as T };
-  return data as T;
+  return relayShareJsonTransport(credentials, path, init, options);
 }
 
 async function ownerGroupNames(workspace: EngineWorkspace) {

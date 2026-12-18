@@ -5,8 +5,7 @@ import { expect, it } from "vitest";
 import { fixture, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
 import { createRemoteDatasetData } from "./remoteDataset";
-import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetResponse";
-import { markDatasetServerNotFound } from "../ipc/errorWords";
+import { createRelayShareJson } from "./relayShareJson";
 import { createLocalOwnerAppPublicationHandler } from "../ipc/localOwnerAppPublication";
 import { compileClosedApp } from "./closedAppCompiler";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
@@ -41,33 +40,10 @@ it("stages an app whose Collections are new in a connected home", async () => {
         return { workspaceId, userId: "owner" };
       },
     });
-    // As main.ts's relayShareJsonWithCredentials turns a refused Collection request into an error.
-    const relayJson = async (path: string, init: RequestInit = {}) => {
-      const response = await relay(
-        new Request(`https://relay${path}`, {
-          ...init,
-          headers: {
-            ...Object.fromEntries(new Headers(init.headers)),
-            authorization: "Bearer token",
-          },
-        }),
-      );
-      const action = datasetResponseAction(path);
-      const data = (
-        action
-          ? await readDatasetResponse(response, action, controller.signal)
-          : await response.json()
-      ) as { ok?: boolean; error?: string; code?: string } | null;
-      if (!response.ok || data?.ok === false)
-        throw markDatasetServerNotFound(
-          Object.assign(new Error(data?.error ?? "dohc could not update this share. Try again."), {
-            status: response.status,
-          }),
-          response.status,
-          data,
-        );
-      return data;
-    };
+    const relayJson = createRelayShareJson({
+      fetch: async (input, init) => relay(new Request(input, init)),
+      unauthorized: async () => true,
+    });
     const data = createRemoteDatasetData({
       workspaceId: "w",
       credentials: {
@@ -81,7 +57,7 @@ it("stages an app whose Collections are new in a connected home", async () => {
       currentCredentialGeneration: () => 1,
       signal: controller.signal,
       assertCurrent() {},
-      relayJson: (_credentials, path, init) => relayJson(path, init),
+      relayJson: (credentials, path, init) => relayJson(credentials, path, init),
     });
 
     const files = new Map<string, string>();
