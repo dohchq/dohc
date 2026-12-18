@@ -67,6 +67,8 @@ import {
   findNoticeAutomation,
   type NoticeAutomationPlace,
 } from "../shell/findNoticeAutomation";
+import { resumeLiveEditing, retryLiveShares, type LiveTryAgain } from "../shell/liveTryAgain";
+import { namedList } from "../../ipc/errorWords";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
@@ -509,6 +511,50 @@ export function CanvasRuntimeHost(props: {
       });
   }, [workspaceId]);
   retryLiveDeliveryRef.current = retryLiveDelivery;
+  // A live-editing Notice's Try again. Each document or share that fails
+  // again is reported with its files.
+  const tryLiveAgain = useCallback(
+    (run: (workspaceId: string) => Promise<LiveTryAgain>, none: string, again: () => void) => {
+      const reportHere = () => {
+        const notices = noticesRef.current;
+        return notices?.workspaceId === workspaceId ? notices : null;
+      };
+      void run(workspaceId).then(
+        ({ tried, failed }) => {
+          const notices = reportHere();
+          if (!notices) return;
+          if (tried === 0) notices.showWarning(none);
+          for (const { names, error } of failed)
+            notices.reportError(
+              `dohc could not start live editing for ${namedList(names)}.`,
+              error,
+              again,
+            );
+        },
+        (error: unknown) =>
+          reportHere()?.reportError("dohc could not try live editing again.", error, again),
+      );
+    },
+    [workspaceId],
+  );
+  const resumeLive = useCallback(
+    () =>
+      tryLiveAgain(
+        resumeLiveEditing,
+        "No document in this workspace can resume live editing now.",
+        () => resumeLive(),
+      ),
+    [tryLiveAgain],
+  );
+  const retryShares = useCallback(
+    () =>
+      tryLiveAgain(
+        retryLiveShares,
+        "No share in this workspace is waiting to start live editing.",
+        () => retryShares(),
+      ),
+    [tryLiveAgain],
+  );
 
   const changePrivacy = useCallback(
     (privacy: PrivacySettings) => {
@@ -730,6 +776,8 @@ export function CanvasRuntimeHost(props: {
       onOpenConflicts={openConflicts}
       onRebuildEngineStore={openRebuildEngineStore}
       onRetryLiveDelivery={retryLiveDelivery}
+      onResumeLiveEditing={resumeLive}
+      onRetryLiveShares={retryShares}
       onConnectServer={openConnectServer}
       onSignInAgain={openSignInAgain}
       onConfirmSyncAccount={() => openSyncSheet("sync")}
