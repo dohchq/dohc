@@ -747,6 +747,45 @@ describe("CanvasRuntimeHost", () => {
     expect(modal.textContent).toContain("Plans/large.md");
   });
 
+  it("opens each of two too-large documents asked for at once, without a false warning", async () => {
+    const declined = (path: string, objectId: string) => ({
+      path,
+      objectId,
+      versionId: "main",
+      lineagePruned: false,
+      headBlobSha256: "a".repeat(64),
+      constraint: "max_lineage_bytes",
+      limitBytes: 1_000,
+      observedBytes: 2_000,
+    });
+    const answers: Array<() => void> = [];
+    const listWorkspaceVersions = vi.fn(
+      () =>
+        new Promise((resolve) =>
+          answers.push(() => resolve({ versions: [], activeVersionId: "main" })),
+        ),
+    );
+    setupBridge({
+      listWorkspaceVersions,
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        sharingDeclined: [declined("Plans/a.md", "object-a"), declined("Plans/b.md", "object-b")],
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findAllByTestId("sharing-declined-toast");
+
+    for (const objectId of ["object-a", "object-b"])
+      act(() => runtime!.openNoticeTarget({ to: "sharing-declined", versionId: "main", objectId }));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    // The first answer lands first.
+    await act(async () => answers[0]!());
+    await act(async () => answers[1]!());
+    expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain("Plans/b.md");
+    expect(screen.queryByText(/could not check which version/)).toBeNull();
+  });
+
   it("loads share proposals once when the workspace becomes ready", async () => {
     const { api } = setupBridge();
     const openSettings = vi.fn();

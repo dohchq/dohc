@@ -16,7 +16,6 @@ import type {
   DesktopUserSettingsResult,
   EngineStoreRefusal,
   ListWorkspaceFilesResult,
-  ListWorkspaceVersionsResult,
   MenuCommand,
   RebuildEngineStoreResult,
   RelayShareReceivedRow,
@@ -56,6 +55,7 @@ import type { SentNotices } from "../shell/useSentNotices";
 import { useShareAfterSetup } from "../shell/useShareAfterSetup";
 import { useShellDialogs, type ShellDialog } from "../shell/useShellDialogs";
 import { findNoticeChat } from "../shell/findNoticeChat";
+import { versionRefusal } from "../shell/versionRefusal";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
@@ -524,41 +524,22 @@ export function CanvasRuntimeHost(props: {
   // A file too large to edit live with others opens where it is now, in the
   // open version. The newest status names its path, so a rename still lands
   // on it and a refusal that has cleared opens nothing.
-  const versionsAnswer = useRef<ListWorkspaceVersionsResult | null>(null);
-  const versionsQuery = useWorkspaceQuery(session, {
-    key: `sharing-declined-versions:${workspaceId}`,
-    manual: true,
-    load: async (signal) => {
-      const answer = await bridge().listWorkspaceVersions({ workspaceId });
-      if (!signal.aborted) versionsAnswer.current = answer;
-      return answer;
-    },
-  });
-  const readVersions = versionsQuery.retry;
   const openSharingDeclined = useCallback(
     async (versionId: string, objectId: string, signal: AbortSignal): Promise<string | null> => {
       const declinedNow = () =>
         syncStatusRef.current?.sharingDeclined?.find(
           (entry) => entry.versionId === versionId && entry.objectId === objectId,
         );
-      if (!declinedNow()) return null;
-      versionsAnswer.current = null;
-      await readVersions();
-      const answer = versionsAnswer.current as ListWorkspaceVersionsResult | null;
+      const asked = declinedNow();
+      if (!asked) return null;
+      const refusal = await versionRefusal(workspaceId, asked);
       const declined = declinedNow();
       if (signal.aborted || !declined) return null;
-      if (answer === null) return "dohc could not check which version this file is in.";
-      const { versions, activeVersionId } = answer;
-      if (declined.versionId === activeVersionId) {
-        openHomeFile(declined.path);
-        return null;
-      }
-      const version = versions.find(({ id }) => id === declined.versionId);
-      return version
-        ? `The file "${declined.path}" is in the version "${version.name}". Switch to that version to open it.`
-        : `The file "${declined.path}" is not in the open version.`;
+      if (refusal !== null) return refusal;
+      openHomeFile(declined.path);
+      return null;
     },
-    [openHomeFile, readVersions],
+    [workspaceId, openHomeFile],
   );
 
   const openNoticeTarget = useCallback(
