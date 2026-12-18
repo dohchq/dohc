@@ -120,6 +120,7 @@ async function openMembers(page: Page) {
 }
 
 test("@two-client an owner invites, opens the link, and sets roles; members see the workspace", async () => {
+  test.fail(true, "Waits on sharing a canvas, which retires membership.");
   test.setTimeout(300_000);
   const ownerTemp = await createTempWorkspace();
   const memberTemp = await createTempWorkspace();

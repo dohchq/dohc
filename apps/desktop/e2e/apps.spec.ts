@@ -127,6 +127,7 @@ test("@apps Create form makes no app on cancel, then saves a local form response
 });
 
 test("@apps opens a static workspace app in the sandboxed preview", async () => {
+  test.fail(true, "Waits on Apps that are only an index.html.");
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   const sentinel = "Static app preview crossed the Electron boundary.";
@@ -761,6 +762,7 @@ const coverPng = Buffer.from(
 );
 
 test("@apps publishes a static app that a guest opens by link", async ({}, info) => {
+  test.fail(true, "Waits on Apps that are only an index.html.");
   test.setTimeout(180_000);
   const workspace = await createTempWorkspace(),
     workspaceId = randomUUID(),

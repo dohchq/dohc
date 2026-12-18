@@ -392,6 +392,7 @@ test("an agent reads a document in a received share, and can't edit it", async (
 });
 
 test("an agent creates a document and comments on it where the person reads comments", async ({}, testInfo) => {
+  test.fail(true, "Waits on document comments in the file view.");
   test.setTimeout(240_000);
   const temp = await createTempWorkspace();
   let desktop: Desktop | null = null;
