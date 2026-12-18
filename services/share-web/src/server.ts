@@ -21,7 +21,6 @@ import {
 } from "./namedCollectionAttachments";
 import { createNamedCollectionsClient, NAMED_COLLECTIONS_API } from "./namedCollections";
 import { createNamedRecipientChatClient } from "./namedRecipientChat";
-import { createPushClient } from "./pushClient";
 import { createNamedRecipientDocumentsClient } from "./namedRecipientDocuments";
 import { createWorkspaceJoinClient } from "./workspaceJoin";
 import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-browser-transport";
@@ -1438,15 +1437,6 @@ export function createShareWebApplication({
         fetchRelay,
       })
     : undefined;
-  const push = namedBrowserSessionLimits
-    ? createPushClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits,
-        fetchRelay,
-      })
-    : undefined;
   const accountHandler = accountAuth
     ? createAccountAuthHandler({
         ...accountAuth,
@@ -2810,13 +2800,6 @@ export function createShareWebApplication({
       mark(pathname);
       if (!workspaceJoin) return refused();
       return serveViewer(pathname, request);
-    }
-
-    if (pathname.startsWith("/api/push/")) {
-      mark("/api/push/*");
-      if (!push) return refused();
-      const result = await push(request);
-      return response(result.body, { status: result.status, headers: result.headers });
     }
 
     if (pathname.startsWith("/api/account/")) {

@@ -10,7 +10,6 @@ const PUSH_UNSUBSCRIBE_PATH = "/push/unsubscribe";
 export const PUSH_PATHS = [PUSH_STATUS_PATH, PUSH_SUBSCRIBE_PATH, PUSH_UNSUBSCRIBE_PATH] as const;
 
 export const PUSH_MAX_REQUEST_BYTES = 4096;
-export const PUSH_MAX_RESPONSE_BYTES = 1024;
 const PUSH_ENDPOINT_MAX_CHARS = 2048;
 
 const base64url = (length: number) => new RegExp(`^[A-Za-z0-9_-]{${length}}$`, "u");
