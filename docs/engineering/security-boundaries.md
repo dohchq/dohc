@@ -289,7 +289,9 @@ of work already deleted before the restore point.
 ## App approval pins code and capabilities
 
 Only an immutable publication grants the operations an app requests. Opening a
-canvas or placing a widget grants nothing. The widget shows what a new app
+canvas or placing a widget grants nothing. A folder whose only site file is
+`index.html` is an app that requests nothing: no data, sign-in, outside
+services, work summary or agent messaging. The widget shows what a new app
 can use. Opening it prepares the same digest again and checks that the app
 has never held access here. App access under the widget menu handles earlier
 decisions, sensitive grants, staged changes and withdrawal.
