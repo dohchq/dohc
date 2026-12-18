@@ -14,6 +14,7 @@ import type { SyncRelayStorage } from "../storage";
 import { initializeAccountDeletion, purgeAccountRows } from "./accountDeletion";
 import type { StorageContext } from "./context";
 import {
+  recordNoChange,
   OPERATION_ACTIVE_MS,
   OPERATION_KEEP_SETTLED_MS,
   UNFINISHED_INDEX,
@@ -129,6 +130,19 @@ function tombstones(
     db.close();
   }
 }
+
+it("keeps only the owner's key and binding for a skipped write", async () => {
+  const storage = (await testStorage()) as StorageContext;
+  await own(storage, ACCOUNT, "workspace");
+  const operation = key("skip");
+  expect(recordNoChange(storage, { ...operation, accountId: "other" })).toBe(false);
+  expect(recordNoChange(storage, operation)).toBe(true);
+  expect(recordNoChange(storage, operation)).toBe(true);
+  expect(recordNoChange(storage, key("skip", binding({ other: true })))).toBe(false);
+  expect(tombstones(storage)).toEqual([
+    { accountId: ACCOUNT, operationId: "skip", stage: "saved", kept: TOMBSTONE },
+  ]);
+});
 
 it("creates the operation table on an older relay once, and refuses an unmarked or damaged one", async () => {
   const storage = await testStorage();

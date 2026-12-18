@@ -25,6 +25,8 @@ import type { AutomationReplica } from "./automationReplicas";
 import { RelayError } from "./errors";
 import { canvasReferences, type CanvasLibrary } from "./phoneWorkReferences";
 import type { SyncRelayStorage } from "./storage";
+import type { StorageContext } from "./storage/context";
+import { recordNoChange } from "./storage/operationRecords";
 
 function readLayout(text: string) {
   try {
@@ -214,32 +216,38 @@ export async function arrangePhoneCanvas(
     if (!matched) return null;
     const layout = readLayout(file.text);
     if (!layout || layout.deleted || !sameCanvas(layout, input)) return null;
+    const removed = new Set(input.changes.filter((c) => !c.to).map((c) => c.before.id));
     const added = await canvasReferences(
       library,
       replica.ownerUserId,
       workspaceId,
       input.additions,
-      layout.cards,
+      input.additions && layout.cards.filter((c) => !removed.has(c.id)),
     );
     if (!added) return null;
     const next = arrangeCanvas(layout, input, added.references);
-    const momentId = "moment-phone-arrange-" + requestId;
-    if (next === layout) {
-      // A skipped duplicate still needs a receipt so a retry cannot restore a removed widget.
-      const skipped = input.additions?.some((a) => !layout.cards.some((c) => c.id === a.id));
-      if (!skipped || (await files.getMoment({ workspaceId, momentId }))) return file.sha256;
-    }
-    const text = next === layout ? file.text : print(next);
-    if (Buffer.byteLength(text) > LIVE_MARKDOWN_MAX_BYTES) return null;
     await authorize();
     if (!current(file.sha256) || !added.current()) return null;
     const correlationId = "phone-arrange:" + requestId;
+    const operation = {
+      accountId: replica.ownerUserId,
+      operationId: correlationId,
+      binding: { workspaceId, operation: "arrangeCanvas", args: input },
+    };
+    if (next === layout) {
+      // Retrying a skipped addition after a desktop removal must not restore the widget.
+      const skipped = input.additions?.some((a) => !layout.cards.some((c) => c.id === a.id));
+      if (skipped && !recordNoChange(storage as StorageContext, operation)) return null;
+      return file.sha256;
+    }
+    if (input.additions && storage.lookupAccountOperation(operation).kind !== "absent") return null;
+    const text = print(next);
+    if (Buffer.byteLength(text) > LIVE_MARKDOWN_MAX_BYTES) return null;
     const saved = await files.writeTextFile({
       ...target,
       text,
       publish: true,
       expectedSha256: file.sha256,
-      momentId,
       requestId: correlationId,
       metadata: { origin: "api", correlationId },
       author: { kind: "human", humanId: replica.ownerUserId },

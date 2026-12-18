@@ -997,6 +997,21 @@ describe.skipIf(engine.missing)(
             target: { kind: "file", objectId: page.objectId, versionId: "main" },
           });
         });
+        const writeOnDesktop = async (cards: Layout["cards"]) => {
+          await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+          await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
+            const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
+            await files.writeTextFile({
+              workspaceId,
+              versionId: "main",
+              path: canvas.path,
+              text: print({ ...saved, cards }),
+              publish: true,
+              metadata: { origin: "api" },
+            });
+          });
+          for (let more = true; more;) more = (await relay.push()).hasMore;
+        };
         // A second desktop can publish a reference that sorts before the one on the canvas.
         stack.storage.appendLogBatch({
           workspaceId,
@@ -1014,6 +1029,22 @@ describe.skipIf(engine.missing)(
           },
         });
         expect(await phone.arrangeCanvas(add)).toMatchObject(canvas);
+        const earlier = KnownCard.parse({
+          ...saved.cards[1],
+          id: randomUUID(),
+          reference: "-".repeat(43),
+          z: 5,
+        });
+        await writeOnDesktop([...saved.cards, earlier]);
+        expect(
+          await phone.arrangeCanvas({
+            ...edit,
+            requestId: randomUUID(),
+            changes: [{ before: earlier, to: null }],
+            additions: [{ ...file, id: randomUUID() }],
+          }),
+        ).toMatchObject(canvas);
+        expect((await read()).cards).toEqual(saved.cards);
         expect(
           await phone.arrangeCanvas({
             ...edit,
@@ -1059,17 +1090,21 @@ describe.skipIf(engine.missing)(
         expect(await read()).toEqual(saved);
         const duplicate = { ...edit, requestId: randomUUID(), additions: [room] };
         expect(await phone.arrangeCanvas(duplicate)).toMatchObject(canvas);
-        const before = KnownCard.parse(saved.cards[0]);
+        expect(await phone.arrangeCanvas(duplicate)).toMatchObject(canvas);
+        expect(
+          await phone.arrangeCanvas({ ...duplicate, additions: [{ ...room, id: randomUUID() }] }),
+        ).toMatchObject(stale);
+        await writeOnDesktop(saved.cards.slice(1));
+        await stack.restartCopies();
+        expect(await phone.arrangeCanvas(duplicate)).toMatchObject(stale);
+        expect((await read()).cards).toEqual(saved.cards.slice(1));
         expect(
           await phone.arrangeCanvas({
             ...edit,
             requestId: randomUUID(),
-            changes: [{ before, to: null }],
+            additions: [{ ...web, id: randomUUID() }],
           }),
         ).toMatchObject(canvas);
-        await stack.restartCopies();
-        expect(await phone.arrangeCanvas(duplicate)).toMatchObject(stale);
-        expect((await read()).cards).toEqual(saved.cards.slice(1));
       },
       2 * REAL_DAEMON_DEADLINE_MS,
     );
