@@ -161,7 +161,7 @@ export interface WorkspaceNoticesProps {
   onChangePrivacy?: ((privacy: PrivacySettings) => void) | undefined;
   // Opens what a row is about. Resolves to null once it opened, or to a
   // sentence for the row.
-  onOpenTarget?: ((target: NoticeTarget, signal: AbortSignal) => RowOpen) | undefined;
+  onOpenTarget: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
   // Optional toolbar container to portal the Notices bell into (e.g. canvas top
   // toolbar) so it never covers bottom-right canvas controls.
   bellContainer?: HTMLElement | null | undefined;
@@ -170,7 +170,6 @@ export interface WorkspaceNoticesProps {
 
 const NO_SHARE_MOUNTS: NonNullable<WorkspaceSummary["shareMounts"]> = [];
 const NO_SUMMARIES: readonly string[] = [];
-const NOT_HERE = "dohc cannot open this from the canvas.";
 
 /**
  * Notices for an owned home on the canvas: one owner scoped to the
@@ -524,8 +523,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     (target: NoticeTarget, failed: string) => {
       const controller = new AbortController();
       activeStepControllers.current.add(controller);
-      const run = latest.current.onOpenTarget;
-      void Promise.resolve(run ? run(target, controller.signal) : NOT_HERE)
+      void Promise.resolve(latest.current.onOpenTarget(target, controller.signal))
         .then(
           (refusal) => {
             if (refusal && !controller.signal.aborted) showWarningNotice(refusal);
@@ -984,18 +982,9 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
   );
 
   const openTarget = useCallback(
-    (target: NoticeTarget, signal: AbortSignal): RowOpen => {
-      if (target.to === "privacy-settings") {
-        openPrivacy();
-        return Promise.resolve(null);
-      }
-      if (target.to === "conflicts" && latest.current.onOpenConflicts) {
-        latest.current.onOpenConflicts();
-        return Promise.resolve(null);
-      }
-      return latest.current.onOpenTarget?.(target, signal) ?? Promise.resolve(NOT_HERE);
-    },
-    [openPrivacy],
+    (target: NoticeTarget, signal: AbortSignal): RowOpen =>
+      latest.current.onOpenTarget(target, signal),
+    [],
   );
 
   const openTargetPromise = useCallback(

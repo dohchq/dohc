@@ -13,7 +13,7 @@ import type {
   VersionRoundMessage,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
-import { AUTOMATION_NOT_HERE_NOTE } from "../../notices/noticeTarget";
+import { AUTOMATION_NOT_HERE_NOTE, type NoticeTarget } from "../../notices/noticeTarget";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { onEditorMenuCommand } from "../editor/editorMenuCommands";
 import { confirmExternalOpen } from "../ExternalLinkConfirm";
@@ -191,7 +191,13 @@ function TestDesk(props: {
       <button
         type="button"
         data-testid="trigger-unsupported-target"
-        onClick={() => runtime.openNoticeTarget({ to: "live-documents" })}
+        onClick={() =>
+          runtime.openNoticeTarget({
+            to: "automation-controls",
+            automation: "nightly",
+            sharedFile: "tasks/automations.yaml",
+          })
+        }
       >
         Unsupported target
       </button>
@@ -325,6 +331,84 @@ function pageBridge(text: string) {
     },
   };
 }
+
+// What each Notice target kind does on the canvas: it opens a surface or a
+// desk step, says why it cannot, or both. A new kind fails to compile here
+// until the canvas decides.
+type CanvasOpens =
+  | { surface: string; shows?: string; query?: string }
+  | { desk: "openChat" | "openAgentSettings"; with: unknown };
+const CANVAS_TARGETS: {
+  [K in NoticeTarget["to"]]: {
+    target: Extract<NoticeTarget, { to: K }>;
+    opens?: CanvasOpens;
+    says?: string;
+  };
+} = {
+  file: {
+    target: { to: "file", path: "Notes/plan.md" },
+    opens: { surface: "canvas-file-modal", shows: "Notes/plan.md" },
+  },
+  folder: {
+    target: { to: "folder", path: "shared-with-me/grace" },
+    opens: { surface: "canvas-home-files-modal", query: "shared-with-me/grace" },
+  },
+  chat: {
+    target: { to: "chat", channel: "chan-1", thread: "thread-1", message: "msg-1" },
+    opens: {
+      desk: "openChat",
+      with: { channelId: "chan-1", threadId: "thread-1", messageId: "msg-1" },
+    },
+  },
+  "chat-channel": {
+    target: { to: "chat-channel", channel: "chan-1" },
+    opens: { desk: "openChat", with: { channelId: "chan-1" } },
+  },
+  collection: {
+    target: { to: "collection", path: "tasks" },
+    opens: { surface: "canvas-file-modal", shows: "tasks/collection.yaml" },
+  },
+  automation: {
+    target: { to: "automation", automation: "nightly", collectionPath: "tasks" },
+    opens: { surface: "canvas-file-modal", shows: "tasks/collection.yaml" },
+  },
+  "automation-controls": {
+    target: {
+      to: "automation-controls",
+      automation: "nightly",
+      sharedFile: "tasks/automations.yaml",
+    },
+    opens: { surface: "canvas-file-modal", shows: "tasks/automations.yaml" },
+    says: "dohc cannot open automation controls from the canvas yet; opened its file instead.",
+  },
+  "share-changes": {
+    target: { to: "share-changes", proposalId: "proposal-1" },
+    opens: { surface: "proposal-review-dialog" },
+  },
+  "sharing-declined": {
+    target: { to: "sharing-declined", versionId: "main", objectId: "object-1" },
+    opens: { surface: "canvas-file-modal", shows: "Plans/large.md" },
+  },
+  history: { target: { to: "history" }, opens: { surface: "canvas-home-history-modal" } },
+  "history-change": {
+    target: { to: "history-change", moment: "moment-1", path: "Notes/plan.md" },
+    opens: { surface: "canvas-home-history-modal" },
+  },
+  conflicts: { target: { to: "conflicts" }, opens: { surface: "conflict-review-dialog" } },
+  "sync-settings": { target: { to: "sync-settings" }, opens: { surface: "canvas-sync-sheet" } },
+  "server-connection": {
+    target: { to: "server-connection" },
+    opens: { surface: "cloud-sync-panel" },
+  },
+  "privacy-settings": {
+    target: { to: "privacy-settings" },
+    opens: { surface: "first-run-privacy-dialog" },
+  },
+  "agents-settings": {
+    target: { to: "agents-settings", agent: "agent-7" },
+    opens: { desk: "openAgentSettings", with: "agent-7" },
+  },
+};
 
 // Forms the editor can't keep as written, so the page opens as a lossy note.
 const LOSSY_NOTES = [
@@ -802,7 +886,11 @@ describe("CanvasRuntimeHost", () => {
     renderHost();
 
     fireEvent.click(screen.getByTestId("trigger-unsupported-target"));
-    expect(await screen.findByText("dohc cannot open this from the canvas.")).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "dohc cannot open automation controls from the canvas yet; opened its file instead.",
+      ),
+    ).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("trigger-collection-target"));
     const modal = await screen.findByTestId("canvas-file-modal");
@@ -812,6 +900,48 @@ describe("CanvasRuntimeHost", () => {
     const autoModal = await screen.findByTestId("canvas-file-modal");
     expect(autoModal.textContent).toContain("tasks/collection.yaml");
   });
+
+  it.each(Object.entries(CANVAS_TARGETS))(
+    "opens a %s Notice target, or says why it cannot",
+    async (_kind, { target, opens, says }) => {
+      setupBridge({
+        getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+          ...SYNCED,
+          sharingDeclined: [
+            {
+              path: "Plans/large.md",
+              objectId: "object-1",
+              versionId: "main",
+              lineagePruned: false,
+              headBlobSha256: "a".repeat(64),
+              constraint: "max_lineage_bytes",
+              limitBytes: 1_000,
+              observedBytes: 2_000,
+            },
+          ],
+        })),
+      });
+      const desk = { openChat: vi.fn(), openAgentSettings: vi.fn() };
+      let runtime: CanvasRuntimeHandle | null = null;
+      renderHost(vi.fn(), { ...desk, onRuntime: (next) => (runtime = next) });
+      // The status has loaded, so a too-large document's Notice can open.
+      await screen.findByTestId("sharing-declined-toast");
+
+      act(() => runtime!.openNoticeTarget(target));
+      if (opens && "surface" in opens) {
+        const surface = await screen.findByTestId(opens.surface);
+        if (opens.shows !== undefined) expect(surface.textContent).toContain(opens.shows);
+        if (opens.query !== undefined)
+          expect(within(surface).getByLabelText<HTMLInputElement>("Filter files").value).toBe(
+            opens.query,
+          );
+      }
+      if (opens && "desk" in opens)
+        await waitFor(() => expect(desk[opens.desk]).toHaveBeenCalledWith(opens.with));
+      if (says !== undefined) expect(await screen.findByText(says)).toBeTruthy();
+      else expect(screen.queryByText(/dohc cannot open/)).toBeNull();
+    },
+  );
 
   it("opens an automation Notice in its Collection's ⚡ panel, at the run or at its switch", async () => {
     fileModalFocus.length = 0;

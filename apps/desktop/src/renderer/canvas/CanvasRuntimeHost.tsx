@@ -627,7 +627,7 @@ export function CanvasRuntimeHost(props: {
         return Promise.resolve(null);
       }
       if (target.to === "collection") {
-        openHomeFile(collectionFile(target.path ?? ""));
+        openHomeFile(collectionFile(target.path));
         return Promise.resolve(null);
       }
       if (target.to === "automation" && target.collectionPath) {

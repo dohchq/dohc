@@ -251,6 +251,7 @@ function Owner(
         syncStatus={SYNCED}
         ready
         refreshWorkspaceRegistry={async () => []}
+        onOpenTarget={async () => null}
         {...rest}
         workspace={workspace}
       >
