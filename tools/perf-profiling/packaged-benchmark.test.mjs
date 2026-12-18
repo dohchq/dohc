@@ -237,7 +237,7 @@ const required = [
   "baseline",
 ];
 test("strict release CLI rejects typos, duplicates, missing provenance and ambiguous modes", () => {
-  assert.equal(parseOptions(required).scenario, "full");
+  assert.equal(parseOptions(required).scenario, "canvas-smoke");
   assert.equal(parseOptions(required).runCount, 3);
   assert.deepEqual(parseOptions(["--help"]), { help: true });
   for (const extra of [

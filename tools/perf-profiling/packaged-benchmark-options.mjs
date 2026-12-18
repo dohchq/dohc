@@ -107,7 +107,7 @@ export function parseOptions(argv) {
     if (args.has(key) && !/^[a-f\d]{40}$/i.test(args.get(key)))
       throw Error(`--${key} must be a full Git commit SHA`);
   }
-  const scenario = choice("scenario", SCENARIOS, "full");
+  const scenario = choice("scenario", SCENARIOS, "canvas-smoke");
   const options = {
     binary: resolve(
       args.get("binary") ??

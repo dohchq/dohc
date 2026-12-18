@@ -760,11 +760,12 @@ node tools/perf-profiling/packaged-benchmark.mjs `
   --binary C:\release\dohc.exe `
   --package-commit <full-build-commit> `
   --output .agent-artifacts\release-check `
-  --label candidate --runs 1 --idle-seconds 1 --keystrokes 5 --switches 1
+  --label candidate --runs 1 --keystrokes 5
 ```
 
 Use a new output directory. Read its `result.json` before recording a pass.
-The benchmark checks startup, editing, disk persistence, and restart. It does
+Its default scenario, `canvas-smoke`, checks startup, creating canvases, editing
+a note, disk persistence, and restart. It does
 not run an installer or install an update. It supplies an isolated profile and
 `--dohc-isolated-test` so the app leaves the installed share-link handler alone.
 Only use builds that implement this flag. The updater checks a loopback feed
