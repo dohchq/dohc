@@ -149,6 +149,7 @@ import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import { createFile } from "./workspaceFiles";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
 import { type ActiveAgentRun } from "../agents/activeAgentRun";
+import { isCanvasLayoutPath } from "../canvasFolder";
 import {
   historyMomentPathsAdmitted,
   historyPathAdmission,
@@ -6251,6 +6252,16 @@ export function createWorkspaceEngineCapture(
           path,
           "collection",
           "Part of a Collection. Collections keep their own History and are not changed here.",
+        );
+        continue;
+      }
+      // The window saves layouts without an author, so a run can be credited
+      // with one the person made. Undo here must never remove a canvas.
+      if (isCanvasLayoutPath(path)) {
+        pushSkipped(
+          path,
+          "protected",
+          "Canvas layout. Move or remove widgets on the canvas instead.",
         );
         continue;
       }
