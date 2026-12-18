@@ -9,7 +9,9 @@ export interface LiveTryAgain {
 
 /**
  * Resumes live editing for each of the owner's documents the server offers a
- * Resume for. A document its owner stopped stays stopped.
+ * Resume for and gives a reason, as a Notice does. A document its owner
+ * stopped stays stopped, and one released without a reason starts again when
+ * it is opened.
  */
 export async function resumeLiveEditing(workspaceId: string): Promise<LiveTryAgain> {
   const result: LiveTryAgain = { tried: 0, failed: [] };
@@ -22,7 +24,8 @@ export async function resumeLiveEditing(workspaceId: string): Promise<LiveTryAga
       ...(cursor ? { retiredAfter: cursor } : {}),
     });
     for (const document of page.documents) {
-      if (!document.canResume || document.stopped || document.stopping) continue;
+      if (!document.canResume || !document.reason || document.stopped || document.stopping)
+        continue;
       if (seen.has(document.path)) continue;
       seen.add(document.path);
       result.tried += 1;

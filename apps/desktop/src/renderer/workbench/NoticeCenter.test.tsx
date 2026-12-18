@@ -260,7 +260,7 @@ describe("live editing Notices", () => {
   it.each([
     ["unsent-edits-limit", "retry"],
     ["document-unavailable", "resume"],
-    ["workspace-changed", "resume"],
+    ["workspace-changed", "none"],
     ["session-host-refused", "resume"],
     ["session-host-diverged", null],
     ["note-format-old", null],

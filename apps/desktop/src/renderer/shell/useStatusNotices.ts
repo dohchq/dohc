@@ -77,11 +77,12 @@ function liveDeliveryCopy(
       Icon: RefreshCw,
     };
   }
+  // The server offers no Resume once the workspace changed under a document.
   if (reason === "workspace-changed") {
     return {
       title: "Live editing paused",
-      body: "This workspace changed while live editing was running. Your edits are saved on this computer. Try again to resume live editing.",
-      recovery: "resume",
+      body: "This workspace changed while live editing was running. Open the document again to start live editing.",
+      recovery: "none",
       Icon: RefreshCw,
     };
   }
@@ -163,7 +164,7 @@ function liveDeliveryCopy(
   if (reason === "live-start-failing") {
     return {
       title: "Live editing cannot start",
-      body: "The server cannot start live editing for a document in this workspace and keeps trying. Try again to try now.",
+      body: "The server cannot start live editing for a document in this workspace and keeps trying. Try again to start it now.",
       recovery: "resume",
       Icon: RefreshCw,
     };

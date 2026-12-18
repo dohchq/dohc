@@ -928,7 +928,8 @@ describe("CanvasRuntimeHost", () => {
         documents: ["Plans/a.md", "Plans/big.md"].map((path) => ({
           path,
           objectId: `object-${path}`,
-          status: "paused",
+          status: "unavailable",
+          reason: "session-host-refused",
           canResume: true,
         })),
         nextCursor: null,

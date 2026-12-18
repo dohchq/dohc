@@ -5,7 +5,8 @@ import { resumeLiveEditing, retryLiveShares } from "./liveTryAgain";
 const row = (path: string, extra: Record<string, unknown> = {}) => ({
   path,
   objectId: `object-${path}`,
-  status: "paused",
+  status: "unavailable",
+  reason: "session-host-refused",
   canResume: true,
   ...extra,
 });
@@ -14,7 +15,7 @@ afterEach(() => {
   delete window.dohcDesktop;
 });
 
-it("resumes each document that offers a Resume once, and leaves one its owner stopped", async () => {
+it("resumes each document a Notice is about once, and leaves one its owner stopped or released", async () => {
   const listOwnerLiveDocuments = vi
     .fn()
     .mockResolvedValueOnce({
@@ -23,6 +24,8 @@ it("resumes each document that offers a Resume once, and leaves one its owner st
         row("stopped.md", { stopped: true }),
         row("stopping.md", { stopping: true }),
         row("large.md", { canResume: false }),
+        // Ending an edit share releases a document with no reason; opening it starts it again.
+        row("released.md", { status: "retired", reason: undefined }),
       ],
       nextCursor: "stopped.md",
     })
