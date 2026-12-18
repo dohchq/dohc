@@ -37,9 +37,9 @@ import {
   validateInboxUrl,
 } from "@dohc/workspace-contracts/inbox";
 import {
-  DOCUMENT_SEARCH_MAX_LENGTH,
   documentRecordMatchesSearch,
   documentSearchText,
+  documentSearchTooLong,
   type DocumentViewRecord,
 } from "@dohc/workspace-contracts/document-views";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
@@ -399,10 +399,12 @@ export function runPhoneDocumentCollectionRead(
     limit > PHONE_DOC_COLLECTION_PAGE ||
     (body.afterPath !== undefined &&
       (typeof body.afterPath !== "string" || Buffer.byteLength(body.afterPath, "utf8") > 1_024)) ||
-    (body.search !== undefined &&
-      (typeof body.search !== "string" || body.search.length > DOCUMENT_SEARCH_MAX_LENGTH))
+    (body.search !== undefined && typeof body.search !== "string")
   )
     throw badRequest("Invalid Document Collection query.");
+  const searchTooLong =
+    typeof body.search === "string" ? documentSearchTooLong(body.search) : undefined;
+  if (searchTooLong) throw badRequest(searchTooLong);
   const search = typeof body.search === "string" ? documentSearchText(body.search) : "";
 
   const found = ctx.readTx(() => {

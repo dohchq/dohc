@@ -4,8 +4,11 @@ import type { FieldDefinition, ViewSort } from "./collection";
 import { parseCollectionSchema } from "./collectionValues";
 import {
   compareDocumentRecords,
+  clampDocumentSearch,
   compareDocumentValues,
+  DOCUMENT_SEARCH_MAX_LENGTH,
   documentRecordMatchesSearch,
+  documentSearchTooLong,
   documentSearchText,
   documentViewShape,
   type DocumentViewRecord,
@@ -144,5 +147,23 @@ describe("documentViewShape", () => {
         field("Note", "text"),
       ]),
     ).toEqual({ kind: "calendar", field: null });
+  });
+});
+
+describe("the search limit", () => {
+  // The engine counts characters as Unicode code points; an emoji is one character and two UTF-16 units.
+  const emoji = (count: number) => "😀".repeat(count);
+
+  it("counts characters as the engine does", () => {
+    expect(documentSearchTooLong(emoji(DOCUMENT_SEARCH_MAX_LENGTH))).toBeUndefined();
+    expect(documentSearchTooLong(emoji(DOCUMENT_SEARCH_MAX_LENGTH + 1))).toBe(
+      "Search is 201 characters; the limit is 200 characters.",
+    );
+  });
+
+  it("cuts a search to the limit without splitting a character", () => {
+    const cut = clampDocumentSearch(`a${emoji(DOCUMENT_SEARCH_MAX_LENGTH)}`);
+    expect(cut).toBe(`a${emoji(DOCUMENT_SEARCH_MAX_LENGTH - 1)}`);
+    expect(cut.isWellFormed()).toBe(true);
   });
 });

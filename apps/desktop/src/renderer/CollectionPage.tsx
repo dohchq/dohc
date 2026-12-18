@@ -13,7 +13,7 @@ import {
 } from "react";
 import { LayoutList, PanelsTopLeft, SlidersHorizontal, Undo2, Zap } from "lucide-react";
 import {
-  DOCUMENT_SEARCH_MAX_LENGTH,
+  clampDocumentSearch,
   documentSearchText,
   documentViewShape,
 } from "@dohc/workspace-contracts/document-views";
@@ -1858,7 +1858,7 @@ export function CollectionPage({
         label: "Search records",
         hint: "Search names and text, link and option fields. Capitalization does not matter.",
         value: search,
-        onChange: (text) => setSearch(text.slice(0, DOCUMENT_SEARCH_MAX_LENGTH)),
+        onChange: (text) => setSearch(clampDocumentSearch(text)),
         onSubmit: (text = search) =>
           void store.setQuery({ search: documentSearchText(text) ? text.trim() : undefined }),
       }}

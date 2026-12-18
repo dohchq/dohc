@@ -337,6 +337,15 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
         )
       ).status,
     ).toBe(400);
+    // The engine's limit counts characters; an emoji is one character and two UTF-16 units.
+    const searching = (search: string) =>
+      h(postOp("v", "documentCollectionRecords", "ana", { collectionPath: "Tasks", search }));
+    expect((await searching("😀".repeat(200))).status).toBe(200);
+    const tooLong = await searching("😀".repeat(201));
+    expect(tooLong.status).toBe(400);
+    expect(await tooLong.json()).toMatchObject({
+      error: "Search is 201 characters; the limit is 200 characters.",
+    });
     expect(
       (
         await h(

@@ -287,6 +287,21 @@ describe("collection IPC contracts", () => {
     expect(QueryCollectionRecordsPayload.safeParse(query(atCap)).success).toBe(true);
     expect(CollectionRecordSchema.safeParse(record(atCap)).success).toBe(true);
   });
+
+  it("counts a search's length in characters, as the engine does", () => {
+    const search = (text: string) =>
+      QueryCollectionRecordsPayload.safeParse({
+        workspaceId: "workspace-1",
+        collectionPath: "tasks",
+        search: text,
+      });
+    expect(search("😀".repeat(200)).success).toBe(true);
+    const refused = search("😀".repeat(201));
+    expect(refused.success).toBe(false);
+    expect(refused.error?.issues[0]?.message).toBe(
+      "Search is 201 characters; the limit is 200 characters.",
+    );
+  });
 });
 
 describe("settings IPC contract", () => {
