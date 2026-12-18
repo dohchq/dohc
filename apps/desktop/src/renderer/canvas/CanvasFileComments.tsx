@@ -42,23 +42,14 @@ export function useFileCommentThreads(props: {
   enabled: boolean;
 }) {
   const { workspaceId, path, enabled } = props;
-  const key = JSON.stringify([workspaceId, path]);
-  // Messages of each thread as last read, so a new read asks only for threads that changed.
-  const kept = useRef<{ key: string; comments: Map<string, Comment> }>({
-    key,
-    comments: new Map(),
-  });
   const read = useWorkspaceQuery<Read | null>(useWorkspaceSession(), {
-    key,
-    load: async (signal) => {
+    key: JSON.stringify([workspaceId, path, enabled]),
+    load: async () => {
       if (!enabled) return null;
       const listed = await bridge().listFileChats({ workspaceId, path });
       if ("status" in listed) return { kind: "updating" };
-      const before = kept.current.key === key ? kept.current.comments : new Map<string, Comment>();
       const comments = await Promise.all(
         listed.threads.map(async (thread) => {
-          const last = before.get(thread.id);
-          if (last && last.thread.updatedAtMs === thread.updatedAtMs) return { ...last, thread };
           const { messages } = await bridge().listChatMessages({
             workspaceId,
             threadId: thread.id,
@@ -66,8 +57,6 @@ export function useFileCommentThreads(props: {
           return { thread, messages };
         }),
       );
-      if (!signal.aborted)
-        kept.current = { key, comments: new Map(comments.map((each) => [each.thread.id, each])) };
       // A comment whose first message never posted has nothing to show.
       return {
         kind: "ready",
@@ -80,9 +69,11 @@ export function useFileCommentThreads(props: {
   useEffect(
     () =>
       bridge().onWorkspaceActivity((event) => {
-        if (event.workspaceId === undefined || event.workspaceId === workspaceId) void retry();
+        if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+        // A chat changed, the file did, or the batch was too broad to name its paths.
+        if (event.chatChanged || !event.paths || event.paths.includes(path)) void retry();
       }),
-    [retry, workspaceId],
+    [path, retry, workspaceId],
   );
   const updating = read.value?.kind === "updating";
   useEffect(() => {
@@ -106,11 +97,7 @@ export type FileCommentThreads = ReturnType<typeof useFileCommentThreads>;
 
 // The comment's own words: the engine took the quote from its first lines.
 function commentWords(thread: ChatThreadRecord, body: string): string {
-  if (!thread.quote) return body;
-  const lines = body.split("\n");
-  let at = 0;
-  while (at < lines.length && lines[at]!.startsWith(">")) at += 1;
-  return lines.slice(at).join("\n").trim();
+  return thread.quote ? body.replace(/^(?:>.*(?:\n|$))+/, "").trim() : body;
 }
 
 export function FileCommentsColumn(props: {
@@ -131,7 +118,7 @@ export function FileCommentsColumn(props: {
     threadId?: string;
   } | null>(null);
   const [posting, setPosting] = useState(false);
-  const cards = useRef(new Map<string, HTMLElement>());
+  const column = useRef<HTMLElement | null>(null);
   const [scrollTo, setScrollTo] = useState<string | null>(null);
 
   // The Page asks to open a highlighted comment or to start one on a selection.
@@ -150,7 +137,9 @@ export function FileCommentsColumn(props: {
   }, [onOpen, path, request, workspaceId]);
   // A Notice can open the window before its comments load, so scroll once the card is there.
   useEffect(() => {
-    const card = scrollTo ? cards.current.get(scrollTo) : undefined;
+    const card = [
+      ...(column.current?.querySelectorAll<HTMLElement>("[data-thread-id]") ?? []),
+    ].find((each) => each.dataset.threadId === scrollTo);
     if (!card) return;
     card.scrollIntoView({ block: "nearest" });
     setScrollTo(null);
@@ -199,6 +188,7 @@ export function FileCommentsColumn(props: {
   const canStart = threads.ready?.canStart === true;
   return (
     <aside
+      ref={column}
       aria-label="Comments"
       data-testid="file-comments"
       className="flex w-[300px] shrink-0 flex-col overflow-hidden border-l border-line bg-bg max-[760px]:absolute max-[760px]:inset-y-0 max-[760px]:right-0 max-[760px]:z-10 max-[760px]:shadow-lg"
@@ -229,8 +219,10 @@ export function FileCommentsColumn(props: {
       </header>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-3">
         {draft ? (
+          // Escape drops the draft, not the whole file window.
           <section
             data-testid="file-comment-draft"
+            data-edit-in-place
             className="rounded-lg border border-accent/50 bg-bg shadow-sm"
           >
             {draft.quote ? <Quote text={draft.quote} /> : null}
@@ -245,6 +237,15 @@ export function FileCommentsColumn(props: {
               onSend={() => void post()}
               onEscape={() => setDraft(null)}
             />
+            <div className="flex justify-end px-2 pb-2">
+              <button
+                type="button"
+                onClick={() => setDraft(null)}
+                className="inline-flex h-7 cursor-pointer items-center rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink"
+              >
+                Cancel
+              </button>
+            </div>
           </section>
         ) : null}
         {threads.ready === null ? (
@@ -286,10 +287,6 @@ export function FileCommentsColumn(props: {
             report={report}
             onOpenPath={props.onOpenPath}
             onRead={() => void threads.retry()}
-            cardRef={(node) => {
-              if (node) cards.current.set(comment.thread.id, node);
-              else cards.current.delete(comment.thread.id);
-            }}
             onSelect={() => {
               setSelected(comment.thread.id);
               if (comment.thread.quote) revealFileComment(workspaceId, path, comment.thread.quote);
@@ -322,7 +319,6 @@ function CommentCard(props: {
   onOpenPath: (path: string) => void;
   onRead: () => void;
   onSelect: () => void;
-  cardRef: (node: HTMLElement | null) => void;
 }) {
   const { thread, messages } = props.comment;
   const [reply, setReply] = useState("");
@@ -330,7 +326,9 @@ function CommentCard(props: {
   const first = messages[0]!;
   const words = commentWords(thread, first.body);
   // An agent names its comment; a person's comment goes by its first words.
-  const title = words.startsWith(thread.title) ? null : thread.title;
+  // The engine collapses that line's spaces and cuts it with "…".
+  const named = thread.title.replace(/…$/, "");
+  const title = words.replace(/\s+/g, " ").startsWith(named) ? null : thread.title;
   const send = async () => {
     const body = reply.trim();
     if (!body || sending) return;
@@ -347,7 +345,6 @@ function CommentCard(props: {
   };
   return (
     <section
-      ref={props.cardRef}
       data-testid="file-comment"
       data-thread-id={thread.id}
       aria-current={props.selected ? "true" : undefined}
@@ -412,16 +409,20 @@ function CommentCard(props: {
       </ol>
       {/* Only the comment being read takes a reply, as in a document's comments. */}
       {props.selected || reply !== "" ? (
-        <ChatComposer
-          testIdPrefix="file-comment-reply"
-          composerId={`file-comment-reply-${thread.id}`}
-          value={reply}
-          sending={sending}
-          placeholder="Reply…"
-          sendLabel="Reply"
-          onChange={setReply}
-          onSend={() => void send()}
-        />
+        // Escape clears a typed reply first; the next Escape closes the window.
+        <div {...(reply !== "" ? { "data-edit-in-place": true } : {})}>
+          <ChatComposer
+            testIdPrefix="file-comment-reply"
+            composerId={`file-comment-reply-${thread.id}`}
+            value={reply}
+            sending={sending}
+            placeholder="Reply…"
+            sendLabel="Reply"
+            onChange={setReply}
+            onSend={() => void send()}
+            onEscape={() => setReply("")}
+          />
+        </div>
       ) : null}
     </section>
   );

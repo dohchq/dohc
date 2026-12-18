@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findQuote, quotedCommentBody } from "./commentAnchors";
+import { findQuote, quotedCommentBody, withoutMarkdownMarks } from "./commentAnchors";
 import { doc, paragraph } from "./testDocs";
 
 describe("findQuote", () => {
@@ -19,6 +19,18 @@ describe("findQuote", () => {
     ])
       expect(findQuote(d, quote), quote).not.toBeNull();
     expect(findQuote(d, "## Friday 15")).toBeNull();
+  });
+
+  it("keeps a sentence's own numbers, signs and underscores", () => {
+    for (const words of [
+      "We moved in 2024. Then it rained.",
+      "Budget: 3 * 4 = 12",
+      "if a > b then",
+      "Leave at 5 - or 6",
+      "Use the _id field",
+    ])
+      expect(withoutMarkdownMarks(words)).toBe(words);
+    expect(withoutMarkdownMarks("- [ ] Book the _early_ train")).toBe("Book the early train");
   });
 });
 

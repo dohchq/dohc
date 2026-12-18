@@ -51,13 +51,14 @@ function rangeOf(index: TextIndex, start: number, end: number) {
 
 // An agent that read the Markdown file may quote it with its marks: a heading's
 // `##`, a list item's `-`, `**bold**`, a link's `[words](target)`. The Page
-// shows only the words.
+// shows only the words. A marker leads its line and emphasis comes in pairs, so
+// a sentence's own `2024.`, `3 * 4` or `_id` stays.
 export function withoutMarkdownMarks(quote: string): string {
   return normalizeQuote(
     quote
       .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/(^|\s)(?:#{1,6}|[-*+]|\d+[.)]|>|\[[ xX]\])(?=\s)/g, "$1")
-      .replace(/(\*\*|__|~~|`|\*|\b_|_\b)/g, ""),
+      .replace(/^\s*(?:(?:#{1,6}|[-*+]|\d+[.)]|>|\[[ xX]\])\s+)+/gm, "")
+      .replace(/(\*\*|__|~~|`|\*|_)(?=\S)(.+?)(?<=\S)\1(?!\w)/g, "$2"),
   );
 }
 

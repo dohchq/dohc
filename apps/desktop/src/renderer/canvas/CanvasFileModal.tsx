@@ -108,16 +108,15 @@ export function CanvasFileModal(props: {
   const commentable = !list && collectionFolder === null && !allows.mounted;
   const threads = useFileCommentThreads({ workspaceId, path, enabled: commentable });
   const commentCount = threads.ready?.comments.length ?? 0;
-  // Opens by itself when the file opens with comments, never later.
-  const [comments, setComments] = useState<{ path: string; open: boolean } | null>(null);
+  // Opens by itself when the file opens with comments, never later. The window
+  // remounts for each file.
+  const [commentsOpen, setCommentsOpen] = useState<boolean | null>(null);
   useEffect(() => {
-    if (threads.ready && comments?.path !== path)
-      setComments({ path, open: threads.ready.comments.length > 0 });
-  }, [comments?.path, path, threads.ready]);
-  const showComments = commentable && comments?.path === path && comments.open;
-  const setShowComments = useCallback((open: boolean) => setComments({ path, open }), [path]);
-  const openComments = useCallback(() => setShowComments(true), [setShowComments]);
-  const closeComments = useCallback(() => setShowComments(false), [setShowComments]);
+    if (threads.ready && commentsOpen === null) setCommentsOpen(threads.ready.comments.length > 0);
+  }, [commentsOpen, threads.ready]);
+  const showComments = commentable && commentsOpen === true;
+  const openComments = useCallback(() => setCommentsOpen(true), []);
+  const closeComments = useCallback(() => setCommentsOpen(false), []);
   const title =
     list && !showSchema
       ? (listTitle ?? (basenameOf(dirnameOf(path)) || "List"))
@@ -168,7 +167,7 @@ export function CanvasFileModal(props: {
               type="button"
               data-testid="file-comments-toggle"
               aria-pressed={showComments}
-              onClick={() => setShowComments(!showComments)}
+              onClick={() => setCommentsOpen(!showComments)}
               className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] transition-colors hover:bg-hover hover:text-ink ${showComments ? "bg-selected text-ink" : "text-muted"}`}
             >
               <MessageSquare size={13} aria-hidden />
