@@ -85,7 +85,8 @@ async function closeHistory(modal: Locator): Promise<void> {
 }
 
 async function shot(page: Page, name: string): Promise<void> {
-  if (shotDir) await page.screenshot({ path: join(shotDir, `${name}.png`) });
+  if (shotDir)
+    await page.screenshot({ path: join(shotDir, `${name}.png`), animations: "disabled" });
 }
 
 test("Undo run in a Room run's details undoes only the files nothing changed since, and its Notice puts them back", async () => {

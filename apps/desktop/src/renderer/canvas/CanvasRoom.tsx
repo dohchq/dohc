@@ -352,6 +352,14 @@ function Room({
     (id: string) => roomDraft(scope + ":reply:" + id, report),
     [scope, report],
   );
+  const { undoAgentRun } = ctx;
+  const undoRun = useMemo(
+    () =>
+      undoAgentRun &&
+      ((run: ChatRunRecord, message: ChatMessageRecord) =>
+        undoAgentRun({ agentRunId: run.runId, agentName: message.authorDisplayName })),
+    [undoAgentRun],
+  );
   const [poll, setPoll] = useState(() => readPoll(scope + ":poll"));
   const [choice, setChoice] = useState(() => read(scope + ":agent"));
   const choose = useCallback(
@@ -472,15 +480,7 @@ function Room({
           onError={report}
           onNotice={ctx.notice}
           onOpenAgentSettings={ctx.openSettings}
-          {...(ctx.undoAgentRun
-            ? {
-                onUndoRun: (run: ChatRunRecord, message: ChatMessageRecord) =>
-                  ctx.undoAgentRun?.({
-                    agentRunId: run.runId,
-                    agentName: message.authorDisplayName,
-                  }),
-              }
-            : {})}
+          {...(undoRun ? { onUndoRun: undoRun } : {})}
           focusMessageId={focusMessageId}
           focusThreadId={focusThreadId}
           onFocusLanded={onFocusLanded}
