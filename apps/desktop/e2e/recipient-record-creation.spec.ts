@@ -305,6 +305,11 @@ async function withSharedCollection(
       .getByTestId("open-share-code")
       .fill(`dohc-share:${shareId}:${proxy.origin}`);
     await recipient.page.getByTestId("open-share-choose-folder").click();
+    // Start opens into the folder the dialog shows, which is dohc's default until the pick lands (#5679).
+    await expect(recipient.page.getByTestId("open-share-choose-folder")).toHaveAttribute(
+      "title",
+      recipientTemp.rootPath,
+    );
     await recipient.page.getByTestId("open-share-start").click();
     await expect(recipient.page.getByTestId("shared-view-banner")).toBeVisible({
       timeout: 120_000,
