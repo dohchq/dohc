@@ -1,4 +1,6 @@
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
+import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { datasetPathOf } from "../workspaces/datasetAddress";
 import { workReferenceView } from "../workspaces/workReferenceViews";
 import type { LinksWorkInput, LinksWorkResult } from "@dohc/workspace-contracts/links";
@@ -28,7 +30,7 @@ export function createDescribeWorkReferencesHandler<
 }) {
   return async (
     { workspaceId, references }: LinksWorkInput & { workspaceId: string },
-    { operation, agent = false }: { operation: Operation; agent?: boolean },
+    { operation, agent = false }: { operation: Operation; agent?: boolean | "placement" },
   ): Promise<LinksWorkResult> => {
     const views = await deps.withEngineAdapter(operation.workspace, async (adapter) => {
       const activeVersionId = (await adapter.getActiveVersion({ workspaceId }))?.id ?? null;
@@ -60,14 +62,22 @@ export function createDescribeWorkReferencesHandler<
           : null;
         const view = workReferenceView(reference, resolution, datasetPath, activeVersionId);
         if (!agent) return view;
-        // A message can include a private conversation link. This lookup only
-        // gives agents addresses for apps and Data Collections the owner holds.
+        // Only placement can use a page address. Agent link lookups must
+        // never reveal file paths or private conversations from a message.
+        const pagePath =
+          agent === "placement" &&
+          view.kind === "file" &&
+          view.open?.to === "file" &&
+          fileKindForPath(view.open.path).displayKind === "markdown" &&
+          classifyEngineFilePathForRead(view.open.path, process.platform).kind === "tracked"
+            ? view.open.path
+            : null;
         const path =
           view.open?.to === "data"
             ? view.open.datasetPath
             : view.open?.to === "app"
               ? view.open.path
-              : null;
+              : pagePath;
         return path &&
           !isSharedWithMePath(path) &&
           validateUserReadPath(path, { platform: process.platform }).ok

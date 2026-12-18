@@ -569,9 +569,12 @@ const LISTED_CAPABILITIES = {
   ),
   "canvas.list": capability("List non-deleted canvases in the owning home."),
   "canvas.read": capability("Read a canvas in the owning home."),
-  "canvas.widget.place": capability("Place an app or list on a canvas in the owning home.", {
-    mcp: { owner: ["dohc_place_widget"] },
-  }),
+  "canvas.widget.place": capability(
+    "Place a Markdown page, app or list on a canvas in the owning home.",
+    {
+      mcp: { owner: ["dohc_place_widget"] },
+    },
+  ),
   "browser.open": capability("Open a web page on the current private Room's canvas.", {
     mcp: { owner: ["dohc_browser_open"] },
   }),

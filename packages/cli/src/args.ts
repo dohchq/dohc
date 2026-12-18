@@ -2897,7 +2897,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       place: {
         verb: "canvasPlace",
         capabilityId: "canvas.widget.place",
-        summary: "Place an app or list without granting access.",
+        summary: "Place a Markdown page, app or list without granting access.",
         operands: "<reference>",
         flags: [
           {
@@ -2907,7 +2907,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           },
         ],
         notes: [
-          "Use the 43 characters inside the work link from dohc chat link --path <folder>. For a list, supply --table there if needed. Repeating a placement returns the existing widget.",
+          "Run dohc chat link --path <path> on the Markdown file or the app or list folder. For a list, supply --table there if needed. Use the 43 characters inside the work link. Repeating a placement returns the existing widget.",
         ],
         parse: (input) => {
           const [reference, ...extra] = input.operands;
