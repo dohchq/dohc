@@ -512,6 +512,14 @@ describe("sharing a canvas", () => {
     expect(changed.status, await changed.clone().text()).toBe(409);
     expect(shareCount(f.storage)).toBe(0);
     expect(dataGrantCount(f.storage)).toBe(0);
+    // An operation the newer rules dropped is that same conflict, not a bad request.
+    const dropped = await share(f.h, {
+      lists: [list([id(98)], { revisionSha256: "0".repeat(64) })],
+    });
+    expect(dropped.status, await dropped.clone().text()).toBe(409);
+    expect((await json(dropped)).error).toBe(
+      "The Collection's rules changed after you chose this access. Choose it again.",
+    );
     // Share rows that can't land take the list grant written before them back out.
     await shared(f.h, {});
     const taken = testHandler(f.storage, { datasetHost: f.host, newShareId: () => "share-0" });
@@ -600,6 +608,44 @@ describe("sharing a canvas", () => {
       operations: ["read"],
     });
     expect(await reach(f, invited)).toEqual({ canvas: null, room: null, operations: null });
+    // The ended invite's list grant goes with it.
+    expect(
+      f.storage.db
+        .prepare("SELECT principal_key FROM dohc_dataset_data_grants")
+        .all()
+        .map((row) => String(row.principal_key)),
+    ).toEqual([datasetPrincipalKey(WS, direct.grantId, BEN)]);
+  });
+
+  it("won't Undo an invite into a second share once its email has an account", async () => {
+    let signedUp = false;
+    const f = await setup({ resolveUserIdByEmail: () => (signedUp ? BEN : null) });
+    const invited = await shared(f.h, {});
+    const ended = await post(f.h, OWNER, `/sync/shares/${invited.shareId}/revoke`);
+    const { undoId } = (await json(ended)).undo as { undoId: string };
+    signedUp = true;
+    const direct = await shared(f.h, { access: "view" });
+    const undone = await post(f.h, OWNER, `/sync/shares/${invited.shareId}/undo`, { undoId });
+    expect(undone.status, await undone.clone().text()).toBe(409);
+    expect((await json(undone)).error).toBe(
+      "This canvas is already shared with this person. Change its level instead.",
+    );
+    expect(await reach(f, invited)).toEqual({ canvas: null, room: null, operations: null });
+    expect(await reach(f, direct)).toEqual({
+      canvas: "view",
+      room: "read-only",
+      operations: ["read"],
+    });
+  });
+
+  it("won't Undo an account's share while an invite to its email waits", async () => {
+    const f = await setup({ resolveUserIdByEmail: () => null });
+    const direct = await shared(f.h, { recipientEmail: undefined, recipientUserId: BEN });
+    const ended = await post(f.h, OWNER, `/sync/shares/${direct.shareId}/revoke`);
+    const { undoId } = (await json(ended)).undo as { undoId: string };
+    await shared(f.h, { access: "view" });
+    const undone = await post(f.h, OWNER, `/sync/shares/${direct.shareId}/undo`, { undoId });
+    expect(undone.status, await undone.clone().text()).toBe(409);
   });
 
   it("won't Undo into a second live share of the canvas", async () => {
@@ -628,8 +674,18 @@ describe("sharing a canvas", () => {
     const { undoId } = (await json(ended)).undo as { undoId: string };
     const dismiss = (shareId: string) =>
       post(f.h, BEN, `/sync/shares/${shareId}/leave`, { ended: true });
+    // Ben's list shows the ended canvas share once, without a row of its own for the Room.
+    const removed = async () =>
+      Promise.all(
+        ["/sync/shares", "/sync/shares?received=true"].map(async (path) => {
+          const rows = (await json(await f.h(request(BEN, path)))).removed as { shareId: string }[];
+          return rows.map((row) => row.shareId);
+        }),
+      );
+    expect(await removed()).toEqual([[ids.shareId], [ids.shareId]]);
     expect((await dismiss(ids.roomShareId)).status).toBe(404);
     expect((await dismiss(ids.shareId)).status).toBe(200);
+    expect(await removed()).toEqual([[], []]);
     expect((await post(f.h, OWNER, `/sync/shares/${ids.shareId}/undo`, { undoId })).status).toBe(
       200,
     );

@@ -3039,7 +3039,16 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         owner(auth, input.workspaceId);
         const entries = input.lists.map(({ datasetId, grant }) => {
           const scope = { workspaceId: input.workspaceId, datasetId };
-          const { operations } = host.approvedRevision(auth, scope).definition;
+          const approved = host.approvedRevision(auth, scope);
+          if (
+            grant.revision !== approved.revision ||
+            grant.revisionSha256 !== approved.revisionSha256
+          )
+            throw relayError(
+              "conflict",
+              "The Collection's rules changed after you chose this access. Choose it again.",
+            );
+          const { operations } = approved.definition;
           const chosen = grant.operationIds.map((id) =>
             operations.find((operation) => operation.operationId === id),
           );

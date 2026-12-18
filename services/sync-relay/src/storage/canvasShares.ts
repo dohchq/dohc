@@ -148,13 +148,21 @@ export function endCanvasRoom(storage: StorageContext, shareId: string, nowMs: n
  * Nobody ends or leaves the Room alone, so it ended with that canvas grant.
  * Undo never makes a second live canvas share of one canvas for one person.
  */
-export function restoreCanvasRoom(storage: StorageContext, shareId: string): void {
+export function restoreCanvasRoom(
+  storage: StorageContext,
+  shareId: string,
+  lookedUp?: { userId: string | null; email: string | null },
+): void {
   const link = canvasShareOf(storage, shareId);
   const canvas = link?.part === "canvas" ? activeGrant(storage, shareId) : undefined;
   if (!link || !canvas) return;
   refuseSecondCanvasShare(storage, shareId, {
-    userId: canvas.principal_user_id === null ? null : String(canvas.principal_user_id),
-    email: canvas.principal_email === null ? null : String(canvas.principal_email),
+    userId:
+      canvas.principal_user_id === null
+        ? (lookedUp?.userId ?? null)
+        : String(canvas.principal_user_id),
+    email:
+      canvas.principal_email === null ? (lookedUp?.email ?? null) : String(canvas.principal_email),
   });
   storage.db
     .prepare(
@@ -163,6 +171,24 @@ export function restoreCanvasRoom(storage: StorageContext, shareId: string): voi
          WHERE share_id = ? AND status = 'revoked'`,
     )
     .run(roomAccessFor(String(canvas.access) as ShareAccess), link.roomShareId);
+}
+
+/** The person a canvas share is for, by account or by a pending invite's email. */
+export function canvasShareRecipient(
+  storage: StorageContext,
+  shareId: string,
+): { userId: string | null; email: string | null } | null {
+  if (canvasShareOf(storage, shareId)?.part !== "canvas") return null;
+  const row = storage.db
+    .prepare(
+      "SELECT principal_user_id, principal_email FROM sync_relay_share_grants WHERE share_id = ? LIMIT 1",
+    )
+    .get(shareId);
+  if (!row) return null;
+  return {
+    userId: row.principal_user_id === null ? null : String(row.principal_user_id),
+    email: row.principal_email === null ? null : String(row.principal_email),
+  };
 }
 
 /** Whether a list grant's key belongs to a canvas share. Only the owner changes those. */
@@ -215,6 +241,11 @@ export function claimCanvasDataGrants(
         "UPDATE dohc_dataset_data_grants SET principal_key = ? WHERE workspace_id = ? AND principal_key = ?",
       )
     : null;
+  const drop = hosted
+    ? storage.db.prepare(
+        "DELETE FROM dohc_dataset_data_grants WHERE workspace_id = ? AND principal_key = ?",
+      )
+    : null;
   for (const row of grants) {
     const shareId = String(row.share_id),
       workspaceId = String(row.workspace_id),
@@ -222,6 +253,7 @@ export function claimCanvasDataGrants(
     if (sharedElsewhere(storage, shareId, { userId, email: null })) {
       revokeShareInTransaction(storage, shareId, nowMs);
       revokeShareInTransaction(storage, String(row.chat_share_id), nowMs);
+      drop?.run(workspaceId, pendingCanvasDataKey(workspaceId, grantId));
       continue;
     }
     move?.run(

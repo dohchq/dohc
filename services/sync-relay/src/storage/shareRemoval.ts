@@ -171,6 +171,8 @@ export function undoShareRemoval(
     actorUserId: string;
     undoId: string;
     nowMs: number;
+    /** A canvas share's recipient, with the account or email the route looked up. */
+    recipient?: { userId: string | null; email: string | null };
   },
 ): void {
   purgeExpiredShareRemovals(storage, input.nowMs);
@@ -278,7 +280,7 @@ export function undoShareRemoval(
         .prepare(`UPDATE sync_relay_share_grants
       SET status = 'active', revoked_at_ms = NULL, generation = generation + 1 WHERE grant_id = ?`)
         .run(grant.grantId);
-    restoreCanvasRoom(storage, input.shareId);
+    restoreCanvasRoom(storage, input.shareId, input.recipient);
     const share = storage.getShare(input.shareId);
     if (share !== null) {
       const hasActiveNonOwnerGrant = grants.some((expected) => {
@@ -441,8 +443,11 @@ export function listRemovedSharesInRecipientList(
         .all(userId) as { share_id: string; left_at_ms: number }[]
     ).map((row) => [row.share_id, row.left_at_ms]),
   );
+  // A canvas share's Room shows and comes off the list only as part of its canvas share.
   return listRemovedSharesForRecipient(storage, userId, shareId).filter(
-    (row) => (leftAt.get(row.shareId) ?? -1) < row.removedAtMs,
+    (row) =>
+      (leftAt.get(row.shareId) ?? -1) < row.removedAtMs &&
+      canvasShareOf(storage, row.shareId)?.part !== "room",
   );
 }
 

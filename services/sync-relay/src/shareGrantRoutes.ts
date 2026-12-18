@@ -130,6 +130,7 @@ export function createShareGrantRoutes(
     | "removeShareAccess"
     | "serviceHostEnrollmentsCoveredByShare"
     | "undoShareRemoval"
+    | "canvasShareRecipient"
     | "leaveShare"
     | "listActiveShareGrantsForRecipient"
     | "readLinkCreation"
@@ -292,11 +293,31 @@ export function createShareGrantRoutes(
       const input = await readJsonObject(request);
       if (Object.keys(input).some((key) => key !== "undoId"))
         throw badRequest("request body contains an unknown field");
+      const undoId = parseString(input.undoId, "undoId", 100);
+      // Undo checks the person's account and email against the canvas's other shares.
+      const recipient =
+        storage.getShare(route.shareId)?.granterUserId === actor.userId
+          ? storage.canvasShareRecipient(route.shareId)
+          : null;
+      const lookedUp = recipient && {
+        userId:
+          recipient.userId ??
+          (recipient.email && resolveUserIdByEmail
+            ? await resolveUserIdByEmail(recipient.email)
+            : null),
+        email:
+          recipient.email ??
+          ((recipient.userId && lookupUserEmail ? await lookupUserEmail(recipient.userId) : null)
+            ?.trim()
+            .toLowerCase() ||
+            null),
+      };
       storage.undoShareRemoval({
         shareId: route.shareId,
         actorUserId: actor.userId,
-        undoId: parseString(input.undoId, "undoId", 100),
+        undoId,
         nowMs: nowMs(),
+        ...(lookedUp ? { recipient: lookedUp } : {}),
       });
       discussionActivity.wake(route.shareId);
       discussionActivity.wakeLog(storage.getShare(route.shareId)!.workspaceId);
