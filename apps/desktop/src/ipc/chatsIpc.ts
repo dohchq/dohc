@@ -766,8 +766,117 @@ export function registerChatsIpcHandlers<
     };
   }
 
+  // Per capture session: closing and reopening a workspace gives it a new
+  // capture, which starts all of these empty.
+  const generalChannelEnsured = new WeakMap<
+    WorkspaceEngineCapture,
+    { generation: number; ensuring: Promise<void> | null }
+  >();
+  const channelWireIdCaches = new WeakMap<
+    WorkspaceEngineCapture,
+    { generation: number; wireIds: Map<string, string> }
+  >();
+  // Counts each chat write or pull in a workspace's current capture session.
+  // The engine can map another wire id onto an existing channel (a pull, an
+  // agent chat's backfill), so any of them retires the cached ids and lets
+  // General's backfill run again.
+  type ChatWriteWatch = {
+    capture: WeakRef<WorkspaceEngineCapture>;
+    generation: number;
+    stop: () => void;
+  };
+  const chatWriteWatches = new Map<string, ChatWriteWatch>();
+  // A capture that closes without a successor, as when its workspace leaves
+  // this computer, takes its subscription with it once it is collected.
+  const dropChatWriteWatch = new FinalizationRegistry<{
+    workspaceId: string;
+    watch: ChatWriteWatch;
+  }>(({ workspaceId, watch }) => {
+    watch.stop();
+    if (chatWriteWatches.get(workspaceId) === watch) chatWriteWatches.delete(workspaceId);
+  });
+  function chatWriteGeneration(workspaceId: string, capture: WorkspaceEngineCapture): number {
+    const known = chatWriteWatches.get(workspaceId);
+    if (known?.capture.deref() === capture) return known.generation;
+    // A reopened workspace's new capture replaces the old one's subscription.
+    if (known) {
+      known.stop();
+      dropChatWriteWatch.unregister(known);
+    }
+    const watch: ChatWriteWatch = { capture: new WeakRef(capture), generation: 0, stop: () => {} };
+    watch.stop = subscribeChatWrites(workspaceId, () => {
+      watch.generation += 1;
+    });
+    chatWriteWatches.set(workspaceId, watch);
+    dropChatWriteWatch.register(capture, { workspaceId, watch }, watch);
+    return 0;
+  }
+
+  // First chat use auto-creates General, and its backfill converges an
+  // imported General on the well-known wire id. Both are writes, so they run
+  // once per capture session and again only after a chat write or pull, and
+  // listings at the same time share one run. A failed run is forgotten, so
+  // the next listing tries again.
+  async function ensureGeneralChannel(
+    scope: Extract<ChatScope, { kind: "workspace" }>,
+  ): Promise<void> {
+    const { workspace, store, capture } = scope;
+    const generation = chatWriteGeneration(workspace.workspaceId, capture);
+    const known = generalChannelEnsured.get(capture);
+    if (known?.generation === generation) {
+      await known.ensuring;
+      return;
+    }
+    const entry: { generation: number; ensuring: Promise<void> | null } = {
+      generation,
+      ensuring: null,
+    };
+    entry.ensuring = store.ensureGeneralChannel({ workspaceId: workspace.workspaceId }).then(
+      () => {
+        entry.ensuring = null;
+      },
+      (error: unknown) => {
+        if (generalChannelEnsured.get(capture) === entry) generalChannelEnsured.delete(capture);
+        throw error;
+      },
+    );
+    generalChannelEnsured.set(capture, entry);
+    await entry.ensuring;
+  }
+
+  // One engine read per channel the first time, then none until a chat write
+  // or pull. Only found ids are kept: an unshared channel can gain one later.
+  async function channelWireIdsFor(
+    scope: ChatScope,
+    channelIds: readonly string[],
+  ): Promise<Map<string, string | null>> {
+    const { workspace, store } = scope;
+    const read = (channelId: string) =>
+      store.getChannelWireId({ workspaceId: workspace.workspaceId, channelId }).catch(() => null);
+    if (scope.kind !== "workspace") {
+      return new Map(
+        await Promise.all(channelIds.map(async (id) => [id, await read(id)] as const)),
+      );
+    }
+    const generation = chatWriteGeneration(workspace.workspaceId, scope.capture);
+    let cache = channelWireIdCaches.get(scope.capture);
+    if (cache?.generation !== generation) {
+      cache = { generation, wireIds: new Map() };
+      channelWireIdCaches.set(scope.capture, cache);
+    }
+    // A write or pull during the reads files these answers under the
+    // generation it retired, so the next listing reads again.
+    const known = cache.wireIds;
+    const entries = await Promise.all(
+      channelIds.map(async (id) => [id, known.get(id) ?? (await read(id))] as const),
+    );
+    for (const [id, wireId] of entries) if (wireId !== null) known.set(id, wireId);
+    return new Map(entries);
+  }
+
   const listChatChannels: ChatHandler<"listChatChannels"> = async (input, { operation }) => {
-    const { workspace, store, kind } = await requireChatScope(operation.workspace.workspaceId);
+    const scope = await requireChatScope(operation.workspace.workspaceId);
+    const { workspace, store, kind } = scope;
     operation.assertCurrent();
     // Refresh joined shared channels before reading, so opening
     // Chats shows other members' latest messages. Offline, local rows
@@ -776,33 +885,18 @@ export function registerChatsIpcHandlers<
       ? 0
       : await syncRendererWorkspaceSharedChannels(operation);
     operation.assertCurrent();
-    // First chat use auto-creates General.
-    if (kind === "workspace")
-      await store.ensureGeneralChannel({
-        workspaceId: workspace.workspaceId,
-      });
+    if (scope.kind === "workspace") await ensureGeneralChannel(scope);
     operation.assertCurrent();
     const channels = await store.listChannels({
       workspaceId: workspace.workspaceId,
     });
     operation.assertCurrent();
     // Wire identities let the renderer match channels against share grants.
-    const wireIdEntries = await Promise.all(
-      channels.map(
-        async (channel) =>
-          [
-            channel.id,
-            await store
-              .getChannelWireId({
-                workspaceId: workspace.workspaceId,
-                channelId: channel.id,
-              })
-              .catch(() => null),
-          ] as const,
-      ),
+    const wireIds = await channelWireIdsFor(
+      scope,
+      channels.map((channel) => channel.id),
     );
     operation.assertCurrent();
-    const wireIds = new Map(wireIdEntries);
     // The "Files" grouping: file-linked Chats with their current path (the
     // stable object id resolved through the active version), falling back
     // to the captured hint when the engine no longer owns the file.

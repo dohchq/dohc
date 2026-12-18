@@ -80,7 +80,7 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import type { PageEditor } from "../MarkdownView";
-import { basenameOf } from "../path";
+import { basenameOf, isHtmlPath } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
@@ -302,7 +302,7 @@ function Home(props: Props) {
       const blocked = await settlePreviousWorkspace(workspaceId, () => signal.aborted);
       signal.throwIfAborted();
       if (blocked) return blocked;
-      const loaded = await loadHome(workspaceId);
+      const loaded = await loadHome(workspaceId, signal);
       return { ...loaded, generation: ++loadSeq.current };
     },
   });
@@ -472,6 +472,48 @@ function sameStringList(a: readonly string[], b: readonly string[]) {
   return true;
 }
 
+// The current canvas and the one shown before it keep their file and ink
+// widgets mounted, so going back and forth between two heavy canvases doesn't
+// rebuild every editor, document preview and ink scene. Any other hidden
+// canvas keeps only its running apps.
+export const MAX_WARM_WIDGET_CANVASES = 2;
+
+// The current canvas first, then the others still `open`, newest first.
+// Returns `previous` itself when nothing changed.
+export function nextWarmCanvases(
+  previous: readonly string[],
+  current: string | undefined,
+  open: (canvas: string) => boolean,
+): readonly string[] {
+  const next = [
+    ...(current === undefined ? [] : [current]),
+    ...previous.filter((canvas) => canvas !== current && open(canvas)),
+  ].slice(0, MAX_WARM_WIDGET_CANVASES);
+  return sameStringList(previous, next) ? previous : next;
+}
+
+// The warm canvases for this render. A settled, deleted or removed canvas
+// leaves at once, and a switch to another home starts over, so their widgets
+// unmount and free their memory in the same render.
+export function useWarmCanvases(
+  workspaceId: string,
+  current: string | undefined,
+  open: (canvas: string) => boolean,
+): readonly string[] {
+  const [warm, setWarm] = useState<{ workspaceId: string; canvases: readonly string[] }>(() => ({
+    workspaceId,
+    canvases: [],
+  }));
+  const canvases = nextWarmCanvases(
+    warm.workspaceId === workspaceId ? warm.canvases : EMPTY_FOLDERS,
+    current,
+    open,
+  );
+  if (warm.workspaceId !== workspaceId || warm.canvases !== canvases)
+    setWarm({ workspaceId, canvases });
+  return canvases;
+}
+
 function bump(set: Dispatch<SetStateAction<Record<string, number>>>, paths: readonly string[]) {
   if (paths.length)
     set((before) => {
@@ -479,6 +521,34 @@ function bump(set: Dispatch<SetStateAction<Record<string, number>>>, paths: read
       for (const p of paths) after[p] = (before[p] ?? 0) + 1;
       return after;
     });
+}
+
+// The All canvases filter keeps its text here, so typing in it re-renders only
+// the list and never the desk, its stage or its drawing.
+export function CanvasListFilter<T extends { title: string }>({
+  group,
+  children,
+}: {
+  group: readonly T[];
+  children: (tab: T) => ReactNode;
+}) {
+  const [filter, setFilter] = useState("");
+  const needle = foldCase(filter.trim());
+  const filtered = group.filter((tab) => foldCase(tab.title).includes(needle));
+  return (
+    <>
+      {(group.length > 6 || filter) && (
+        <input
+          type="search"
+          aria-label="Filter canvases"
+          placeholder="Find a canvas"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+      )}
+      <section>{filtered.map(children)}</section>
+    </>
+  );
 }
 
 function Desk({
@@ -533,14 +603,17 @@ function Desk({
     () => new Set(deleted.map((r) => canvasFolder(r.layout.id))),
     [deleted],
   );
+  const settledSet = new Set(prefs.settled);
+  const pinnedSet = new Set(prefs.pinned);
   const current =
-    records.find((r) => r.layout.id === prefs.current && !prefs.settled.includes(r.layout.id)) ??
-    records.find((r) => !prefs.settled.includes(r.layout.id));
+    records.find((r) => r.layout.id === prefs.current && !settledSet.has(r.layout.id)) ??
+    records.find((r) => !settledSet.has(r.layout.id));
   const id = current?.layout.id;
   const [drawing, setDrawing] = useState<string>();
   const drawHere =
     workspace.mode === "local-first" && !workspace.shareView && !runtime.workspaceStopped;
-  const canAsk = drawHere && !workspace.sync && current?.channel.fileLinks?.kind !== "shared";
+  const canAskFor = (record: CanvasRecord | undefined) =>
+    drawHere && !workspace.sync && record?.channel.fileLinks?.kind !== "shared";
   useLayoutEffect(() => {
     setDrawing(undefined);
   }, [id]);
@@ -557,10 +630,11 @@ function Desk({
   const [list, setList] = useState(false);
   const [menu, setMenu] = useState(false);
   const [archive, setArchive] = useState<"Settled" | "Deleted" | null>(null);
+  // Counts list openings, so choosing the group already open clears its filter.
+  const [listOpenKey, setListOpenKey] = useState(0);
   const targeted = sheet && typeof sheet === "object" ? sheet : null;
   const targetLayout = targeted && records.find((r) => r.layout.id === targeted.canvas)?.layout;
   if (targeted && !targetLayout) setSheet(null);
-  const [filter, setFilter] = useState("");
   const [recordsFor, setRecordsFor] = useState<string>();
   const [publishRoot, setPublishRoot] = useState<string>();
   // Form delivery polls in a leaf; the desk hears only when its problem flag flips.
@@ -603,6 +677,9 @@ function Desk({
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
+  // Activity without paths, such as an oversized burst or a resync, may have
+  // changed any file, so every file widget rereads.
+  const [broadFileRevision, setBroadFileRevision] = useState(0);
   // The Library preview of a file also rereads once the file is gone.
   const [goneFiles, setGoneFiles] = useState<Record<string, number>>({});
   const recovery = recoveries.find((r) => r.draft.id === id);
@@ -642,8 +719,13 @@ function Desk({
     readRevision.current = revision;
     void status.retry();
   }, [revision, status.retry]);
-  const runFor = (r: CanvasRecord) =>
-    status.value?.chats.find((chat) => chat.channelId === r.channel.id)?.activeRun;
+  const runs = useMemo(() => {
+    const byChannel = new Map<string, boolean | undefined>();
+    for (const chat of status.value?.chats ?? [])
+      if (!byChannel.has(chat.channelId)) byChannel.set(chat.channelId, chat.activeRun);
+    return byChannel;
+  }, [status.value]);
+  const runFor = (r: CanvasRecord) => runs.get(r.channel.id);
   const previous = useRef<string | null>(null);
   useLayoutEffect(() => {
     latestSettings.current = settings;
@@ -690,8 +772,16 @@ function Desk({
   }, [records, id]);
   const cameraFor = (canvas: string): Camera => cameras.current[canvas] ?? blankCamera;
   const camera = id ? cameraFor(id) : blankCamera;
+  const warmCanvases = useWarmCanvases(
+    workspaceId,
+    id,
+    (canvas) => !settledSet.has(canvas) && records.some((r) => r.layout.id === canvas),
+  );
   const visited = records.filter(
-    (r) => r.layout.id === id || running.some((v) => v.canvas === r.layout.id),
+    (r) =>
+      r.layout.id === id ||
+      warmCanvases.includes(r.layout.id) ||
+      running.some((v) => v.canvas === r.layout.id),
   );
   const references = Array.from(
     new Set(workReferences(visited.flatMap((r) => r.layout.cards))),
@@ -707,7 +797,13 @@ function Desk({
     // answer replaces the entire cache, including unavailable references.
     if (lookup.value) sources.current = new Map(lookup.value);
   }, [lookup.value]);
-  const unresolved = !!lookup.value && lookup.value.size < references.length;
+  // Only the canvas on screen keeps asking: a missing widget on a hidden warm
+  // canvas shouldn't poll while someone works on another one.
+  const resolved = lookup.value;
+  const unresolved =
+    !!resolved &&
+    !!current &&
+    workReferences(current.layout.cards).some((reference) => !resolved.has(reference));
   useEffect(() => {
     if (!unresolved) return;
     const timer = setTimeout(() => void lookup.retry(), 1000);
@@ -901,6 +997,7 @@ function Desk({
       if (e.workspaceId && e.workspaceId !== workspaceId) return;
       if (e.chatChanged || !e.paths) setRevision((r) => r + 1);
       if (!activityAffectsFiles(e)) return;
+      if (!e.paths) setBroadFileRevision((r) => r + 1);
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
       // A sync notice in the same batch as a save leaves the save's paths in namedPaths.
@@ -969,7 +1066,6 @@ function Desk({
     setMenu(false);
     setList(false);
     setArchive(null);
-    setFilter("");
     setFile("");
     setEarlierTarget(null);
     setRelink(null);
@@ -1223,14 +1319,14 @@ function Desk({
   function openGroup(name: typeof archive) {
     setArchive(name);
     setList(true);
-    setFilter("");
+    setListOpenKey((n) => n + 1);
   }
   function pin(canvas: string) {
     setPrefs((p) => ({ ...p, pinned: toggle(p.pinned, canvas) }));
   }
   function canvasActions(record: CanvasRecord): MenuEntry[] {
     const canvas = record.layout.id;
-    const pinned = prefs.pinned.includes(canvas);
+    const pinned = pinnedSet.has(canvas);
     return [
       {
         id: "pin",
@@ -1277,7 +1373,7 @@ function Desk({
       },
     ];
   }
-  const settledCount = records.filter((r) => prefs.settled.includes(r.layout.id)).length;
+  const settledCount = records.filter((r) => settledSet.has(r.layout.id)).length;
   const positions = new Map(prefs.order?.map((canvas, i) => [canvas, i]));
   // A tab's swatch, its paper and the style picker all read the same answer.
   const styleFor = (canvas: string) => prefs.styles?.[canvas] ?? "Paper";
@@ -1289,10 +1385,10 @@ function Desk({
       actions: () => canvasActions(record),
       archive: record.layout.deleted
         ? "Deleted"
-        : prefs.settled.includes(record.layout.id)
+        : settledSet.has(record.layout.id)
           ? "Settled"
           : null,
-      pinned: prefs.pinned.includes(record.layout.id),
+      pinned: pinnedSet.has(record.layout.id),
       style: styleFor(record.layout.id),
     }))
     .sort(
@@ -1333,8 +1429,6 @@ function Desk({
   if (!current && menu) setMenu(false);
   const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
   const group = archive ? ordered.filter((tab) => tab.archive === archive) : tabs;
-  const needle = foldCase(filter.trim());
-  const filtered = group.filter((tab) => foldCase(tab.title).includes(needle));
   function moveCanvas(from: string, to: string) {
     const order = ordered.map((tab) => tab.id);
     const fromIndex = order.indexOf(from);
@@ -1534,7 +1628,11 @@ function Desk({
   );
   const ctx = current && context(current);
   const path = ctx && inkPath(ctx.folder);
-  const hasInk = !!path && files.some((f) => f.kind === "file" && f.path === path);
+  const filePaths = useMemo(
+    () => new Set(files.flatMap((f) => (f.kind === "file" ? [f.path] : []))),
+    [files],
+  );
+  const hasInk = !!path && filePaths.has(path);
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
   async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {
@@ -1652,17 +1750,9 @@ function Desk({
         )}
         {listTitle}
       </div>
-      {(group.length > 6 || filter) && (
-        <input
-          type="search"
-          aria-label="Filter canvases"
-          placeholder="Find a canvas"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
-      )}
-      <section>
-        {filtered.map(({ record: r, pinned }) => {
+      {/* Each opening starts unfiltered, and typing re-renders only the list. */}
+      <CanvasListFilter key={`${archive ?? "all"}:${listOpenKey}`} group={group}>
+        {({ record: r, pinned }) => {
           const { layout } = r;
           if (layout.deleted)
             return (
@@ -1705,8 +1795,8 @@ function Desk({
               )}
             </div>
           );
-        })}
-      </section>
+        }}
+      </CanvasListFilter>
       {!archive && settledCount > 0 && (
         <button className="cv-row" onClick={() => openGroup("Settled")}>
           <Archive size={15} />
@@ -1871,7 +1961,10 @@ function Desk({
       {visited.map((record) => {
         const canvas = record.layout.id;
         const visible = canvas === id;
+        // A hidden warm canvas keeps its notes, documents and ink, all inert.
+        const warmHere = visible || warmCanvases.includes(canvas);
         const contextForCard = context(record);
+        const inkHere = visible ? hasInk : filePaths.has(inkPath(contextForCard.folder));
         // Cards from a newer dohc stay in the layout without a widget here.
         const cards = record.layout.cards.filter(isKnownCard);
         const front = nextZ(record.layout.cards);
@@ -1894,6 +1987,7 @@ function Desk({
           <div
             key={canvas}
             hidden={!visible}
+            inert={!visible}
             data-paper={styleFor(canvas)}
             role="region"
             aria-label={record.layout.title}
@@ -1901,16 +1995,17 @@ function Desk({
           >
             <CanvasStage
               ref={visible ? stage : null}
+              visible={visible}
               placements={placements}
               ink={
-                visible && drawHere && (hasInk || drawing === canvas)
+                warmHere && drawHere && (inkHere || (visible && drawing === canvas))
                   ? {
                       ctx: contextForCard,
-                      active: drawing === canvas && !expanded,
-                      exists: hasInk,
-                      canAsk,
+                      active: visible && drawing === canvas && !expanded,
+                      exists: inkHere,
+                      canAsk: canAskFor(record),
                       onReady: () => {
-                        if (!position.current && !expanded) stage.current?.fit();
+                        if (visible && !position.current && !expanded) stage.current?.fit();
                       },
                       close: () => setDrawing(undefined),
                       cards,
@@ -2067,16 +2162,17 @@ function Desk({
                     />
                   ) : null;
                 if (source.kind === "file") {
-                  if (!visible) return null;
+                  // A hidden canvas keeps no HTML running: its scripts and timers stop.
+                  if (!warmHere || (!visible && isHtmlPath(source.path))) return null;
                   const path = source.path;
                   return (
                     <div className="cv-file">
                       <CanvasFile
                         ctx={contextForCard}
                         path={path}
-                        revision={changedFiles[path] ?? 0}
+                        revision={(changedFiles[path] ?? 0) + broadFileRevision}
                         onEditorReady={
-                          focusFile === p.id && active === p.id && !sheet
+                          visible && focusFile === p.id && active === p.id && !sheet
                             ? focusCreatedFile
                             : undefined
                         }

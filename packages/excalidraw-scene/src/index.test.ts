@@ -72,6 +72,23 @@ describe("element revisions", () => {
     expect(foldScene(doc).elements[0]?.isDeleted).toBe(false);
   });
 
+  it("removes only this element's dominated revisions, including escaped IDs", () => {
+    const doc = new Y.Doc();
+    const revisions = declareSceneRoots(doc).revisions;
+    for (const id of ['a"', "a", "ab", 'a",1']) insertElementRevision(doc, element(id, 1, 5));
+    revisions.set('[ "a",1,5]', "malformed");
+    insertElementRevision(doc, element('a"', 2, 5));
+    insertElementRevision(doc, element("a", 2, 5));
+    expect([...revisions.keys()].sort()).toEqual(
+      [
+        revisionKey('a"', 2, 5),
+        revisionKey("a", 2, 5),
+        revisionKey("ab", 1, 5),
+        revisionKey('a",1', 1, 5),
+        '[ "a",1,5]',
+      ].sort(),
+    );
+  });
   it("uses unambiguous tuple keys and rejects nonce collisions", () => {
     expect(parseRevisionKey(revisionKey("a,1", 2, 3))).toEqual(["a,1", 2, 3]);
     expect(() => parseRevisionKey('["a",1,2,3]')).toThrow("three-item");

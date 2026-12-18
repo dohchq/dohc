@@ -5,7 +5,7 @@
 .cv-ink-surface[data-tool]{pointer-events:auto;cursor:crosshair}
 .cv-ink-surface[data-tool=Text]{cursor:text}
 .cv-ink-surface[data-tool=Erase] .cv-ink-hit {pointer-events:stroke}
-.cv-ink-world {transform:var(--cv-ink-transform);transform-origin:0 0}
+.cv-ink-world {transform-origin:0 0}
 .cv-ink-label,.cv-ink-input {font:20px/1.25 CanvasHand,sans-serif}
 .cv-ink-input {width:100%;background:var(--cv-card);color:var(--cv-ink);padding:4px 8px;border-radius:8px}
 .cv-ink-tools {position:absolute;top:70px;left:50%;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;gap:2px;padding:5px;max-width:calc(100% - 24px);width:max-content;flex-wrap:wrap;border-radius:16px}
@@ -17,7 +17,8 @@
 .cv-ink-tools .cv-ink-color[aria-pressed=true]{background:transparent}
 .cv-ink-color i {background:currentColor;width:15px;height:15px;border-radius:50%}
 .cv-ink-color[aria-pressed=true] i {outline:1px solid currentColor;outline-offset:2px}
-.cv-stage [data-ink]{color:var(--mark)}
+/* Marks set their ink as the SVG color attribute. The rules below still win for the palette. */
+.cv-stage :where(.cv-ink-color) [data-ink]{color:var(--mark)}
 .cv-stage [data-ink="#203b39"]{color:light-dark(#203b39,#fff6dd)}
 .cv-stage [data-ink="#186752"]{color:light-dark(#186752,#85e7c8)}
 .cv-stage [data-ink="#326eac"]{color:light-dark(#326eac,#94bffc)}

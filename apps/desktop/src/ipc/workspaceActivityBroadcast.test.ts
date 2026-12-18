@@ -4,7 +4,7 @@ import {
   coalesceWorkspaceActivity,
   type WorkspaceActivityScope,
 } from "./workspaceActivityBroadcast";
-import { parseWorkspaceActivityEventForIpc } from "./bridgeContract";
+import { MAX_ACTIVITY_EVENT_PATHS, parseWorkspaceActivityEventForIpc } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 
 function fakeWindow(id: number) {
@@ -95,7 +95,10 @@ describe("broadcastWorkspaceActivity", () => {
         await vi.advanceTimersByTimeAsync(100);
         expect(send).toHaveBeenCalledExactlyOnceWith({ ...capture, namedPaths: ["note.md"] });
         // Past the cap the batch names nothing.
-        notify({ ...capture, paths: Array.from({ length: 40 }, (_, n) => `${n}.md`) });
+        notify({
+          ...capture,
+          paths: Array.from({ length: MAX_ACTIVITY_EVENT_PATHS + 1 }, (_, n) => `${n}.md`),
+        });
         await vi.advanceTimersByTimeAsync(100);
         expect(send).toHaveBeenLastCalledWith(capture);
       } finally {
@@ -125,6 +128,54 @@ describe("broadcastWorkspaceActivity", () => {
       }
     },
   );
+  it("keeps every path of an agent burst that several capture passes report in one window", async () => {
+    vi.useFakeTimers();
+    try {
+      const send = vi.fn();
+      const notify = coalesceWorkspaceActivity(send);
+      // Two daemon passes of 32 paths each and one of 8: 72 files in 100 ms.
+      const burst = Array.from({ length: 72 }, (_, n) => `notes/${n}.md`);
+      for (let start = 0; start < burst.length; start += 32) {
+        notify({
+          workspaceId: "ws-a",
+          pathSetChanged: true,
+          paths: burst.slice(start, start + 32),
+        });
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      expect(send).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "ws-a",
+        pathSetChanged: true,
+        paths: burst,
+      });
+      const win = fakeWindow(1);
+      broadcastWorkspaceActivity({
+        windows: [win],
+        activeWorkspaceIdOf: () => "ws-a",
+        scope: send.mock.calls[0]![0] as WorkspaceActivityScope,
+      });
+      const sent = { workspaceId: "ws-a", pathSetChanged: true, paths: burst };
+      expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith(
+        CHANNELS.workspaceActivity,
+        sent,
+      );
+      expect(parseWorkspaceActivityEventForIpc(sent)).toEqual(sent);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("delivers a 40-file hint whole instead of refreshing broadly", () => {
+    const win = fakeWindow(1);
+    const paths = Array.from({ length: 40 }, (_, n) => `notes/${n}.md`);
+    broadcastWorkspaceActivity({
+      windows: [win],
+      activeWorkspaceIdOf: () => "ws-a",
+      scope: { workspaceId: "ws-a", paths, namedPaths: paths },
+    });
+    const sent = { workspaceId: "ws-a", paths, namedPaths: paths };
+    expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.workspaceActivity, sent);
+    expect(parseWorkspaceActivityEventForIpc(sent)).toEqual(sent);
+  });
   it("delivers a scoped event only to windows with that workspace active", () => {
     const onA = fakeWindow(1);
     const onB = fakeWindow(2);
@@ -228,7 +279,7 @@ describe("broadcastWorkspaceActivity", () => {
     expect(onNone.webContents.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.workspaceActivity, {});
   });
 
-  it("omits the paths hint when it is empty or exceeds the daemon's cap", () => {
+  it("omits the paths hint when it is empty or exceeds the cap", () => {
     const win = fakeWindow(1);
     const activeWorkspaceIdOf = () => "ws";
     broadcastWorkspaceActivity({
@@ -236,7 +287,10 @@ describe("broadcastWorkspaceActivity", () => {
       activeWorkspaceIdOf,
       scope: { workspaceId: "ws", paths: [] },
     });
-    const oversized = Array.from({ length: 33 }, (_, index) => `file-${index}`);
+    const oversized = Array.from(
+      { length: MAX_ACTIVITY_EVENT_PATHS + 1 },
+      (_, index) => `file-${index}`,
+    );
     broadcastWorkspaceActivity({
       windows: [win],
       activeWorkspaceIdOf,

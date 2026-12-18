@@ -1,5 +1,5 @@
 import { FileText, Plus, Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -8,6 +8,14 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { foldCase } from "../workbench/quick-open-rank";
 import { CanvasFileIcon } from "./CanvasArtwork";
+
+// One collator for every comparison; same order as default localeCompare.
+const pathCollator = new Intl.Collator();
+// Rows rendered at first and added per step, so a large home opens quickly
+// while every file stays reachable by scrolling or Show more.
+const INITIAL_VISIBLE_FILES = 200;
+const VISIBLE_FILES_STEP = 200;
+const LOAD_MORE_THRESHOLD_PX = 240;
 
 export function CanvasHomeFilesModal(props: {
   workspaceId: string;
@@ -19,11 +27,28 @@ export function CanvasHomeFilesModal(props: {
   onClose: () => void;
 }) {
   const session = useWorkspaceSession();
+  const [errorEpoch, setErrorEpoch] = useState(0);
   const listed = useWorkspaceQuery(session, {
-    key: `home-files:${props.workspaceId}:${props.revision}`,
+    key: `home-files:${props.workspaceId}:${errorEpoch}`,
     load: () => bridge().listWorkspaceFiles({ workspaceId: props.workspaceId, allowCached: true }),
   });
-  const liveFiles = listed.value?.files ?? props.files;
+  // A file change reads again but keeps the shown list, so the open list does
+  // not flash back to the desk's files and rebuild every row. If the previous
+  // read failed, bump the key epoch instead so a pending retry stays on the
+  // desk's files rather than flashing the stale pre-error result.
+  const readRevision = useRef(props.revision);
+  const listedFailed = useRef(false);
+  listedFailed.current = Boolean(listed.error);
+  const { retry: retryListed } = listed;
+  useEffect(() => {
+    if (readRevision.current === props.revision) return;
+    readRevision.current = props.revision;
+    if (listedFailed.current) setErrorEpoch((epoch) => epoch + 1);
+    else void retryListed();
+  }, [props.revision, retryListed]);
+  // A failed read falls back to the desk's files, which keep up with changes,
+  // rather than holding the last good list.
+  const liveFiles = listed.error ? props.files : (listed.value?.files ?? props.files);
   const [query, setQuery] = useState(props.initialQuery ?? "");
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
@@ -37,13 +62,34 @@ export function CanvasHomeFilesModal(props: {
     };
   }, []);
 
+  const indexedFiles = useMemo(
+    () =>
+      liveFiles
+        .filter((entry) => entry.kind === "file" && !entry.path.endsWith("/canvas.dohc.json"))
+        .sort((a, b) => pathCollator.compare(a.path, b.path))
+        .map((entry) => ({ entry, folded: foldCase(entry.path) })),
+    [liveFiles],
+  );
   const visibleFiles = useMemo(() => {
     const needle = foldCase(query.trim());
-    return liveFiles
-      .filter((entry) => entry.kind === "file" && !entry.path.endsWith("/canvas.dohc.json"))
-      .filter((entry) => !needle || foldCase(entry.path).includes(needle))
-      .sort((a, b) => a.path.localeCompare(b.path));
-  }, [liveFiles, query]);
+    return !needle ? indexedFiles : indexedFiles.filter((item) => item.folded.includes(needle));
+  }, [indexedFiles, query]);
+
+  // Rows shown belong to one home and filter, so a new filter paints from the
+  // first rows on its first frame instead of an earlier filter's expanded list.
+  const scope = `${props.workspaceId}\0${query}`;
+  const [limitState, setLimitState] = useState({ scope, limit: INITIAL_VISIBLE_FILES });
+  const visibleLimit = limitState.scope === scope ? limitState.limit : INITIAL_VISIBLE_FILES;
+  const hiddenCount = Math.max(0, visibleFiles.length - visibleLimit);
+  const showMore = () =>
+    setLimitState((current) => ({
+      scope,
+      limit: (current.scope === scope ? current.limit : INITIAL_VISIBLE_FILES) + VISIBLE_FILES_STEP,
+    }));
+  const listRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [scope]);
 
   async function createNote() {
     const trimmed = newName.trim();
@@ -152,20 +198,37 @@ export function CanvasHomeFilesModal(props: {
           aria-label="Filter files"
           placeholder="Find a file…"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value;
+            setQuery(next);
+            setLimitState({ scope: `${props.workspaceId}\0${next}`, limit: INITIAL_VISIBLE_FILES });
+          }}
           className="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-subtle"
         />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      <div
+        ref={listRef}
+        className="min-h-0 flex-1 overflow-y-auto p-2"
+        onScroll={(event) => {
+          if (hiddenCount === 0) return;
+          const list = event.currentTarget;
+          if (list.scrollTop + list.clientHeight >= list.scrollHeight - LOAD_MORE_THRESHOLD_PX) {
+            showMore();
+          }
+        }}
+      >
         {visibleFiles.length === 0 ? (
           <p className="m-0 px-3 py-8 text-center text-[13px] text-muted">
             {query.trim() ? "No files match that search." : "No files yet."}
           </p>
         ) : (
           <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-            {visibleFiles.map((entry) => (
-              <li key={entry.path}>
+            {visibleFiles.slice(0, visibleLimit).map(({ entry }) => (
+              <li
+                key={entry.path}
+                style={{ contentVisibility: "auto", containIntrinsicSize: "auto 32px" }}
+              >
                 <button
                   type="button"
                   data-testid="home-file-row"
@@ -180,6 +243,16 @@ export function CanvasHomeFilesModal(props: {
             ))}
           </ul>
         )}
+        {hiddenCount > 0 ? (
+          <button
+            type="button"
+            data-testid="home-files-show-more"
+            onClick={showMore}
+            className="mt-1 w-full cursor-pointer rounded-md px-2.5 py-1.5 text-center text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+          >
+            {`Show more (${hiddenCount} more)`}
+          </button>
+        ) : null}
       </div>
     </Overlay>
   );

@@ -4452,11 +4452,15 @@ export const visualPreviewOperations = {
   },
 } as const satisfies OperationTable;
 
-// The daemon caps its own capture event at this many paths; a merged or
-// oversized set stops being a useful hint and the payload omits it
-// ("refresh broadly"). One constant for the schema, the broadcaster, and
-// the capture aggregation.
-export const MAX_ACTIVITY_EVENT_PATHS = 32;
+// How many paths one activity ping may name before it stops being a useful
+// hint and the payload omits it ("refresh broadly", which makes the renderer
+// reload every canvas and drop its file listing). Agents write tens to a few
+// hundred files inside one 100 ms window, so the cap sits above those bursts
+// while a ping stays a few KB. One constant for the schema, the broadcaster,
+// and the capture aggregation. The daemon truncates each capture event at its
+// own, smaller cap (MAX_EVENT_PATHS in crates/dohc-workspace-engine), and a
+// truncated event still refreshes broadly.
+export const MAX_ACTIVITY_EVENT_PATHS = 512;
 
 // What one workspace-activity ping says happened. Main already filters the
 // send by each window's active workspace, so `workspaceId` is context for a

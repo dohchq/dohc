@@ -6,7 +6,7 @@ import type { ImportWorkspaceFilesResult } from "../../ipc/bridgeContract";
 import { collectionsRefusalError } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CanvasAdd } from "./CanvasAdd";
+import { CanvasAdd, insideFolders } from "./CanvasAdd";
 import { importCanvasFiles } from "./canvasImport";
 import { sourceName } from "./canvasReport";
 import type { CanvasContext, Point, Source } from "./types";
@@ -507,6 +507,66 @@ it("searches across folders, previews files and jumps to a canvas from the same 
   expect(jump).toHaveBeenCalledWith("canvas-shop");
 });
 
+it("searches files by their canvas's current name and keeps Files search inside the open folder", async () => {
+  const market = "canvas-0b6f1f4e-2a3c-4d5e-8f90-123456789abc";
+  const ctx = context();
+  ctx.canvasTitles = new Map([
+    [folder, ctx.title],
+    [market, "Market"],
+  ]);
+  ctx.files = [
+    ...ctx.files,
+    { path: market + "/canvas.dohc.json", kind: "file" },
+    { path: market + "/receipts.md", kind: "file" },
+    { path: "orders/fair-notes.md", kind: "file" },
+    { path: "top.md", kind: "file" },
+  ];
+  const sheet = (next: CanvasContext) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={next} close={vi.fn()} preview={(path) => <p>Viewing {path}</p>} />
+    </WorkspaceSessionProvider>
+  );
+  const { rerender } = render(sheet(ctx));
+  await screen.findByText("Place order");
+  // Without a search, the Library offers this canvas's files and loose ones only.
+  expect(screen.getByText("flyer.pdf")).toBeTruthy();
+  expect(screen.getByText("top.md")).toBeTruthy();
+  expect(screen.queryByText("receipts.md")).toBeNull();
+  expect(screen.queryByText("fair-notes.md")).toBeNull();
+  expect(screen.queryByText("canvas.dohc.json")).toBeNull();
+  const search = screen.getByLabelText("Search library");
+  fireEvent.change(search, { target: { value: "market" } });
+  expect(screen.getByText("receipts.md")).toBeTruthy();
+  expect(screen.queryByText("flyer.pdf")).toBeNull();
+  fireEvent.change(search, { target: { value: "PRINT fair" } });
+  expect(screen.getByText("flyer.pdf")).toBeTruthy();
+  expect(screen.queryByText("receipts.md")).toBeNull();
+  // Renaming the canvas changes what its files answer to.
+  rerender(
+    sheet({
+      ...ctx,
+      canvasTitles: new Map([
+        [folder, ctx.title],
+        [market, "Bazaar"],
+      ]),
+    }),
+  );
+  fireEvent.change(search, { target: { value: "market" } });
+  expect(screen.queryByText("receipts.md")).toBeNull();
+  fireEvent.change(search, { target: { value: "bazaar" } });
+  expect(screen.getByText("receipts.md")).toBeTruthy();
+  fireEvent.click(screen.getByText("Files"));
+  fireEvent.click(screen.getByText("orders"));
+  expect(screen.getByText("fair-notes.md")).toBeTruthy();
+  expect(screen.queryByText("flyer.pdf")).toBeNull();
+  const files = screen.getByRole("textbox");
+  fireEvent.change(files, { target: { value: "fair" } });
+  expect(screen.getByText("fair-notes.md")).toBeTruthy();
+  expect(screen.queryByText("flyer.pdf")).toBeNull();
+  fireEvent.change(files, { target: { value: "receipts" } });
+  expect(screen.queryByText("receipts.md")).toBeNull();
+});
+
 it("finds accented names however they are spelled, with or without the accent", async () => {
   const ctx = context();
   // "Café" as older Mac disks and Mac-made zips spell it: e plus a combining accent.
@@ -701,6 +761,34 @@ it("opens nothing on Enter in an empty search and hides what a deleted canvas he
   expect(screen.queryByText(/^Viewing/)).toBeNull();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "receipts" } });
   expect(screen.getByText("No matches")).toBeTruthy();
+});
+
+it("treats a path as deleted exactly when it is a deleted folder or inside one", () => {
+  const reference = (gone: readonly string[], path: string) =>
+    gone.some((g) => path === g || path.startsWith(`${g}/`));
+  const deleted = ["canvas-shop", "notes/old", "a/b/c"];
+  const paths = [
+    "",
+    "canvas-shop",
+    "canvas-shop/receipts.md",
+    "canvas-shop/expenses/app.publish.json",
+    "canvas-shopper/receipts.md",
+    "canvas-sho",
+    "notes",
+    "notes/old",
+    "notes/old/2024/today.md",
+    "notes/older/today.md",
+    "a/b",
+    "a/b/c",
+    "a/b/c/d/e.md",
+    "a/b/cd/e.md",
+    "x/canvas-shop/receipts.md",
+  ];
+  for (const set of [undefined, new Set<string>(), new Set(deleted)])
+    for (const path of paths)
+      expect(insideFolders(set, path), `${path} in ${[...(set ?? [])]}`).toBe(
+        reference([...(set ?? [])], path),
+      );
 });
 
 it("opens a web page on this canvas from the Browser section, refusing what it can't open", async () => {

@@ -528,6 +528,7 @@ function fixture(
     signalChatWrite: () => {
       for (const listener of [...chatWriteListeners]) listener();
     },
+    chatWriteListenerCount: () => chatWriteListeners.size,
     signOutChatWrites: () => {
       chatCredentials = null;
     },
@@ -821,5 +822,173 @@ describe("registered chat channel and read-state boundaries", () => {
     expect(test.linkedChatStoreFor).not.toHaveBeenCalled();
     expect(test.storeMethods.createChannel).not.toHaveBeenCalled();
     expect(test.activity.queueCloudSync).not.toHaveBeenCalled();
+  });
+});
+
+describe("listChatChannels repeat cost", () => {
+  const group = (id: string) => ({
+    id,
+    workspaceId: "workspace",
+    name: id,
+    slug: id,
+    kind: "channel" as const,
+    type: "posts" as const,
+    purpose: "",
+    createdAtMs: 1,
+    updatedAtMs: 1,
+    threadCount: 0,
+    unreadCount: 0,
+  });
+  async function list(h: ReturnType<typeof fixture>) {
+    const result = (await h.invoke(chatOperations.listChatChannels.channel, {
+      workspaceId: "workspace",
+      localOnly: true,
+      omitFileThreads: true,
+    })) as { channels: { id: string; wireId: string | null }[] };
+    return Object.fromEntries(result.channels.map((channel) => [channel.id, channel.wireId]));
+  }
+  function wiredGroups(h: ReturnType<typeof fixture>, wires: Map<string, string | null>) {
+    h.storeMethods.listChannels.mockResolvedValue([...wires.keys()].map(group));
+    h.storeMethods.getChannelWireId.mockImplementation(
+      async ({ channelId }) => wires.get(channelId) ?? null,
+    );
+  }
+
+  it("ensures General once per capture session and again after a reopen", async () => {
+    const h = fixture();
+    await list(h);
+    await list(h);
+    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(1);
+    // Reopening the workspace gives it a new capture.
+    const reopened = { ...h.captureMethods } as unknown as WorkspaceEngineCapture;
+    h.requireEngineCapture.mockImplementation(async () => ({
+      workspace: h.workspace,
+      capture: reopened,
+    }));
+    await list(h);
+    await list(h);
+    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one General run between listings at the same time", async () => {
+    const h = fixture();
+    let finish: () => void = () => {};
+    h.storeMethods.ensureGeneralChannel.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ id: "general" } as never);
+        }),
+    );
+    const listings = Promise.all([list(h), list(h), list(h)]);
+    await vi.waitFor(() => expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(1));
+    // None of them reads channels before General exists.
+    expect(h.storeMethods.listChannels).not.toHaveBeenCalled();
+    finish();
+    await listings;
+    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(1);
+    expect(h.storeMethods.listChannels).toHaveBeenCalledTimes(3);
+  });
+
+  it("ensures General again after a chat write or pull, and not before", async () => {
+    const h = fixture();
+    await list(h);
+    await list(h);
+    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(1);
+    // A pull can bring an imported General that needs the well-known wire id.
+    h.signalChatWrite();
+    await list(h);
+    await list(h);
+    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps one chat write subscription per workspace across reopens", async () => {
+    const h = fixture();
+    await list(h);
+    await list(h);
+    expect(h.subscribeChatWrites).toHaveBeenCalledTimes(1);
+    const reopened = { ...h.captureMethods } as unknown as WorkspaceEngineCapture;
+    h.requireEngineCapture.mockImplementation(async () => ({
+      workspace: h.workspace,
+      capture: reopened,
+    }));
+    await list(h);
+    expect(h.subscribeChatWrites).toHaveBeenCalledTimes(2);
+    // The first capture's subscription went with it.
+    expect(h.chatWriteListenerCount()).toBe(1);
+  });
+
+  it("retries ensuring General after a failed attempt", async () => {
+    const h = fixture();
+    h.storeMethods.ensureGeneralChannel.mockRejectedValueOnce(new Error("engine busy"));
+    await expect(list(h)).rejects.toThrow("engine busy");
+    await list(h);
+    await list(h);
+    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads each channel's wire id once, rereads unshared ones, and rereads all after a chat write", async () => {
+    const h = fixture();
+    const wires = new Map<string, string | null>([
+      ["general", "channel_wire_general"],
+      ["design", "design"],
+      ["drafts", null],
+    ]);
+    wiredGroups(h, wires);
+    expect(await list(h)).toEqual({
+      general: "channel_wire_general",
+      design: "design",
+      drafts: null,
+    });
+    expect(h.storeMethods.getChannelWireId).toHaveBeenCalledTimes(3);
+
+    // A repeat listing asks only about the channel that had no wire id.
+    h.storeMethods.getChannelWireId.mockClear();
+    wires.set("drafts", "drafts");
+    expect(await list(h)).toEqual({
+      general: "channel_wire_general",
+      design: "design",
+      drafts: "drafts",
+    });
+    expect(h.storeMethods.getChannelWireId.mock.calls.map(([input]) => input.channelId)).toEqual([
+      "drafts",
+    ]);
+    h.storeMethods.getChannelWireId.mockClear();
+    await list(h);
+    expect(h.storeMethods.getChannelWireId).not.toHaveBeenCalled();
+
+    // A chat write or pull can map another wire id onto a channel.
+    wires.set("general", "channel_wire_agent_v1");
+    h.signalChatWrite();
+    expect((await list(h)).general).toBe("channel_wire_agent_v1");
+    expect(h.storeMethods.getChannelWireId).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps no wire id read while a chat write landed", async () => {
+    const h = fixture();
+    const wires = new Map<string, string | null>([["design", "design-old"]]);
+    wiredGroups(h, wires);
+    h.storeMethods.getChannelWireId.mockImplementationOnce(async () => {
+      // The pull lands between the read and the listing's answer.
+      wires.set("design", "design-new");
+      h.signalChatWrite();
+      return "design-old";
+    });
+    expect((await list(h)).design).toBe("design-old");
+    expect((await list(h)).design).toBe("design-new");
+  });
+
+  it("starts a reopened workspace with no cached wire ids", async () => {
+    const h = fixture();
+    const wires = new Map<string, string | null>([["design", "design"]]);
+    wiredGroups(h, wires);
+    await list(h);
+    h.storeMethods.getChannelWireId.mockClear();
+    const reopened = { ...h.captureMethods } as unknown as WorkspaceEngineCapture;
+    h.requireEngineCapture.mockImplementation(async () => ({
+      workspace: h.workspace,
+      capture: reopened,
+    }));
+    await list(h);
+    expect(h.storeMethods.getChannelWireId).toHaveBeenCalledTimes(1);
   });
 });

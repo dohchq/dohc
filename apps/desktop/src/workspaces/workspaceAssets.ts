@@ -870,6 +870,12 @@ export function assertActiveWorkspaceOperationLease(
 
 const orderedWorkspaceTextAccess = createOrderedWorkspaceTextAccess({
   resolveTarget: async (rootPath, relativePath, access) => {
+    // Resolution runs in the root's queue, so every read of a workspace waits
+    // on it. A read opens the target next anyway and fails there the same way
+    // if it is missing, so it skips the separate existence stat a write needs.
+    if (access === "read") {
+      return (await resolveWorkspaceFileTarget(rootPath, relativePath, "read")).realTarget;
+    }
     try {
       return (await resolveWorkspaceFile(rootPath, relativePath, access)).realTarget;
     } catch (error) {

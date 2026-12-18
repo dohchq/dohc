@@ -236,7 +236,11 @@ async function readMarkdownIcon(absolutePath: string): Promise<string | undefine
 // far more expensive open/read/close. Bounded so a huge/rarely-restarted
 // workspace can't grow this without limit; a simple insertion-order Map
 // doubles as an LRU (delete+re-set moves an entry to the "most recent" end).
-const MAX_ICON_CACHE_ENTRIES = 4000;
+// Each walk caches only its first MAX_ICON_CACHE_ENTRIES icon sources, so it
+// never evicts earlier entries; past 4,000 sources, the rest were read from
+// disk on every walk. The bound sits well above a measured 5,205-file mature
+// home so those files are cached too.
+const MAX_ICON_CACHE_ENTRIES = 16_384;
 type IconCacheEntry = { mtimeMs: number; size: number; icon: string | undefined };
 const iconCache = new Map<string, IconCacheEntry>();
 

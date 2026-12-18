@@ -58,6 +58,31 @@ describe("resolveWorkspaceFile containment", () => {
       /escapes the workspace/,
     );
   });
+  it("keeps every read guard on the text path, which skips the separate existence stat", async () => {
+    const root = await makeWorkspace();
+    for (const evil of ["../outside.md", "/etc/passwd", ".dohc/manifest.json", "%2e%2e/x"]) {
+      await expect(readWorkspaceText(root, evil)).rejects.toThrow(/Invalid asset path/);
+    }
+    // A missing file still fails as missing, now from the open.
+    await expect(readWorkspaceText(root, "notes/missing.md")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(readWorkspaceText(root, "absent/dir/missing.md")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    // A folder link partway along the path is followed and contained too.
+    const outside = await createTestScratch("dohc-assets-outside-dir-");
+    await writeFile(join(outside, "secret.md"), "top secret");
+    await symlink(outside, join(root, "notes", "elsewhere"), "junction");
+    await expect(readWorkspaceText(root, "notes/elsewhere/secret.md")).rejects.toThrow(
+      /escapes the workspace/,
+    );
+    // Many reads of one workspace still resolve and read in order.
+    const reads = await Promise.all(
+      Array.from({ length: 20 }, () => readWorkspaceText(root, "notes/a.md")),
+    );
+    expect(new Set(reads.map((read) => read.contentHash))).toEqual(new Set([INITIAL_CONTENT_HASH]));
+  });
 });
 
 describe("size caps", () => {

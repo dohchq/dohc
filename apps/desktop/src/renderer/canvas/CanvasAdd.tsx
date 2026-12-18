@@ -60,6 +60,15 @@ const sections = [
   { name: "Calendar", icon: CalendarDays },
   { name: "Browser", icon: Globe },
 ] as const;
+// Whether `path` is one of `folders` or inside one: a lookup per ancestor
+// rather than a scan of every folder for every path.
+export function insideFolders(folders: ReadonlySet<string> | undefined, path: string): boolean {
+  if (!folders?.size) return false;
+  for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1))
+    if (folders.has(end === path.length ? path : path.slice(0, end))) return true;
+  return false;
+}
+
 const profiles = [
   ["default", "Default", "Signed in, saved on this device"],
   ["incognito", "Incognito", "Clears when closed"],
@@ -432,16 +441,37 @@ export function CanvasAdd({
   const folderTitle =
     ctx.canvasTitles?.get(folder) ??
     (folder === ctx.folder ? ctx.title : basenameOf(folder) || "All files");
+  // Each file's name, folder, searchable text and whether a deleted canvas
+  // holds it, worked out once per listing rather than on every keystroke.
+  const fileIndex = useMemo(
+    () =>
+      ctx.files.flatMap(({ path }) => {
+        const title = basenameOf(path);
+        const parent = dirnameOf(path);
+        if (title === "canvas.dohc.json" && isCanvasFolder(parent)) return [];
+        const detail =
+          ctx.canvasTitles?.get(parent) ?? (parent === ctx.folder ? ctx.title : parent);
+        return [
+          {
+            path,
+            title,
+            parent,
+            detail,
+            folded: foldCase(`${title} ${detail} ${path}`),
+            inDeleted: insideFolders(deletedFolders, path),
+          },
+        ];
+      }),
+    [ctx.files, ctx.canvasTitles, ctx.folder, ctx.title, deletedFolders],
+  );
   const list = useMemo(() => {
     const items: (LibraryItem | { folder: string; title: string; canvas?: boolean })[] = [];
     // A deleted canvas stays out of Search, with everything in its folder.
-    const hidden = (path: string) =>
-      !!deletedFolders?.size &&
-      [...deletedFolders].some((gone) => path === gone || path.startsWith(`${gone}/`));
+    const hidden = (path: string) => insideFolders(deletedFolders, path);
+    const inScope = (path: string) =>
+      !browsing || (needle ? !folder || path.startsWith(`${folder}/`) : dirnameOf(path) === folder);
     const matches = (path: string, label: string) =>
-      (!browsing ||
-        (needle ? !folder || path.startsWith(`${folder}/`) : dirnameOf(path) === folder)) &&
-      (!needle || foldCase(`${label} ${path}`).includes(needle));
+      inScope(path) && (!needle || foldCase(`${label} ${path}`).includes(needle));
     if (spotlight && onOpenCanvas) {
       for (const [path, title] of ctx.canvasTitles ?? []) {
         if (!hidden(path) && matches(path, title))
@@ -504,15 +534,10 @@ export function CanvasAdd({
       items.push(item);
     }
     if (browsing || library) {
-      for (const { path } of ctx.files) {
-        const title = basenameOf(path);
-        const parent = dirnameOf(path);
-        if (title === "canvas.dohc.json" && isCanvasFolder(parent)) continue;
-        if (spotlight && hidden(path)) continue;
+      for (const { path, title, parent, detail, folded, inDeleted } of fileIndex) {
+        if (spotlight && inDeleted) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
-        const detail =
-          ctx.canvasTitles?.get(parent) ?? (parent === ctx.folder ? ctx.title : parent);
-        if (!matches(path, `${title} ${detail}`)) continue;
+        if (!inScope(path) || (needle && !folded.includes(needle))) continue;
         items.push({
           title,
           detail,
@@ -534,7 +559,7 @@ export function CanvasAdd({
     browsing,
     library,
     needle,
-    ctx.files,
+    fileIndex,
     ctx.folders,
     ctx.title,
     ctx.folder,
