@@ -93,7 +93,7 @@ function statusText(state: NamedLiveBrowserState, link: boolean, band: boolean):
   if (state.status === "refused")
     return link
       ? "This link cannot open the file. Ask the owner for access."
-      : "This account cannot open the file. Sign in with the invited account.";
+      : "Your session ended, or this browser signed in to another account. Choose Refresh files to sign in again.";
   if (state.status === "closed")
     return "Editing stopped. Copy any unsynced changes you want to keep.";
   if (state.reason === "access-removed") return "The owner removed your access.";
