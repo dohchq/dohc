@@ -290,14 +290,9 @@ The orchestrator owns packaged measurements and the final performance verdict.
 Run `node --test tools/perf-profiling/packaged-benchmark.test.mjs` for CLI, lifecycle, fixture, and summary checks. The fixture contract check imports the automation executor, so build `@dohc/app-backend-runtime` first, as the JS gate does.
 These tests also run through the canonical root test command. They do not launch the GUI workload.
 
-This harness profiles the desktop renderer on seeded workspaces. Its six
-scenarios measure:
+This harness profiles the desktop renderer on seeded workspaces. Each scenario
+opens its file from the canvas Files list, and measures:
 
-- `switch-profile`: ten workspace switches after both workspaces are ready,
-  as a phase timeline with median and p95 offsets.
-- `explorer-profile`: expanding a 5,000-file Explorer folder, to first child
-  and to the complete tree.
-- `quickopen-graph`: eight Quick Open keystrokes and Graph construction.
 - `excalidraw-profile`: pointer-frame dragging in the 1,500-element scene.
 - `bigdoc-profile`: opening, typing in, and saving the 250 KiB document.
 - `bigdoc-read-profile`: a settled read of the 3 MiB Markdown document.
@@ -458,7 +453,7 @@ The runner performs these actions:
 1. Prepares and verifies the engine and desktop for this checkout, then stages the engine for E2E.
 2. Seeds deterministic workspaces under `<output>/fixtures`.
 3. Runs each profiling spec in a separate Electron profile.
-4. Runs the six scenarios serially.
+4. Runs the three scenarios serially.
 5. Writes an attributable `run.json` before launching the scenarios.
 6. Writes each raw artifact and `summary.json` under the output directory.
 
@@ -479,7 +474,7 @@ Run this command once after harness changes:
 
 `node tools/perf-profiling/run-profiles.mjs --tiny --output test-results/perf-profiling-tiny`
 
-Tiny mode limits `large-flat` to 200 files. It also shortens timed pointer and Explorer interactions.
+Tiny mode seeds smaller fixtures, except the 3 MiB note that the read scenario needs above the 2 MiB read limit. It also shortens the timed drag.
 Tiny results prove plumbing only. Do not compare them with full profiling results.
 
 ## Seed fixtures without profiling
@@ -495,11 +490,13 @@ The seeder replaces its output directory. It writes `seed-manifest.json` with ac
 
 Full scale contains these workspaces:
 
-- `large-flat`: 15,000 files, including 9,000 Markdown files and one 5,000-file folder. Other files stay in collapsed buckets.
+- `large-flat`: 15,000 files, including 9,000 Markdown files and one 5,000-file folder.
 - `large-deep`: 8,000 files distributed through eight folder levels.
 - `big-docs`: one editable 250 KiB Markdown file plus stress files from 1 MiB
   through 5 MiB.
 - `drawings`: Excalidraw scenes with 300 and 1,500 elements.
+
+The profiling scenarios open files from `big-docs` and `drawings` only.
 
 The seeded RNG, file ordering, fixed timestamps, and JSON formatting make fixture bytes stable across runs.
 
@@ -511,13 +508,11 @@ Each scenario JSON keeps raw marks, CDP metrics, long tasks, and CPU profiles wh
 
 - the exact Git commit, dirty state, and SHA-256 hashes of the desktop bundles,
   staged engine, and fixture manifest;
-- workspace-switch phase median and p95 offsets;
 - the top ten functions by sampled self time for each CPU profile;
 - long-task support, counts, total duration, and longest task;
-- Explorer expansion-to-first-child and expansion-to-complete-tree timings;
 - React commit counts when available;
-- scenario-specific Explorer, Quick Open, Graph, Excalidraw, editable
-  big-document, and bounded oversized-read metrics.
+- scenario-specific Excalidraw, editable big-document, and bounded
+  oversized-read metrics.
 
 A missing scenario is `null`, never a pass. `complete` is true only when every
 scenario produced an artifact.

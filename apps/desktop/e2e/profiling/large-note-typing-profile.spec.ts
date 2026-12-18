@@ -11,8 +11,10 @@ import { LARGE_NOTE_SECTIONS, largeNote, type LargeNoteKind } from "../helpers/l
 import { startCdpCapture } from "./cdpCapture";
 import {
   cleanupDesktopWorkspace,
+  closeHomeFile,
   createTempWorkspace,
-  explorerRow,
+  openHomeFile,
+  openHomeFilesModal,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
@@ -293,6 +295,8 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
     for (const kind of ORDER) {
       step(`round ${rounds.length + 1}: open ${kind}.md`);
       await waitForWorkspaceFile(page, opened.workspaceId, `${kind}.md`);
+      await closeHomeFile(page);
+      await openHomeFilesModal(page);
       const headings = kind === "small" ? 12 : LARGE_NOTE_SECTIONS;
       // From before the open: main keeps working long after the note is editable.
       const stopMainProfile = TRACE ? await startMainProfile(desktop.app) : null;
@@ -303,8 +307,8 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
           }),
         );
       const openStartedAt = performance.now();
-      // A frozen window holds the click; the wait is part of what this run measures.
-      await explorerRow(page, `${kind}.md`).click({ timeout: 600_000 });
+      // Timed from finding the note in Files to an editable editor with every block.
+      await openHomeFile(page, `${kind}.md`);
       await page.waitForFunction(
         (count) => {
           const editor = document.querySelector('[data-testid="markdown-editor"]');

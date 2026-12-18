@@ -20,7 +20,8 @@ const TINY_COUNTS = {
   largeDeepFiles: 200,
   drawingElements: [30, 100],
   editableDocBytes: 250 * 1024,
-  bigDocBytes: [1, 2, 3, 4, 5].map((unit) => unit * 64 * 1024),
+  // doc-3mb stays at full size: the read scenario needs a note above the 2 MiB read limit.
+  bigDocBytes: [1, 2, 3, 4, 5].map((unit) => (unit === 3 ? 3 * 1024 * 1024 : unit * 64 * 1024)),
 };
 
 function usage() {

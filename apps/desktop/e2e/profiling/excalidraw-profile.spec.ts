@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { explorerRow, revealExplorerPath } from "../helpers/workspace";
+import { openHomeFile } from "../helpers/workspace";
 import { startCdpCapture } from "./cdpCapture";
 import {
   interactionDuration,
@@ -14,8 +14,7 @@ test("profiles pointer-frame dragging in the largest Excalidraw scene", async ()
   try {
     const { page, desktop, manifest } = context;
     const drawing = largestDrawing(manifest);
-    await revealExplorerPath(page, drawing.path);
-    await explorerRow(page, drawing.path).click();
+    await openHomeFile(page, drawing.path);
     await expect(page.getByTestId("view-drawing")).toBeVisible({ timeout: 180_000 });
     const canvas = page.getByTestId("excalidraw-canvas");
     await expect(canvas.locator("canvas").first()).toBeVisible({ timeout: 60_000 });

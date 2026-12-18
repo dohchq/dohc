@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { MarksSnapshot, SwitchTimelineEntry } from "../../src/performance/desktopMarks";
+import type { MarksSnapshot } from "../../src/performance/desktopMarks";
 import { launchDesktopApp, type LaunchedDesktopApp } from "../helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
@@ -141,14 +141,6 @@ export async function readRendererMarks(page: Page): Promise<MarksSnapshot> {
     const marks = window.dohcDesktopMarks;
     if (!marks) throw new Error("The DOHC_DESKTOP_TEST renderer marks seam is unavailable.");
     return marks.snapshot();
-  });
-}
-
-export async function readSwitchTimeline(page: Page): Promise<SwitchTimelineEntry[]> {
-  return page.evaluate(() => {
-    const marks = window.dohcDesktopMarks;
-    if (!marks) throw new Error("The DOHC_DESKTOP_TEST switch timeline seam is unavailable.");
-    return marks.readSwitchTimeline();
   });
 }
 

@@ -136,7 +136,7 @@ If you add a repository test that reads a file outside `scripts/`, `tools/`, `.g
 
 ## Measure performance
 
-Run `node tools/perf-profiling/run-profiles.mjs --output <directory> --seed <uint32>` in the base and in your checkout, on the same machine with the same settings. Keep both reports. `--tiny` only checks the harness.
+Run `node tools/perf-profiling/run-profiles.mjs --output <directory> --seed <uint32>` in the base and in your checkout, on the same machine with the same settings. Keep both reports. It times opening, editing and reading large notes and dragging in a large drawing, each opened from the canvas Files list. `--tiny` only checks the harness.
 
 ## Finish
 

@@ -4,8 +4,9 @@ import { launchDesktopApp } from "../helpers/desktopApp";
 import { startCdpCapture } from "./cdpCapture";
 import {
   cleanupDesktopWorkspace,
+  closeHomeFile,
   createTempWorkspace,
-  explorerRow,
+  openHomeFile,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
@@ -86,7 +87,8 @@ test("@nested-list-performance compares typing in 2000 flat and nested items", a
     // Alternate order to expose host drift instead of favoring one document.
     for (const kind of ["flat", "nested", "nested", "flat", "flat", "nested"] as const) {
       await waitForWorkspaceFile(page, opened.workspaceId, `${kind}.md`);
-      await explorerRow(page, `${kind}.md`).click();
+      await closeHomeFile(page);
+      await openHomeFile(page, `${kind}.md`);
       const editor = page.getByTestId("markdown-editor");
       await expect(editor.locator("li")).toHaveCount(count);
       await expect(editor.locator("li li li")).toHaveCount(kind === "nested" ? 666 : 0);

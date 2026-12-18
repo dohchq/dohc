@@ -13,7 +13,7 @@ import {
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
-  openExplorerView,
+  openHomeFilesModal,
 } from "../helpers/workspace";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -94,11 +94,11 @@ function statistics(values: number[]) {
  * The table draws only the rows in view, so its row count says how many records it holds.
  */
 async function tableSample(page: Page, initial: boolean) {
-  // Refresh is a command in the Collection's actions menu, so the menu opens before the sample starts at Refresh's click.
+  // Refresh is a command in the list's actions menu, so the menu opens before the sample starts at Refresh's click.
   if (!initial)
     await page
       .getByRole("region", { name: title, exact: true })
-      .getByRole("button", { name: "Manage Collection", exact: true })
+      .getByRole("button", { name: "Manage list", exact: true })
       .click();
   return page.evaluate(
     ({ initial, title }) =>
@@ -107,7 +107,7 @@ async function tableSample(page: Page, initial: boolean) {
         const previous = region();
         const target = initial
           ? document.querySelector<HTMLElement>(
-              '[data-testid="tree-row"][data-path="performance"][data-collection="true"]',
+              '[data-testid="home-file-row"][data-path="performance/dataset.json"]',
             )
           : [...(previous?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
               (button) => button.textContent?.trim() === "Refresh",
@@ -343,11 +343,12 @@ globalThis.operations.count=(ctx)=>{if(ctx.caller.kind!=='owner')ctx.refuse('for
     desktop = await launchDesktopApp({ workspace });
     page = desktop.page;
     await openWorkspaceFromFirstRun(page, workspace);
-    await openExplorerView(page);
-    await expect(page.getByRole("treeitem", { name: "performance", exact: true })).toHaveAttribute(
-      "data-collection",
-      "true",
-    );
+    // The cold sample starts at the click that opens the Collection from the canvas Files list.
+    const homeFiles = await openHomeFilesModal(page);
+    await homeFiles.getByLabel("Filter files").fill("performance/dataset.json");
+    await expect(
+      homeFiles.locator('[data-testid="home-file-row"][data-path="performance/dataset.json"]'),
+    ).toBeVisible();
     const coldMs = await tableSample(page, true);
     const warm: number[] = [],
       input: number[] = [];

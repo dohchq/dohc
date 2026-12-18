@@ -1,20 +1,8 @@
-import {
-  createMarkRecorder,
-  type MarksSnapshot,
-  type SwitchCompletionPhase,
-  type SwitchPhaseDetails,
-  type SwitchTimelineEntry,
-} from "./desktopMarks";
-
-export type { SwitchCompletionPhase, SwitchPhaseDetails };
+import { createMarkRecorder, type MarksSnapshot } from "./desktopMarks";
 
 // The renderer-process recorder (separate instance from main's desktopMarks —
 // the renderer is a separate bundle and process).
 export const rendererMarks = createMarkRecorder();
-
-export function readSwitchTimeline(): SwitchTimelineEntry[] {
-  return rendererMarks.readSwitchTimeline();
-}
 
 declare global {
   interface Window {
@@ -22,7 +10,6 @@ declare global {
     dohcDesktopTest?: unknown;
     dohcDesktopMarks?: {
       snapshot(): MarksSnapshot;
-      readSwitchTimeline(): SwitchTimelineEntry[];
     };
   }
 }
@@ -35,6 +22,5 @@ declare global {
 if (typeof window !== "undefined" && window.dohcDesktopTest !== undefined) {
   window.dohcDesktopMarks = {
     snapshot: () => rendererMarks.snapshot(),
-    readSwitchTimeline,
   };
 }
