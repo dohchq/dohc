@@ -137,7 +137,7 @@ export const canvasWords = {
   canvases: "Canvases",
   newCanvas: "New canvas",
   canvasName: "Canvas name",
-  createFailed: (title: string) => `dohc could not create “${title}”.`,
+  createFailed: (title: string) => `dohc could not confirm that “${title}” was saved.`,
   openingFailed: (title: string) => `“${title}” was saved. Try opening it again.`,
   changed: "This canvas changed or was removed. Check your canvases before starting another.",
   unfinished: (title: string) => `“${title}” is missing its Room.`,
