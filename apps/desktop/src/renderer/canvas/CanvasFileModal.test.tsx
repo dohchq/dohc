@@ -59,7 +59,7 @@ vi.mock("../shell/lazyViews", async () => {
       datasetPath: string;
       expectedDatasetId?: string;
       tableId: string;
-      placementView?: { value: { kind: string } };
+      placementView?: { value: { kind: string }; change: (view: never) => void };
       onTitle?: (title: string) => void;
       onOpenFile: (path: string) => void;
       automationFocus?: { automationId: string } | null;
@@ -78,6 +78,12 @@ vi.mock("../shell/lazyViews", async () => {
         >
           <button type="button" onClick={() => props.onOpenFile(props.datasetPath)}>
             Open source
+          </button>
+          <button
+            type="button"
+            onClick={() => props.placementView?.change({ kind: "board" } as never)}
+          >
+            Board view
           </button>
           <button type="button" onClick={() => props.onOpenFile("Stock/notes.md")}>
             Open notes
@@ -359,8 +365,23 @@ describe("CanvasFileModal", () => {
     expect(list.dataset.table).toBe("table-2");
     expect(list.dataset.focus).toBe("restock");
 
+    // A Notice for the other List, while this one shows a board, opens it from its plain table.
+    fireEvent.click(screen.getByRole("tab", { name: "Stock" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Board view" }));
+    expect(screen.getByTestId("mock-list").dataset.view).toBe("board");
+    focus.seq = 2;
+    view.rerender(modal("Stock/dataset.json", "table-2"));
+    await waitFor(() => expect(screen.getByTestId("mock-list").dataset.table).toBe("table-2"));
+    expect(screen.getByTestId("mock-list").dataset.view).toBe("table");
+
     view.unmount();
-    render(modal("tasks/collection.yaml", null));
+    const page = render(modal("tasks/collection.yaml", null));
+    expect((await screen.findByTestId("mock-collection-page")).dataset.focus).toBe("restock");
+    // A Notice that arrives while the source shows brings the Collection view back.
+    fireEvent.click(screen.getByRole("button", { name: "View schema" }));
+    expect(screen.queryByTestId("mock-collection-page")).toBeNull();
+    focus.seq = 3;
+    page.rerender(modal("tasks/collection.yaml", null));
     expect((await screen.findByTestId("mock-collection-page")).dataset.focus).toBe("restock");
   });
 

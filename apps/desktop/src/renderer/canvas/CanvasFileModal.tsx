@@ -64,6 +64,11 @@ export function CanvasFileModal(props: {
   const collectionLineage = useCollectionWriteLineage(workspaceId);
   const allows = pathAllows({ shareView: false }, path);
   const [showSchema, setShowSchema] = useState(false);
+  // A Notice's automation shows in the Collection view, not in its source.
+  const focusSeq = props.automationFocus?.seq;
+  useEffect(() => {
+    if (focusSeq !== undefined) setShowSchema(false);
+  }, [focusSeq]);
   const [activeViewName, setActiveViewName] = useState<string | null>(null);
   const kind = fileKindForPath(path).displayKind;
   const causes = useMemo<RefreshCauses>(
@@ -264,13 +269,16 @@ function DatasetList(props: {
   const tables = dataset?.tables;
   const { automationFocus } = props;
   const [selected, setSelected] = useState<string | null>(automationFocus?.tableId ?? null);
-  // A Notice's automation opens on the List whose panel lists it.
-  useEffect(() => {
-    if (automationFocus?.tableId) setSelected(automationFocus.tableId);
-  }, [automationFocus?.seq]);
-  const table = tables?.find((entry) => entry.tableId === selected) ?? tables?.[0];
   // A view names its table's fields, so each List starts from its plain table.
   const [view, setView] = useState(tableView);
+  // A Notice's automation opens on the List whose panel lists it.
+  useEffect(() => {
+    const next = automationFocus?.tableId;
+    if (!next || next === selected) return;
+    setSelected(next);
+    setView(tableView());
+  }, [automationFocus?.seq]);
+  const table = tables?.find((entry) => entry.tableId === selected) ?? tables?.[0];
   if (!table)
     return (described.value === undefined && !described.error) || notList ? (
       <p role="status" className="m-auto text-[13px] text-muted">
