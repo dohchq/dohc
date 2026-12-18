@@ -11,12 +11,10 @@ import {
   useState,
   useSyncExternalStore,
   type DragEvent,
-  type ReactNode,
 } from "react";
 import {
   Archive,
   FolderInput,
-  History,
   LayoutList,
   PanelsTopLeft,
   Plus,
@@ -129,8 +127,6 @@ import { findCollectionRecord, type RecordPlace } from "./collections/findCollec
 import { invalidateRelationPeekCache } from "./collections/relationPeekCache";
 import { RelationPeekCard, type SameCollectionPeekContext } from "./collections/RelationPeekCard";
 import { useRecordPanel } from "./collections/useRecordPanel";
-import type { RecordHistoryTarget } from "./collections/RecordButtonsRow";
-import { useDocumentCollectionChangeMarks } from "./collections/collectionChangeMarks";
 
 // The collection surface behind a tab://collection/<path> tab uses the shared
 // @dohc/collection-views components bound to the desktop's collections.*
@@ -271,19 +267,10 @@ export interface CollectionPageProps {
     created?: (record: { path: string; recordId: string }) => void,
     options?: NewRecordOptions,
   ) => void;
-  // The md file IS the record. A record opens in the panel beside its view;
-  // this opens its file in a tab, as the panel's Open as page does.
+  // The md file IS the record. A record opens in the panel beside its view,
+  // with its fields; this opens its file as its own Page, as the panel's
+  // Open as page does.
   onOpenRecord: (recordPath: string) => void;
-  // Draws a record's page body under its fields in the panel, by the
-  // record's file. The shell owns the file's editor, so the body is the
-  // document a file tab shows. Absent, the panel shows the fields alone.
-  renderRecordBody?: (recordPath: string) => ReactNode;
-  // Runs `then` once the body's unsaved text is saved, as closing a file
-  // tab does: before the record leaves the panel, and before its file opens
-  // in a tab. A save that fails keeps the record open, and `then` never runs.
-  settleRecordBody?: (then: () => void) => void;
-  onOpenRecordHistory?: (record: RecordHistoryTarget) => void;
-  onOpenMomentDiff?: (momentId: string, path: string) => void;
   onOpenFile: (path: string) => void;
   onOpenScheduleSettings: () => void;
   // The shell's error hook and success notices: a toast, then a row in
@@ -318,10 +305,6 @@ export function CollectionPage({
   onActiveViewChange,
   onNewRecord,
   onOpenRecord,
-  renderRecordBody,
-  settleRecordBody,
-  onOpenRecordHistory,
-  onOpenMomentDiff,
   onOpenFile,
   onOpenScheduleSettings,
   onError,
@@ -358,7 +341,6 @@ export function CollectionPage({
     result: Promise<CollectionQueryResult>;
   } | null>(null);
   const activitySeen = useRef(0);
-  const [changeMarksRefresh, setChangeMarksRefresh] = useState(0);
   // A failed read also goes to a toast and a Notices row, once for each message, and the row goes when a read works.
   const clearNotice = useContext(ShellNoticeClear);
   const loadNotice = useRef({
@@ -494,17 +476,6 @@ export function CollectionPage({
   // The ⚡ on each field an automation sets: one read per Collection, again
   // only when main's automations change.
   const tableFieldMarks = useTableFieldMarks(useCollectionFieldMarks(collectionPath));
-  const tableChangeMarks = useDocumentCollectionChangeMarks({
-    workspaceId,
-    collectionPath,
-    records: state.records,
-    enabled: Boolean(onOpenRecordHistory) && state.records.length > 0,
-    refreshKey: changeMarksRefresh,
-    receivedShare,
-    onOpenRecordHistory,
-    onOpenMomentDiff,
-    onError,
-  });
 
   // The people a person field can name: the ones main lists for this
   // Collection. A person cell then opens a picker and shows names. Without
@@ -576,8 +547,6 @@ export function CollectionPage({
   const automationsState = useAutomationsPanelState({
     reload: automations.reload,
     asksToClose: true,
-    // The ⚡ panel takes the open record's place once what the record's body holds is saved.
-    beforeShow: (show) => recordPanel.afterSettled(show),
   });
   const automationsOpen = automationsState.toggle.open;
   const [customizing, setCustomizing] = useState(false);
@@ -592,16 +561,11 @@ export function CollectionPage({
   const [backTrail, setBackTrail] = useState<CollectionRecordReturn[]>([]);
   // The open record's panel: which record it shows, by its id, and where focus goes.
   const recordPanel = useRecordPanel({
-    settle: settleRecordBody,
     onClose: () => setBackTrail([]),
     // The ⚡ panel may hold a draft, so it is asked to close, and the record opens once it has.
     otherPanel: automationsState.toggle,
   });
   const openRecordId = recordPanel.openKey;
-  // What takes the open record's body off the page waits until what the body holds is saved.
-  const afterBodySaved = recordPanel.afterSettled;
-  const afterBodySavedRef = useRef(afterBodySaved);
-  afterBodySavedRef.current = afterBodySaved;
   useEffect(() => {
     if (!automationFocus) return;
     automationsState.focus(automationFocus);
@@ -686,7 +650,6 @@ export function CollectionPage({
       if (!event.paths?.length || event.paths.includes(automationsPath)) {
         automationsTouched.current = true;
       }
-      setChangeMarksRefresh((count) => count + 1);
       refreshCoalescer.schedule();
     });
     return () => {
@@ -1118,12 +1081,10 @@ export function CollectionPage({
         return;
       }
       if (!openCross) return;
-      afterBodySavedRef.current(() => {
-        openCross({
-          collectionPath: target.collectionPath,
-          recordId: target.recordId,
-          ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
-        });
+      openCross({
+        collectionPath: target.collectionPath,
+        recordId: target.recordId,
+        ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
       });
     },
     [],
@@ -1818,35 +1779,18 @@ export function CollectionPage({
               icon: <FolderInput size={14} strokeWidth={1.9} aria-hidden />,
               disabled: writesPaused,
               onSelect: () =>
-                afterBodySaved(() =>
-                  setMovingInboxRecord({
-                    id: record.id,
-                    path: record.path,
-                    title: recordLabel(record),
-                  }),
-                ),
+                setMovingInboxRecord({
+                  id: record.id,
+                  path: record.path,
+                  title: recordLabel(record),
+                }),
             },
             {
               id: "inbox-archive",
               label: "Archive",
               icon: <Archive size={14} strokeWidth={1.9} aria-hidden />,
               disabled: writesPaused || inboxArchiving,
-              onSelect: () => afterBodySaved(() => archiveInboxRecord(record)),
-            },
-          ]
-        : []),
-      ...(record !== null && onOpenRecordHistory
-        ? [
-            {
-              id: "history",
-              label: "History",
-              icon: <History size={14} strokeWidth={1.9} aria-hidden />,
-              onSelect: () =>
-                onOpenRecordHistory({
-                  collectionPath,
-                  recordId: record.id,
-                  recordName: recordLabel(record),
-                }),
+              onSelect: () => archiveInboxRecord(record),
             },
           ]
         : []),
@@ -1858,13 +1802,11 @@ export function CollectionPage({
           disabled={writesPaused}
           className="inline-flex items-center gap-1.5"
           onClick={() =>
-            afterBodySaved(() =>
-              setMovingInboxRecord({
-                id: record.id,
-                path: record.path,
-                title: recordLabel(record),
-              }),
-            )
+            setMovingInboxRecord({
+              id: record.id,
+              path: record.path,
+              title: recordLabel(record),
+            })
           }
         >
           <FolderInput size={13} strokeWidth={1.9} aria-hidden />
@@ -1874,7 +1816,7 @@ export function CollectionPage({
           type="button"
           disabled={writesPaused || inboxArchiving}
           className="inline-flex items-center gap-1.5"
-          onClick={() => afterBodySaved(() => archiveInboxRecord(record))}
+          onClick={() => archiveInboxRecord(record)}
         >
           <Archive size={13} strokeWidth={1.9} aria-hidden />
           {inboxArchiving ? "Archiving…" : "Archive"}
@@ -1888,14 +1830,12 @@ export function CollectionPage({
           if (backTarget.collectionPath === collectionPath) {
             openInPanel.current(backTarget.recordId, () => setBackTrail(nextTrail));
           } else if (onOpenRelatedRecord) {
-            afterBodySaved(() => {
-              const accepted = onOpenRelatedRecord({
-                collectionPath: backTarget.collectionPath,
-                recordId: backTarget.recordId,
-                ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
-              });
-              if (accepted !== false) setBackTrail([]);
+            const accepted = onOpenRelatedRecord({
+              collectionPath: backTarget.collectionPath,
+              recordId: backTarget.recordId,
+              ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
             });
+            if (accepted !== false) setBackTrail([]);
           }
         }
       : undefined;
@@ -1937,9 +1877,7 @@ export function CollectionPage({
               }
             : undefined
         }
-        onOpenAsPage={
-          record === null ? undefined : () => afterBodySaved(() => onOpenRecord(record.path))
-        }
+        onOpenAsPage={record === null ? undefined : () => onOpenRecord(record.path)}
         {...recordPanel.navigation(orderedRecords, openRecord)}
         onAddField={readOnly ? undefined : () => setFieldsOpen(true)}
         commands={commands}
@@ -1976,7 +1914,6 @@ export function CollectionPage({
             />
           )
         }
-        body={record === null ? undefined : renderRecordBody?.(record.path)}
         actions={inboxTriageActions}
       />
     );
@@ -2273,7 +2210,6 @@ export function CollectionPage({
             onDraftAbandoned={saveLeftCell}
             editingDisabled={readOnly || writesPaused}
             cellStatuses={cells}
-            changeMarks={tableChangeMarks}
             emptyText={
               unreadBody ??
               (criteria || searched

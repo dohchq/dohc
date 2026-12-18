@@ -1,35 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { DatasetHistoryPage } from "@dohc/cli/dataset";
-import type { CollectionRecord } from "@dohc/workspace-contracts";
-import { shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
-import { recordLabel } from "@dohc/collection-views/record-label";
 import type {
   TableChangeMark,
   TableChangeMarks,
   TableRowChangeMark,
 } from "@dohc/collection-views/table";
-import type { EngineMomentRecord, RecordHistoryEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
-import { classifyMomentActor, type ChangeActorKind } from "../editor/changeMarksModel";
+import type { ChangeActorKind } from "../editor/changeMarksModel";
 import { relativeTime } from "../relativeTime";
 import { display, type TransactionalDatasetDescription } from "../transactionalCollectionModel";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import type { RecordHistoryTarget } from "./RecordButtonsRow";
-
-const MAX_RECORD_HISTORY_LOOKUPS = 10;
-const RECORD_HISTORY_CONCURRENCY = 4;
-const MAX_UPDATING_RETRIES = 5;
-const UPDATING_RETRY_MS = 1_000;
 
 const dismissedTransactional = new Map<string, number>();
-const dismissedDocument = new Map<string, { momentId: string; recordedAtMs: number }>();
-
-export function resetCollectionChangeMarksForTests(): void {
-  dismissedTransactional.clear();
-  dismissedDocument.clear();
-}
 
 export interface TableChangeMarksStore extends TableChangeMarks {
   replace(
@@ -56,16 +40,6 @@ export function createTableChangeMarksStore(): TableChangeMarksStore {
       for (const listener of listeners) listener();
     },
   };
-}
-
-function formatHistoryValue(side: RecordHistoryEntry["previous"]): string {
-  const value = side.value;
-  if (!side.present || value === null || value === "") return "empty";
-  if (Array.isArray(value))
-    return value.length === 0
-      ? "empty"
-      : value.map((item) => formatHistoryValue({ present: true, value: item })).join(", ");
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
 function classifyDatasetEntry(
@@ -182,146 +156,6 @@ export function buildTransactionalChangeMarks(input: {
       });
   }
   return { cells, rows, latestRevision };
-}
-
-function classifyRecordAuthor(
-  author: RecordHistoryEntry["author"],
-): { author: string; actorKind: ChangeActorKind } | null {
-  if (!author) return null;
-  if (author.kind === "agent") return { author: author.name, actorKind: "agent" };
-  if (author.kind === "automation") return { author: author.name, actorKind: "automation" };
-  if (author.kind === "link") {
-    const agent = shownAgentName(author.agentName);
-    return agent !== undefined
-      ? { author: agent, actorKind: "agent" }
-      : { author: "Link holder", actorKind: "collaborator" };
-  }
-  return { author: author.name, actorKind: "collaborator" };
-}
-
-export function buildDocumentCollectionChangeMarks(input: {
-  collectionPath: string;
-  records: readonly CollectionRecord[];
-  moments: readonly EngineMomentRecord[];
-  recordHistories: ReadonlyMap<string, readonly RecordHistoryEntry[]>;
-  receivedShare?: boolean;
-  dismissedMomentId?: string | null;
-  dismissedAtMs?: number | null;
-  seenUpToMs?: number | null;
-  onOpenRecordHistory?: (target: RecordHistoryTarget) => void;
-  onOpenMomentDiff?: (momentId: string, path: string) => void;
-  onDismiss?: () => void;
-}) {
-  const byPath = new Map(input.records.map((r) => [r.path, r]));
-  const prefix = `${input.collectionPath}/`;
-  const decided = new Set<string>();
-  const matched = new Map<
-    string,
-    {
-      record: CollectionRecord;
-      moment: EngineMomentRecord;
-      author: string;
-      actorKind: ChangeActorKind;
-    }
-  >();
-  let latestMoment: { momentId: string; recordedAtMs: number } | null = null;
-  const cutoffMs = Math.max(input.seenUpToMs ?? -Infinity, input.dismissedAtMs ?? -Infinity);
-
-  for (const moment of input.moments) {
-    if (!moment.path.startsWith(prefix)) continue;
-    const record = byPath.get(moment.path);
-    if (!record) continue;
-    latestMoment ??= { momentId: moment.id, recordedAtMs: moment.recordedAtMs };
-    if (input.dismissedMomentId && moment.id === input.dismissedMomentId) break;
-    if (moment.recordedAtMs <= cutoffMs) break;
-    if (decided.has(record.id) || moment.operation === "rename") continue;
-    decided.add(record.id);
-    const actor = classifyMomentActor(moment, { receivedShare: input.receivedShare });
-    if (actor)
-      matched.set(record.id, {
-        record,
-        moment,
-        author: actor.authorName,
-        actorKind: actor.actorKind,
-      });
-  }
-
-  const cells = new Map<string, TableChangeMark>();
-  const rows = new Map<string, TableRowChangeMark>();
-  for (const [recordId, item] of matched) {
-    const { record, moment } = item;
-    const inspectHistory = input.onOpenRecordHistory
-      ? () =>
-          input.onOpenRecordHistory?.({
-            collectionPath: input.collectionPath,
-            recordId: record.id,
-            recordName: recordLabel(record),
-          })
-      : undefined;
-    const inspectDiff = input.onOpenMomentDiff
-      ? () => input.onOpenMomentDiff?.(moment.id, moment.path)
-      : inspectHistory;
-
-    const settled = new Set<string>();
-    const fieldDiffs = new Map<
-      string,
-      {
-        author: string;
-        actorKind: ChangeActorKind;
-        recordedAtMs: number;
-        prev: RecordHistoryEntry["previous"];
-        next: RecordHistoryEntry["next"];
-      }
-    >();
-    for (const entry of input.recordHistories.get(recordId) ?? []) {
-      if (entry.recordedAtMs <= cutoffMs) break;
-      if (settled.has(entry.field)) continue;
-      const classified = classifyRecordAuthor(entry.author);
-      if (!classified) {
-        settled.add(entry.field);
-        continue;
-      }
-      const existing = fieldDiffs.get(entry.field);
-      if (existing) existing.prev = entry.previous;
-      else
-        fieldDiffs.set(entry.field, {
-          ...classified,
-          recordedAtMs: entry.recordedAtMs,
-          prev: entry.previous,
-          next: entry.next,
-        });
-    }
-
-    let hasCell = false;
-    for (const [field, diff] of fieldDiffs) {
-      if (
-        diff.prev.present === diff.next.present &&
-        JSON.stringify(diff.prev.value) === JSON.stringify(diff.next.value)
-      )
-        continue;
-      hasCell = true;
-      cells.set(`${recordId}\0${field}`, {
-        author: diff.author,
-        actorKind: diff.actorKind,
-        timeLabel: relativeTime(diff.recordedAtMs),
-        beforeText: formatHistoryValue(diff.prev),
-        afterText: formatHistoryValue(diff.next),
-        actionLabel: "View history",
-        onInspect: inspectHistory,
-        onDismiss: input.onDismiss,
-      });
-    }
-    rows.set(recordId, {
-      author: item.author,
-      actorKind: item.actorKind,
-      timeLabel: relativeTime(moment.recordedAtMs),
-      summary: hasCell ? "Updated fields" : "Updated page",
-      actionLabel: hasCell ? "View history" : input.onOpenMomentDiff ? "View diff" : "View history",
-      onInspect: hasCell ? inspectHistory : inspectDiff,
-      onDismiss: input.onDismiss,
-    });
-  }
-  return { cells, rows, latestMoment };
 }
 
 export function useTransactionalChangeMarks(options: {
@@ -451,172 +285,4 @@ export function TransactionalChangeMarksReader(
     onStore(store);
   }, [store, onStore]);
   return null;
-}
-
-export function useDocumentCollectionChangeMarks(options: {
-  workspaceId: string;
-  collectionPath: string;
-  records: readonly CollectionRecord[];
-  enabled: boolean;
-  refreshKey: number;
-  receivedShare?: boolean;
-  onOpenRecordHistory?: (target: RecordHistoryTarget) => void;
-  onOpenMomentDiff?: (momentId: string, path: string) => void;
-  onError?: (fallback: string, error: unknown, retry?: (() => void) | null) => void;
-  seenUpToMs?: number | null;
-}): TableChangeMarks | undefined {
-  const {
-    workspaceId,
-    collectionPath,
-    records,
-    enabled,
-    refreshKey,
-    receivedShare,
-    onOpenRecordHistory,
-    onOpenMomentDiff,
-    onError,
-    seenUpToMs,
-  } = options;
-  const session = useWorkspaceSession();
-  const store = useMemo(() => createTableChangeMarksStore(), [workspaceId, collectionPath]);
-  const [dismissEpoch, setDismissEpoch] = useState(0);
-  const [retries, setRetries] = useState(0);
-  const scopeKey = `${workspaceId}\0${collectionPath}`;
-  const latestMomentRef = useRef<{ momentId: string; recordedAtMs: number } | null>(null);
-  const recordsRef = useRef(records);
-  recordsRef.current = records;
-  const openHistoryRef = useRef(onOpenRecordHistory);
-  openHistoryRef.current = onOpenRecordHistory;
-  const openDiffRef = useRef(onOpenMomentDiff);
-  openDiffRef.current = onOpenMomentDiff;
-  const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
-  const reportedErrorRef = useRef<unknown>(null);
-
-  const query = useWorkspaceQuery<
-    | { status: "updating" }
-    | {
-        status: "ready";
-        moments: readonly EngineMomentRecord[];
-        histories: ReadonlyMap<string, readonly RecordHistoryEntry[]>;
-      }
-  >(session, {
-    key: JSON.stringify([
-      "document-collection-change-marks",
-      workspaceId,
-      collectionPath,
-      receivedShare === true,
-    ]),
-    manual: true,
-    load: async (signal) => {
-      if (!enabled) return { status: "ready", moments: [], histories: new Map() };
-      const listed = await bridge().listEngineMoments({ workspaceId, limit: 50 });
-      if (signal.aborted) return { status: "ready", moments: [], histories: new Map() };
-      if ("status" in listed)
-        return listed.status === "updating"
-          ? { status: "updating" }
-          : { status: "ready", moments: [], histories: new Map() };
-
-      const prefix = `${collectionPath}/`;
-      const byPath = new Map(recordsRef.current.map((r) => [r.path, r]));
-      const candidates: CollectionRecord[] = [];
-      const seen = new Set<string>();
-      for (const moment of listed.moments) {
-        if (!moment.path.startsWith(prefix)) continue;
-        const record = byPath.get(moment.path);
-        if (!record || seen.has(record.id) || moment.operation === "rename") continue;
-        seen.add(record.id);
-        if (classifyMomentActor(moment, { receivedShare })) {
-          candidates.push(record);
-          if (candidates.length >= MAX_RECORD_HISTORY_LOOKUPS) break;
-        }
-      }
-      const histories = new Map<string, readonly RecordHistoryEntry[]>();
-      for (let i = 0; i < candidates.length; i += RECORD_HISTORY_CONCURRENCY) {
-        if (signal.aborted) break;
-        await Promise.all(
-          candidates.slice(i, i + RECORD_HISTORY_CONCURRENCY).map(async (record) => {
-            try {
-              const res = await bridge().getCollectionRecordHistory({
-                workspaceId,
-                collectionPath,
-                recordId: record.id,
-              });
-              if (!signal.aborted) histories.set(record.id, res.entries);
-            } catch {
-              // Individual record history failure degrades to row-level mark.
-            }
-          }),
-        );
-      }
-      return { status: "ready", moments: listed.moments, histories };
-    },
-  });
-
-  const retry = query.retry;
-  useEffect(() => setRetries(0), [workspaceId, collectionPath, enabled]);
-  useEffect(() => {
-    if (enabled && records.length > 0) void retry();
-  }, [enabled, records.length, refreshKey, retry]);
-  const updating = enabled && query.value?.status === "updating";
-  useEffect(() => {
-    if (!updating || retries >= MAX_UPDATING_RETRIES) return;
-    const timer = setTimeout(() => {
-      setRetries((n) => n + 1);
-      void retry();
-    }, UPDATING_RETRY_MS);
-    return () => clearTimeout(timer);
-  }, [updating, retries, retry]);
-
-  useEffect(() => {
-    if (!enabled || !query.error) {
-      reportedErrorRef.current = null;
-      return;
-    }
-    if (reportedErrorRef.current === query.error) return;
-    reportedErrorRef.current = query.error;
-    onErrorRef.current?.(
-      "dohc could not check recent changes in this Collection.",
-      query.error,
-      () => void retry(),
-    );
-  }, [enabled, query.error, retry]);
-
-  const dismiss = useCallback(() => {
-    if (latestMomentRef.current !== null) dismissedDocument.set(scopeKey, latestMomentRef.current);
-    setDismissEpoch((n) => n + 1);
-  }, [scopeKey]);
-
-  useEffect(() => {
-    if (!enabled || query.value?.status !== "ready") return store.replace(new Map(), new Map());
-    const dismissed = dismissedDocument.get(scopeKey);
-    const built = buildDocumentCollectionChangeMarks({
-      collectionPath,
-      records,
-      moments: query.value.moments,
-      recordHistories: query.value.histories,
-      receivedShare,
-      dismissedMomentId: dismissed?.momentId ?? null,
-      dismissedAtMs: dismissed?.recordedAtMs ?? null,
-      seenUpToMs,
-      onOpenRecordHistory: openHistoryRef.current ? (t) => openHistoryRef.current?.(t) : undefined,
-      onOpenMomentDiff: openDiffRef.current ? (id, p) => openDiffRef.current?.(id, p) : undefined,
-      onDismiss: dismiss,
-    });
-    latestMomentRef.current = built.latestMoment;
-    store.replace(built.cells, built.rows);
-  }, [
-    collectionPath,
-    dismiss,
-    dismissEpoch,
-    enabled,
-    query.value,
-    receivedShare,
-    records,
-    scopeKey,
-    seenUpToMs,
-    store,
-  ]);
-
-  return enabled ? store : undefined;
 }

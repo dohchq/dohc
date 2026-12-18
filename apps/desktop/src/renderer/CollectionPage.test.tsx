@@ -890,7 +890,7 @@ describe("a new record in the table", () => {
   });
 });
 
-describe("CollectionPage change marks on a received share", () => {
+describe("CollectionPage on a received share", () => {
   it("forces external link confirmation for URL cells in a mounted received-share Collection", async () => {
     const linkSchema: CollectionSchema = {
       name: "Shared Links",
@@ -938,7 +938,6 @@ describe("CollectionPage change marks on a received share", () => {
           onActiveViewChange={() => undefined}
           onNewRecord={() => undefined}
           onOpenRecord={() => undefined}
-          onOpenRecordHistory={() => undefined}
           {...SHELL_PROPS}
         />
         <CollectionFieldWriteHost />
