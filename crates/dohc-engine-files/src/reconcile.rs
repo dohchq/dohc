@@ -587,6 +587,20 @@ pub struct ReconcileController {
     /// Paths whose record may exist, tracked by the manifest or not. A scan
     /// that finds an untracked one's file gone plans its retire.
     retire_candidates: BTreeSet<String>,
+    /// Moves whenever an entry's (size, sha256, mtime) pairing may have
+    /// changed, so a reader of [`Self::stat_hints`] can skip an unchanged
+    /// manifest without copying it.
+    manifest_revision: u64,
+}
+
+/// One manifest entry whose hash a later scan may reuse: the mtime the scan
+/// observed with that hash, past the racy-write fence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatHintEntry {
+    pub path: String,
+    pub size: u64,
+    pub mtime_ms: i64,
+    pub sha256: String,
 }
 
 impl Default for ReconcileController {
@@ -611,6 +625,7 @@ impl ReconcileController {
             quarantined_paths: Vec::new(),
             deferred_paths: Vec::new(),
             retire_candidates: BTreeSet::new(),
+            manifest_revision: 0,
         }
     }
 
@@ -651,6 +666,7 @@ impl ReconcileController {
             quarantined_paths: Vec::new(),
             deferred_paths: Vec::new(),
             retire_candidates: BTreeSet::new(),
+            manifest_revision: 0,
         }
     }
 
@@ -667,6 +683,27 @@ impl ReconcileController {
     /// Number of files in the last committed manifest.
     pub fn tracked_len(&self) -> usize {
         self.manifest.len()
+    }
+
+    /// The revision of the manifest's stat pairings. See [`Self::stat_hints`].
+    pub fn manifest_revision(&self) -> u64 {
+        self.manifest_revision
+    }
+
+    /// Every manifest entry with a recorded mtime pairing (`mtime_ms > 0`),
+    /// in path order. Entries without one carry nothing a later scan could
+    /// reuse.
+    pub fn stat_hints(&self) -> Vec<StatHintEntry> {
+        self.manifest
+            .iter()
+            .filter(|(_, entry)| entry.mtime_ms > 0)
+            .map(|(path, entry)| StatHintEntry {
+                path: path.clone(),
+                size: entry.size,
+                mtime_ms: entry.mtime_ms,
+                sha256: entry.sha256.clone(),
+            })
+            .collect()
     }
 
     /// Whether the committed manifest still tracks an exact normalized path.
@@ -765,8 +802,10 @@ impl ReconcileController {
             if let Some(entry) = self.manifest.entry_mut(&file.path)
                 && entry.size == file.size
                 && entry.sha256 == file.sha256
+                && entry.mtime_ms != file.mtime_ms
             {
                 entry.mtime_ms = file.mtime_ms;
+                self.manifest_revision = self.manifest_revision.wrapping_add(1);
             }
         }
 
@@ -1016,6 +1055,7 @@ impl ReconcileController {
         for path in &result.not_owned_paths {
             next.remove(path);
         }
+        self.manifest_revision = self.manifest_revision.wrapping_add(1);
         self.generation = plan.to_generation;
         self.outstanding = false;
         self.deferred_paths = result.deferred_paths.clone();
@@ -1298,6 +1338,124 @@ mod ack_receipt_tests {
             crashed_after_durable_boundary: None,
             degraded: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod stat_hint_tests {
+    use super::*;
+    use crate::bounds::ScanBounds;
+    use crate::scan::{ScanOutcome, Scanner};
+    use dohc_test_scratch::ScratchDir;
+
+    fn write_backdated(root: &Path, name: &str, bytes: &[u8], age: std::time::Duration) {
+        let path = root.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+    }
+
+    /// A rehydrated seed has no mtimes. The first scan pairs every settled
+    /// file with its mtime and moves the revision once; a file written inside
+    /// the racy-write fence stays unpaired and never becomes a hint, and an
+    /// identical second scan leaves the revision where it was.
+    #[test]
+    fn hints_pair_only_settled_files_and_the_revision_moves_only_on_change() {
+        let scratch = ScratchDir::new_named("stat-hints").unwrap();
+        let root = scratch.path();
+        write_backdated(
+            root,
+            "old.md",
+            b"settled",
+            std::time::Duration::from_secs(60),
+        );
+        std::fs::write(root.join("fresh.md"), b"just written").unwrap();
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let ScanOutcome::Completed(listing) =
+            scanner.scan(root, &CancellationToken::new()).unwrap()
+        else {
+            panic!("scan cancelled");
+        };
+        let seed = ScanManifest::from_entries(listing.files.iter().map(|file| {
+            (
+                file.path.clone(),
+                ManifestEntry {
+                    size: file.size,
+                    sha256: file.sha256.clone(),
+                    mtime_ms: 0,
+                },
+            )
+        }));
+        let mut controller = ReconcileController::rehydrated(seed, ScanGeneration(1));
+        assert!(controller.stat_hints().is_empty());
+        let before = controller.manifest_revision();
+
+        let ReconcileRun::Completed(plan) = controller
+            .reconcile(&scanner, root, &CancellationToken::new())
+            .unwrap()
+        else {
+            panic!("expected a plan");
+        };
+        assert!(plan.ops.is_empty(), "{:?}", plan.ops);
+        let after_first = controller.manifest_revision();
+        assert_ne!(after_first, before);
+        let hints = controller.stat_hints();
+        assert_eq!(hints.len(), 1, "{hints:?}");
+        assert_eq!(hints[0].path, "old.md");
+        assert!(hints[0].mtime_ms > 0);
+        controller
+            .acknowledge_capture(
+                &plan,
+                &crate::capture::CaptureApplyResult {
+                    applied_paths: Vec::new(),
+                    captured: Vec::new(),
+                    not_owned_paths: Vec::new(),
+                    failed_applies: Vec::new(),
+                    deferred_paths: Vec::new(),
+                    deferred_retires: Vec::new(),
+                    deferred_writes: Vec::new(),
+                    held_observations: Vec::new(),
+                    crashed_after_durable_boundary: None,
+                    degraded: false,
+                },
+            )
+            .unwrap();
+        // An empty acknowledgement changes no pairing.
+        assert_eq!(controller.manifest_revision(), after_first);
+
+        // Backdate the fresh file only after its scan: the next scan pairs
+        // it, so the revision moves again. A scan that changes nothing then
+        // leaves it alone.
+        let ReconcileRun::Completed(plan) = controller
+            .reconcile(&scanner, root, &CancellationToken::new())
+            .unwrap()
+        else {
+            panic!("expected a plan");
+        };
+        assert_eq!(controller.manifest_revision(), after_first);
+        controller.outstanding = false;
+        drop(plan);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(root.join("fresh.md"))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+        drop(file);
+        let ReconcileRun::Completed(_) = controller
+            .reconcile(&scanner, root, &CancellationToken::new())
+            .unwrap()
+        else {
+            panic!("expected a plan");
+        };
+        assert_ne!(controller.manifest_revision(), after_first);
+        let paths: Vec<_> = controller
+            .stat_hints()
+            .into_iter()
+            .map(|hint| hint.path)
+            .collect();
+        assert_eq!(paths, ["fresh.md", "old.md"]);
     }
 }
 

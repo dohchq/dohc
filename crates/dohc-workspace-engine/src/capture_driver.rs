@@ -27,6 +27,7 @@ use crate::capture_sink::{
     CaptureProvenance, CapturedRoot, CarriedPass, DeferredWrites, FIRST_IMPORT_SUMMARY,
     PolicyState, SecretKeyHealth, SelfWriteSuppression, StoreCaptureSink, StoreCaptureSinkParams,
 };
+use crate::capture_stat_hints::StatHints;
 use crate::{
     CAPTURE_MOMENT_RECORDED_EVENT, CAPTURE_NO_ATOMIC_PLACEMENT_EVENT, CAPTURE_WRITE_DEFERRED_EVENT,
     EngineEvents,
@@ -146,6 +147,7 @@ struct CaptureApplyProbeInner {
     version_scan_count: std::sync::atomic::AtomicU64,
     manifest_refresh_count: std::sync::atomic::AtomicU64,
     layer_start_count: std::sync::atomic::AtomicU64,
+    layer_start_hashed: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(feature = "harness")]
@@ -181,6 +183,7 @@ impl Default for CaptureApplyProbeInner {
             version_scan_count: std::sync::atomic::AtomicU64::new(0),
             manifest_refresh_count: std::sync::atomic::AtomicU64::new(0),
             layer_start_count: std::sync::atomic::AtomicU64::new(0),
+            layer_start_hashed: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -391,6 +394,12 @@ impl CaptureApplyProbe {
 
     pub fn layer_start_count(&self) -> u64 {
         self.inner.layer_start_count.load(Ordering::Acquire)
+    }
+
+    /// Files the most recent files layer hashed while it settled its
+    /// baseline, read before that layer released `workspace.open`.
+    pub fn layer_start_hashed(&self) -> u64 {
+        self.inner.layer_start_hashed.load(Ordering::Acquire)
     }
 }
 
@@ -621,6 +630,15 @@ impl CaptureApplyProbe {
             self.inner.layer_start_count.fetch_add(1, Ordering::AcqRel);
         }
     }
+
+    fn record_layer_start_hashed(&self, _hashed: u64) {
+        #[cfg(feature = "harness")]
+        {
+            self.inner
+                .layer_start_hashed
+                .store(_hashed, Ordering::Release);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -659,6 +677,11 @@ const TERMINAL_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_s
 /// watcher ignores the engine's own writes, so a failure that clears without
 /// a file event (a lock released, a restored store) needs this retry.
 const QUARANTINE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The least time between two writes of `.dohc/engine/capture-stat-hints`
+/// after clean passes. The baseline and a layer's stop write whenever the
+/// hints changed, so a short session still leaves them for the next open.
+const STAT_HINTS_PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long to wait before the next files-layer start attempt, given the
 /// number of consecutive failures so far. Pure so the schedule is testable
@@ -1253,6 +1276,7 @@ impl CaptureDriver {
                 carried: None,
                 rules: None,
                 quarantine_retry_at: None,
+                stat_hints: StatHintsState::default(),
             };
             let run = drive_loop(
                 &mut env,
@@ -1623,11 +1647,16 @@ impl ManifestSeed {
 /// Build the rehydration seed from the domain's captured state for the
 /// version capture will target. A missing workspace is represented
 /// explicitly; read failures remain errors and can never authorize early open.
+///
+/// `hints` lets an entry carry the mtime capture last paired with its exact
+/// head, so the first scan reuses that hash for a file nobody touched. See
+/// [`crate::capture_stat_hints`]. An undo seed never uses them.
 async fn manifest_seed(
     root: &Path,
     actor: &ActorHandle,
     workspace_id: &str,
     undo: Option<(&str, &std::collections::HashSet<String>)>,
+    hints: Option<&StatHints>,
 ) -> Result<ManifestSeed, RuntimeError> {
     let version_id = match actor.active_version_id(workspace_id.to_owned()).await {
         Ok(version_id) => version_id,
@@ -1663,27 +1692,41 @@ async fn manifest_seed(
     // Dropping narrowed entries entirely would lose the second case forever
     // (the scanner enumerates by the hard floor, so such a path would appear
     // in neither the listing nor the manifest).
-    let policy = dohc_engine_runtime::search::read_engine_search_policy(root).files_policy;
+    let snapshot = dohc_engine_runtime::search::read_engine_search_policy(root);
+    // Hints wait while the policy that says which paths are narrowed cannot
+    // be read.
+    let hints = hints.filter(|_| undo.is_none() && !snapshot.holds_file_capture());
+    let policy = snapshot.files_policy;
     let manifest = ScanManifest::from_entries(entries.into_iter().map(|entry| {
-        let narrowed = policy_excludes(&policy, &entry.path);
-        let sha256 = if narrowed {
-            NARROWED_SEED_SENTINEL_SHA.to_owned()
-        } else {
-            entry.sha256
-        };
+        let (size, sha256, mtime_ms) = seed_identity(&policy, hints, &entry);
         (
             entry.path,
             ManifestEntry {
-                size: entry.size,
+                size,
                 sha256,
-                // The domain stores no mtime observation; `0` never
-                // authorizes hash reuse, so the first scan after open hashes
-                // every file.
-                mtime_ms: 0,
+                mtime_ms,
             },
         )
     }));
     Ok(ManifestSeed::Existing(Some((manifest, ScanGeneration(1)))))
+}
+
+/// The seeded `(size, sha256, mtime_ms)` for one captured entry. A narrowed
+/// entry carries the sentinel hash. The domain stores no mtime, so an entry
+/// reuses the hinted one only for its exact head; `0` never authorizes hash
+/// reuse, so the first scan hashes every other file.
+fn seed_identity(
+    policy: &Option<Vec<dohc_engine_runtime::search::FilesPolicyRule>>,
+    hints: Option<&StatHints>,
+    entry: &dohc_engine_domain::CaptureManifestSeedEntry,
+) -> (u64, String, i64) {
+    if policy_excludes(policy, &entry.path) {
+        return (entry.size, NARROWED_SEED_SENTINEL_SHA.to_owned(), 0);
+    }
+    let mtime_ms = hints.map_or(0, |hints| {
+        hints.seed_mtime_ms(&entry.path, entry.size, &entry.sha256)
+    });
+    (entry.size, entry.sha256.clone(), mtime_ms)
 }
 
 /// Never a valid hex digest, so a seeded entry carrying it always re-offers.
@@ -2249,9 +2292,98 @@ struct RealEnv {
     rules: Option<Arc<PolicyState>>,
     /// When the driver next rescans for quarantined paths, while any remain.
     quarantine_retry_at: Option<tokio::time::Instant>,
+    /// What the driver knows of `.dohc/engine/capture-stat-hints`.
+    stat_hints: StatHintsState,
+}
+
+/// What a driver knows of its workspace's stat-hints sidecar.
+#[derive(Default)]
+struct StatHintsState {
+    /// The current layer's manifest revision the sidecar last matched.
+    /// Revisions belong to one files actor, so each layer starts at `None`.
+    revision: Option<u64>,
+    /// The digest of the sidecar on disk, as read or last written.
+    digest: Option<[u8; 32]>,
+    /// When a clean pass last tried to persist.
+    last_attempt: Option<tokio::time::Instant>,
+}
+
+/// Read the stat-hints sidecar beside the store, with the digest of the file
+/// read. Every failure is no hints.
+async fn load_stat_hints(actor: &ActorHandle, workspace_id: &str) -> (StatHints, Option<[u8; 32]>) {
+    let location = actor.location();
+    let workspace_id = workspace_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::capture_stat_hints::read_stat_hints(location.folder(), &workspace_id)
+    })
+    .await
+    .unwrap_or_default()
 }
 
 impl RealEnv {
+    /// Write the files actor's current hints when its manifest moved since
+    /// the last write (or `force` is set, such as on shutdown so policy
+    /// narrowing immediately purges excluded entries) and the result differs
+    /// from the file on disk. Best effort: a failure is logged and the next
+    /// chance tries again.
+    async fn persist_stat_hints(&mut self, files: &FilesHandle, force: bool) {
+        self.stat_hints.last_attempt = Some(tokio::time::Instant::now());
+        let unless_revision = if force {
+            None
+        } else {
+            self.stat_hints.revision
+        };
+        let Ok(Some(snapshot)) = files.stat_hints(unless_revision).await else {
+            return;
+        };
+        // Without the policy, narrowed paths can't be told apart; wait for it.
+        let PolicyState::Known(policy) = read_capture_policy(&self.root) else {
+            return;
+        };
+        let location = self.actor.location();
+        let workspace_id = self.workspace_id.clone();
+        let on_disk = self.stat_hints.digest;
+        enum PersistOutcome {
+            Written(Option<[u8; 32]>),
+            TooLarge,
+        }
+        let written = tokio::task::spawn_blocking(move || {
+            use crate::capture_stat_hints::{
+                digest_of, encode, persistable_hints, write_stat_hints,
+            };
+            let hints = persistable_hints(snapshot.entries, |path| policy_excludes(&policy, path));
+            let Some(encoded) = encode(&workspace_id, &hints) else {
+                return Ok::<_, std::io::Error>(PersistOutcome::TooLarge);
+            };
+            let digest = digest_of(&encoded);
+            if digest.is_none() || digest != on_disk {
+                write_stat_hints(location.folder(), &encoded)?;
+            }
+            Ok(PersistOutcome::Written(digest))
+        })
+        .await;
+        match written {
+            Ok(Ok(PersistOutcome::Written(digest))) => {
+                self.stat_hints.revision = Some(snapshot.revision);
+                self.stat_hints.digest = digest;
+            }
+            Ok(Ok(PersistOutcome::TooLarge)) => {
+                // Record the revision so periodic ticks do not re-encode the
+                // same oversized manifest every 30s until it changes.
+                self.stat_hints.revision = Some(snapshot.revision);
+                eprintln!("engine: capture stat hints exceed their size bound; skipping save");
+            }
+            Ok(Err(error)) => eprintln!("engine: could not write capture stat hints: {error}"),
+            Err(_) => {}
+        }
+    }
+
+    fn stat_hints_persist_due(&self) -> bool {
+        self.stat_hints
+            .last_attempt
+            .is_none_or(|last| tokio::time::Instant::now() >= last + STAT_HINTS_PERSIST_INTERVAL)
+    }
+
     /// Announce, once, that a placement in this workspace had to fall back
     /// to a check-then-rename.
     fn announce_no_atomic_placement(&mut self) {
@@ -2390,19 +2522,30 @@ impl DriverEnv for RealEnv {
         // layer claims to be current).
         let fingerprint_before_seed = policy_fingerprint(&self.root);
         self.rules = Some(Arc::new(read_capture_policy(&self.root)));
+        let (hints, hints_digest) = load_stat_hints(&self.actor, &self.workspace_id).await;
+        // A new files actor counts revisions from its own start.
+        self.stat_hints.revision = None;
+        self.stat_hints.digest = hints_digest;
         #[cfg(feature = "harness")]
         let mut manifest_phase =
             dohc_engine_storage::capture_phase::Phase::new("manifest_seed", None, 0, false);
-        let (seed, seed_loaded) =
-            match manifest_seed(&self.root, &self.actor, &self.workspace_id, None).await {
-                Ok(seed) => (seed, true),
-                Err(_) => {
-                    // Empty is the conservative capture fallback, but a failed
-                    // authoritative seed read can never prove a fresh import.
-                    self.status.mark_degraded();
-                    (ManifestSeed::Existing(None), false)
-                }
-            };
+        let (seed, seed_loaded) = match manifest_seed(
+            &self.root,
+            &self.actor,
+            &self.workspace_id,
+            None,
+            Some(&hints),
+        )
+        .await
+        {
+            Ok(seed) => (seed, true),
+            Err(_) => {
+                // Empty is the conservative capture fallback, but a failed
+                // authoritative seed read can never prove a fresh import.
+                self.status.mark_degraded();
+                (ManifestSeed::Existing(None), false)
+            }
+        };
         #[cfg(feature = "harness")]
         {
             manifest_phase.finish(if seed_loaded { "loaded" } else { "failed" });
@@ -2639,11 +2782,21 @@ impl DriverEnv for RealEnv {
         if initial_start && !initial_settle_timed_out {
             self.events.emit_initial_settled(&self.workspace_id);
         }
+        if let Some(probe) = &self.apply_probe {
+            probe.record_layer_start_hashed(self.scan.hashed());
+        }
         // Unsafe starts release only here, after the bounded settle attempt.
         // An early import already sent this edge; watch::Sender coalesces it.
         let _ = self.open_ready_tx.send(true);
         if let Some(probe) = &self.apply_probe {
             probe.record_layer_start();
+        }
+        // The baseline paired every settled file, so the next open can reuse
+        // them even if this session ends before a throttled write.
+        drop(_apply_guard);
+        drop(_links_hold);
+        if settled && !cancel.is_cancelled() {
+            self.persist_stat_hints(&fresh.files.handle(), false).await;
         }
         Ok(fresh)
     }
@@ -2813,10 +2966,16 @@ impl DriverEnv for RealEnv {
         self.actor
             .retry_pending_link_rewrites(&self.workspace_id)
             .await;
+        drop(_apply_guard);
+        drop(_links_hold);
+        if tick == TickIo::Converged && self.stat_hints_persist_due() {
+            self.persist_stat_hints(&files, false).await;
+        }
         tick
     }
 
     async fn stop_layer(&mut self, layer: FilesLayer) {
+        self.persist_stat_hints(&layer.files.handle(), true).await;
         layer.stop().await;
     }
 }
@@ -2844,7 +3003,7 @@ pub(crate) async fn reconcile_full_for_switch(
     if token.is_cancelled() {
         return Err(SwitchReconcileError::Cancelled);
     }
-    let seed = manifest_seed(root, actor, workspace_id, undo)
+    let seed = manifest_seed(root, actor, workspace_id, undo, None)
         .await
         .map_err(|_| SwitchReconcileError::Unavailable)?
         .into_scan_seed();
@@ -4064,6 +4223,90 @@ mod live_session_deferral_tests;
 
 #[cfg(test)]
 mod selected_recovery_replay_tests;
+
+#[cfg(test)]
+mod stat_hint_seed_tests {
+    use super::{NARROWED_SEED_SENTINEL_SHA, seed_identity};
+    use crate::capture_stat_hints::{decode, encode, persistable_hints};
+    use dohc_engine_domain::{CaptureManifestSeedEntry, SECRET_SEED_SENTINEL_SHA};
+    use dohc_engine_files::StatHintEntry;
+    use sha2::{Digest, Sha256};
+
+    fn sha_hex(bytes: &[u8]) -> String {
+        dohc_engine_storage::hex(&Sha256::digest(bytes))
+    }
+
+    fn seed(path: &str, size: u64, sha256: &str) -> CaptureManifestSeedEntry {
+        CaptureManifestSeedEntry {
+            path: path.to_owned(),
+            size,
+            sha256: sha256.to_owned(),
+        }
+    }
+
+    fn hint(path: &str, size: u64, mtime_ms: i64, sha256: &str) -> StatHintEntry {
+        StatHintEntry {
+            path: path.to_owned(),
+            size,
+            mtime_ms,
+            sha256: sha256.to_owned(),
+        }
+    }
+
+    /// The seed pairs a hinted mtime only with its exact head, and never for
+    /// a narrowed path, a secret, or an entry the hints never paired.
+    #[test]
+    fn a_seed_entry_reuses_its_hint_only_for_its_exact_owned_head() {
+        let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
+        std::fs::create_dir_all(scratch.path().join(".dohc")).unwrap();
+        std::fs::write(
+            scratch.path().join(".dohc/files.toml"),
+            "[[rule]]\npath = \"private/**\"\ntracked = false\n",
+        )
+        .unwrap();
+        let policy =
+            dohc_engine_runtime::search::read_engine_search_policy(scratch.path()).files_policy;
+        assert!(policy.is_some());
+        let hello = sha_hex(b"hello");
+        // Persisting already drops the narrowed path; a file written by hand
+        // or by an older policy could still name it, so build the hints
+        // without that filter.
+        let hints = persistable_hints(
+            [
+                hint("note.md", 5, 1_111, &hello),
+                hint("private/journal.md", 5, 2_222, &hello),
+                hint("zero.md", 5, 0, &hello),
+            ],
+            |_| false,
+        );
+        let hints = decode(&encode("ws", &hints).unwrap(), "ws").unwrap();
+        let identity = |entry| seed_identity(&policy, Some(&hints), &entry);
+
+        assert_eq!(
+            identity(seed("note.md", 5, &hello)),
+            (5, hello.clone(), 1_111)
+        );
+        assert_eq!(
+            identity(seed("note.md", 5, &sha_hex(b"world"))),
+            (5, sha_hex(b"world"), 0)
+        );
+        assert_eq!(identity(seed("note.md", 6, &hello)), (6, hello.clone(), 0));
+        assert_eq!(identity(seed("zero.md", 5, &hello)), (5, hello.clone(), 0));
+        assert_eq!(
+            identity(seed("private/journal.md", 5, &hello)),
+            (5, NARROWED_SEED_SENTINEL_SHA.to_owned(), 0)
+        );
+        assert_eq!(
+            identity(seed(".env", 9, SECRET_SEED_SENTINEL_SHA)),
+            (9, SECRET_SEED_SENTINEL_SHA.to_owned(), 0)
+        );
+        // Without hints, as for an undo or a version switch, nothing pairs.
+        assert_eq!(
+            seed_identity(&policy, None, &seed("note.md", 5, &hello)),
+            (5, hello, 0)
+        );
+    }
+}
 
 #[cfg(test)]
 mod moment_recorded_payload_tests {

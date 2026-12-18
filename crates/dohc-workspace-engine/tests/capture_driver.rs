@@ -845,6 +845,232 @@ async fn a_store_from_before_import_tracking_counts_its_import_finished() {
     assert_eq!(summary.as_deref(), Some("Changed while dohc was closed"));
 }
 
+const STAT_HINTS: &str = ".dohc/engine/capture-stat-hints";
+
+/// Write `bytes` at `path` with an mtime well past the scanner's 2s racy-write
+/// fence, so the scan that hashes it may pair the two.
+fn write_settled_file(root: &Path, path: &str, bytes: &[u8]) {
+    write_file(root, path, bytes);
+    std::fs::File::options()
+        .write(true)
+        .open(root.join(path))
+        .expect("open settled file")
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3_600))
+        .expect("backdate settled file");
+}
+
+/// Write `bytes` at `path` with an mtime ahead of the clock so it is
+/// deterministically inside the scanner's racy-write fence even on slow CI.
+fn write_fenced_file(root: &Path, path: &str, bytes: &[u8]) {
+    write_file(root, path, bytes);
+    std::fs::File::options()
+        .write(true)
+        .open(root.join(path))
+        .expect("open fenced file")
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+        .expect("future-stamp fenced file");
+}
+
+/// Open, wait for capture to settle, and return how many files the opening
+/// scan hashed.
+async fn open_and_count_hashed(
+    transport: &InProcessTransport<EngineService>,
+    probe: &CaptureApplyProbe,
+    scratch: &ScratchDir,
+    id: u64,
+) -> (WorkspaceHandle, u64) {
+    let handle = open_workspace(transport, scratch, id).await;
+    wait_until_capture_ready(transport, &handle, id + 1).await;
+    (handle, probe.layer_start_hashed())
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// A reopen after a clean close reuses the hash of every file nobody
+/// touched, hashes only what changed, and never trusts a file the opening
+/// scan saw inside the racy-write fence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_untouched_reopen_hashes_nothing_and_a_change_hashes_only_itself() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    for index in 0..220 {
+        write_settled_file(
+            scratch.path(),
+            &format!("notes/note-{index:03}.md"),
+            format!("# Note {index}\n").as_bytes(),
+        );
+    }
+    let probe = CaptureApplyProbe::default();
+    let transport = InProcessTransport::new(Arc::new(
+        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
+    ));
+
+    // 1. The first open hashes everything and leaves hints on close.
+    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 1).await;
+    assert!(hashed >= 220, "first open hashed {hashed}");
+    wait_for_text(
+        &transport,
+        &handle,
+        "notes/note-219.md",
+        Some("# Note 219\n"),
+    )
+    .await;
+    close_workspace(&transport, handle, 100).await;
+    assert!(scratch.path().join(STAT_HINTS).is_file());
+
+    // 2. An untouched reopen hashes nothing.
+    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 200).await;
+    assert_eq!(hashed, 0, "untouched reopen");
+    close_workspace(&transport, handle, 300).await;
+
+    // 3. One changed file is the only one hashed, and is captured.
+    write_settled_file(scratch.path(), "notes/note-005.md", b"# Note 5, edited\n");
+    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 400).await;
+    assert_eq!(hashed, 1, "reopen after one edit");
+    wait_for_text(
+        &transport,
+        &handle,
+        "notes/note-005.md",
+        Some("# Note 5, edited\n"),
+    )
+    .await;
+    close_workspace(&transport, handle, 500).await;
+
+    // 4. A file with an mtime inside the racy-write fence (future-stamped so
+    // slow CI cannot age it past the 2s window before startup scans it). Its
+    // hash is never paired, so it is not in the hints and the next open hashes
+    // it again.
+    write_fenced_file(scratch.path(), "fresh.md", b"just written");
+    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 600).await;
+    assert_eq!(hashed, 1, "open with a fresh file");
+    wait_for_text(&transport, &handle, "fresh.md", Some("just written")).await;
+    close_workspace(&transport, handle, 700).await;
+    let hints = std::fs::read(scratch.path().join(STAT_HINTS)).expect("hints");
+    assert!(contains(&hints, b"notes/note-005.md"));
+    assert!(!contains(&hints, b"fresh.md"), "a fenced file was paired");
+    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 800).await;
+    assert_eq!(hashed, 1, "the fenced file is hashed again");
+    close_workspace(&transport, handle, 900).await;
+
+    // 5. Narrowing `.dohc/files.toml` and closing immediately purges the
+    // newly narrowed path from the hints file on disk even before a rescan.
+    let (handle, _) = open_and_count_hashed(&transport, &probe, &scratch, 950).await;
+    write_file(
+        scratch.path(),
+        ".dohc/files.toml",
+        b"[[rule]]\npath = \"notes/note-005.md\"\ntracked = false\n",
+    );
+    close_workspace(&transport, handle, 960).await;
+    let hints_after_narrow = std::fs::read(scratch.path().join(STAT_HINTS)).expect("hints");
+    assert!(
+        !contains(&hints_after_narrow, b"notes/note-005.md"),
+        "narrowed path stayed in hints after close"
+    );
+    assert!(contains(&hints_after_narrow, b"notes/note-006.md"));
+    std::fs::remove_file(scratch.path().join(".dohc/files.toml")).expect("restore policy");
+
+    // Damaged hints cost a full hash and nothing else.
+    let mut damaged = std::fs::read(scratch.path().join(STAT_HINTS)).expect("hints");
+    let last = damaged.len() - 1;
+    damaged[last] ^= 0xff;
+    std::fs::write(scratch.path().join(STAT_HINTS), damaged).expect("damage hints");
+    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 1_000).await;
+    assert!(hashed >= 221, "damaged hints hashed {hashed}");
+    wait_for_text(&transport, &handle, "fresh.md", Some("just written")).await;
+    close_workspace(&transport, handle, 1_100).await;
+}
+
+/// A secret file is captured into the encrypted store, but neither its path
+/// nor its hash ever reaches the hints file, and every open hashes it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stat_hints_never_hold_a_secret_path_or_hash() {
+    use sha2::Digest as _;
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    let secret = b"API_TOKEN=do-not-persist-this-hash\n";
+    write_settled_file(scratch.path(), ".env", secret);
+    write_settled_file(scratch.path(), "config/prod.env", secret);
+    write_settled_file(scratch.path(), "readme.md", b"# Readme\n");
+    let probe = CaptureApplyProbe::default();
+    let transport = InProcessTransport::new(Arc::new(
+        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
+    ));
+    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 1).await;
+    assert!(hashed >= 3, "first open hashed {hashed}");
+    wait_for_text(&transport, &handle, "readme.md", Some("# Readme\n")).await;
+    close_workspace(&transport, handle, 100).await;
+
+    let hints = std::fs::read(scratch.path().join(STAT_HINTS)).expect("hints");
+    let digest = sha2::Sha256::digest(secret);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert!(contains(&hints, b"readme.md"));
+    assert!(!contains(&hints, b".env"), "a secret path was persisted");
+    assert!(
+        !contains(&hints, digest.as_slice()),
+        "a secret hash was persisted"
+    );
+    assert!(
+        !contains(&hints, hex.as_bytes()),
+        "a secret hash was persisted"
+    );
+
+    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 200).await;
+    assert_eq!(hashed, 2, "only the secrets are hashed again");
+    close_workspace(&transport, handle, 300).await;
+    let hints = std::fs::read(scratch.path().join(STAT_HINTS)).expect("hints");
+    assert!(!contains(&hints, b".env"));
+    assert!(!contains(&hints, digest.as_slice()));
+}
+
+/// Untouched reopen time with and without the hints file, on a workspace big
+/// enough for the hash to dominate. Prints `STAT_HINTS_REOPEN` lines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual untouched-reopen measurement"]
+async fn measure_untouched_reopen_with_and_without_stat_hints() {
+    const FILES: usize = 2_000;
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    let body = "lorem ipsum dolor sit amet ".repeat(600);
+    for index in 0..FILES {
+        write_settled_file(
+            scratch.path(),
+            &format!("notes/note-{index:04}.md"),
+            format!("# Note {index}\n{body}").as_bytes(),
+        );
+    }
+    let probe = CaptureApplyProbe::default();
+    let transport = InProcessTransport::new(Arc::new(
+        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
+    ));
+    let (handle, _) = open_and_count_hashed(&transport, &probe, &scratch, 1).await;
+    close_workspace(&transport, handle, 2).await;
+    let mut id = 10;
+    for round in 0..3 {
+        for with_hints in [false, true] {
+            if !with_hints {
+                std::fs::remove_file(scratch.path().join(STAT_HINTS)).expect("drop hints");
+            }
+            let began = std::time::Instant::now();
+            let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, id).await;
+            let open_ms = began.elapsed().as_millis();
+            eprintln!(
+                "STAT_HINTS_REOPEN round={round} files={FILES} hints={with_hints} hashed={hashed} open_ms={open_ms}"
+            );
+            if with_hints {
+                assert_eq!(hashed, 0);
+            } else {
+                assert!(hashed >= FILES as u64);
+            }
+            close_workspace(&transport, handle, id + 50).await;
+            id += 100;
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual quiet-host 5000-file initial capture measurement"]
 async fn measure_five_thousand_file_initial_capture() {
