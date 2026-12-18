@@ -63,7 +63,7 @@ export function createServiceHostReplication(options: {
   );
   const blobs = createWorkspaceBlobRoutes(options.storage, Date.now);
   const feed = options.hostedFeed
-    ? createServiceHostFeed(options.storage, options.activity, options.lookupUserDisplayName)
+    ? createServiceHostFeed(options.storage, options.lookupUserDisplayName)
     : undefined;
   return async (request: Request): Promise<Response> => {
     try {

@@ -1,4 +1,3 @@
-import type { DiscussionActivityHub } from "./discussionActivity";
 import { jsonResponse } from "@dohc/service-http";
 import { asRecord } from "@dohc/workspace-core";
 import { sha256Hex } from "@dohc/workspace-core/hash";
@@ -353,10 +352,8 @@ function createBlobReach(
  */
 export function createServiceHostFeed(
   storage: SyncRelayStorage,
-  activity: Pick<DiscussionActivityHub, "followLog">,
   lookupUserDisplayName?: LogAuthorNameLookup,
 ) {
-  activity.followLog(storage);
   // It passes no session reauthentication, so a held log read answers at once.
   const replication = createWorkspaceReplicationRoutes(
     storage,
