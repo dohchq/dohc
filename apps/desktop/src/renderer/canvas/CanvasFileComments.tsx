@@ -2,7 +2,7 @@ import { MessageSquarePlus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatMessageRecord, ChatThreadRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
-import { quotedCommentBody } from "../editor/commentAnchors";
+import { quotedCommentBody, withoutMarkdownMarks } from "../editor/commentAnchors";
 import { relativeTime } from "../relativeTime";
 import { AgentName, ChatAvatar } from "../workbench/ChatAvatar";
 import {
@@ -300,9 +300,10 @@ function Quote(props: { text: string }) {
   return (
     <p
       data-testid="file-comment-quote"
-      className="m-0 line-clamp-3 border-l-2 border-accent/60 px-3 pt-2 text-[12px] italic leading-5 text-muted"
+      className="mx-3 mb-0 mt-3 line-clamp-3 border-l-2 border-accent/60 pl-2 text-[12px] italic leading-5 text-muted"
     >
-      {props.text}
+      {/* An agent may quote the Markdown; show the words as the Page does. */}
+      {withoutMarkdownMarks(props.text) || props.text}
     </p>
   );
 }
@@ -404,16 +405,19 @@ function CommentCard(props: {
           </li>
         ))}
       </ol>
-      <ChatComposer
-        testIdPrefix="file-comment-reply"
-        composerId={`file-comment-reply-${thread.id}`}
-        value={reply}
-        sending={sending}
-        placeholder="Reply…"
-        sendLabel="Reply"
-        onChange={setReply}
-        onSend={() => void send()}
-      />
+      {/* Only the comment being read takes a reply, as in a document's comments. */}
+      {props.selected || reply !== "" ? (
+        <ChatComposer
+          testIdPrefix="file-comment-reply"
+          composerId={`file-comment-reply-${thread.id}`}
+          value={reply}
+          sending={sending}
+          placeholder="Reply…"
+          sendLabel="Reply"
+          onChange={setReply}
+          onSend={() => void send()}
+        />
+      ) : null}
     </section>
   );
 }
