@@ -10,15 +10,37 @@ import { basenameOf, extensionOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
 import { chatFileLook } from "../workbench/chatFileLook";
+import type { PathAllows } from "../shell/pathAllows";
 import { canvasPages } from "./canvasPages";
 import { DocumentPreview } from "./DocumentPreview";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import type { CanvasContext } from "./types";
 
+// What a file widget reads of its canvas. A received share's canvas has no Room or settings.
+export type FileContext = Pick<
+  CanvasContext,
+  | "workspaceId"
+  | "files"
+  | "folders"
+  | "canvasTitles"
+  | "open"
+  | "openToEditFor"
+  | "report"
+  | "notice"
+  | "sharePath"
+  | "mountContentEpoch"
+  | "versionEpoch"
+>;
+
 type Props = {
-  ctx: CanvasContext;
+  ctx: FileContext;
   path: string;
   revision: number;
+  // What this window may do with the file. Left out: the home's own file.
+  allows?: PathAllows;
+  // A received share's own refresh signals. Left out: built from the canvas revision.
+  refreshCauses?: RefreshCauses;
+  accessEnded?: boolean;
   onEditorReady?: (page: PageEditor | null) => void;
 };
 
@@ -45,6 +67,9 @@ const sameFolders = (a: readonly string[], b: readonly string[]) =>
 const sameFile = (a: Props, b: Props) =>
   a.path === b.path &&
   a.revision === b.revision &&
+  a.allows === b.allows &&
+  a.refreshCauses === b.refreshCauses &&
+  a.accessEnded === b.accessEnded &&
   a.onEditorReady === b.onEditorReady &&
   (
     [
@@ -63,15 +88,24 @@ const sameFile = (a: Props, b: Props) =>
     a.ctx.canvasTitles === b.ctx.canvasTitles) ||
     fileKindForPath(b.path).displayKind !== "markdown");
 
-export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEditorReady }: Props) {
+export const CanvasFile = memo(function CanvasFile({
+  ctx,
+  path,
+  revision,
+  allows,
+  refreshCauses,
+  accessEnded,
+  onEditorReady,
+}: Props) {
   const { workspaceId, files, open, openToEditFor } = ctx;
   const kind = fileKindForPath(path).displayKind;
   const mount = ctx.mountContentEpoch ?? 0;
   const version = ctx.versionEpoch ?? 0;
-  const causes = useMemo<RefreshCauses>(
+  const own = useMemo<RefreshCauses>(
     () => ({ ...NO_REFRESH_CAUSES, version, history: revision, mount }),
     [version, revision, mount],
   );
+  const causes = refreshCauses ?? own;
   const onOpenToEdit = useMemo(() => openToEditFor?.(path), [openToEditFor, path]);
   const onOpenPath = useCallback((next: string) => open({ kind: "file", path: next }), [open]);
   const { folders, canvasTitles } = ctx;
@@ -100,6 +134,8 @@ export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEdit
       knownMarkdownFiles={pages}
       refreshCauses={causes}
       onOpenPath={onOpenPath}
+      {...(allows ? { allows } : {})}
+      {...(accessEnded ? { accessEnded } : {})}
       {...(ctx.sharePath ? { onSharePath: ctx.sharePath } : {})}
       {...(onOpenToEdit ? { onOpenToEdit } : {})}
     />

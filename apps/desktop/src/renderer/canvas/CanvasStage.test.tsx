@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef, Profiler, useState, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
@@ -441,4 +441,49 @@ it("sizes edges from the plane's handle step without setting it on the plane", a
       `.cv-plane[data-cv-handle="${step}"] .cv-edge {\n  --cv-handle: ${step};`,
     );
   expect(css).not.toMatch(/\.cv-plane\s*\{[^}]*--cv-handle/);
+});
+
+it("offers no way to rearrange a stage without move, remove and drop handlers", () => {
+  const onExpand = vi.fn();
+  render(
+    <CanvasStage
+      placements={placements}
+      camera={initial}
+      activeId={null}
+      expandedId={null}
+      onCamera={vi.fn()}
+      onFocus={vi.fn()}
+      onExpand={onExpand}
+      renderTitle={(p) => p.id}
+      renderBody={() => null}
+    />,
+  );
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
+  const app = screen.getByRole("article", { name: "stock" });
+  const grip = screen.getByRole("group", { name: "stock" });
+  const saved = app.style.transform;
+  expect(stage.querySelector(".cv-edge")).toBeNull();
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, next);
+  fireEvent.pointerUp(stage, next);
+  fireEvent.keyDown(grip, { key: "ArrowRight" });
+  expect(app.style.transform).toBe(saved);
+  // Panning first still leaves double-click to expand.
+  fireEvent.pointerDown(stage, press);
+  fireEvent.pointerMove(stage, next);
+  fireEvent.pointerUp(stage, next);
+  doubleClick(grip, stage);
+  expect(onExpand).toHaveBeenCalledWith("stock");
+  fireEvent(
+    stage,
+    Object.assign(new MouseEvent("dragover", { ...press, bubbles: true, cancelable: true }), {
+      dataTransfer: { types: ["Files"], files: [] },
+    }),
+  );
+  expect(stage.querySelector(".cv-drop")).toBeNull();
+  fireEvent.click(within(app).getByRole("button", { name: "Widget settings" }));
+  expect(screen.getByRole("menuitem", { name: "Zoom to widget", hidden: true })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "Reset size", hidden: true })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Remove from canvas", hidden: true })).toBeNull();
 });

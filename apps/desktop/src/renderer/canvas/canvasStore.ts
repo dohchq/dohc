@@ -33,7 +33,8 @@ export { newCanvas } from "@dohc/workspace-contracts/canvas";
 const REPLACED_DURING_READ =
   /changed while dohc was reading it|could not confirm this is the same file/;
 
-async function readLayout(workspaceId: string, id: string) {
+// Needs no Room, so a received share's copy of a canvas folder reads it too.
+export async function readLayout(workspaceId: string, id: string) {
   const relativePath = marker(z.uuid().parse(id));
   let result;
   for (let attempt = 1; !result; attempt += 1) {

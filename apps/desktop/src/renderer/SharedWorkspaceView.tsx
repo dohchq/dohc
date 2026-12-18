@@ -21,6 +21,8 @@ import { joinedByAnother } from "../ipc/joinedAccountWords";
 import type { NoticeTarget } from "../notices/noticeTarget";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { bridge } from "./bridge";
+import { markerId } from "./canvas/canvasStore";
+import { SharedCanvas } from "./canvas/SharedCanvas";
 import { CollectionFieldMarksProvider } from "./collections/collectionFieldMarks";
 import {
   setCollectionFieldWriteAccess,
@@ -87,6 +89,7 @@ const REOPEN =
   "This share must be reopened. In Manage workspaces, choose Remove from list on its row, then open the share code again. Its folder stays.";
 const NOOP = () => undefined;
 const OPENS_HERE: ReadonlySet<NoticeTarget["to"]> = new Set(["file", "collection", "folder"]);
+const NO_FOLDERS: string[] = [];
 
 export function SharedWorkspaceView(props: SharedWorkspaceViewProps) {
   return (
@@ -640,7 +643,10 @@ function View(props: SharedWorkspaceViewProps) {
   const [collectionViews, setCollectionViews] = useState<Record<string, string | null>>({});
   // Where a section link asked the open page to start. Each open replaces it.
   const [heading, setHeading] = useState<HeadingTarget | null>(null);
+  // A share that holds a canvas folder opens on its canvas. Opening a file shows Files.
+  const [showFiles, setShowFiles] = useState(false);
   const selectFile = useCallback((path: string, target?: HeadingTarget) => {
+    setShowFiles(true);
     setSelected(path);
     setHeading(target ?? null);
     setShowCollectionSchema(false);
@@ -671,8 +677,10 @@ function View(props: SharedWorkspaceViewProps) {
     (target: NoticeTarget) => {
       if (target.to === "file") selectFile(target.path);
       else if (target.to === "collection") selectFile(collectionFile(target.path));
-      else if (target.to === "folder") setFilter(target.path);
-      else if (target.to === "automation-controls") {
+      else if (target.to === "folder") {
+        setShowFiles(true);
+        setFilter(target.path);
+      } else if (target.to === "automation-controls") {
         if (target.sharedFile) {
           selectFile(target.sharedFile);
           showWarningNotice(
@@ -716,6 +724,12 @@ function View(props: SharedWorkspaceViewProps) {
     () => [...(files.value?.files ?? [])].sort((a, b) => a.path.localeCompare(b.path)),
     [files.value],
   );
+  // Only a canvas share opens on its canvas: not a membership, and not a share holding several.
+  const canvasId = useMemo(() => {
+    if (membership) return undefined;
+    const ids = allFiles.flatMap((file) => markerId(file.path) ?? []);
+    return ids.length === 1 ? ids[0] : undefined;
+  }, [allFiles, membership]);
   const shown = filter
     ? allFiles.filter((file) => file.path.toLowerCase().includes(filter.toLowerCase()))
     : allFiles;
@@ -745,6 +759,8 @@ function View(props: SharedWorkspaceViewProps) {
   const pathWritable = useCallback(
     (path: string): boolean => {
       if (damaged || ended || editingNotReady || otherAccount || accountUnverified) return false;
+      // Only the owner arranges a canvas.
+      if (markerId(path)) return false;
       if (view.fileLevels && !learnedChangedAccess) {
         return levelAtPath(view.fileLevels, path) === "edit";
       }
@@ -761,6 +777,10 @@ function View(props: SharedWorkspaceViewProps) {
       writable,
     ],
   );
+  const allowsFor = useCallback(
+    (path: string) => pathAllows({ shareView: true, shareViewWritable: pathWritable(path) }, path),
+    [pathWritable],
+  );
   const selectedWritable = selected ? pathWritable(selected) : rootWritable;
   // A joined workspace's page says its level where Edit would be, naming the
   // sender as Sharing's row does. A folder rule sets the level for its pages.
@@ -774,10 +794,12 @@ function View(props: SharedWorkspaceViewProps) {
     ? levelMark(pageLevel, ended, sender.displayName ?? sender.full, otherAccount)
     : null;
   const selectedRefusal =
-    canSendChanges && !selectedWritable ? "This folder is view-only." : refusal;
-  const allows = selected
-    ? pathAllows({ shareView: true, shareViewWritable: selectedWritable }, selected)
-    : null;
+    canSendChanges && !selectedWritable
+      ? selected && markerId(selected)
+        ? "Only the owner can arrange this canvas."
+        : "This folder is view-only."
+      : refusal;
+  const allows = selected ? allowsFor(selected) : null;
   const collectionFolder = selected ? documentCollectionFolder(selected) : null;
   const collectionLineage = useCollectionWriteLineage(workspaceId);
   const listed = datasets.value?.kind === "list" ? datasets.value.datasets : [];
@@ -931,6 +953,26 @@ function View(props: SharedWorkspaceViewProps) {
               ) : null}
               <SecondaryButton onClick={openManager}>Open another workspace</SecondaryButton>
             </div>
+            {ready && canvasId ? (
+              <div
+                role="tablist"
+                aria-label="Show"
+                className="flex shrink-0 items-center gap-1 border-b border-line px-3 py-1.5 text-[12px]"
+              >
+                {[false, true].map((files) => (
+                  <button
+                    key={String(files)}
+                    type="button"
+                    role="tab"
+                    aria-selected={showFiles === files}
+                    onClick={() => setShowFiles(files)}
+                    className={`rounded px-2 py-0.5 transition-colors ${showFiles === files ? "bg-selected font-medium text-ink" : "text-muted hover:bg-hover hover:text-ink"}`}
+                  >
+                    {files ? "Files" : "Canvas"}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             {open.error || blocked ? (
               <WorkspaceOpenFailure
                 workspace={workspace}
@@ -945,6 +987,21 @@ function View(props: SharedWorkspaceViewProps) {
               <div role="status" className="m-auto text-[13px] text-muted">
                 Opening {workspaceName(workspace)}…
               </div>
+            ) : canvasId && !showFiles ? (
+              <SharedCanvas
+                key={canvasId}
+                workspaceId={workspaceId}
+                canvasId={canvasId}
+                files={allFiles}
+                folders={files.value?.folders ?? NO_FOLDERS}
+                revision={reopenKey + epoch}
+                refreshCauses={causes}
+                accessEnded={ended}
+                allowsFor={allowsFor}
+                onOpenFile={selectFile}
+                report={report}
+                notice={showSuccessNotice}
+              />
             ) : (
               <div className="flex min-h-0 flex-1">
                 <nav
