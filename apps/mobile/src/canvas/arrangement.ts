@@ -1,0 +1,118 @@
+import { nextZ, widgetSize, type CanvasSource } from "@dohc/workspace-contracts/canvas";
+import {
+  cleanStartPageUrl,
+  normalizeBrowserUrl,
+  phonePageUrl,
+} from "@dohc/workspace-contracts/browser-url";
+import type { CollectionDescription } from "../server/phoneCollections";
+import type { WorkDestination } from "../server/workspaceReads";
+import type { Source } from "./Widget";
+import type { CanvasCard } from "./connected/model";
+
+export type Choice = { source: CanvasSource; display: Source };
+export type DraftCard = Pick<CanvasCard, "id" | "bounds" | "z" | "reference" | "sticky"> & {
+  view?: { kind?: string; field?: string };
+  choice?: Choice;
+};
+export type Cards = readonly DraftCard[];
+export type Point = { x: number; y: number };
+export type Camera = Point & { zoom: number };
+type Size = { width: number; height: number };
+export function fit(frame: Size, area?: Point & Size): Camera {
+  const { width, height } = frame;
+  const zoom = area
+    ? Math.min(
+        1,
+        Math.max(1, width - 48) / Math.max(1, area.width),
+        Math.max(1, height - 48) / Math.max(1, area.height),
+      )
+    : 1;
+  return {
+    zoom,
+    x: width / 2 - (area ? area.x + area.width / 2 : 0) * zoom,
+    y: height / 2 - (area ? area.y + area.height / 2 : 0) * zoom,
+  };
+}
+
+export function magnify(camera: Camera, by: number, focus: Point) {
+  const zoom = Math.max(0.00001, Math.min(3, camera.zoom * by));
+  const ratio = zoom / camera.zoom;
+  return {
+    zoom,
+    x: focus.x + (camera.x - focus.x) * ratio,
+    y: focus.y + (camera.y - focus.y) * ratio,
+  };
+}
+
+const limit = (n: number) => Math.max(-1_000_000, Math.min(1_000_000, n));
+export function shifted(cards: Cards, id: string, dx: number, dy: number) {
+  return cards.map((c) =>
+    c.id === id
+      ? { ...c, bounds: { ...c.bounds, x: limit(c.bounds.x + dx), y: limit(c.bounds.y + dy) } }
+      : c,
+  );
+}
+
+export function changes(before: readonly CanvasCard[], after: Cards) {
+  const positions = new Map(after.map((c) => [c.id, c.bounds]));
+  return before.flatMap((card) => {
+    const b = positions.get(card.id);
+    if (b && b.x === card.bounds.x && b.y === card.bounds.y) return [];
+    return [{ before: card, to: b ? { x: b.x, y: b.y } : null }];
+  });
+}
+
+export function tableChoices({ datasetId, tables }: CollectionDescription): Choice[] {
+  return tables
+    .filter((t) => t.canRead)
+    .map(({ name, tableId }) => ({
+      source: { kind: "table", datasetId, tableId },
+      display: { kind: "list", name },
+    }));
+}
+
+export function webChoice(typed: string, origin: string): Choice | null {
+  const result = normalizeBrowserUrl(typed);
+  const url = result.ok && cleanStartPageUrl(result.url);
+  if (!url || !phonePageUrl(new URL(url), origin)) return null;
+  const host = new URL(url).host;
+  return {
+    source: { kind: "browser", url },
+    display: { kind: "browser", name: host, host, desktop: false },
+  };
+}
+
+export function widgetKey(source: CanvasSource | WorkDestination) {
+  if (source?.kind === "room") return "room";
+  if (source?.kind === "file") return "file:" + source.objectId;
+  if (source?.kind === "app") return "app:" + source.appRoot;
+  if (source?.kind === "collection" || source?.kind === "table")
+    return JSON.stringify([source.datasetId, source.tableId]);
+}
+
+export function place(cards: Cards, choice: Choice, id: string): DraftCard {
+  const size = widgetSize(choice.source);
+  const x = limit(
+    Math.round(cards.find((c) => c.reference === "room")?.bounds.x ?? -size.width / 2),
+  );
+  let y = -size.height / 2;
+  for (const { bounds: b } of [...cards].sort((a, b) => a.bounds.y - b.bounds.y)) {
+    if (x + size.width + 20 > b.x && x < b.x + b.width + 20 && y + size.height + 20 > b.y)
+      y = Math.max(y, b.y + b.height + 20);
+  }
+  return {
+    id,
+    choice,
+    reference: choice.source.kind,
+    bounds: { ...size, x, y: limit(y) },
+    z: nextZ(cards),
+  };
+}
+
+export const placedAll = (cards: readonly { id: string }[], added: readonly { id: string }[]) =>
+  added.every((a) => cards.some((c) => c.id === a.id));
+
+export const additions = (cards: Cards) =>
+  cards.flatMap(({ id, bounds, choice }) =>
+    choice ? [{ id, bounds, source: choice.source }] : [],
+  );

@@ -11,6 +11,7 @@ import { useFailureReport, useFeed, useView } from "../../workspace/useView";
 import { canvasSources, type Canvas, type Source } from "./sources";
 
 const inactive = {
+  target: (_ref: string): ReturnType<ReturnType<typeof canvasSources>["target"]> => null,
   source: (_id: string): Source => ({ kind: "unavailable" }),
   open: (_id: string) => {},
   refresh: () => {},

@@ -425,6 +425,7 @@ it.skipIf(engine.missing)(
     const first = phone();
     const ready = {
       id: plan.id,
+      objectId: await engineChats(owner.client, owner.workspace).fileObjectId(path),
       status: "ready",
       roomId: layout.roomId,
       groupId: layout.roomId,

@@ -39,6 +39,7 @@ const table: CollectionTable = {
   primaryFieldId: "f-name",
   fields: [name, paid, status],
   createFields: [],
+  canRead: true,
   canCreate: true,
   canDelete: false,
 };
@@ -63,6 +64,7 @@ describe("a Collection's description", () => {
   });
 
   it("refuses another Collection, an unknown field type, and a primary field it doesn't list", () => {
+    expect(readDescription({ ...described, tables: [{ ...table, canRead: "yes" }] }, D)).toBeNull();
     expect(readDescription(described, "other")).toBeNull();
     const withType = (type: string) => ({
       ...described,

@@ -1,10 +1,9 @@
 import {
   sameWidget,
   nextZ,
-  roomSize,
+  widgetSize,
   type CollectionTableView,
 } from "@dohc/workspace-contracts/canvas";
-import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   isWorkCard,
   type Bounds,
@@ -15,7 +14,7 @@ import {
   type Source,
 } from "./canvasLayout";
 
-export { sameWidget, nextZ };
+export { sameWidget, nextZ, widgetSize };
 
 /** A Widget on the stage. `source` is null while its reference can't be opened. */
 export type Placement = Pick<Card, "id" | "bounds" | "z"> & { source: Source | null };
@@ -99,21 +98,6 @@ export function restoreCard(layout: Layout, card: Card): Layout {
 
 export function changeView(layout: Layout, id: string, view: CanvasView): Layout {
   return { ...layout, cards: layout.cards.map((c) => (c.id === id ? { ...c, view } : c)) };
-}
-
-const sizes = {
-  room: roomSize,
-  app: [540, 560],
-  table: [748, 470],
-  file: [530, 490],
-  browser: [760, 580],
-} as const;
-export function widgetSize(source: Source) {
-  const [width, height] =
-    source.kind === "file" && fileKindForPath(source.path).displayKind === "markdown"
-      ? ([336, 244] as const)
-      : sizes[source.kind];
-  return { width, height };
 }
 
 type Size = Pick<Bounds, "width" | "height">;

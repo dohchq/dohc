@@ -4,7 +4,7 @@ import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { canvasWords as words, workspaceWords } from "@dohc/interface-words/workspace";
 import { useIsFocused, useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Defs, Pattern, Rect } from "react-native-svg";
@@ -15,7 +15,7 @@ import { useShowing, useVisible } from "../conversation/useVisible";
 import { DohcMark } from "../DohcMark";
 import { haptics } from "../haptics";
 import { SheetModal } from "../home/FileNameSheet";
-import { Check, ChevronDown, Layers, Menu as MenuIcon, Plus } from "../icons";
+import { Check, ChevronDown, Layers, Menu as MenuIcon, Move, Plus } from "../icons";
 import { ActionPill } from "../notices/ActionPill";
 import { useNoticesUnread } from "../notices/NoticesState";
 import { OfflineBand } from "../notices/OfflineBand";
@@ -35,6 +35,8 @@ import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
 import { useNewCanvas } from "./useNewCanvas";
 import { Widget } from "./Widget";
+
+const Arrange = lazy(() => import("./Arrange"));
 
 function Paper() {
   const theme = useTheme();
@@ -160,7 +162,10 @@ function Overview() {
   const entries = current && home.status === "ready" ? home.canvases : [];
   const selected = selectedCanvas(entries, selection);
   const canvas = selected?.status === "ready" ? selected : null;
-  const layout = canvas?.layout;
+  const [editing, edit] = useState<{ canvas: NonNullable<typeof canvas>; adding: boolean } | null>(
+    null,
+  );
+  const layout = (current && editing ? editing.canvas : canvas)?.layout;
   const selectedId = canvas?.id;
   useEffect(() => {
     if (selectedId) setSelection(selectedId);
@@ -254,6 +259,28 @@ function Overview() {
     router.push("/home");
   };
   const side = { paddingLeft: 18 + insets.left, paddingRight: 18 + insets.right };
+  if (editing && current) {
+    const bound =
+      canvas?.id === editing.canvas.id &&
+      canvas.objectId === editing.canvas.objectId &&
+      canvas.roomId === editing.canvas.roomId;
+    return (
+      <View style={[styles.root, { backgroundColor: theme.bg }]}>
+        <Paper />
+        <Suspense fallback={<HoldScreen />}>
+          <Arrange
+            canvas={editing.canvas}
+            writable={writable && bound}
+            checking={writable && (loading || failure)}
+            adding={editing.adding}
+            sources={sources}
+            refresh={refresh}
+            close={() => edit(null)}
+          />
+        </Suspense>
+      </View>
+    );
+  }
   return (
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
       <Paper />
@@ -355,7 +382,13 @@ function Overview() {
               accessibilityLabel={more ? words.switchCanvas(title) : title}
               onPress={() => setSheet("canvases")}
               android_ripple={ripple(theme)}
-              style={({ pressed }) => [styles.float, styles.home, colors, pressOpacity(pressed)]}
+              style={({ pressed }) => [
+                styles.float,
+                styles.home,
+                { marginRight: "auto" },
+                colors,
+                pressOpacity(pressed),
+              ]}
             >
               <Layers size={19} color={theme.muted} />
               <Text numberOfLines={1} style={[styles.label, { color: theme.ink }]}>
@@ -366,6 +399,17 @@ function Overview() {
           ) : (
             <View />
           )}
+          {canvas && writable ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={words.arrange}
+              onPress={() => edit({ canvas, adding: false })}
+              android_ripple={ripple(theme)}
+              style={({ pressed }) => [styles.float, styles.circle, colors, pressOpacity(pressed)]}
+            >
+              <Move size={22} color={theme.ink} />
+            </Pressable>
+          ) : null}
           {canvas || !sampleBuild ? (
             <Pressable
               accessibilityRole="button"
@@ -431,6 +475,15 @@ function Overview() {
             <>
               {layout ? (
                 <>
+                  {canvas && writable ? (
+                    <ActionPill
+                      label={words.add}
+                      onPress={() => {
+                        setSheet(null);
+                        edit({ canvas, adding: true });
+                      }}
+                    />
+                  ) : null}
                   <Widget compact source={{ kind: "room" }} onPress={() => open()} />
                   {cards
                     .filter((c) => c.reference !== "room")

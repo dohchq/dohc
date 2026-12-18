@@ -80,3 +80,8 @@ export { default as User } from "lucide-react-native/icons/user";
 export { default as UserPlus } from "lucide-react-native/icons/user-plus";
 export { default as X } from "lucide-react-native/icons/x";
 export { default as Zap } from "lucide-react-native/icons/zap";
+export { default as ArrowRight } from "lucide-react-native/icons/arrow-right";
+export { default as Move } from "lucide-react-native/icons/move";
+export { default as Maximize } from "lucide-react-native/icons/maximize";
+export { default as ZoomIn } from "lucide-react-native/icons/zoom-in";
+export { default as ZoomOut } from "lucide-react-native/icons/zoom-out";

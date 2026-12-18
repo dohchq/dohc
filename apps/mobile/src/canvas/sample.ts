@@ -1,7 +1,10 @@
 import {
+  ArrangeCanvas,
+  arrangeCanvas,
   canvasFolder,
   CreateCanvas,
   createdRoomId,
+  inkPath,
   Layout,
   marker,
   newCanvas,
@@ -99,7 +102,35 @@ const sampleCanvas = (layout: Layout) => ({
 
 export const sampleCanvases = [plans, weekend].map(sampleCanvas);
 export const samplePages = Array.from(files.values(), (file) => ({ ...file, page: true }));
-export const sampleFiles = [...sampleCanvases.map((c) => c.markerFile), ...samplePages];
+const folder = canvasFolder(weekend.id);
+const drawing = { path: inkPath(folder), objectId: "weekend-ink", page: false };
+export const sampleFiles = [...sampleCanvases.map((c) => c.markerFile), ...samplePages, drawing];
+export const sampleInk = {
+  ...drawing,
+  kind: "sketch",
+  appState: {},
+  files: {},
+  missingAssets: 0,
+  elements: [
+    {
+      id: "weekend-arrow",
+      type: "arrow",
+      version: 1,
+      versionNonce: 1,
+      isDeleted: false,
+      x: 580,
+      y: 240,
+      width: 120,
+      height: 240,
+      strokeColor: "#b55b37",
+      points: [
+        [0, 0],
+        [-120, 240],
+      ],
+      customData: { dohc: { version: 1, folder, end: { id: weekend.cards[0]!.id, u: 1, v: 0.3 } } },
+    },
+  ],
+};
 
 export function newSampleCanvas(args: unknown) {
   const { requestId: id, title, autoTitle } = CreateCanvas.parse(args);
@@ -126,3 +157,17 @@ export const sampleCanvasOps: SampleOps = (name, args) => {
     ),
   };
 };
+
+export function arrangeSampleCanvas(args: unknown, reads: Map<string, unknown>) {
+  const edit = ArrangeCanvas.parse(args);
+  const key = `canvas:${edit.id}:${edit.objectId}`;
+  const value = reads.get(key) as { layout: Layout };
+  const refs = new Map<string, string>();
+  for (const { id, source } of edit.additions ?? []) {
+    if (source.kind !== "file") continue;
+    for (const [ref, file] of files)
+      if (file.path === source.path && file.objectId === source.objectId) refs.set(id, ref);
+  }
+  reads.set(key, { status: "ready", layout: arrangeCanvas(value.layout, edit, refs) });
+  return { key, path: marker(edit.id), objectId: edit.objectId };
+}

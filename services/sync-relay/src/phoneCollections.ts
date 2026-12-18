@@ -519,6 +519,7 @@ export function createPhoneCollections(options: {
               : null,
             fields,
             createFields: creation?.fields ?? [],
+            canRead: !!read,
             canCreate: creation !== undefined,
             canDelete: writeOperation(description, table.tableId, "delete") !== undefined,
           };
