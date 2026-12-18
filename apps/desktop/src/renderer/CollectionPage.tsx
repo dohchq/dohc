@@ -10,26 +10,14 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type DragEvent,
 } from "react";
-import {
-  Archive,
-  FolderInput,
-  LayoutList,
-  PanelsTopLeft,
-  Plus,
-  SlidersHorizontal,
-  Undo2,
-  Zap,
-} from "lucide-react";
-import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
+import { LayoutList, PanelsTopLeft, SlidersHorizontal, Undo2, Zap } from "lucide-react";
 import {
   DOCUMENT_SEARCH_MAX_LENGTH,
   documentSearchText,
   documentViewShape,
 } from "@dohc/workspace-contracts/document-views";
 import { onEditHistory } from "./editHistory";
-import { MoveInboxDialog } from "./MoveInboxDialog";
 import {
   BoardView,
   CalendarView,
@@ -122,7 +110,7 @@ import { useAutomationsPanelState } from "./collections/useAutomationsPanelState
 import { RecordButton } from "./collections/RecordButton";
 import { CalendarNeedsDateField } from "./collections/CalendarNeedsDateField";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
-import { RecordPanel, type RecordPanelCommand } from "./collections/RecordPanel";
+import { RecordPanel } from "./collections/RecordPanel";
 import { findCollectionRecord, type RecordPlace } from "./collections/findCollectionRecord";
 import { invalidateRelationPeekCache } from "./collections/relationPeekCache";
 import { RelationPeekCard, type SameCollectionPeekContext } from "./collections/RelationPeekCard";
@@ -287,8 +275,6 @@ export interface CollectionPageProps {
   // The page reports when it has taken the ask.
   automationFocus: AutomationFocus | null;
   onAutomationFocused: () => void;
-  onQuickCapture?: () => void;
-  onDropToInbox?: (files: File[]) => void;
   onOpenRelatedRecord?: (request: OpenRelatedRecordRequest) => boolean | void;
   recordFocus?: CollectionRecordFocus | null;
   onRecordFocused?: (seq: number) => void;
@@ -311,8 +297,6 @@ export function CollectionPage({
   onNotice,
   automationFocus,
   onAutomationFocused,
-  onQuickCapture,
-  onDropToInbox,
   onOpenRelatedRecord,
   recordFocus,
   onRecordFocused,
@@ -550,14 +534,6 @@ export function CollectionPage({
   });
   const automationsOpen = automationsState.toggle.open;
   const [customizing, setCustomizing] = useState(false);
-  const [movingInboxRecord, setMovingInboxRecord] = useState<{
-    id: string;
-    path: string;
-    title: string;
-  } | null>(null);
-  const [inboxArchiving, setInboxArchiving] = useState(false);
-  const [inboxDragOver, setInboxDragOver] = useState(false);
-  const isInboxCollection = collectionPath === INBOX_COLLECTION_PATH;
   const [backTrail, setBackTrail] = useState<CollectionRecordReturn[]>([]);
   // The open record's panel: which record it shows, by its id, and where focus goes.
   const recordPanel = useRecordPanel({
@@ -1731,98 +1707,6 @@ export function CollectionPage({
         ? stored
         : status.value;
     const shownText = typeof shown === "string" ? shown : "";
-    const archiveInboxRecord = (target: CollectionRecord) => {
-      if (inboxArchiving) return;
-      setInboxArchiving(true);
-      const label = recordLabel(target);
-      void bridge()
-        .inboxArchive({ workspaceId, item: target.path })
-        .then((result) => {
-          if (!pageOpen.current) return;
-          void refreshStore();
-          onNotice(
-            `Archived "${label}"`,
-            result.changed
-              ? () => {
-                  void bridge()
-                    .inboxUndoArchive({
-                      workspaceId,
-                      item: target.path,
-                      previousStatus: result.previousStatus,
-                    })
-                    .then(() => {
-                      if (pageOpen.current) void refreshStore();
-                    })
-                    .catch((error) => {
-                      onError("dohc could not undo archiving this Inbox item.", error);
-                    });
-                }
-              : undefined,
-          );
-        })
-        .catch((error) => {
-          if (!pageOpen.current) return;
-          onError("dohc could not archive this Inbox item.", error);
-        })
-        .finally(() => {
-          if (pageOpen.current) setInboxArchiving(false);
-        });
-    };
-    const inboxTriageEnabled =
-      isInboxCollection && !readOnly && onQuickCapture !== undefined && record !== null;
-    const commands: RecordPanelCommand[] = [
-      ...(inboxTriageEnabled
-        ? [
-            {
-              id: "inbox-move",
-              label: "Move to folder…",
-              icon: <FolderInput size={14} strokeWidth={1.9} aria-hidden />,
-              disabled: writesPaused,
-              onSelect: () =>
-                setMovingInboxRecord({
-                  id: record.id,
-                  path: record.path,
-                  title: recordLabel(record),
-                }),
-            },
-            {
-              id: "inbox-archive",
-              label: "Archive",
-              icon: <Archive size={14} strokeWidth={1.9} aria-hidden />,
-              disabled: writesPaused || inboxArchiving,
-              onSelect: () => archiveInboxRecord(record),
-            },
-          ]
-        : []),
-    ];
-    const inboxTriageActions = inboxTriageEnabled ? (
-      <div className="flex items-center gap-2" data-testid="inbox-triage-actions">
-        <SecondaryButton
-          type="button"
-          disabled={writesPaused}
-          className="inline-flex items-center gap-1.5"
-          onClick={() =>
-            setMovingInboxRecord({
-              id: record.id,
-              path: record.path,
-              title: recordLabel(record),
-            })
-          }
-        >
-          <FolderInput size={13} strokeWidth={1.9} aria-hidden />
-          Move to folder…
-        </SecondaryButton>
-        <SecondaryButton
-          type="button"
-          disabled={writesPaused || inboxArchiving}
-          className="inline-flex items-center gap-1.5"
-          onClick={() => archiveInboxRecord(record)}
-        >
-          <Archive size={13} strokeWidth={1.9} aria-hidden />
-          {inboxArchiving ? "Archiving…" : "Archive"}
-        </SecondaryButton>
-      </div>
-    ) : undefined;
     const backTarget = backTrail.at(-1);
     const goBack = backTarget
       ? () => {
@@ -1880,7 +1764,6 @@ export function CollectionPage({
         onOpenAsPage={record === null ? undefined : () => onOpenRecord(record.path)}
         {...recordPanel.navigation(orderedRecords, openRecord)}
         onAddField={readOnly ? undefined : () => setFieldsOpen(true)}
-        commands={commands}
         loading={record === null && recordProblem === undefined}
         unavailable={recordProblem}
         width={recordPanel.width}
@@ -1914,7 +1797,6 @@ export function CollectionPage({
             />
           )
         }
-        actions={inboxTriageActions}
       />
     );
   })();
@@ -2004,17 +1886,6 @@ export function CollectionPage({
                 label: "Undo last edit",
                 icon: <Undo2 size={14} strokeWidth={1.9} aria-hidden />,
                 onClick: undoLast,
-                disabled: writesPaused,
-              },
-            ]
-          : []),
-        ...(isInboxCollection && !readOnly && onQuickCapture
-          ? [
-              {
-                id: "inbox-capture",
-                label: "Capture",
-                icon: <Plus size={14} strokeWidth={1.9} aria-hidden />,
-                onClick: onQuickCapture,
                 disabled: writesPaused,
               },
             ]
@@ -2122,38 +1993,7 @@ export function CollectionPage({
           ))}
         </div>
       ) : null}
-      <div
-        ref={setPageAnchor}
-        className={`relative min-h-0 min-w-0 flex-1 overflow-auto transition-shadow ${
-          inboxDragOver ? "ring-2 ring-inset ring-accent/60" : ""
-        }`}
-        onDragOver={
-          isInboxCollection && !readOnly && onDropToInbox
-            ? (event: DragEvent<HTMLDivElement>) => {
-                if (!event.dataTransfer.types.includes("Files")) return;
-                event.preventDefault();
-                event.dataTransfer.dropEffect = "copy";
-                setInboxDragOver(true);
-              }
-            : undefined
-        }
-        onDragLeave={
-          isInboxCollection && !readOnly && onDropToInbox
-            ? () => setInboxDragOver(false)
-            : undefined
-        }
-        onDrop={
-          isInboxCollection && !readOnly && onDropToInbox
-            ? (event: DragEvent<HTMLDivElement>) => {
-                setInboxDragOver(false);
-                const files = Array.from(event.dataTransfer.files);
-                if (files.length === 0) return;
-                event.preventDefault();
-                onDropToInbox(files);
-              }
-            : undefined
-        }
-      >
+      <div ref={setPageAnchor} className="relative min-h-0 min-w-0 flex-1 overflow-auto">
         {unread && kind !== "table" ? (
           <div className="p-2">{unreadBody}</div>
         ) : boardReady ? (
@@ -2244,41 +2084,6 @@ export function CollectionPage({
       </div>
       {fieldsDialog}
       {customizeDialog}
-      {movingInboxRecord && !readOnly ? (
-        <MoveInboxDialog
-          workspaceId={workspaceId}
-          recordPath={movingInboxRecord.path}
-          recordTitle={movingInboxRecord.title}
-          onClose={() => setMovingInboxRecord(null)}
-          onMoved={(moved, targetFolder) => {
-            setMovingInboxRecord(null);
-            recordPanel.close("opener");
-            void refreshStore();
-            const destination = targetFolder || "Workspace root";
-            onNotice(`Moved to ${destination}`, () => {
-              void bridge()
-                .inboxUndoMove({
-                  workspaceId,
-                  fromPath: moved.fromPath,
-                  toPath: moved.toPath,
-                  ...(moved.operationId ? { operationId: moved.operationId } : {}),
-                  attachments: moved.attachments,
-                })
-                .then(({ warnings }) => {
-                  if (pageOpen.current) void refreshStore();
-                  // The note is back, and these pages keep links History could not
-                  // restore. Shown only while the window still shows this workspace.
-                  const words = warnings.join(" ");
-                  if (words)
-                    collectionChangeShell(workspaceId)?.onError(words, new Error(words), null);
-                })
-                .catch((error) => {
-                  onError("dohc could not undo this move.", error);
-                });
-            });
-          }}
-        />
-      ) : null}
       {viewsOpen && !readOnly ? (
         <ViewsDialog
           schema={schema}

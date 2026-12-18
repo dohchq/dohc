@@ -3,9 +3,6 @@
     "apps/desktop/src/renderer/CollectionFieldsDialog.tsx": {
       "raw-duration": 1
     },
-    "apps/desktop/src/renderer/CollectionPage.tsx": {
-      "non-compositor": 1
-    },
     "apps/desktop/src/renderer/CsvView.tsx": {
       "raw-duration": 1
     },
