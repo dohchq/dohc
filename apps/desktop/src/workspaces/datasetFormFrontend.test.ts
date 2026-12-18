@@ -144,6 +144,21 @@ describe("dataset form frontend", () => {
     expect(document.querySelector("form")!.hidden).toBe(false);
     expect(intro.hidden).toBe(true);
   });
+  it("checks a web address by the rule the Collection's save uses before sending", async () => {
+    const app = mount([field("Site", "url")]);
+    await app.connect();
+    const input = document.querySelector<HTMLInputElement>("#field-0")!;
+    input.value = "https:dohc.dev";
+    await app.submit();
+    expect(app.requests).toHaveLength(0);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.validationMessage).toBe("Enter a web address starting with https:// or http://.");
+
+    input.value = "https://dohc.dev";
+    input.dispatchEvent(new Event("input"));
+    await app.submit();
+    expect(app.requests).toHaveLength(1);
+  });
   it("rejects more than the operation's file limit before uploading any file", async () => {
     const app = mount(
       Array.from({ length: 33 }, (_, index) => field(`file${index}`, "attachment")),

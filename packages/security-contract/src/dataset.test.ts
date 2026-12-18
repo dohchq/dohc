@@ -16,6 +16,8 @@ import {
   parseAppDatasetCapability,
   datasetColumnFields,
   describeApprovedDataset,
+  DATASET_WEB_ADDRESS,
+  isDatasetWebAddress,
   type AppDatasetBinding,
   type DatasetColumnField,
   type DatasetDefinition,
@@ -1894,6 +1896,22 @@ describe("row rules", () => {
     expect(all.operations[0]!.rowFilter).toEqual({ fieldId: owner, equals: "caller.id" });
     expect(all.operations[1]!.rowStamp).toEqual({ fieldId: owner, value: "caller.id" });
     expect(parseDatasetDescription(all)).toEqual(all);
+  });
+
+  it("checks a web address before saving by the pattern the generated rules check", () => {
+    // The rules' text is pinned by hash, so the shared pattern follows it, not the reverse.
+    expect(generateDatasetOperations(parseDatasetDefinition(orders()))).toContain(
+      `case 'url': return typeof value === 'string' && /${DATASET_WEB_ADDRESS.source}/${DATASET_WEB_ADDRESS.flags}.test(value);`,
+    );
+    for (const value of ["https://dohc.dev", "http://dohc.dev/a?b#c", "HTTPS://dohc.dev"])
+      expect(isDatasetWebAddress(value)).toBe(true);
+    for (const value of [
+      "https:dohc.dev",
+      "https:/dohc.dev",
+      "ftp://dohc.dev",
+      "https://do hc.dev",
+    ])
+      expect(isDatasetWebAddress(value)).toBe(false);
   });
 
   it("adds rule lines to generated operations only where a definition has rules", () => {

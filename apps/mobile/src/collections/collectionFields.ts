@@ -1,4 +1,5 @@
 import { collectionWords } from "@dohc/interface-words/collections";
+import { isDatasetWebAddress } from "@dohc/security-contract/dataset";
 import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typed-number";
 import {
   isRelationKey,
@@ -262,14 +263,8 @@ export function draftProblem(
       ? collectionWords.chooseField(field.name)
       : collectionWords.enterField(field.name);
   }
-  if (field.type === "url" && typeof v === "string") {
-    try {
-      if (/\s/u.test(v) || !["http:", "https:"].includes(new URL(v).protocol))
-        return collectionWords.enterUrl;
-    } catch {
-      return collectionWords.enterUrl;
-    }
-  }
+  if (field.type === "url" && typeof v === "string" && !isDatasetWebAddress(v))
+    return collectionWords.enterUrl;
   if (field.type === "relation" && field.relation?.many && Array.isArray(v) && v.length > 100)
     return collectionWords.tooManyRelations;
   return null;

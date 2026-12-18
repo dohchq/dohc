@@ -335,6 +335,18 @@ export function datasetColumnFields<Field extends { type: DatasetFieldType }>(ta
 }): Array<Exclude<Field, DatasetButtonField>> {
   return table.fields.filter(isDatasetColumnField);
 }
+/**
+ * A web address a Data Collection saves: http:// or https://, a host, and no spaces.
+ * Its generated rules check this same pattern on every write, so a check before
+ * saving accepts what the save accepts. Field defaults keep their looser parse.
+ * It has no g or y flag, so `test` keeps no state between calls.
+ */
+export const DATASET_WEB_ADDRESS = /^https?:\/\/[^\s/?#]+(?:[/?#][^\s]*)?$/i;
+
+export function isDatasetWebAddress(value: string): boolean {
+  return DATASET_WEB_ADDRESS.test(value);
+}
+
 function validDefault(field: DatasetColumnField, value: AppBackendJson): boolean {
   if (value === null) return !field.required;
   switch (field.type) {

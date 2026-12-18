@@ -251,3 +251,19 @@ it("edits select options losslessly, preserving commas inside options", async ()
     ),
   );
 });
+
+it("refuses a default web address the Collection's save would refuse", async () => {
+  const { props } = setup();
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Site" } });
+  fireEvent.change(screen.getByLabelText("Type"), { target: { value: "url" } });
+  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
+  fireEvent.click(screen.getByLabelText("Default value"));
+  fireEvent.change(screen.getByLabelText("Default"), { target: { value: "https:dohc.dev" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
+  await screen.findByText("Enter an http:// or https:// URL.");
+  expect(props.onPrepare).not.toHaveBeenCalled();
+
+  fireEvent.change(screen.getByLabelText("Default"), { target: { value: "https://dohc.dev" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
+  await waitFor(() => expect(props.onPrepare).toHaveBeenCalledOnce());
+});

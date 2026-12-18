@@ -4,6 +4,7 @@ import {
   APP_BACKEND_OPERATION_FILES,
   type AppBackendJson,
 } from "@dohc/security-contract/app-backend";
+import { DATASET_WEB_ADDRESS } from "@dohc/security-contract/dataset";
 import { FORM_CSS } from "./datasetFormStyles";
 
 export interface DatasetFormField {
@@ -284,8 +285,7 @@ const readDraft = () => {
     }
     if (field.type === "number" && control.validity.badInput) message = "Enter a valid number.";
     if (field.type === "url" && value !== null) {
-      try { const url = new URL(value); if (!["https:", "http:"].includes(url.protocol) || /\s/.test(value)) throw new Error(); }
-      catch { message = "Enter a web address starting with https:// or http://."; }
+      if (!/${DATASET_WEB_ADDRESS.source}/${DATASET_WEB_ADDRESS.flags}.test(value)) message = "Enter a web address starting with https:// or http://.";
     }
     if (typeof value === "string" && value.length > 2000) message = "Use 2000 characters or fewer.";
     if (field.type === "attachment" && value !== null) {

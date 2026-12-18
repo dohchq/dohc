@@ -85,6 +85,10 @@ describe("a field's editor", () => {
     expect(
       draftProblem({ name: "Site", type: "url", required: false, options: [] }, "ftp://x"),
     ).toBe(collectionWords.enterUrl);
+    // The Collection's save refuses an address without "//", so the form does too.
+    expect(
+      draftProblem({ name: "Site", type: "url", required: false, options: [] }, "https:dohc.dev"),
+    ).toBe(collectionWords.enterUrl);
     expect(
       draftProblem({ name: "Site", type: "url", required: false, options: [] }, "https://dohc.dev"),
     ).toBeNull();

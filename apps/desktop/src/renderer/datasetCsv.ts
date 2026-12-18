@@ -1,5 +1,5 @@
 import { parseAppBackendJson, type AppBackendJson } from "@dohc/security-contract/app-backend";
-import type { DatasetOperation } from "@dohc/security-contract/dataset";
+import { isDatasetWebAddress, type DatasetOperation } from "@dohc/security-contract/dataset";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
 import {
   parsePage,
@@ -207,14 +207,9 @@ function convert(field: TransactionalField, raw: string): AppBackendJson | undef
         throw Error(`Use YYYY-MM-DD for ${field.name}.`);
       return raw;
     }
-    case "url": {
-      try {
-        if (["http:", "https:"].includes(new URL(raw).protocol) && !/\s/.test(raw)) return raw;
-      } catch {
-        /* Report the field below. */
-      }
+    case "url":
+      if (isDatasetWebAddress(raw)) return raw;
       throw Error(`Enter a web address for ${field.name}.`);
-    }
     case "attachment":
       throw Error(`Upload ${field.name} through the Collection. CSV cannot upload files.`);
     case "vector":

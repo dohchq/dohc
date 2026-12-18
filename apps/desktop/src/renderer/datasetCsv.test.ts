@@ -59,6 +59,22 @@ function plan() {
 }
 
 describe("dataset CSV transfers", () => {
+  it("checks a web address by the rule the Collection's save uses", () => {
+    const site: TransactionalField = {
+      fieldId: id(8),
+      name: "Site",
+      type: "url",
+      required: false,
+      unique: false,
+    };
+    const preview = previewDatasetCsv(
+      parseDatasetCsv("Name,Site\nAda,https:dohc.dev\nGrace,https://dohc.dev/a?b"),
+      [...fields, site],
+      { ...create, fieldIds: [...create.fieldIds, id(8)] },
+      [id(1), id(8)],
+    );
+    expect(preview.rows.map((row) => row.errors)).toEqual([["Enter a web address for Site."], []]);
+  });
   it.each([
     ["é".repeat(2 * 1024 * 1024 + 1), /4,194,306 bytes.*4,194,304 bytes/],
     ['"two\tparts"\t'.repeat(131), /132 columns.*128 columns/],
