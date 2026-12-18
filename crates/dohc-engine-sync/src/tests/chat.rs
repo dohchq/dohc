@@ -2120,9 +2120,22 @@ fn a_joined_group_counts_your_message_from_your_other_computer_as_read() {
     )
     .expect("Ana's message");
     assert_eq!(joined_unread(&mut engine), 1);
+    LinkedChatStore::new(&mut engine)
+        .mark_thread_read(
+            &dohc_engine_domain::chats::MarkThreadRead {
+                workspace_id: "ws".to_owned(),
+                thread_id: "thread-joined".to_owned(),
+                up_to_sequence: 1,
+                expected_revision: None,
+                replication_owner_user_id: None,
+                now_ms: 35,
+            },
+            &NoFaults,
+        )
+        .expect("read Ana's message here");
     apply_chat_envelope(
         &mut engine,
-        &joined_post("my-laptop", 0, "from-me", "me", 31),
+        &joined_post("my-laptop", 0, "from-me", "me", 40),
         &NoFaults,
     )
     .expect("my message from my other computer");
@@ -2133,39 +2146,41 @@ fn a_joined_group_counts_your_message_from_your_other_computer_as_read() {
     );
     apply_chat_envelope(
         &mut engine,
-        &joined_post("ana-laptop", 1, "ana-again", "ana", 32),
+        &joined_post("ana-laptop", 1, "ana-again", "ana", 50),
         &NoFaults,
     )
     .expect("Ana's reply");
     assert_eq!(joined_unread(&mut engine), 1);
 }
 
-/// A reply written before someone else's message, but arriving after it,
-/// leaves that message unread: the other computer had not seen it.
+/// Your other computer may reply without having received someone else's
+/// message, whatever the two messages' times say. A message still unread here
+/// stays unread when your reply arrives.
 #[test]
-fn a_joined_group_keeps_a_newer_message_unread_when_your_older_reply_arrives_after_it() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_owner_account(&mut engine, "me");
-    for operation in joined_group_ops() {
-        apply_chat_envelope(&mut engine, &operation, &NoFaults).expect("joined Group");
+fn a_joined_group_keeps_an_unread_message_unread_when_your_reply_arrives() {
+    for (ana_at, my_at) in [(30, 31), (40, 30)] {
+        let (_scratch, _path, mut engine) = open_store();
+        seed_owner_account(&mut engine, "me");
+        for operation in joined_group_ops() {
+            apply_chat_envelope(&mut engine, &operation, &NoFaults).expect("joined Group");
+        }
+        apply_chat_envelope(
+            &mut engine,
+            &joined_post("ana-laptop", 0, "from-ana", "ana", ana_at),
+            &NoFaults,
+        )
+        .expect("Ana's message");
+        apply_chat_envelope(
+            &mut engine,
+            &joined_post("my-laptop", 0, "from-me", "me", my_at),
+            &NoFaults,
+        )
+        .expect("my reply from my other computer");
+        assert!(
+            joined_unread(&mut engine) >= 1,
+            "Ana's message at {ana_at} stays unread after your reply at {my_at}"
+        );
     }
-    // Ana writes at 40; you replied at 30 on a computer that was offline.
-    apply_chat_envelope(
-        &mut engine,
-        &joined_post("ana-laptop", 0, "from-ana", "ana", 40),
-        &NoFaults,
-    )
-    .expect("Ana's newer message");
-    apply_chat_envelope(
-        &mut engine,
-        &joined_post("my-laptop", 0, "from-me", "me", 30),
-        &NoFaults,
-    )
-    .expect("my older reply");
-    assert!(
-        joined_unread(&mut engine) >= 1,
-        "Ana's message stays unread"
-    );
 }
 
 /// The same holds when your message arrives before its thread and waits.

@@ -8113,18 +8113,15 @@ pub(crate) fn account_read_scope_for_channel(
 /// A message from the person's other computer is read here too, as the send
 /// made it read there. Only a joined Group's thread needs this: elsewhere the
 /// account's read mark from that computer already covers it. The cursor stops
-/// before any message that reached this computer first but was written after
-/// the reply, since the other computer had not seen it.
-#[allow(clippy::too_many_arguments)]
+/// at the first other person's message still unread here: nothing says the
+/// other computer had received it, whatever the two messages' times.
 pub fn read_own_replicated_message(
     tx: &Transaction<'_>,
     workspace_id: &str,
     thread_id: &str,
-    message_id: &str,
     author_kind: &str,
     author_user_id: Option<&str>,
     message_order: i64,
-    created_at_ms: i64,
     now_ms: i64,
 ) -> Result<(), DomainError> {
     if author_kind != "human" {
@@ -8138,24 +8135,18 @@ pub fn read_own_replicated_message(
     {
         return Ok(());
     }
-    let unseen: Option<i64> = tx
+    let read = read_state_for_thread(tx, workspace_id, thread_id)?.last_read_sequence;
+    let unread: Option<i64> = tx
         .query_row(
             "SELECT MIN(message_order) FROM chat_messages \
-             WHERE workspace_id = ?1 AND thread_id = ?2 AND message_order < ?3 \
-               AND NOT (author_kind = 'human' AND author_user_id IS ?4) \
-               AND (created_at_ms > ?5 OR (created_at_ms = ?5 AND message_id > ?6))",
-            params![
-                workspace_id,
-                thread_id,
-                message_order,
-                author,
-                created_at_ms,
-                message_id
-            ],
+             WHERE workspace_id = ?1 AND thread_id = ?2 \
+               AND message_order >= ?3 AND message_order < ?4 \
+               AND NOT (author_kind = 'human' AND author_user_id IS ?5)",
+            params![workspace_id, thread_id, read, message_order, author],
             |row| row.get(0),
         )
         .map_err(DomainError::sql_corrupt)?;
-    let up_to = unseen.unwrap_or_else(|| message_order.saturating_add(1));
+    let up_to = unread.unwrap_or_else(|| message_order.saturating_add(1));
     advance_read_cursor(tx, workspace_id, thread_id, up_to, now_ms, None).map(|_| ())
 }
 
