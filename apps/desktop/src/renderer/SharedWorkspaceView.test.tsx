@@ -16,8 +16,6 @@ import type { RefreshCauses } from "./refreshCauses";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
 
 const mocks = vi.hoisted(() => ({
-  settleDrafts: vi.fn(async () => true),
-  closeHidden: vi.fn(async () => () => undefined),
   writeAccess: vi.fn<(workspaceId: string, refusal: string | null) => void>(),
   collectionProps: null as null | {
     collectionPath: string;
@@ -121,14 +119,6 @@ vi.mock("./orphanedDrafts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./orphanedDrafts")>()),
   loadLiveDraftRecovery: async () => undefined,
 }));
-vi.mock("./pendingEditorDrafts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./pendingEditorDrafts")>()),
-  settlePendingEditorDrafts: mocks.settleDrafts,
-}));
-vi.mock("./collab/engineDocLease", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./collab/engineDocLease")>()),
-  closeHiddenEngineDocs: mocks.closeHidden,
-}));
 vi.mock("./collections/recordFieldWrites", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./collections/recordFieldWrites")>();
   mocks.writeAccess.mockImplementation(actual.setCollectionFieldWriteAccess);
@@ -225,7 +215,6 @@ beforeEach(() => {
   mocks.collectionProps = null;
   cloudListeners.clear();
   files = ["Notes.md", "Plan/Board.excalidraw"];
-  mocks.settleDrafts.mockResolvedValue(true);
   mocks.writeAccess.mockClear();
   window.dohcDesktop = new Proxy(
     {},
