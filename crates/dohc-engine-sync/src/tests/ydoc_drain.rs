@@ -412,11 +412,11 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
         &mut engine,
         &key,
         dohc_engine_collab::ContentKind::Plaintext,
-        dohc_engine_collab::Regime::LocalOnly,
+        dohc_engine_collab::Regime::Replicated,
         &NoFaults,
         1_450,
     )
-    .expect("local-only marker");
+    .expect("unclaimed replicated marker");
     let local_update = dohc_engine_collab::Ydoc::wire().plaintext_insert(0, "local-part ");
     dohc_engine_collab::record_local_update(
         &mut engine,

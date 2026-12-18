@@ -189,6 +189,16 @@ async fn markdown_hold_winning_lineage_keeps_the_losing_source_and_recovers_loca
             read_replication_acked_seq(&f.store, "ws", ORIGIN).unwrap(),
             0
         );
+        // Arrival counts the op once, when it applies or parks it. The drain
+        // counts the base again when it installs it over the waiting local
+        // edits, whether it keeps them as incomplete or replaces them.
+        assert_eq!(
+            f.store
+                .read_with(|conn| dohc_engine_storage::remote_changes_applied_in(conn, "ws"))
+                .unwrap(),
+            1 + i64::from(deferred),
+            "deferred={deferred} pending_dependency={pending_dependency}"
+        );
     }
 }
 
