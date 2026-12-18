@@ -1,3 +1,4 @@
+import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { HomeRow } from "../home/homeModel";
 import type { WorkspaceFile } from "../server/workspaceReads";
@@ -21,7 +22,12 @@ export function allSketchRows(files: readonly WorkspaceFile[]): HomeRow[] {
     return false;
   };
   return files
-    .filter((f) => !owned(f.path) && fileKindForPath(f.path).displayKind === "drawing")
+    .filter(
+      (f) =>
+        !isCanvasFile(f.path) &&
+        !owned(f.path) &&
+        fileKindForPath(f.path).displayKind === "drawing",
+    )
     .sort(
       (a, b) => collator.compare(base(a.path), base(b.path)) || collator.compare(a.path, b.path),
     )

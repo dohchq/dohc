@@ -8,6 +8,16 @@ type Placement = { id: string; bounds: Bounds };
 type Binding = NonNullable<DrawingElementSummary["canvas"]>;
 type Anchor = NonNullable<Binding["start"]>;
 
+export function penLine(points: readonly Point[]) {
+  const { x, y } = points[0]!;
+  return {
+    type: "line" as const,
+    x,
+    y,
+    points: points.map((p): [number, number] => [p.x - x, p.y - y]),
+  };
+}
+
 export function inkBounds(boxes: Bounds[]): Bounds | undefined {
   if (!boxes.length) return;
   let x = Infinity,

@@ -354,20 +354,34 @@ const change = z.strictObject({
   before: KnownCard,
   to: z.strictObject({ x: coordinate, y: coordinate }).nullable(),
 });
-export const ArrangeCanvas = z
-  .strictObject({
-    requestId: z.uuidv4().lowercase(),
-    id: Layout.shape.id,
-    objectId: key,
-    roomId: Layout.shape.roomId.unwrap(),
-    channelName: Layout.shape.channelName,
-    changes: z.array(change).max(256),
-    additions: z.array(addition).min(1).max(32).optional(),
-  })
-  .refine(({ changes, additions = [] }) => {
-    const ids = [...changes.map((c) => c.before.id), ...additions.map((c) => c.id)];
-    return ids.length > 0 && new Set(ids).size === ids.length;
-  });
+const CanvasEdit = z.strictObject({
+  requestId: z.uuidv4().lowercase(),
+  id: Layout.shape.id,
+  objectId: key,
+  roomId: Layout.shape.roomId.unwrap(),
+  channelName: Layout.shape.channelName,
+});
+export const CanvasStroke = z.strictObject({
+  id: z.uuidv4(),
+  points: z
+    .array(z.strictObject({ x: coordinate, y: coordinate }))
+    .min(2)
+    .max(2000),
+});
+export type CanvasStroke = z.infer<typeof CanvasStroke>;
+export const DrawCanvas = CanvasEdit.extend({
+  drawingId: key.nullable(),
+  strokes: z.array(CanvasStroke).min(1).max(100),
+}).refine(({ strokes }) => new Set(strokes.map((s) => s.id)).size === strokes.length);
+export type DrawCanvas = z.infer<typeof DrawCanvas>;
+
+export const ArrangeCanvas = CanvasEdit.extend({
+  changes: z.array(change).max(256),
+  additions: z.array(addition).min(1).max(32).optional(),
+}).refine(({ changes, additions = [] }) => {
+  const ids = [...changes.map((c) => c.before.id), ...additions.map((c) => c.id)];
+  return ids.length > 0 && new Set(ids).size === ids.length;
+});
 export type ArrangeCanvas = z.infer<typeof ArrangeCanvas>;
 
 /** Compare only the cards the phone touched. The saved order and every

@@ -97,7 +97,7 @@ const ACCOUNT_OPERATION_MAX_BODY_BYTES = 256 * 1024;
 export function accountOperationMaxBodyBytes(operation: string): number {
   return operation === "uploadFile"
     ? UPLOAD_FILE_MAX_BODY_BYTES
-    : operation === "saveSketch"
+    : operation === "saveSketch" || operation === "drawCanvas"
       ? SAVE_SKETCH_MAX_BODY_BYTES
       : ACCOUNT_OPERATION_MAX_BODY_BYTES;
 }
@@ -575,7 +575,7 @@ export function createAccountOperationRoute(options: {
     const bodyReceiptMs =
       route.operation === "uploadFile"
         ? UPLOAD_BODY_RECEIPT_MS
-        : route.operation === "saveSketch"
+        : route.operation === "saveSketch" || route.operation === "drawCanvas"
           ? SAVE_SKETCH_BODY_RECEIPT_MS
           : BODY_RECEIPT_MS;
     let args: unknown;

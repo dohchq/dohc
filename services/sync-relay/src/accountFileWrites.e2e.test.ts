@@ -18,13 +18,20 @@ import {
 } from "@dohc/workspace-auth/session";
 import {
   canvasFolder,
+  inkPath,
   KnownCard,
   Layout,
   marker,
   newCanvas,
   print,
 } from "@dohc/workspace-contracts/canvas";
-import { ChatsLiveAdapter, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import { drawingRevisions, EMPTY_EXCALIDRAW_DOCUMENT } from "@dohc/excalidraw-scene/agent";
+import { insertElementRevision } from "@dohc/excalidraw-scene";
+import {
+  ChatsLiveAdapter,
+  VersionedLiveAdapter,
+  openEngineYdocProviderSession,
+} from "@dohc/workspace-engine-client";
 import { documentEditUpdate } from "@dohc/ydoc-projection";
 
 import { readWorkReferences } from "../../../apps/mobile/src/server/workspaceReads";
@@ -919,6 +926,211 @@ describe.skipIf(engine.missing)(
         expect(await stack.phoneOp("readText", { path })).toMatchObject({
           ok: true,
           text: print(restored),
+        });
+      },
+      2 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it.each([false, true])(
+      "adds phone canvas strokes alongside a desktop suggestion (offline desktop: %s)",
+      async (offline) => {
+        const stack = await startRealStack();
+        const workspaceId = WORKSPACE;
+        const { signIn } = openPhoneCanvases(stack);
+        const phone = fileWriteOperations(signIn.client, workspaceId);
+        const id = randomUUID();
+        const folder = canvasFolder(id);
+        const path = inkPath(folder);
+        const canvas = await phone.createCanvas({ requestId: id, title: "Route" });
+        if (!canvas.ok) throw Error("Missing canvas");
+        const layout = Layout.parse(
+          JSON.parse(
+            (await stack.phoneOp<{ text: string }>("readText", { path: canvas.path })).text,
+          ),
+        );
+        const stroke = () => ({
+          id: randomUUID(),
+          points: [
+            { x: -5, y: 18 },
+            { x: 12, y: 5 },
+            { x: 45, y: 23 },
+          ],
+        });
+        const first = {
+          requestId: randomUUID(),
+          id,
+          objectId: canvas.objectId,
+          channelName: layout.channelName,
+          roomId: layout.roomId!,
+          drawingId: null,
+          strokes: [stroke()],
+        };
+        const stale = { ok: false, refusal: "stale-object" };
+        expect((await stack.requestOp("drawCanvas", first, "other")).status).toBe(404);
+        expect(await phone.drawCanvas({ ...first, roomId: "different" })).toMatchObject(stale);
+        expect(await phone.drawCanvas({ ...first, objectId: "different" })).toMatchObject(stale);
+        expect(
+          (await stack.requestOp("createSketch", { path, requestId: randomUUID() })).status,
+        ).toBe(400);
+        const saved = await phone.drawCanvas(first);
+        expect(saved).toMatchObject({ ok: true, path });
+        if (!saved.ok) throw Error("Missing drawing");
+        const objectId = saved.objectId;
+        await stack.restartCopies();
+        expect(await phone.drawCanvas(first)).toEqual(saved);
+        expect(await phone.drawCanvas({ ...first, requestId: randomUUID() })).toMatchObject(stale);
+        const other = {
+          ...first,
+          drawingId: objectId,
+          requestId: randomUUID(),
+          strokes: [stroke()],
+        };
+        expect(
+          (
+            await stack.requestOp("saveSketch", {
+              path,
+              objectId,
+              requestId: randomUUID(),
+              elements: [],
+            })
+          ).status,
+        ).toBe(400);
+        expect(
+          (
+            await stack.requestOp("deleteFile", {
+              path,
+              expectedObjectId: objectId,
+              requestId: randomUUID(),
+            })
+          ).status,
+        ).toBe(400);
+        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
+        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const push = async () => {
+          for (let more = true; more;) more = (await relay.push()).hasMore;
+        };
+        await pull();
+        const read = async () => JSON.parse(await readFile(join(desktopRoot, path), "utf8"));
+        expect((await read()).elements).toMatchObject([
+          {
+            id: first.strokes[0]!.id,
+            type: "line",
+            x: -5,
+            y: 18,
+            points: [
+              [0, 0],
+              [17, -13],
+              [50, 5],
+            ],
+            customData: { dohc: { folder, version: 1 } },
+          },
+        ]);
+        const suggestion = {
+          ...drawingRevisions(
+            [],
+            {
+              add: [
+                {
+                  type: "arrow",
+                  x: 0,
+                  y: 0,
+                  points: [
+                    [0, 0],
+                    [40, 40],
+                  ],
+                },
+              ],
+            },
+            Date.now(),
+          )[0]!,
+          customData: {
+            dohc: {
+              version: 1,
+              folder,
+              suggestion: "Try here",
+              end: { id: layout.cards[0]!.id, u: 1, v: 0.5 },
+            },
+          },
+        };
+        await desktop.sessions.run(desktop.workspace, async ({ workspace }) => {
+          const session = await openEngineYdocProviderSession({
+            transport: desktop.nativeClient(),
+            workspace,
+            versionId: "main",
+            path,
+            expectedObjectId: objectId,
+            contentKind: "scene",
+            seedAbsentLineage: false,
+            onRemoteUpdate: () => undefined,
+          });
+          try {
+            const before = Y.encodeStateVector(session.doc);
+            insertElementRevision(session.doc, suggestion);
+            await session.applyLocalUpdate(Y.encodeStateAsUpdate(session.doc, before), {
+              idempotencyKey: randomUUID(),
+              attribution: { actorKind: "human" },
+              armSettle: false,
+            });
+            await session.settleNow({ summary: "Desktop arrow" });
+          } finally {
+            await session.close({ settle: false });
+          }
+        });
+        if (!offline) await push();
+        expect(await phone.drawCanvas(other)).toEqual(saved);
+        if (offline) await push();
+        await pull();
+        const third = { ...other, requestId: randomUUID(), strokes: [stroke()] };
+        if (offline) {
+          const merged = await stack.phoneOp<{ elements: { id: string }[]; readOnly?: boolean }>(
+            "readSketch",
+            { path },
+          );
+          expect(merged.elements.map((e) => e.id).sort()).toEqual(
+            [suggestion.id, first.strokes[0]!.id, other.strokes[0]!.id].sort(),
+          );
+          expect(await phone.drawCanvas(third)).toMatchObject(merged.readOnly ? stale : saved);
+          return;
+        }
+        expect(await phone.drawCanvas(third)).toEqual(saved);
+        await pull();
+        const disk = await read();
+        expect(disk.elements).toHaveLength(4);
+        expect(disk.elements).toContainEqual(
+          expect.objectContaining({ id: suggestion.id, customData: suggestion.customData }),
+        );
+        expect(disk.elements.map((e: { id: string }) => e.id)).toEqual(
+          expect.arrayContaining([first, other, third].map((e) => e.strokes[0]!.id)),
+        );
+        const target = {
+          workspaceId,
+          versionId: "main",
+          path,
+          metadata: { origin: "api" as const },
+          publish: true,
+        };
+        await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
+          const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
+          await files.deleteTextFile({ ...target, expectedObjectId: objectId });
+          await rm(join(desktopRoot, path), { force: true });
+        });
+        await push();
+        expect(await phone.drawCanvas(first)).toMatchObject(stale);
+        expect(await phone.drawCanvas(other)).toMatchObject(stale);
+        await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
+          const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
+          await files.writeTextFile({
+            ...target,
+            createOnly: true,
+            text: EMPTY_EXCALIDRAW_DOCUMENT,
+          });
+        });
+        await push();
+        expect(await phone.drawCanvas(first)).toMatchObject(stale);
+        expect(await phone.drawCanvas(third)).toMatchObject(stale);
+        expect(await stack.phoneOp("readSketch", { path })).toMatchObject({
+          ok: true,
+          elements: [],
         });
       },
       2 * REAL_DAEMON_DEADLINE_MS,

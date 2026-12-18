@@ -53,6 +53,7 @@ export { default as Mail } from "lucide-react-native/icons/mail";
 export { default as Menu } from "lucide-react-native/icons/menu";
 export { default as MessageSquare } from "lucide-react-native/icons/message-square";
 export { default as Paperclip } from "lucide-react-native/icons/paperclip";
+export { default as Pencil } from "lucide-react-native/icons/pencil";
 export { default as PenTool } from "lucide-react-native/icons/pen-tool";
 export { default as Play } from "lucide-react-native/icons/play";
 export { default as Plug } from "lucide-react-native/icons/plug";

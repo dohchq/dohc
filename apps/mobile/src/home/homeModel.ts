@@ -1,3 +1,4 @@
+import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { sameFields } from "../sameFields";
 import type { QueuedCapture } from "../server/captureQueue";
@@ -205,7 +206,7 @@ export function buildHomeTree(
   const sketches: WorkspaceFile[] = [];
   const others: WorkspaceFile[] = [];
   for (const file of files) {
-    if (owned(file)) continue;
+    if (isCanvasFile(file.path) || owned(file)) continue;
     if (!file.page) {
       (fileKindForPath(file.path).displayKind === "drawing" ? sketches : others).push(file);
       continue;

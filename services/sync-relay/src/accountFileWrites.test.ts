@@ -84,6 +84,8 @@ describe("owner file write path allowlist & argument validation", () => {
 
   it("refuses system, collection, hidden, traversal, marker, non-page/sketch, cross-kind, and cross-folder paths", () => {
     const blocked = [
+      "canvas-13b5da90-b682-45d0-853c-90c7eba02b2c/Drawing-13b5da90-b682-45d0-853c-90c7eba02b2c.excalidraw",
+      "canvas-13b5da90-b682-45d0-853c-90c7eba02b2c/DRAWING-13b5da90-b682-45d0-853c-90c7eba02b2c.excalidraw",
       "collection.yaml",
       "tasks/collection.yaml",
       "dataset.json",
@@ -798,6 +800,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       ).status,
     ).toBe(404);
 
+    expect((await h(postOp("trip", "drawCanvas", "ben", {}))).status).toBe(404);
     expect((await h(postOp("trip", "arrangeCanvas", "ben", {}))).status).toBe(404);
 
     // Revoking member access returns 404 even with matching If-None-Match.

@@ -1,3 +1,4 @@
+import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
 import type { ElementSnapshot } from "@dohc/excalidraw-scene";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
@@ -54,6 +55,7 @@ export function ServerSketch() {
   const path = typeof params.path === "string" ? params.path : "";
   const workspace = typeof params.workspace === "string" ? params.workspace : undefined;
   if (
+    isCanvasFile(path) ||
     (workspace !== undefined && data?.workspaceId !== workspace) ||
     (params.instance !== undefined && params.instance !== String(data?.instance))
   ) {

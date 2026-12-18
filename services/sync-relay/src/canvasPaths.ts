@@ -1,4 +1,4 @@
-import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
+import { CanvasFolder, inkPath } from "@dohc/workspace-contracts/canvas";
 import { pathCollisionKey } from "./pathCollisionKey";
 
 // Paths a canvas folder gives meaning to. A canvas folder sits at the workspace root.
@@ -15,6 +15,12 @@ export function isCanvasLayoutPath(path: string): boolean {
     pathCollisionKey(path.slice(slash + 1)) === "canvas.dohc.json" &&
     CanvasFolder.safeParse(path.slice(0, slash)).success
   );
+}
+
+export function isCanvasDrawing(path: string): boolean {
+  const key = pathCollisionKey(path);
+  const folder = key.split("/", 1)[0]!;
+  return CanvasFolder.safeParse(folder).success && key === pathCollisionKey(inkPath(folder));
 }
 
 // A list folder is one holding a Data Collection's dataset.json or a Document

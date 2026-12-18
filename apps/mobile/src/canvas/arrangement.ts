@@ -1,3 +1,4 @@
+import { inkPathData } from "@dohc/excalidraw-scene/canvas";
 import { nextZ, widgetSize, type CanvasSource } from "@dohc/workspace-contracts/canvas";
 import {
   cleanStartPageUrl,
@@ -45,6 +46,23 @@ export function magnify(camera: Camera, by: number, focus: Point) {
 }
 
 const limit = (n: number) => Math.max(-1_000_000, Math.min(1_000_000, n));
+export function penPath(points: Point[]) {
+  return inkPathData("line", { x: 0, y: 0, width: 0, height: 0 }, points);
+}
+
+export function penPoint(camera: Camera, x: number, y: number) {
+  const world = (n: number) => limit(Math.round((n / camera.zoom) * 10) / 10);
+  return { x: world(x - camera.x), y: world(y - camera.y) };
+}
+
+export function sampleStroke(points: Point[], next: Point, zoom: number) {
+  const last = points.at(-1)!;
+  if (Math.hypot(next.x - last.x, next.y - last.y) * zoom < 1) return;
+  if (points.length === 2000)
+    points.splice(0, points.length, ...points.filter((_, i) => i % 2 === 0));
+  points.push(next);
+}
+
 export function shifted(cards: Cards, id: string, dx: number, dy: number) {
   return cards.map((c) =>
     c.id === id

@@ -1,6 +1,11 @@
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
-import type { ArrangeCanvas, CreateCanvas } from "@dohc/workspace-contracts/canvas";
+import {
+  isCanvasFile,
+  type ArrangeCanvas,
+  type CreateCanvas,
+  type DrawCanvas,
+} from "@dohc/workspace-contracts/canvas";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
 import { type Model, isFields, okAnswer, segment, text } from "./api";
 import type { ServerClient } from "./client";
@@ -44,7 +49,7 @@ export function newFileRequestId(): string {
 export const fileWriteRefusalText = (refusal: FileWriteRefusal): string => REFUSAL_TEXT[refusal]();
 
 export function isLifecycleManagedPath(path: string): boolean {
-  if (!path || path.startsWith("/") || path.endsWith("/")) return false;
+  if (!path || isCanvasFile(path) || path.startsWith("/") || path.endsWith("/")) return false;
   const segments = path.split("/");
   if (segments.some((s) => !s || s.startsWith("."))) return false;
   const base = segments.at(-1)!;
@@ -76,7 +81,8 @@ export function buildTargetPath(
   const fileName = `${stem}${extension}`;
   if (workspaceNameError(fileName, "win32") !== null)
     return { ok: false, error: documentWords.invalidName };
-  return { ok: true, path: folder ? `${folder}/${fileName}` : fileName };
+  const path = folder ? `${folder}/${fileName}` : fileName;
+  return isCanvasFile(path) ? { ok: false, error: documentWords.invalidName } : { ok: true, path };
 }
 
 function readFileWriteResult(body: unknown): FileWriteResult | null {
@@ -117,6 +123,8 @@ export function fileWriteOperations(client: ServerClient, workspaceId: string) {
       },
     );
   return {
+    drawCanvas: (input: Model<typeof DrawCanvas>, signal?: AbortSignal) =>
+      run("drawCanvas", input, signal),
     arrangeCanvas: (input: Model<typeof ArrangeCanvas>, signal?: AbortSignal) =>
       run("arrangeCanvas", input, signal),
     createCanvas: (input: CreateCanvas, signal?: AbortSignal) => run("createCanvas", input, signal),

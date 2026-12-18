@@ -8,7 +8,7 @@ import { drawingRevisions } from "@dohc/excalidraw-scene/agent";
 import type { CanvasMark, DrawingElementInput } from "@dohc/workspace-contracts/drawing";
 import type * as Y from "yjs";
 import type { z } from "zod";
-import { anchorPoint, inkScene, type Mark } from "@dohc/excalidraw-scene/canvas";
+import { anchorPoint, inkScene, penLine, type Mark } from "@dohc/excalidraw-scene/canvas";
 export { inkScene, type Mark };
 import type { Bounds, Placement, Point } from "./types";
 
@@ -75,13 +75,7 @@ export function createMark(
       if (end) bind.end = end;
       points = [anchorPoint(start, cards) ?? first, anchorPoint(end, cards) ?? last];
     }
-    const { x, y } = points[0]!;
-    input = {
-      type: tool === "Pen" ? "line" : "arrow",
-      x,
-      y,
-      points: points.map((p) => [p.x - x, p.y - y]),
-    };
+    input = { ...penLine(points), type: tool === "Pen" ? "line" : "arrow" };
   } else if (tool === "Text") {
     input = { type: "text", x: first.x, y: first.y, text, containerId };
   } else {

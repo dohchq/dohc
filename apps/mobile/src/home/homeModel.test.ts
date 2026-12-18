@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { canvasFolder, inkPath, marker } from "@dohc/workspace-contracts/canvas";
+import { allSketchRows } from "../sketches/sketchList";
+import { isLifecycleManagedPath, buildTargetPath } from "../server/fileWrites";
 import { A, B, version } from "../server/testApps";
 import type { WorkspaceFile } from "../server/workspaceReads";
 import { appGroups, FILES_SHOWN, homeItems, homeRows, type HomeInput } from "./homeModel";
@@ -12,6 +15,19 @@ const names = (rows: readonly { name: string; depth?: number }[]) =>
   rows.map((row) => `${"  ".repeat(row.depth ?? 0)}${row.name}`);
 
 describe("Home's rows", () => {
+  it("keeps the canvas drawing out of both sketch lists and file actions", () => {
+    const id = crypto.randomUUID();
+    const folder = canvasFolder(id);
+    const path = inkPath(folder);
+    const other = folder + "/Route.excalidraw";
+    const files = [marker(id), path, other].map(file);
+    const rows = homeRows(files, new Set());
+    expect(rows.sketches.shown.map((row) => row.path)).toEqual([other]);
+    expect(allSketchRows(files).map((row) => row.path)).toEqual([other]);
+    expect(isLifecycleManagedPath(path)).toBe(false);
+    expect(buildTargetPath(folder, "Drawing-" + id, ".excalidraw").ok).toBe(false);
+  });
+
   const files = [
     "trip/days.md",
     "trip/budget.md",
@@ -110,6 +126,19 @@ describe("Home's apps", () => {
 });
 
 describe("Home's list", () => {
+  it("keeps the canvas drawing out of both sketch lists and file actions", () => {
+    const id = crypto.randomUUID();
+    const folder = canvasFolder(id);
+    const path = inkPath(folder);
+    const other = folder + "/Route.excalidraw";
+    const files = [marker(id), path, other].map(file);
+    const rows = homeRows(files, new Set());
+    expect(rows.sketches.shown.map((row) => row.path)).toEqual([other]);
+    expect(allSketchRows(files).map((row) => row.path)).toEqual([other]);
+    expect(isLifecycleManagedPath(path)).toBe(false);
+    expect(buildTargetPath(folder, "Drawing-" + id, ".excalidraw").ok).toBe(false);
+  });
+
   const files = [
     file("trip/days.md"),
     file("notes.md"),

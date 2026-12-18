@@ -7,8 +7,8 @@ import {
   MAX_VERSIONED_BINARY_FILE_BYTES,
   OPERATION_ID_PREFIX,
 } from "@dohc/workspace-contracts/engine";
-import { ArrangeCanvas, CreateCanvas, marker } from "@dohc/workspace-contracts/canvas";
-import { isCanvasLayoutPath } from "./canvasPaths";
+import { ArrangeCanvas, CreateCanvas, DrawCanvas, marker } from "@dohc/workspace-contracts/canvas";
+import { isCanvasLayoutPath, isCanvasDrawing } from "./canvasPaths";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
   workspaceDestinationError,
@@ -29,7 +29,7 @@ import { liveEditors } from "./liveEditors";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CanvasLibrary } from "./phoneWorkReferences";
-import { arrangePhoneCanvas, createPhoneCanvas } from "./phoneCanvases";
+import { editPhoneCanvas, createPhoneCanvas } from "./phoneCanvases";
 import { observeRelayWrites } from "./relayWriteChanges";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
@@ -41,6 +41,7 @@ import {
 } from "./storage/serviceHostEnrollment";
 
 export type AccountFileWriteOperation =
+  | "drawCanvas"
   | "arrangeCanvas"
   | "createCanvas"
   | "createPage"
@@ -49,6 +50,7 @@ export type AccountFileWriteOperation =
   | "deleteFile"
   | "restoreDeletedFile";
 export const isAccountFileWriteOperation = (name: string): name is AccountFileWriteOperation =>
+  name === "drawCanvas" ||
   name === "arrangeCanvas" ||
   name === "createCanvas" ||
   name === "createPage" ||
@@ -263,7 +265,12 @@ export function validateAllowedFileWritePath(
     options.checkDestination === "name"
       ? workspaceNameError(base, "win32") !== null
       : options.checkDestination && workspaceDestinationError(path, "win32") !== null;
-  if (kind === null || (!options.allowSketch && kind !== "page") || badDestination)
+  if (
+    kind === null ||
+    isCanvasDrawing(path) ||
+    (!options.allowSketch && kind !== "page") ||
+    badDestination
+  )
     throw badRequest("This path cannot be changed here.");
   return { path, kind };
 }
@@ -303,6 +310,11 @@ function parseUploadBytes(value: unknown): Uint8Array {
 }
 
 export function parseAccountFileWrite(operation: AccountFileWriteOperation, args: unknown) {
+  if (operation === "drawCanvas") {
+    const result = DrawCanvas.safeParse(args);
+    if (!result.success) throw badRequest("Invalid canvas drawing.");
+    return { operation, ...result.data, path: marker(result.data.id) } as const;
+  }
   if (operation === "arrangeCanvas") {
     const result = ArrangeCanvas.safeParse(args);
     if (!result.success) throw badRequest("Invalid canvas arrangement.");
@@ -573,9 +585,9 @@ export async function runAccountFileWrite(
       await authorize();
       const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
 
-      if (parsed.operation === "arrangeCanvas") {
+      if (parsed.operation === "arrangeCanvas" || parsed.operation === "drawCanvas") {
         await assertOutsideCollection(files, workspaceId, parsed.path);
-        const saved = await arrangePhoneCanvas(replica, files, deps, parsed, authorize, signal);
+        const saved = await editPhoneCanvas(replica, files, deps, parsed, authorize, signal);
         return await complete(
           saved ?? refuse("stale-object", "This canvas has changed. Open it again."),
         );
