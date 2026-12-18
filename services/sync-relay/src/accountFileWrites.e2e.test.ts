@@ -47,6 +47,7 @@ import {
   createBackgroundLiveStart,
   syncedNotePaths,
 } from "../../../apps/desktop/src/workspaces/backgroundLiveStart";
+import { awaitingTitle } from "../../../apps/desktop/src/workspaces/roomLayout";
 import { probeRelayWorkspace } from "../../../apps/desktop/src/workspaces/relayWorkspaceProbe";
 import { createRelaySyncEngine } from "../../../apps/desktop/src/workspaces/relaySyncEngine";
 import {
@@ -685,6 +686,14 @@ describe.skipIf(engine.missing)(
         const result = await stack.phoneOp("createCanvas", args);
         expect(result).toMatchObject({ ok: true, path: marker(requestId), objectId: reserved });
         expect(await stack.phoneOp("createCanvas", args)).toEqual(result);
+        const explicit = { requestId: randomUUID(), title: "a".repeat(62) + "🎨" };
+        expect(await canvasCreation(data, signIn, explicit)()).toBe("ready");
+        expect(model.snapshot().canvases).toContainEqual(
+          expect.objectContaining({
+            id: explicit.requestId,
+            layout: expect.objectContaining({ title: explicit.title }),
+          }),
+        );
       },
       2 * REAL_DAEMON_DEADLINE_MS,
     );
@@ -694,7 +703,7 @@ describe.skipIf(engine.missing)(
       async () => {
         const stack = await startRealStack();
         const requestId = randomUUID();
-        const args = { requestId, title: "a".repeat(62) + "🎨" };
+        const args = { requestId, title: "Canvas", autoTitle: "available" as const };
         const path = marker(requestId);
         const create = () =>
           stack.phoneOp<{ ok: true; path: string; objectId: string }>("createCanvas", args);
@@ -708,7 +717,7 @@ describe.skipIf(engine.missing)(
         await stack.restartCopies();
         expect(await create()).toEqual(first);
         expect(
-          await stack.phoneOp("createCanvas", { ...args, title: "Another trip" }),
+          await stack.phoneOp("createCanvas", { requestId, title: "Another trip" }),
         ).toMatchObject({ ok: false });
         const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
         await relay.pull((apply) => desktopCapture.runRelaySync(apply));
@@ -718,6 +727,7 @@ describe.skipIf(engine.missing)(
           title: args.title,
           cards: [{ reference: "room" }],
         });
+        expect(awaitingTitle(layout)).toBe(true);
         const workspaceId = WORKSPACE;
         await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
           const chats = new ChatsLiveAdapter(client, workspace, { workspaceId });
@@ -752,11 +762,13 @@ describe.skipIf(engine.missing)(
           reference: "future",
           extra: { color: "green" },
         };
-        await writeLayout(JSON.stringify({ ...layout, title: "Revised", cards: [before, other] }));
+        const named = { ...layout, title: "Revised", autoTitle: "generated" as const };
+        expect(awaitingTitle(named)).toBe(false);
+        await writeLayout(JSON.stringify({ ...named, cards: [before, other] }));
         expect(await create()).toEqual(first);
         await model.refresh();
         expect(model.snapshot().canvases).toMatchObject([
-          { id: requestId, status: "ready", layout: { title: "Revised" } },
+          { id: requestId, status: "ready", layout: { title: "Revised", autoTitle: "generated" } },
         ]);
         const moves = {
           requestId: randomUUID(),
@@ -788,7 +800,7 @@ describe.skipIf(engine.missing)(
         const moved = { ...before, bounds: { ...before.bounds, ...moves.changes[0]!.to } };
         const readDisk = async () =>
           Layout.parse(JSON.parse(await readFile(join(desktopRoot, path), "utf8")));
-        expect(await readDisk()).toEqual({ ...layout, title: "Revised", cards: [moved, other] });
+        expect(await readDisk()).toEqual({ ...named, cards: [moved, other] });
         expect(
           await arrange({ ...moves, requestId: randomUUID(), changes: [{ before, to: null }] }),
         ).toMatchObject(stale);

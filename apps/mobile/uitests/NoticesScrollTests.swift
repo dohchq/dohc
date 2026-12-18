@@ -108,19 +108,14 @@ final class NoticesScrollTests: XCTestCase {
     picker.tap()
     let newCanvas = app.buttons["New canvas"]
     XCTAssertTrue(newCanvas.waitForExistence(timeout: 10))
-    newCanvas.tap()
-    let name = app.textFields["Canvas name"]
-    XCTAssertTrue(name.waitForExistence(timeout: 10))
-    name.tap()
-    name.typeText("Porto")
     keep(app, "new-canvas")
-    app.buttons["Create"].tap()
-    XCTAssertTrue(app.buttons["Switch canvas, Porto"].waitForExistence(timeout: 10))
+    newCanvas.tap()
+    XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
     let room = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Room")).firstMatch
     XCTAssertTrue(room.waitForExistence(timeout: 10) && room.isHittable)
     keep(app, "created-canvas")
     room.tap()
-    XCTAssertTrue(app.navigationBars["Room · #Porto"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.navigationBars["Room · #Canvas"].waitForExistence(timeout: 15))
   }
 
   // The sample canvas has one Room widget. It opens the Room on its own screen, and the visible Back returns to the

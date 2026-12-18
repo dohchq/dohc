@@ -95,6 +95,7 @@ export function roomBinding(
     instance,
     canvasId: current.id,
     channelName: current.layout.channelName,
+    canvasTitle: current.layout.title,
     roomId: current.roomId,
     groupId: current.groupId,
   };

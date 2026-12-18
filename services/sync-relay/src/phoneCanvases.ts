@@ -53,7 +53,7 @@ export async function createPhoneCanvas(
   replica: AutomationReplica,
   files: VersionedLiveAdapter,
   storage: SyncRelayStorage,
-  { requestId: id, title, path }: CreateCanvas & { path: string },
+  { requestId: id, title, autoTitle, path }: CreateCanvas & { path: string },
   authorize: () => Promise<void>,
   signal: AbortSignal,
 ) {
@@ -107,6 +107,7 @@ export async function createPhoneCanvas(
     const saved = readLayout(current.text);
     if (
       original?.title !== title ||
+      original.autoTitle !== autoTitle ||
       saved?.id !== id ||
       saved.channelName !== name ||
       saved.roomId !== roomId ||
@@ -125,6 +126,7 @@ export async function createPhoneCanvas(
       ...target,
       text: print({
         ...layout,
+        autoTitle,
         roomId,
         cards: [
           {

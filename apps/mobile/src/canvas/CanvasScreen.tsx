@@ -141,7 +141,7 @@ function Overview() {
   const insets = useSafeAreaInsets();
   const { fontScale, width } = useWindowDimensions();
   const [selection, setSelection] = useState<string | null>(null);
-  const [sheet, setSheet] = useState<"canvases" | "library" | "new" | null>(null);
+  const [sheet, setSheet] = useState<"canvases" | "library" | null>(null);
   const [dock, setDock] = useState(0);
   const register = useContext(SetToastDock);
   useEffect(
@@ -179,7 +179,7 @@ function Overview() {
   const shown = useRef(false);
   useEffect(() => {
     if (!visible) {
-      setSheet((open) => (open === "new" ? open : null));
+      setSheet(null);
       return;
     }
     if (shown.current) void refresh();
@@ -209,6 +209,7 @@ function Overview() {
         instance,
         canvasId: canvas.id,
         channelName: canvas.layout.channelName,
+        canvasTitle: canvas.layout.title,
         roomId: canvas.roomId,
         groupId: canvas.groupId,
       });
@@ -219,12 +220,14 @@ function Overview() {
   );
   const colors = { backgroundColor: theme.raised, borderColor: theme.line };
   const writable = Boolean(current && (sampleBuild ? writesIn(data) : canWriteFiles(data, active)));
-  const create = useNewCanvas(writable, setSheet, setSelection);
+  const create = useNewCanvas(writable, entries, setSheet, setSelection);
   const unfinished = selected?.status === "unfinished" ? selected : null;
-  const canCreate = writable && home.status === "ready";
+  const canCreate =
+    writable && home.status === "ready" && !entries.some((entry) => entry.status === "loading");
   const more = entries.length > 1 || canCreate;
   const title = selected ? nameOf(selected, entries.indexOf(selected)) : null;
   const loading =
+    create.saving ||
     choosingWorkspace ||
     workspaces.status === "loading" ||
     home.status === "loading" ||
@@ -341,7 +344,7 @@ function Overview() {
           </View>
         )}
       </ScrollView>
-      {title || !sampleBuild ? (
+      {!create.saving && (title || !sampleBuild) ? (
         <View
           onLayout={(e) => setDock(e.nativeEvent.layout.height)}
           style={[styles.bar, side, { paddingBottom: insets.bottom + 12 }]}
@@ -388,19 +391,13 @@ function Overview() {
         </View>
       ) : null}
       <SheetModal
-        open={sheet === "new" ? focused && writable : visible && sheet !== null}
-        {...(sheet === "new"
-          ? create.sheet
-          : {
-              title: sheet === "canvases" ? words.canvases : words.library,
-              closeLabel: documentWords.close,
-            })}
+        open={visible && sheet !== null}
+        title={sheet === "canvases" ? words.canvases : words.library}
+        closeLabel={documentWords.close}
         onClose={() => setSheet(null)}
       >
-        <ScrollView contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled">
-          {sheet === "new" ? (
-            create.content
-          ) : sheet === "canvases" ? (
+        <ScrollView contentContainerStyle={styles.list}>
+          {sheet === "canvases" ? (
             <>
               {canCreate ? (
                 <Pressable

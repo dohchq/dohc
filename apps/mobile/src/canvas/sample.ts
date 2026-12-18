@@ -102,10 +102,11 @@ export const samplePages = Array.from(files.values(), (file) => ({ ...file, page
 export const sampleFiles = [...sampleCanvases.map((c) => c.markerFile), ...samplePages];
 
 export function newSampleCanvas(args: unknown) {
-  const { requestId: id, title } = CreateCanvas.parse(args);
+  const { requestId: id, title, autoTitle } = CreateCanvas.parse(args);
   const [width, height] = roomSize;
   return sampleCanvas({
     ...newCanvas(title, id),
+    autoTitle,
     roomId: createdRoomId(id),
     cards: [
       { id, reference: "room", z: 1, bounds: { x: -width / 2, y: -height / 2, width, height } },

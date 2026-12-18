@@ -24,7 +24,7 @@ describe("sample canvas launch", () => {
       expect(inventory.snapshot().canvases).toHaveLength(count);
       changed.mockClear();
       const requestId = crypto.randomUUID();
-      const input = { requestId, title: "Porto" };
+      const input = { requestId, title: "Canvas", autoTitle: "available" as const };
       expect(await canvasCreation(data, signIn, input)()).toBe("ready");
       expect(changed).toHaveBeenCalled();
       expect(await canvasCreation(data, signIn, input)()).toBe("ready");
@@ -33,7 +33,8 @@ describe("sample canvas launch", () => {
       const saved = entries.at(-1)!;
       if (saved.status !== "ready") throw new Error("Missing canvas");
       expect(saved.layout).toMatchObject({
-        title: "Porto",
+        title: "Canvas",
+        autoTitle: "available",
         id: requestId,
         cards: [{ reference: "room" }],
       });

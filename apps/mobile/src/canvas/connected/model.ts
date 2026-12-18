@@ -24,7 +24,12 @@ export type CanvasCard = Model<typeof KnownCard>;
 export const shownCards = (layout: CanvasLayout) =>
   layout.cards.filter((card): card is CanvasCard => isKnownCard(card));
 export type ConnectedCanvas =
-  | { readonly id: string; readonly status: "unfinished"; readonly title: string }
+  | {
+      readonly id: string;
+      readonly status: "unfinished";
+      readonly title: string;
+      readonly autoTitle?: "available";
+    }
   | {
       readonly id: string;
       readonly status: "ready";
@@ -76,7 +81,7 @@ function bind(
   if (value.status !== "ready") return { id, status: value.status };
   const { layout } = value;
   if (layout.deleted) return null;
-  const { roomId } = layout;
+  const { roomId, title, autoTitle } = layout;
   const matches = groups.filter((group) => group.channelWireId === roomId);
   // A phone may have closed between creating the layout and its Room. Only
   // the relay can confirm that this is the original file and creation.
@@ -84,9 +89,10 @@ function bind(
     roomId === createdRoomId(id) &&
     !matches.length &&
     !groups.some((g) => g.fileFolder === canvasFolder(id)) &&
-    CreateCanvas.safeParse({ requestId: id, title: layout.title }).success
+    autoTitle !== "generated" &&
+    CreateCanvas.safeParse({ requestId: id, title, autoTitle }).success
   )
-    return { id, status: "unfinished", title: layout.title };
+    return { id, status: "unfinished", title, autoTitle };
   const group = matches[0];
   if (
     !roomId ||

@@ -231,6 +231,7 @@ it("pauses a mounted Room for an upload refresh, never for a reset or a stale Gr
     groupId: group.id,
     roomId: group.channelWireId,
     channelName: layout.channelName,
+    canvasTitle: layout.title,
   };
   const listings = () => ({ files: data.state(views.files), chats: data.state(views.chats) });
   const mounted = () => roomBinding(pin, model.snapshot(), listings());
@@ -501,12 +502,12 @@ it("does not create in a joined workspace or follow a reply into another home", 
 it("offers to finish a phone canvas only when its Room is absent, then reuses its request", async () => {
   const { server, open, signIn } = fixture();
   const roomId = createdRoomId(id);
-  const saved = { ...layout, roomId };
+  const saved = { ...layout, roomId, title: "Canvas", autoTitle: "available" as const };
   const room = { ...group, channelWireId: roomId };
   server.on("POST", prefix + "readText", read(saved));
   server.on("POST", prefix + "groupsFull", chats());
   const { rows, data, model, close } = open();
-  const unfinished = { id, title: layout.title, status: "unfinished" };
+  const unfinished = { id, title: saved.title, autoTitle: saved.autoTitle, status: "unfinished" };
   await expect.poll(rows).toEqual([unfinished]);
   expect(rows()).toBe(rows());
   expect(server.calls.some((c) => c.path === prefix + "createCanvas")).toBe(false);
@@ -527,12 +528,17 @@ it("offers to finish a phone canvas only when its Room is absent, then reuses it
   if (item.status !== "unfinished") throw new Error("Missing recovery action");
   server.on("POST", prefix + "groupsFull", chats(room));
   server.on("POST", prefix + "createCanvas", op({ ok: true, path, objectId: "a" }));
-  expect(await canvasCreation(data, signIn, { requestId: item.id, title: item.title })()).toBe(
-    "ready",
-  );
+  expect(
+    await canvasCreation(data, signIn, {
+      requestId: item.id,
+      title: item.title,
+      autoTitle: item.autoTitle,
+    })(),
+  ).toBe("ready");
   expect(rows()[0]).toMatchObject({ status: "ready", id, roomId });
   expect(server.calls.find((c) => c.path === prefix + "createCanvas")?.body).toEqual({
-    title: layout.title,
+    title: saved.title,
+    autoTitle: saved.autoTitle,
     requestId: id,
   });
   close();
