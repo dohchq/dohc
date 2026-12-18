@@ -321,7 +321,6 @@ export interface AppendNamedChatMessageInput {
   signal?: AbortSignal;
   lookupUserDisplayName?: LogAuthorNameLookup;
   refreshMentionAccountNames?: RefreshMentionAccountNames;
-  activity?: Pick<DiscussionActivityHub, "wakeLog">;
   authorizeRetry?: () => void;
   authorizeAppend(): Pick<AuthorizedShareAction, "effectiveSelector"> & {
     share: { shareId: string; workspaceId: string };
@@ -654,7 +653,7 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
     input.signal?.throwIfAborted();
     await input.afterNameLookup?.();
   }
-  const batchResult = storage.appendBrowserChatBatch({
+  storage.appendBrowserChatBatch({
     workspaceId,
     originId: storedOrigin,
     messageId,
@@ -693,7 +692,6 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
       }
     },
   });
-  if (batchResult.inserted > 0) input.activity?.wakeLog(workspaceId);
   const row = storage.fetchChatMessage({ workspaceId, originId: storedOrigin, messageId });
   if (!row) throw notFound();
   input.recheckRead?.();
@@ -722,7 +720,7 @@ export function createNamedRecipientChat(options: {
   lookupUserDisplayName?: LogAuthorNameLookup;
   refreshMentionAccountNames?: RefreshMentionAccountNames;
   claimPendingShares(userId: string, signal?: AbortSignal): Promise<void>;
-  activity: Pick<DiscussionActivityHub, "wait" | "wakeLog">;
+  activity: Pick<DiscussionActivityHub, "wait">;
   publicOrigin: string;
   exchangeKey: string;
   limits: NamedLiveBrowserHttpLimits;
@@ -939,7 +937,6 @@ export function createNamedRecipientChat(options: {
             nowMs: options.nowMs(),
           });
           if (!deleted.ok) throw notFound();
-          if (!deleted.repeated) options.activity.wakeLog(share.workspaceId);
           const { messageId, threadId, deletedAtMs } = deleted.tombstone.payload;
           return json({ shareId, deleted: { messageId, threadId, deletedAtMs } });
         }
@@ -1117,7 +1114,6 @@ export function createNamedRecipientChat(options: {
               signal: controller.signal,
               lookupUserDisplayName: options.lookupUserDisplayName,
               refreshMentionAccountNames: options.refreshMentionAccountNames,
-              activity: options.activity,
               authorizeAppend: () => action("append"),
               recheckRead: () => {
                 recheck();

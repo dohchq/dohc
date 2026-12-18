@@ -616,7 +616,6 @@ export function createWorkspaceMemberRoutes(options: {
         if (created.reason === "workspace-quota") throw relayError("quota_exceeded");
         throw notFound();
       }
-      options.discussionActivity.wakeLog(created.workspaceId);
       return jsonResponse(
         { ok: true, channelWireId: created.channelWireId, name: group.name },
         200,
@@ -635,8 +634,6 @@ export function createWorkspaceMemberRoutes(options: {
         nowMs: options.nowMs(),
       });
       if (!deleted.ok) throw notFound();
-      // Copies and open follows pull the delete now.
-      if (!deleted.repeated) options.discussionActivity.wakeLog(route.workspaceId);
       const { messageId, threadId: deletedThreadId, deletedAtMs } = deleted.tombstone.payload;
       return jsonResponse({ messageId, threadId: deletedThreadId, deletedAtMs }, 200, {
         "cache-control": "no-store",

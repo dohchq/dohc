@@ -126,7 +126,7 @@ export function createLinkChatRoutes(options: {
   linkJsonResponse: LinkJsonResponse;
   readLimiters: { capability: TokenBucketLimiter; grant: TokenBucketLimiter };
   followLimiters: { capability: TokenBucketLimiter; grant: TokenBucketLimiter };
-  activity: Pick<DiscussionActivityHub, "wait" | "wake" | "wakeLog">;
+  activity: Pick<DiscussionActivityHub, "wait" | "wake">;
   reads: Pick<ReturnType<typeof createShareReadQueries>, "chatResolverFor">;
   refreshMentionAccountNames?: RefreshMentionAccountNames;
   maxResponseBytes?: number;
@@ -219,7 +219,6 @@ export function createLinkChatRoutes(options: {
       createdAtMs: options.nowMs(),
     });
     if (!result.ok) return refusePost(result.reason);
-    if (!result.replayed) options.activity.wakeLog(result.workspaceId);
     if (result.enrolled) options.activity.wake(result.shareId);
     const message = messageFromOp(
       {

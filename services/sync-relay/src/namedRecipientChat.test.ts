@@ -19,6 +19,7 @@ import {
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { inspectDatabase, storagePath } from "./testing";
 import type { SyncRelayStorage, SyncRelayShareGrantRow } from "./storage";
+import { holdLogReaders } from "./testing/logWakes";
 
 const limits = {
   maxSessions: 8,
@@ -212,6 +213,18 @@ describe("named browser chat authorization and replication", () => {
         payload: expect.objectContaining({ messageId: "owner-link", body }),
       }),
     );
+  });
+
+  it("wakes every held log reader when a browser post lands, and none on its replay", async () => {
+    const f = await fixture();
+    const posted = holdLogReaders(f.activity, workspaceId);
+    const response = await f.post();
+    expect(response.status, await response.clone().text()).toBe(200);
+    await posted.expectAllAnswered();
+
+    const reposted = holdLogReaders(f.activity, workspaceId);
+    expect((await f.post()).status).toBe(200);
+    await reposted.expectNoneAnswered();
   });
 
   it("lets read-only recipients read and refuses writes at both relay entry points", async () => {

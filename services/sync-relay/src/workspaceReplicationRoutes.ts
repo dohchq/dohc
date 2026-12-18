@@ -118,7 +118,7 @@ export function createWorkspaceReplicationRoutes(
     | "deletedMessageCount"
   >,
   nowMs: () => number,
-  discussionActivity: Pick<DiscussionActivityHub, "wakeLog" | "wait">,
+  discussionActivity: Pick<DiscussionActivityHub, "wait">,
   replicaWatches: Pick<ReplicaWatches, "watched">,
   lookupUserDisplayName?: LogAuthorNameLookup,
   refreshMentionAccountNames?: RefreshMentionAccountNames,
@@ -385,9 +385,6 @@ export function createWorkspaceReplicationRoutes(
           enforceWorkspaceIdentity(storage, route.workspaceId, identity, enforceInAppend);
         },
       });
-      if (result.inserted > 0) {
-        discussionActivity.wakeLog(route.workspaceId);
-      }
       const refusals = route.serviceHost
         ? ops.flatMap((op) => {
             const refusal = readRefusal(op);

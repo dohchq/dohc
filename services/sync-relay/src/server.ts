@@ -486,6 +486,8 @@ export function createSyncRelayHandler({
     readonly signal?: AbortSignal;
   }): Promise<{ httpStatus: number; body: OutboundWebhookDispatchResponse }>;
 } {
+  // Every committed log append wakes the log's held reads, whichever route wrote it.
+  discussionActivity.followLog(storage);
   const accountActor = resolveActor;
   const requireUnfencedActor = (actor: Awaited<ReturnType<ResolveActor>>) => {
     if (accountIsFenced(storage, actor.userId)) throw notFound();
@@ -1020,7 +1022,6 @@ export function createSyncRelayHandler({
         limiter: accountOperationRateLimiter,
         feedWaits: accountFeedWaits,
         wakeWaits: chatWakeWaits,
-        activity: discussionActivity,
         lookupUserDisplayName,
         refreshMentionAccountNames,
         refreshAccountEmail: (userId, signal) =>
@@ -1161,7 +1162,6 @@ export function createSyncRelayHandler({
     claimPendingShares,
     requireShareAction,
     shareActionGuard,
-    discussionActivity,
   );
 
   const respondToCollectionWrites = createCollectionWriteRoutes({
@@ -1171,7 +1171,6 @@ export function createSyncRelayHandler({
     nowMs,
     newId,
     claimPendingShares,
-    discussionActivity,
   });
 
   const {
@@ -1348,7 +1347,6 @@ export function createSyncRelayHandler({
         linkAuthority,
         nowMs,
         newId,
-        discussionActivity,
       })
     : null;
 
@@ -1475,7 +1473,6 @@ export function createSyncRelayHandler({
       admission: linkCollectionWriteAdmission,
       nowMs,
       newId,
-      discussionActivity,
       lookupUserDisplayName,
     }),
   });
@@ -1580,7 +1577,6 @@ export function createSyncRelayHandler({
     grantLimiter: linkGrantReadRateLimiter,
     egress: linkGrantEgressRateLimiter,
     streams: { admitLinkBlobBytes, respondWithLinkBytes },
-    discussionActivity,
   });
   const appSignIn = createAppSignIn({
     storage,

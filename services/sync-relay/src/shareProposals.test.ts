@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { DiscussionActivityHub } from "./discussionActivity";
 import { type SyncRelayHandler } from "./server";
 // The CONTRACT's shape, not a copy of it. A local re-declaration drifts, and a
 // test that proves the copy proves nothing about the route.
@@ -16,6 +17,7 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { holdLogReaders } from "./testing/logWakes";
 
 // The proposal lane, driven through the real routes.
 //
@@ -31,8 +33,11 @@ import {
 
 afterEach(closeTestStorages);
 
-function handler(storage: SyncRelayStorage): SyncRelayHandler {
-  return testHandler(storage, { nowMs: () => 4242 });
+function handler(
+  storage: SyncRelayStorage,
+  activity = new DiscussionActivityHub(),
+): SyncRelayHandler {
+  return testHandler(storage, { nowMs: () => 4242, discussionActivity: activity });
 }
 
 const GRANTER = "granter";
@@ -370,6 +375,23 @@ describe("accept, decline, and withdraw", () => {
       (await granter.sharedMoments(shareId)).length,
       "the changes must be in the log exactly once",
     ).toBe(1);
+  });
+});
+
+describe("who hears an accept", () => {
+  it("wakes every held log reader when accepted changes land", async () => {
+    const activity = new DiscussionActivityHub();
+    const h = handler(await testStorage(), activity);
+    await claimWorkspace(h);
+    const head = await new Granter(h).write("object-in", "docs/in.md", "granter one");
+    const shareId = await createShare(h, "edit");
+    await uploadShareBlob(h, shareId, "recipient two");
+    const submitted = await submit(h, shareId, [change({ basedOnBlobSha256: head.blobSha256 })]);
+    const accepted = holdLogReaders(activity, WORKSPACE);
+    expect((await settle(h, (await json(submitted)).proposalId as string, "accept")).status).toBe(
+      200,
+    );
+    await accepted.expectAllAnswered();
   });
 });
 

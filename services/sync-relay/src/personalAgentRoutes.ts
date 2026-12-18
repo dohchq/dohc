@@ -230,7 +230,7 @@ export function createPersonalAgentToolRoutes(input: {
   linkAuthority: Pick<LinkAuthorityResolver, "personal" | "freshPersonal">;
   personalAgents: Pick<PersonalAgents, "register">;
   nowMs: () => number;
-  activity: Pick<DiscussionActivityHub, "wait" | "wakeLog">;
+  activity: Pick<DiscussionActivityHub, "wait">;
   /** Admits requests per connection. */
   limiter: TokenBucketLimiter;
   /** Admits a blob's bytes in flight per connection; returns their release. */
@@ -381,7 +381,6 @@ export function createPersonalAgentToolRoutes(input: {
       person,
     });
     if (!result.ok) throw postRefusal(result.reason);
-    if (!result.replayed) activity.wakeLog(workspaceId);
     const read = chatMessage(result.row)?.message;
     if (!read) throw new Error("stored personal agent post is not a chat message");
     const message: PersonalWaitMessage = {
@@ -407,7 +406,6 @@ export function createPersonalAgentToolRoutes(input: {
       nowMs: nowMs(),
     });
     if (!deleted.ok) throw notFound();
-    if (!deleted.repeated) activity.wakeLog(workspaceId);
     const { messageId, threadId, deletedAtMs } = deleted.tombstone.payload;
     return jsonResponse({ ok: true, workspaceId, messageId, threadId, deletedAtMs });
   }

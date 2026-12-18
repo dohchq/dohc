@@ -15,13 +15,13 @@ import type { DiscussionActivityHub } from "./discussionActivity";
  * `authorize` answers the workspace owner the credential acts for, or null.
  * With `hostedFeed`, the credential also reads the service host's scoped feed
  * under `/sync/:workspaceId/hosted/`. Credentials never enter an account
- * resolver or share route. A write wakes the workspace's waits through
- * `activity`, the hub every other log route wakes.
+ * resolver or share route. `activity` follows the storage's log, so a
+ * write wakes the workspace's waits as every other log route's does.
  */
 export function createServiceHostReplication(options: {
   storage: SyncRelayStorage;
   prefix: string;
-  activity: Pick<DiscussionActivityHub, "wakeLog">;
+  activity: Pick<DiscussionActivityHub, "followLog">;
   authorize(input: {
     workspaceId: string;
     bearer: string;
@@ -51,18 +51,19 @@ export function createServiceHostReplication(options: {
     lookupUserDisplayNames: options.lookupUserDisplayNames,
     lookupUserDisplayName: options.lookupUserDisplayName,
   });
+  options.activity.followLog(options.storage);
   // It passes no session reauthentication, so a held log read answers at once.
   const replication = createWorkspaceReplicationRoutes(
     options.storage,
     Date.now,
-    { wakeLog: (workspaceId) => options.activity.wakeLog(workspaceId), wait: async () => {} },
+    { wait: async () => {} },
     { watched: () => false },
     recordAuthorDisplayName,
     refreshMentionAccountNames,
   );
   const blobs = createWorkspaceBlobRoutes(options.storage, Date.now);
   const feed = options.hostedFeed
-    ? createServiceHostFeed(options.storage, options.activity, options.lookupUserDisplayName)
+    ? createServiceHostFeed(options.storage, options.lookupUserDisplayName)
     : undefined;
   return async (request: Request): Promise<Response> => {
     try {

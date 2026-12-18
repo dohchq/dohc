@@ -15,6 +15,7 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { holdLogReaders } from "./testing/logWakes";
 
 afterEach(closeTestStorages);
 
@@ -43,6 +44,17 @@ describe("held device log reads", () => {
     expect(response.status).toBe(200);
     expect(await json(response)).toEqual({ ok: true, ops: [], nextCursor: 1, hasMore: true });
     expect(activity.stats()).toEqual({ shares: 0, waiters: 0 });
+  });
+
+  it("wakes every held log reader when a device push lands, and none on its replay", async () => {
+    const { h, activity } = await ownedLog();
+    const pushed = holdLogReaders(activity, "workspace");
+    await appendLog(h, "owner", "workspace", [firstOp], { originId: "origin-b" });
+    await pushed.expectAllAnswered();
+
+    const replayed = holdLogReaders(activity, "workspace");
+    await appendLog(h, "owner", "workspace", [firstOp], { originId: "origin-b" });
+    await replayed.expectNoneAnswered();
   });
 
   it("tells a session revoked during the hold nothing about the log", async () => {

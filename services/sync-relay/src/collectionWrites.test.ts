@@ -28,6 +28,7 @@ import {
   testStorage,
   type HandlerOverrides,
 } from "./testing";
+import { holdLogReaders } from "./testing/logWakes";
 
 afterEach(closeTestStorages);
 
@@ -341,7 +342,7 @@ describe("direct writes to a Collection's own files", () => {
     expect(ops.filter((op) => op.originId.startsWith("relay:collection-file:"))).toHaveLength(1);
   });
 
-  it("answers the owner's held log read as soon as a recipient's record lands", async () => {
+  it("answers every held log read as soon as a recipient's record lands, and none on its replay", async () => {
     const activity = new DiscussionActivityHub();
     const r = await relay({ overrides: { discussionActivity: activity } });
     const body = record();
@@ -351,6 +352,7 @@ describe("direct writes to a Collection's own files", () => {
     ).nextCursor as number;
     const held = r.h(request(OWNER, `/sync/${WORKSPACE}/log?since=${head}&hold=30000`));
     await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
+    const landed = holdLogReaders(activity, WORKSPACE);
 
     expect(await json(await write(r, [create(`${PACKING}/Socks.md`, body)]))).toMatchObject({
       created: true,
@@ -360,6 +362,13 @@ describe("direct writes to a Collection's own files", () => {
       new Promise((resolve) => setTimeout(() => resolve("still held"), 2_000)),
     ]);
     expect(answered).toBe(true);
+    await landed.expectAllAnswered();
+
+    const replayed = holdLogReaders(activity, WORKSPACE);
+    expect(await json(await write(r, [create(`${PACKING}/Socks.md`, body)]))).toMatchObject({
+      created: false,
+    });
+    await replayed.expectNoneAnswered();
   });
 
   it("requires one create, a valid ID, a current document schema, and folder Edit", async () => {

@@ -1810,7 +1810,7 @@ async function retiringFeed(f: ReturnType<typeof fixture>, stopped = true, leave
     credential,
   );
   const handle = createServiceHostReplication({
-    activity: { wakeLog() {} },
+    activity: { followLog() {} },
     storage: f.storage,
     prefix: "dohc-service-v1.",
     hostedFeed: true,

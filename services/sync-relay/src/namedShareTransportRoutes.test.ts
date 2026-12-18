@@ -16,6 +16,7 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { holdLogReaders } from "./testing/logWakes";
 
 afterEach(closeTestStorages);
 
@@ -142,6 +143,32 @@ async function seed(activity = new DiscussionActivityHub()) {
 
 const mappedTo = (body: Record<string, unknown>) =>
   ((body.workReferences ?? []) as Array<{ reference: string }>).map((row) => row.reference);
+
+describe("a member's push", () => {
+  it("wakes every held log reader when it lands, and none on its replay", async () => {
+    const activity = new DiscussionActivityHub();
+    const s = await seed(activity);
+    const push = () =>
+      s.h(
+        request(
+          "ana",
+          `/sync/shares/${s.shareId}/log`,
+          jsonBody({
+            originId: "ana-device",
+            ops: sequenced([chatMessageAppend("m-ana", "t-team", "hi", { authorUserId: "ana" })]),
+          }),
+        ),
+      );
+    const pushed = holdLogReaders(activity, WORKSPACE);
+    const response = await push();
+    expect(response.status, await response.clone().text()).toBe(200);
+    await pushed.expectAllAnswered();
+
+    const replayed = holdLogReaders(activity, WORKSPACE);
+    expect(await json(await push())).toMatchObject({ inserted: 0 });
+    await replayed.expectNoneAnswered();
+  });
+});
 
 describe("a member's raw pull answered across a change", () => {
   it("rebuilds the answer when a Group is hidden while it is assembled, and serves nothing of the Group", async () => {

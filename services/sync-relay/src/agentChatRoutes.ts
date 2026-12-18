@@ -131,7 +131,7 @@ export function createAgentChatRoutes(input: {
   relayExchangeKeyConfigured: boolean;
   hasValidRelayExchangeKey: (request: Request) => boolean;
   nowMs: () => number;
-  activity: Pick<DiscussionActivityHub, "wait" | "wakeLog">;
+  activity: Pick<DiscussionActivityHub, "wait">;
   reads: Pick<ReturnType<typeof createShareReadQueries>, "chatResolverFor">;
   refreshMentionAccountNames?: RefreshMentionAccountNames;
   maxResponseBytes?: number;
@@ -224,7 +224,6 @@ export function createAgentChatRoutes(input: {
       if (result.reason === "not-authorized") throw new Refused();
       return refusePost(result.reason);
     }
-    if (!result.replayed) input.activity.wakeLog(result.workspaceId);
     const message = messageFromOp(
       {
         relaySeq: result.row.relaySeq,

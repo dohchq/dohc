@@ -86,16 +86,26 @@ export function watchLiveAuthorityWrites(db: SqliteDb): void {
       ${trigger}_update AFTER UPDATE ${columns ? `OF ${columns} ` : ""}ON ${table} BEGIN ${add("OLD")} ${add("NEW")} END;
       ${trigger}_delete AFTER DELETE ON ${table} BEGIN ${add("OLD")} END`);
   }
+  // Every reader of a Workspace's log waits for its next row, once per transaction.
+  db.exec(`CREATE TEMP TRIGGER sync_relay_log_appended AFTER INSERT ON sync_relay_log
+    WHEN NOT EXISTS (SELECT 1 FROM ${READINESS} WHERE kind = 'log' AND id = NEW.workspace_id)
+    BEGIN INSERT INTO ${READINESS} VALUES ('log', NEW.workspace_id); END`);
 }
 
-/** Takes the Shares and Workspaces this transaction wrote to, inside it, so a rollback keeps none. */
-export function drainReadinessWrites(
-  db: SqliteDb,
-): Array<{ shareId: string } | { workspaceId: string }> {
-  return db
-    .prepare(`DELETE FROM temp.${READINESS} RETURNING kind, id`)
-    .all()
-    .map((row) =>
-      row.kind === "share" ? { shareId: String(row.id) } : { workspaceId: String(row.id) },
-    );
+/**
+ * Takes, inside the transaction so a rollback keeps none, the Shares and
+ * Workspaces whose access it wrote to and the Workspaces whose log it grew.
+ */
+export function drainCommitWakes(db: SqliteDb): {
+  readiness: Array<{ shareId: string } | { workspaceId: string }>;
+  logs: string[];
+} {
+  const readiness: Array<{ shareId: string } | { workspaceId: string }> = [];
+  const logs: string[] = [];
+  for (const row of db.prepare(`DELETE FROM temp.${READINESS} RETURNING kind, id`).all()) {
+    const id = String(row.id);
+    if (row.kind === "log") logs.push(id);
+    else readiness.push(row.kind === "share" ? { shareId: id } : { workspaceId: id });
+  }
+  return { readiness, logs };
 }

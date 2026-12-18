@@ -501,7 +501,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       validate = validation.validator(profile.validation);
     const resolveActor = createSessionActorResolver(relayAuth);
     const serviceReplication = createServiceHostReplication({
-      activity: { wakeLog() {} },
+      activity: { followLog() {} },
       storage,
       prefix: "dohc-service-v1.",
       hostedFeed: true,
@@ -1897,7 +1897,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       ({ storage, history } = deployment);
       frameChanges = createNamedFrameChanges(profile.namedLive.maxListeners);
       serviceReplication = createServiceHostReplication({
-        activity: { wakeLog() {} },
+        activity: { followLog() {} },
         storage,
         prefix: "dohc-service-v1.",
         hostedFeed: true,
