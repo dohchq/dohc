@@ -892,8 +892,10 @@ export function AgentList(props: {
 
   // One row in Notices per agent's failed check, which its next pass takes back.
   // It reports after the panel closes too; only this panel's state waits on it being open.
+  // An automatic check after Add that finds the workspace busy just doesn't
+  // run; the person didn't ask for it. A Send test they clicked says why.
   const check = useCallback(
-    async (agent: Agent) => {
+    async (agent: Agent, options?: { auto?: boolean }) => {
       const identity = checkIdentity(workspaceId, agent.id);
       const blocked = open.current ? checkBlocked.current : await closedPanelBlock();
       if (blocked !== null) {
@@ -910,11 +912,14 @@ export function AgentList(props: {
       const shows = () => open.current && requests.isCurrent(token);
       setChecking(agent.id);
       const started = performance.now();
-      let next: CheckState;
+      let next: CheckState | null;
       try {
         const result = await bridge().runnerSelfTest({ workspaceId, agentId: agent.id });
+        const skipped = result.busy === true && options?.auto === true;
         if (result.ok) onClearError?.(identity);
-        else if (await stillListed(agent.id)) {
+        else if (skipped) {
+          /* Nothing ran, so there is nothing to report or retry. */
+        } else if (await stillListed(agent.id)) {
           onError?.(
             result.unconfirmed
               ? `The agent ${agent.name} replied as Agent.`
@@ -933,7 +938,9 @@ export function AgentList(props: {
               status: "replied",
               seconds: Math.max(1, Math.round((performance.now() - started) / 1000)),
             }
-          : { status: "failed" };
+          : skipped
+            ? null
+            : { status: "failed" };
       } catch (cause) {
         if (await stillListed(agent.id)) {
           onError?.(
@@ -947,7 +954,8 @@ export function AgentList(props: {
         next = { status: "failed" };
       }
       if (!shows()) return;
-      setChecks((current) => ({ ...current, [agent.id]: next }));
+      const done = next;
+      if (done) setChecks((current) => ({ ...current, [agent.id]: done }));
       setChecking(null);
     },
     [onClearError, onError, requests, workspaceId],
@@ -1043,7 +1051,7 @@ export function AgentList(props: {
       }
       focusAfter.current = { row: id };
       if (agent.launch && agent.enabled && !paused && checkNote === null)
-        void check({ id, ...agent });
+        void check({ id, ...agent }, { auto: true });
       return id;
     } catch (cause) {
       if (requests.isCurrent(token)) setAddError(ipcErrorMessage(cause, failure));

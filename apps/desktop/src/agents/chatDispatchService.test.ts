@@ -2129,6 +2129,27 @@ describe("chatDispatchService", () => {
     expect(await fixture.dispatch.getRunRecord(runId)).toMatchObject({ failureHandled: true });
   });
 
+  it("reports a self-test as busy, not failed, while another check holds the workspace", async () => {
+    const fixture = await createFixture({ runner: { command: "claude -p" } });
+    const first = fixture.service.runnerSelfTest(WORKSPACE_ID, "default");
+    await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+
+    await expect(fixture.service.runnerSelfTest(WORKSPACE_ID, "default")).resolves.toEqual({
+      ok: false,
+      busy: true,
+      detail: "An agent is already active in this workspace.",
+    });
+    expect(fixture.spawnCalls).toHaveLength(1);
+
+    fixture.spawnCalls[0]!.process.emitExit(1);
+    await expect(first).resolves.not.toHaveProperty("busy");
+    await fixture.service.stop();
+    await expect(fixture.service.runnerSelfTest(WORKSPACE_ID, "default")).resolves.toEqual({
+      ok: false,
+      detail: "dohc is quitting.",
+    });
+  });
+
   it("ends a runner self-test as unconfirmed when its reply did not come from the run", async () => {
     const fixture = await createFixture({ runner: { command: "claude -p" } });
 

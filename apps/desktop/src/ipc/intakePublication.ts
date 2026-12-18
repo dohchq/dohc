@@ -96,6 +96,80 @@ const publishedAppRow = z.object({
   candidate: z.unknown(),
 });
 
+// An abort from the caller reaches the work, and the work can also stop itself.
+function childController(parent: AbortSignal) {
+  const controller = new AbortController();
+  const abort = () => controller.abort(parent.reason);
+  if (parent.aborted) abort();
+  else parent.addEventListener("abort", abort, { once: true });
+  return { controller, dispose: () => parent.removeEventListener("abort", abort) };
+}
+
+/**
+ * Runs related relay requests side by side. The first failure cancels the others,
+ * and every request settles before that failure is reported.
+ */
+export async function settleTogether<const T extends readonly unknown[]>(
+  parentSignal: AbortSignal,
+  tasks: { [K in keyof T]: (signal: AbortSignal) => Promise<T[K]> },
+): Promise<T> {
+  const { controller, dispose } = childController(parentSignal);
+  let failure: { error: unknown } | undefined;
+  try {
+    const results = await Promise.allSettled(
+      tasks.map(async (task: (signal: AbortSignal) => Promise<unknown>) => {
+        try {
+          return await task(controller.signal);
+        } catch (error) {
+          failure ??= { error };
+          controller.abort(error);
+          throw error;
+        }
+      }),
+    );
+    if (failure) throw failure.error;
+    return results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as never;
+  } finally {
+    dispose();
+  }
+}
+
+export const UPLOAD_CONCURRENCY = 4;
+
+/**
+ * Uploads at most UPLOAD_CONCURRENCY files at once. The first failure cancels the
+ * remaining uploads, and every started upload settles before that failure is reported.
+ */
+export async function uploadFiles<File>(
+  files: readonly File[],
+  runUpload: (file: File, signal: AbortSignal) => Promise<unknown>,
+  parentSignal: AbortSignal,
+): Promise<void> {
+  const { controller, dispose } = childController(parentSignal);
+  let failure: { error: unknown } | undefined;
+  let next = 0;
+  const worker = async () => {
+    while (!failure && next < files.length) {
+      const file = files[next++]!;
+      try {
+        controller.signal.throwIfAborted();
+        await runUpload(file, controller.signal);
+      } catch (error) {
+        failure ??= { error };
+        controller.abort(error);
+      }
+    }
+  };
+  try {
+    await Promise.allSettled(
+      Array.from({ length: Math.min(UPLOAD_CONCURRENCY, files.length) }, worker),
+    );
+  } finally {
+    dispose();
+  }
+  if (failure) throw failure.error;
+}
+
 // One empty relay scope per publication. Never derive its address from the home or the local list.
 function onRelay(
   workspaceId: string,
@@ -113,10 +187,10 @@ function onRelay(
     throw new Error("Sign in to the account that published this app.");
   const { deploymentId, remote } = record;
   const base = "/sync/" + deploymentId;
-  const request = (path: string, body?: unknown) =>
+  const request = (path: string, body?: unknown, requestSignal = signal) =>
     session.run(() =>
       deps.relayJson(credentials, path, {
-        signal,
+        signal: requestSignal,
         ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
       }),
     );
@@ -129,27 +203,33 @@ function onRelay(
     relayJson: deps.relayJson,
     signal,
   });
-  const listLinks = async () =>
-    RelayShareLinkListResponse.parse(await request(base + "/shares/links"));
-  const links = async () => {
-    const page = await listLinks();
+  const listLinks = async (requestSignal = signal) =>
+    RelayShareLinkListResponse.parse(
+      await request(base + "/shares/links", undefined, requestSignal),
+    );
+  const links = async (requestSignal = signal) => {
+    const page = await listLinks(requestSignal);
     const link = page.links.find(
       (row) => row.grantId === record.grant?.grantId && row.shareId === record.grant?.shareId,
     );
     if (!link) throw new Error("The server could not confirm this app link.");
     return link;
   };
-  const listAppPublications = async () => {
+  const listAppPublications = async (requestSignal = signal) => {
     const publications: Array<
       Extract<z.infer<typeof OwnerAppPublicationResult>, { kind: "listed" }>["publications"][number]
     > = [];
     let cursor: string | undefined;
     const seen = new Set<string>();
     for (let pageNumber = 0; pageNumber < 40; pageNumber++) {
-      signal.throwIfAborted();
+      requestSignal.throwIfAborted();
       const query = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
       const page = OwnerAppPublicationResult.parse({
-        ...z.looseObject({}).parse(await request(`${base}/app-publications?appRoot=app${query}`)),
+        ...z
+          .looseObject({})
+          .parse(
+            await request(`${base}/app-publications?appRoot=app${query}`, undefined, requestSignal),
+          ),
         kind: "listed",
       });
       if (page.kind !== "listed") return [];
@@ -161,6 +241,15 @@ function onRelay(
     }
     return publications;
   };
+  const uploadPrepared = (prepared: Prepared, uploadSignal: AbortSignal) =>
+    uploadFiles(
+      prepared.files,
+      (file, fileSignal) =>
+        session.run(() =>
+          deps.upload!(credentials, deploymentId, file.sha256, file.bytes, fileSignal),
+        ),
+      uploadSignal,
+    );
   const deliverRow = async (row: z.infer<typeof pendingRow>): Promise<boolean> => {
     const { datasetId } = record.local;
     if (host.transferInFlight(datasetId)) return false;
@@ -303,10 +392,7 @@ function onRelay(
         throw new Error("The server returned a different app link.");
       record.grant = { shareId: grant.shareId, grantId: grant.grantId };
       host.intakes.save(record);
-      for (const file of prepared.files)
-        await session.run(() =>
-          deps.upload!(credentials, deploymentId, file.sha256, file.bytes, signal),
-        );
+      await uploadPrepared(prepared, signal);
       const row = publishedAppRow.parse(
         await request(base + "/app-publications", {
           ...record.grant,
@@ -442,11 +528,10 @@ function onRelay(
           }
         }
       }
-      for (const file of prepared.files)
-        await session.run(() =>
-          deps.upload!(credentials, deploymentId, file.sha256, file.bytes, signal),
-        );
-      const publications = await listAppPublications();
+      const [, publications] = await settleTogether(signal, [
+        (taskSignal) => uploadPrepared(prepared, taskSignal),
+        (taskSignal) => listAppPublications(taskSignal),
+      ]);
       const currentLive = publications
         .filter((p) => p.active && !p.manifestUnavailable && p.appRoot === "app")
         .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0))[0]?.publicationId;
@@ -505,8 +590,10 @@ function onRelay(
       host.intakes.save(saved);
     },
     async link() {
-      const link = await links();
-      const publications = await listAppPublications();
+      const [link, publications] = await settleTogether(signal, [
+        (taskSignal) => links(taskSignal),
+        (taskSignal) => listAppPublications(taskSignal),
+      ]);
       if (
         !link.url ||
         link.status !== "active" ||

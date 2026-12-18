@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { EventEmitter, getEventListeners } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runProbe } from "./agentToolDetection";
+import { detectAgentTools, runProbe, toolVersion } from "./agentToolDetection";
 import type { ProbeOutput } from "./agentToolProbe";
 
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(), resolveSpawnCommand: vi.fn() }));
@@ -149,6 +149,43 @@ afterEach(() => {
 afterAll(() => {
   rmSync(resources, { recursive: true, force: true });
 });
+
+describe("agent detection", () => {
+  it("keeps the version it found, so the check before a run doesn't run --version again", async () => {
+    const windows = realPlatform === "win32";
+    setPlatform(realPlatform, realArch);
+    const tools = join(resources, "detected-tools");
+    const workspace = join(resources, "detected-workspace");
+    mkdirSync(tools, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    const executable = join(tools, windows ? "claude.EXE" : "claude");
+    writeFileSync(executable, "build");
+    chmodSync(executable, 0o755);
+    vi.stubEnv("PATH", tools);
+    vi.stubEnv("PATHEXT", ".EXE");
+    for (const name of ["APPDATA", "LOCALAPPDATA", "NVM_SYMLINK", "NVM_BIN", "VOLTA_HOME"])
+      vi.stubEnv(name, "");
+    mocks.spawn.mockImplementation(() => {
+      const probeChild = new FakeChild(4321);
+      queueMicrotask(() => {
+        probeChild.stdout!.emit("data", "2.1.317 (Claude Code)");
+        probeChild.drain(0);
+      });
+      return probeChild;
+    });
+
+    const detected = await detectAgentTools(workspace, new AbortController().signal, resources);
+    expect(detected.find((tool) => tool.tool === "claude")).toMatchObject({
+      executable,
+      version: "2.1.317",
+      probe: "detected",
+    });
+    const spawned = mocks.spawn.mock.calls.length;
+    expect(await toolVersion("claude", executable, resources)).toBe("2.1.317");
+    expect(mocks.spawn).toHaveBeenCalledTimes(spawned);
+  });
+});
+
 
 describe("Windows agent probe owner", () => {
   it("starts the installed owner without credentials and admits the exact command over stdin", async () => {
