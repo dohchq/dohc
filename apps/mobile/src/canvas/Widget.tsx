@@ -15,7 +15,7 @@ import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import type { useCanvasSources } from "./sources/useCanvasSources";
 
-type Source = ReturnType<ReturnType<typeof useCanvasSources>["source"]> | { kind: "room" };
+export type Source = ReturnType<ReturnType<typeof useCanvasSources>["source"]> | { kind: "room" };
 
 const icons = {
   app: AppWindow,
@@ -37,6 +37,27 @@ const hues = {
   room: "rust",
 } as const;
 
+export function widgetInfo(source: Source, theme: ReturnType<typeof useTheme>) {
+  const { kind } = source;
+  const Icon = kind === "loading" ? null : icons[kind];
+  const ink = kind === "unavailable" || kind === "loading" ? theme.muted : theme.hues[hues[kind]];
+  const name =
+    kind === "room"
+      ? canvasWords.room
+      : "name" in source
+        ? source.name
+        : kind === "loading"
+          ? documentWords.loading
+          : canvasWords.unavailable;
+  return { name, Icon, ink };
+}
+
+export const widgetBackground = (
+  note: boolean | undefined,
+  dark: boolean,
+  theme: ReturnType<typeof useTheme>,
+) => (note ? (dark ? "#493528" : "#fff2d7") : dark ? theme.panel : "#fffefa");
+
 export function Widget({
   source,
   sticky,
@@ -51,16 +72,7 @@ export function Widget({
   const theme = useTheme();
   const dark = useColorScheme() === "dark";
   const { kind } = source;
-  const Icon = kind === "loading" ? null : icons[kind];
-  const ink = kind === "unavailable" || kind === "loading" ? theme.muted : theme.hues[hues[kind]];
-  const name =
-    kind === "room"
-      ? canvasWords.room
-      : "name" in source
-        ? source.name
-        : kind === "loading"
-          ? documentWords.loading
-          : canvasWords.unavailable;
+  const { name, Icon, ink } = widgetInfo(source, theme);
   const web = source.kind === "browser" ? source : null;
   const disabled = kind === "loading" || web?.desktop === true;
   const caption =
@@ -83,15 +95,7 @@ export function Widget({
         compact ? styles.line : styles.widget,
         {
           borderColor: theme.line,
-          backgroundColor: compact
-            ? theme.bg
-            : note
-              ? dark
-                ? "#493528"
-                : "#fff2d7"
-              : dark
-                ? theme.panel
-                : "#fffefa",
+          backgroundColor: compact ? theme.bg : widgetBackground(note, dark, theme),
         },
         pressOpacity(pressed, 0.7),
       ]}

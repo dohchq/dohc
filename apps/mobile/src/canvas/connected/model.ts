@@ -34,6 +34,7 @@ export type ConnectedCanvas =
   | {
       readonly id: string;
       readonly status: "ready";
+      readonly objectId: string;
       readonly layout: CanvasLayout;
       readonly roomId: string;
       readonly groupId: string;
@@ -82,14 +83,14 @@ function markers(files: readonly WorkspaceFile[]) {
   return files.flatMap(({ path, objectId }) => {
     const id = /^canvas-([\da-f-]{36})\/canvas\.dohc\.json$/u.exec(path)?.[1];
     return id && Layout.shape.id.safeParse(id).success
-      ? [{ id, view: views.canvas(id, objectId) }]
+      ? [{ id, objectId, view: views.canvas(id, objectId) }]
       : [];
   });
 }
 
 function bind(
   data: WorkspaceData,
-  { id, view }: ReturnType<typeof markers>[number],
+  { id, objectId, view }: ReturnType<typeof markers>[number],
   groups: readonly ChatGroup[],
 ): ConnectedCanvas | DeletedCanvas {
   const state = data.state(view);
@@ -125,7 +126,7 @@ function bind(
   // fileFolder is the channel folder only when the owner's attachment scope covers it.
   if (group.fileFolder === undefined) return { id, status: "locked" };
   if (group.fileFolder !== canvasFolder(id)) return { id, status: "room-unavailable" };
-  return { id, status: "ready", layout, roomId, groupId: group.id };
+  return { id, objectId, status: "ready", layout, roomId, groupId: group.id };
 }
 
 /** A projection of the open store. Only the marker subscriptions vary with the file listing. */

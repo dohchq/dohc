@@ -1,0 +1,114 @@
+import { inkScene } from "@dohc/excalidraw-scene/canvas";
+import { ArrangeCanvas, arrangeCanvas, canvasFolder } from "@dohc/workspace-contracts/canvas";
+import { expect, it } from "vitest";
+import {
+  additions,
+  changes,
+  fit,
+  magnify,
+  place,
+  shifted,
+  webChoice,
+  widgetKey,
+} from "./arrangement";
+import { shownCards } from "./connected/model";
+import { sampleCanvases, sampleInk } from "./sample";
+
+const home = "https://home.example.com";
+const { layout, markerFile } = sampleCanvases[0]!;
+const cards = shownCards(layout);
+it("fits large negative and positive coordinates and holds the zoom focus still", () => {
+  const camera = fit(
+    { width: 320, height: 480 },
+    { x: -1000000, y: 20, width: 2000000, height: 640 },
+  );
+  expect(camera.x).toBe(160);
+  expect(camera.x - 1000000 * camera.zoom).toBeCloseTo(24);
+  const point = { x: 33, y: 289 };
+  const next = magnify(camera, 2, point);
+  expect(next.zoom).toBeCloseTo(camera.zoom * 2);
+  for (const axis of ["x", "y"] as const)
+    expect((point[axis] - next[axis]) / next.zoom).toBeCloseTo(
+      (point[axis] - camera[axis]) / camera.zoom,
+    );
+  expect(fit({ width: 320, height: 480 })).toEqual({ x: 160, y: 240, zoom: 1 });
+});
+
+it("only sends changes to widgets the person moved or removed", () => {
+  const first = cards[0]!,
+    second = cards[1]!;
+  const draft = shifted(cards.slice(1), second.id, -2e6, 2e6);
+  expect(changes(cards, draft)).toEqual([
+    { before: first, to: null },
+    { before: second, to: { x: -1000000, y: 1000000 } },
+  ]);
+  expect(changes(cards, shifted(shifted(cards, first.id, 16, 0), first.id, -16, 0))).toEqual([]);
+  const incoming = {
+    ...layout,
+    cards: [
+      ...layout.cards,
+      { ...first, id: crypto.randomUUID(), reference: "future", label: "Keep" },
+    ],
+  };
+  const saved = arrangeCanvas(
+    incoming,
+    ArrangeCanvas.parse({
+      requestId: crypto.randomUUID(),
+      id: layout.id,
+      objectId: markerFile.objectId,
+      roomId: layout.roomId,
+      channelName: layout.channelName,
+      changes: changes(cards, draft),
+    }),
+  );
+  expect(saved.cards.at(-1)).toEqual(incoming.cards.at(-1));
+});
+
+it("makes a movable addition with the desktop size and strips private data before display and save", () => {
+  const choice = webChoice("example.org/maps?token=sample&city=Lisbon#section", home)!;
+  const card = place(cards, choice, crypto.randomUUID());
+  expect(card.bounds).toMatchObject({ width: 760, height: 580 });
+  expect(card.bounds.y).toBeGreaterThan(cards.at(-1)!.bounds.y);
+  const draft = shifted([...cards, card], card.id, 16, 0);
+  expect(changes(cards, draft)).toEqual([]);
+  expect(additions(draft)).toEqual([
+    {
+      id: card.id,
+      bounds: { ...card.bounds, x: card.bounds.x + 16 },
+      source: { kind: "browser", url: "https://example.org/maps?city=Lisbon" },
+    },
+  ]);
+  expect(additions(draft.slice(0, -1))).toEqual([]);
+  for (const url of [
+    "localhost",
+    "https://127.0.0.1",
+    "http://example.org",
+    "https://home.example.com",
+    "https://person:password@example.org",
+    "invalid",
+  ])
+    expect(webChoice(url, home)).toBeNull();
+});
+
+it("matches resolved work by identity across renames and keeps separate tables", () => {
+  expect(widgetKey({ kind: "file", path: "old", objectId: "one" })).toBe(
+    widgetKey({ kind: "file", path: "new", objectId: "one" }),
+  );
+  expect(widgetKey({ kind: "collection", datasetId: "set", tableId: "a" })).toBe(
+    widgetKey({ kind: "table", datasetId: "set", tableId: "a" }),
+  );
+  expect(widgetKey({ kind: "table", datasetId: "set", tableId: "b" })).not.toBe(
+    widgetKey({ kind: "table", datasetId: "set", tableId: "a" }),
+  );
+});
+
+it("follows a widget with the bound end of a desktop arrow, even with a damaged point", () => {
+  const weekend = sampleCanvases[1]!.layout;
+  const before = shownCards(weekend);
+  const moved = shifted(before, before[0]!.id, -16, 0);
+  const raw = sampleInk.elements[0]!;
+  const scene = [{ ...raw, points: [null, ...raw.points] }];
+  const end = (items: typeof moved | typeof before) =>
+    inkScene(scene, items, canvasFolder(weekend.id))[0]!.points.at(-1)!.x;
+  expect(end(moved)).toBe(end(before) - 16);
+});

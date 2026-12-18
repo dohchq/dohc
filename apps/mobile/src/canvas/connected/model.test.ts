@@ -84,7 +84,9 @@ it("keeps repeated placements and binds only the exact wire, folder and chat Gro
   const { model, rows } = open();
   await expect
     .poll(rows)
-    .toEqual([{ id, status: "ready", layout, roomId: "stable", groupId: "local-id" }]);
+    .toEqual([
+      { id, objectId: "a", status: "ready", layout, roomId: "stable", groupId: "local-id" },
+    ]);
   const initial = rows()[0]!;
   await model.refresh();
   expect(rows()[0]).toBe(initial);

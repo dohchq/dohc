@@ -56,12 +56,15 @@ function startPage({ browser }: Web, origin: string) {
   return { address, source: { kind: "browser", name, host: url.host, desktop: !address } as const };
 }
 
+export function fileSource(path: string): Source {
+  const kind = fileKindForPath(path).displayKind;
+  if (kind === "markdown") return { kind: "page", name: pageTitle(path) };
+  if (kind === "drawing") return { kind: "sketch", name: sketchTitle(path) };
+  return { kind: "file", name: path.slice(path.lastIndexOf("/") + 1) };
+}
 function sourceOf(to: WorkDestination, host: Host): Source {
   if (to?.kind === "file" && to.objectId) {
-    const kind = fileKindForPath(to.path).displayKind;
-    if (kind === "markdown") return { kind: "page", name: pageTitle(to.path) };
-    if (kind === "drawing") return { kind: "sketch", name: sketchTitle(to.path) };
-    return { kind: "file", name: to.path.slice(to.path.lastIndexOf("/") + 1) };
+    return fileSource(to.path);
   }
   if (to?.kind === "collection" && to.name && host.lists) return { kind: "list", name: to.name };
   if (to?.kind === "app" && host.apps?.workspaceId === host.data.workspaceId && host.apps.isLive())
@@ -96,6 +99,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   let closed = true;
   let opening: string | null = null;
   const shown = new Map<string, Source>();
+  const targets = new Map<string, WorkDestination>();
   const read = (refs: string[], signal: AbortSignal) =>
     readWorkReferences(signIn.client, workspaceId, refs, signal, "canvas").catch(() => null);
 
@@ -108,8 +112,11 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const found = await read(batch, signal);
       if (!live() || !reads.isLatest(id)) return;
       for (const ref of batch)
-        if (shown.get(ref) === before.get(ref))
-          shown.set(ref, sourceOf(found?.[ref] ?? null, host));
+        if (shown.get(ref) === before.get(ref)) {
+          const to = found?.[ref] ?? null;
+          targets.set(ref, to);
+          shown.set(ref, sourceOf(to, host));
+        }
       changed();
     }
   }
@@ -163,6 +170,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       if (opened) return host.push("/app-run");
     }
     opening = null;
+    targets.set(reference, to);
     shown.set(reference, source.kind === "app" ? { kind: "unavailable" } : source);
     changed();
     if (to?.kind === "collection" && source.kind === "list") {
@@ -193,6 +201,9 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   return {
     refresh,
     open,
+    target(reference: string) {
+      return live() ? (targets.get(reference) ?? null) : null;
+    },
     source(cardId: string): Source {
       const card = cards.get(cardId);
       if (!card || !live()) return { kind: "unavailable" };
@@ -208,6 +219,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         taps.abort();
         opening = null;
         shown.clear();
+        targets.clear();
       };
     },
   };

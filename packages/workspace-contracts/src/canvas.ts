@@ -1,3 +1,4 @@
+import { fileKindForPath } from "./kinds";
 import { z } from "zod";
 import { BROWSER_URL_MAX, cleanStartPageUrl } from "./browserUrl";
 import { WorkReference } from "./links";
@@ -310,7 +311,7 @@ export const sameWidget = (a: Shown, b: Shown) =>
   (a.view?.kind ?? "table") === (b.view?.kind ?? "table") &&
   a.view?.field === b.view?.field;
 
-export const nextZ = (cards: Layout["cards"]) =>
+export const nextZ = (cards: readonly { z: number }[]) =>
   cards.reduce((top, c) => Math.max(top, c.z), 0) + 1;
 
 const key = z.string().min(1).max(256);
@@ -331,6 +332,23 @@ export const CanvasSource = z.discriminatedUnion("kind", [
   }),
 ]);
 export type CanvasSource = z.infer<typeof CanvasSource>;
+const sizes = {
+  room: roomSize,
+  app: [540, 560],
+  table: [748, 470],
+  file: [530, 490],
+  browser: [760, 580],
+} as const;
+export function widgetSize(
+  source: { kind: "file"; path: string } | { kind: Exclude<CanvasSource["kind"], "file"> },
+) {
+  const [width, height] =
+    source.kind === "file" && fileKindForPath(source.path).displayKind === "markdown"
+      ? ([336, 244] as const)
+      : sizes[source.kind];
+  return { width, height };
+}
+
 const addition = z.strictObject({ id: z.uuidv4(), bounds: placed.bounds, source: CanvasSource });
 const change = z.strictObject({
   before: KnownCard,

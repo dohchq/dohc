@@ -1,6 +1,13 @@
 import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
-import { newSampleCanvas, sampleCanvases, sampleFiles, samplePages } from "../canvas/sample";
+import {
+  arrangeSampleCanvas,
+  newSampleCanvas,
+  sampleCanvases,
+  sampleFiles,
+  sampleInk,
+  samplePages,
+} from "../canvas/sample";
 import { views } from "../server/workspaceData";
 import { sampleWorkspaces } from "../chats/sample";
 import type { ChatKind } from "../chats/types";
@@ -538,6 +545,7 @@ const FEED: FeedState = { problem: null, failures: 0, reach: "answering", drops:
 export function createSampleWorkspace(demo: string | null): WorkspaceData & { ops: SampleOps } {
   const reads = sampleReads(demo);
   const chatOps = sampleChatOps(demo, reads);
+  if (demo !== "canvas-empty") reads.set(views.sketch(sampleInk.path).id, sampleInk);
   let files = demo === "canvas-empty" ? samplePages : sampleFiles;
   reads.set(views.files.id, files);
   const listeners = new Set<() => void>();
@@ -565,6 +573,12 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
       return state as ViewState<T>;
     },
     ops(name, args) {
+      if (name === "arrangeCanvas" && !joined) {
+        const { key, path, objectId } = arrangeSampleCanvas(args, reads);
+        states.delete(key);
+        for (const notify of listeners) notify();
+        return { ok: true, path, objectId };
+      }
       if (name !== "createCanvas" || joined) return chatOps(name, args);
       const canvas = newSampleCanvas(args);
       const { markerFile } = canvas;

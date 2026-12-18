@@ -11,6 +11,7 @@ const cards = [card("right", 230, 60), card("left", -90, 0), card("low", 200, 10
 const ready = {
   status: "ready",
   id: "plan",
+  objectId: "marker",
   roomId: "room",
   groupId: "planning",
   layout: {

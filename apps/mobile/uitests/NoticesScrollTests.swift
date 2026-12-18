@@ -118,6 +118,30 @@ final class NoticesScrollTests: XCTestCase {
     XCTAssertTrue(app.navigationBars["Room · #Canvas"].waitForExistence(timeout: 15))
   }
 
+  @MainActor
+  func testAddAndArrangeCanvasWidget() {
+    let app = launchOnCanvas()
+    func tap(_ label: String) {
+      let button = app.buttons[label].firstMatch
+      XCTAssertTrue(button.waitForExistence(timeout: 15) && button.isEnabled, label)
+      button.tap()
+    }
+    tap("Switch canvas, Travel plans")
+    tap("New canvas")
+    XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
+    tap("Library")
+    tap("Add widget")
+    tap("packing-list")
+    tap("Move right")
+    tap("Remove from canvas")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+    tap("Undo")
+    keep(app, "arrange-widget")
+    tap("Save")
+    XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["packing-list"].waitForExistence(timeout: 10))
+  }
+
   // The sample canvas has one Room widget. It opens the Room on its own screen, and the visible Back returns to the
   // canvas's overview, with Library at hand.
   @MainActor

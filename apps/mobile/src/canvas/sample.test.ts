@@ -2,6 +2,8 @@ import { createdRoomId, marker } from "@dohc/workspace-contracts/canvas";
 import { describe, expect, it, vi } from "vitest";
 import { createSampleWorkspace, sampleChatOps, sampleScope } from "../conversation/sample";
 import { LIVE_PAGE, OBJECT_ID } from "../pages/sample";
+import { fileWriteOperations } from "../server/fileWrites";
+import { additions, changes, place, shifted } from "./arrangement";
 import { createSampleClient } from "../server/sample";
 import { views } from "../server/workspaceData";
 import { readChats, readWorkReferences } from "../server/workspaceReads";
@@ -55,6 +57,66 @@ describe("sample canvas launch", () => {
     },
   );
 
+  it("adds, moves, reopens and removes a widget without removing its file", async () => {
+    const data = createSampleWorkspace("canvas-empty");
+    const client = createSampleClient(sampleScope.origin, data.ops);
+    const signIn = { client, isCurrent: () => true };
+    const id = crypto.randomUUID();
+    expect(
+      await canvasCreation(data, signIn, {
+        requestId: id,
+        title: "Canvas",
+        autoTitle: "available",
+      })(),
+    ).toBe("ready");
+    const read = () => {
+      const canvas = connectedCanvases(data, signIn).snapshot().canvases[0]!;
+      if (canvas.status !== "ready") throw new Error(canvas.status);
+      return canvas;
+    };
+    const { layout, roomId, objectId } = read();
+    const before = shownCards(layout);
+    const card = place(
+      before,
+      {
+        source: { kind: "file", objectId: OBJECT_ID, path: LIVE_PAGE },
+        display: { kind: "page", name: "Packing" },
+      },
+      crypto.randomUUID(),
+    );
+    const moved = shifted([...before, card], card.id, 16, -4);
+    const writes = fileWriteOperations(client, data.workspaceId);
+    const identity = { id, roomId, objectId, channelName: layout.channelName };
+    const body = {
+      ...identity,
+      requestId: crypto.randomUUID(),
+      changes: changes(before, moved),
+      additions: additions(moved),
+    };
+    expect(await writes.arrangeCanvas(body)).toMatchObject({ ok: true });
+    expect(await writes.arrangeCanvas(body)).toMatchObject({ ok: true });
+    const reopened = shownCards(read().layout);
+    expect(reopened).toHaveLength(2);
+    expect(reopened[1]).toMatchObject({
+      id: card.id,
+      bounds: moved[1]!.bounds,
+      reference: sampleCanvases[0]!.layout.cards[1]!.reference,
+    });
+    expect(
+      await writes.arrangeCanvas({
+        ...identity,
+        requestId: crypto.randomUUID(),
+        changes: changes(reopened, before),
+      }),
+    ).toMatchObject({ ok: true });
+    expect(read().layout.cards).toEqual(before);
+    expect(data.state(views.files).value).toContainEqual({
+      path: LIVE_PAGE,
+      objectId: OBJECT_ID,
+      page: true,
+    });
+  });
+
   it("opens separate chat-only Rooms through the same Group identities as the server", async () => {
     const data = createSampleWorkspace(null);
     const server = createSampleClient(sampleScope.origin, sampleChatOps(null));
@@ -63,7 +125,8 @@ describe("sample canvas launch", () => {
     const stop = inventory.subscribe(() => {});
     await inventory.refresh();
     expect(inventory.snapshot().canvases).toEqual(
-      sampleCanvases.map(({ layout, group }) => ({
+      sampleCanvases.map(({ layout, group, markerFile }) => ({
+        objectId: markerFile.objectId,
         status: "ready",
         id: layout.id,
         layout,

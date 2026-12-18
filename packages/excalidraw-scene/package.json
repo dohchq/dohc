@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./canvas": "./src/canvas.ts",
     "./agent": "./src/agentScene.ts"
   },
   "scripts": {
