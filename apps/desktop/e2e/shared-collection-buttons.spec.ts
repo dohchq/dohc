@@ -156,6 +156,11 @@ test("@two-client shared Buttons use host identity and show the named presser in
     await page.getByTestId("first-run-open-share").click();
     await page.getByTestId("open-share-code").fill(`dohc-share:${shared.shareId}:${relay.baseUrl}`);
     await page.getByTestId("open-share-choose-folder").click();
+    // Start opens into the folder the dialog shows, which is dohc's default until the pick lands (#5679).
+    await expect(page.getByTestId("open-share-choose-folder")).toHaveAttribute(
+      "title",
+      recipientTemp.rootPath,
+    );
     await page.getByTestId("open-share-start").click();
     await expect(page.getByTestId("shared-view-banner")).toBeVisible({ timeout: 120_000 });
     const recipientWorkspaceId = await page.evaluate(
