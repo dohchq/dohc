@@ -53,12 +53,11 @@ test("desktop proofs require each restart proof, smoke, onboarding, the agent si
     "@two-computer-drag",
     "@two-computer-conflict",
   ];
-  for (const platform of ["win32", "linux", "darwin"]) {
-    assert.deepEqual(desktopProofTags({ platform }), {
-      selected: everywhere,
-      required: everywhere,
-    });
-  }
+  // One list for every platform: the proof tags take no platform.
+  assert.deepEqual(desktopProofTags(), {
+    selected: everywhere,
+    required: everywhere,
+  });
 });
 
 test("native proof evidence rejects skips, wrong binaries, and incomplete delivery", () => {
