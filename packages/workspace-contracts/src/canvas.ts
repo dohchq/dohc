@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BROWSER_URL_MAX, cleanStartPageUrl } from "./browserUrl";
 import { WorkReference } from "./links";
 
 export const canvasFolder = (id: string) => "canvas-" + id;
@@ -77,7 +78,7 @@ export function safeBrowserTitle(raw: string | undefined, current: string): stri
 const BrowserStartUrl = z
   .string()
   .min(1)
-  .max(2048)
+  .max(BROWSER_URL_MAX)
   .refine((value) => {
     try {
       const url = new URL(value);
@@ -200,7 +201,21 @@ export const CreateCanvas = z
   .refine(({ autoTitle, title }) => !autoTitle || /^Canvas(?: \d+)?$/.test(title));
 export type CreateCanvas = z.infer<typeof CreateCanvas>;
 
-export const CanvasFolder = z.string().regex(/^canvas-[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu);
+const folderPattern = /^canvas-[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu;
+export const CanvasFolder = z.string().regex(folderPattern);
+
+export const inkPath = (folder: string) =>
+  folder + "/Drawing-" + folder.slice("canvas-".length) + ".excalidraw";
+
+export const isCanvasFolder = (path: string | undefined) =>
+  path !== undefined && folderPattern.test(path);
+
+export function isCanvasFile(path: string) {
+  const folder = path.split("/", 1)[0]!;
+  return (
+    isCanvasFolder(folder) && (path === folder + "/canvas.dohc.json" || path === inkPath(folder))
+  );
+}
 
 // What an owner's agent reads when listing canvases in a home.
 export const CanvasListInput = z.strictObject({});
@@ -285,27 +300,65 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
   return { ...disk, ...merge(name(base), name(local), name(disk)), cards };
 }
 
+type Shown = Pick<WorkCard, "reference" | "view">;
+/**
+ * Two cards are the same Widget when they show one source in the same kind of view, grouped or
+ * dated by the same field. A missing view is a table. Saved search, filters and sort don't count.
+ */
+export const sameWidget = (a: Shown, b: Shown) =>
+  a.reference === b.reference &&
+  (a.view?.kind ?? "table") === (b.view?.kind ?? "table") &&
+  a.view?.field === b.view?.field;
+
+export const nextZ = (cards: Layout["cards"]) =>
+  cards.reduce((top, c) => Math.max(top, c.z), 0) + 1;
+
+const key = z.string().min(1).max(256);
+const path = z.string().min(1).max(1024);
+export const CanvasSource = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("room") }),
+  z.strictObject({ kind: z.literal("file"), path, objectId: key }),
+  z.strictObject({
+    kind: z.literal("app"),
+    appRoot: path,
+    publicationId: key,
+    authorityRevision: z.int().nonnegative(),
+  }),
+  z.strictObject({ kind: z.literal("table"), datasetId: key, tableId: key }),
+  z.strictObject({
+    kind: z.literal("browser"),
+    url: BrowserStartUrl.refine((url) => cleanStartPageUrl(url) === url),
+  }),
+]);
+export type CanvasSource = z.infer<typeof CanvasSource>;
+const addition = z.strictObject({ id: z.uuidv4(), bounds: placed.bounds, source: CanvasSource });
 const change = z.strictObject({
   before: KnownCard,
   to: z.strictObject({ x: coordinate, y: coordinate }).nullable(),
 });
-export const ArrangeCanvas = z.strictObject({
-  requestId: z.uuidv4().lowercase(),
-  id: Layout.shape.id,
-  objectId: z.string().min(1).max(256),
-  roomId: Layout.shape.roomId.unwrap(),
-  channelName: Layout.shape.channelName,
-  changes: z
-    .array(change)
-    .min(1)
-    .max(256)
-    .refine((items) => new Set(items.map((c) => c.before.id)).size === items.length),
-});
+export const ArrangeCanvas = z
+  .strictObject({
+    requestId: z.uuidv4().lowercase(),
+    id: Layout.shape.id,
+    objectId: key,
+    roomId: Layout.shape.roomId.unwrap(),
+    channelName: Layout.shape.channelName,
+    changes: z.array(change).max(256),
+    additions: z.array(addition).min(1).max(32).optional(),
+  })
+  .refine(({ changes, additions = [] }) => {
+    const ids = [...changes.map((c) => c.before.id), ...additions.map((c) => c.id)];
+    return ids.length > 0 && new Set(ids).size === ids.length;
+  });
 export type ArrangeCanvas = z.infer<typeof ArrangeCanvas>;
 
 /** Compare only the cards the phone touched. The saved order and every
  * other field come from the current layout. */
-export function arrangeCanvas(disk: Layout, edit: ArrangeCanvas): Layout {
+export function arrangeCanvas(
+  disk: Layout,
+  edit: ArrangeCanvas,
+  references: ReadonlyMap<string, string> = new Map(),
+): Layout {
   if (disk.deleted || !sameCanvas(disk, edit)) throw new LayoutConflict();
   const changes = new Map(edit.changes.map((c) => [c.before.id, c]));
   const cards: Card[] = [];
@@ -322,6 +375,29 @@ export function arrangeCanvas(disk: Layout, edit: ArrangeCanvas): Layout {
     if (result) cards.push(result);
   }
   for (const missing of changes.values()) if (missing.to) throw new LayoutConflict();
+  let z = nextZ(cards);
+  for (const { id, bounds, source } of edit.additions ?? []) {
+    const reference =
+      source.kind === "browser" || source.kind === "room" ? source.kind : references.get(id);
+    if (!reference) throw new LayoutConflict();
+    const existing = cards.find((c) => c.id === id);
+    const parsed = KnownCard.safeParse({
+      id,
+      bounds,
+      reference,
+      z: existing?.z ?? z,
+      ...(source.kind === "browser" && { browser: { url: source.url } }),
+    });
+    if (!parsed.success) throw new LayoutConflict();
+    const card = parsed.data;
+    if (existing) {
+      if (JSON.stringify(existing) !== JSON.stringify(card)) throw new LayoutConflict();
+      continue;
+    }
+    if (isWorkCard(card) && cards.some((c) => isWorkCard(c) && sameWidget(c, card))) continue;
+    cards.push(card);
+    z++;
+  }
   return cards.length === disk.cards.length && cards.every((c, i) => c === disk.cards[i])
     ? disk
     : { ...disk, cards };

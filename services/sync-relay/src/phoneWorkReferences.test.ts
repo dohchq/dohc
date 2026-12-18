@@ -1,3 +1,4 @@
+import { canvasReferences } from "./phoneWorkReferences";
 import { afterEach, describe, expect, it } from "vitest";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { parseAccessRule } from "@dohc/security-contract/access-rules";
@@ -169,6 +170,30 @@ async function fixture() {
 }
 
 describe("a phone's work links", () => {
+  it("creates canvas references only for the selected visible work in this home", async () => {
+    const { storage } = await fixture();
+    const serverUrl = "https://sync.example";
+    const place = (
+      source: { kind: "file"; path: string; objectId: string } | { kind: "browser"; url: string },
+    ) =>
+      canvasReferences({ storage, serverUrl }, "ana", ws, [
+        { id: "card", bounds: { x: 100, y: 200, width: 400, height: 300 }, source },
+      ]);
+    const file = (path: string, objectId: string) => place({ kind: "file", path, objectId });
+    expect((await file("docs/plan.md", "plan"))?.references.get("card")).toBe(refs.plan);
+    expect(await file("docs/plan.md", "other")).toBeNull();
+    expect(await file("docs/.env", "env")).toBeNull();
+    expect(await file("docs/draft.md", "draft")).toBeNull();
+    for (const url of [
+      "https://sync.example/",
+      "https://app.sync.example/",
+      "http://public.example/",
+      "https://localhost/",
+      "https://127.0.0.1/",
+    ])
+      expect(await place({ kind: "browser", url })).toBeNull();
+  });
+
   it("pins a canvas file by object and withholds unsupported and inaccessible targets", async () => {
     const { h } = await fixture();
     const references = [

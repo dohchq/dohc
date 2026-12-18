@@ -1,3 +1,10 @@
+import {
+  isCanvasFile,
+  type ArrangeCanvas,
+  type CanvasSource,
+} from "@dohc/workspace-contracts/canvas";
+import { phonePageUrl } from "@dohc/workspace-contracts/browser-url";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import type { WorkTarget } from "@dohc/workspace-engine-client/daemon";
 import {
@@ -6,7 +13,7 @@ import {
   type WorkDestination,
 } from "@dohc/workspace-contracts/phone-reads";
 import { hiddenFile, threadShownByLog } from "./accountFeed";
-import { badRequest } from "./errors";
+import { badRequest, RelayError } from "./errors";
 import type { PhoneApps } from "./phoneApps";
 import type { PhoneCollections } from "./phoneCollections";
 import { hasDatasetAncestor } from "./phoneDocumentCollections";
@@ -149,4 +156,72 @@ export async function runPhoneWorkReferences(storage: SyncRelayStorage, input: R
   );
   await input.authorize();
   return phoneWire("workReferences", { ok: true, references: answer });
+}
+
+export type CanvasLibrary = {
+  storage: SyncRelayStorage;
+  phoneApps?: Pick<PhoneApps, "canvasApp">;
+  phoneCollections?: Pick<PhoneCollections, "canvasTable">;
+  serverUrl?: string;
+};
+
+// Bind the selected work in this workspace. Neither a path alone nor a client-supplied
+// reference proves that the item still belongs in the owner's Library.
+export async function canvasReferences(
+  library: CanvasLibrary,
+  userId: string,
+  workspaceId: string,
+  additions: ArrangeCanvas["additions"] = [],
+) {
+  const { storage } = library;
+  const objectAt = (path: string) =>
+    fileShown(null, path) && !isSharedWithMePath(path) && !isCanvasFile(path)
+      ? storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path })
+      : undefined;
+  function target(source: Exclude<CanvasSource, { kind: "room" | "browser" }>): WorkTarget | null {
+    if (source.kind === "table") {
+      const { datasetId, tableId } = source;
+      return library.phoneCollections?.canvasTable(userId, workspaceId, datasetId, tableId)
+        ? { kind: "transactionalCollection", datasetId, tableId }
+        : null;
+    }
+    if (source.kind === "file")
+      return objectAt(source.path) === source.objectId
+        ? { kind: "file", versionId: "main", objectId: source.objectId }
+        : null;
+    const app = library.phoneApps?.canvasApp(userId, workspaceId, source.appRoot);
+    if (
+      app?.publicationId !== source.publicationId ||
+      app.authorityRevision !== source.authorityRevision
+    )
+      return null;
+    const objectId =
+      objectAt(source.appRoot + "/app.publish.json") ?? objectAt(source.appRoot + "/index.html");
+    return objectId ? { kind: "app", versionId: "main", objectId } : null;
+  }
+  const references = new Map<string, string>();
+  const checks: Array<() => boolean> = [];
+  for (const { id, source } of additions) {
+    if (source.kind === "room") continue;
+    if (source.kind === "browser") {
+      if (!library.serverUrl || !phonePageUrl(new URL(source.url), library.serverUrl)) return null;
+      continue;
+    }
+    const selected = target(source);
+    if (!selected) return null;
+    checks.push(() => JSON.stringify(target(source)) === JSON.stringify(selected));
+    try {
+      const { reference } = await storage.makeWorkReference({
+        workspaceId,
+        reader: { kind: "user", userId },
+        target: selected,
+        createdAtMs: Date.now(),
+      });
+      references.set(id, reference);
+    } catch (error) {
+      if (error instanceof RelayError && error.code === "not_found") return null;
+      throw error;
+    }
+  }
+  return { references, current: () => checks.every((check) => check()) };
 }

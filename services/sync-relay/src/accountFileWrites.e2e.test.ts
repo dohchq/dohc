@@ -27,6 +27,7 @@ import {
 import { ChatsLiveAdapter, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { documentEditUpdate } from "@dohc/ydoc-projection";
 
+import { readWorkReferences } from "../../../apps/mobile/src/server/workspaceReads";
 import { fileWriteOperations } from "../../../apps/mobile/src/server/fileWrites";
 import { canvasCreation } from "../../../apps/mobile/src/canvas/connected/create";
 import {
@@ -919,6 +920,117 @@ describe.skipIf(engine.missing)(
           ok: true,
           text: print(restored),
         });
+      },
+      2 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it(
+      "adds a page and web widgets to a phone canvas and resolves the same work on desktop",
+      async () => {
+        const stack = await startRealStack();
+        const id = randomUUID();
+        const workspaceId = WORKSPACE;
+        const client = createServerClient({
+          origin: stack.origin,
+          token: `session:${OWNER}:phone-1`,
+          fetch,
+          signal: new AbortController().signal,
+        });
+        const phone = fileWriteOperations(client, workspaceId);
+        const canvas = await phone.createCanvas({ requestId: id, title: "Route" });
+        const page = await phone.createPage({ requestId: randomUUID(), path: "Packing.md" });
+        if (!canvas.ok || !page.ok) throw Error("Expected a canvas and a page.");
+        const read = async () =>
+          Layout.parse(
+            JSON.parse(
+              (await stack.phoneOp<{ text: string }>("readText", { path: canvas.path })).text,
+            ),
+          );
+        const layout = await read();
+        const edit = {
+          id,
+          requestId: randomUUID(),
+          objectId: canvas.objectId,
+          channelName: layout.channelName,
+          roomId: layout.roomId!,
+          changes: [],
+        };
+        const bounds = { x: 300, y: 100, width: 336, height: 244 };
+        const source = { kind: "file", path: page.path, objectId: page.objectId } as const;
+        const file = { id: randomUUID(), bounds, source };
+        const web = {
+          id: randomUUID(),
+          bounds: { ...bounds, y: 400 },
+          source: { kind: "browser", url: "https://example.com/map?q=Lisbon" },
+        } as const;
+        const add = { ...edit, additions: [file, web, { ...web, id: randomUUID() }] };
+        expect(await phone.arrangeCanvas(add)).toMatchObject(canvas);
+        await stack.restartCopies();
+        expect(await phone.arrangeCanvas(add)).toMatchObject(canvas);
+        const saved = await read();
+        expect(saved.cards).toMatchObject([
+          { reference: "room" },
+          { id: file.id, bounds, z: 2 },
+          { id: web.id, browser: { url: web.source.url }, z: 3 },
+          { reference: "browser", z: 4 },
+        ]);
+        const reference = saved.cards[1]!.reference;
+        const resolve = () =>
+          readWorkReferences(
+            client,
+            workspaceId,
+            [reference],
+            new AbortController().signal,
+            "canvas",
+          );
+        expect(await resolve()).toEqual({ [reference]: source });
+        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
+        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        expect(JSON.parse(await readFile(join(desktopRoot, canvas.path), "utf8"))).toEqual(saved);
+        await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
+          const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
+          expect(await files.resolveWorkReference({ workspaceId, reference })).toMatchObject({
+            status: "found",
+            state: "live",
+            path: page.path,
+            target: { kind: "file", objectId: page.objectId, versionId: "main" },
+          });
+        });
+        const stale = { ok: false, refusal: "stale-object" };
+        for (const invalid of [
+          { ...source, objectId: canvas.objectId },
+          { ...source, path: canvas.path, objectId: canvas.objectId },
+          { kind: "app", appRoot: "Travel", publicationId: "unknown", authorityRevision: 1 },
+          { kind: "table", datasetId: "unknown", tableId: "unknown" },
+        ]) {
+          expect(
+            await stack.phoneOp("arrangeCanvas", {
+              ...edit,
+              requestId: randomUUID(),
+              additions: [
+                { ...web, id: randomUUID() },
+                { id: randomUUID(), bounds, source: invalid },
+              ],
+            }),
+          ).toMatchObject(stale);
+        }
+        expect(
+          await phone.renameFile({
+            requestId: randomUUID(),
+            fromPath: page.path,
+            toPath: "New.md",
+            expectedObjectId: page.objectId,
+          }),
+        ).toMatchObject({ ok: true });
+        expect(await resolve()).toEqual({ [reference]: { ...source, path: "New.md" } });
+        expect(
+          await phone.arrangeCanvas({
+            ...edit,
+            requestId: randomUUID(),
+            additions: [{ ...file, id: randomUUID() }],
+          }),
+        ).toMatchObject(stale);
+        expect(await read()).toEqual(saved);
       },
       2 * REAL_DAEMON_DEADLINE_MS,
     );

@@ -1,3 +1,4 @@
+import { canvasReferences } from "./phoneWorkReferences";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { tmpdir } from "node:os";
@@ -721,6 +722,19 @@ it("opens a Collection's work links for its owner, and for a Member only once th
     expect(answer.status).toBe(200);
     return PHONE_READS.workReferences.parse(answer.body.result).references;
   };
+  const phoneCollections = createPhoneCollections({ storage, host: f.host });
+  const place = (tableId: string) =>
+    canvasReferences({ storage, phoneCollections }, "owner", "w", [
+      {
+        id: "card",
+        bounds: { x: 0, y: 0, width: 748, height: 470 },
+        source: { kind: "table", datasetId: DATASET, tableId },
+      },
+    ]);
+  expect(await place(id(999))).toBeNull();
+  const placed = await place(PEOPLE);
+  expect(placed?.references.get("card")).toBe(table);
+  expect(placed?.current()).toBe(true);
   const people = { kind: "collection", datasetId: DATASET, tableId: PEOPLE };
   expect(await links()).toEqual({ [table]: people, [record]: people });
   const widget = async () => {

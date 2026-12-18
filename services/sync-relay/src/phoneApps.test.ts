@@ -1,3 +1,5 @@
+import { createPhoneApps } from "./phoneApps";
+import { canvasReferences } from "./phoneWorkReferences";
 import { createHash } from "node:crypto";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { afterEach, expect, it } from "vitest";
@@ -8,6 +10,9 @@ import type { RelayDatasetHost } from "./datasetHost";
 import type { StorageContext } from "./storage/context";
 import { activateOwnerPublication } from "./storage/publications";
 import {
+  appendLog,
+  moment,
+  putBlob,
   claimWorkspace,
   closeTestStorages,
   createShare,
@@ -313,6 +318,14 @@ async function relay() {
   return {
     h,
     storage,
+    phoneApps: createPhoneApps({
+      storage,
+      limits,
+      sessions,
+      launchable: true,
+      nowMs: () => now,
+      served: (auth, id, reviewing) => datasetHost.servedPublication(auth, id, reviewing),
+    }),
     publicationId,
     publish,
     collectionApp,
@@ -440,6 +453,34 @@ it("lists, reviews and shows the source of the owner's published apps, and nothi
   ] as const)
     expect((await r.op("phone:ana", operation, args)).status, operation).toBe(404);
 });
+
+it("adds a widget for the active owner publication and stops when withdrawn", async () => {
+  const r = await relay();
+  const path = "docs/app/app.publish.json";
+  await putBlob(r.h, "ana", "trip", path);
+  await appendLog(r.h, "ana", "trip", [moment(path, path, { objectId: "marker", originSeq: 0 })], {
+    originId: "marker-device",
+  });
+  const id = await r.publishOwner("1".repeat(64), null, [capability]);
+  const place = (authorityRevision = 1) =>
+    canvasReferences(r, "ana", "trip", [
+      {
+        id: "card",
+        bounds: { x: 0, y: 0, width: 540, height: 560 },
+        source: { kind: "app", appRoot: "docs/app", publicationId: id, authorityRevision },
+      },
+    ]);
+  expect(await place()).toBeNull();
+  r.activateOwner(id);
+  expect(await place(2)).toBeNull();
+  const selection = await place();
+  expect(selection?.references.get("card")).toBeTruthy();
+  expect(selection?.current()).toBe(true);
+  expect((await r.withdraw(id)).status).toBe(200);
+  expect(selection?.current()).toBe(false);
+  expect(await place()).toBeNull();
+});
+
 it("launches updated private apps directly, keeps running launches alive, and restores earlier versions atomically", async () => {
   const r = await relay();
   const first = await r.publishOwner("1".repeat(64), null, [capability]);
