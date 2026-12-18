@@ -1,6 +1,6 @@
 import { createMarkRecorder, type MarksSnapshot } from "./desktopMarks";
 
-// The renderer-process recorder (separate instance from main's desktopMarks â€”
+// The renderer-process recorder (separate instance from main's desktopMarks —
 // the renderer is a separate bundle and process).
 export const rendererMarks = createMarkRecorder();
 

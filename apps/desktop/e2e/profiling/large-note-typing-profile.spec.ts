@@ -307,7 +307,7 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
           }),
         );
       const openStartedAt = performance.now();
-      // A frozen window holds the click; the wait is part of what this run measures.
+      // Timed from finding the note in Files to an editable editor with every block.
       await openHomeFile(page, `${kind}.md`);
       await page.waitForFunction(
         (count) => {
