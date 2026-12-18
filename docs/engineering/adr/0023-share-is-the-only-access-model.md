@@ -40,7 +40,7 @@ An app's live reload stops only for shares that reach it: an editing grant, a fo
 
 ## Limits
 
-- A list on a canvas shared below Edit is read-only. The relay doesn't cap a named person's data grant by their level on its own, so the share operation offers only read operations below Edit, and lowering the level drops write operations in the same step.
+- A list on a canvas shared below Edit is read-only. Below Edit the relay runs only a list's read operations, and the share operation refuses write operations when the canvas is shared at View or Comment. Lowering the level keeps the write operations the owner chose but leaves them unused, and raising it back to Edit brings them back.
 - A path grant can't leave out a subfolder today. Keeping list folders inside a canvas out of its grant needs a selector that leaves out paths, honored by the share filter, the recipient's copy and live reload. A list created in or moved into a shared canvas changes that list of left-out paths.
 - Only Data Collections can be included. Document Collections, whose records are files, and apps wait.
 - Rows a list stamps with a grant's id belong to that grant. Ending a share and sharing again mints a new grant, and operations that filter rows by the caller's grant no longer reach rows stamped with the old one.

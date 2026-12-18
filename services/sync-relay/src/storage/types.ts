@@ -2057,6 +2057,9 @@ export interface SyncRelayStorage {
     input: import("./shareRemoval").ShareRemovalInput,
   ): ReturnType<typeof import("./shareRemoval").removeShareAccess>;
   undoShareRemoval(input: Parameters<typeof import("./shareRemoval").undoShareRemoval>[1]): void;
+  canvasShareRecipient(
+    shareId: string,
+  ): ReturnType<typeof import("./canvasShares").canvasShareRecipient>;
   purgeExpiredShareRemovals(nowMs: number): void;
   listRemovedSharesForRecipient(
     userId: string,

@@ -36,6 +36,7 @@ const OWNER_TIER_SAMPLES: Record<RouteOfTier<"owner" | "desktop-owner">, string>
   presence: `/sync/${WS}/presence`,
   keys: `/sync/${WS}/keys`,
   "shares-create": `/sync/${WS}/shares`,
+  "canvas-shares-create": `/sync/${WS}/canvas-shares`,
   "share-link-create-atomic": `/sync/${WS}/shares/links`,
   "share-link-create": `/sync/${WS}/shares/share-0/links`,
   "workspace-proposals": `/sync/${WS}/proposals`,

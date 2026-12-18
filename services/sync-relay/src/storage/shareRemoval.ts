@@ -7,6 +7,7 @@ import type { LinkGrantTransitionResult, SyncRelayShareGrantRow } from "./types"
 import { revokeShareInTransaction, revokeShareGrantInTransaction } from "./shares";
 import { pauseIncomingWebhooksForWorkspaceSharesInTx } from "./incomingWebhooks";
 import { parseStoredAnyShareSelectorJson } from "../shareFilter";
+import { canvasShareOf, endCanvasRoom, refuseRoomAlone, restoreCanvasRoom } from "./canvasShares";
 
 export const SHARE_REMOVAL_UNDO_MS = 10 * 60 * 1000;
 
@@ -69,6 +70,7 @@ export function removeShareAccess(
   return storage.tx(() => {
     input.guard?.();
     requireOwner(storage, input.shareId, input.actorUserId);
+    refuseRoomAlone(storage, input.shareId);
     const before = storage.db
       .prepare(`SELECT grant_id, generation FROM sync_relay_share_grants
       WHERE share_id = ? AND status = 'active'`)
@@ -133,6 +135,7 @@ export function removeShareAccess(
         ? { ok: true as const }
         : { ok: false as const };
     if (!result.ok) return result;
+    endCanvasRoom(storage, input.shareId, input.nowMs);
     const grants = before.flatMap((row) => {
       const current = storage.getShareGrant(row.grant_id);
       return current?.status === "revoked" && current.generation === row.generation + 1
@@ -168,6 +171,8 @@ export function undoShareRemoval(
     actorUserId: string;
     undoId: string;
     nowMs: number;
+    /** A canvas share's recipient, with the account or email the route looked up. */
+    recipient?: { userId: string | null; email: string | null };
   },
 ): void {
   purgeExpiredShareRemovals(storage, input.nowMs);
@@ -275,6 +280,7 @@ export function undoShareRemoval(
         .prepare(`UPDATE sync_relay_share_grants
       SET status = 'active', revoked_at_ms = NULL, generation = generation + 1 WHERE grant_id = ?`)
         .run(grant.grantId);
+    restoreCanvasRoom(storage, input.shareId, input.recipient);
     const share = storage.getShare(input.shareId);
     if (share !== null) {
       const hasActiveNonOwnerGrant = grants.some((expected) => {
@@ -367,7 +373,9 @@ export function leaveShare(
       return cleared > 0 ? { ok: true, left: true, workspaceId: null } : { ok: false };
     }
     const selector = parseStoredAnyShareSelectorJson(share.selectorJson);
-    if (!selector) return { ok: false };
+    // A canvas share's Room comes off the list only with the canvas share.
+    const canvas = canvasShareOf(storage, input.shareId);
+    if (!selector || canvas?.part === "room") return { ok: false };
     const held = storage.db
       .prepare(
         `SELECT grant_id FROM sync_relay_share_grants
@@ -380,33 +388,45 @@ export function leaveShare(
       return { ok: false };
     if (held.length > 0 && input.onlyEnded) return { ok: true, left: false, workspaceId: null };
     if (held.length > 0 && "kind" in selector) return { ok: false };
-    for (const { grant_id } of held) {
-      revokeShareGrantInTransaction(storage, {
-        shareId: input.shareId,
-        grantId: grant_id,
-        revokedAtMs: input.nowMs,
-      });
-    }
-    const [removed] = listRemovedSharesForRecipient(storage, input.userId, input.shareId);
-    if (!removed) throw notFound();
-    if (!input.onlyEnded) {
-      const mine = storage.db
-        .prepare(
-          `SELECT grant_id FROM sync_relay_share_grants
-           WHERE share_id = ? AND principal_kind = 'user' AND principal_user_id = ?`,
-        )
-        .all(input.shareId, input.userId) as { grant_id: string }[];
-      withholdFromUndo(storage, input.shareId, new Set(mine.map((row) => row.grant_id)));
-    }
-    storage.db
-      .prepare(
-        `INSERT INTO sync_relay_share_departures (share_id, recipient_user_id, left_at_ms)
-         VALUES (?, ?, ?)
-         ON CONFLICT (share_id, recipient_user_id) DO UPDATE SET left_at_ms = excluded.left_at_ms`,
-      )
-      .run(input.shareId, input.userId, Math.max(Math.trunc(input.nowMs), removed.removedAtMs));
+    if (!depart(storage, input.shareId, input)) throw notFound();
+    // Leaving a canvas share leaves its Room too.
+    if (canvas) depart(storage, canvas.roomShareId, input);
     return { ok: true, left: true, workspaceId: held.length > 0 ? share.workspaceId : null };
   });
+}
+
+/** Ends the recipient's grants on a share and takes it off their list; false when they never held it. */
+function depart(
+  storage: StorageContext,
+  shareId: string,
+  input: { userId: string; nowMs: number; onlyEnded: boolean },
+): boolean {
+  const mine = storage.db
+    .prepare(
+      `SELECT grant_id, status = 'active' AND revoked_at_ms IS NULL AS held
+       FROM sync_relay_share_grants
+       WHERE share_id = ? AND principal_kind = 'user' AND principal_user_id = ?`,
+    )
+    .all(shareId, input.userId) as { grant_id: string; held: number }[];
+  for (const { grant_id } of mine.filter((row) => row.held)) {
+    revokeShareGrantInTransaction(storage, {
+      shareId,
+      grantId: grant_id,
+      revokedAtMs: input.nowMs,
+    });
+  }
+  const [removed] = listRemovedSharesForRecipient(storage, input.userId, shareId);
+  if (!removed) return false;
+  if (!input.onlyEnded)
+    withholdFromUndo(storage, shareId, new Set(mine.map((row) => row.grant_id)));
+  storage.db
+    .prepare(
+      `INSERT INTO sync_relay_share_departures (share_id, recipient_user_id, left_at_ms)
+       VALUES (?, ?, ?)
+       ON CONFLICT (share_id, recipient_user_id) DO UPDATE SET left_at_ms = excluded.left_at_ms`,
+    )
+    .run(shareId, input.userId, Math.max(Math.trunc(input.nowMs), removed.removedAtMs));
+  return true;
 }
 
 export function listRemovedSharesInRecipientList(
@@ -423,8 +443,11 @@ export function listRemovedSharesInRecipientList(
         .all(userId) as { share_id: string; left_at_ms: number }[]
     ).map((row) => [row.share_id, row.left_at_ms]),
   );
+  // A canvas share's Room shows and comes off the list only as part of its canvas share.
   return listRemovedSharesForRecipient(storage, userId, shareId).filter(
-    (row) => (leftAt.get(row.shareId) ?? -1) < row.removedAtMs,
+    (row) =>
+      (leftAt.get(row.shareId) ?? -1) < row.removedAtMs &&
+      canvasShareOf(storage, row.shareId)?.part !== "room",
   );
 }
 

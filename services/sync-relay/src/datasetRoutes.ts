@@ -184,6 +184,24 @@ function digest(value: unknown): string {
     throw badRequest("Invalid dataset digest.");
   return value;
 }
+/** A Collection operation grant as a request names it. A caller that sets `discover` leaves it out of the body. */
+export function parseDataGrant(raw: unknown, discover?: boolean) {
+  const keys = ["operationIds", "revision", "revisionSha256"];
+  const value = record(raw, discover === undefined ? [...keys, "discover"] : keys);
+  const shown = discover ?? value.discover;
+  if (
+    !Array.isArray(value.operationIds) ||
+    value.operationIds.length > 128 ||
+    typeof shown !== "boolean"
+  )
+    throw badRequest("Invalid dataset grant.");
+  return {
+    operationIds: value.operationIds.map((value) => datasetId(text(value))),
+    discover: shown,
+    revision: positive(value.revision),
+    revisionSha256: digest(value.revisionSha256),
+  };
+}
 function cursor(value: unknown, scope: { workspaceId: string; datasetId: string }): DatasetCursor {
   const row = record(value, [
     "workspaceId",
@@ -979,27 +997,7 @@ export function createDatasetRoutes(
           host.removeDataGrant(auth, { ...scope, principalKey: text(body.principalKey) });
           return { ok: true };
         }
-        let grant = null;
-        if (body.grant !== null) {
-          const value = record(body.grant, [
-            "operationIds",
-            "discover",
-            "revision",
-            "revisionSha256",
-          ]);
-          if (
-            !Array.isArray(value.operationIds) ||
-            value.operationIds.length > 128 ||
-            typeof value.discover !== "boolean"
-          )
-            throw badRequest("Invalid dataset grant.");
-          grant = {
-            operationIds: value.operationIds.map((value) => datasetId(text(value))),
-            discover: value.discover,
-            revision: positive(value.revision),
-            revisionSha256: digest(value.revisionSha256),
-          };
-        }
+        const grant = body.grant === null ? null : parseDataGrant(body.grant);
         host.setDataGrant(auth, { ...scope, grantId: text(body.grantId), grant });
         return { ok: true };
       }, deadline);

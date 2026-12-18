@@ -51,6 +51,7 @@ import {
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { StorageContext } from "./storage/context";
 import { assertContentQuota } from "./storage/accountPlans";
+import { canvasShareOf, isCanvasDataKey } from "./storage/canvasShares";
 import {
   activateOwnerPublication,
   activateSharedPublication,
@@ -3012,17 +3013,69 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         const manager = grantManager(auth, input.workspaceId);
         const target = storage.getShareGrant(input.grantId);
         if (!target || target.principalKind !== "user" || !target.principalUserId) throw notFound();
+        // Only the owner changes a canvas share's list grants, never an Admin for them.
+        if (canvasShareOf(storage, target.shareId)) owner(auth, input.workspaceId);
         const key =
           input.grant === null
             ? datasetPrincipalKey(input.workspaceId, input.grantId, target.principalUserId)
             : named(input.workspaceId, input.grantId, target.principalUserId).principalKey;
         host.setDataGrant(manager, { ...input, principalKey: key });
       },
+      /**
+       * A canvas share's list grants, with the share rows `commit` writes, in
+       * one transaction. Only the owner includes a list, and below Edit only
+       * operations that read.
+       */
+      setCanvasDataGrants(
+        auth: AppBackendAuth,
+        input: {
+          workspaceId: string;
+          principalKey: string;
+          access: ShareAccess;
+          lists: ReadonlyArray<{ datasetId: string; grant: DatasetDataGrant }>;
+        },
+        commit: () => void,
+      ): void {
+        owner(auth, input.workspaceId);
+        const entries = input.lists.map(({ datasetId, grant }) => {
+          const scope = { workspaceId: input.workspaceId, datasetId };
+          const approved = host.approvedRevision(auth, scope);
+          if (
+            grant.revision !== approved.revision ||
+            grant.revisionSha256 !== approved.revisionSha256
+          )
+            throw relayError(
+              "conflict",
+              "The Collection's rules changed after you chose this access. Choose it again.",
+            );
+          const { operations } = approved.definition;
+          const chosen = grant.operationIds.map((id) =>
+            operations.find((operation) => operation.operationId === id),
+          );
+          if (chosen.some((operation) => !operation))
+            throw badRequest("A list has no such operation. Choose from its current operations.");
+          if (chosen.some((operation) => operation!.access === "owner"))
+            throw badRequest("Only the list's owner runs an owner-only operation.");
+          if (chosen.some((operation) => operation!.access === "webhook"))
+            throw badRequest("An incoming webhook operation runs only from its webhook.");
+          const writes = chosen.some((operation) => !operation!.readOnly);
+          if (writes && input.access !== "edit")
+            throw relayError(
+              "invalid_access",
+              "At View or Comment, a list can only be read. Share the canvas at Edit to let them change it.",
+            );
+          return { ...scope, principalKey: input.principalKey, grant };
+        });
+        host.setDataGrants(auth, entries, commit);
+      },
       removeDataGrant(
         auth: AppBackendAuth,
         input: { workspaceId: string; datasetId: string; principalKey: string },
       ): void {
-        host.setDataGrant(grantManager(auth, input.workspaceId), { ...input, grant: null });
+        const manager = grantManager(auth, input.workspaceId);
+        if (isCanvasDataKey(storage, input.workspaceId, input.principalKey))
+          owner(auth, input.workspaceId);
+        host.setDataGrant(manager, { ...input, grant: null });
       },
       /** A Collection's grants, with its workspace defaults, for its Owner or an Admin. */
       permissions(

@@ -45,6 +45,7 @@ import { initializeAccountWorkspaceSchema } from "./accountWorkspaces";
 import { initializeOperationRecordSchema } from "./operationRecords";
 import { initializeChatAgentListSchema, initializeChatWakeSchema } from "./chatWakes";
 import { initializeCanvasListFolderSchema } from "./canvasListFolders";
+import { initializeCanvasShareSchema } from "./canvasShares";
 import { initializeCurrentFileKeySchema } from "./currentFiles";
 import { initializeAccessRuleSchema } from "./accessRules";
 import { initializeAccountEmails } from "./accountEmails";
@@ -1764,6 +1765,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeAccountPlanSchema(db);
   initializeProposalOpStateSchema(db);
   initializeCanvasListFolderSchema(db);
+  initializeCanvasShareSchema(db);
   db.exec(`
       CREATE INDEX IF NOT EXISTS idx_sync_relay_link_handoff_codes_result_grant
         ON sync_relay_link_handoff_codes(result_grant_id)

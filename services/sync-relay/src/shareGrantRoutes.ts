@@ -4,7 +4,7 @@ import { normalizeShareLabel } from "@dohc/security-contract/share-labels";
 import { jsonResponse } from "@dohc/service-http";
 import type { PublicEditRelease } from "@dohc/security-contract";
 import type { DiscussionActivityHub } from "./discussionActivity";
-import { badRequest, notFound, RELAY_ERRORS, relayError } from "./errors";
+import { badRequest, notFound, passed, RELAY_ERRORS, relayError } from "./errors";
 import type { createLinkResponseStreams } from "./linkResponseStreams";
 import type { LiveRooms } from "./liveRoom";
 import {
@@ -15,6 +15,13 @@ import {
   sealLinkBearer,
 } from "./linkSecurity";
 import { parseShareId, parseString, parseWorkspaceId, readJsonObject } from "./requestInputs";
+import {
+  namedInvitationReply,
+  namedShareRows,
+  parseRecipientUserId,
+  resolveRecipientEmail,
+  type NamedShare,
+} from "./namedShareRecipient";
 import { selectorTargetsBlockedChannel } from "./shareAuthorization";
 import {
   fileHalfOfGroup,
@@ -34,7 +41,7 @@ import type {
   SyncRelayStorage,
 } from "./storage";
 import type { WorkspaceOwnerCheck, Workspaces } from "./storage/workspaces";
-import { MAX_ORIGIN_ID_CHARS, MAX_SHARE_ID_CHARS } from "./wireLimits";
+import { MAX_SHARE_ID_CHARS } from "./wireLimits";
 
 // A response that carries a link URL is a bearer secret: never cached.
 const NO_STORE = { "cache-control": "private, no-store" };
@@ -59,10 +66,7 @@ function validatePublicLinkAccess(
   value: unknown,
   release?: PublicEditRelease,
 ): "view" | "comment" | "edit" {
-  const validation = validateFileShareAccess(value);
-  if (!validation.ok) {
-    throw relayError(validation.code, validation.message);
-  }
+  const validation = passed(validateFileShareAccess(value));
   if (!isPublicLinkAccess(validation.access, release)) {
     throw relayError(
       "invalid_access",
@@ -73,8 +77,6 @@ function validatePublicLinkAccess(
   }
   return validation.access;
 }
-
-const MAX_EMAIL_CHARS = 320;
 
 // The share and an active grant of `kind` on it, when the actor owns both
 // the share and its workspace right now. Anything else is a generic 404.
@@ -128,6 +130,7 @@ export function createShareGrantRoutes(
     | "removeShareAccess"
     | "serviceHostEnrollmentsCoveredByShare"
     | "undoShareRemoval"
+    | "canvasShareRecipient"
     | "leaveShare"
     | "listActiveShareGrantsForRecipient"
     | "readLinkCreation"
@@ -290,11 +293,31 @@ export function createShareGrantRoutes(
       const input = await readJsonObject(request);
       if (Object.keys(input).some((key) => key !== "undoId"))
         throw badRequest("request body contains an unknown field");
+      const undoId = parseString(input.undoId, "undoId", 100);
+      // Undo checks the person's account and email against the canvas's other shares.
+      const recipient =
+        storage.getShare(route.shareId)?.granterUserId === actor.userId
+          ? storage.canvasShareRecipient(route.shareId)
+          : null;
+      const lookedUp = recipient && {
+        userId:
+          recipient.userId ??
+          (recipient.email && resolveUserIdByEmail
+            ? await resolveUserIdByEmail(recipient.email)
+            : null),
+        email:
+          recipient.email ??
+          ((recipient.userId && lookupUserEmail ? await lookupUserEmail(recipient.userId) : null)
+            ?.trim()
+            .toLowerCase() ||
+            null),
+      };
       storage.undoShareRemoval({
         shareId: route.shareId,
         actorUserId: actor.userId,
-        undoId: parseString(input.undoId, "undoId", 100),
+        undoId,
         nowMs: nowMs(),
+        ...(lookedUp ? { recipient: lookedUp } : {}),
       });
       discussionActivity.wake(route.shareId);
       discussionActivity.wakeLog(storage.getShare(route.shareId)!.workspaceId);
@@ -460,10 +483,7 @@ export function createShareGrantRoutes(
         throw badRequest("request body contains an unknown field");
       }
       const workspaceId = parseWorkspaceId(input.workspaceId);
-      const accessValidation = validateFileShareAccess(input.access);
-      if (!accessValidation.ok) {
-        throw relayError(accessValidation.code, accessValidation.message);
-      }
+      const accessValidation = passed(validateFileShareAccess(input.access));
       const access = accessValidation.access;
       const owned = () => {
         const share = storage.getShare(route.shareId);
@@ -683,13 +703,12 @@ export function createShareGrantRoutes(
         );
       }
       const access = validatePublicLinkAccess(input.access, publicEditRelease);
-      const validation = validateShareSelector({
-        paths: input.paths,
-        versionId: input.versionId,
-      });
-      if (!validation.ok) {
-        throw relayError(validation.code, validation.message);
-      }
+      const validation = passed(
+        validateShareSelector({
+          paths: input.paths,
+          versionId: input.versionId,
+        }),
+      );
       const selector = validation.selector;
       let agent;
       try {
@@ -898,21 +917,17 @@ export function createShareGrantRoutes(
               "a group share follows the live folder, never a version",
             );
           }
-          const groupValidation = validateGroupShareSelector(
-            { channelWireId: input.channelWireId, paths: input.paths },
-            {
-              channelKind: (wireId) => storage.findChannelCreateKind(route.workspaceId, wireId),
-              channelFolderPath: (wireId) =>
-                storage.findChannelCreateFolderPath(route.workspaceId, wireId),
-            },
+          const groupValidation = passed(
+            validateGroupShareSelector(
+              { channelWireId: input.channelWireId, paths: input.paths },
+              {
+                channelKind: (wireId) => storage.findChannelCreateKind(route.workspaceId, wireId),
+                channelFolderPath: (wireId) =>
+                  storage.findChannelCreateFolderPath(route.workspaceId, wireId),
+              },
+            ),
           );
-          if (!groupValidation.ok) {
-            throw relayError(groupValidation.code, groupValidation.message);
-          }
-          const accessValidation = validateChatShareAccess(input.access);
-          if (!accessValidation.ok) {
-            throw relayError(accessValidation.code, accessValidation.message);
-          }
+          const accessValidation = passed(validateChatShareAccess(input.access));
           const selector = groupValidation.selector;
           if (selectorTargetsBlockedChannel(storage, route.workspaceId, selector)) {
             throw relayError("invalid_chat", "chat is not shareable");
@@ -926,16 +941,12 @@ export function createShareGrantRoutes(
           if (input.versionId !== undefined) {
             throw relayError("ambiguous_selector", "a chat share must not also carry versionId");
           }
-          const chatValidation = validateChatChannelShareSelector({
-            channelWireId: input.channelWireId,
-          });
-          if (!chatValidation.ok) {
-            throw relayError(chatValidation.code, chatValidation.message);
-          }
-          const accessValidation = validateChatShareAccess(input.access);
-          if (!accessValidation.ok) {
-            throw relayError(accessValidation.code, accessValidation.message);
-          }
+          const chatValidation = passed(
+            validateChatChannelShareSelector({
+              channelWireId: input.channelWireId,
+            }),
+          );
+          const accessValidation = passed(validateChatShareAccess(input.access));
           const selector = chatValidation.selector;
           if (selectorTargetsBlockedChannel(storage, route.workspaceId, selector)) {
             throw relayError("invalid_chat", "chat is not shareable");
@@ -943,59 +954,39 @@ export function createShareGrantRoutes(
           return { selector, access: accessValidation.access };
         }
 
-        const accessValidation = validateFileShareAccess(input.access);
-        if (!accessValidation.ok) {
-          throw relayError(accessValidation.code, accessValidation.message);
-        }
-        const validation = validateShareSelector({
-          paths: input.paths,
-          versionId: input.versionId,
-        });
-        if (!validation.ok) {
-          throw relayError(validation.code, validation.message);
-        }
+        const accessValidation = passed(validateFileShareAccess(input.access));
+        const validation = passed(
+          validateShareSelector({
+            paths: input.paths,
+            versionId: input.versionId,
+          }),
+        );
         const selector = validation.selector;
         return { selector, access: accessValidation.access };
       })();
       const shareId = newShareId();
       const grantId = newGrantId();
       const createdAtMs = nowMs();
+      const named: NamedShare = {
+        shareId,
+        grantId,
+        workspaceId: route.workspaceId,
+        granterUserId: actor.userId,
+        selector,
+        subjectName: normalizeShareLabel(input.subjectName),
+        access,
+        createdAtMs,
+      };
+      const invitations = { namedBrowserInvitation, emailShareInvitation };
 
       // Sharing by explicit user id: the granter already knows the id, so
       // there is no account existence to leak — echo it back.
       if (input.recipientUserId !== undefined) {
-        const recipientUserId = parseString(
-          input.recipientUserId,
-          "recipientUserId",
-          MAX_ORIGIN_ID_CHARS,
-        );
-        if (recipientUserId === actor.userId) throw relayError("self_share");
+        const recipientUserId = parseRecipientUserId(input.recipientUserId, actor.userId);
         if (selectorTargetsBlockedChannel(storage, route.workspaceId, selector)) {
           throw relayError("invalid_chat", "chat is not shareable");
         }
-        const created = storage.createShare({
-          share: {
-            shareId,
-            workspaceId: route.workspaceId,
-            granterUserId: actor.userId,
-            selectorJson: JSON.stringify(selector),
-            labels: { subjectName: normalizeShareLabel(input.subjectName) },
-            createdAtMs,
-          },
-          grant: {
-            grantId,
-            shareId,
-            principalKind: "user",
-            principalUserId: recipientUserId,
-            principalEmail: null,
-            access,
-            generation: 1,
-            status: "active",
-            createdAtMs,
-            revokedAtMs: null,
-            parentGrantId: null,
-          },
-        });
+        const created = storage.createShare(namedShareRows(named, recipientUserId, null));
         // The recipient's or the granter's account is being deleted.
         if (!created) throw notFound();
         return jsonResponse({
@@ -1006,9 +997,7 @@ export function createShareGrantRoutes(
           selector,
           access,
           grantId,
-          ...namedBrowserInvitation(route.workspaceId, grantId, selector, access),
-          generation: 1,
-          createdAtMs,
+          ...(await namedInvitationReply(invitations, named, null)),
         });
       }
 
@@ -1019,55 +1008,21 @@ export function createShareGrantRoutes(
       // Either way the response never echoes a recipient user
       // id, so the granter cannot distinguish "has an account" from "does
       // not" by inspecting the reply.
-      const email = parseString(input.recipientEmail, "recipientEmail", MAX_EMAIL_CHARS);
-      if (!resolveUserIdByEmail) {
-        throw badRequest("recipient email lookup is not available on this relay");
-      }
-      const granterEmail = await lookupUserEmail?.(actor.userId);
-      if (granterEmail?.trim().toLowerCase() === email.trim().toLowerCase())
-        throw relayError("self_share");
-      const resolved = await resolveUserIdByEmail(email);
-      if (resolved === actor.userId) throw relayError("self_share");
+      const { email, resolved } = await resolveRecipientEmail(input.recipientEmail, actor.userId, {
+        resolveUserIdByEmail,
+        lookupUserEmail,
+      });
       // Re-check after the asynchronous account lookup: a pre-provisioned
       // wire may have become an agent channel while this request was waiting.
       if (selectorTargetsBlockedChannel(storage, route.workspaceId, selector)) {
         throw relayError("invalid_chat", "chat is not shareable");
       }
-      const subjectName = normalizeShareLabel(input.subjectName);
       const createFor = (recipientUserId: string | null) =>
-        storage.createShare({
-          share: {
-            shareId,
-            workspaceId: route.workspaceId,
-            granterUserId: actor.userId,
-            selectorJson: JSON.stringify(selector),
-            labels: { subjectName },
-            createdAtMs,
-          },
-          grant: {
-            grantId,
-            shareId,
-            principalKind: recipientUserId ? "user" : "email",
-            principalUserId: recipientUserId,
-            principalEmail: recipientUserId ? null : email.trim().toLowerCase(),
-            access,
-            generation: 1,
-            status: "active",
-            createdAtMs,
-            revokedAtMs: null,
-            parentGrantId: null,
-          },
-        });
+        storage.createShare(namedShareRows(named, recipientUserId, email));
       // An account being deleted counts as no account: its address gets the
       // pending invite any other address gets, and the reply stays the same.
       // Only a granter who no longer owns the workspace is refused both.
       if (!((resolved && createFor(resolved)) || createFor(null))) throw notFound();
-      const browserInvitation: { browserInvitationUrl?: string } = namedBrowserInvitation(
-        route.workspaceId,
-        grantId,
-        selector,
-        access,
-      );
       return jsonResponse({
         ok: true,
         shareId,
@@ -1075,20 +1030,7 @@ export function createShareGrantRoutes(
         selector,
         access,
         grantId,
-        ...browserInvitation,
-        generation: 1,
-        createdAtMs,
-        ...("kind" in selector
-          ? {}
-          : await emailShareInvitation({
-              inviterUserId: actor.userId,
-              recipientEmail: email.trim().toLowerCase(),
-              shareId,
-              grantId,
-              subjectName,
-              access,
-              browserInvitationUrl: browserInvitation.browserInvitationUrl ?? null,
-            })),
+        ...(await namedInvitationReply(invitations, named, "kind" in selector ? null : email)),
       });
     }
     throw relayError("method_not_allowed");

@@ -161,6 +161,7 @@ import {
 } from "./linkAuthority";
 import { createShareSummaries } from "./shareSummaries";
 import { createShareGrantRoutes, type ShareGrantTransitionRoute } from "./shareGrantRoutes";
+import { canvasShareActivity, createCanvasShareRoutes } from "./canvasShareRoutes";
 import { createShareInvitationEmailer } from "./shareInvitationEmail";
 import { createShareInventoryRoutes } from "./shareInventoryRoutes";
 import {
@@ -1212,7 +1213,7 @@ export function createSyncRelayHandler({
     requireShareWorkspace,
     terminateLinkStreamsForGrant,
     terminateLinkStreamsForShare,
-    discussionActivity,
+    canvasShareActivity(storage, discussionActivity),
     linkGrantBody,
     namedGrantTransitionBody,
     dependentGrantSummary,
@@ -1221,6 +1222,17 @@ export function createSyncRelayHandler({
     publicEditRelease,
     liveRooms,
   );
+  const respondToCanvasShares = createCanvasShareRoutes({
+    storage,
+    datasetHost,
+    nowMs,
+    newShareId,
+    newGrantId,
+    resolveUserIdByEmail,
+    lookupUserEmail,
+    namedBrowserInvitation,
+    emailShareInvitation: emailInvitation,
+  });
 
   const requireLinkCapability = (request: Request) => {
     if (!linkKey) throw invalidLinkCapability();
@@ -2167,6 +2179,7 @@ export function createSyncRelayHandler({
     "share-link-create-atomic": respondToShareCreation,
     "share-link-create": respondToShareCreation,
     "shares-create": respondToShareCreation,
+    "canvas-shares-create": respondToCanvasShares,
     blob: (request, route) => respondToWorkspaceBlobs(request, route),
     "blob-have": (request, route) => respondToWorkspaceBlobs(request, route),
     keys: (request, route) => respondToKeyEnvelopes(request, route.workspaceId),

@@ -55,6 +55,8 @@ import {
 } from "./serviceHostEnrollment";
 import { retireAgentConnectionsInTransaction } from "./agentConnections";
 import { claimWorkspaceInvitesInTransaction } from "./workspaceMembers";
+import { canvasShareOf, claimCanvasDataGrants, retuneCanvasRoom } from "./canvasShares";
+import type { ShareAccess } from "@dohc/security-contract/share-selector";
 
 function dependentGrantIdsMatch(
   dependents: readonly SyncRelayShareGrantRow[],
@@ -83,40 +85,46 @@ export function createShare(
   if (input.grant.principalKind === "link") {
     throw new Error("a link grant requires an existing share and a credential");
   }
-  return storage.tx(() => {
-    // The granter's request checked ownership before it waited, so ask again
-    // here: an account whose deletion began meanwhile shares nothing.
-    if (!storage.workspaces.isOwnedBy(input.share.workspaceId, input.share.granterUserId))
-      return false;
-    // A deleted account gets no new access, so no later Undo can restore it.
-    const recipient = input.grant.principalUserId;
-    if (recipient !== null && accountIsFenced(storage, recipient)) return false;
-    insertShare(storage, input.share);
-    insertShareGrant(storage, input.grant);
-    const pausesWebhooks =
-      !(
-        input.grant.principalKind === "user" &&
-        input.grant.principalUserId === input.share.granterUserId
-      ) && !(input.grant.principalKind === "email" && input.grant.principalUserId === null);
-    if (pausesWebhooks) {
-      pauseIncomingWebhooksForWorkspaceSharesInTx(
-        storage,
-        input.share.workspaceId,
-        input.grant.createdAtMs,
-      );
-    }
-    // A named grant tells its person the share arrived. The waiting row
-    // commits with the grant, so a crash cannot lose the notice, and an
-    // email grant waits until an account claims it.
-    storage.db
-      .prepare(
-        "INSERT INTO sync_relay_share_notice_deliveries (grant_id, created_at_ms) VALUES (?, ?)",
-      )
-      .run(input.grant.grantId, Math.trunc(input.grant.createdAtMs));
-    // Its person's list moves on with it, so a read waiting on the old head answers and the next read delivers it.
-    if (recipient !== null) advanceNoticeHead(storage, recipient);
-    return true;
-  });
+  return storage.tx(() => createShareInTransaction(storage, input));
+}
+
+// The caller owns the synchronous relay transaction.
+export function createShareInTransaction(
+  storage: StorageContext,
+  input: { share: SyncRelayShareRow; grant: SyncRelayShareGrantRow },
+): boolean {
+  // The granter's request checked ownership before it waited, so ask again
+  // here: an account whose deletion began meanwhile shares nothing.
+  if (!storage.workspaces.isOwnedBy(input.share.workspaceId, input.share.granterUserId))
+    return false;
+  // A deleted account gets no new access, so no later Undo can restore it.
+  const recipient = input.grant.principalUserId;
+  if (recipient !== null && accountIsFenced(storage, recipient)) return false;
+  insertShare(storage, input.share);
+  insertShareGrant(storage, input.grant);
+  const pausesWebhooks =
+    !(
+      input.grant.principalKind === "user" &&
+      input.grant.principalUserId === input.share.granterUserId
+    ) && !(input.grant.principalKind === "email" && input.grant.principalUserId === null);
+  if (pausesWebhooks) {
+    pauseIncomingWebhooksForWorkspaceSharesInTx(
+      storage,
+      input.share.workspaceId,
+      input.grant.createdAtMs,
+    );
+  }
+  // A named grant tells its person the share arrived. The waiting row
+  // commits with the grant, so a crash cannot lose the notice, and an
+  // email grant waits until an account claims it.
+  storage.db
+    .prepare(
+      "INSERT INTO sync_relay_share_notice_deliveries (grant_id, created_at_ms) VALUES (?, ?)",
+    )
+    .run(input.grant.grantId, Math.trunc(input.grant.createdAtMs));
+  // Its person's list moves on with it, so a read waiting on the old head answers and the next read delivers it.
+  if (recipient !== null) advanceNoticeHead(storage, recipient);
+  return true;
 }
 
 export function createFileLinkShare(
@@ -196,6 +204,8 @@ export function createLinkGrant(
     return false;
   }
   return storage.tx(() => {
+    // A canvas share is for one named person. A link shares a canvas's files on its own share.
+    if (canvasShareOf(storage, grant.shareId)) return false;
     const activeShare = storage.db
       .prepare(
         `SELECT 1 AS active
@@ -560,6 +570,7 @@ export function retuneNamedShareGrant(
            WHERE grant_id = ? AND status = 'active'`,
       )
       .run(input.access, grant.grantId);
+    retuneCanvasRoom(storage, grant.shareId, input.access as ShareAccess);
     if (narrowing) {
       nextShareDiscussionRevision(storage, grant.shareId);
       retireUncoveredServiceActivations(storage, covered, Math.trunc(input.changedAtMs));
@@ -969,6 +980,7 @@ export function claimPendingSharesForEmail(
         .map((row) => String(row.workspace_id)),
     );
     claimWorkspaceInvitesInTransaction(storage, normalized, userId, nowMs);
+    claimCanvasDataGrants(storage, normalized, userId, nowMs);
     const result = storage.db
       .prepare(
         `UPDATE sync_relay_share_grants
