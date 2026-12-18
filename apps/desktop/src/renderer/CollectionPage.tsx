@@ -132,6 +132,10 @@ const RECORD_GONE = "This record is no longer in this Collection.";
 const RECORD_NOT_FOUND =
   "dohc could not find this record in the first 5,000 records. Close it, then open it from its view.";
 const RECORD_NOT_READ = "dohc could not read this record. Close it, then open it again.";
+const RELATED_GONE = "That record is no longer in its Collection.";
+const RELATED_NOT_FOUND =
+  "dohc could not find that record in the first 5,000 records of its Collection. Open it from that Collection.";
+const RELATED_NOT_READ = "dohc could not open that record.";
 
 type FoundRecord =
   | { record: CollectionRecord; place: RecordPlace }
@@ -214,21 +218,8 @@ function nameFieldOf(schema: CollectionSchema): FieldDefinition | undefined {
 }
 
 export interface CollectionRecordReturn {
-  collectionPath: string;
   recordId: string;
   label: string;
-}
-
-export interface CollectionRecordFocus {
-  recordId: string;
-  seq: number;
-  returnTrail?: readonly CollectionRecordReturn[];
-}
-
-export interface OpenRelatedRecordRequest {
-  collectionPath: string;
-  recordId: string;
-  returnTrail?: readonly CollectionRecordReturn[];
 }
 
 export interface CollectionPageProps {
@@ -275,9 +266,6 @@ export interface CollectionPageProps {
   // The page reports when it has taken the ask.
   automationFocus: AutomationFocus | null;
   onAutomationFocused: () => void;
-  onOpenRelatedRecord?: (request: OpenRelatedRecordRequest) => boolean | void;
-  recordFocus?: CollectionRecordFocus | null;
-  onRecordFocused?: (seq: number) => void;
 }
 
 export function CollectionPage({
@@ -297,9 +285,6 @@ export function CollectionPage({
   onNotice,
   automationFocus,
   onAutomationFocused,
-  onOpenRelatedRecord,
-  recordFocus,
-  onRecordFocused,
 }: CollectionPageProps) {
   const openCellLink = useCallback(
     (url: string) => void openLink(url, receivedShare ? { forceConfirm: true } : undefined),
@@ -549,17 +534,6 @@ export function CollectionPage({
   }, [automationFocus?.seq]);
   const unread = state.collection === null;
   const panelReady = details !== null && !unread;
-  const lastRecordFocusSeq = useRef(0);
-  useEffect(() => {
-    if (!panelReady || !recordFocus || recordFocus.seq === lastRecordFocusSeq.current) return;
-    lastRecordFocusSeq.current = recordFocus.seq;
-    const trail = recordFocus.returnTrail ? [...recordFocus.returnTrail] : [];
-    const targetId = recordFocus.recordId;
-    recordPanel.open(targetId, () => {
-      setBackTrail(trail);
-    });
-    onRecordFocused?.(recordFocus.seq);
-  }, [panelReady, recordFocus?.seq]);
   // With the panel closed, only a change to automations.yaml re-reads them;
   // with it open, any change here may be a run, so the last-run marks read
   // again too.
@@ -998,8 +972,14 @@ export function CollectionPage({
     [makeRecord, groupBy],
   );
   // Stable, so opening or closing a record builds no column of the table again.
+  // A related record in another Collection still being looked up, by its ask.
+  // Opening any record here replaces it, so a late answer opens nothing.
+  const relatedAsk = useRef(0);
   const openInPanel = useRef(recordPanel.open);
-  openInPanel.current = recordPanel.open;
+  openInPanel.current = (key, shown) => {
+    relatedAsk.current += 1;
+    recordPanel.open(key, shown);
+  };
   const openRecord = useCallback(
     (record: CollectionRecord) => openInPanel.current(record.id, () => setBackTrail([])),
     [setBackTrail],
@@ -1028,19 +1008,42 @@ export function CollectionPage({
     [cells, state.records, shownRecord],
   );
   useSyncExternalStore(cells.subscribe, cells.version);
-  const relationNavRef = useRef({ collectionPath, shownRecord, backTrail, onOpenRelatedRecord });
-  relationNavRef.current = { collectionPath, shownRecord, backTrail, onOpenRelatedRecord };
+  // A record in another Collection opens as its own Page, as Open as page opens one here.
+  // A later chip's ask replaces an earlier one that has not answered.
+  const openRelatedPage = (target: RelationChipTarget) => {
+    const ask = ++relatedAsk.current;
+    const superseded = () => !pageOpen.current || relatedAsk.current !== ask;
+    // The page's reader, which the relation picker also reads other Collections with.
+    findCollectionRecord(executor, target.collectionPath, target.recordId, {
+      resolveRelations: false,
+      superseded,
+    }).then(
+      (result) => {
+        if (result === null || superseded()) return;
+        if (result.status === "found") return onOpenRecord(result.record.path);
+        const words = result.status === "gone" ? RELATED_GONE : RELATED_NOT_FOUND;
+        onError(words, new Error(words), null);
+      },
+      (error) => {
+        if (!superseded()) onError(RELATED_NOT_READ, error, null);
+      },
+    );
+  };
+  const relationNavRef = useRef({ collectionPath, shownRecord, backTrail, openRelatedPage });
+  relationNavRef.current = { collectionPath, shownRecord, backTrail, openRelatedPage };
   const openRelation = useCallback(
     (target: RelationChipTarget, sourceRecord?: CollectionRecord) => {
       const {
         collectionPath: currentPath,
         shownRecord: panelRecord,
         backTrail: currentTrail,
-        onOpenRelatedRecord: openCross,
+        openRelatedPage: openPage,
       } = relationNavRef.current;
+      if (target.collectionPath !== currentPath) return openPage(target);
+      // Back returns through the records of this Collection the panel showed.
       const origin = sourceRecord ?? panelRecord;
       const returnTo: CollectionRecordReturn | undefined = origin
-        ? { collectionPath: currentPath, recordId: origin.id, label: recordLabel(origin) }
+        ? { recordId: origin.id, label: recordLabel(origin) }
         : undefined;
       const nextTrail =
         sourceRecord && sourceRecord.id !== panelRecord?.id
@@ -1050,17 +1053,8 @@ export function CollectionPage({
           : returnTo
             ? [...currentTrail, returnTo]
             : currentTrail;
-      if (target.collectionPath === currentPath) {
-        openInPanel.current(target.recordId, (changed) => {
-          if (changed) setBackTrail(nextTrail);
-        });
-        return;
-      }
-      if (!openCross) return;
-      openCross({
-        collectionPath: target.collectionPath,
-        recordId: target.recordId,
-        ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
+      openInPanel.current(target.recordId, (changed) => {
+        if (changed) setBackTrail(nextTrail);
       });
     },
     [],
@@ -1711,16 +1705,7 @@ export function CollectionPage({
     const goBack = backTarget
       ? () => {
           const nextTrail = backTrail.slice(0, -1);
-          if (backTarget.collectionPath === collectionPath) {
-            openInPanel.current(backTarget.recordId, () => setBackTrail(nextTrail));
-          } else if (onOpenRelatedRecord) {
-            const accepted = onOpenRelatedRecord({
-              collectionPath: backTarget.collectionPath,
-              recordId: backTarget.recordId,
-              ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
-            });
-            if (accepted !== false) setBackTrail([]);
-          }
+          openInPanel.current(backTarget.recordId, () => setBackTrail(nextTrail));
         }
       : undefined;
     return (
