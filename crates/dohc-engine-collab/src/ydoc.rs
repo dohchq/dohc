@@ -8671,7 +8671,7 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
                     Ok(output.into_string())
                 }
             }
-            "blockquote" => render_prefixed_blocks(children, tag, attrs, ">", None, table_cell),
+            "blockquote" => render_prefixed_blocks(children, tag, attrs, ">", table_cell),
             "bulletList" | "orderedList" | "taskList" => {
                 // A loose list keeps a blank line between its items.
                 let separator = if attr_bool(attrs, "loose") == Some(true) {
@@ -8734,7 +8734,6 @@ fn render_prefixed_blocks(
     parent_tag: &str,
     parent_attrs: &BTreeMap<String, Value>,
     prefix: &str,
-    header: Option<&str>,
     table_cell: bool,
 ) -> ProjectionResult<String> {
     let separator = format!("\n{prefix}\n");
@@ -8757,26 +8756,7 @@ fn render_prefixed_blocks(
         }
         body.push_str(&prefix_lines(&rendered, prefix)?)?;
     }
-    let body = body.into_string();
-    match header {
-        Some(header) if body.is_empty() => {
-            let mut output = ProjectionBuffer::new();
-            output.push_str(prefix)?;
-            output.push(' ')?;
-            output.push_str(header)?;
-            Ok(output.into_string())
-        }
-        Some(header) => {
-            let mut output = ProjectionBuffer::new();
-            output.push_str(prefix)?;
-            output.push(' ')?;
-            output.push_str(header)?;
-            output.push('\n')?;
-            output.push_str(&body)?;
-            Ok(output.into_string())
-        }
-        None => Ok(body),
-    }
+    Ok(body.into_string())
 }
 
 fn prefix_lines(block: &str, prefix: &str) -> ProjectionResult<String> {

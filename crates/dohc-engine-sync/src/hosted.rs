@@ -413,9 +413,8 @@ fn discard_refused_hosted_seed(
            AND lineage_claim_id=?3 AND base_origin_id=?4 AND base_origin_seq=?5 AND base_relay_seq IS NULL",
         params![workspace_id, object, claim, refusal.origin_id, refusal.origin_seq],
     ).map_err(SyncError::persist)?;
+    // The row's native author rows go with it by `ON DELETE CASCADE`.
     if deleted != 0 {
-        dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
-            .map_err(SyncError::corrupt)?;
         tx.execute(
             "DELETE FROM ydoc_base_relay_candidates WHERE workspace_id=?1 AND version_id='main' AND object_id=?2 AND lineage_claim_id=?3",
             params![workspace_id, object, claim],
