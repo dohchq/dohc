@@ -2115,14 +2115,14 @@ fn a_joined_group_counts_your_message_from_your_other_computer_as_read() {
 
     apply_chat_envelope(
         &mut engine,
-        &joined_post("ana-laptop", 0, "from-ana", "ana"),
+        &joined_post("ana-laptop", 0, "from-ana", "ana", 30),
         &NoFaults,
     )
     .expect("Ana's message");
     assert_eq!(joined_unread(&mut engine), 1);
     apply_chat_envelope(
         &mut engine,
-        &joined_post("my-laptop", 0, "from-me", "me"),
+        &joined_post("my-laptop", 0, "from-me", "me", 31),
         &NoFaults,
     )
     .expect("my message from my other computer");
@@ -2133,11 +2133,39 @@ fn a_joined_group_counts_your_message_from_your_other_computer_as_read() {
     );
     apply_chat_envelope(
         &mut engine,
-        &joined_post("ana-laptop", 1, "ana-again", "ana"),
+        &joined_post("ana-laptop", 1, "ana-again", "ana", 32),
         &NoFaults,
     )
     .expect("Ana's reply");
     assert_eq!(joined_unread(&mut engine), 1);
+}
+
+/// A reply written before someone else's message, but arriving after it,
+/// leaves that message unread: the other computer had not seen it.
+#[test]
+fn a_joined_group_keeps_a_newer_message_unread_when_your_older_reply_arrives_after_it() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_owner_account(&mut engine, "me");
+    for operation in joined_group_ops() {
+        apply_chat_envelope(&mut engine, &operation, &NoFaults).expect("joined Group");
+    }
+    // Ana writes at 40; you replied at 30 on a computer that was offline.
+    apply_chat_envelope(
+        &mut engine,
+        &joined_post("ana-laptop", 0, "from-ana", "ana", 40),
+        &NoFaults,
+    )
+    .expect("Ana's newer message");
+    apply_chat_envelope(
+        &mut engine,
+        &joined_post("my-laptop", 0, "from-me", "me", 30),
+        &NoFaults,
+    )
+    .expect("my older reply");
+    assert!(
+        joined_unread(&mut engine) >= 1,
+        "Ana's message stays unread"
+    );
 }
 
 /// The same holds when your message arrives before its thread and waits.
@@ -2149,7 +2177,7 @@ fn a_joined_group_counts_your_waiting_message_as_read_once_its_thread_arrives() 
     apply_chat_envelope(&mut engine, &channel, &NoFaults).expect("joined Group");
     apply_chat_envelope(
         &mut engine,
-        &joined_post("my-laptop", 0, "from-me", "me"),
+        &joined_post("my-laptop", 0, "from-me", "me", 30),
         &NoFaults,
     )
     .expect("my message waits for its thread");
@@ -2192,7 +2220,7 @@ fn joined_group_ops() -> [ReplicationEnvelope; 2] {
     ]
 }
 
-fn joined_post(origin: &str, seq: i64, id: &str, user: &str) -> ReplicationEnvelope {
+fn joined_post(origin: &str, seq: i64, id: &str, user: &str, at_ms: i64) -> ReplicationEnvelope {
     envelope(
         origin,
         seq,
@@ -2204,7 +2232,7 @@ fn joined_post(origin: &str, seq: i64, id: &str, user: &str) -> ReplicationEnvel
             "authorDisplayName": user,
             "authorUserId": user,
             "body": "Hi",
-            "createdAtMs": 30 + seq
+            "createdAtMs": at_ms
         }),
     )
 }

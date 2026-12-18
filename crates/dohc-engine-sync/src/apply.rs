@@ -1982,9 +1982,11 @@ fn apply_message(
         tx,
         &op.workspace_id,
         &payload.thread_id,
+        &payload.message_id,
         &payload.author_kind,
         author_user_id.as_deref(),
         order,
+        payload.created_at_ms,
         payload.created_at_ms,
     )
     .map_err(|error| map_chat_rule(error, "chat read state update failed"))?;
