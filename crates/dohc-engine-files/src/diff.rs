@@ -86,6 +86,11 @@ impl ScanManifest {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Every entry, in path order.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &ManifestEntry)> {
+        self.entries.iter()
+    }
 }
 
 /// The classified difference between a prior manifest and a current listing.

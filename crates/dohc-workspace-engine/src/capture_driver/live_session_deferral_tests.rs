@@ -469,7 +469,7 @@ async fn capture_file_hold_capture_and_idle_cost() {
             .unwrap();
         }
         drop(store);
-        let seed = manifest_seed(&harness.root, &harness.actor, WORKSPACE_ID, None)
+        let seed = manifest_seed(&harness.root, &harness.actor, WORKSPACE_ID, None, None)
             .await
             .unwrap();
         let files = FilesActorCloseGuard::new(
@@ -624,7 +624,7 @@ async fn fix1_no_hold_capture_and_idle_cost() {
             .unwrap();
         }
         drop(store);
-        let seed = manifest_seed(&harness.root, &harness.actor, WORKSPACE_ID, None)
+        let seed = manifest_seed(&harness.root, &harness.actor, WORKSPACE_ID, None, None)
             .await
             .unwrap();
         let files = FilesActorCloseGuard::new(

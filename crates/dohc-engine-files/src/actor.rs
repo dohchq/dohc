@@ -18,7 +18,9 @@ use crate::capture::CaptureApplyResult;
 use crate::diff::ScanManifest;
 use crate::error::FilesError;
 use crate::hash::PoolGauge;
-use crate::reconcile::{ReconcileController, ReconcilePlan, ReconcileRun, ScanGeneration};
+use crate::reconcile::{
+    ReconcileController, ReconcilePlan, ReconcileRun, ScanGeneration, StatHintEntry,
+};
 use crate::scan::{ScanOutcome, Scanner};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -110,7 +112,19 @@ enum Command {
     OfferRetireCandidates {
         paths: Vec<String>,
     },
+    StatHints {
+        unless_revision: Option<u64>,
+        reply: oneshot::Sender<Option<StatHintSnapshot>>,
+    },
     Close,
+}
+
+/// The manifest's reusable stat pairings at one revision. See
+/// [`FilesHandle::stat_hints`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatHintSnapshot {
+    pub revision: u64,
+    pub entries: Vec<StatHintEntry>,
 }
 
 /// Owns the worker thread and the command sender. Dropping it joins the worker.
@@ -376,6 +390,25 @@ impl FilesHandle {
             .map_err(|_| FilesError::ActorUnavailable)
     }
 
+    /// The committed manifest's entries with a recorded mtime pairing, or
+    /// `None` when the manifest is still at `unless_revision`. Commands run
+    /// in order, so the snapshot reflects every acknowledgement sent before
+    /// it.
+    pub async fn stat_hints(
+        &self,
+        unless_revision: Option<u64>,
+    ) -> Result<Option<StatHintSnapshot>, FilesError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.tx
+            .send(Command::StatHints {
+                unless_revision,
+                reply,
+            })
+            .await
+            .map_err(|_| FilesError::ActorUnavailable)?;
+        reply_rx.await.map_err(|_| FilesError::ActorUnavailable)
+    }
+
     /// Snapshot reconcile + pool state.
     pub async fn stats(&self) -> Result<FilesStats, FilesError> {
         let (reply, reply_rx) = oneshot::channel();
@@ -541,6 +574,17 @@ fn worker_main(
             }
             Command::OfferRetireCandidates { paths } => {
                 controller.offer_retire_candidates(paths);
+            }
+            Command::StatHints {
+                unless_revision,
+                reply,
+            } => {
+                let revision = controller.manifest_revision();
+                let snapshot = (unless_revision != Some(revision)).then(|| StatHintSnapshot {
+                    revision,
+                    entries: controller.stat_hints(),
+                });
+                let _ = reply.send(snapshot);
             }
             Command::Close => {
                 state.store(LifecycleState::Draining.as_u8(), Ordering::Release);

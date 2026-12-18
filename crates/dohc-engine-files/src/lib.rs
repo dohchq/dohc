@@ -41,7 +41,7 @@ pub mod search_policy;
 pub mod search_text;
 pub mod watch;
 
-pub use actor::{FilesActor, FilesHandle, FilesStats, LifecycleState};
+pub use actor::{FilesActor, FilesHandle, FilesStats, LifecycleState, StatHintSnapshot};
 pub use bounds::{
     MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_TEXT_BYTES, OverCapPolicy, ScanBounds, ScanBoundsBuilder,
 };
@@ -72,8 +72,8 @@ pub use policy::{
 };
 pub use reconcile::{
     AbsenceProbe, CaptureOp, DEGRADED_RESCAN_BACKOFF, IngestReason, MAX_QUARANTINED_PATHS,
-    ReconcileController, ReconcilePlan, ReconcileRun, Respelling, ScanGeneration, StdAbsenceProbe,
-    disk_spelling, may_share_entry, stored_under_other_spelling,
+    ReconcileController, ReconcilePlan, ReconcileRun, Respelling, ScanGeneration, StatHintEntry,
+    StdAbsenceProbe, disk_spelling, may_share_entry, stored_under_other_spelling,
 };
 pub use reconcile::{is_access_marker, marker_step_order};
 pub use scan::{

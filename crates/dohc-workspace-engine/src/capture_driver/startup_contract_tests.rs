@@ -81,6 +81,7 @@ async fn failed_first_layer_start_releases_link_drain_in_the_open_workspace() {
         carried: None,
         rules: None,
         quarantine_retry_at: None,
+        stat_hints: StatHintsState::default(),
     };
     assert!(env.start_layer(&CancellationToken::new()).await.is_err());
     assert_eq!(env.status.snapshot().phase, CapturePhase::Degraded);
