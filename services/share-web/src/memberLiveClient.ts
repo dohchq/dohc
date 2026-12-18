@@ -10,6 +10,7 @@ import {
 import { createNamedRelayCalls } from "./namedRelayCalls";
 import { isSessionDiscriminator } from "./sessionDiscriminator";
 import { selfHostLiveProfile } from "../../sync-relay/src/selfHostLiveProfile";
+import { fromThisSite } from "./fetchSite";
 
 export const MEMBER_OPEN_PATH = "/api/live/member-open";
 export const MEMBER_READY_PATH = "/api/live/member-ready";
@@ -86,7 +87,7 @@ export function createMemberLiveClient(options: {
       request.signal.aborted ||
       request.headers.get("host") !== origin.host ||
       request.headers.get("origin") !== options.publicOrigin ||
-      request.headers.get("sec-fetch-site") === "cross-site" ||
+      !fromThisSite(request) ||
       request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
         "application/json" ||
       pool.full

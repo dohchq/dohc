@@ -21,6 +21,7 @@ import {
   linkRefusalBody,
   parseLinkRefusal,
 } from "@dohc/security-contract/link-refusal";
+import { fromThisSite } from "./fetchSite";
 
 export type HostReceive = Parameters<LiveGatewayOptions["openHostRoute"]>[2];
 /** The credential headers one relay call carries, and a renewed viewer cookie to pass on. */
@@ -394,7 +395,7 @@ export function createLinkLiveClient(options: {
       request.method !== "POST" ||
       request.headers.get("host") !== origin.host ||
       request.headers.get("origin") !== options.publicOrigin ||
-      request.headers.get("sec-fetch-site") === "cross-site" ||
+      !fromThisSite(request) ||
       request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
         "application/json"
     )

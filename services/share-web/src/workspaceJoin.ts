@@ -18,6 +18,7 @@ import {
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
 import { createNamedRelayCalls } from "./namedRelayCalls";
+import { fromThisSite } from "./fetchSite";
 
 const ROUTES = {
   [JOIN_API.preview]: {
@@ -71,9 +72,7 @@ export function createWorkspaceJoinClient(options: {
     fetchRelay: (input) => options.fetchRelay(input),
   });
   const sameSite = (request: Request) =>
-    !request.signal.aborted &&
-    request.headers.get("host") === origin.host &&
-    request.headers.get("sec-fetch-site") !== "cross-site";
+    !request.signal.aborted && request.headers.get("host") === origin.host && fromThisSite(request);
   const relayHeaders = (cookie: string) => ({
     cookie,
     origin: options.publicOrigin,

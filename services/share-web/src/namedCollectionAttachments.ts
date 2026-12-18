@@ -8,6 +8,7 @@ import {
   parseNamedLiveBrowserClientLimits,
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
+import { fromThisSite } from "./fetchSite";
 
 export const NAMED_COLLECTION_ATTACHMENT_UPLOAD_API = "/api/named/collection-attachment/upload";
 export const NAMED_COLLECTION_ATTACHMENT_READ_API = "/api/named/collection-attachment/read";
@@ -114,7 +115,7 @@ export function createNamedCollectionAttachmentsClient(options: {
       request.method !== "POST" ||
       request.signal.aborted ||
       request.headers.get("host") !== origin.host ||
-      request.headers.get("sec-fetch-site") === "cross-site" ||
+      !fromThisSite(request) ||
       request.headers.get("origin") !== options.publicOrigin ||
       (requireJson &&
         request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==

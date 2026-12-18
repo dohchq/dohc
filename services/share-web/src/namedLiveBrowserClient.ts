@@ -5,6 +5,7 @@ import {
   LIVE_UPDATE_IDENTIFIER_MAX_BYTES,
   parseLiveUpdateIdentifier,
 } from "@dohc/live-session-contract/live-update-admission";
+import { fromThisSite } from "./fetchSite";
 
 // Quotes and backslashes double in JSON; other permitted identifier bytes do not expand.
 const largestIdentifier = "\\".repeat(LIVE_UPDATE_IDENTIFIER_MAX_BYTES);
@@ -209,7 +210,7 @@ export function createNamedLiveBrowserClient(options: {
         request.method !== "POST" ||
         request.headers.get("host") !== origin.host ||
         request.headers.get("origin") !== options.publicOrigin ||
-        request.headers.get("sec-fetch-site") === "cross-site" ||
+        !fromThisSite(request) ||
         request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
           "application/json"
       )

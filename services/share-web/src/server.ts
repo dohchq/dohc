@@ -85,6 +85,7 @@ import { JOIN_PATH, viewerPage, WORKSPACES_PATH } from "../viewer/src/pages";
 import { WORKSPACES_API } from "../viewer/src/joinWire";
 import { serveWorkLinkPage } from "./workLinkPage";
 import { SHARE_WEB_API_VERSIONS, mcpApiVersions, shareWebApiVersionRefusal } from "./apiVersion";
+import { fromThisOrigin, fromThisSite } from "./fetchSite";
 
 export const LINK_SESSION_HEADER = "x-dohc-link-session";
 
@@ -1637,13 +1638,7 @@ export function createShareWebApplication({
       new URL(request.url).searchParams.get("session") ??
       "";
     const session = ACCOUNT_SESSION.exec(token);
-    if (
-      !accountAuth ||
-      !relayExchangeKey ||
-      !session ||
-      request.headers.get("sec-fetch-site") === "cross-site"
-    )
-      return null;
+    if (!accountAuth || !relayExchangeKey || !session || !fromThisSite(request)) return null;
     const cookie = namedAccountCookie(request.headers.get("cookie"), accountAuth.publicOrigin);
     return cookie
       ? { account: session[1] as MemberCaller["account"], id: session[2]!, cookie }
@@ -2857,9 +2852,8 @@ export function createShareWebApplication({
     if (pathname === "/api/exchange" && request.method === "POST") {
       mark("/api/exchange");
       // Only a script on this site can send JSON here: no form, and never another site's fetch.
-      const fetchSite = request.headers.get("sec-fetch-site");
       if (
-        (fetchSite !== null && fetchSite !== "same-origin") ||
+        !fromThisOrigin(request) ||
         request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
           "application/json"
       ) {
@@ -2994,13 +2988,12 @@ export function createShareWebApplication({
       const agent = agentCallers.get(request);
       const direct = agent && "kind" in agent ? agent : null;
       const oauthAgent = agent && "accessToken" in agent ? agent : null;
-      const fetchSite = request.headers.get("sec-fetch-site");
       if (
         request.method !== "POST" ||
         search ||
         (!agent &&
           (request.headers.get("origin") !== agentOrigin ||
-            (fetchSite !== null && fetchSite !== "same-origin") ||
+            !fromThisOrigin(request) ||
             !request.headers.has(LINK_SESSION_HEADER))) ||
         request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
           "application/json"
@@ -3126,14 +3119,13 @@ export function createShareWebApplication({
       }
       // Only the viewer page, as for Collection writes. An agent posts
       // through its own agent chat.
-      const fetchSite = request.headers.get("sec-fetch-site");
       if (
         !browser ||
         request.method !== "POST" ||
         pathname !== "/api/view/chat/messages" ||
         search ||
         request.headers.get("origin") !== agentOrigin ||
-        (fetchSite !== null && fetchSite !== "same-origin") ||
+        !fromThisOrigin(request) ||
         !request.headers.has(LINK_SESSION_HEADER) ||
         !profileSecret ||
         request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
@@ -3187,13 +3179,12 @@ export function createShareWebApplication({
         relayPath = parsedPath;
       } else {
         // Only the viewer page, as for the chat, or this server's own MCP tools.
-        const fetchSite = request.headers.get("sec-fetch-site");
         if (
           !relayExchangeKey ||
           search ||
           (browser &&
             (request.headers.get("origin") !== agentOrigin ||
-              (fetchSite !== null && fetchSite !== "same-origin") ||
+              !fromThisOrigin(request) ||
               !request.headers.has(LINK_SESSION_HEADER))) ||
           request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
             "application/json"

@@ -2,6 +2,7 @@ import { readBoundedJson } from "@dohc/service-http";
 import { isSessionDiscriminator } from "./sessionDiscriminator";
 import type { LinkBrowserMaterial } from "./server";
 import { linkRefusalBody, parseLinkRefusal } from "@dohc/security-contract/link-refusal";
+import { fromThisOrigin } from "./fetchSite";
 
 const headers = {
   "content-type": "application/json",
@@ -31,8 +32,7 @@ export function createAppDiscovery(options: {
       request.method !== "GET" ||
       request.headers.get("host") !== viewer.host ||
       (request.headers.has("origin") && request.headers.get("origin") !== viewer.origin) ||
-      (request.headers.has("sec-fetch-site") &&
-        request.headers.get("sec-fetch-site") !== "same-origin") ||
+      !fromThisOrigin(request) ||
       [...query.keys()].some((key) => key !== "session" && key !== "cursor") ||
       query.getAll("session").length !== 1 ||
       query.getAll("cursor").length > 1
