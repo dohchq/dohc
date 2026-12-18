@@ -14,6 +14,7 @@ import type { PathAllows } from "./shell/pathAllows";
 import type { LevelMark } from "./workbench/membershipWords";
 import type { RefreshCauses } from "./refreshCauses";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
+import { collectionChangesAdmitted } from "./collectionChangeShells";
 
 const mocks = vi.hoisted(() => ({
   writeAccess: vi.fn<(workspaceId: string, refusal: string | null) => void>(),
@@ -62,6 +63,14 @@ vi.mock("./FileInspector", () => ({
 vi.mock("./shell/lazyViews", () => ({
   LazyTransactionalCollection: (props: { datasetPath: string; tableId: string }) => (
     <div data-testid="collection" data-path={props.datasetPath} data-table={props.tableId} />
+  ),
+  LazySharedCanvasList: (props: { datasetId: string; tableId: string; writable: boolean }) => (
+    <div
+      data-testid="shared-list"
+      data-dataset={props.datasetId}
+      data-table={props.tableId}
+      data-writable={String(props.writable)}
+    />
   ),
   LazyCollectionPage: (props: {
     collectionPath: string;
@@ -870,6 +879,7 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
       card(ref("A"), 1500),
       card(ref("L"), 2000),
       { ...card("browser", 2500), browser: { url } },
+      card(ref("D"), 3000),
     ],
   };
   files = ["Notes.md", `${folder}/canvas.dohc.json`, `${folder}/Plan.md`, `${folder}/chart.html`];
@@ -884,6 +894,8 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
         [ref("P")]: { to: "file", path: `${folder}/Plan.md` },
         [ref("H")]: { to: "file", path: `${folder}/chart.html` },
         [ref("A")]: { to: "app", path: `${folder}/shop` },
+        // A list the owner granted. A list without a grant resolves to nothing.
+        [ref("D")]: { to: "data", datasetId: "stock", tableId: "items" },
       };
       return {
         links: input.references.map((reference) => ({ reference, open: open[reference] ?? null })),
@@ -904,6 +916,11 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   expect(widget("Room").textContent).toContain("isn't available in shared canvases");
   expect(widget("shop").textContent).toContain("Apps don't run in shared canvases");
   expect(widget("Not shared").textContent).toContain("isn't part of this share");
+  // The granted list shows through the share by its id, and the Edit share may change it.
+  const list = within(canvas).getByTestId("shared-list");
+  expect(list.dataset).toMatchObject({ dataset: "stock", table: "items", writable: "true" });
+  // Its changes go to the share once the view is open.
+  expect(collectionChangesAdmitted(ID)).toBe(true);
   expect(widget("example.com").textContent).toContain(url);
   expect(canvas.querySelector(".cv-edge")).toBeNull();
   for (const name of [

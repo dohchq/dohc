@@ -41,7 +41,7 @@ export type Bounds = Point & { width: number; height: number };
 
 export function widgetSource(open: WorkReferenceOpen | null): Source | undefined {
   if (open?.to === "file" || open?.to === "app") return { kind: open.to, path: open.path };
-  if (open?.to === "data" && open.recordId === undefined)
+  if (open?.to === "data" && open.datasetPath !== undefined && open.recordId === undefined)
     return {
       kind: "table",
       path: open.datasetPath,

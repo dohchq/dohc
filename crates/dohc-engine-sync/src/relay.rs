@@ -1010,6 +1010,10 @@ fn pull_objects(page: &[ReplicationEnvelope]) -> BTreeSet<String> {
 #[path = "tests/prepared_base_repairs.rs"]
 mod prepared_base_repair_tests;
 
+#[cfg(test)]
+#[path = "tests/received_list_references.rs"]
+mod received_list_reference_tests;
+
 #[derive(Debug, Default)]
 struct BaseRepairAnswers {
     decisions: Vec<(String, BaseRepairDecision)>,
@@ -7277,8 +7281,13 @@ fn received_work_reference_mappings(
                         None => false,
                     }
                 }
-                // Dataset targets need the dataset host's admission contract.
-                WorkTarget::TransactionalCollection { .. } | WorkTarget::TransactionalRecord { .. } => false,
+                // The relay serves a list's mapping to a received share only
+                // when the reader's data grant reads that list, and it checks
+                // every read and change again. Records have no such check yet.
+                WorkTarget::TransactionalCollection { .. } => {
+                    boundary.surface == crate::ShareSurface::ShareView && boundary.granted.is_some()
+                }
+                WorkTarget::TransactionalRecord { .. } => false,
             };
             if admitted { received.push(mapping); }
         }

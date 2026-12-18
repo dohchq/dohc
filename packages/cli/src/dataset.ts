@@ -802,13 +802,24 @@ const rawBytes = z.custom<Uint8Array>(
   (value) => value instanceof Uint8Array && value.byteLength <= APP_BACKEND_UPLOAD_BYTES,
   "Invalid Collection file bytes.",
 );
-/** The desktop window's requests, which carry a file's bytes rather than base64. */
-export const DesktopDatasetRequest = z.discriminatedUnion("action", [
-  datasetAction({ ...uploadFields, bytes: rawBytes }),
-  ...DATASET_REQUEST_OPTIONS.filter(
-    (option): option is Exclude<(typeof DATASET_REQUEST_OPTIONS)[number], typeof uploadRequest> =>
-      option !== uploadRequest,
-  ),
+const byId = { datasetPath: true, expectedDatasetId: true } as const;
+/**
+ * The desktop window's requests, which carry a file's bytes rather than base64.
+ * A received share holds no dataset.json for a list its owner granted, so its
+ * window reads and uses that list by id. Main refuses these anywhere else.
+ */
+export const DesktopDatasetRequest = z.union([
+  z.discriminatedUnion("action", [
+    datasetAction({ ...uploadFields, bytes: rawBytes }),
+    ...DATASET_REQUEST_OPTIONS.filter(
+      (option): option is Exclude<(typeof DATASET_REQUEST_OPTIONS)[number], typeof uploadRequest> =>
+        option !== uploadRequest,
+    ),
+  ]),
+  z.discriminatedUnion("action", [
+    DATASET_RULE_OPTIONS.describe.omit(byId).extend({ datasetId: identity }),
+    DATASET_RULE_OPTIONS.invoke.omit(byId).extend({ datasetId: identity }),
+  ]),
 ]);
 export type DesktopDatasetRequest = z.infer<typeof DesktopDatasetRequest>;
 const preparationWarnings = z.array(z.string().min(1).max(512)).max(64).optional();

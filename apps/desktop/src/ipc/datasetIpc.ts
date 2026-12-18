@@ -400,7 +400,13 @@ export function createDatasetHandler<
               throw new Error("This Collection moved. Reopen it.");
             const { datasetPath: _, expectedDatasetId: _expected, ...fields } = request;
             input = { ...fields, datasetId };
-          } else input = request;
+          } else if (
+            (request.action === "describe" || request.action === "invoke") &&
+            !shareViewIsPresent(operation.workspace.shareView)
+          )
+            // Only a received share names a list by id. A home has its dataset.json.
+            throw new Error("Open this Collection by its dataset.json path.");
+          else input = request;
           const addressPage = async <
             T extends import("@dohc/security-contract/dataset").DatasetDescription,
           >(

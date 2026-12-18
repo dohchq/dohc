@@ -1,0 +1,107 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import { afterEach, expect, it, vi } from "vitest";
+import type { TransactionalCollectionPageProps } from "../TransactionalCollectionPage";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { SharedCanvasList } from "./SharedCanvasList";
+
+const backend = vi.hoisted(() => ({ dataset: vi.fn() }));
+const page = vi.hoisted(() => ({ props: null as TransactionalCollectionPageProps | null }));
+vi.mock("../bridge", () => ({ bridge: () => backend }));
+vi.mock("../TransactionalCollectionPage", () => ({
+  TransactionalCollectionPage: (props: TransactionalCollectionPageProps) => {
+    page.props = props;
+    return <div data-testid="records" />;
+  },
+}));
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const operation = (n: number, kind: "read" | "edit") => ({
+  operationId: id(n),
+  tableId: id(2),
+  name: kind,
+  label: kind,
+  kind,
+  access: "owner" as const,
+  readOnly: kind === "read",
+  fieldIds: [id(3)],
+});
+const stock: DatasetDescription = {
+  datasetId: id(1),
+  name: "Stock",
+  revision: 1,
+  revisionSha256: "a".repeat(64),
+  tables: [
+    {
+      tableId: id(2),
+      name: "Prints",
+      fields: [{ fieldId: id(3), name: "Name", type: "text", required: true, unique: false }],
+    },
+  ],
+  operations: [operation(4, "read"), operation(5, "edit")],
+};
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  page.props = null;
+});
+
+function show(writable: boolean, onTitle = vi.fn()) {
+  render(
+    <WorkspaceSessionProvider workspaceId="received">
+      <SharedCanvasList
+        workspaceId="received"
+        placementId="card-1"
+        datasetId={id(1)}
+        tableId={id(2)}
+        writable={writable}
+        compact={false}
+        revision={0}
+        report={vi.fn()}
+        onTitle={onTitle}
+      />
+    </WorkspaceSessionProvider>,
+  );
+}
+
+it("reads and changes a granted list by its id through the share, never by a path", async () => {
+  backend.dataset.mockImplementation(async (request: { action: string }) =>
+    request.action === "describe"
+      ? { kind: "description", dataset: { ...stock, datasetPath: null } }
+      : { kind: "invoked", result: [], revision: 1, replayed: false },
+  );
+  const onTitle = vi.fn();
+  show(true, onTitle);
+  await screen.findByTestId("records");
+  expect(backend.dataset).toHaveBeenCalledWith({
+    workspaceId: "received",
+    datasetId: id(1),
+    action: "describe",
+  });
+  await waitFor(() => expect(onTitle).toHaveBeenCalledWith("Prints"));
+  // The page offers what the relay listed for this person's grant.
+  expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4), id(5)]);
+  const change = {
+    workspaceId: "received",
+    datasetId: id(1),
+    revision: 1,
+    revisionSha256: stock.revisionSha256,
+    operationId: id(5),
+    input: {},
+    idempotencyKey: "change-1",
+  };
+  await act(() => page.props!.invoke(change, new AbortController().signal));
+  expect(backend.dataset).toHaveBeenLastCalledWith({ ...change, action: "invoke" });
+  expect(JSON.stringify(backend.dataset.mock.calls)).not.toContain("datasetPath");
+});
+
+it("offers no changes on a share below Edit, even when the grant lists one", async () => {
+  backend.dataset.mockResolvedValue({
+    kind: "description",
+    dataset: { ...stock, datasetPath: null },
+  });
+  show(false);
+  await screen.findByTestId("records");
+  expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
+});

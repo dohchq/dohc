@@ -10,12 +10,15 @@ const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/
  * engine's resolution of its reference. Work this workspace does not hold, or
  * no longer holds, opens nothing. `datasetPath` is the dataset.json of a data
  * Collection or record the link names, when this workspace has exactly one.
+ * A received share gets a list's reference only when the relay lets this
+ * person read the list, and opens it by its id, never by a path.
  */
 export function workReferenceView(
   reference: string,
   resolution: WorkReferenceResolution | null,
   datasetPath: string | null = null,
   activeVersionId: string | null = null,
+  shareView = false,
 ): WorkReferenceView {
   const unavailable: WorkReferenceView = { reference, kind: null, label: "", open: null };
   if (resolution?.status !== "found" || resolution.state === "deleted") return unavailable;
@@ -70,6 +73,10 @@ export function workReferenceView(
       };
     }
     case "transactionalCollection":
+      if (shareView) {
+        const open = { to: "data" as const, tableId: target.tableId, datasetId: target.datasetId };
+        return { reference, kind: "data", label: "", open };
+      }
       return datasetPath === null
         ? { reference, kind: "data", label: "", open: null }
         : {

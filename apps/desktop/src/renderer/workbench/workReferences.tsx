@@ -162,7 +162,12 @@ export function createWorkReferenceLinks(
       const target = answer.find((view) => view.reference === reference)?.open;
       if (!disposed && ticket === latestOpen && target) {
         const opened = handlers.open(target, ...openIn);
-        if (opened !== false && target.to === "data" && target.recordId !== undefined) {
+        if (
+          opened !== false &&
+          target.to === "data" &&
+          target.datasetPath !== undefined &&
+          target.recordId !== undefined
+        ) {
           requestTransactionalRecordFocus({
             workspaceId,
             datasetPath: target.datasetPath,
@@ -354,12 +359,9 @@ function WorkRefPeekBody(props: {
       }
       if (fresh.kind === "data" && fresh.open.to === "data") {
         const { datasetPath, tableId, datasetId, recordId } = fresh.open;
-        const described = await bridge().dataset({
-          workspaceId,
-          datasetPath,
-          expectedDatasetId: datasetId,
-          action: "describe",
-        });
+        // A received share names a granted list by its id alone.
+        const address = datasetPath ? { datasetPath, expectedDatasetId: datasetId } : { datasetId };
+        const described = await bridge().dataset({ workspaceId, ...address, action: "describe" });
         if (signal.aborted || described.kind !== "description" || described.dataset.archived)
           return { status: "unavailable" };
         const model = transactionalDescription(described.dataset);
@@ -374,7 +376,7 @@ function WorkRefPeekBody(props: {
         const visibleFields = table.fields.filter(
           (f) => readOp.fieldIds.includes(f.fieldId) && !isGeneratedRecordIdField(f),
         );
-        const folder = dirnameOf(datasetPath);
+        const folder = datasetPath ? dirnameOf(datasetPath) : "";
         if (recordId === undefined) {
           return {
             status: "dataCollection",
@@ -395,8 +397,7 @@ function WorkRefPeekBody(props: {
         }
         const invoked = await bridge().dataset({
           workspaceId,
-          datasetPath,
-          expectedDatasetId: model.datasetId,
+          ...address,
           action: "invoke",
           revision: model.revision,
           revisionSha256: model.revisionSha256,

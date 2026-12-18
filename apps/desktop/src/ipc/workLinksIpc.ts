@@ -30,7 +30,11 @@ export function createDescribeWorkReferencesHandler<
 }) {
   return async (
     { workspaceId, references }: LinksWorkInput & { workspaceId: string },
-    { operation, agent = false }: { operation: Operation; agent?: boolean | "placement" },
+    {
+      operation,
+      agent = false,
+      shareView = false,
+    }: { operation: Operation; agent?: boolean | "placement"; shareView?: boolean },
   ): Promise<LinksWorkResult> => {
     const views = await deps.withEngineAdapter(operation.workspace, async (adapter) => {
       const activeVersionId = (await adapter.getActiveVersion({ workspaceId }))?.id ?? null;
@@ -52,15 +56,22 @@ export function createDescribeWorkReferencesHandler<
           reference,
           signal: operation.signal,
         });
+        // A received share opens a list by its id, so it never looks for a dataset.json.
         const isData =
           resolution?.status === "found" &&
           resolution.state !== "deleted" &&
-          (resolution.target.kind === "transactionalCollection" ||
+          ((resolution.target.kind === "transactionalCollection" && !shareView) ||
             resolution.target.kind === "transactionalRecord");
         const datasetPath = isData
           ? await datasetPathOf(adapter, workspaceId, resolution.target.datasetId, operation.signal)
           : null;
-        const view = workReferenceView(reference, resolution, datasetPath, activeVersionId);
+        const view = workReferenceView(
+          reference,
+          resolution,
+          datasetPath,
+          activeVersionId,
+          shareView,
+        );
         if (!agent) return view;
         // Only placement can use a page address. Agent link lookups must
         // never reveal file paths or private conversations from a message.

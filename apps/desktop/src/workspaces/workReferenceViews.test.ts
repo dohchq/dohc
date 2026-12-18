@@ -93,3 +93,16 @@ describe("what a work link shows and opens", () => {
     expect(workReferenceView(REF, app, null, "draft-1").versionId).toBe("draft-1");
   });
 });
+
+describe("a list in a received share", () => {
+  it("opens by its id, never by a path, and stays unavailable at home without a dataset.json", () => {
+    const list = found({ kind: "transactionalCollection", datasetId: "stock", tableId: "items" });
+    expect(workReferenceView(REF, list, "Private/stock/dataset.json", null, true)).toEqual({
+      reference: REF,
+      kind: "data",
+      label: "",
+      open: { to: "data", datasetId: "stock", tableId: "items" },
+    });
+    expect(workReferenceView(REF, list, null, null, false).open).toBeNull();
+  });
+});

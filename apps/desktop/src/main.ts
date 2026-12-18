@@ -8368,7 +8368,7 @@ const declaredReads: DeclaredReadHandlers<DesktopWorkspaceOperation, WebContents
       throw new Error("Only the owning workspace can look up these links.");
     return describeWorkReferences(
       { workspaceId: operation.workspace.workspaceId, ...input },
-      { operation, agent },
+      { operation, agent, shareView: shareViewIsPresent(operation.workspace.shareView) },
     );
   },
   linksConnections: (operation) => workspaceConnections.connections(operation.workspace),

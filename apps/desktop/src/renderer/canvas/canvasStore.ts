@@ -1,5 +1,6 @@
 import { LayoutConflict, mergeLayout } from "@dohc/workspace-contracts/canvas";
 export { LayoutConflict, mergeLayout, sameCanvas } from "@dohc/workspace-contracts/canvas";
+import type { WorkReferenceOpen } from "@dohc/workspace-contracts/links";
 import { z } from "zod";
 import { Layout, canvasFolder, marker, print, widgetSource } from "../../canvasLayout";
 export {
@@ -338,12 +339,13 @@ export function activityMovesSources(
 
 // Widgets in a batch that fails keep the sources they had. When every batch
 // fails, as when the engine stops, the lookup fails so widgets keep their sources.
-export async function resolveCards(
+export async function resolveCards<S = Source>(
   workspaceId: string,
   references: string[],
-  kept: ReadonlyMap<string, Source> = new Map(),
+  kept: ReadonlyMap<string, S> = new Map(),
+  toSource = widgetSource as (open: WorkReferenceOpen | null) => S | undefined,
 ) {
-  const sources = new Map<string, Source>();
+  const sources = new Map<string, S>();
   let failure: { error: unknown } | null = null;
   let answered = false;
   for (let i = 0; i < references.length; i += 64) {
@@ -361,7 +363,7 @@ export async function resolveCards(
       continue;
     }
     for (const { reference, open } of links) {
-      const source = widgetSource(open);
+      const source = toSource(open);
       if (source) sources.set(reference, source);
     }
   }
