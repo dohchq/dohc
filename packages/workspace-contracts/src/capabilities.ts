@@ -528,6 +528,9 @@ const LISTED_CAPABILITIES = {
     "Delete typing kept for a workspace no longer in the list.",
   ),
   "automation.schedule.run": capability("Run a skipped schedule."),
+  "automation.notice.open": capability(
+    "Find the Collection that holds an automation a Notice names.",
+  ),
   "automation.notice.retry": capability("Retry an automation from a Notice."),
   "share.move.retry": capability("Retry updating share links after a folder move."),
   "workspace.open.failures.take": capability("Take the launch open failures held for this window."),

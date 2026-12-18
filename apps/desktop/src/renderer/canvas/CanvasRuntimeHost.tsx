@@ -25,7 +25,11 @@ import type {
   WorkspaceSummary as Workspace,
 } from "../../ipc/bridgeContract";
 import { isEditorMenuCommand } from "../../ipc/channels";
-import { workLinkTarget, type NoticeTarget } from "../../notices/noticeTarget";
+import {
+  AUTOMATION_NOT_HERE_NOTE,
+  workLinkTarget,
+  type NoticeTarget,
+} from "../../notices/noticeTarget";
 import type { PrivacySettings } from "../../settings/userSettings";
 import { bridge } from "../bridge";
 import { CloudLogin } from "../CloudLogin";
@@ -56,6 +60,11 @@ import { useShareAfterSetup } from "../shell/useShareAfterSetup";
 import { useShellDialogs, type ShellDialog } from "../shell/useShellDialogs";
 import { findNoticeChat } from "../shell/findNoticeChat";
 import { versionRefusal } from "../shell/versionRefusal";
+import {
+  collectionFile,
+  findNoticeAutomation,
+  type NoticeAutomationPlace,
+} from "../shell/findNoticeAutomation";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
@@ -75,7 +84,7 @@ import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
-import { CanvasFileModal } from "./CanvasFileModal";
+import { CanvasFileModal, type CanvasAutomationFocus } from "./CanvasFileModal";
 import { CanvasHomeFilesModal } from "./CanvasHomeFilesModal";
 import { CanvasHomeHistoryModal, type SelectedHistoryMoment } from "./CanvasHomeHistoryModal";
 import { EngineStoreRefusedCover, WorkspaceFolderMissingCover } from "./CanvasStoppedCover";
@@ -189,6 +198,9 @@ export function CanvasRuntimeHost(props: {
   const [sharingFocus, setSharingFocus] = useState<SharingFocus | null>(null);
   const [historyModal, setHistoryModal] = useState<SelectedHistoryMoment | "timeline" | null>(null);
   const [homeFileModal, setHomeFileModal] = useState<string | null>(null);
+  // A Notice's automation, for the ⚡ panel of the Collection file it opened.
+  const [automationFocus, setAutomationFocus] = useState<CanvasAutomationFocus | null>(null);
+  const automationFocusSeq = useRef(0);
   const [homeFilesModal, setHomeFilesModal] = useState<{ query: string } | null>(null);
   const [fileRevision, setFileRevision] = useState(0);
   // Only an open home file or Files modal reads fileRevision.
@@ -421,6 +433,21 @@ export function CanvasRuntimeHost(props: {
     setHomeFilesModal(null);
     setHomeFileModal(path);
   }, []);
+  const openAutomation = useCallback(
+    (place: NoticeAutomationPlace, automationId: string, run: string | null, controls: boolean) => {
+      if (stoppedRef.current) return;
+      openHomeFile(place.path);
+      automationFocusSeq.current += 1;
+      setAutomationFocus({
+        ...place,
+        automationId,
+        run,
+        controls,
+        seq: automationFocusSeq.current,
+      });
+    },
+    [openHomeFile],
+  );
   const openHomeFiles = useCallback((initialQuery = "") => {
     if (stoppedRef.current) return;
     setHomeFilesModal({ query: initialQuery });
@@ -549,41 +576,50 @@ export function CanvasRuntimeHost(props: {
         return Promise.resolve(null);
       }
       if (target.to === "collection") {
-        openHomeFile(target.path ? `${target.path}/collection.yaml` : "collection.yaml");
+        openHomeFile(collectionFile(target.path ?? ""));
         return Promise.resolve(null);
       }
       if (target.to === "automation" && target.collectionPath) {
         const collectionPath = target.collectionPath;
         const datasetPath = `${collectionPath}/dataset.json`;
+        const open = (path: string) => {
+          if (!signal.aborted)
+            openAutomation({ path, tableId: null }, target.automation, target.run ?? null, false);
+          return null;
+        };
         return refreshFilesForHooks().then(
-          (listed) => {
-            if (!signal.aborted) {
-              openHomeFile(
-                listed.files.some((entry) => entry.path === datasetPath)
-                  ? datasetPath
-                  : `${collectionPath}/collection.yaml`,
-              );
-            }
-            return null;
-          },
-          () => {
-            if (!signal.aborted) openHomeFile(`${collectionPath}/collection.yaml`);
-            return null;
-          },
+          (listed) =>
+            open(
+              listed.files.some((entry) => entry.path === datasetPath)
+                ? datasetPath
+                : collectionFile(collectionPath),
+            ),
+          () => open(collectionFile(collectionPath)),
         );
+      }
+      // A run Notice opens the automation's runs; a switched-off one, its switch.
+      if (
+        target.to === "automation" ||
+        (target.to === "automation-controls" && target.sharedFile === undefined)
+      ) {
+        const controls = target.to === "automation-controls";
+        const run = target.to === "automation" ? (target.run ?? null) : null;
+        return findNoticeAutomation(workspaceId, target.automation).then((place) => {
+          if (signal.aborted) return null;
+          if (place === null) return AUTOMATION_NOT_HERE_NOTE;
+          openAutomation(place, target.automation, run, controls);
+          return null;
+        });
       }
       if (target.to === "folder") {
         openHomeFiles(target.path);
         return Promise.resolve(null);
       }
-      if (target.to === "automation-controls") {
-        if (target.sharedFile) {
-          openHomeFile(target.sharedFile);
-          return Promise.resolve(
-            "dohc cannot open automation controls from the canvas yet; opened its file instead.",
-          );
-        }
-        return Promise.resolve("dohc cannot open automation controls from the canvas yet.");
+      if (target.to === "automation-controls" && target.sharedFile !== undefined) {
+        openHomeFile(target.sharedFile);
+        return Promise.resolve(
+          "dohc cannot open automation controls from the canvas yet; opened its file instead.",
+        );
       }
       if (target.to === "privacy-settings") {
         if (noticesRef.current?.openPrivacy) {
@@ -664,6 +700,7 @@ export function CanvasRuntimeHost(props: {
       openSyncSheet,
       openConnectServer,
       openSharingDeclined,
+      openAutomation,
       setDialog,
       refreshFilesForHooks,
     ],
@@ -739,6 +776,8 @@ export function CanvasRuntimeHost(props: {
             setHistoryModal={setHistoryModal}
             homeFileModal={homeFileModal}
             setHomeFileModal={setHomeFileModal}
+            automationFocus={automationFocus}
+            setAutomationFocus={setAutomationFocus}
             homeFilesModal={homeFilesModal}
             setHomeFilesModal={setHomeFilesModal}
             fileRevision={fileRevision}
@@ -806,6 +845,8 @@ function RuntimeInner(props: {
   setHistoryModal: (modal: SelectedHistoryMoment | "timeline" | null) => void;
   homeFileModal: string | null;
   setHomeFileModal: (path: string | null) => void;
+  automationFocus: CanvasAutomationFocus | null;
+  setAutomationFocus: (focus: CanvasAutomationFocus | null) => void;
   homeFilesModal: { query: string } | null;
   setHomeFilesModal: (next: { query: string } | null) => void;
   fileRevision: number;
@@ -1500,6 +1541,10 @@ function RuntimeInner(props: {
           onRefreshFiles={() => props.deskRef.current?.refreshFiles()}
           onSharePath={openSharePath}
           onOpenToEdit={openToEditFor(props.homeFileModal)}
+          automationFocus={
+            props.automationFocus?.path === props.homeFileModal ? props.automationFocus : null
+          }
+          onAutomationFocused={() => props.setAutomationFocus(null)}
           onOpenSettings={() => {
             props.setHomeFileModal(null);
             props.deskRef.current?.openCanvasSettings("automations");

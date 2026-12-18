@@ -115,6 +115,7 @@
     "desktop:exit-round-answer",
     "desktop:export-document-file",
     "desktop:export-workspace-zip",
+    "desktop:find-automation-collection",
     "desktop:find-dataset-collection",
     "desktop:first-paint",
     "desktop:forget-workspace",

@@ -7,6 +7,7 @@ import type {
   VersionRoundMessage,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
+import { AUTOMATION_NOT_HERE_NOTE } from "../../notices/noticeTarget";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { onEditorMenuCommand } from "../editor/editorMenuCommands";
 import { confirmExternalOpen } from "../ExternalLinkConfirm";
@@ -19,11 +20,14 @@ import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost
 
 // The revision each render of the home file modal received.
 const fileModalRevisions = vi.hoisted(() => [] as number[]);
+// The automation each render of the home file modal was asked to show.
+const fileModalFocus = vi.hoisted(() => [] as unknown[]);
 vi.mock("./CanvasFileModal", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./CanvasFileModal")>();
   return {
     CanvasFileModal: (props: ComponentProps<typeof actual.CanvasFileModal>) => {
       fileModalRevisions.push(props.revision);
+      if (props.automationFocus) fileModalFocus.push(props.automationFocus);
       return <actual.CanvasFileModal {...props} />;
     },
   };
@@ -178,7 +182,7 @@ function TestDesk(props: {
       <button
         type="button"
         data-testid="trigger-unsupported-target"
-        onClick={() => runtime.openNoticeTarget({ to: "automation", automation: "nightly" })}
+        onClick={() => runtime.openNoticeTarget({ to: "live-documents" })}
       >
         Unsupported target
       </button>
@@ -693,7 +697,7 @@ describe("CanvasRuntimeHost", () => {
     expect(allowed).toBe(true);
   });
 
-  it("surfaces a warning notice when cross-workspace openNoticeTarget is unsupported and opens collection targets", async () => {
+  it("says when the canvas cannot open a Notice, and opens Collection and automation targets", async () => {
     setupBridge();
     renderHost();
 
@@ -707,6 +711,59 @@ describe("CanvasRuntimeHost", () => {
     fireEvent.click(screen.getByTestId("trigger-automation-target"));
     const autoModal = await screen.findByTestId("canvas-file-modal");
     expect(autoModal.textContent).toContain("tasks/collection.yaml");
+  });
+
+  it("opens an automation Notice in its Collection's ⚡ panel, at the run or at its switch", async () => {
+    fileModalFocus.length = 0;
+    const findAutomationCollection = vi.fn(async ({ automationId }: { automationId: string }) =>
+      automationId === "nightly"
+        ? { status: "found", collectionPath: "tasks", dataset: null }
+        : automationId === "restock"
+          ? {
+              status: "found",
+              collectionPath: "Stock",
+              dataset: { datasetPath: "Stock/dataset.json", tableId: "table-2" },
+            }
+          : { status: "missing" },
+    );
+    setupBridge({ findAutomationCollection });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+
+    // A switched-off automation opens at its switch.
+    act(() => runtime!.openNoticeTarget({ to: "automation-controls", automation: "nightly" }));
+    expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain(
+      "tasks/collection.yaml",
+    );
+    await waitFor(() =>
+      expect(fileModalFocus).toContainEqual(
+        expect.objectContaining({
+          path: "tasks/collection.yaml",
+          automationId: "nightly",
+          run: null,
+          controls: true,
+        }),
+      ),
+    );
+
+    // A run opens on the List whose panel lists the automation, at that run.
+    act(() => runtime!.openNoticeTarget({ to: "automation", automation: "restock", run: "run-1" }));
+    await waitFor(() =>
+      expect(fileModalFocus).toContainEqual(
+        expect.objectContaining({
+          path: "Stock/dataset.json",
+          tableId: "table-2",
+          automationId: "restock",
+          run: "run-1",
+          controls: false,
+        }),
+      ),
+    );
+
+    // One this computer does not run says so.
+    act(() => runtime!.openNoticeTarget({ to: "automation", automation: "gone" }));
+    expect(await screen.findByText(AUTOMATION_NOT_HERE_NOTE)).toBeTruthy();
   });
 
   it("opens Settings › Agents at the personal agent a Notice names", async () => {

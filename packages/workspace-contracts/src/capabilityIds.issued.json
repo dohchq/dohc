@@ -73,6 +73,7 @@
   "automation.host.read",
   "automation.host.takeover",
   "automation.list",
+  "automation.notice.open",
   "automation.notice.retry",
   "automation.run.apply",
   "automation.run.read",

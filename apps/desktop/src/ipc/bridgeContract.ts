@@ -6761,6 +6761,36 @@ export type FindDatasetCollectionResult =
   | { status: "cannot-run"; reason: string }
   | { status: "unavailable" };
 
+// Where an automation's Collection is now, found by its Collection id, so a
+// Notice's Open follows a Collection that moved. A dataset's automation opens
+// on the List whose panel lists it. A shared view holds no executor.
+export const FindAutomationCollectionPayload = z.strictObject({
+  workspaceId: WORKSPACE_ID,
+  automationId: COLLECTION_AUTOMATION_ID,
+});
+export const FindAutomationCollectionResult = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("found"),
+    collectionPath: z.string(),
+    dataset: z.strictObject({ datasetPath: z.string(), tableId: z.string() }).nullable(),
+  }),
+  z.strictObject({ status: z.literal("missing") }),
+  z.strictObject({ status: z.literal("unavailable") }),
+]);
+export type FindAutomationCollectionResult = z.infer<typeof FindAutomationCollectionResult>;
+export const automationPlaceOperations = {
+  findAutomationCollection: {
+    capabilityId: "automation.notice.open",
+    scope: "workspace",
+    channel: "desktop:find-automation-collection",
+    payload: FindAutomationCollectionPayload,
+    result: FindAutomationCollectionResult,
+    guard: "active-workspace",
+    inactiveMessage: "This window changed workspaces.",
+    reads: true,
+  },
+} satisfies OperationTable;
+
 // Replaces the file's automations with these, over the content the panel
 // read (null when the file did not exist). `reformat` is the person's
 // agreement to lose the file's comments and hand formatting.

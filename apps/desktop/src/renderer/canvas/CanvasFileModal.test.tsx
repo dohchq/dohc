@@ -33,6 +33,7 @@ vi.mock("../shell/lazyViews", async () => {
       collectionPath: string;
       readOnly?: boolean;
       receivedShare?: boolean;
+      automationFocus: { automationId: string } | null;
       onNewRecord: (
         collectionPath: string,
         created?: (record: { path: string; recordId: string }) => void,
@@ -48,7 +49,11 @@ vi.mock("../shell/lazyViews", async () => {
       useEffect(() => {
         mocks.mounts += 1;
       }, []);
-      return <div data-testid="mock-collection-page">{props.collectionPath}</div>;
+      return (
+        <div data-testid="mock-collection-page" data-focus={props.automationFocus?.automationId}>
+          {props.collectionPath}
+        </div>
+      );
     },
     LazyTransactionalCollection: (props: {
       datasetPath: string;
@@ -57,6 +62,7 @@ vi.mock("../shell/lazyViews", async () => {
       placementView?: { value: { kind: string } };
       onTitle?: (title: string) => void;
       onOpenFile: (path: string) => void;
+      automationFocus?: { automationId: string } | null;
     }) => {
       useEffect(() => {
         props.onTitle?.(props.tableId === "table-1" ? "Stock" : "Sales");
@@ -68,6 +74,7 @@ vi.mock("../shell/lazyViews", async () => {
           data-dataset={props.expectedDatasetId}
           data-table={props.tableId}
           data-view={props.placementView?.value.kind}
+          data-focus={props.automationFocus?.automationId}
         >
           <button type="button" onClick={() => props.onOpenFile(props.datasetPath)}>
             Open source
@@ -314,6 +321,47 @@ describe("CanvasFileModal", () => {
     expect(screen.queryByTestId("mock-file-inspector")).toBeNull();
     expect((await screen.findByTestId("mock-list")).dataset.table).toBe("table-1");
     expect(screen.queryByTestId("mock-file-inspector")).toBeNull();
+  });
+
+  it("shows a Notice's automation in the ⚡ panel of its Collection or of the List that lists it", async () => {
+    const dataset = vi.fn().mockResolvedValue({
+      kind: "description",
+      dataset: {
+        datasetId: "dataset-1",
+        tables: [
+          { tableId: "table-1", name: "Stock" },
+          { tableId: "table-2", name: "Sales" },
+        ],
+      },
+    });
+    vi.stubGlobal("dohcDesktop", { platform: "win32", dataset });
+    const focus = { automationId: "restock", run: "run-1", controls: false, seq: 1 };
+    const modal = (path: string, tableId: string | null) => (
+      <WorkspaceSessionProvider workspaceId="ws-focus">
+        <CanvasFileModal
+          workspaceId="ws-focus"
+          path={path}
+          files={[{ path, kind: "file" }]}
+          revision={0}
+          versionEpoch={0}
+          mountContentEpoch={0}
+          report={vi.fn()}
+          notice={vi.fn()}
+          onOpenPath={vi.fn()}
+          automationFocus={{ ...focus, path, tableId }}
+          onAutomationFocused={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </WorkspaceSessionProvider>
+    );
+    const view = render(modal("Stock/dataset.json", "table-2"));
+    const list = await screen.findByTestId("mock-list");
+    expect(list.dataset.table).toBe("table-2");
+    expect(list.dataset.focus).toBe("restock");
+
+    view.unmount();
+    render(modal("tasks/collection.yaml", null));
+    expect((await screen.findByTestId("mock-collection-page")).dataset.focus).toBe("restock");
   });
 
   it("keeps a received copy's dataset.json in the file view", async () => {
