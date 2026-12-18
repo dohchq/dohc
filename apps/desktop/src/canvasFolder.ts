@@ -7,6 +7,6 @@ export function isCanvasFolder(path: string | undefined): boolean {
 
 // A canvas's own layout file. The window and canvas operations change it.
 export function isCanvasLayoutPath(path: string): boolean {
-  const [folder, name, ...rest] = path.split("/");
-  return rest.length === 0 && name?.toLowerCase() === "canvas.dohc.json" && isCanvasFolder(folder);
+  const [folder, name, ...rest] = path.split(/[\\/]/);
+  return rest.length === 0 && name === "canvas.dohc.json" && isCanvasFolder(folder);
 }

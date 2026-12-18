@@ -6257,7 +6257,7 @@ export function createWorkspaceEngineCapture(
       }
       // The window saves layouts without an author, so a run can be credited
       // with one the person made. Undo here must never remove a canvas.
-      if ([...entry.paths].some(isCanvasLayoutPath)) {
+      if (isCanvasLayoutPath(path)) {
         pushSkipped(
           path,
           "protected",
