@@ -54,7 +54,7 @@ describe("live-editing refusals", () => {
     delete window.dohcDesktop;
   });
 
-  it("stops live editing for the page a refusal names, then runs the refused step again", async () => {
+  it("stops live editing for the page a refusal names, and keeps the row to try again", async () => {
     const stopOwnerLiveDocument = vi.fn(async () => ({ keptEdits: "none" }));
     window.dohcDesktop = { stopOwnerLiveDocument } as unknown as typeof window.dohcDesktop;
     const retry = vi.fn();
@@ -75,7 +75,12 @@ describe("live-editing refusals", () => {
     await act(async () => result.current.runShellErrorAction(row.id));
 
     expect(stopOwnerLiveDocument).toHaveBeenCalledWith({ workspaceId: "ws-a", path: "Plans/a.md" });
-    expect(retry).toHaveBeenCalledOnce();
+    // Stop may set live edits aside, so the person tries again, not Stop.
+    expect(retry).not.toHaveBeenCalled();
+    expect(result.current.shellErrors.map((shown) => shown.message)).toEqual([
+      "Stop live editing for this page, then rename it again.",
+      'Live editing stopped for "Plans/a.md".',
+    ]);
   });
 
   it("stops each page in a refused folder that still has live editing on, and says which", async () => {
@@ -112,10 +117,10 @@ describe("live-editing refusals", () => {
     await act(async () => result.current.runShellErrorAction(result.current.shellErrors[0]!.id));
 
     expect(stopOwnerLiveDocument.mock.calls).toEqual([
-      [{ workspaceId: "ws-a", path: "Trip/a.md" }],
+      [{ workspaceId: "ws-a", path: "Trip/a.md", objectId: "object-Trip/a.md" }],
     ]);
-    expect(result.current.shellErrors.map((row) => row.message)).toEqual([
+    expect(result.current.shellErrors.at(-1)!.message).toBe(
       'Live editing stopped for "Trip/a.md".',
-    ]);
+    );
   });
 });

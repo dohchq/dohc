@@ -384,22 +384,16 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
     return { label: "Open System Settings", run };
   }, [push]);
   // The step a live-editing refusal offers: stop live editing for its page,
-  // or each page in its folder, then run the refused step again. A failure
-  // files its own row, in the workspace that asked.
+  // or each page in its folder. The row stays, so the person runs the refused
+  // step again once Stop has set aside any live edits. A failure files its
+  // own row, in the workspace that asked.
   const stopLiveAction = useCallback(
-    (
-      scope: { path: string; folder: boolean },
-      then: ShellError["retry"],
-    ): NonNullable<ShellError["action"]> => {
+    (scope: { path: string; folder: boolean }): NonNullable<ShellError["action"]> => {
       const run = (): void => {
         const owner = currentWorkspace.current;
         void stopLiveEditing(owner, scope).then(
           (paths) => {
             if (currentWorkspace.current !== owner) return;
-            if (then) {
-              then();
-              return;
-            }
             push({
               tone: "success",
               message: paths.length
@@ -420,7 +414,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
           },
         );
       };
-      return { label: "Stop live editing", run, ends: true };
+      return { label: "Stop live editing", run };
     },
     [push],
   );
@@ -657,7 +651,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
                   },
                 }
               : liveStop
-                ? { action: stopLiveAction(liveStop, retry) }
+                ? { action: stopLiveAction(liveStop) }
                 : {}),
           ...(kind ? { kind } : {}),
           ...(onDismiss ? { onDismiss } : {}),
@@ -720,7 +714,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
         (isPrivacyDenied(failure.message) || isPrivacyDenied(failure.cause)
           ? privacySettingsAction
           : liveStop
-            ? stopLiveAction(liveStop, failure.retry ?? null)
+            ? stopLiveAction(liveStop)
             : undefined);
       const details: ReadonlyArray<ErrorDetailField> = [
         ...(failure.details ?? []),

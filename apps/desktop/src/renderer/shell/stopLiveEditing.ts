@@ -13,7 +13,8 @@ export async function stopLiveEditing(
     return [scope.path];
   }
   const inside = `${scope.path}/`;
-  const paths = new Set<string>();
+  // Each by its document, so a page that moved since is still the one stopped.
+  const documents = new Map<string, string>();
   let cursor: string | null = null;
   do {
     const page = await bridge().listOwnerLiveDocuments({
@@ -22,9 +23,10 @@ export async function stopLiveEditing(
     });
     for (const document of page.documents)
       if (document.path.startsWith(inside) && document.status !== "retired" && !document.stopping)
-        paths.add(document.path);
+        documents.set(document.path, document.objectId);
     cursor = page.nextCursor;
   } while (cursor);
-  for (const path of paths) await bridge().stopOwnerLiveDocument({ workspaceId, path });
-  return [...paths];
+  for (const [path, objectId] of documents)
+    await bridge().stopOwnerLiveDocument({ workspaceId, path, objectId });
+  return [...documents.keys()];
 }
