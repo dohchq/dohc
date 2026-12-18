@@ -1,5 +1,6 @@
 import type { MemberFolders } from "./shareFilter";
 import { memberReach } from "./storage/memberReach";
+import { readCanvasListFolders } from "./storage/canvasListFolders";
 import { currentAccessRuleSet } from "./storage/accessRules";
 import type { AccessRuleSet } from "@dohc/security-contract/access-rules";
 import { accountEmail, refreshAccountEmail, type AccountEmail } from "./storage/accountEmails";
@@ -2116,6 +2117,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     sha256: string;
     semantics: "historical-log" | "current-state";
     selectorPaths?: readonly string[];
+    outsideCanvasLists?: true;
   }): SyncRelayLogRow[] {
     return objectIndexStorage.listObjectMomentLogRowsByBlob(this, input);
   }
@@ -2413,6 +2415,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     selectorPaths: readonly string[];
     sha256: string;
     epochLogFloor: number;
+    outsideCanvasLists?: true;
   }): SyncRelayLogRow[] {
     return currentFilesStorage.listLinkRevisionLogRows(this, input);
   }
@@ -2485,6 +2488,11 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     afterPath?: string;
   }): Array<{ path: string; row: SyncRelayLogRow }> {
     return currentFilesStorage.listCurrentFileLogRowsByBlob(this, input);
+  }
+
+  /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
+  canvasListFolders(workspaceId: string): string[] {
+    return readCanvasListFolders(this.db, workspaceId);
   }
 
   isCurrentFileState(input: {

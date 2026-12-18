@@ -158,6 +158,7 @@ export function createLinkAuthorityResolver(input: {
   storage: Pick<
     SyncRelayStorage,
     | "authenticateAgentAuthority"
+    | "canvasListFolders"
     | "findChannelCreateKind"
     | "getShare"
     | "getShareGrant"

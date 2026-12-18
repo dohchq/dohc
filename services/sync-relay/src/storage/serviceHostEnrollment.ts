@@ -608,7 +608,10 @@ function assertShareCovers(
   )
     throw notFound();
   const parsed = parseStoredAnyShareSelectorJson(share.selectorJson);
-  const effective = parsed && effectiveShareSelector(parsed, "edit");
+  const effective =
+    parsed &&
+    // Read at most once, when this selector first judges a path in a canvas.
+    effectiveShareSelector(() => storage.canvasListFolders(share.workspaceId), parsed, "edit");
   const granted =
     storage.db
       .prepare(`SELECT 1 FROM sync_relay_shares s WHERE s.share_id=? AND ${ACTIVE_EDIT_GRANT}`)
@@ -2708,7 +2711,10 @@ export function enrolledPathCoverage(
         return selector !== null && memberEditsPath(selector, path);
       });
   }
-  const selector = parsed && effectiveShareSelector(parsed, "edit");
+  const selector =
+    parsed &&
+    // Read at most once, when this selector first judges a path in a canvas.
+    effectiveShareSelector(() => storage.canvasListFolders(share.workspaceId), parsed, "edit");
   if (!selector || !isLiveEditShareSelector(selector) || !canonicalLiveSelector(share, selector))
     return () => false;
   let granted: boolean | undefined;
@@ -3039,8 +3045,9 @@ export function scanServiceHostCandidateShares(
         selectorJson: String(value.selector_json),
         createdAtMs: Number(value.created_at_ms),
       };
+      // Picks candidate shares only. Their paths are judged when they enroll.
       const parsed = parseStoredAnyShareSelectorJson(share.selectorJson),
-        selector = parsed && effectiveShareSelector(parsed, "edit");
+        selector = parsed && effectiveShareSelector("covered", parsed, "edit");
       return selector && isLiveEditShareSelector(selector) && canonicalLiveSelector(share, selector)
         ? [share]
         : [];

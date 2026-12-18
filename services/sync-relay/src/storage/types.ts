@@ -1795,6 +1795,7 @@ export interface SyncRelayStorage {
     selectorPaths: readonly string[];
     sha256: string;
     epochLogFloor: number;
+    outsideCanvasLists?: true;
   }): SyncRelayLogRow[];
   captureReadRevisionMatches(): () => boolean;
   observeLiveHostWrites(changed: import("../relayWriteChanges").RelayWriteObserver): () => void;
@@ -1805,6 +1806,8 @@ export interface SyncRelayStorage {
     sha256: string;
     afterPath?: string;
   }): Array<{ path: string; row: SyncRelayLogRow }>;
+  /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
+  canvasListFolders(workspaceId: string): string[];
   isCurrentFileState(input: {
     workspaceId: string;
     versionId: string;
@@ -2079,6 +2082,7 @@ export interface SyncRelayStorage {
     sha256: string;
     semantics: "historical-log" | "current-state";
     selectorPaths?: readonly string[];
+    outsideCanvasLists?: true;
   }): SyncRelayLogRow[];
   // version.create snapshot candidates use their own exact-hash index. The
   // share filter still decides which snapshots the selector exposes.

@@ -1198,6 +1198,13 @@ it("mediates named native file uploads and downloads through explicitly granted 
     grantId: "native-files",
     grant: { ...pinned, operationIds: [id(5), id(6)], discover: true },
   });
+  // Below Edit, a granted write still doesn't run.
+  expect((await put({ ...upload, idempotencyKey: "view-upload" })).status).toBe(404);
+  f.storage.tx(() =>
+    f.storage.db
+      .prepare(`UPDATE sync_relay_share_grants SET access='edit' WHERE grant_id='native-files'`)
+      .run(),
+  );
   const response = await put(
     { ...upload, byteLength: bytes.byteLength },
     new ReadableStream({

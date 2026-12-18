@@ -1,3 +1,5 @@
+import { canvasListFolderOf } from "../canvasPaths";
+import { CANVAS_LIST_FOLDER_INSERT_SQL } from "./canvasListFolders";
 import {
   commitHostedSettlement,
   settlementCommitted,
@@ -452,6 +454,7 @@ export function appendLogBatchInTransaction(
   );
   const objectPathStmt = storage.db.prepare(OBJECT_PATH_UPSERT_SQL);
   const objectMomentStmt = storage.db.prepare(OBJECT_MOMENT_INSERT_SQL);
+  const canvasListFolderStmt = storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL);
   const versionSnapshotBlobStmt = storage.db.prepare(VERSION_SNAPSHOT_BLOB_INSERT_SQL);
   const currentFileStmt = currentFileStatements(storage.db);
   const owner = input.workReferences?.userId;
@@ -562,6 +565,11 @@ export function appendLogBatchInTransaction(
           moment.byteLength,
           moment.recordedAtMs,
         );
+        const listFolder =
+          moment.versionId === "main" && moment.path !== null
+            ? canvasListFolderOf(moment.path)
+            : null;
+        if (listFolder) canvasListFolderStmt.run(input.workspaceId, listFolder);
       }
     }
     if (op.opKind === "version.create") {

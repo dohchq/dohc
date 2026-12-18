@@ -342,6 +342,55 @@ it("lets a person invited by name read the table and change one field, and nothi
     ).toMatchObject(notFound);
 });
 
+it("runs only read-only operations for a named recipient below Edit, whatever their data grant holds", async () => {
+  const f = await trip();
+  const ben = { kind: "named" as const, workspaceId: "w", userId: "ben", grantId: "ben-grant" };
+  const list = async (auth: typeof ben | typeof owner, idempotencyKey: string) =>
+    (
+      (await f.host.invoke(auth, { ...f.stamp, operationId: LIST, input: {}, idempotencyKey }))
+        .result as { rows: { id: string; version: number; values: Record<string, unknown> }[] }
+    ).rows;
+  let reads = 0;
+  const hotel = async () =>
+    (await list(owner, `owner-${reads++}`)).find((row) => row.values[ITEM] === "Hotel")!;
+  const edit = async (amount: number, idempotencyKey: string) => {
+    const row = await hotel();
+    return f.host.invoke(ben, {
+      ...f.stamp,
+      operationId: EDIT,
+      input: { id: row.id, expectedVersion: row.version, values: { [AMOUNT]: amount } },
+      idempotencyKey,
+    });
+  };
+  const retune = (access: string) =>
+    expect(
+      f.storage.retuneNamedShareGrant({
+        shareId: "share-ben-grant",
+        grantId: "ben-grant",
+        access,
+        changedAtMs: 3,
+        guard() {},
+      }).ok,
+    ).toBe(true);
+
+  // Below Edit, a named recipient runs only read-only operations.
+  for (const access of ["comment", "view"]) {
+    retune(access);
+    const before = await hotel();
+    await expect(edit(1, `${access}-edit`), access).rejects.toMatchObject({
+      code: "not_authorized",
+    });
+    expect(await hotel(), access).toEqual(before);
+    expect((await list(ben, `${access}-list`)).map((row) => row.values[ITEM]).sort()).toEqual([
+      "Flights",
+      "Hotel",
+    ]);
+  }
+  retune("edit");
+  await edit(1200, "edit-edit");
+  expect((await hotel()).values[AMOUNT]).toBe(1200);
+});
+
 it("lets a workspace owner list, create, edit, and delete Collection records via workspaceId, while refusing non-owners and fenced owners", async () => {
   const f = await trip();
   const ownerCall = (operation: string, args: unknown, as = "owner:s-owner:browser") =>

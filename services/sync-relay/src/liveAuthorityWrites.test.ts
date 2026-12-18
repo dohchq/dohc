@@ -5,6 +5,7 @@ import { binding, fixture as ticketFixture, scope, seedLinkAgent } from "./liveT
 import { cleanups, fixture as namedLiveFixture } from "./namedLiveRoutes.test-helper";
 import { observeRelayWrites } from "./relayWriteChanges";
 import { authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
+import { fileSideOf, pathLevel } from "./shareFilter";
 import { initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import { LIVE_AUTHORITY_TABLES } from "./storage/liveAuthorityWrites";
@@ -136,6 +137,14 @@ it("lists every table the live checks read, and watches each for writes", async 
     expiresAtMs: 2000,
   });
   capture(link.storage as StorageContext, agent.actor);
+  // A share of a canvas also reads the canvas's list folders.
+  const canvas = "canvas-11111111-2222-4333-8444-555555555555";
+  f.storage.db.exec(`
+    UPDATE sync_relay_object_moments SET path = '${canvas}/a.md' WHERE object_id = '${binding.objectId}';
+    UPDATE sync_relay_live_documents SET current_path = '${canvas}/a.md' WHERE object_id = '${binding.objectId}';
+    UPDATE sync_relay_shares SET selector_json = '{"paths":["${canvas}"],"versionId":null}'
+      WHERE share_id = '${scope.shareId}';`);
+  capture(f.storage, { kind: "named", userId: scope.userId, grantId: scope.grantId });
   // Each kind of editor was checked.
   expect([...read]).toEqual(
     expect.arrayContaining([
@@ -144,6 +153,7 @@ it("lists every table the live checks read, and watches each for writes", async 
       "sync_relay_workspace_members",
       "sync_relay_link_sessions",
       "sync_relay_agent_tokens",
+      "sync_relay_canvas_list_folders",
     ]),
   );
   expect(
@@ -175,6 +185,11 @@ it("wakes waiting opens on writes to every table their grant check reads, or say
   // Each check below then reads the deletion fences and the member's email.
   initializeAccountDeletion(f.storage, "k".repeat(32));
   f.storage.refreshAccountEmail("member-1", { verifiedEmail: "sam@example.test" }, 7);
+  // A share of a canvas, whose check judges a path there.
+  const canvas = "canvas-11111111-2222-4333-8444-555555555555";
+  f.storage.db
+    .prepare("UPDATE sync_relay_shares SET selector_json = ? WHERE share_id = ?")
+    .run(JSON.stringify({ paths: [canvas], versionId: null }), scope.shareId);
   const read = new Set<string>();
   const db = f.storage.db as unknown as DatabaseSync;
   db.setAuthorizer((action, table, _column, database) => {
@@ -188,10 +203,15 @@ it("wakes waiting opens on writes to every table their grant check reads, or say
     ] as const) {
       const grants = f.storage.listActiveShareGrantsForRecipient(shareId, userId);
       expect(grants).toHaveLength(1);
-      for (const { grantId } of grants)
-        expect(
-          authorizeNamedLiveEditShareGrant({ storage: f.storage, actorUserId: userId, grantId }).ok,
-        ).toBe(true);
+      for (const { grantId } of grants) {
+        const authority = authorizeNamedLiveEditShareGrant({
+          storage: f.storage,
+          actorUserId: userId,
+          grantId,
+        });
+        expect(authority.ok).toBe(true);
+        if (authority.ok) pathLevel(fileSideOf(authority.effectiveSelector)!, `${canvas}/a.md`);
+      }
     }
   } finally {
     db.setAuthorizer(null);

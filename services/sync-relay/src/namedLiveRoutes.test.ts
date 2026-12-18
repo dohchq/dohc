@@ -275,6 +275,24 @@ it.each<Record<string, string>>([
   },
 );
 
+it("answers a View link's ticket for a list inside a shared canvas as not found", async () => {
+  const f = await fixture(limits, true);
+  const canvas = "canvas-11111111-2222-4333-8444-555555555555";
+  f.raw.exec(`UPDATE sync_relay_object_moments SET path='${canvas}/notes/a.md';
+    UPDATE sync_relay_shares SET selector_json='{"paths":["${canvas}"],"versionId":null}';
+    UPDATE sync_relay_share_grants SET access='view'`);
+  const ticket = { discriminator: f.discriminator, objectId: binding.objectId };
+  // An ordinary page of the canvas hears its level.
+  const page = await f.post("/sync/live/link-tickets", ticket);
+  expect(await page.json()).toMatchObject({ code: "link_view_access" });
+  f.raw
+    .prepare(`INSERT INTO sync_relay_canvas_list_folders(workspace_id,folder) VALUES(?,?)`)
+    .run(binding.workspaceId, `${canvas}/notes`);
+  const list = await f.post("/sync/live/link-tickets", ticket);
+  expect(list.status).toBe(404);
+  expect(await list.text()).not.toContain("link_view_access");
+});
+
 type LinkFixture = Awaited<ReturnType<typeof fixture>>;
 // The agent signed in nearly an hour ago: its token expires before a link holder's session (61 s).
 const agentExpiresAtMs = 2000;

@@ -43,6 +43,7 @@ export function createLinkCredentialRoutes(
     | "redeemLinkHandoffCode"
     | "getShare"
     | "getShareGrant"
+    | "canvasListFolders"
     | "findChannelCreateKind"
   > &
     WorkspaceOwnerCheck,

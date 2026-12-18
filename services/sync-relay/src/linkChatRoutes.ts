@@ -110,6 +110,7 @@ export function createLinkChatRoutes(options: {
     | "readShareTx"
     | "fetchChatMessages"
     | "fetchChannelMessages"
+    | "canvasListFolders"
     | "findChannelCreateKind"
     | "getShare"
     | "getShareGrant"

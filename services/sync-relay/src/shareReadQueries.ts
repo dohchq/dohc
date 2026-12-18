@@ -16,6 +16,7 @@ import {
   hasValidShareMomentShape,
   fileSideOf,
   isGroupSelector,
+  leavesOutCanvasLists,
   parseShareOpPayloadWithReferencedPaths,
   pathLevel,
   pathVisibleThroughShare,
@@ -138,11 +139,11 @@ export function createShareReadQueries(
     const record = parsed && asRecord(parsed.payload);
     if (!files || !record || !hasValidShareMomentShape(record)) return null;
     // The accountless replica never held what lies outside it, so it gets
-    // only the half it sees.
+    // only the half it sees. A path the share leaves out lies outside it.
     const moved = boundaryMove(
       files,
       record,
-      (path) => projection.projectPath(path) !== null,
+      (path) => projection.projectPath(path) !== null && visibleSharePath(files, path) !== null,
       chatResolver,
     );
     return moved?.decision.allowed ? projection.projectPayload(moved.decision.payload) : null;
@@ -543,6 +544,7 @@ export function createShareReadQueries(
         sha256,
         semantics: "historical-log",
         ...(selector.paths.length > 0 ? { selectorPaths: selector.paths } : {}),
+        ...(leavesOutCanvasLists(selector) ? { outsideCanvasLists: true as const } : {}),
       }),
       ...storage.listVersionCreateLogRowsByBlob({ workspaceId, versionId, sha256 }),
     ]
@@ -585,6 +587,7 @@ export function createShareReadQueries(
         selectorPaths: selector.paths,
         sha256,
         epochLogFloor,
+        ...(leavesOutCanvasLists(selector) ? { outsideCanvasLists: true as const } : {}),
       }),
       ...storage.listVersionCreateLogRowsByBlob({
         workspaceId,

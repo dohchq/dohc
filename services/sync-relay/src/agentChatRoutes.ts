@@ -54,6 +54,7 @@ type AgentChatStorage = Pick<
   | "appendAgentChatPost"
   | "authenticateAgentAuthority"
   | "fetchChatMessages"
+  | "canvasListFolders"
   | "findChannelCreateKind"
   | "getShare"
   | "getShareGrant"

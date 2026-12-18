@@ -304,7 +304,11 @@ export interface ValidatedLinkCapability {
 export function validateLinkCapability(input: {
   storage: Pick<
     SyncRelayStorage,
-    "findLinkSessionByCapabilityHash" | "getShare" | "getShareGrant" | "findChannelCreateKind"
+    | "findLinkSessionByCapabilityHash"
+    | "getShare"
+    | "getShareGrant"
+    | "findChannelCreateKind"
+    | "canvasListFolders"
   > &
     WorkspaceOwnerCheck;
   capabilityToken: string;

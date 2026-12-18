@@ -42,6 +42,7 @@ const CURRENT_SCAN_FACTOR = 10;
 export function createLinkReadRoutes(
   storage: Pick<
     SyncRelayStorage,
+    | "canvasListFolders"
     | "findChannelCreateKind"
     | "getShare"
     | "getShareGrant"
@@ -475,6 +476,8 @@ export function createLinkReadRoutes(
       sha256: route.sha256,
       epochLogFloor,
       visible: (path: string) => visibleSharePath(selector, path) !== null,
+      // A share that leaves folders out pages past their files.
+      ...(selector.levelAt ? { pastHidden: true as const } : {}),
     });
     const currentByteLength = storage.currentFileBlobByteLength(
       blobLookup(capability.effectiveSelector),

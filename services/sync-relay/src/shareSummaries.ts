@@ -66,7 +66,8 @@ export function createShareSummaries(
     selector: StoredAnyShareSelector,
     access: string,
   ) => {
-    const effective = effectiveShareSelector(selector, access);
+    // Judges no path, so list folders inside a canvas may stay covered.
+    const effective = effectiveShareSelector("covered", selector, access);
     if (!namedBrowserOrigin || !effective) return {};
     if (
       isGroupSelector(effective) &&
@@ -89,7 +90,7 @@ export function createShareSummaries(
     selector: StoredAnyShareSelector | null,
     access: string,
   ) => {
-    const effective = selector && effectiveShareSelector(selector, access);
+    const effective = selector && effectiveShareSelector("covered", selector, access);
     return effective && isGroupSelector(effective)
       ? {
           fileScope: groupChannelIsOrdinary(effective, {

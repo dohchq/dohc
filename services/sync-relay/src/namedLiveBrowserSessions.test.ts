@@ -63,6 +63,7 @@ function fixture(
     getShareGrant: vi.fn((id: string) => grants.get(id) ?? null),
     workspaces: { isOwnedBy: () => true },
     findChannelCreateKind: () => null,
+    canvasListFolders: () => [],
   };
   const resolveActor = vi.fn<ResolveActor>(async (request, workspaceId) => {
     const cookie = request.headers.get("cookie");

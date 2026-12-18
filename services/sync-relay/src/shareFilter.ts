@@ -21,6 +21,7 @@ import { createAccountlessPathProjection } from "./accountlessPathProjection";
 import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
 import { asRecord } from "@dohc/workspace-core";
 import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
+import { canvasListFolderOf, inCanvasFolder, isCanvasLayoutPath } from "./canvasPaths";
 import { RELAY_ERRORS } from "./errors";
 import { pathCollisionKey } from "./pathCollisionKey";
 import {
@@ -128,6 +129,8 @@ export interface StoredGroupShareSelector {
 
 export interface GroupShareSelector extends StoredGroupShareSelector {
   access: ChatShareAccess;
+  // The list folders a share of a canvas leaves out (`effectiveShareSelector`).
+  leavesOut?: (path: string) => boolean;
 }
 
 export type AnyShareSelector =
@@ -148,17 +151,74 @@ export function storedSelectorReadable(selector: StoredAnyShareSelector, access:
     : isShareAccessValue(access);
 }
 
+/**
+ * The workspace's list folders inside canvas folders, read when a path is
+ * first judged: `() => storage.canvasListFolders(workspaceId)`. `"covered"`
+ * keeps them covered, only for owner-side checks that judge no path or that
+ * pause or refuse more by covering more.
+ */
+export type CanvasListFolders = (() => readonly string[]) | "covered";
+
+// A share whose paths reach into a canvas folder leaves out every list folder
+// inside it, whether or not the owner includes the list. Lists come along only
+// as Collection operation grants (ADR 0023).
+function listsLeftOut(
+  paths: readonly string[],
+  lists: CanvasListFolders,
+): ((path: string) => boolean) | null {
+  if (lists === "covered" || !paths.some(inCanvasFolder)) return null;
+  let folders: string[] | undefined;
+  return (path) => {
+    folders ??= lists().map(pathCollisionKey);
+    const key = pathCollisionKey(path);
+    return folders.some((folder) => key === folder || key.startsWith(`${folder}/`));
+  };
+}
+
+// The `levelAt` of each selector that leaves canvas lists out. A spread copy
+// of the selector keeps its function, so it stays known.
+const LEAVES_OUT_LISTS = new WeakSet<(path: string) => ShareAccess | null>();
+function levelLeavingOut(
+  leavesOut: (path: string) => boolean,
+  access: ShareAccess,
+): (path: string) => ShareAccess | null {
+  const levelAt = (path: string) => (leavesOut(path) ? null : access);
+  LEAVES_OUT_LISTS.add(levelAt);
+  return levelAt;
+}
+
+// Whether a selector leaves canvas list folders out, so storage can skip their
+// rows before a lookup's limit. The share filter still judges each row.
+export function leavesOutCanvasLists(selector: ShareSelector): boolean {
+  return selector.levelAt !== undefined && LEAVES_OUT_LISTS.has(selector.levelAt);
+}
+
+// A recipient whose share leaves canvas lists out can't start one either: a
+// list marker would take its folder out of their own share.
+function startsLeftOutList(selector: ShareSelector, path: string): boolean {
+  return leavesOutCanvasLists(selector) && canvasListFolderOf(path) !== null;
+}
+
 // A workspace share's selector needs the member's reach, which only share
 // authorization builds (`validateCurrentShareGrant`), so it is never one of these.
 export function effectiveShareSelector(
+  lists: CanvasListFolders,
   selector: StoredAnyShareSelector,
   access: unknown,
 ): Exclude<AnyShareSelector, WorkspaceShareSelector> | null {
   if ("kind" in selector) {
-    if (selector.kind === "workspace") return null;
-    return isChatShareAccessValue(access) ? { ...selector, access } : null;
+    if (selector.kind === "workspace" || !isChatShareAccessValue(access)) return null;
+    if (selector.kind === "chat") return { ...selector, access };
+    const leavesOut = listsLeftOut(selector.paths, lists);
+    return { ...selector, access, ...(leavesOut ? { leavesOut } : {}) };
   }
-  return isShareAccessValue(access) ? { ...selector, access } : null;
+  if (!isShareAccessValue(access)) return null;
+  const leavesOut = listsLeftOut(selector.paths, lists);
+  return {
+    ...selector,
+    access,
+    ...(leavesOut ? { levelAt: levelLeavingOut(leavesOut, access) } : {}),
+  };
 }
 
 export function isWorkspaceSelector(
@@ -189,10 +249,13 @@ export function chatHalfOfGroup(selector: GroupShareSelector): ChatChannelShareS
 // The file half of a group grant. read-write edits the folder; read-only
 // views it.
 export function fileHalfOfGroup(selector: GroupShareSelector): PathShareSelector {
+  const access = selector.access === "read-write" ? "edit" : "view";
+  const leavesOut = selector.leavesOut;
   return {
     paths: selector.paths,
     versionId: null,
-    access: selector.access === "read-write" ? "edit" : "view",
+    access,
+    ...(leavesOut ? { levelAt: levelLeavingOut(leavesOut, access) } : {}),
   };
 }
 
@@ -1895,7 +1958,8 @@ export function filterProposedChangeForShare(
     }
     if (!SHA256_HEX_PATTERN.test(claimedBaseSha)) return { allowed: false };
     basedOnPath = visibleSharePath(selector, claimedBasePath);
-    if (basedOnPath === null) return { allowed: false };
+    // A canvas's layout changes only on its owner's side.
+    if (basedOnPath === null || isCanvasLayoutPath(basedOnPath)) return { allowed: false };
     if (pathLevel(selector, basedOnPath) !== "edit") return { allowed: false };
     basedOnBlobSha256 = claimedBaseSha;
   }
@@ -1931,7 +1995,8 @@ export function filterProposedChangeForShare(
   // The destination is tested exactly as the source is: a change that lands
   // outside the selector is refused rather than admitted and clipped later.
   const afterPath = visibleSharePath(selector, claimedAfterPath);
-  if (afterPath === null) return { allowed: false };
+  if (afterPath === null || isCanvasLayoutPath(afterPath) || startsLeftOutList(selector, afterPath))
+    return { allowed: false };
   if (pathLevel(selector, afterPath) !== "edit") return { allowed: false };
 
   const afterContentKind = record.afterContentKind;
