@@ -796,6 +796,55 @@ describe("a relation to another Collection", () => {
     );
     expect(onOpenRecord).not.toHaveBeenCalled();
   });
+
+  it("keeps a record opened here after an earlier chip's lookup answers late", async () => {
+    const schema: CollectionSchema = {
+      ...RELATION_SCHEMA,
+      fields: [
+        ...RELATION_SCHEMA.fields,
+        { name: "next", type: "relation", collection: "tasks", many: false },
+      ],
+    };
+    const plan = task("rec-p1", "Ada");
+    plan.values.push({
+      field: "next",
+      value: "rec-2",
+      validation: { status: "valid" },
+      resolvedRelations: [{ recordId: "rec-2", label: "Ship" }],
+    });
+    const ship: CollectionRecord = {
+      id: "rec-2",
+      path: "tasks/Ship.md",
+      conflicted: false,
+      values: [
+        { field: "title", value: "Ship", validation: { status: "valid" }, resolvedRelations: [] },
+      ],
+    };
+    const bridge = makeBridge([plan, ship], schema, {
+      related: { people: [person("rec-p1", "Ada")] },
+    });
+    const read = bridge.queryCollectionRecords.getMockImplementation()!;
+    const held = deferred();
+    bridge.queryCollectionRecords.mockImplementation(async (params) => {
+      if (params.collectionPath === "people") await held.promise;
+      return read(params);
+    });
+    const onOpenRecord = vi.fn();
+    renderPage(bridge, undefined, onOpenRecord);
+    await screen.findByText("Plan");
+    const grid = within(screen.getByRole("grid"));
+
+    fireEvent.click(grid.getByRole("link", { name: "Ada" }));
+    await waitFor(() =>
+      expect(bridge.queryCollectionRecords).toHaveBeenCalledWith(
+        expect.objectContaining({ collectionPath: "people" }),
+      ),
+    );
+    fireEvent.click(grid.getByRole("link", { name: "Ship" }));
+    await act(async () => held.resolve());
+
+    expect(onOpenRecord).not.toHaveBeenCalled();
+  });
 });
 
 describe("Button fields", () => {

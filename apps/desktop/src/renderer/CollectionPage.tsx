@@ -972,8 +972,14 @@ export function CollectionPage({
     [makeRecord, groupBy],
   );
   // Stable, so opening or closing a record builds no column of the table again.
+  // A related record in another Collection still being looked up, by its ask.
+  // Opening any record here replaces it, so a late answer opens nothing.
+  const relatedAsk = useRef(0);
   const openInPanel = useRef(recordPanel.open);
-  openInPanel.current = recordPanel.open;
+  openInPanel.current = (key, shown) => {
+    relatedAsk.current += 1;
+    recordPanel.open(key, shown);
+  };
   const openRecord = useCallback(
     (record: CollectionRecord) => openInPanel.current(record.id, () => setBackTrail([])),
     [setBackTrail],
@@ -1004,7 +1010,6 @@ export function CollectionPage({
   useSyncExternalStore(cells.subscribe, cells.version);
   // A record in another Collection opens as its own Page, as Open as page opens one here.
   // A later chip's ask replaces an earlier one that has not answered.
-  const relatedAsk = useRef(0);
   const openRelatedPage = (target: RelationChipTarget) => {
     const ask = ++relatedAsk.current;
     const superseded = () => !pageOpen.current || relatedAsk.current !== ask;
