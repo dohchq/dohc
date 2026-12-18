@@ -40,7 +40,7 @@ import {
   watchLiveSessions,
 } from "../documentVersionKey";
 import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
-import { FileViewHostProvider, liveEditingPausedPaths } from "../fileViewHost";
+import { FileViewHostProvider, liveEditingPausedEntries } from "../fileViewHost";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { OpenSharedView, shareLevel } from "../OpenSharedView";
 import { dialogPanel, Overlay } from "../Overlay";
@@ -1397,16 +1397,19 @@ function RuntimeInner(props: {
 
   const allFiles = props.deskFiles ?? props.initialFiles ?? NO_FILES;
   const allFolders = props.deskFolders ?? props.initialFolders ?? NO_FOLDERS;
-  // Rebuilt only when a status read changes the lists, so a file view looks
-  // its path up once per render.
-  const livePausedPaths = syncStatus?.ownerLivePausedPaths;
-  const liveQuarantines = syncStatus?.ownerLiveQuarantines;
+  // Keyed on the paused notes themselves: a status read that changes anything
+  // else must not repaint every open page.
+  const livePausedKey = JSON.stringify(
+    liveEditingPausedEntries(syncStatus?.ownerLivePausedPaths, syncStatus?.ownerLiveQuarantines),
+  );
   const fileViewHost = useMemo(
     () => ({
       workspaceId,
-      liveEditingPaused: liveEditingPausedPaths(livePausedPaths, liveQuarantines),
+      liveEditingPaused: new Map(
+        JSON.parse(livePausedKey) as ReturnType<typeof liveEditingPausedEntries>,
+      ),
     }),
-    [workspaceId, livePausedPaths, liveQuarantines],
+    [workspaceId, livePausedKey],
   );
 
   return (

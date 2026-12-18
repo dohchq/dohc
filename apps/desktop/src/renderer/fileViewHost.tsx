@@ -42,12 +42,15 @@ function queueHoldsNote(row: OwnerLiveQuarantine): boolean {
   return !row.saveOnly && !row.earlier && HOLDS[row.recovery];
 }
 
-export function liveEditingPausedPaths(
+// A refused queue wins over a full one for the same note.
+export function liveEditingPausedEntries(
   paused: SyncStatusResult["ownerLivePausedPaths"],
   quarantines: SyncStatusResult["ownerLiveQuarantines"],
-): ReadonlyMap<string, "refused" | "full"> {
-  return new Map<string, "refused" | "full">([
-    ...(paused ?? []).map((path) => [path, "full"] as const),
-    ...(quarantines ?? []).filter(queueHoldsNote).map((row) => [row.path, "refused"] as const),
-  ]);
+): Array<[string, "refused" | "full"]> {
+  return [
+    ...(paused ?? []).map((path): [string, "full"] => [path, "full"]),
+    ...(quarantines ?? [])
+      .filter(queueHoldsNote)
+      .map((row): [string, "refused"] => [row.path, "refused"]),
+  ];
 }

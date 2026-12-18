@@ -16,6 +16,7 @@ import { confirmExternalOpen } from "../ExternalLinkConfirm";
 import { Overlay } from "../Overlay";
 import { Menu } from "../ui/Menu";
 import { LIVE_EDITING_PAUSED_REASON, LIVE_EDITS_WAITING_REASON } from "../readOnlyReasons";
+import { useFileViewHost, type FileViewHost } from "../fileViewHost";
 import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -868,5 +869,24 @@ describe("CanvasRuntimeHost", () => {
     act(() => emitActivity([]));
     await waitFor(() => expect(editable()).toBe("true"));
     expect(screen.queryByTestId("markdown-save-state")?.dataset.state).not.toBe("read-only");
+  });
+
+  it("hands open pages the same paused list when a status read changes nothing about it", async () => {
+    let status: SyncStatusResult = { ...SYNCED, ownerLivePausedPaths: ["notes.md"] };
+    const { api, emitActivity } = setupBridge({ getSyncStatus: vi.fn(async () => status) });
+    const seen: (FileViewHost | null)[] = [];
+    function Probe() {
+      seen.push(useFileViewHost(WORKSPACE.workspaceId));
+      return null;
+    }
+    renderHost(vi.fn(), { desk: <Probe /> });
+    await waitFor(() => expect(seen.at(-1)?.liveEditingPaused.get("notes.md")).toBe("full"));
+    const first = seen.at(-1);
+
+    status = { ...status, lastSyncedAtMs: SYNCED.lastSyncedAtMs! + 1, pendingChangeCount: 2 };
+    act(() => emitActivity([]));
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(2));
+    await act(async () => undefined);
+    expect(seen.at(-1)).toBe(first);
   });
 });
