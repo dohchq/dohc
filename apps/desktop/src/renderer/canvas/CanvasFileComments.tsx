@@ -167,15 +167,15 @@ export function FileCommentsColumn(props: {
     try {
       if (!threadId) {
         threadId = (await bridge().createFileChat({ workspaceId, path })).thread.id;
-        // Try again posts into the comment this press started.
+        // Try again posts into the comment this press started; a draft begun since keeps its own.
         const started = threadId;
-        setDraft((current) => (current ? { ...current, threadId: started } : current));
+        setDraft((current) => (current === draft ? { ...current, threadId: started } : current));
       }
       const body = draft.quote
         ? quotedCommentBody(draft.quote, draft.text.trim())
         : draft.text.trim();
       await bridge().sendChatMessage({ workspaceId, threadId, body });
-      setDraft(null);
+      setDraft((current) => (current === draft || current?.threadId === threadId ? null : current));
       setSelected(threadId);
       void threads.retry();
     } catch (error) {

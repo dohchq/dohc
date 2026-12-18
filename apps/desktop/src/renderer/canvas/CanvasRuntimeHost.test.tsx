@@ -1040,6 +1040,36 @@ describe("CanvasRuntimeHost", () => {
     expect(screen.getByTestId("canvas-file-modal")).toBeTruthy();
   });
 
+  it("keeps a new comment's draft when the one cancelled while posting lands", async () => {
+    let started!: (value: { thread: { id: string } }) => void;
+    const sendChatMessage = vi.fn(async () => ({}));
+    setupBridge({
+      listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [] })),
+      createFileChat: vi.fn(() => new Promise((resolve) => (started = resolve))),
+      sendChatMessage,
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    fireEvent.click(await screen.findByTestId("file-comments-toggle"));
+    fireEvent.click(await screen.findByTestId("file-comment-new"));
+    const first = await screen.findByTestId("file-comment-draft-composer");
+    fireEvent.change(first, { target: { value: "First" } });
+    fireEvent.submit(first.closest("form")!);
+    fireEvent.click(within(screen.getByTestId("file-comment-draft")).getByText("Cancel"));
+    fireEvent.click(screen.getByTestId("file-comment-new"));
+    fireEvent.change(await screen.findByTestId("file-comment-draft-composer"), {
+      target: { value: "Second" },
+    });
+
+    await act(async () => started({ thread: { id: "thread-first" } }));
+    await waitFor(() => expect(sendChatMessage).toHaveBeenCalledOnce());
+    expect((screen.getByTestId("file-comment-draft-composer") as HTMLTextAreaElement).value).toBe(
+      "Second",
+    );
+  });
+
   it("opens an automation Notice in its Collection's ⚡ panel, at the run or at its switch", async () => {
     fileModalFocus.length = 0;
     const findAutomationCollection = vi.fn(async ({ automationId }: { automationId: string }) =>
