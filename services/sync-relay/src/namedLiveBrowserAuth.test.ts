@@ -35,6 +35,7 @@ function fixture(
     getShareGrant: vi.fn((id: string) => (id === currentGrant.grantId ? currentGrant : null)),
     workspaces: { isOwnedBy: () => true },
     findChannelCreateKind: () => null,
+    canvasListFolders: () => [],
   };
   return {
     currentShare,

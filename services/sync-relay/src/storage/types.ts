@@ -1805,6 +1805,8 @@ export interface SyncRelayStorage {
     sha256: string;
     afterPath?: string;
   }): Array<{ path: string; row: SyncRelayLogRow }>;
+  /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
+  canvasListFolders(workspaceId: string): string[];
   isCurrentFileState(input: {
     workspaceId: string;
     versionId: string;

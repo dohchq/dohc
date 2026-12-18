@@ -74,6 +74,7 @@ type AgentStorage = Pick<
   | "findLinkGrantByCredentialHash"
   | "getShare"
   | "getShareGrant"
+  | "canvasListFolders"
   | "findChannelCreateKind"
   | "getShareLabels"
   | "beginPersonalAuthorization"

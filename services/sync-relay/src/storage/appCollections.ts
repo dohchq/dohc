@@ -75,7 +75,15 @@ function containment(
   const share = storage.getShare(shareId),
     grant = storage.getShareGrant(grantId);
   const parsed = share && parseStoredAnyShareSelectorJson(share.selectorJson);
-  const selector = parsed && grant && effectiveShareSelector(parsed, grant.access);
+  const selector =
+    share &&
+    parsed &&
+    grant &&
+    effectiveShareSelector(
+      () => storage.canvasListFolders(share.workspaceId),
+      parsed,
+      grant.access,
+    );
   if (
     !selector ||
     "kind" in selector ||

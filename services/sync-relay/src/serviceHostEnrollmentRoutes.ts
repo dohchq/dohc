@@ -135,7 +135,7 @@ export function serviceHostSharePaths(
 ): string[] {
   const share = storage.getShare(input.shareId),
     parsed = share && parseStoredAnyShareSelectorJson(share.selectorJson);
-  const selector = parsed && effectiveShareSelector(parsed, "edit");
+  const selector = parsed && effectiveShareSelector("covered", parsed, "edit");
   if (
     !share ||
     share.workspaceId !== input.workspaceId ||
@@ -237,7 +237,7 @@ export function serviceHostEnrollmentRefusals(
     cursor = share.shareId;
     if (share.granterUserId !== ownerUserId) continue;
     const parsed = parseStoredAnyShareSelectorJson(share.selectorJson);
-    const selector = parsed && effectiveShareSelector(parsed, "edit");
+    const selector = parsed && effectiveShareSelector("covered", parsed, "edit");
     if (!selector || !isLiveEditShareSelector(selector) || "kind" in selector) continue;
     try {
       const paths = serviceHostSharePaths(storage, {

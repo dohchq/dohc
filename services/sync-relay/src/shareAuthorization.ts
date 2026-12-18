@@ -54,7 +54,11 @@ export type ShareAction =
 // A storage without the member check holds no workspace grant: it refuses them.
 type ShareAuthorizationStorage = Pick<
   SyncRelayStorage,
-  "findChannelCreateKind" | "getShare" | "getShareGrant" | "listActiveShareGrantsForRecipient"
+  | "canvasListFolders"
+  | "findChannelCreateKind"
+  | "getShare"
+  | "getShareGrant"
+  | "listActiveShareGrantsForRecipient"
 > &
   WorkspaceOwnerCheck &
   Partial<Pick<SyncRelayStorage, "memberReach">> & {
@@ -300,7 +304,11 @@ function validateCurrentShareGrant(
       effectiveSelector: { kind: "workspace", role: workspaceRole, reach },
     };
   }
-  const effectiveSelector = effectiveShareSelector(storedSelector, grant.access);
+  const effectiveSelector = effectiveShareSelector(
+    () => storage.canvasListFolders(share.workspaceId),
+    storedSelector,
+    grant.access,
+  );
   if (!effectiveSelector) return { ok: false, reason: "gauntlet" };
 
   return { ok: true, share, grant, effectiveSelector };

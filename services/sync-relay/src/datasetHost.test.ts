@@ -443,6 +443,47 @@ it("allows only explicitly granted helper operations with view-only source acces
   await expect(f.invoke(helper, id(6), {}, publicationId)).rejects.toThrow();
 });
 
+it("runs only read-only operations for a named caller below Edit, whatever their data grant holds", async () => {
+  const f = await fixture();
+  await f.activate();
+  f.addHelper();
+  f.host.setDataGrant(owner, {
+    ...scope,
+    grantId: "helper-grant",
+    grant: {
+      operationIds: [id(5), id(6), id(7)],
+      discover: true,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+    },
+  });
+  const setLevel = (access: string) =>
+    f.storage.tx(() =>
+      f.storage.db
+        .prepare("UPDATE sync_relay_share_grants SET access=? WHERE grant_id='helper-grant'")
+        .run(access),
+    );
+  const names = () => f.host.describe(helper, scope).operations.map((operation) => operation.name);
+  for (const level of ["view", "comment"]) {
+    setLevel(level);
+    await expect(
+      f.invoke(helper, id(5), { name: "Ana" }, undefined, `${level}-submit`),
+    ).rejects.toThrow();
+    await expect(
+      f.invoke(helper, id(7), { id: "x", name: "Ana" }, undefined, `${level}-edit`),
+    ).rejects.toThrow();
+    expect(names()).toEqual(["read"]);
+    expect((await f.invoke(helper, id(6), {}, undefined, `${level}-read`)).result).toEqual([]);
+  }
+  setLevel("edit");
+  expect(names()).toEqual(["submit", "read", "edit"]);
+  expect((await f.invoke(helper, id(5), { name: "Ana" }, undefined, "edit-submit")).result).toEqual(
+    {
+      accepted: true,
+    },
+  );
+});
+
 it.each(["invalid principal", "revoked parent", "stale generation"] as const)(
   "refuses named publication access with a %s",
   async (reason) => {

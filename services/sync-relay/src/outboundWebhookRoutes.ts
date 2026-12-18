@@ -156,7 +156,8 @@ function hasActiveNonOwnerEditGrantForPaths(
       if (memberMayEdit(storage, workspaceId, grant, sourcePaths)) return true;
       continue;
     }
-    const effective = effectiveShareSelector(storedSelector, grant.access);
+    // Covering list folders inside a canvas pauses more, never less.
+    const effective = effectiveShareSelector("covered", storedSelector, grant.access);
     if (effective === null) return true;
     const fileSide = fileSideOf(effective);
     if (fileSide === null) continue;

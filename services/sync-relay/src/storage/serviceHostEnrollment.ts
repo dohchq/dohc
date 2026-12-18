@@ -608,7 +608,8 @@ function assertShareCovers(
   )
     throw notFound();
   const parsed = parseStoredAnyShareSelectorJson(share.selectorJson);
-  const effective = parsed && effectiveShareSelector(parsed, "edit");
+  // Owner-side. A recipient's open still judges its path, list folders left out.
+  const effective = parsed && effectiveShareSelector("covered", parsed, "edit");
   const granted =
     storage.db
       .prepare(`SELECT 1 FROM sync_relay_shares s WHERE s.share_id=? AND ${ACTIVE_EDIT_GRANT}`)
@@ -2708,7 +2709,7 @@ export function enrolledPathCoverage(
         return selector !== null && memberEditsPath(selector, path);
       });
   }
-  const selector = parsed && effectiveShareSelector(parsed, "edit");
+  const selector = parsed && effectiveShareSelector("covered", parsed, "edit");
   if (!selector || !isLiveEditShareSelector(selector) || !canonicalLiveSelector(share, selector))
     return () => false;
   let granted: boolean | undefined;
@@ -3040,7 +3041,7 @@ export function scanServiceHostCandidateShares(
         createdAtMs: Number(value.created_at_ms),
       };
       const parsed = parseStoredAnyShareSelectorJson(share.selectorJson),
-        selector = parsed && effectiveShareSelector(parsed, "edit");
+        selector = parsed && effectiveShareSelector("covered", parsed, "edit");
       return selector && isLiveEditShareSelector(selector) && canonicalLiveSelector(share, selector)
         ? [share]
         : [];

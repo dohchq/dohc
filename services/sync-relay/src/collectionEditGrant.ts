@@ -7,7 +7,11 @@ import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
 type GrantStorage = Pick<
   SyncRelayStorage,
-  "findChannelCreateKind" | "getShare" | "getShareGrant" | "listActiveShareGrantsForRecipient"
+  | "canvasListFolders"
+  | "findChannelCreateKind"
+  | "getShare"
+  | "getShareGrant"
+  | "listActiveShareGrantsForRecipient"
 > &
   WorkspaceOwnerCheck;
 

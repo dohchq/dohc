@@ -48,6 +48,7 @@ function storageFixture(
     listActiveShareGrantsForRecipient: () => (storedGrant ? [storedGrant] : []),
     workspaces: { isOwnedBy: () => options.ownerStanding ?? true },
     findChannelCreateKind: () => options.channelKind ?? "channel",
+    canvasListFolders: () => [],
   };
 }
 
@@ -80,6 +81,7 @@ function receivedAuthorityStorage(options: {
     },
     workspaces: { isOwnedBy: () => options.ownerStanding ?? true },
     findChannelCreateKind: () => options.channelKind ?? "channel",
+    canvasListFolders: () => [],
   };
 }
 

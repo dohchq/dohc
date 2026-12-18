@@ -74,6 +74,7 @@ export function createShareInventoryRoutes(
     | "getShareGrant"
     | "getCurrentLinkCredential"
     | "listActiveShareGrantsForRecipient"
+    | "canvasListFolders"
     | "findChannelCreateKind"
     | "listLinkGrantsByWorkspace"
     | "lookupHistoryAccounts"

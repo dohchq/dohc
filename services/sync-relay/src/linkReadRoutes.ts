@@ -42,6 +42,7 @@ const CURRENT_SCAN_FACTOR = 10;
 export function createLinkReadRoutes(
   storage: Pick<
     SyncRelayStorage,
+    | "canvasListFolders"
     | "findChannelCreateKind"
     | "getShare"
     | "getShareGrant"

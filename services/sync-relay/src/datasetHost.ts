@@ -602,9 +602,13 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         ]),
       ),
       ...(defaults?.operationIds.length ? { defaultOperationIds: defaults.operationIds } : {}),
+      // Below Edit, a named caller runs read-only operations only, whatever its
+      // data grant or defaults hold. `effective` is in the token above.
       ...(publication
         ? { operationCeiling: { grantedOnly: true, readOnlyOnly: effective !== "edit" } }
-        : {}),
+        : effective !== "edit"
+          ? { operationCeiling: { readOnlyOnly: true } }
+          : {}),
     };
   }
   function workspacePublication(
@@ -909,7 +913,13 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       throw notFound();
     const { share, grant } = currentGrant;
     const parsed = parseStoredAnyShareSelectorJson(share.selectorJson);
-    const selector = parsed && effectiveShareSelector(parsed, grant.access);
+    const selector =
+      parsed &&
+      effectiveShareSelector(
+        () => storage.canvasListFolders(share.workspaceId),
+        parsed,
+        grant.access,
+      );
     if (
       !selector ||
       "kind" in selector ||
@@ -945,7 +955,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     if (!grantId) throw notFound();
     const authority = named(auth.workspaceId, grantId, auth.userId);
     const namedGrant = storage.getShareGrant(grantId);
-    const namedSelector = parsed && namedGrant && effectiveShareSelector(parsed, namedGrant.access);
+    const namedSelector =
+      parsed &&
+      namedGrant &&
+      effectiveShareSelector(
+        () => storage.canvasListFolders(share.workspaceId),
+        parsed,
+        namedGrant.access,
+      );
     if (
       !namedGrant ||
       namedGrant.shareId !== share.shareId ||

@@ -243,7 +243,13 @@ function authority(
     throw notFound();
   const { share, grant } = current;
   const parsed = parseStoredAnyShareSelectorJson(share.selectorJson),
-    selector = parsed && effectiveShareSelector(parsed, grant.access);
+    selector =
+      parsed &&
+      effectiveShareSelector(
+        () => storage.canvasListFolders(share.workspaceId),
+        parsed,
+        grant.access,
+      );
   if (!selector || "kind" in selector) throw notFound();
   if (
     candidate &&

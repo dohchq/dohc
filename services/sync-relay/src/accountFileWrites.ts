@@ -7,12 +7,8 @@ import {
   MAX_VERSIONED_BINARY_FILE_BYTES,
   OPERATION_ID_PREFIX,
 } from "@dohc/workspace-contracts/engine";
-import {
-  ArrangeCanvas,
-  CanvasFolder,
-  CreateCanvas,
-  marker,
-} from "@dohc/workspace-contracts/canvas";
+import { ArrangeCanvas, CreateCanvas, marker } from "@dohc/workspace-contracts/canvas";
+import { isCanvasLayoutPath } from "./canvasPaths";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
   workspaceDestinationError,
@@ -278,7 +274,7 @@ export function validateBinaryUploadPath(value: unknown): string {
     classifyEngineFilePath(path).kind !== "tracked" ||
     workspaceDestinationError(path, "win32") !== null ||
     /\.(md|markdown|excalidraw)$/i.test(base) ||
-    (base === "canvas.dohc.json" && CanvasFolder.safeParse(parentDir(path)).success) ||
+    isCanvasLayoutPath(path) ||
     RESERVED_UPLOAD_BASENAMES.has(base)
   )
     throw badRequest("This path cannot be uploaded here.");
