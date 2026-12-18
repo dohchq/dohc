@@ -507,13 +507,34 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
     [reportShellError],
   );
 
-  const activeChatNavControllers = useRef(new Set<AbortController>());
+  // Opens a target a Notice's own button names, and says why when it cannot.
+  const activeStepControllers = useRef(new Set<AbortController>());
   useEffect(
     () => () => {
-      for (const controller of activeChatNavControllers.current) controller.abort();
-      activeChatNavControllers.current.clear();
+      for (const controller of activeStepControllers.current) controller.abort();
+      activeStepControllers.current.clear();
     },
     [workspaceId],
+  );
+  const openStepTarget = useCallback(
+    (target: NoticeTarget, failed: string) => {
+      const controller = new AbortController();
+      activeStepControllers.current.add(controller);
+      const run = latest.current.onOpenTarget;
+      void Promise.resolve(run ? run(target, controller.signal) : NOT_HERE)
+        .then(
+          (refusal) => {
+            if (refusal && !controller.signal.aborted) showWarningNotice(refusal);
+          },
+          (error: unknown) => {
+            if (!controller.signal.aborted) reportShellError(failed, error);
+          },
+        )
+        .finally(() => {
+          activeStepControllers.current.delete(controller);
+        });
+    },
+    [showWarningNotice, reportShellError],
   );
   const openChatNav = useCallback(
     (nav: ChatsNav) => {
@@ -535,25 +556,17 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
                 }
               : { to: "chat-channel", channel: nav.channel.id }
             : null;
-      if (!target) return;
-      const controller = new AbortController();
-      activeChatNavControllers.current.add(controller);
-      const run = latest.current.onOpenTarget;
-      void Promise.resolve(run ? run(target, controller.signal) : NOT_HERE)
-        .then(
-          (refusal) => {
-            if (refusal && !controller.signal.aborted) showWarningNotice(refusal);
-          },
-          (error: unknown) => {
-            if (!controller.signal.aborted)
-              reportShellError("dohc could not open this chat.", error);
-          },
-        )
-        .finally(() => {
-          activeChatNavControllers.current.delete(controller);
-        });
+      if (target) openStepTarget(target, "dohc could not open this chat.");
     },
-    [showWarningNotice, reportShellError],
+    [openStepTarget],
+  );
+  const openSharingDeclined = useCallback(
+    (versionId: string, objectId: string) =>
+      openStepTarget(
+        { to: "sharing-declined", versionId, objectId },
+        "dohc could not open this file.",
+      ),
+    [openStepTarget],
   );
   useChatDispatchNotices(
     workspaceId,
@@ -663,6 +676,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       refreshShareView: () => undefined,
       rebuildEngineStore: () => latest.current.onRebuildEngineStore?.(),
       retryLiveDelivery: props.onRetryLiveDelivery,
+      openSharingDeclined,
       connectServer: props.onConnectServer ? () => latest.current.onConnectServer?.() : undefined,
       signInAgain: props.onSignInAgain,
       confirmSyncAccount: props.onConfirmSyncAccount,

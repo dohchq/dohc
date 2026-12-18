@@ -12,6 +12,7 @@ import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { CopyButton } from "./ui/CopyButton";
 import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { inputCount } from "./ui/inputCount";
+import { CHATS_INVITATION_NOTE } from "../notices/noticeTarget";
 import { PendingState } from "./ui/PendingState";
 
 const REFUSED_COPY =
@@ -21,7 +22,7 @@ const BUSY_COPY = "The server is busy. Wait a few seconds.";
 const MISSING_COPY =
   "dohc could not find this share in your account. The person who shared it may have ended it.";
 // A Group invitation or message request is opened on the web or phone.
-const CHATS_COPY = "Open this invitation in your browser or on your phone to join.";
+const CHATS_COPY = CHATS_INVITATION_NOTE;
 const NO_OWN_WORKSPACE_COPY = CHATS_COPY;
 // Why Chats has not shown the invitation. With chats off there is nothing to
 // read again, so `copy` stands alone, without Try again.

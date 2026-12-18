@@ -18,9 +18,6 @@ export type NoticeTarget =
   | { to: "chat-channel"; channel: string }
   // A Collection's views, by its folder.
   | { to: "collection"; path: string }
-  // Chats at a Group invitation or message request. `inputs` is the input
-  // count when Open was chosen, so a later input keeps the person's focus.
-  | { to: "chats-invitation"; shareId: string; inputs: number }
   // An automation's runs in the ⚡ panel, at a run this computer ran.
   | { to: "automation"; automation: string; run?: string; collectionPath?: string }
   // An automation's switch. Through a share, `sharedFile` is its automations.yaml.
@@ -41,6 +38,9 @@ export type NoticeTarget =
   // of the personal agent whose page opens, when the notice names one.
   | { to: "agents-settings"; agent?: string };
 
+// A Group invitation or message request is joined on the web or the phone.
+export const CHATS_INVITATION_NOTE =
+  "Open this invitation in your browser or on your phone to join.";
 export const CHAT_NOT_FOUND_NOTE = "dohc could not find this chat.";
 export const FILE_NOT_FOUND_NOTE = "dohc could not find this file.";
 export const AUTOMATION_NOT_HERE_NOTE =

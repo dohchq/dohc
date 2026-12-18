@@ -140,6 +140,7 @@ function setupBridge(overrides: Record<string, unknown> = {}) {
 function TestDesk(props: {
   runtime: CanvasRuntimeHandle;
   openCanvasSettings: () => void;
+  openAgentSettings?: (agentId?: string) => void;
   closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
   openSearch?: () => void;
@@ -156,6 +157,7 @@ function TestDesk(props: {
       hasActiveCanvas: false,
       refreshFiles: vi.fn(),
       openCanvasSettings,
+      openAgentSettings: (agentId) => desk.current.openAgentSettings?.(agentId),
       openCanvasHistory: vi.fn(),
       placeFileOnCanvas: vi.fn(),
       importFiles: vi.fn(),
@@ -212,6 +214,7 @@ function renderHost(
     onEngineStoreRebuilt?: () => void;
     onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: unknown) => void;
     closeSheets?: () => void;
+    openAgentSettings?: (agentId?: string) => void;
     openChat?: (target: {
       channelId?: string | null;
       threadId?: string;
@@ -256,6 +259,7 @@ function renderHost(
               runtime={runtime}
               openCanvasSettings={openCanvasSettings}
               closeSheets={options?.closeSheets}
+              openAgentSettings={options?.openAgentSettings}
               openChat={options?.openChat}
               openSearch={options?.openSearch}
               closeTop={options?.closeTop}
@@ -703,6 +707,44 @@ describe("CanvasRuntimeHost", () => {
     fireEvent.click(screen.getByTestId("trigger-automation-target"));
     const autoModal = await screen.findByTestId("canvas-file-modal");
     expect(autoModal.textContent).toContain("tasks/collection.yaml");
+  });
+
+  it("opens Settings › Agents at the personal agent a Notice names", async () => {
+    setupBridge();
+    const openAgentSettings = vi.fn();
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { openAgentSettings, onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+
+    act(() => runtime!.openNoticeTarget({ to: "agents-settings", agent: "agent-7" }));
+    await waitFor(() => expect(openAgentSettings).toHaveBeenCalledWith("agent-7"));
+    expect(screen.queryByText("dohc cannot open this from the canvas.")).toBeNull();
+  });
+
+  it("opens the file a Too large to edit live with others Notice names", async () => {
+    setupBridge({
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        sharingDeclined: [
+          {
+            path: "Plans/large.md",
+            objectId: "object-1",
+            versionId: "main",
+            lineagePruned: false,
+            headBlobSha256: "a".repeat(64),
+            constraint: "max_lineage_bytes",
+            limitBytes: 1_000,
+            observedBytes: 2_000,
+          },
+        ],
+      })),
+    });
+    renderHost();
+
+    const toast = await screen.findByTestId("sharing-declined-toast");
+    fireEvent.click(within(toast).getByRole("button", { name: "Open document" }));
+    const modal = await screen.findByTestId("canvas-file-modal");
+    expect(modal.textContent).toContain("Plans/large.md");
   });
 
   it("loads share proposals once when the workspace becomes ready", async () => {

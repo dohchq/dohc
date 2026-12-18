@@ -16,6 +16,7 @@ import type {
   DesktopUserSettingsResult,
   EngineStoreRefusal,
   ListWorkspaceFilesResult,
+  ListWorkspaceVersionsResult,
   MenuCommand,
   RebuildEngineStoreResult,
   RelayShareReceivedRow,
@@ -122,6 +123,8 @@ export interface CanvasDeskCallbacks {
   hasActiveCanvas: boolean;
   refreshFiles: () => Promise<unknown> | void;
   openCanvasSettings: (page?: "automations") => void;
+  // Settings › Agents, at the personal agent whose id is given.
+  openAgentSettings: (agentId?: string) => void;
   openCanvasHistory: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;
@@ -232,6 +235,8 @@ export function CanvasRuntimeHost(props: {
     },
   });
   const syncStatus = syncQuery.value ?? null;
+  const syncStatusRef = useRef(syncStatus);
+  syncStatusRef.current = syncStatus;
   const retrySyncStatus = syncQuery.retry;
   useEffect(() => {
     if (statusReady) void retrySyncStatus();
@@ -516,6 +521,46 @@ export function CanvasRuntimeHost(props: {
     onSwitchWorkspace: props.onSwitchWorkspace,
   });
 
+  // A file too large to edit live with others opens where it is now, in the
+  // open version. The newest status names its path, so a rename still lands
+  // on it and a refusal that has cleared opens nothing.
+  const versionsAnswer = useRef<ListWorkspaceVersionsResult | null>(null);
+  const versionsQuery = useWorkspaceQuery(session, {
+    key: `sharing-declined-versions:${workspaceId}`,
+    manual: true,
+    load: async (signal) => {
+      const answer = await bridge().listWorkspaceVersions({ workspaceId });
+      if (!signal.aborted) versionsAnswer.current = answer;
+      return answer;
+    },
+  });
+  const readVersions = versionsQuery.retry;
+  const openSharingDeclined = useCallback(
+    async (versionId: string, objectId: string, signal: AbortSignal): Promise<string | null> => {
+      const declinedNow = () =>
+        syncStatusRef.current?.sharingDeclined?.find(
+          (entry) => entry.versionId === versionId && entry.objectId === objectId,
+        );
+      if (!declinedNow()) return null;
+      versionsAnswer.current = null;
+      await readVersions();
+      const answer = versionsAnswer.current as ListWorkspaceVersionsResult | null;
+      const declined = declinedNow();
+      if (signal.aborted || !declined) return null;
+      if (answer === null) return "dohc could not check which version this file is in.";
+      const { versions, activeVersionId } = answer;
+      if (declined.versionId === activeVersionId) {
+        openHomeFile(declined.path);
+        return null;
+      }
+      const version = versions.find(({ id }) => id === declined.versionId);
+      return version
+        ? `The file "${declined.path}" is in the version "${version.name}". Switch to that version to open it.`
+        : `The file "${declined.path}" is not in the open version.`;
+    },
+    [openHomeFile, readVersions],
+  );
+
   const openNoticeTarget = useCallback(
     (target: NoticeTarget, signal: AbortSignal): RowOpen => {
       if (target.to === "file") {
@@ -620,6 +665,13 @@ export function CanvasRuntimeHost(props: {
         openConnectServer();
         return Promise.resolve(null);
       }
+      if (target.to === "agents-settings") {
+        deskRef.current?.openAgentSettings(target.agent);
+        return Promise.resolve(null);
+      }
+      if (target.to === "sharing-declined") {
+        return openSharingDeclined(target.versionId, target.objectId, signal);
+      }
       return Promise.resolve("dohc cannot open this from the canvas.");
     },
     [
@@ -630,6 +682,7 @@ export function CanvasRuntimeHost(props: {
       openConflicts,
       openSyncSheet,
       openConnectServer,
+      openSharingDeclined,
       setDialog,
       refreshFilesForHooks,
     ],
