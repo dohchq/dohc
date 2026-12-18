@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DiscussionActivityHub } from "./discussionActivity";
 import { hashLinkBearer } from "./linkSecurity";
 import { type SyncRelayHandler } from "./server";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
@@ -338,6 +339,27 @@ describe("direct writes to a Collection's own files", () => {
     const response = await r.h(request(OWNER, `/sync/${WORKSPACE}/log?since=0&limit=1000`));
     const ops = (await json(response)).ops as Array<{ originId: string }>;
     expect(ops.filter((op) => op.originId.startsWith("relay:collection-file:"))).toHaveLength(1);
+  });
+
+  it("answers the owner's held log read as soon as a recipient's record lands", async () => {
+    const activity = new DiscussionActivityHub();
+    const r = await relay({ overrides: { discussionActivity: activity } });
+    const body = record();
+    await upload(r, body);
+    const head = (
+      await json(await r.h(request(OWNER, `/sync/${WORKSPACE}/log?since=0&limit=1000`)))
+    ).nextCursor as number;
+    const held = r.h(request(OWNER, `/sync/${WORKSPACE}/log?since=${head}&hold=30000`));
+    await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
+
+    expect(await json(await write(r, [create(`${PACKING}/Socks.md`, body)]))).toMatchObject({
+      created: true,
+    });
+    const answered = await Promise.race([
+      held.then(async (response) => (await json(response)).hasMore),
+      new Promise((resolve) => setTimeout(() => resolve("still held"), 2_000)),
+    ]);
+    expect(answered).toBe(true);
   });
 
   it("requires one create, a valid ID, a current document schema, and folder Edit", async () => {

@@ -77,7 +77,7 @@ export function createCollectionWriteRoutes(input: {
   nowMs: () => number;
   newId: () => string;
   claimPendingShares: (userId: string) => Promise<void>;
-  discussionActivity: Pick<DiscussionActivityHub, "wake">;
+  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">;
   lookupUserDisplayName?: (userId: string) => Promise<string | null> | string | null;
 }) {
   const { storage } = input;
@@ -168,7 +168,7 @@ function commit(
   storage: SyncRelayStorage,
   input: CommitCollectionWriteInput,
   workspaceId: string,
-  discussionActivity: Pick<DiscussionActivityHub, "wake">,
+  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">,
   headers: Record<string, string> = {},
 ): Response {
   return answer(
@@ -182,7 +182,7 @@ function commit(
 function answer(
   write: () => CommittedCollectionWrite,
   workspaceId: string,
-  discussionActivity: Pick<DiscussionActivityHub, "wake">,
+  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">,
   headers: Record<string, string>,
 ): Response {
   let committed: CommittedCollectionWrite;
@@ -202,7 +202,7 @@ function answer(
       headers,
     );
   }
-  if (committed.created) discussionActivity.wake(`log:${workspaceId}`);
+  if (committed.created) discussionActivity.wakeLog(workspaceId);
   return jsonResponse({ ok: true, ...committed.receipt, created: committed.created }, 200, headers);
 }
 
@@ -244,7 +244,7 @@ export function createLinkCollectionWriteRoute(input: {
   linkAuthority: Pick<LinkAuthorityResolver, "resolve">;
   nowMs: () => number;
   newId: () => string;
-  discussionActivity: Pick<DiscussionActivityHub, "wake">;
+  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">;
 }) {
   const { storage } = input;
   return async function respondToLinkCollectionWrites(request: Request): Promise<Response> {
@@ -394,7 +394,7 @@ export function createPersonalCollectionWriteRoute(input: {
   admission: LinkCollectionWriteAdmission;
   nowMs: () => number;
   newId: () => string;
-  discussionActivity: Pick<DiscussionActivityHub, "wake">;
+  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">;
   lookupUserDisplayName?: (userId: string) => Promise<string | null> | string | null;
 }) {
   return async function respondToPersonalCollectionWrite(
