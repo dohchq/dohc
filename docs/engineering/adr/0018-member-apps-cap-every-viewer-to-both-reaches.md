@@ -1,10 +1,10 @@
 ---
-status: partially superseded by 0022-member-apps-open-without-viewer-consent.md
+status: superseded by 0023-share-is-the-only-access-model.md
 ---
 
 # Member apps cap every viewer to both the author's and viewer's reach
 
-> Note: The viewer-consent requirement in this ADR is superseded by [ADR 0022](0022-member-apps-open-without-viewer-consent.md). The `author ∩ viewer` operation cap and owner non-escalation rules remain active.
+> Note: Superseded by [ADR 0023](0023-share-is-the-only-access-model.md). Workspace membership is retired, and Share is the only way to give access.
 
 A Member or Admin can share a Member app inside a workspace without waiting for the workspace Owner to approve it. Every call a Member app makes to a Collection runs under the intersection of four caps: the operations the app declares, the author's current Collection grants, the viewer's current Collection grants, and the exact operation set the viewer approved on first open. When the lower of the author's and viewer's folder levels on that Collection is below Edit, only read-only operations run.
 

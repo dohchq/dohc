@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded by 0023-share-is-the-only-access-model.md
 supersedes:
   - 0018-member-apps-cap-every-viewer-to-both-reaches.md (viewer consent requirement only)
 ---
 
 # Member apps open without per-viewer consent and exclude other people's row-filtered records
+
+> Note: Superseded by [ADR 0023](0023-share-is-the-only-access-model.md). Workspace membership is retired, and Share is the only way to give access.
 
 A Member or Admin can share a Member app inside a workspace and teammates can open it immediately without a per-viewer consent screen, a browser-only approval detour, or re-approvals after source edits.
 

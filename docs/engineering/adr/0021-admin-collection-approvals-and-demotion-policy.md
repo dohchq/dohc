@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded by 0023-share-is-the-only-access-model.md
 ---
 
 # Admins approve Collection rules as themselves, and a demotion never stops a live Collection
+
+> Note: Superseded by [ADR 0023](0023-share-is-the-only-access-model.md). Workspace membership is retired, and Share is the only way to give access.
 
 A team workspace needs more than one person who can create a transactional Collection or change its rules. [ADR 0020](0020-collection-workspace-defaults-live-on-the-server.md) let Admins manage grants and defaults on Collections the Owner approved, but only the Owner could approve `schema.sql`, `operations.ts`, and migrations. This ADR lets an active Admin approve them too, on Collections the relay hosts.
 

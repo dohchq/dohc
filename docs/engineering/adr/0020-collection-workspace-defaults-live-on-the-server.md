@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded by 0023-share-is-the-only-access-model.md
 ---
 
 # Collection workspace defaults live on the server beside folder access rules
+
+> Note: Superseded by [ADR 0023](0023-share-is-the-only-access-model.md). Workspace membership is retired, and Share is the only way to give access.
 
 Transactional Collections require explicit operation grants so no app or folder share can widen access by accident. Granting operations one person at a time does not scale when a team of 30 to 100 people joins a workspace. To reconcile explicit Collection capabilities with workspace roles, each Collection can opt in to workspace defaults keyed by folder access level (`View`, `Comment`, `Edit`), capped by folder access rules ([ADR 0017](0017-folder-access-rules-live-on-the-server.md)).
 

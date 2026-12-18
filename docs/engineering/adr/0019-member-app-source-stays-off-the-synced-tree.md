@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: partially superseded by 0023-share-is-the-only-access-model.md
 ---
 
 # Personal and Member app source stays off the synced workspace tree
+
+> Note: [ADR 0023](0023-share-is-the-only-access-model.md) retires Member apps. Keeping personal app source in a local folder outside the received copy still holds, now for personal apps on a list included in a shared canvas. The Member app rules below apply until the membership code is removed.
 
 Under the workspace members design, Members cannot create folders or edit shared app source directly; changes to shared app source go to the Owner as a change proposal. At the same time, [AGENTS.md](../../../AGENTS.md) commits dohc to real, inspectable web apps whose source people and agents can read and continue.
 
