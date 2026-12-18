@@ -15,7 +15,6 @@ import {
   cleanupDesktopWorkspace,
   closeHomeFile,
   createTempWorkspace,
-  openAboutPanel,
   openHomeFile,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
@@ -392,7 +391,6 @@ test("an agent reads a document in a received share, and can't edit it", async (
 });
 
 test("an agent creates a document and comments on it where the person reads comments", async ({}, testInfo) => {
-  test.fail(true, "Waits on document comments in the file view.");
   test.setTimeout(240_000);
   const temp = await createTempWorkspace();
   let desktop: Desktop | null = null;
@@ -425,14 +423,20 @@ test("an agent creates a document and comments on it where the person reads comm
     await expect(editor.getByRole("heading", { name: "Friday 14" })).toBeVisible();
     await expect(editor).toContainText("Fushimi Inari at dawn");
 
-    // The agent comments on it right after the person opened it: a chat
-    // linked to the file, the same kind a person starts from the file's Chats
-    // panel. Finding the file first waits for dohc to finish capturing the
-    // workspace, which an open editor on the new file does not hold up.
+    // The file opens with no comments, so its comments stay closed.
+    const modal = page.getByTestId("canvas-file-modal");
+    const toggle = modal.getByTestId("file-comments-toggle");
+    await expect(toggle).toHaveText("Comments");
+    await expect(modal.getByTestId("file-comments")).toBeHidden();
+
+    // The agent comments on a passage right after the person opened the file,
+    // quoting the Markdown it read. Finding the file first waits for dohc to
+    // finish capturing the workspace, which an open editor on the new file
+    // does not hold up.
     const comment = await agentCli(temp, "fileChatStart", {
       path: "notes/itinerary.md",
       title: "Friday plan",
-      body: "Dawn is 5:40. Should we leave the hotel at 5?",
+      body: "> - Fushimi Inari at **dawn**\n\nDawn is 5:40. Should we leave the hotel at 5?",
     });
     if (!comment.ok) throw new Error(`fileChatStart failed: ${comment.reason}`);
     const threadId = comment.threadId;
@@ -440,19 +444,27 @@ test("an agent creates a document and comments on it where the person reads comm
       agentCli(temp, "fileChats", { path: "notes/itinerary.md" }),
     ).resolves.toMatchObject({ ok: true, threads: [{ id: threadId, title: "Friday plan" }] });
 
-    await openAboutPanel(page);
-    await page.getByTestId("linked-chat-open").click();
-    await expect(page.getByTestId("linked-chat-title")).toContainText("Friday plan");
-    await expect(page.getByTestId("linked-chat-message-body")).toContainText(
+    // It arrives in the open file: counted, and highlighted where it points.
+    await expect(toggle).toHaveText("Comments1");
+    const highlight = editor.locator(`[data-comment-thread="${threadId}"]`);
+    await expect(highlight.first()).toBeVisible({ timeout: 30_000 });
+    await expect(modal.getByTestId("file-comments")).toBeHidden();
+    await highlight.first().click();
+
+    const card = modal.locator(`[data-testid="file-comment"][data-thread-id="${threadId}"]`);
+    await expect(card).toHaveAttribute("aria-current", "true");
+    await expect(card.getByTestId("file-comment-title")).toHaveText("Friday plan");
+    await expect(card.getByTestId("file-comment-quote")).toContainText("Fushimi Inari at");
+    await expect(card.getByTestId("file-comment-body")).toHaveText(
       "Dawn is 5:40. Should we leave the hotel at 5?",
     );
     await expect(
-      page.locator('[data-testid="linked-chat-message-author"][data-author-kind="agent"]'),
+      card.locator('[data-testid="file-comment-message"][data-author-kind="agent"]'),
     ).toHaveCount(1);
 
-    const composer = page.getByTestId("linked-chat-composer");
-    await composer.fill("Yes, 5 is fine.");
-    await composer.press("Enter");
+    const reply = card.getByTestId("file-comment-reply-composer");
+    await reply.fill("Yes, 5 is fine.");
+    await reply.press("Enter");
     await expect
       .poll(
         async () => {
@@ -464,9 +476,27 @@ test("an agent creates a document and comments on it where the person reads comm
         { timeout: 30_000 },
       )
       .toEqual([
-        ["agent", "Dawn is 5:40. Should we leave the hotel at 5?"],
+        ["agent", expect.stringContaining("Dawn is 5:40. Should we leave the hotel at 5?")],
         ["human", "Yes, 5 is fine."],
       ]);
+    await expect(card.getByTestId("file-comment-message")).toHaveCount(2);
+
+    // The person comments on a passage of their own, and the agent reads it with its quote.
+    await editor.getByRole("heading", { name: "Friday 14" }).click({ clickCount: 3 });
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    const draft = modal.getByTestId("file-comment-draft-composer");
+    await expect(draft).toBeFocused();
+    await draft.fill("Book the early train.");
+    await draft.press("Enter");
+    await expect(toggle).toHaveText("Comments2");
+    const listed = await agentCli(temp, "fileChats", { path: "notes/itinerary.md" });
+    if (!listed.ok) throw new Error(`fileChats failed: ${listed.reason}`);
+    const mine = listed.threads.find((thread) => thread.id !== threadId);
+    if (!mine) throw new Error("the person's comment is not listed");
+    const read = await agentCli(temp, "chat", { threadId: mine.id });
+    expect(read.ok && "messages" in read ? read.messages.map((m) => m.body) : []).toEqual([
+      "> Friday 14\n\nBook the early train.",
+    ]);
     await page.screenshot({ path: testInfo.outputPath("agent-comment.png") });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

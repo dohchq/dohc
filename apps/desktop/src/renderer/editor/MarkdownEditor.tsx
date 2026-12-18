@@ -166,6 +166,7 @@ import { makeChangeMarksPlugin, setChangeMarks, type ChangeMarkOpenRequest } fro
 import type { BlockChangeMark } from "./changeMarksModel";
 import { ChangeMarkPopover, type ChangeMarkPopoverState } from "./ChangeMarkPopover";
 import {
+  publishCommentPlaces,
   requestFileComment,
   useFileCommentReveal,
   useFileComments,
@@ -907,6 +908,10 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
                 onOpen: (threadIds) => {
                   const file = commentFileRef.current;
                   requestFileComment(file.workspaceId, file.path, { kind: "open", threadIds });
+                },
+                onPlaced: (places) => {
+                  const file = commentFileRef.current;
+                  publishCommentPlaces(file.workspaceId, file.path, places);
                 },
               }),
               makeChangeMarksPlugin({

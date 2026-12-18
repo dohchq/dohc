@@ -1,6 +1,6 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
-import { Plus, X } from "lucide-react";
+import { MessageSquare, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
@@ -22,6 +22,7 @@ import { pathAllows } from "../shell/pathAllows";
 import { PreloadableFallback } from "../preloadableLazy";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { FileCommentsColumn, useFileCommentThreads } from "./CanvasFileComments";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import { canvasFolderLabel, canvasPages } from "./canvasPages";
 import type { Report } from "./types";
@@ -102,6 +103,19 @@ export function CanvasFileModal(props: {
     onRefreshFiles: props.onRefreshFiles,
     report: reportCollectionError,
   });
+  // A file in the window gets its comments; a List or a Collection does not,
+  // and a received file keeps no records here.
+  const commentable = !list && collectionFolder === null && !allows.mounted;
+  const threads = useFileCommentThreads({ workspaceId, path, enabled: commentable });
+  const commentCount = threads.ready?.comments.length ?? 0;
+  // Opens by itself when the file opens with comments; the window remounts per file.
+  const [commentsOpen, setCommentsOpen] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (threads.ready && commentsOpen === null) setCommentsOpen(threads.ready.comments.length > 0);
+  }, [commentsOpen, threads.ready]);
+  const showComments = commentable && commentsOpen === true;
+  const openComments = useCallback(() => setCommentsOpen(true), []);
+  const closeComments = useCallback(() => setCommentsOpen(false), []);
   const title =
     list && !showSchema
       ? (listTitle ?? (basenameOf(dirnameOf(path)) || "List"))
@@ -145,6 +159,19 @@ export function CanvasFileModal(props: {
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
             >
               {showSchema ? "Collection view" : "View schema"}
+            </button>
+          ) : null}
+          {commentable ? (
+            <button
+              type="button"
+              data-testid="file-comments-toggle"
+              aria-pressed={showComments}
+              onClick={() => setCommentsOpen(!showComments)}
+              className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] transition-colors hover:bg-hover hover:text-ink ${showComments ? "bg-selected text-ink" : "text-muted"}`}
+            >
+              <MessageSquare size={13} aria-hidden />
+              Comments
+              {commentCount > 0 ? <span className="tabular-nums">{commentCount}</span> : null}
             </button>
           ) : null}
           {props.onPlaceOnCanvas && collectionFolder === null && !list ? (
@@ -215,22 +242,40 @@ export function CanvasFileModal(props: {
             </div>
           </>
         ) : (
-          <CanvasFileInspector
-            workspaceId={workspaceId}
-            path={path}
-            allows={allows}
-            siteRevision={revision}
-            autoFocus={false}
-            onButtonError={props.report}
-            onButtonNotice={props.notice}
-            knownMarkdownFiles={pages}
-            refreshCauses={causes}
-            drawingCollaboration={props.presence}
-            onOpenPath={props.onOpenPath}
-            {...(props.headingTarget ? { headingTarget: props.headingTarget } : {})}
-            {...(props.onSharePath ? { onSharePath: props.onSharePath } : {})}
-            {...(props.onOpenToEdit ? { onOpenToEdit: props.onOpenToEdit } : {})}
-          />
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+              <CanvasFileInspector
+                workspaceId={workspaceId}
+                path={path}
+                allows={allows}
+                siteRevision={revision}
+                autoFocus={false}
+                onButtonError={props.report}
+                onButtonNotice={props.notice}
+                knownMarkdownFiles={pages}
+                refreshCauses={causes}
+                drawingCollaboration={props.presence}
+                onOpenPath={props.onOpenPath}
+                {...(props.headingTarget ? { headingTarget: props.headingTarget } : {})}
+                {...(props.onSharePath ? { onSharePath: props.onSharePath } : {})}
+                {...(props.onOpenToEdit ? { onOpenToEdit: props.onOpenToEdit } : {})}
+              />
+            </div>
+            {/* Stays mounted while closed, so a highlight in the page can open it. */}
+            {commentable ? (
+              <div hidden={!showComments} className={showComments ? "contents" : "hidden"}>
+                <FileCommentsColumn
+                  workspaceId={workspaceId}
+                  path={path}
+                  threads={threads}
+                  report={props.report}
+                  onOpenPath={props.onOpenPath}
+                  onOpen={openComments}
+                  onClose={closeComments}
+                />
+              </div>
+            ) : null}
+          </div>
         )}
       </div>
     </Overlay>

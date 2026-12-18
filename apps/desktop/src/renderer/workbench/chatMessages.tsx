@@ -61,11 +61,9 @@ import {
   subscribeChosenColors,
 } from "./chosenColors";
 
-// Shared Chats rendering: the file-rail LinkedChats panel and
-// the workspace Chats view render messages and composers through these same
-// pieces so authorship display and send affordances can never drift. Test
-// ids are prefixed per surface ("linked-chat-*" vs "chats-*") because both
-// panels can be mounted at once.
+// Shared Chats rendering: a Room and a file's comments render authors and
+// composers through these same pieces so they can never drift. Test ids are
+// prefixed per surface because both can be on screen at once.
 
 // Names are stored verbatim for both human and agent authors. A personal
 // agent's name is the one your account's roster holds now, so a rename shows

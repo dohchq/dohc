@@ -957,6 +957,119 @@ describe("CanvasRuntimeHost", () => {
     },
   );
 
+  it("opens a comment's Notice in its file, at that comment", async () => {
+    const thread = { id: "thread-c", title: "Friday plan", createdAtMs: 1, updatedAtMs: 1 };
+    // A person's comment goes by its first line, spaces collapsed and cut at 80.
+    const long = "Could we  leave a little later, since the first train only reaches Inari at six?";
+    const untitled = { id: "thread-d", title: `${long.replace(/\s+/g, " ").slice(0, 79)}…` };
+    const messages: Record<string, { body: string; authorKind: string }> = {
+      "thread-c": { body: "Dawn is 5:40.", authorKind: "agent" },
+      "thread-d": { body: long, authorKind: "human" },
+    };
+    setupBridge({
+      listChatChannels: vi.fn(async () => ({
+        channels: [],
+        fileThreads: [{ ...thread, path: "Notes/plan.md" }],
+      })),
+      listFileChats: vi.fn(async () => ({
+        fileObjectId: "object-1",
+        threads: [thread, { ...untitled, createdAtMs: 2, updatedAtMs: 2 }],
+      })),
+      listChatMessages: vi.fn(async ({ threadId }: { threadId: string }) => ({
+        messages: [
+          {
+            id: `message-${threadId}`,
+            threadId,
+            presentation: { group: messages[threadId]!.authorKind, hue: null, self: false },
+            authorKind: messages[threadId]!.authorKind,
+            authorDisplayName: "Someone",
+            body: messages[threadId]!.body,
+            createdAtMs: 1,
+          },
+        ],
+      })),
+    });
+    const scrolled: Element[] = [];
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolled.push(this);
+      },
+    });
+    try {
+      const desk = { openChat: vi.fn(), openAgentSettings: vi.fn() };
+      let runtime: CanvasRuntimeHandle | null = null;
+      renderHost(vi.fn(), { ...desk, onRuntime: (next) => (runtime = next) });
+      await screen.findByTestId("canvas-body");
+
+      act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c" }));
+      expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain(
+        "Notes/plan.md",
+      );
+      await waitFor(() => expect(screen.getAllByTestId("file-comment")).toHaveLength(2));
+      const [card, person] = screen.getAllByTestId("file-comment");
+      await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
+      expect(scrolled).toContain(card);
+      expect(within(card!).getByTestId("file-comment-title").textContent).toBe("Friday plan");
+      expect(within(person!).queryByTestId("file-comment-title")).toBeNull();
+      expect(screen.getByTestId("file-comments").parentElement!.hidden).toBe(false);
+      expect(desk.openChat).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it("drops a comment's draft on Escape and keeps the file window open", async () => {
+    setupBridge({
+      listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [] })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    await screen.findByTestId("canvas-file-modal");
+
+    fireEvent.click(screen.getByTestId("file-comments-toggle"));
+    fireEvent.click(await screen.findByTestId("file-comment-new"));
+    fireEvent.keyDown(await screen.findByTestId("file-comment-draft-composer"), {
+      key: "Escape",
+    });
+    expect(screen.queryByTestId("file-comment-draft")).toBeNull();
+    expect(screen.getByTestId("canvas-file-modal")).toBeTruthy();
+  });
+
+  it("keeps a new comment's draft when the one cancelled while posting lands", async () => {
+    let started!: (value: { thread: { id: string } }) => void;
+    const sendChatMessage = vi.fn(async () => ({}));
+    setupBridge({
+      listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [] })),
+      createFileChat: vi.fn(() => new Promise((resolve) => (started = resolve))),
+      sendChatMessage,
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    fireEvent.click(await screen.findByTestId("file-comments-toggle"));
+    fireEvent.click(await screen.findByTestId("file-comment-new"));
+    const first = await screen.findByTestId("file-comment-draft-composer");
+    fireEvent.change(first, { target: { value: "First" } });
+    fireEvent.submit(first.closest("form")!);
+    fireEvent.click(within(screen.getByTestId("file-comment-draft")).getByText("Cancel"));
+    fireEvent.click(screen.getByTestId("file-comment-new"));
+    fireEvent.change(await screen.findByTestId("file-comment-draft-composer"), {
+      target: { value: "Second" },
+    });
+
+    await act(async () => started({ thread: { id: "thread-first" } }));
+    await waitFor(() => expect(sendChatMessage).toHaveBeenCalledOnce());
+    expect((screen.getByTestId("file-comment-draft-composer") as HTMLTextAreaElement).value).toBe(
+      "Second",
+    );
+  });
+
   it("opens an automation Notice in its Collection's ⚡ panel, at the run or at its switch", async () => {
     fileModalFocus.length = 0;
     const findAutomationCollection = vi.fn(async ({ automationId }: { automationId: string }) =>

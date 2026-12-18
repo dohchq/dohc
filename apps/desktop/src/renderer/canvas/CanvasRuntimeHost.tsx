@@ -61,6 +61,7 @@ import type { SentNotices } from "../shell/useSentNotices";
 import { useShareAfterSetup } from "../shell/useShareAfterSetup";
 import { useShellDialogs, type ShellDialog } from "../shell/useShellDialogs";
 import { findNoticeChat } from "../shell/findNoticeChat";
+import { requestFileComment } from "../workbench/fileComments";
 import { versionRefusal } from "../shell/versionRefusal";
 import {
   collectionFile,
@@ -692,6 +693,15 @@ export function CanvasRuntimeHost(props: {
           // the conversation that holds the thread before opening it.
           return findNoticeChat(workspaceId, target).then((place) => {
             if (signal.aborted) return null;
+            // A comment opens beside its file, at that comment.
+            if (place?.open === "file" && place.thread.path !== null) {
+              requestFileComment(workspaceId, place.thread.path, {
+                kind: "open",
+                threadIds: [place.thread.id],
+              });
+              openHomeFile(place.thread.path);
+              return null;
+            }
             const nav = place?.open === "chats" ? place.nav : null;
             deskRef.current?.openChat?.({
               channelId: nav && "channel" in nav ? nav.channel.id : null,

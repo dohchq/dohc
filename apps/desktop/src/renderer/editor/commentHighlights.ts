@@ -1,7 +1,7 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import type { CommentAnchor } from "../workbench/fileComments";
+import type { CommentAnchor, CommentPlaces } from "../workbench/fileComments";
 import { quoteFinder } from "./commentAnchors";
 
 export const commentHighlightKey = new PluginKey<DecorationSet>("dohc-comment-highlights");
@@ -35,9 +35,29 @@ export function setCommentAnchors(state: EditorState, anchors: readonly CommentA
   return state.tr.setMeta(commentHighlightKey, anchors).setMeta("addToHistory", false);
 }
 
+// Each anchor's place in reading order, or null for a passage the Page lacks.
+// An order, not a position, so typing elsewhere in the Page changes nothing.
+function placesOf(painted: DecorationSet, anchors: readonly CommentAnchor[]): CommentPlaces {
+  const starts = new Map<string, number>();
+  for (const decoration of painted.find()) {
+    const { threadId } = decoration.spec as { threadId: string };
+    starts.set(threadId, Math.min(starts.get(threadId) ?? decoration.from, decoration.from));
+  }
+  const order = [...starts.entries()].sort((a, b) => a[1] - b[1]).map(([threadId]) => threadId);
+  return new Map(
+    anchors.map((anchor) => {
+      const at = order.indexOf(anchor.threadId);
+      return [anchor.threadId, at === -1 ? null : at];
+    }),
+  );
+}
+
 export function makeCommentHighlightPlugin(options: {
   anchors: () => readonly CommentAnchor[];
   onOpen: (threadIds: string[]) => void;
+  // Where the highlights sit after each change to them; undefined once the
+  // editor closes.
+  onPlaced?: (places: CommentPlaces | undefined) => void;
 }) {
   return new Plugin<DecorationSet>({
     key: commentHighlightKey,
@@ -63,10 +83,19 @@ export function makeCommentHighlightPlugin(options: {
         return false;
       },
     },
-    view() {
+    view(view) {
       let timer = 0;
+      let reported: DecorationSet | undefined;
+      const report = () => {
+        const painted = commentHighlightKey.getState(view.state);
+        if (!painted || painted === reported) return;
+        reported = painted;
+        options.onPlaced?.(placesOf(painted, options.anchors()));
+      };
+      report();
       return {
         update(view, previous) {
+          report();
           if (view.state.doc === previous.doc || options.anchors().length === 0) return;
           window.clearTimeout(timer);
           timer = window.setTimeout(() => {
@@ -75,6 +104,7 @@ export function makeCommentHighlightPlugin(options: {
         },
         destroy() {
           window.clearTimeout(timer);
+          options.onPlaced?.(undefined);
         },
       };
     },

@@ -106,6 +106,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// The canvas shell holds every file window in its home's session.
+const session =
+  (workspaceId: string) =>
+  ({ children }: { children: React.ReactNode }) => (
+    <WorkspaceSessionProvider workspaceId={workspaceId}>{children}</WorkspaceSessionProvider>
+  );
+
+// A file the window shows reads its comments; these files have none.
+const NO_COMMENTS = {
+  listFileChats: async () => ({ fileObjectId: null, threads: [] }),
+  onWorkspaceActivity: () => () => undefined,
+};
+
 describe("CanvasFileModal", () => {
   it("reports partial creation failures to onFailure and resumes with the same recordId on retry", async () => {
     const createCollectionRecord = vi
@@ -121,10 +134,7 @@ describe("CanvasFileModal", () => {
         recordId: "rec_partial_7",
         delivery: "local",
       });
-    vi.stubGlobal("dohcDesktop", {
-      platform: "win32",
-      createCollectionRecord,
-    });
+    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", createCollectionRecord });
     const report = vi.fn();
     render(
       <CanvasFileModal
@@ -139,6 +149,7 @@ describe("CanvasFileModal", () => {
         onOpenPath={vi.fn()}
         onClose={vi.fn()}
       />,
+      { wrapper: session("ws-col-partial") },
     );
     await screen.findByTestId("mock-collection-page");
 
@@ -175,7 +186,7 @@ describe("CanvasFileModal", () => {
   });
 
   it("opens mounted share Collections read-only with Open to edit banner", async () => {
-    vi.stubGlobal("dohcDesktop", { platform: "win32" });
+    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32" });
     const onOpenToEdit = vi.fn();
     render(
       <CanvasFileModal
@@ -191,6 +202,7 @@ describe("CanvasFileModal", () => {
         onOpenToEdit={onOpenToEdit}
         onClose={vi.fn()}
       />,
+      { wrapper: session("ws-mounted-col") },
     );
     await screen.findByTestId("mock-collection-page");
     expect(mocks.lastProps).toEqual({
@@ -217,10 +229,7 @@ describe("CanvasFileModal", () => {
         recordId: "rec_3",
         delivery: "local" as const,
       });
-    vi.stubGlobal("dohcDesktop", {
-      platform: "win32",
-      createCollectionRecord,
-    });
+    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", createCollectionRecord });
     const view = render(
       <CanvasFileModal
         workspaceId="ws-col-folders"
@@ -235,6 +244,7 @@ describe("CanvasFileModal", () => {
         onOpenPath={vi.fn()}
         onClose={vi.fn()}
       />,
+      { wrapper: session("ws-col-folders") },
     );
     await screen.findByTestId("mock-collection-page");
 
@@ -306,7 +316,7 @@ describe("CanvasFileModal", () => {
         kind: "description",
         dataset: { datasetId: "dataset-1", tables: [{ tableId: "table-1", name: "Stock" }] },
       });
-    vi.stubGlobal("dohcDesktop", { platform: "win32", dataset });
+    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", dataset });
     render(
       <WorkspaceSessionProvider workspaceId="ws-offline-list">
         <CanvasFileModal
@@ -340,7 +350,7 @@ describe("CanvasFileModal", () => {
         ],
       },
     });
-    vi.stubGlobal("dohcDesktop", { platform: "win32", dataset });
+    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", dataset });
     const focus = { automationId: "restock", run: "run-1", controls: false, seq: 1 };
     const modal = (path: string, tableId: string | null) => (
       <WorkspaceSessionProvider workspaceId="ws-focus">
@@ -386,7 +396,7 @@ describe("CanvasFileModal", () => {
   });
 
   it("keeps a received copy's dataset.json in the file view", async () => {
-    vi.stubGlobal("dohcDesktop", { platform: "win32" });
+    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32" });
     render(
       <CanvasFileModal
         workspaceId="ws-mounted-list"
@@ -400,6 +410,7 @@ describe("CanvasFileModal", () => {
         onOpenPath={vi.fn()}
         onClose={vi.fn()}
       />,
+      { wrapper: session("ws-mounted-list") },
     );
     expect(await screen.findByTestId("mock-file-inspector")).toBeTruthy();
     expect(screen.queryByTestId("mock-list")).toBeNull();

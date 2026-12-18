@@ -49,14 +49,32 @@ function rangeOf(index: TextIndex, start: number, end: number) {
   return { from: index.positions[start]!, to: index.positions[end - 1]! + 1 };
 }
 
+// An agent that read the Markdown file may quote it with its marks: a heading's
+// `##`, a list item's `-`, `**bold**`, a link's `[words](target)`. The Page
+// shows only the words. A marker leads its line and emphasis comes in pairs, so
+// a sentence's own `2024.`, `3 * 4` or `_id` stays.
+export function withoutMarkdownMarks(quote: string): string {
+  return normalizeQuote(
+    quote
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/^\s*(?:(?:#{1,6}|[-*+]|\d+[.)]|>|\[[ xX]\])\s+)+/gm, "")
+      .replace(/(\*\*|__|~~|`|\*|_)(?=\S)(.+?)(?<=\S)\1(?!\w)/g, "$2"),
+  );
+}
+
 export function quoteFinder(doc: ProseMirrorNode) {
   const index = textIndex(doc);
-  return (quote: string): { from: number; to: number } | null => {
-    const wanted = normalizeQuote(quote);
+  const find = (wanted: string) => {
     if (!wanted) return null;
     const at = index.text.indexOf(wanted);
     return at === -1 ? null : rangeOf(index, at, at + wanted.length);
   };
+  // The engine joins a quote's lines, so a later line's marker sits mid-line.
+  const joined = /(^|\s)(?:#{1,6}|[-*+]|\d+[.)]|>|\[[ xX]\])(?=\s)/g;
+  return (quote: string): { from: number; to: number } | null =>
+    find(normalizeQuote(quote)) ??
+    find(withoutMarkdownMarks(quote)) ??
+    find(withoutMarkdownMarks(quote.replace(joined, "$1")));
 }
 
 export function findQuote(doc: ProseMirrorNode, quote: string) {
