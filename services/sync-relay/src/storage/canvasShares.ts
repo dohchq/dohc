@@ -241,11 +241,6 @@ export function claimCanvasDataGrants(
         "UPDATE dohc_dataset_data_grants SET principal_key = ? WHERE workspace_id = ? AND principal_key = ?",
       )
     : null;
-  const drop = hosted
-    ? storage.db.prepare(
-        "DELETE FROM dohc_dataset_data_grants WHERE workspace_id = ? AND principal_key = ?",
-      )
-    : null;
   for (const row of grants) {
     const shareId = String(row.share_id),
       workspaceId = String(row.workspace_id),
@@ -253,7 +248,6 @@ export function claimCanvasDataGrants(
     if (sharedElsewhere(storage, shareId, { userId, email: null })) {
       revokeShareInTransaction(storage, shareId, nowMs);
       revokeShareInTransaction(storage, String(row.chat_share_id), nowMs);
-      drop?.run(workspaceId, pendingCanvasDataKey(workspaceId, grantId));
       continue;
     }
     move?.run(

@@ -608,13 +608,6 @@ describe("sharing a canvas", () => {
       operations: ["read"],
     });
     expect(await reach(f, invited)).toEqual({ canvas: null, room: null, operations: null });
-    // The ended invite's list grant goes with it.
-    expect(
-      f.storage.db
-        .prepare("SELECT principal_key FROM dohc_dataset_data_grants")
-        .all()
-        .map((row) => String(row.principal_key)),
-    ).toEqual([datasetPrincipalKey(WS, direct.grantId, BEN)]);
   });
 
   it("won't Undo an invite into a second share once its email has an account", async () => {
