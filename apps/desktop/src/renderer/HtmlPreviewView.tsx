@@ -29,18 +29,10 @@ export function HtmlPreviewView(
     // waits for Run preview when it cannot come. Known by default.
     appLookup?: AppLookup;
     receivedShare?: boolean;
-    registerSourceToggle?: (toggle: (() => void) | null) => void;
     onOpenExternally?: () => void;
   },
 ) {
-  const {
-    inApp,
-    appLookup = "known",
-    receivedShare,
-    registerSourceToggle,
-    onOpenExternally,
-    ...text
-  } = props;
+  const { inApp, appLookup = "known", receivedShare, onOpenExternally, ...text } = props;
   // An app's file opens on its source until a person picks; the app list can
   // arrive after the file opens.
   const [chosen, setChosen] = useState<HtmlMode | null>(null);
@@ -52,11 +44,6 @@ export function HtmlPreviewView(
   }, [text.scrollLine]);
   const toggle = useRef(() => {});
   toggle.current = () => setChosen(mode === "source" ? "preview" : "source");
-  useEffect(() => {
-    if (!registerSourceToggle) return;
-    registerSourceToggle(() => toggle.current());
-    return () => registerSourceToggle(null);
-  }, [registerSourceToggle]);
   // The first answer decides; a refresh never stops a preview already shown.
   const [decided, setDecided] = useState(false);
   const waiting = !decided && mode === "preview" && chosen === null && appLookup === "pending";

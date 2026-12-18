@@ -213,12 +213,6 @@ type MarkdownEditorCollab = {
   synced: boolean;
 };
 
-type MarkdownEditorPendingUndo = {
-  token: number;
-  restoredText: string;
-  undoText: string;
-};
-
 /** A one-shot request to reveal a top-level block, by its index in document
  * order. `nonce` lets a caller repeat the same block. This is the seam a
  * search line jump lands on: the caller maps its Markdown line to a block
@@ -252,8 +246,6 @@ export type MarkdownEditorProps = {
   autoFocus?: boolean;
   readOnly?: boolean;
   collab?: MarkdownEditorCollab | null;
-  pendingUndo?: MarkdownEditorPendingUndo;
-  onPendingUndoConsumed?: (token: number) => void;
   changeMarks?: readonly BlockChangeMark[];
   onOpenMomentDiff?: (momentId: string, path: string) => void;
   onDismissChangeMarks?: () => void;
@@ -645,8 +637,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       autoFocus,
       readOnly,
       collab,
-      pendingUndo,
-      onPendingUndoConsumed,
       collaborationExtensions,
       workspaceId,
       path,
@@ -752,8 +742,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     }, [knownFiles]);
     const knownFilesRef = useRef<ReadonlyMap<string, WikilinkFile>>(knownFilesMap);
     knownFilesRef.current = knownFilesMap;
-    const applyingPendingUndoRef = useRef(false);
-    const appliedPendingUndoToken = useRef<number | null>(null);
     const includePlaceholdersRef = useRef(value.length <= LARGE_DOCUMENT_PLACEHOLDER_LIMIT_CHARS);
     const onOpenWikilinkRef = useRef<((target: string) => void) | null>(onOpenWikilink ?? null);
     const onOpenWorkspaceLinkRef = useRef<((target: WorkspaceLinkTarget) => void) | null>(
@@ -1090,14 +1078,12 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         immediatelyRender: true,
         // Every programmatic change this component makes says so at the point
         // it makes it: `setContent` passes `emitUpdate: false`, `setEditable`
-        // passes its own false, and a pending undo raises
-        // `applyingPendingUndoRef`. What reaches here after those is the user's
+        // passes its own false. What reaches here after those is the user's
         // own edit, so it is reported. There is deliberately no window in which
         // updates are ignored. A window keyed on an animation frame would drop
         // keystrokes that arrive first.
         onUpdate({ editor, transaction }) {
           if (collabActive) return;
-          if (applyingPendingUndoRef.current) return;
           if (!transaction.docChanged) return;
           const document = editor.state.doc;
           onDirty(() => serializeRichdocBody(escapeHighlightMarkdown(document.toJSON())));
@@ -1272,42 +1258,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       const frame = requestAnimationFrame(() => editor.commands.focus("end"));
       return () => cancelAnimationFrame(frame);
     }, [autoFocus, editor]);
-
-    useEffect(() => {
-      if (!editor || collabActive || !pendingUndo) return;
-      if (appliedPendingUndoToken.current === pendingUndo.token) return;
-      const current = serializeRichdocBody(escapeHighlightMarkdown(editor.getJSON()));
-      // The restore arrives as the file's source, which can spell raw HTML and
-      // escapes differently from a save, so compare the document it reads as.
-      const restored = editor.schema.nodeFromJSON(fileBody(pendingUndo.restoredText));
-      if (current !== serializeRichdocBody(escapeHighlightMarkdown(restored.toJSON()))) {
-        onPendingUndoConsumed?.(pendingUndo.token);
-        return;
-      }
-      appliedPendingUndoToken.current = pendingUndo.token;
-      applyingPendingUndoRef.current = true;
-      try {
-        editor
-          .chain()
-          .setContent(markdownContent(pendingUndo.undoText), { emitUpdate: false })
-          .setMeta("addToHistory", false)
-          .run();
-        // Closing the history group keeps the restore from joining the event
-        // before it, so one undo lands on undoText.
-        editor
-          .chain()
-          .setContent(markdownContent(pendingUndo.restoredText), { emitUpdate: false })
-          .command(({ tr }) => {
-            closeHistory(tr);
-            return true;
-          })
-          .run();
-        editor.commands.focus("end");
-      } finally {
-        applyingPendingUndoRef.current = false;
-      }
-      onPendingUndoConsumed?.(pendingUndo.token);
-    }, [editor, collabActive, pendingUndo, onPendingUndoConsumed]);
 
     // Where a search line jump lands. Same shape as the heading jump in
     // OutlinePanel: two frames for the editor's decorations to settle, then

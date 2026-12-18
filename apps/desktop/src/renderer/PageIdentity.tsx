@@ -150,8 +150,6 @@ export type PageIdentityProps = (
   autoFocus?: boolean;
   // The note's file, which a refused title or icon offers to open externally.
   file?: OpenExternallyTarget;
-  iconRequest?: number | undefined;
-  onIconRequestConsumed?: ((nonce: number) => void) | undefined;
 };
 
 // A title is one line, so pasted or dropped line breaks become spaces.
@@ -355,14 +353,6 @@ export function PageIdentity(props: PageIdentityProps) {
   // icon being set/cleared while the picker is open.
   const iconTriggerRef = useRef<HTMLButtonElement | null>(null);
   const closePicker = useCallback(() => setPickerOpen(false), []);
-
-  const { iconRequest, onIconRequestConsumed } = props;
-  useEffect(() => {
-    if (iconRequest === undefined || opening) return;
-    onIconRequestConsumed?.(iconRequest);
-    if (locked) setEditRefused(true);
-    else if (!readOnly) setPickerOpen(true);
-  }, [iconRequest, onIconRequestConsumed, opening, locked, readOnly]);
 
   return (
     <div className="dohc-page-identity group" data-testid="page-identity">

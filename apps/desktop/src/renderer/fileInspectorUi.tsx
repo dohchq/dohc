@@ -3,7 +3,7 @@ import { CopyButton } from "./ui/CopyButton";
 import { restoreRecoveryDraftText } from "./collab/recoverySnapshot";
 import { dismissOrphanedDraft, isOrphanedDraftStored, useOrphanedDrafts } from "./orphanedDrafts";
 import { DismissDraftControls } from "./RecoveryList";
-import { FilePenLine, LoaderCircle, Lock, Play, Share2 } from "lucide-react";
+import { FilePenLine, LoaderCircle, Lock, Share2 } from "lucide-react";
 import { useEffect, useId, useState, type ComponentProps, type ReactNode } from "react";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { bridge } from "./bridge";
@@ -38,12 +38,8 @@ import { HeldNoteDrop } from "./HeldNoteDrop";
 // state or a quick open kept for screen readers, draws no box, so loading,
 // ready and failed views take the same width. Outside an editor group, they
 // draw in a row of their own.
-//
-// `onRun` is for an app's entry file: Run opens the app's local preview. It
-// stands left of Share, so when it arrives nothing right of it moves.
 export function ViewActions(props: {
   onShare?: () => void;
-  onRun?: () => void;
   status?: ReactNode;
   actions?: ReactNode;
 }) {
@@ -64,17 +60,6 @@ export function ViewActions(props: {
         >
           {props.status}
         </div>
-      ) : null}
-      {props.onRun ? (
-        <IconButton
-          data-testid="file-run-app"
-          aria-label="Run app"
-          title="Run app"
-          onClick={props.onRun}
-          className="shrink-0"
-        >
-          <Play size={14} aria-hidden />
-        </IconButton>
       ) : null}
       {props.onShare ? (
         <IconButton

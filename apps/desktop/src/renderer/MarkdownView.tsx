@@ -1,6 +1,6 @@
 import { hasPrimaryModifier, shortcutText } from "../shortcuts/shortcutRegistry";
 import { COMMAND_ROWS } from "./commands/commandRows";
-import { PENDING_SHARE, type SaveState } from "@dohc/workspace-contracts/save-state";
+import { PENDING_SHARE } from "@dohc/workspace-contracts/save-state";
 import { RecordButtonsRow, type RecordHistoryTarget } from "./collections/RecordButtonsRow";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import {
@@ -26,9 +26,8 @@ import {
 import { LazySourceCodeEditor } from "./LazySourceCodeEditor";
 import { prepareArtifactSource, projectArtifactSource } from "./editor/artifactSource";
 import { canPreserveMarkdownSource } from "@dohc/ydoc-projection/artifact-markdown-guard";
-import type { PendingTextUndo } from "./fileEditorUndo";
 import { editingStopped, readOnlyReasons, transitionReason } from "./readOnlyReasons";
-import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
+import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
 import { resolveLinkNavigation } from "./wikilinkNavigation";
 import {
   captureHeldLiveMessage,
@@ -294,15 +293,9 @@ export type PageEditor = {
   setIdentity: (identity: { title: string; icon: string }) => void;
 };
 
-/**
- * The page's title, its record's buttons and its properties, above its text.
- * A record's body in the record panel draws none of them: the panel draws
- * the record's name, its buttons and its fields.
- */
-function TopMatter(props: { hidden?: boolean; children: React.ReactNode }) {
-  return props.hidden ? null : (
-    <div className="dohc-page-header group/topmatter shrink-0">{props.children}</div>
-  );
+/** The page's title, its record's buttons and its properties, above its text. */
+function TopMatter(props: { children: React.ReactNode }) {
+  return <div className="dohc-page-header group/topmatter shrink-0">{props.children}</div>;
 }
 
 // The packaged benchmark's launch headline, marked once per process (see MarkdownView).
@@ -332,11 +325,8 @@ export function MarkdownView(props: {
   workspaceId: string;
   path: string;
   documentKey: string;
-  fileOpenStartMark: string;
   truncated?: boolean;
   truncatedNotice?: React.ReactNode;
-  // The page's latest change, access and comments, above its text.
-  provenanceStrip?: React.ReactNode;
   historyEnabled?: boolean;
   receivedShare?: boolean;
   changeMarksRefreshKey?: number;
@@ -345,16 +335,9 @@ export function MarkdownView(props: {
   // A pending search-result jump for this path.
   scrollTarget?: ScrollTarget;
   headingTarget?: HeadingTarget;
-  iconRequest?: number | undefined;
-  onIconRequestConsumed?: ((nonce: number) => void) | undefined;
   onOpenPath?: (path: string, headingTarget?: HeadingTarget) => void;
   onSharePath?: (path: string) => void;
-  onSaveStateChange?: (state: SaveState) => void;
-  onLiveReadOnly?: () => void;
-  registerDraftFlush?: (flush: DraftFlush | null) => void;
   knownFiles?: ReadonlyArray<WikilinkFile>;
-  pendingUndo?: PendingTextUndo;
-  onPendingUndoConsumed?: (token: number) => void;
   // Read-only shared views: editing is disabled regardless of size,
   // and live collab never activates.
   forceReadOnly?: boolean;
@@ -376,13 +359,8 @@ export function MarkdownView(props: {
   reopenKey?: number;
   switchReadPending: boolean;
   switchUnresyncedRef: { current: boolean };
-  // Registers the mounted document's "view source" toggle with the shell so
-  // the command palette can flip it (registerDraftFlush precedent). Engine
-  // docs toggle the read-only source projection; the legacy autosave editor
-  // switches its existing (editable) source mode.
-  registerSourceToggle?: (toggle: (() => void) | null) => void;
-  // Only the active editor group may claim focus when its source editor
-  // mounts. Omitted preserves the single-editor behavior for existing callers.
+  // False where the page shows beside other work: its source editor does not
+  // take focus when it mounts, and Ctrl+/ is left to the focused view.
   autoFocus?: boolean;
   // The engine refused the open because the path is not in this workspace's
   // version. `discardedEdit` is true when the user had typed and that
@@ -435,10 +413,6 @@ export function MarkdownView(props: {
   // Called each time an editable editor mounts, and with null once the
   // document opens with none.
   onEditorReady?: (editor: PageEditor | null) => void;
-  // The view is a record's body in the record panel, which draws the
-  // record's name, buttons and fields itself. The view draws no title, no
-  // buttons row and no properties, and is not timed as a file opening.
-  recordBody?: boolean;
 }) {
   const [mode, setMode] = useState<"read" | "wysiwyg" | "source">(() =>
     props.truncated || exceedsUtf8Bytes(props.body, WYSIWYG_MARKDOWN_THRESHOLD_BYTES)
@@ -479,7 +453,7 @@ export function MarkdownView(props: {
     active === document.body ||
     (active.hasAttribute("data-focus-surface") && active.contains(viewRef.current));
   const freshTyped = () =>
-    opening && !props.recordBody && !props.onEditorReady
+    opening && !props.onEditorReady
       ? { text: "", workspaceId: props.workspaceId, path: props.path }
       : null;
   const typed = useRef(freshTyped());
@@ -494,17 +468,6 @@ export function MarkdownView(props: {
       setTypedDraftId(captureOrphanedDraft(pending.workspaceId, pending.path, pending.text));
     else if (autoFocusRef.current !== false && focusUnclaimed()) handle.focus();
   };
-  const editorPendingUndo = useMemo(
-    () =>
-      props.pendingUndo
-        ? {
-            token: props.pendingUndo.token,
-            restoredText: markdownEditorBody(props.pendingUndo.restoredText),
-            undoText: markdownEditorBody(props.pendingUndo.undoText),
-          }
-        : undefined,
-    [props.pendingUndo],
-  );
   // Search lands HERE. One jump at a time, in one of two states: the LINE the
   // result named, and — once the engine editor has something to map it
   // against — the BLOCK holding that line. Whichever surface owns the
@@ -622,22 +585,6 @@ export function MarkdownView(props: {
   const engineMode = displayDoc !== null;
   const engineModeRef = useRef(engineMode);
   engineModeRef.current = engineMode;
-  const flushEngineUpdatesRef = useRef(engine.flushPendingLocalUpdates);
-  flushEngineUpdatesRef.current = engine.flushPendingLocalUpdates;
-  // The live document flushes its own updates; the plain flush runs only
-  // without one.
-  const { registerDraftFlush } = props;
-  const registerFlush = useMemo(
-    () =>
-      registerDraftFlush &&
-      ((flush: DraftFlush | null) =>
-        registerDraftFlush(
-          flush &&
-            ((options) =>
-              engineModeRef.current ? flushEngineUpdatesRef.current() : flush(options)),
-        )),
-    [registerDraftFlush],
-  );
   // The plain file's autosave: the write chain, conflicts, flushes and
   // set-aside drafts. A read waits while the person edits, because the rich
   // editor would lose its caret and undo.
@@ -654,7 +601,6 @@ export function MarkdownView(props: {
     switchReadPending: props.switchReadPending,
     switchUnresyncedRef: props.switchUnresyncedRef,
     writesRefusedRef: props.writesRefusedRef,
-    registerDraftFlush: registerFlush,
     refreshAfterConflict: props.refreshAfterConflict,
     localBuffer: props.localBuffer,
     holdReads: { editing: editing && !readOnly, live: engineMode },
@@ -812,15 +758,6 @@ export function MarkdownView(props: {
     if (surfaceMode === "read") preloadMarkdownEditor();
   }, [surfaceMode, props.path]);
 
-  const { onSaveStateChange } = props;
-  const onLiveReadOnly = useRef(props.onLiveReadOnly);
-  onLiveReadOnly.current = props.onLiveReadOnly;
-  // Once each time the live document turns read-only, with or without an
-  // edit waiting: the shell asks whether the share behind it ended.
-  useEffect(() => {
-    if (engine.readOnlyWhileEditing) onLiveReadOnly.current?.();
-  }, [engine.readOnlyWhileEditing]);
-
   const linkNavigationNonce = useRef(0);
   const openWikilinkRef = useRef<(target: string) => void>(() => undefined);
   const openWorkspaceLinkRef = useRef<(target: WorkspaceLinkTarget) => void>(() => undefined);
@@ -894,13 +831,12 @@ export function MarkdownView(props: {
   // read view reports after its lazy chunk parses the visible window; small
   // files report from the editor after its own lazy chunk resolves.
   const onMarkdownRendered = useCallback(() => {
-    if (markdownOpenMarkedRef.current || props.recordBody) return;
+    if (markdownOpenMarkedRef.current) return;
     markdownOpenMarkedRef.current = true;
-    rendererMarks.measureSince("markdown-open", props.fileOpenStartMark);
-    // Last-wins: readers poll this epoch to know the measure above belongs to
-    // the open they triggered (never a stale value from the previous file).
+    // Last-wins: readers poll this epoch to know it belongs to the open they
+    // triggered (never a stale value from the previous file).
     rendererMarks.mark("markdown-opened");
-  }, [props.fileOpenStartMark, props.path, props.recordBody]);
+  }, [props.path]);
   const renderedDocument = useMemo(
     () => (
       <LazyMarkdownReadView
@@ -980,7 +916,6 @@ export function MarkdownView(props: {
   const changeMarksEnabled = Boolean(
     hasWorkspaceSession &&
     props.historyEnabled &&
-    !props.recordBody &&
     !props.truncated &&
     !largeForRichEditor &&
     props.lossyNote === "clear" &&
@@ -1023,7 +958,7 @@ export function MarkdownView(props: {
   // "restored surface ready" can fire while loading rows still show. Whichever comes last marks it:
   // the handle attaching, or this view becoming editable. MarkdownEditor applies a change of
   // `editable` in a passive effect, which runs before this view's own.
-  const marksEditable = !opening && !readOnly && !props.recordBody;
+  const marksEditable = !opening && !readOnly;
   const markIfEditorEditable = useRef(() => {});
   markIfEditorEditable.current = () => {
     if (marksEditable)
@@ -1499,48 +1434,6 @@ export function MarkdownView(props: {
     if (editor.hasUnsavedDraft()) void editor.saveNow();
     switchMode(next);
   }
-  const toggleSourceViewRef = useRef(toggleSourceView);
-  toggleSourceViewRef.current = toggleSourceView;
-  const leaveEditableSourceRef = useRef(leaveEditableSource);
-  leaveEditableSourceRef.current = leaveEditableSource;
-  const sourceShown = engineMode ? showSource : surfaceMode === "source";
-  const iconRequest = sourceShown ? undefined : props.iconRequest;
-  const sourceShownRef = useRef(sourceShown);
-  sourceShownRef.current = sourceShown;
-  const unfitRef = useRef(unfit);
-  unfitRef.current = unfit;
-  useEffect(() => {
-    if (props.iconRequest === undefined || !sourceShownRef.current) return;
-    if (engineModeRef.current) {
-      setShowSource(false);
-      return;
-    }
-    const large = exceedsUtf8Bytes(editor.getDraft(), WYSIWYG_MARKDOWN_THRESHOLD_BYTES);
-    leaveEditableSourceRef.current(
-      readOnlyRef.current || large || unfitRef.current ? "read" : "wysiwyg",
-    );
-  }, [props.iconRequest]);
-  const { registerSourceToggle } = props;
-  useEffect(() => {
-    if (!registerSourceToggle) return;
-    registerSourceToggle(() => toggleSourceViewRef.current());
-    return () => registerSourceToggle(null);
-  }, [registerSourceToggle]);
-
-  useEffect(() => {
-    if (!engine.available) {
-      // The real save state only — a set-aside draft is deliberately not
-      // lifted here. Lifting it as "error" made the shell's
-      // save-first machinery promise a save the flush cannot deliver; the
-      // shell reads the store itself for the tab dot instead.
-      onSaveStateChange?.(editor.saveState);
-      return;
-    }
-    // Deletion is terminal: recovery owns any text worth keeping, and the
-    // shell must not promise a flush to a path that no longer exists.
-    onSaveStateChange?.(engine.saveState);
-  }, [editor.saveState, engine.available, engine.saveState, onSaveStateChange]);
-
   useEffect(() => {
     if (!readOnly) return;
     setMode("read");
@@ -1605,14 +1498,8 @@ export function MarkdownView(props: {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!hasPrimaryModifier(event, window.dohcDesktop?.platform) || event.key !== "/") return;
-      // A file's view takes the shortcut in the active editor group. A record's body never takes focus by
-      // itself, so it takes the shortcut only while focus is in it.
-      if (
-        props.recordBody
-          ? !(event.target instanceof Node && viewRef.current?.contains(event.target))
-          : props.autoFocus === false
-      )
-        return;
+      // A view that does not take focus by itself leaves the shortcut alone.
+      if (props.autoFocus === false) return;
       event.preventDefault();
       // Engine mode: the same keystroke drives the source-view toggle (the
       // legacy mode cycle is meaningless there — the CRDT editor is the only
@@ -1766,9 +1653,8 @@ export function MarkdownView(props: {
             />
           }
         />
-        {props.provenanceStrip}
         {props.truncatedNotice}
-        {largeForRichEditor && !props.truncated && !props.recordBody ? (
+        {largeForRichEditor && !props.truncated ? (
           <div
             data-testid="large-note-notice"
             role="status"
@@ -1834,12 +1720,10 @@ export function MarkdownView(props: {
         >
           {/* Title + inline properties are one top-matter zone (hovering it
               reveals the quiet "Add a property" + on empty docs). */}
-          <TopMatter hidden={props.recordBody}>
+          <TopMatter>
             <PageIdentity
               ydoc={displayDoc}
               filenameStem={filenameStem(props.path)}
-              iconRequest={iconRequest}
-              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly={readOnly}
               file={noteFile}
               onEnterBody={() => wysiwygRef.current?.focus("start")}
@@ -1865,15 +1749,13 @@ export function MarkdownView(props: {
               onDirty={() => undefined}
               workspaceId={props.workspaceId}
               path={props.path}
-              comments={!props.recordBody}
+              comments
               knownFiles={knownFiles}
               onOpenWikilink={openWikilink}
               onOpenWorkspaceLink={openWorkspaceLink}
               headingTarget={props.headingTarget}
               blockTarget={jump?.kind === "block" ? jump : undefined}
               onBlockTargetConsumed={retireJump}
-              pendingUndo={editorPendingUndo}
-              onPendingUndoConsumed={props.onPendingUndoConsumed}
               changeMarks={activeChangeMarks}
               onOpenMomentDiff={props.onOpenMomentDiff}
               onDismissChangeMarks={inlineChangeMarks.dismiss}
@@ -1985,7 +1867,6 @@ export function MarkdownView(props: {
           />
         }
       />
-      {props.provenanceStrip}
       {props.truncatedNotice}
       {unfit && !opening ? (
         <div
@@ -2065,13 +1946,11 @@ export function MarkdownView(props: {
           data-testid="view-markdown"
           className="flex min-h-0 flex-1 flex-col overflow-auto bg-bg text-[length:var(--dohc-editor-font-size)] [scrollbar-gutter:stable]"
         >
-          <TopMatter hidden={props.recordBody}>
+          <TopMatter>
             <PageIdentity
               body={editor.draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
-              iconRequest={iconRequest}
-              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly
               opening={opening}
               file={noteFile}
@@ -2092,8 +1971,6 @@ export function MarkdownView(props: {
           readOnly={readOnly}
           autoFocus={props.autoFocus ?? true}
           scrollLine={jump?.kind === "line" ? jump.line : undefined}
-          pendingUndo={props.pendingUndo}
-          onPendingUndoConsumed={props.onPendingUndoConsumed}
           onFocus={editor.takeSharedDraft}
           onScrollLineApplied={() => setJump(null)}
           onChange={onDraft}
@@ -2107,13 +1984,11 @@ export function MarkdownView(props: {
           data-dohc-doc-pane=""
           className="flex min-h-0 flex-1 flex-col overflow-auto bg-bg text-[length:var(--dohc-editor-font-size)] [scrollbar-gutter:stable]"
         >
-          <TopMatter hidden={props.recordBody}>
+          <TopMatter>
             <PageIdentity
               body={editor.draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
-              iconRequest={iconRequest}
-              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly={readOnly}
               file={noteFile}
               onEnterBody={() => wysiwygRef.current?.focus("start")}
@@ -2142,13 +2017,11 @@ export function MarkdownView(props: {
               onFocus={editor.takeSharedDraft}
               workspaceId={props.workspaceId}
               path={props.path}
-              comments={!props.recordBody}
+              comments
               knownFiles={knownFiles}
               onOpenWikilink={openWikilink}
               onOpenWorkspaceLink={openWorkspaceLink}
               headingTarget={props.headingTarget}
-              pendingUndo={editorPendingUndo}
-              onPendingUndoConsumed={props.onPendingUndoConsumed}
               changeMarks={activeChangeMarks}
               onOpenMomentDiff={props.onOpenMomentDiff}
               onDismissChangeMarks={inlineChangeMarks.dismiss}
@@ -2195,15 +2068,13 @@ export function MarkdownView(props: {
             };
           }}
         >
-          <TopMatter hidden={props.recordBody}>
+          <TopMatter>
             {/* Title, icon and properties autosave through the same disk write
                 as the body, so the opening refusal covers them too. */}
             <PageIdentity
               body={editor.draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
-              iconRequest={iconRequest}
-              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly={readOnly}
               opening={opening}
               file={noteFile}

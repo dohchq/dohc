@@ -141,10 +141,7 @@ describe("markdown editor unmount flush", () => {
         .mockReturnValueOnce(held.promise)
         .mockReturnValueOnce(latest.promise);
       const user = userEvent.setup();
-      const onSaveStateChange = vi.fn();
-      render(
-        <FileInspector workspaceId="ws-1" path="a.md" onSaveStateChange={onSaveStateChange} />,
-      );
+      render(<FileInspector workspaceId="ws-1" path="a.md" />);
       await screen.findByTestId("view-markdown");
       const richEditor = await screen.findByTestId("markdown-editor");
       expect(richEditor.classList.contains("dohc-code-editor")).toBe(false);
@@ -182,10 +179,7 @@ describe("markdown editor unmount flush", () => {
         await act(async () => {
           held.resolve({ status: "written", contentHash: "late-save" });
         });
-        expect(onSaveStateChange).toHaveBeenLastCalledWith(
-          expect.objectContaining({ kind: "saving" }),
-        );
-        expect(screen.getByTestId("markdown-save-state").dataset.state).not.toBe("saved");
+        expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("saving");
         expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(2);
         expect(bridgeMock.writeWorkspaceText.mock.calls[1]![0].text).toContain(newestText);
         expect(screen.getByTestId("markdown-editor").textContent).toContain(newestText);
@@ -195,8 +189,8 @@ describe("markdown editor unmount flush", () => {
         await act(async () => {
           latest.resolve({ status: "written", contentHash: "latest-save" });
         });
-        expect(onSaveStateChange).toHaveBeenLastCalledWith(
-          expect.objectContaining({ kind: "saved-here" }),
+        await waitFor(() =>
+          expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("recovery"),
         );
         expect(codeEditorText(await findSourceEditor())).toContain(newestText);
         expect(loadStoredDrafts(Date.now())).toEqual([
@@ -316,17 +310,12 @@ describe("markdown editor unmount flush", () => {
     bridgeMock.writeWorkspaceText
       .mockImplementationOnce(() => heldConflict)
       .mockResolvedValue({ status: "written", contentHash: freshHash });
-    let flush: (() => Promise<void>) | null = null;
-    const registerFlush = (next: (() => Promise<void>) | null) => {
-      flush = next;
-    };
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const view = render(
       <FileInspector
         workspaceId="ws-1"
         path="notes/plain.txt"
         refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 1 }}
-        registerDraftFlush={registerFlush}
       />,
     );
     const content = await findTextEditorContent();
@@ -348,23 +337,15 @@ describe("markdown editor unmount flush", () => {
         workspaceId="ws-1"
         path="notes/plain.txt"
         refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 2 }}
-        registerDraftFlush={registerFlush}
       />,
     );
     await waitFor(() => expect(bridgeMock.readWorkspaceText).toHaveBeenCalledTimes(2));
     expect(content.textContent).toContain("Base One Two");
 
-    await waitFor(() => expect(flush).not.toBeNull());
-    const flushPromise = flush!();
-    const flushResult = flushPromise.then(
-      () => "resolved" as const,
-      () => "rejected" as const,
-    );
     await act(async () => {
       resolveConflict();
       await heldConflict;
     });
-    expect(await flushResult).toBe("rejected");
     expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(content.textContent).toBe("External"));
     await screen.findByTestId("orphaned-draft-notice");
@@ -384,13 +365,11 @@ describe("markdown editor unmount flush", () => {
       text: "External Fresh",
       expectedContentHash: externalHash,
     });
-    await expect(flush!()).rejects.toThrow("The file changed on disk while dohc saved it.");
     expect(screen.queryByTestId("orphaned-draft-notice")).not.toBeNull();
 
     await user.click(screen.getByTestId("recovery-dismiss"));
     await user.click(screen.getByTestId("recovery-dismiss-confirm"));
     await waitFor(() => expect(screen.queryByTestId("orphaned-draft-notice")).toBeNull());
-    await expect(flush!()).resolves.toBeUndefined();
     expect(screen.getByTestId("view-text-save-state").getAttribute("data-state")).toBe("saved");
     view.unmount();
   });

@@ -1,4 +1,3 @@
-import type { SaveState } from "@dohc/workspace-contracts/save-state";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import type { RecordHistoryTarget } from "./collections/RecordButtonsRow";
 import {
@@ -30,12 +29,10 @@ import {
 } from "./fileInspectorUi";
 import { TextEditorView } from "./TextEditorView";
 import { HtmlPreviewView, type AppLookup } from "./HtmlPreviewView";
-import type { PendingFileUndo } from "./fileEditorUndo";
 import { CsvControls, CsvView } from "./CsvView";
 import { ImageView } from "./ImageView";
 import { basenameOf, extensionOf, isHtmlPath } from "./path";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import type { DraftFlush } from "./useAutosavedTextDraft";
 import type { LevelMark } from "./workbench/membershipWords";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
@@ -68,7 +65,6 @@ import {
 } from "./sharedLocalDocument";
 import { documentVersionKey } from "./documentVersionKey";
 import { contentRevision, NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
-import { PageProvenanceStrip } from "./workbench/PageProvenanceStrip";
 import type { AboutNotices } from "./workbench/AccessStatus";
 import { pathAllows, type PathAllows } from "./shell/pathAllows";
 
@@ -322,10 +318,7 @@ type FileInspectorProps = {
   onButtonNotice?: (message: string, undo?: () => void) => (() => void) | void;
   // Opens account settings, for a joined page opened with another account.
   onSwitchAccount?: () => void;
-  // Closes every tab showing a file, as an Undo that removes it does first.
-  onClosePath?: (path: string) => void;
   onOpenRecordHistory?: (record: RecordHistoryTarget) => void;
-  fileOpenStartMark?: string;
   // Why the open file reads again. A content cause rereads it. A version
   // change also moves the live editor to that version's Y.Doc lineage. History
   // growth waits while a live session is bound: the Y.Doc is the content, and
@@ -340,28 +333,13 @@ type FileInspectorProps = {
   // target this stays in the rich editor and lands on the rendered heading.
   headingTarget?: HeadingTarget;
   onScrollConsumed?: (nonce: number) => void;
-  iconRequest?: number | undefined;
-  onIconRequestConsumed?: (nonce: number) => void;
-  // Editor save-state seam for the tab strip's dirty indicator. Editable
-  // source/table/document views all report through the same small contract.
-  onSaveStateChange?: (state: SaveState) => void;
-  // A live document became read-only while it was open.
-  onLiveReadOnly?: () => void;
-  // Registers the active editor's draft flush with the shell: explorer ops
-  // await it before re-pathing files.
-  registerDraftFlush?: (flush: DraftFlush | null) => void;
   knownMarkdownFiles?: ReadonlyArray<WikilinkFile>;
   onSharePath?: (path: string) => void;
-  // This file is the entry of the app in `appFolder`: Run opens its preview.
-  appFolder?: string | null;
   // This file is inside an app's folder, so an HTML file opens on its source.
   inAppFolder?: boolean;
   // Whether this workspace's files are known to be in an app or not; an HTML
   // file runs its preview by itself only when known.
   appLookup?: AppLookup;
-  onRunApp?: (folder: string) => void;
-  pendingUndo?: PendingFileUndo;
-  onPendingUndoConsumed?: (token: number) => void;
   // What this window may do with this file. Left out: this workspace's own
   // window, where only a mount under shared-with-me/ is a received share.
   allows?: PathAllows;
@@ -379,42 +357,19 @@ type FileInspectorProps = {
   // Capture holds this file's outside edit, and Try again asks it to retry.
   captureHeld?: boolean;
   onRetryHeldCapture?: (path: string) => void;
-  // The active workspace version id (null on Main) so provenance Access reads
-  // ask about the viewed version rather than defaulting to Main.
-  versionId?: string | null;
   // Signed-in collaboration for owner workspaces. Read-only shared views do
   // not open an engine session and never bind drawing presence.
   drawingCollaboration?: ExcalidrawPresenceFactory | null;
-  // Registers the mounted markdown view's "view source" toggle with the shell
-  // (command palette seam) — registerDraftFlush precedent.
-  registerSourceToggle?: (toggle: (() => void) | null) => void;
-  // Editor groups keep inactive inspectors mounted. They pass false so a
-  // source editor mounting there cannot steal focus from the active group.
+  // False where the file shows beside other work, so a source editor
+  // mounting there cannot take focus from it.
   autoFocus?: boolean;
-  // Workspace-switch instrumentation waits for the restored active file to
-  // finish its read and, when applicable, bind its live document session.
-  surfaceKey?: string;
-  onSurfaceReady?: (path: string, surfaceKey: string) => void;
   // A new page's file: its editor takes the keystrokes the page held, and
   // null says none will.
   onEditorReady?: (editor: PageEditor | null) => void;
-  // The file is a record's body in the record panel, which draws the
-  // record's name, buttons and fields: a document draws none of the three.
-  recordBody?: boolean;
-  // A page's strip of its latest change, access and comments, shown once both opens are passed.
+  // Inline change marks: a mark's popover opens the full change.
   onOpenMomentDiff?: (momentId: string, path: string) => void;
-  onOpenAboutSection?: (section: "access" | "chats", path: string, groupId?: string) => void;
-  onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
-  onUndoRestoreBatch?: (correlationId: string) => void;
-  groupId?: string;
-  isActiveDocument?: boolean;
-  sharing?: boolean;
-  sharesRevision?: number;
   provenanceNotices?: AboutNotices;
-  online?: boolean;
-  signedIn?: boolean;
   historyEnabled?: boolean;
-  accessEnabled?: boolean;
 };
 
 function useRetainedLocalDocument(key: string): SharedLocalDocument {
@@ -827,14 +782,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     !engine.engineMayEdit ||
     (lossyNote !== "clear" && lossyNote !== "unfit") ||
     switchUnresyncedRef.current;
-  const pendingTextUndo =
-    props.pendingUndo?.path === props.path && text === props.pendingUndo.restoredText
-      ? {
-          token: props.pendingUndo.token,
-          restoredText: props.pendingUndo.restoredText,
-          undoText: props.pendingUndo.undoText,
-        }
-      : undefined;
   // An engine document that BOUND does not need the file read: the canonical
   // Y.Doc is the content, and main holds the live session. Without this, a
   // read that failed before a successful retry left the user at "dohc could
@@ -852,11 +799,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   // later open of that path.
   const { scrollTarget, onScrollConsumed } = props;
   const textReady = !isText || engineDocBound || (text !== null && loadedPath === props.path);
-  const activeSurfaceReady = textReady && !engine.opening && lossyNote !== "checking";
-  useEffect(() => {
-    if (!activeSurfaceReady || !props.surfaceKey) return;
-    props.onSurfaceReady?.(props.path, props.surfaceKey);
-  }, [activeSurfaceReady, props.onSurfaceReady, props.path, props.surfaceKey]);
   // A source editor loads after its text, so it consumes the jump itself once
   // it lands on the line.
   const editorTakesJump = kind === "json" || kind === "text" || kind === "code";
@@ -893,8 +835,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     </>
   );
   const onShareCurrentPath = onSharePath ? () => onSharePath(props.path) : undefined;
-  const { appFolder, onRunApp } = props;
-  const runApp = appFolder && onRunApp ? () => onRunApp(appFolder) : undefined;
   // Recovery follows the PATH, not the file kind: an
   // extension-changing rename remaps a markdown draft onto a text/CSV/binary
   // view, and Copy/Dismiss must exist wherever the marker shows. The markdown
@@ -1002,11 +942,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     // is stable (and testable) rather than flickering between containers.
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
-        <ViewActions
-          onShare={onShareCurrentPath}
-          onRun={runApp}
-          actions={closedDocumentControls(!error)}
-        />
+        <ViewActions onShare={onShareCurrentPath} actions={closedDocumentControls(!error)} />
         {engine.engineMayHoldDocument ? (
           // A failed read returns here, before
           // MarkdownView mounts — without this the timeout had no notice and
@@ -1074,7 +1010,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             workspaceId={props.workspaceId}
             path={props.path}
             documentKey={key}
-            fileOpenStartMark={props.fileOpenStartMark ?? "file-open-start"}
             truncated={truncated}
             truncatedNotice={truncatedNotice}
             historyEnabled={props.historyEnabled ?? false}
@@ -1082,44 +1017,11 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             changeMarksRefreshKey={refreshKey}
             provenanceNotices={props.provenanceNotices}
             onOpenMomentDiff={props.onOpenMomentDiff}
-            provenanceStrip={
-              props.onOpenMomentDiff && props.onOpenAboutSection && !props.recordBody ? (
-                <PageProvenanceStrip
-                  workspaceId={props.workspaceId}
-                  path={props.path}
-                  versionId={props.versionId}
-                  engineObjectId={engine.objectId}
-                  historyEnabled={props.historyEnabled ?? false}
-                  accessEnabled={props.accessEnabled ?? false}
-                  online={props.online ?? false}
-                  signedIn={props.signedIn ?? false}
-                  receivedShare={receivedShare}
-                  refreshKey={refreshKey}
-                  sharing={props.sharing}
-                  sharesRevision={props.sharesRevision}
-                  isActiveDocument={props.isActiveDocument}
-                  notices={props.provenanceNotices}
-                  onOpenMomentDiff={props.onOpenMomentDiff}
-                  onOpenAboutSection={(section) =>
-                    props.onOpenAboutSection?.(section, props.path, props.groupId)
-                  }
-                  onUndoAgentRun={allows.undoable ? props.onUndoAgentRun : undefined}
-                  onUndoRestoreBatch={allows.undoable ? props.onUndoRestoreBatch : undefined}
-                />
-              ) : null
-            }
             scrollTarget={props.scrollTarget}
             headingTarget={props.headingTarget}
-            iconRequest={props.iconRequest}
-            onIconRequestConsumed={props.onIconRequestConsumed}
             onOpenPath={props.onOpenPath}
             onSharePath={onSharePath}
-            onSaveStateChange={props.onSaveStateChange}
-            onLiveReadOnly={props.onLiveReadOnly}
-            registerDraftFlush={props.registerDraftFlush}
             knownFiles={props.knownMarkdownFiles}
-            pendingUndo={pendingTextUndo}
-            onPendingUndoConsumed={props.onPendingUndoConsumed}
             forceReadOnly={readOnly}
             readOnlyRefreshPending={awaitingReadOnlyRead}
             levelMark={props.levelMark}
@@ -1129,7 +1031,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}
             switchUnresyncedRef={switchUnresyncedRef}
-            registerSourceToggle={props.registerSourceToggle}
             autoFocus={props.autoFocus}
             onPendingDraftChange={setPendingDraft}
             onButtonError={props.onButtonError}
@@ -1181,7 +1082,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             writesRefusedRef={writesRefusedRef}
             localBuffer={localBuffer}
             onEditorReady={props.onEditorReady}
-            recordBody={props.recordBody}
           />
         </div>
       );
@@ -1203,8 +1103,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
           reopenKey={engineVersionKey}
           switchReadPending={switchReadPending.current}
           switchUnresyncedRef={switchUnresyncedRef}
-          onSaveStateChange={props.onSaveStateChange}
-          registerDraftFlush={props.registerDraftFlush}
           onShare={onShareCurrentPath}
           notice={truncatedNotice}
           recoveryNotices={recoveryNotices}
@@ -1237,14 +1135,11 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}
             switchUnresyncedRef={switchUnresyncedRef}
-            onSaveStateChange={props.onSaveStateChange}
-            registerDraftFlush={props.registerDraftFlush}
             localBuffer={localBuffer}
             csvSource={receivedShare ? "received-share" : "workspace-file"}
             onShare={onShareCurrentPath}
             onError={props.onButtonError}
             onNotice={props.onButtonNotice}
-            onClosePath={props.onClosePath}
           />
         </div>
       );
@@ -1274,23 +1169,17 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}
             switchUnresyncedRef={switchUnresyncedRef}
-            onSaveStateChange={props.onSaveStateChange}
-            registerDraftFlush={props.registerDraftFlush}
             scrollLine={
               props.scrollTarget?.path === props.path ? props.scrollTarget.line : undefined
             }
             onScrollLineApplied={() => {
               if (scrollTarget?.path === props.path) onScrollConsumed?.(scrollTarget.nonce);
             }}
-            pendingUndo={pendingTextUndo}
-            onPendingUndoConsumed={props.onPendingUndoConsumed}
             localBuffer={localBuffer}
             onShare={onShareCurrentPath}
-            onRun={runApp}
-            inApp={!!props.inAppFolder || !!appFolder}
+            inApp={!!props.inAppFolder}
             appLookup={props.appLookup}
             receivedShare={receivedShare}
-            registerSourceToggle={props.registerSourceToggle}
             onOpenExternally={() =>
               openExternally({
                 workspaceId: props.workspaceId,
@@ -1333,7 +1222,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             <LazyDatabaseStudioView
               workspaceId={props.workspaceId}
               path={props.path}
-              fileOpenStartMark={props.fileOpenStartMark}
               refreshKey={refreshKey}
               onSharePath={onSharePath}
               readOnly={readOnly}

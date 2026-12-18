@@ -21,7 +21,7 @@ import {
   stubEditorGlobals,
   findSourceEditor,
   findEnabledMarkdownEditToggle,
-  toggleSourceOnce,
+  openSourceView,
 } from "./FileInspector.editor-fixture";
 import {
   settleAfterUnmount,
@@ -264,23 +264,16 @@ describe("engine markdown source view", () => {
       initialUpdate: new Uint8Array(),
     });
     vi.stubGlobal("dohcDesktop", bridgeMock);
-    let toggleSource: (() => void) | null = null;
-    const sourceToggle = (toggle: (() => void) | null) => {
-      toggleSource = toggle;
-    };
     const user = userEvent.setup();
 
-    const view = render(
-      <FileInspector workspaceId="ws-1" path="a.md" registerSourceToggle={sourceToggle} />,
-    );
+    const view = render(<FileInspector workspaceId="ws-1" path="a.md" />);
     await screen.findByTestId("view-markdown");
-    await toggleSourceOnce(() => toggleSource);
+    await openSourceView();
     view.rerender(
       <FileInspector
         workspaceId="ws-1"
         path="a.md"
         refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
-        registerSourceToggle={sourceToggle}
       />,
     );
     await waitFor(() => expect(reads).toBe(2));

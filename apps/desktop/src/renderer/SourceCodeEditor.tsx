@@ -5,7 +5,6 @@ import {
   history,
   historyKeymap,
   indentWithTab,
-  isolateHistory,
   redo,
   undo,
 } from "@codemirror/commands";
@@ -35,12 +34,6 @@ import {
   rectangularSelection,
 } from "@codemirror/view";
 import { useEffect, useRef } from "react";
-
-export type SourceCodePendingUndo = {
-  token: number;
-  restoredText: string;
-  undoText: string;
-};
 
 const CODEMIRROR_THEME = EditorView.theme({
   "&": {
@@ -143,8 +136,6 @@ export function SourceCodeEditor(props: {
   readOnly?: boolean;
   autoFocus?: boolean;
   scrollLine?: number;
-  pendingUndo?: SourceCodePendingUndo;
-  onPendingUndoConsumed?: (token: number) => void;
   onFocus?: () => void;
   onScrollLineApplied?: () => void;
   onChange: (next: string) => void;
@@ -161,7 +152,6 @@ export function SourceCodeEditor(props: {
   const onScrollLineAppliedRef = useRef(props.onScrollLineApplied);
   const valueRef = useRef(props.value);
   const applyingRemoteValue = useRef(false);
-  const appliedUndoToken = useRef<number | null>(null);
 
   valueRef.current = props.value;
 
@@ -270,40 +260,6 @@ export function SourceCodeEditor(props: {
     });
     applyingRemoteValue.current = false;
   }, [props.valueRevision, historyCompartment]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    const pendingUndo = props.pendingUndo;
-    if (!view || !pendingUndo || props.readOnly) return;
-    if (appliedUndoToken.current === pendingUndo.token) return;
-    const current = view.state.doc.toString();
-    if (current !== pendingUndo.restoredText) {
-      appliedUndoToken.current = pendingUndo.token;
-      props.onPendingUndoConsumed?.(pendingUndo.token);
-      return;
-    }
-    appliedUndoToken.current = pendingUndo.token;
-    applyingRemoteValue.current = true;
-    view.dispatch({
-      changes: {
-        from: 0,
-        to: current.length,
-        insert: pendingUndo.undoText,
-      },
-      annotations: Transaction.addToHistory.of(false),
-    });
-    view.dispatch({
-      changes: {
-        from: 0,
-        to: pendingUndo.undoText.length,
-        insert: pendingUndo.restoredText,
-      },
-      annotations: isolateHistory.of("full"),
-    });
-    applyingRemoteValue.current = false;
-    view.focus();
-    props.onPendingUndoConsumed?.(pendingUndo.token);
-  }, [props.pendingUndo, props.readOnly, props.onPendingUndoConsumed]);
 
   useEffect(() => {
     const view = viewRef.current;
