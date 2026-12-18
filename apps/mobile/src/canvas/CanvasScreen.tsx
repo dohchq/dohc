@@ -270,7 +270,8 @@ function Overview() {
         <Suspense fallback={<HoldScreen />}>
           <Arrange
             canvas={editing.canvas}
-            writable={Boolean(writable && bound)}
+            writable={writable && bound}
+            checking={writable && (loading || failure)}
             adding={editing.adding}
             sources={sources}
             refresh={refresh}

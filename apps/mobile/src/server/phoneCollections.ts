@@ -47,6 +47,7 @@ export interface CollectionTable {
   readonly primaryFieldId: string | null;
   readonly fields: readonly CollectionField[];
   readonly createFields: readonly CreateCollectionField[];
+  readonly canRead: boolean;
   readonly canCreate: boolean;
   readonly canDelete: boolean;
 }
@@ -259,6 +260,7 @@ function readTable(item: unknown): CollectionTable | null {
     !isFields(item) ||
     !text(item.tableId, 64) ||
     !text(item.name, 1024) ||
+    typeof item.canRead !== "boolean" ||
     typeof item.canCreate !== "boolean" ||
     typeof item.canDelete !== "boolean"
   )
@@ -278,6 +280,7 @@ function readTable(item: unknown): CollectionTable | null {
     primaryFieldId: primary as string | null,
     fields,
     createFields,
+    canRead: item.canRead,
     canCreate: item.canCreate,
     canDelete: item.canDelete,
   };

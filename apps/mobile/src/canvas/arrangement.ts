@@ -4,6 +4,7 @@ import {
   normalizeBrowserUrl,
   phonePageUrl,
 } from "@dohc/workspace-contracts/browser-url";
+import type { CollectionDescription } from "../server/phoneCollections";
 import type { WorkDestination } from "../server/workspaceReads";
 import type { Source } from "./Widget";
 import type { CanvasCard } from "./connected/model";
@@ -61,6 +62,15 @@ export function changes(before: readonly CanvasCard[], after: Cards) {
   });
 }
 
+export function tableChoices({ datasetId, tables }: CollectionDescription): Choice[] {
+  return tables
+    .filter((t) => t.canRead)
+    .map(({ name, tableId }) => ({
+      source: { kind: "table", datasetId, tableId },
+      display: { kind: "list", name },
+    }));
+}
+
 export function webChoice(typed: string, origin: string): Choice | null {
   const result = normalizeBrowserUrl(typed);
   const url = result.ok && cleanStartPageUrl(result.url);
@@ -73,19 +83,11 @@ export function webChoice(typed: string, origin: string): Choice | null {
 }
 
 export function widgetKey(source: CanvasSource | WorkDestination) {
-  switch (source?.kind) {
-    case "room":
-      return "room";
-    case "file":
-      return "file:" + source.objectId;
-    case "app":
-      return "app:" + source.appRoot;
-    case "collection":
-    case "table":
-      return JSON.stringify([source.datasetId, source.tableId]);
-    default:
-      return undefined;
-  }
+  if (source?.kind === "room") return "room";
+  if (source?.kind === "file") return "file:" + source.objectId;
+  if (source?.kind === "app") return "app:" + source.appRoot;
+  if (source?.kind === "collection" || source?.kind === "table")
+    return JSON.stringify([source.datasetId, source.tableId]);
 }
 
 export function place(cards: Cards, choice: Choice, id: string): DraftCard {
@@ -106,6 +108,9 @@ export function place(cards: Cards, choice: Choice, id: string): DraftCard {
     z: nextZ(cards),
   };
 }
+
+export const placedAll = (cards: readonly { id: string }[], added: readonly { id: string }[]) =>
+  added.every((a) => cards.some((c) => c.id === a.id));
 
 export const additions = (cards: Cards) =>
   cards.flatMap(({ id, bounds, choice }) =>

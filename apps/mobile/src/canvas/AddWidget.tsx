@@ -13,7 +13,7 @@ import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { TOUCH } from "../touch";
 import { useView } from "../workspace/useView";
-import { webChoice, widgetKey, type Choice } from "./arrangement";
+import { tableChoices, webChoice, widgetKey, type Choice } from "./arrangement";
 import { fileSource } from "./sources/sources";
 import { Widget } from "./Widget";
 
@@ -29,7 +29,7 @@ export function AddWidget({
   add,
   close,
 }: {
-  placed: Set<string | undefined>;
+  placed: Set<string>;
   add(choice: Choice): void;
   close(): void;
 }) {
@@ -52,13 +52,7 @@ export function AddWidget({
       .describe(datasetId)
       .then(
         (result) => {
-          if (current())
-            show(
-              result.tables.map(({ name, tableId }) => ({
-                source: { kind: "table", datasetId, tableId },
-                display: { kind: "list", name },
-              })),
-            );
+          if (current()) show(tableChoices(result));
         },
         () => {
           if (current()) show(null);
@@ -86,14 +80,10 @@ export function AddWidget({
   const match = query.trim().toLowerCase();
   const rows = (collection ? (tables ?? []) : options).filter((item) => {
     if ("datasetId" in item) return item.name.toLowerCase().includes(match);
-    if (placed.has(widgetKey(item.source))) return false;
-    const text =
-      item.source.kind === "file"
-        ? item.source.path
-        : "name" in item.display
-          ? item.display.name
-          : words.room;
-    return text.toLowerCase().includes(match);
+    const key = widgetKey(item.source);
+    if (key && placed.has(key)) return false;
+    if (item.source.kind === "file") return item.source.path.toLowerCase().includes(match);
+    return ("name" in item.display ? item.display.name : words.room).toLowerCase().includes(match);
   });
   const address = web && signIn && webChoice(query, signIn.client.origin);
   const submit = address ? () => add(address) : undefined;

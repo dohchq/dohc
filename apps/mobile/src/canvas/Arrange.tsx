@@ -13,7 +13,7 @@ import {
   useColorScheme,
   type GestureResponderEvent,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
 import Svg, { G, Path, Text as Label } from "react-native-svg";
 import { useAccountStores } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
@@ -37,19 +37,20 @@ import { widgetInfo, widgetBackground } from "./Widget";
 type Props = {
   canvas: Extract<ConnectedCanvas, { status: "ready" }>;
   writable: boolean;
+  checking: boolean;
   sources: ReturnType<typeof useCanvasSources>;
   adding: boolean;
   refresh(): Promise<void>;
   close(): void;
 };
 
-export default function Arrange({ canvas, writable, sources, adding, refresh, close }: Props) {
+export default function Arrange(props: Props) {
+  const { canvas, writable, checking, sources, adding, refresh, close } = props;
   const { layout, id, objectId, roomId } = canvas;
   const { data, signIn } = useAccountStores();
   const theme = useTheme();
   const dark = useColorScheme() === "dark";
   const [library, showLibrary] = useState(adding);
-  const insets = useSafeAreaInsets();
   const { report, clear } = useFailureReport();
   const original = useMemo(() => shownCards(layout), [layout]);
   const [history, setHistory] = useState<Cards[]>([original]);
@@ -84,7 +85,7 @@ export default function Arrange({ canvas, writable, sources, adding, refresh, cl
   const { zoom } = camera;
   const [saving, setSaving] = useState(false);
   const [refused, setStale] = useState(false);
-  const stale = refused || !writable;
+  const stale = refused || (!writable && !checking);
   const pending = useRef<string | null>(null);
   const busy = useRef(false);
   const alive = useRef(false);
@@ -116,7 +117,7 @@ export default function Arrange({ canvas, writable, sources, adding, refresh, cl
     if (reload) void refresh();
     close();
   }
-  useBackCloses(!(library && writable), () => void leave());
+  useBackCloses(!library || stale, () => void leave());
   async function save() {
     if (!data?.isOpen() || !signIn?.isCurrent()) return;
     if (busy.current || !canSave.current || !alive.current) return;
@@ -146,8 +147,12 @@ export default function Arrange({ canvas, writable, sources, adding, refresh, cl
       const view = views.canvas(id, objectId);
       await data.refresh(view);
       if (!valid()) return;
-      if (data.state(view).stale || data.state(view).problem) void refresh();
-      haptics.tick();
+      const { value, problem, stale } = data.state(view);
+      if (problem || stale) void refresh();
+      const saved = !problem && !stale && value?.status === "ready" ? value.layout.cards : [];
+      if (!arrangement.placedAll(saved, added))
+        report(notice + "-placement", words.checkPlacement, undefined);
+      else haptics.tick();
       close();
     } catch {
       if (valid())
@@ -248,23 +253,16 @@ export default function Arrange({ canvas, writable, sources, adding, refresh, cl
     }
   };
   return (
-    <View
-      style={{
-        flex: 1,
-        paddingTop: insets.top + 8,
-        paddingBottom: insets.bottom + 8,
-        paddingLeft: insets.left,
-        paddingRight: insets.right,
-      }}
-    >
-      {library && writable ? (
+    <SafeAreaView style={{ flex: 1, paddingVertical: 8 }}>
+      {library && !stale ? (
         <AddWidget
           placed={
             new Set(
-              cards.map((c) => {
-                if (c.reference === "room") return "room";
-                if (c.view && (c.view.kind !== "table" || c.view.field)) return;
-                return arrangement.widgetKey(c.choice?.source ?? sources.target(c.reference));
+              cards.flatMap((c) => {
+                if (c.reference === "room") return ["room"];
+                if (c.view && (c.view.kind !== "table" || c.view.field)) return [];
+                const key = arrangement.widgetKey(c.choice?.source ?? sources.target(c.reference));
+                return key ? [key] : [];
               }),
             )
           }
@@ -287,7 +285,7 @@ export default function Arrange({ canvas, writable, sources, adding, refresh, cl
           label={stale ? words.reload : documentWords.save}
           onPress={() => (stale ? void leave(true) : void save())}
           busy={saving}
-          disabled={!stale && (!dirty || !!preview)}
+          disabled={!stale && (!writable || !dirty || !!preview)}
         />
       </View>
       {file && scene && scene.kind !== "sketch" ? (
@@ -423,7 +421,7 @@ export default function Arrange({ canvas, writable, sources, adding, refresh, cl
           </>
         ) : null}
       </View>
-    </View>
+    </SafeAreaView>
   );
 }
 const styles = StyleSheet.create({

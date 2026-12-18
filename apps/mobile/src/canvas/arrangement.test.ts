@@ -8,6 +8,7 @@ import {
   magnify,
   place,
   shifted,
+  tableChoices,
   webChoice,
   widgetKey,
 } from "./arrangement";
@@ -88,6 +89,29 @@ it("makes a movable addition with the desktop size and strips private data befor
     "invalid",
   ])
     expect(webChoice(url, home)).toBeNull();
+});
+
+it("offers readable tables and leaves out a table that only takes submissions", () => {
+  const table = {
+    primaryFieldId: null,
+    fields: [],
+    createFields: [],
+    canCreate: false,
+    canDelete: false,
+  };
+  const choices = tableChoices({
+    datasetId: "set",
+    name: "Registration",
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    tables: [
+      { ...table, tableId: "people", name: "People", canRead: true },
+      { ...table, tableId: "notes", name: "Notes", canRead: false },
+    ],
+  });
+  expect(choices.map((c) => c.source)).toEqual([
+    { kind: "table", datasetId: "set", tableId: "people" },
+  ]);
 });
 
 it("matches resolved work by identity across renames and keeps separate tables", () => {

@@ -139,6 +139,8 @@ export const canvasWords = {
   canvases: "Canvases",
   newCanvas: "New canvas",
   arrange: "Arrange widgets",
+  checkPlacement:
+    "dohc could not confirm a new widget’s position. Check Arrange widgets before adding it again.",
   add: "Add widget",
   address: "Web address",
   publicUrl: "Enter a public HTTPS address.",

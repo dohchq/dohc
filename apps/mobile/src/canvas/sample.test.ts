@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createSampleWorkspace, sampleChatOps, sampleScope } from "../conversation/sample";
 import { LIVE_PAGE, OBJECT_ID } from "../pages/sample";
 import { fileWriteOperations } from "../server/fileWrites";
-import { additions, changes, place, shifted } from "./arrangement";
+import { additions, changes, place, placedAll, shifted } from "./arrangement";
 import { createSampleClient } from "../server/sample";
 import { views } from "../server/workspaceData";
 import { readChats, readWorkReferences } from "../server/workspaceReads";
@@ -95,7 +95,18 @@ describe("sample canvas launch", () => {
     };
     expect(await writes.arrangeCanvas(body)).toMatchObject({ ok: true });
     expect(await writes.arrangeCanvas(body)).toMatchObject({ ok: true });
+    const other = { ...card, id: crypto.randomUUID() };
+    const concurrent = additions(shifted([...before, other], other.id, 160, 0));
+    expect(
+      await writes.arrangeCanvas({
+        ...body,
+        requestId: crypto.randomUUID(),
+        additions: concurrent,
+      }),
+    ).toMatchObject({ ok: true });
     const reopened = shownCards(read().layout);
+    expect(placedAll(reopened, body.additions)).toBe(true);
+    expect(placedAll(reopened, concurrent)).toBe(false);
     expect(reopened).toHaveLength(2);
     expect(reopened[1]).toMatchObject({
       id: card.id,

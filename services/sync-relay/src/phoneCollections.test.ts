@@ -482,6 +482,7 @@ it("lists, describes, and reads a Collection's records a page at a time", async 
             { fieldId: EMAIL, name: "Email", type: "text", required: false },
             { fieldId: RECEIPT, name: "Receipt", type: "attachment", required: false },
           ],
+          canRead: true,
           canCreate: true,
           canDelete: true,
         },
@@ -491,6 +492,7 @@ it("lists, describes, and reads a Collection's records a page at a time", async 
           primaryFieldId: null,
           fields: [],
           createFields: [],
+          canRead: false,
           canCreate: false,
           canDelete: false,
         },
@@ -516,6 +518,7 @@ it("lists, describes, and reads a Collection's records a page at a time", async 
               options: ["Unpaid", "Paid"],
             },
           ],
+          canRead: true,
           canCreate: true,
           canDelete: true,
         },
@@ -731,6 +734,7 @@ it("opens a Collection's work links for its owner, and for a Member only once th
         source: { kind: "table", datasetId: DATASET, tableId },
       },
     ]);
+  expect(await place(NOTES)).toBeNull();
   expect(await place(id(999))).toBeNull();
   const placed = await place(PEOPLE);
   expect(placed?.references.get("card")).toBe(table);

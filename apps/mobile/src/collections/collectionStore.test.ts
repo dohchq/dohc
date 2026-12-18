@@ -35,6 +35,7 @@ const table = (tableId: string, name: string) => ({
   primaryFieldId: "f-name",
   fields: [field("f-name", "Name", "text", true), field("f-paid", "Paid", "checkbox", false)],
   createFields: [],
+  canRead: tableId !== "t-notes",
   canCreate: true,
   canDelete: true,
 });
