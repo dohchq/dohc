@@ -566,18 +566,28 @@ async function materializeSharedViewPaths(
     // The file stays readable until the new bytes replace it (#5679). The
     // staged sibling is a `.dohc-write-` name, which capture ignores, so one a
     // crash leaves behind is never sent as someone's file.
-    await atomicReplaceFile(
-      resolvedTarget,
-      (temporary) =>
-        writeFile(
-          temporary,
-          content,
-          typeof content === "string" ? { encoding: "utf8", flag: "wx" } : { flag: "wx" },
-        ),
-      {
-        temporary: join(dirname(resolvedTarget), `.dohc-write-${process.pid}-${randomUUID()}.tmp`),
-      },
-    );
+    try {
+      await atomicReplaceFile(
+        resolvedTarget,
+        (temporary) =>
+          writeFile(
+            temporary,
+            content,
+            typeof content === "string" ? { encoding: "utf8", flag: "wx" } : { flag: "wx" },
+          ),
+        {
+          temporary: join(
+            dirname(resolvedTarget),
+            `.dohc-write-${process.pid}-${randomUUID()}.tmp`,
+          ),
+        },
+      );
+    } catch (error) {
+      // Stale bytes left in place could later be captured as the recipient's
+      // edit and roll back newer writes. A missing file is replayed instead.
+      await rm(resolvedTarget, { recursive: true, force: true });
+      throw error;
+    }
   }
   return { kept, owners };
 }

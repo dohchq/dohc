@@ -844,24 +844,61 @@ describe("shared view refresh", () => {
     expect(await readFile(target, "utf8")).toBe("second body");
   });
 
-  it("keeps the projected file when its rewrite fails", async () => {
+  // Old bytes left behind by a failed rewrite must not come back as the
+  // recipient's edit and roll the owner's newer writes back.
+  it("recovers the owner's latest write after a rewrite fails", async () => {
     const rootDir = await createTestScratch("dohc-shared-view-desktop-");
     const relay = new FakeShareRelay();
     const harness = daemonHarness(relay);
-    relay.addWrite("docs/a.md", "first body");
-    await refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID });
+    const path = "docs/a.md";
+    const file = join(rootDir, path);
+    const pinnedSelector = { ...PINNED_SELECTOR, access: "edit" as const };
+    relay.addWrite(path, "A");
+    await refreshSharedViewOnce(harness, {
+      rootDir,
+      workspaceId: WORKSPACE,
+      shareId: SHARE_ID,
+      pinnedSelector,
+    });
+    const target = { workspaceId: WORKSPACE, rootPath: rootDir };
+    const store = harness.openStore(target);
+    const input = {
+      rootDir,
+      workspaceId: WORKSPACE,
+      store,
+      pinnedSelector,
+      shareId: SHARE_ID,
+      ended: false,
+    };
+    const refresh = () =>
+      withShareViewRefreshLifecycleLock(rootDir, async () => {
+        const captured = await captureStandaloneShareViewRefresh(input);
+        if (!captured.ok) return captured;
+        return reconcileStandaloneShareView({
+          ...input,
+          relay: harness.relay,
+          pull: harness.pullFor(target),
+          recordRefusals: async () => undefined,
+          captured: captured.captured,
+        });
+      });
 
-    beforeWriteFile = async (path) => {
-      if (path.includes("a.md") || path.includes(".dohc-write-")) {
+    relay.addWrite(path, "B");
+    relay.addWrite(path, "C");
+    beforeWriteFile = async (written) => {
+      if (written.includes(".dohc-write-") || written === file) {
         throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
       }
     };
-    relay.addWrite("docs/a.md", "second body");
-    await expect(
-      refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID }),
-    ).rejects.toMatchObject({ code: "ENOSPC" });
+    expect(await refresh()).toMatchObject({ ok: false });
+    beforeWriteFile = null;
+    await refresh();
+    await refresh();
 
-    expect(await readFile(join(rootDir, "docs", "a.md"), "utf8")).toBe("first body");
+    expect(
+      (await store.readTextFile({ workspaceId: WORKSPACE, versionId: "main", path }))?.text,
+    ).toBe("C");
+    expect(await readFile(file, "utf8")).toBe("C");
     expect(await readdir(join(rootDir, "docs"))).toEqual(["a.md"]);
   });
 
