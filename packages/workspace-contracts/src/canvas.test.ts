@@ -1,5 +1,14 @@
 import { expect, it } from "vitest";
-import { isBrowserCard, isKnownCard, isWorkCard, Layout, workReferences } from "./canvas";
+import {
+  ArrangeCanvas,
+  arrangeCanvas,
+  LayoutConflict,
+  isBrowserCard,
+  isKnownCard,
+  isWorkCard,
+  Layout,
+  workReferences,
+} from "./canvas";
 
 const bounds = { x: 0, y: 0, width: 400, height: 300 };
 const room = { id: crypto.randomUUID(), reference: "room", z: 1, bounds };
@@ -83,4 +92,42 @@ it("rejects a browser card it can't open safely instead of keeping it as a newer
   const twin = { ...browser, id: crypto.randomUUID() };
   expect(Layout.parse(layout([browser, twin])).cards).toEqual([browser, twin]);
   expect(Layout.parse(layout([at("http://localhost:5173/")])).cards).toHaveLength(1);
+});
+
+it("moves and removes only the original widgets, preserving other desktop edits", () => {
+  const saved = Layout.parse(layout([newer, work, browser, room]));
+  const to = { x: 200, y: 300 };
+  const input = {
+    requestId: crypto.randomUUID(),
+    id: saved.id,
+    roomId: saved.roomId,
+    channelName: saved.channelName,
+    objectId: "file",
+    changes: [
+      { before: browser, to },
+      { before: work, to: null },
+    ],
+  };
+  const edit = ArrangeCanvas.parse(input);
+  const next = arrangeCanvas(saved, edit);
+  expect(next.cards).toEqual([newer, { ...browser, bounds: { ...bounds, ...to } }, room]);
+  expect(arrangeCanvas(next, edit)).toEqual(next);
+  for (const disk of [
+    { ...saved, deleted: true as const },
+    { ...saved, roomId: "changed" },
+    { ...saved, channelName: "changed" },
+    { ...saved, cards: [room] },
+    Layout.parse({ ...saved, cards: [browser, { ...work, sticky: true }] }),
+    Layout.parse({ ...saved, cards: [{ ...browser, browser: { url: "https://other.example/" } }] }),
+  ])
+    expect(() => arrangeCanvas(disk, edit)).toThrow(LayoutConflict);
+  for (const changes of [
+    [],
+    [input.changes[0], input.changes[0]],
+    [{ before: newer, to }],
+    [{ before: room, to: { ...to, x: 1_000_001 } }],
+    [{ before: room, to: { ...to, width: 500 } }],
+    [{ before: room, to, reference: work.reference }],
+  ])
+    expect(ArrangeCanvas.safeParse({ ...input, changes }).success).toBe(false);
 });

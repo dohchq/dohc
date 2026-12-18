@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
+  type ArrangeCanvas,
+  arrangeCanvas,
+  LayoutConflict,
   canvasFolder,
   createdRoomId,
   Layout,
@@ -12,6 +15,8 @@ import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import {
   CHATS_METHOD,
+  DaemonRefusalError,
+  isIdempotencyKeyReuseRefusal,
   ChatsLiveAdapter,
   type VersionedLiveAdapter,
 } from "@dohc/workspace-engine-client";
@@ -159,4 +164,82 @@ export async function createPhoneCanvas(
       503,
     );
   return { ok: true, path, objectId } as const;
+}
+
+export async function arrangePhoneCanvas(
+  replica: AutomationReplica,
+  files: VersionedLiveAdapter,
+  storage: SyncRelayStorage,
+  input: ArrangeCanvas & { path: string },
+  authorize: () => Promise<void>,
+  signal: AbortSignal,
+) {
+  const { workspaceId } = replica;
+  const { path, objectId, id, roomId, requestId } = input;
+  const target = { workspaceId, versionId: "main", path };
+  const folder = canvasFolder(id);
+  const current = (hash: string) =>
+    storage.objectIdAtPathInVersion(target) === objectId &&
+    storage.currentFileBlobSha256(target) === hash &&
+    storage.findChannelCreateFolderPath(workspaceId, roomId) === folder;
+  const save = async () => {
+    const chats = new ChatsLiveAdapter(replica.client, replica.workspace, { workspaceId });
+    const [file, channels, conflict, version] = await Promise.all([
+      files.readTextFile({ ...target, maxBytes: LIVE_MARKDOWN_MAX_BYTES }),
+      chats.listChannels({ workspaceId }),
+      hasConflict(files, workspaceId, path),
+      files.getActiveVersion({ workspaceId }),
+    ]);
+    if (
+      version?.id !== "main" ||
+      conflict ||
+      !file?.text ||
+      file.objectId !== objectId ||
+      !current(file.sha256)
+    )
+      return null;
+    // Other Groups can use this folder. Only the saved Room is part of the canvas.
+    let matched = false;
+    for (const { channelId, folderPath, kind, type } of channels) {
+      if (folderPath !== folder || kind !== "channel" || type !== "chat") continue;
+      if ((await chats.getChannelWireId({ workspaceId, channelId })) !== roomId) continue;
+      if (matched) return null;
+      matched = true;
+    }
+    if (!matched) return null;
+    const layout = readLayout(file.text);
+    if (!layout) return null;
+    const next = arrangeCanvas(layout, input);
+    if (next === layout) return file.sha256;
+    const text = print(next);
+    if (Buffer.byteLength(text) > LIVE_MARKDOWN_MAX_BYTES) return null;
+    await authorize();
+    if (!current(file.sha256)) return null;
+    const correlationId = "phone-arrange:" + requestId;
+    const saved = await files.writeTextFile({
+      ...target,
+      text,
+      publish: true,
+      expectedSha256: file.sha256,
+      requestId: correlationId,
+      metadata: { origin: "api", correlationId },
+      author: { kind: "human", humanId: replica.ownerUserId },
+    });
+    return saved.snapshot.sha256;
+  };
+  try {
+    const hash = await (replica.withSyncPaused ? replica.withSyncPaused(save, signal) : save());
+    if (!hash) return null;
+    await replica.sync(signal);
+    if ((await hasConflict(files, workspaceId, path)) || !current(hash)) return null;
+    return { ok: true, path, objectId } as const;
+  } catch (error) {
+    if (
+      error instanceof LayoutConflict ||
+      isIdempotencyKeyReuseRefusal(error) ||
+      (error instanceof DaemonRefusalError && error.message === "write-precondition-failed")
+    )
+      return null;
+    throw error;
+  }
 }

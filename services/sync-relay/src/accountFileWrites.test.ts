@@ -798,6 +798,8 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       ).status,
     ).toBe(404);
 
+    expect((await h(postOp("trip", "arrangeCanvas", "ben", {}))).status).toBe(404);
+
     // Revoking member access returns 404 even with matching If-None-Match.
     expect(
       storage.members.remove({

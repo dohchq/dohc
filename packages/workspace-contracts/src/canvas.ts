@@ -208,3 +208,103 @@ export const CanvasReadResult = z.strictObject({
   widgets: z.array(WorkCard.pick({ id: true, bounds: true }).extend({ reference: WorkReference })),
   drawing: z.string().optional(),
 });
+
+export class LayoutConflict extends Error {
+  constructor() {
+    super("Another edit changed this canvas.");
+  }
+}
+
+function merge<T>(before: T, mine: T, theirs: T) {
+  const prior = JSON.stringify(before);
+  const next = JSON.stringify(mine);
+  const saved = JSON.stringify(theirs);
+  if (next === prior || next === saved) return theirs;
+  if (saved === prior) return mine;
+  throw new LayoutConflict();
+}
+
+// Cards are independent. A concurrent edit or removal of the same card needs a choice.
+export function sameCanvas(a: Layout, b: Pick<Layout, "id" | "roomId" | "channelName">) {
+  return a.id === b.id && a.roomId === b.roomId && a.channelName === b.channelName;
+}
+export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
+  if (
+    base.deleted ||
+    disk.deleted ||
+    local.deleted ||
+    !sameCanvas(base, disk) ||
+    !sameCanvas(base, local)
+  )
+    throw new LayoutConflict();
+  const index = (layout: Layout) => new Map(layout.cards.map((c) => [c.id, c]));
+  const [before, mine, theirs] = [
+    index(Layout.parse(base)),
+    index(Layout.parse(local)),
+    index(disk),
+  ] as const;
+  // Equivalent concurrent placements can differ only in generated identity.
+  // Preserve the local widget and its mounted guest; keep browsers and unfamiliar card types by id.
+  const placement = (c: WorkCard) =>
+    JSON.stringify([c.reference, c.bounds, c.view ?? { kind: "table" }, c.sticky]);
+  const added = new Set(
+    [...mine.values()]
+      .filter((c): c is WorkCard => !before.has(c.id) && isWorkCard(c))
+      .map(placement),
+  );
+  for (const c of theirs.values()) {
+    if (!mine.has(c.id) && !before.has(c.id) && isWorkCard(c) && added.has(placement(c)))
+      theirs.delete(c.id);
+  }
+  const cards = [...new Set([...mine.keys(), ...theirs.keys()])].flatMap(
+    (id) => merge(before.get(id), mine.get(id), theirs.get(id)) ?? [],
+  );
+  if (cards.filter((c) => c.reference === "room").length > 1) throw new LayoutConflict();
+  // A person naming an automatic tab wins even if they kept its original text.
+  if (base.autoTitle && !local.autoTitle && disk.autoTitle)
+    return { ...disk, title: local.title, autoTitle: undefined, cards };
+  const name = ({ title, autoTitle }: Layout) => ({ title, autoTitle });
+  return { ...disk, ...merge(name(base), name(local), name(disk)), cards };
+}
+
+const change = z.strictObject({
+  before: KnownCard,
+  to: z.strictObject({ x: coordinate, y: coordinate }).nullable(),
+});
+export const ArrangeCanvas = z.strictObject({
+  requestId: z.uuidv4().lowercase(),
+  id: Layout.shape.id,
+  objectId: z.string().min(1).max(256),
+  roomId: Layout.shape.roomId.unwrap(),
+  channelName: Layout.shape.channelName,
+  changes: z
+    .array(change)
+    .min(1)
+    .max(256)
+    .refine((items) => new Set(items.map((c) => c.before.id)).size === items.length),
+});
+export type ArrangeCanvas = z.infer<typeof ArrangeCanvas>;
+
+/** Compare only the cards the phone touched. The saved order and every
+ * other field come from the current layout. */
+export function arrangeCanvas(disk: Layout, edit: ArrangeCanvas): Layout {
+  if (disk.deleted || !sameCanvas(disk, edit)) throw new LayoutConflict();
+  const changes = new Map(edit.changes.map((c) => [c.before.id, c]));
+  const cards: Card[] = [];
+  for (const card of disk.cards) {
+    const change = changes.get(card.id);
+    if (!change) {
+      cards.push(card);
+      continue;
+    }
+    changes.delete(card.id);
+    const { before, to } = change;
+    const moved = to ? { ...before, bounds: { ...before.bounds, ...to } } : undefined;
+    const result = merge<Card | undefined>(before, moved, card);
+    if (result) cards.push(result);
+  }
+  for (const missing of changes.values()) if (missing.to) throw new LayoutConflict();
+  return cards.length === disk.cards.length && cards.every((c, i) => c === disk.cards[i])
+    ? disk
+    : { ...disk, cards };
+}
