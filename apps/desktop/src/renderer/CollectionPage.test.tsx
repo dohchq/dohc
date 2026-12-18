@@ -332,9 +332,6 @@ function pageWithHost(
     onError?: CollectionPageProps["onError"];
     onNotice?: CollectionPageProps["onNotice"];
     onOpenFile?: CollectionPageProps["onOpenFile"];
-    onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
-    recordFocus?: CollectionPageProps["recordFocus"];
-    onRecordFocused?: CollectionPageProps["onRecordFocused"];
   },
 ) {
   return (
@@ -353,9 +350,6 @@ function pageWithHost(
         onError={view?.onError ?? SHELL_PROPS.onError}
         onNotice={view?.onNotice ?? SHELL_PROPS.onNotice}
         onOpenFile={view?.onOpenFile ?? SHELL_PROPS.onOpenFile}
-        onOpenRelatedRecord={view?.onOpenRelatedRecord}
-        recordFocus={view?.recordFocus}
-        onRecordFocused={view?.onRecordFocused}
       />
       <CollectionFieldWriteHost />
     </>
@@ -374,9 +368,6 @@ function renderPage(
     onActiveViewChange?: (viewName: string | null) => void;
     onError?: CollectionPageProps["onError"];
     onNotice?: CollectionPageProps["onNotice"];
-    onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
-    recordFocus?: CollectionPageProps["recordFocus"];
-    onRecordFocused?: CollectionPageProps["onRecordFocused"];
   },
 ) {
   vi.stubGlobal("dohcDesktop", bridge);
@@ -752,6 +743,58 @@ describe("relation picking", () => {
       limit: 100,
     });
     await waitFor(() => expect(doc.getMap("frontmatter").get("owner")).toBe("rec-p2"));
+  });
+});
+
+describe("a relation to another Collection", () => {
+  const task = (owner: string, label: string): CollectionRecord => ({
+    id: "rec-1",
+    path: "tasks/Plan.md",
+    conflicted: false,
+    values: [
+      { field: "title", value: "Plan", validation: { status: "valid" }, resolvedRelations: [] },
+      {
+        field: "owner",
+        value: owner,
+        validation: { status: "valid" },
+        resolvedRelations: [{ recordId: owner, label }],
+      },
+    ],
+  });
+
+  it("opens the related record as its own Page from its chip", async () => {
+    const bridge = makeBridge([task("rec-p1", "Ada")], RELATION_SCHEMA, {
+      related: { people: [person("rec-p2", "Grace"), person("rec-p1", "Ada")] },
+    });
+    const onOpenRecord = vi.fn();
+    renderPage(bridge, undefined, onOpenRecord);
+    await screen.findByText("Plan");
+
+    fireEvent.click(within(screen.getByRole("grid")).getByRole("link", { name: "Ada" }));
+
+    await waitFor(() => expect(onOpenRecord).toHaveBeenCalledWith("people/Ada.md"));
+    expect(onOpenRecord).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when the related record is no longer in its Collection", async () => {
+    const bridge = makeBridge([task("rec-p9", "Linus")], RELATION_SCHEMA, {
+      related: { people: [person("rec-p1", "Ada")] },
+    });
+    const onOpenRecord = vi.fn();
+    const onError = vi.fn();
+    renderPage(bridge, undefined, onOpenRecord, { onError });
+    await screen.findByText("Plan");
+
+    fireEvent.click(within(screen.getByRole("grid")).getByRole("link", { name: "Linus" }));
+
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        "That record is no longer in its Collection.",
+        expect.any(Error),
+        null,
+      ),
+    );
+    expect(onOpenRecord).not.toHaveBeenCalled();
   });
 });
 
