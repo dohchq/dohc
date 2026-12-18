@@ -304,7 +304,7 @@ describe("agent moves and deletes", () => {
 describe("a folder with a live page", () => {
   const refusal = [
     `dohc cannot move "notes" while a page in it has live editing on`,
-    "In Live documents, stop live editing for every page in this folder, then move the folder again.",
+    "Stop live editing for every page in this folder, then move the folder again.",
   ].join(String.fromCharCode(10));
   async function ownedFixture() {
     const methods: string[] = [],
