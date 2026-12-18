@@ -106,6 +106,8 @@ export interface WorkspaceNoticesHandle {
   failedSaves: number;
   // Hand each workspace settings read here, so an ignored setting files its notice.
   onWorkspaceSettingsRead: ReturnType<typeof useSettingsFileNotices>;
+  // Files capture holds in this workspace: main's latest push, else the status read.
+  heldFiles: readonly CaptureFileHold[] | undefined;
   retryHeldCapture: ReturnType<typeof useCaptureHoldNotices>;
   refreshKeptCopies: ReturnType<typeof useKeptCopyNotices>;
   refreshActivityNotices: () => void;
@@ -1067,6 +1069,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       },
       failedSaves,
       onWorkspaceSettingsRead,
+      heldFiles,
       retryHeldCapture,
       refreshKeptCopies,
       refreshActivityNotices,
@@ -1096,6 +1099,7 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       reportUsageRecordStop,
       failedSaves,
       onWorkspaceSettingsRead,
+      heldFiles,
       retryHeldCapture,
       refreshKeptCopies,
       refreshActivityNotices,

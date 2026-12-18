@@ -1472,20 +1472,33 @@ function RuntimeInner(props: {
 
   const allFiles = props.deskFiles ?? props.initialFiles ?? NO_FILES;
   const allFolders = props.deskFolders ?? props.initialFolders ?? NO_FOLDERS;
-  // Keyed on the paused notes themselves: a status read that changes anything
-  // else must not repaint every open page.
-  const livePausedKey = JSON.stringify(
-    liveEditingPausedEntries(syncStatus?.ownerLivePausedPaths, syncStatus?.ownerLiveQuarantines),
-  );
-  const fileViewHost = useMemo(
-    () => ({
+  // Keyed on the notes themselves: a status read that changes anything else
+  // must not repaint every open page.
+  const fileViewFacts = JSON.stringify({
+    paused: liveEditingPausedEntries(
+      syncStatus?.ownerLivePausedPaths,
+      syncStatus?.ownerLiveQuarantines,
+    ),
+    pendingShare: syncStatus?.pendingShareWhileOpen ?? [],
+    held: (notices.heldFiles ?? [])
+      .filter((file) => file.workspaceId === workspaceId)
+      .map((file) => file.path),
+  });
+  const { retryHeldCapture } = notices;
+  const fileViewHost = useMemo(() => {
+    const facts = JSON.parse(fileViewFacts) as {
+      paused: ReturnType<typeof liveEditingPausedEntries>;
+      pendingShare: string[];
+      held: string[];
+    };
+    return {
       workspaceId,
-      liveEditingPaused: new Map(
-        JSON.parse(livePausedKey) as ReturnType<typeof liveEditingPausedEntries>,
-      ),
-    }),
-    [workspaceId, livePausedKey],
-  );
+      liveEditingPaused: new Map(facts.paused),
+      pendingShare: new Set(facts.pendingShare),
+      captureHeld: new Set(facts.held),
+      retryHeldCapture: (path: string) => void retryHeldCapture(path),
+    };
+  }, [workspaceId, fileViewFacts, retryHeldCapture]);
 
   return (
     <FileViewHostProvider value={fileViewHost}>
@@ -1644,6 +1657,7 @@ function RuntimeInner(props: {
             disconnectedAgents={notices.disconnectedAgents}
             accessContext={accessContext}
             server={cloudStatus?.serverUrl ?? null}
+            notSentWhileOpen={syncStatus?.notSentWhileOpen ?? []}
           />
         </Overlay>
       ) : null}

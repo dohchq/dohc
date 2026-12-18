@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import type {
+  CaptureFileHold,
+  EngineYDocSaveStateEvent,
   OwnerLiveQuarantine,
   SyncStatusResult,
   VersionRoundMessage,
@@ -281,6 +283,68 @@ function renderHost(
     </WorkspaceSessionProvider>,
   );
 }
+
+// A page the home file modal can open as a live document. `saved` reports the
+// engine's save state as saved here.
+function pageBridge(text: string) {
+  const saveStates = new Set<(event: EngineYDocSaveStateEvent) => void>();
+  let sessionId = "";
+  return {
+    overrides: {
+      readWorkspaceText: vi.fn(async () => ({
+        text,
+        truncated: false,
+        contentHash: "a".repeat(64),
+      })),
+      openEngineYDocSession: vi.fn(async (payload: { sessionId: string }) => {
+        sessionId = payload.sessionId;
+        return {
+          available: true,
+          initialUpdate: Y.encodeStateAsUpdate(markdownToYDoc("# Notes\n\nPlan.\n")),
+          lineageGeneration: 1,
+        };
+      }),
+      applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true })),
+      closeEngineYDocSession: vi.fn(async () => undefined),
+      onEngineYDocSaveState: vi.fn((listener: (event: EngineYDocSaveStateEvent) => void) => {
+        saveStates.add(listener);
+        return () => saveStates.delete(listener);
+      }),
+    },
+    saved: () => {
+      for (const listener of saveStates)
+        listener({
+          sessionId,
+          workspaceId: WORKSPACE.workspaceId,
+          path: "notes.md",
+          state: { kind: "saved-here" },
+          seq: 1,
+        });
+    },
+  };
+}
+
+// Forms the editor can't keep as written, so the page opens as a lossy note.
+const LOSSY_NOTES = [
+  "# Notes",
+  "",
+  "<details>",
+  "<summary>More</summary>",
+  "",
+  "Hidden.",
+  "</details>",
+  "",
+  "See [the docs][docs].",
+  "",
+  "![logo](/docs/logo.png)",
+  "",
+  "1. Run this:",
+  "",
+  "       pnpm install",
+  "",
+  "[docs]: https://example.com/docs",
+  "",
+].join("\n");
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -1026,5 +1090,77 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(2));
     await act(async () => undefined);
     expect(seen.at(-1)).toBe(first);
+  });
+
+  it("says in the Share dialog which open pages are not sent yet", async () => {
+    const { api } = setupBridge({
+      getSyncStatus: vi.fn(async () => ({ ...SYNCED, notSentWhileOpen: ["notes.md"] })),
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+
+    act(() => runtime!.openSharePath("notes.md"));
+    expect(await screen.findByTestId("share-not-sent")).toBeTruthy();
+  });
+
+  it("marks an open page a share shows as not sent yet", async () => {
+    const page = pageBridge("# Notes\n\nPlan.\n");
+    const { api } = setupBridge({
+      getSyncStatus: vi.fn(async () => ({ ...SYNCED, pendingShareWhileOpen: ["notes.md"] })),
+      ...page.overrides,
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+
+    act(() => runtime!.openHomeFile("notes.md"));
+    await screen.findByTestId("markdown-editor");
+    act(() => page.saved());
+    await waitFor(() =>
+      expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("pending-share"),
+    );
+  });
+
+  it("offers Try again, not Edit anyway, on a page capture holds", async () => {
+    const hold: CaptureFileHold = {
+      workspaceId: WORKSPACE.workspaceId,
+      sourceVersionId: "main",
+      objectId: "object-1",
+      path: "notes.md",
+      observedSha256: "a".repeat(64),
+      observedSize: LOSSY_NOTES.length,
+      reason: "ydoc-resolution-not-representable",
+      observedAtMs: 1_700_000_000_000,
+      attemptCount: 1,
+      retryRequested: false,
+    };
+    const retryHeldCapture = vi.fn(async () => ({
+      deferredWrites: [],
+      settled: true,
+      running: false,
+      degraded: false,
+      retried: true,
+      heldFiles: [],
+    }));
+    const { api } = setupBridge({
+      getSyncStatus: vi.fn(async () => ({ ...SYNCED, heldFiles: [hold] })),
+      retryHeldCapture,
+      ...pageBridge(LOSSY_NOTES).overrides,
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+
+    act(() => runtime!.openHomeFile("notes.md"));
+    const notice = await screen.findByTestId("engine-may-hold-document-notice");
+    expect(screen.queryByTestId("lossy-note-edit-anyway")).toBeNull();
+    fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(retryHeldCapture).toHaveBeenCalledWith({
+        workspaceId: WORKSPACE.workspaceId,
+        path: "notes.md",
+      }),
+    );
   });
 });
