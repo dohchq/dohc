@@ -88,15 +88,12 @@ export interface ConnectedTransactionalCollectionProps {
   expectedDatasetId?: string;
   placementView?: TransactionalCollectionPageProps["placementView"];
   tableId: string;
-  icon?: string;
   onError(fallback: string, error: unknown, retry?: (() => void) | null, identity?: string): void;
   /** Keeps Collections that no computer keeps yet on this one, then runs `then`. */
   onKeepCollections?(then: () => void): void;
   /** Removes the row in Notices a report with this identity left. */
   onSettled?(identity: string): void;
   onFormCreated(appRoot: string, title: string): void;
-  formRequest?: string;
-  onFormShown?(): void;
   /** Opens a workspace file in a tab, such as automations.yaml or an operation source. */
   onOpenFile(path: string): void;
   /** Opens the setting where the owner chooses which computer runs schedules. */
@@ -104,31 +101,12 @@ export interface ConnectedTransactionalCollectionProps {
   onLifecycleChanged?(): void;
   /** The table's name, once the page reads it. The tab shows it even when no list names the Collection, as when it is archived. */
   onTitle?(title: string): void;
-  onCurrentData?: TransactionalCollectionPageProps["onCurrentData"];
   /** A success notice; the ⚡ panel's can carry an Undo. */
   onNotice?(message: string, undo?: () => void): void;
-  /**
-   * Asks the page to open History on the Collection it names, as a History timeline row does, and whether
-   * History takes focus. The page opens it only where its read finds that Collection.
-   */
-  historyRequest?: { focus: boolean; datasetId: string } | null;
-  /** The page took the ask; the asker clears it. */
-  onHistoryShown?(): void;
   /** Asks the page to open its ⚡ panel on one automation, as a notice's Open does. */
   automationFocus?: AutomationFocus | null;
   /** The page took the ask; the asker clears it. */
   onAutomationFocused?(): void;
-  /** The record the Collection's tab shows open in its panel when the page starts, by the record's key. */
-  initialOpenRecord?: string | null;
-  /** The page opened a record in its panel, or closed the panel, for null. The host keeps it with the tab. */
-  onOpenRecordChange?(record: string | null): void;
-  initialRecordPanelWidth?: number;
-  /** A resize of the record panel ended. */
-  onRecordPanelWidthChange?(width: number): void;
-  /** The host shows something else at the right of the page, as About. The side panels keep what they hold, out of sight. */
-  suppressRightPanel?: boolean;
-  /** A person opened a side panel, or showed one again: the host gives the right of the page back. */
-  onOpenRightPanel?(): void;
 }
 // How often an open page that shows this computer's copy of a Collection on a
 // server reads it again.
@@ -146,7 +124,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     workspaceId,
     datasetPath,
     tableId,
-    icon,
     onError: reportError,
     onKeepCollections,
     onSettled,
@@ -156,19 +133,10 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     onNotice,
     onOpenFile,
     onOpenScheduleSettings,
-    historyRequest,
-    onHistoryShown,
     automationFocus,
     onAutomationFocused,
-    initialOpenRecord,
-    onOpenRecordChange,
-    initialRecordPanelWidth,
-    onRecordPanelWidthChange,
-    suppressRightPanel,
-    onOpenRightPanel,
     role = "owner",
   } = props;
-  const hasListingIcon = Object.hasOwn(props, "icon");
   const owner = role === "owner",
     governs = role !== "member",
     reviewer = owner ? "owner" : governs ? "admin" : "former-admin";
@@ -752,8 +720,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     onNotice: (message, undo) => onNotice?.(message, undo),
     onOpenFile,
     onOpenScheduleSettings,
-    suppressRightPanel,
-    onOpenRightPanel,
     onOpenFields: governs
       ? () => {
           setHistory(null);
@@ -761,18 +727,15 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
         }
       : undefined,
   });
-  const openRightPanel = useRef(onOpenRightPanel);
-  openRightPanel.current = onOpenRightPanel;
   const newRecordDraftOpen = useRef(false);
   // History and the ⚡ panel share the side panel. Automations closes before History opens, and keeps its place
   // if the person keeps a draft there. A new-record draft holds the panel ahead of History, so History does not
-  // open or take the right side from About while a new-record draft is active.
+  // open while a new-record draft is active.
   const openHistory = (focus: boolean) => {
     if (newRecordDraftOpen.current) return;
     automations.toggle.close(() => {
       if (newRecordDraftOpen.current) return;
       setHistory({ focus, opened: ++historyOpens.current });
-      openRightPanel.current?.();
     });
   };
   useLayoutEffect(() => {
@@ -784,26 +747,12 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     onAutomationFocused?.();
     if (!newRecordDraftOpen.current) automations.focus(automationFocus);
   }, [automationFocus?.seq]);
-  // An ask from outside the page waits for the Collection's read, and opens History only on the Collection it names.
-  useEffect(() => {
-    if (!historyRequest || !dataset) return;
-    onHistoryShown?.();
-    if (historyRequest.datasetId === dataset.datasetId && owner && !copy?.offline)
-      openHistory(historyRequest.focus);
-  }, [historyRequest, dataset]);
-  useEffect(() => {
-    if (!props.formRequest || !dataset) return;
-    props.onFormShown?.();
-    if (owner && !copy?.offline && !dataset.archived && props.formRequest === dataset.datasetId)
-      setCreatingForm(true);
-  }, [props.formRequest, dataset, owner, copy?.offline, props.onFormShown]);
   // The view source controls are the owner's. Anyone else changes the layout on their own computer.
   const views = useCollectionTableViews({
     enabled: owner && !props.placementView,
     workspaceId,
     dataset,
     tableId,
-    externalIcon: icon,
     onError,
     onNotice,
   });
@@ -1113,13 +1062,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
               : undefined
           }
           panel={renderPanel}
-          initialOpenRecord={initialOpenRecord}
-          onOpenRecordChange={onOpenRecordChange}
-          onCurrentData={props.onCurrentData}
-          initialRecordPanelWidth={initialRecordPanelWidth}
-          onRecordPanelWidthChange={onRecordPanelWidthChange}
-          suppressRightPanel={suppressRightPanel}
-          onOpenRightPanel={onOpenRightPanel}
           onNewRecordDraftOpenChange={(open) => {
             newRecordDraftOpen.current = open;
           }}
@@ -1127,7 +1069,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onNotice={(message) => onNotice?.(message)}
           activeView={views?.active ?? null}
           placementView={props.placementView}
-          icon={hasListingIcon ? icon : views?.icon}
+          icon={views?.icon}
           onSetIcon={views?.setIcon}
           views={views ?? undefined}
           onOpenSource={() => onOpenFile(datasetPath)}

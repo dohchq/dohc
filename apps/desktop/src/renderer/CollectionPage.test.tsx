@@ -335,9 +335,6 @@ function pageWithHost(
     onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
     recordFocus?: CollectionPageProps["recordFocus"];
     onRecordFocused?: CollectionPageProps["onRecordFocused"];
-    initialBackTrail?: CollectionPageProps["initialBackTrail"];
-    onBackTrailChange?: CollectionPageProps["onBackTrailChange"];
-    initialOpenRecord?: CollectionPageProps["initialOpenRecord"];
   },
 ) {
   return (
@@ -359,9 +356,6 @@ function pageWithHost(
         onOpenRelatedRecord={view?.onOpenRelatedRecord}
         recordFocus={view?.recordFocus}
         onRecordFocused={view?.onRecordFocused}
-        initialBackTrail={view?.initialBackTrail}
-        onBackTrailChange={view?.onBackTrailChange}
-        initialOpenRecord={view?.initialOpenRecord}
       />
       <CollectionFieldWriteHost />
     </>
@@ -383,9 +377,6 @@ function renderPage(
     onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
     recordFocus?: CollectionPageProps["recordFocus"];
     onRecordFocused?: CollectionPageProps["onRecordFocused"];
-    initialBackTrail?: CollectionPageProps["initialBackTrail"];
-    onBackTrailChange?: CollectionPageProps["onBackTrailChange"];
-    initialOpenRecord?: CollectionPageProps["initialOpenRecord"];
   },
 ) {
   vi.stubGlobal("dohcDesktop", bridge);

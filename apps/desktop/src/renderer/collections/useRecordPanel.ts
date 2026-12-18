@@ -1,39 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
 import { isComposingKey } from "../ui/keys";
 import { RECORD_PANEL_DEFAULT_WIDTH } from "../workbench/workbenchState";
 import { isRecordBodyTextKey } from "./RecordPanel";
 
 // What both kinds of Collection page do with the record panel: which record
-// is open, where focus goes, what the page's host keeps with its tab, and
-// which side panel has the place at the right of the view. Each page gives
-// the panel its record's fields and body.
+// is open, where focus goes, and which side panel has the place at the right
+// of the view. Each page gives the panel its record's fields and body.
 
-/** What a Collection page's host keeps for the record panel, with the page's tab. */
-export interface RecordPanelHost {
-  /**
-   * The record its host keeps with the page's tab, by its key. The page shows it open when it starts. After
-   * that the page only learns from it that another copy of the tab emptied it.
-   */
-  initialOpenRecord?: string | null;
-  /** The page opened a record in its panel, by the record's key, or closed the panel, for null. */
-  onOpenRecordChange?(record: string | null): void;
-  initialRecordPanelWidth?: number;
-  /** A resize of the record panel ended. */
-  onRecordPanelWidthChange?(width: number): void;
-  /**
-   * The host shows something else at the right of the page, as About. The page's side panels keep what they hold,
-   * out of sight, and Escape on the page leaves them.
-   */
-  suppressRightPanel?: boolean;
-  /**
-   * A person opened one of the page's side panels, and it took its place: the host gives the right of the page back.
-   * A panel the page shows again as it starts is no such open.
-   */
-  onOpenRightPanel?(): void;
-}
-
-export interface RecordPanelOptions extends RecordPanelHost {
+export interface RecordPanelOptions {
   /**
    * The other panel that has the same place while it is open, the ⚡ panel or History. `close` asks it to close,
    * then runs `then`. A person who keeps a draft there keeps the panel, and `then` never runs.
@@ -49,17 +24,15 @@ export interface RecordPanelOptions extends RecordPanelHost {
 }
 
 export function useRecordPanel(options: RecordPanelOptions) {
-  // The record the panel shows, by its key. The host keeps it with the page's tab, so the panel opens again with the tab.
   const [pinnedOrder, setPinnedOrder] = useState<{
     source: CollectionRecord[];
     rows: CollectionRecord[];
   } | null>(null);
-  const [openKey, setOpenKey] = useState<string | null>(options.initialOpenRecord ?? null);
+  // The record the panel shows, by its key.
+  const [openKey, setOpenKey] = useState<string | null>(null);
   const openKeyRef = useRef(openKey);
   openKeyRef.current = openKey;
-  const [width, setWidthState] = useState(
-    options.initialRecordPanelWidth ?? RECORD_PANEL_DEFAULT_WIDTH,
-  );
+  const [width, setWidth] = useState(RECORD_PANEL_DEFAULT_WIDTH);
   const element = useRef<HTMLElement | null>(null);
   // What opened the panel, which takes focus back when it closes, and whether the panel takes focus at the next commit.
   const opener = useRef<HTMLElement | null>(null),
@@ -101,16 +74,12 @@ export function useRecordPanel(options: RecordPanelOptions) {
       opener.current = from;
       const changed = openKeyRef.current !== key;
       shown?.(changed);
-      latest.current.onOpenRightPanel?.();
-      // A hidden panel takes focus once it shows.
-      if (!changed && !latest.current.suppressRightPanel) {
+      if (!changed) {
         element.current?.focus({ preventScroll: true });
         return;
       }
       focusPanel.current = true;
-      if (!changed) return;
       setOpenKey(key);
-      latest.current.onOpenRecordChange?.(key);
     };
     // One side panel shows at a time. The other panel closes first, and keeps its place if the person keeps a draft there.
     const take = () => {
@@ -149,25 +118,15 @@ export function useRecordPanel(options: RecordPanelOptions) {
       target?.focus({ preventScroll: true });
     }
     setOpenKey(null);
-    latest.current.onOpenRecordChange?.(null);
   }
 
-  const suppressed = options.suppressRightPanel ?? false;
   useLayoutEffect(() => {
-    if (!focusPanel.current || suppressed) return;
+    if (!focusPanel.current) return;
     focusPanel.current = false;
     // The name of a record made a moment ago opens for typing as the panel shows it, and has focus already.
     if (!element.current?.contains(document.activeElement))
       element.current?.focus({ preventScroll: true });
-  }, [openKey, suppressed]);
-  // Two editor groups can show this tab, and its one saved entry holds the record a person last opened or closed
-  // in either. When a close in the other copy empties the entry while this copy still shows a record, this copy
-  // saves its record again, so the entry is never empty beside a panel that shows one. Neither copy follows the other's record.
-  const keptRecord = options.initialOpenRecord ?? null;
-  useEffect(() => {
-    if (keptRecord === null && openKeyRef.current !== null)
-      latest.current.onOpenRecordChange?.(openKeyRef.current);
-  }, [keptRecord]);
+  }, [openKey]);
   // The other panel takes the side panel's place when it opens. The record has left the page by then, so nothing of it waits to be saved.
   const otherPanelOpen = options.otherPanel?.open ?? false;
   useLayoutEffect(() => {
@@ -184,9 +143,7 @@ export function useRecordPanel(options: RecordPanelOptions) {
       event.key !== "Escape" ||
       event.defaultPrevented ||
       isComposingKey(event) ||
-      element.current === null ||
-      // The panel is out of sight, so this Escape is not about it.
-      latest.current.suppressRightPanel
+      element.current === null
     )
       return;
     // A dialog a control of the page opens is the page's child in React, not on the page.
@@ -221,17 +178,10 @@ export function useRecordPanel(options: RecordPanelOptions) {
     /** The panel's own element, which takes focus when a record opens. */
     element,
     width,
-    setWidth(next: number): void {
-      setWidthState(next);
-      latest.current.onRecordPanelWidthChange?.(next);
-    },
+    setWidth,
     open,
     close,
     afterSettled,
-    /** Another of the page's side panels opened at a person's asking, so the host gives the right of the page back. */
-    showRightPanel(): void {
-      latest.current.onOpenRightPanel?.();
-    },
     otherPanelOpen,
     onPageKeyDown,
   };

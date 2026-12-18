@@ -128,7 +128,7 @@ import { RecordPanel, type RecordPanelCommand } from "./collections/RecordPanel"
 import { findCollectionRecord, type RecordPlace } from "./collections/findCollectionRecord";
 import { invalidateRelationPeekCache } from "./collections/relationPeekCache";
 import { RelationPeekCard, type SameCollectionPeekContext } from "./collections/RelationPeekCard";
-import { useRecordPanel, type RecordPanelHost } from "./collections/useRecordPanel";
+import { useRecordPanel } from "./collections/useRecordPanel";
 import type { RecordHistoryTarget } from "./collections/RecordButtonsRow";
 import { useDocumentCollectionChangeMarks } from "./collections/collectionChangeMarks";
 
@@ -247,7 +247,7 @@ export interface OpenRelatedRecordRequest {
   returnTrail?: readonly CollectionRecordReturn[];
 }
 
-export interface CollectionPageProps extends RecordPanelHost {
+export interface CollectionPageProps {
   readOnly?: boolean;
   // A received share's Collection: a share view's, or one under shared-with-me/.
   // It can be writable, at Edit level. Change marks name authors as the
@@ -305,8 +305,6 @@ export interface CollectionPageProps extends RecordPanelHost {
   onOpenRelatedRecord?: (request: OpenRelatedRecordRequest) => boolean | void;
   recordFocus?: CollectionRecordFocus | null;
   onRecordFocused?: (seq: number) => void;
-  initialBackTrail?: readonly CollectionRecordReturn[];
-  onBackTrailChange?: (trail: readonly CollectionRecordReturn[], recordId: string | null) => void;
 }
 
 export function CollectionPage({
@@ -335,14 +333,6 @@ export function CollectionPage({
   onOpenRelatedRecord,
   recordFocus,
   onRecordFocused,
-  initialBackTrail,
-  onBackTrailChange,
-  initialOpenRecord,
-  onOpenRecordChange,
-  initialRecordPanelWidth,
-  onRecordPanelWidthChange,
-  suppressRightPanel = false,
-  onOpenRightPanel,
 }: CollectionPageProps) {
   const openCellLink = useCallback(
     (url: string) => void openLink(url, receivedShare ? { forceConfirm: true } : undefined),
@@ -586,8 +576,6 @@ export function CollectionPage({
   const automationsState = useAutomationsPanelState({
     reload: automations.reload,
     asksToClose: true,
-    suppressRightPanel,
-    onOpenRightPanel,
     // The ⚡ panel takes the open record's place once what the record's body holds is saved.
     beforeShow: (show) => recordPanel.afterSettled(show),
   });
@@ -601,25 +589,11 @@ export function CollectionPage({
   const [inboxArchiving, setInboxArchiving] = useState(false);
   const [inboxDragOver, setInboxDragOver] = useState(false);
   const isInboxCollection = collectionPath === INBOX_COLLECTION_PATH;
-  const [backTrail, setBackTrailState] = useState<CollectionRecordReturn[]>(() =>
-    initialBackTrail ? [...initialBackTrail] : [],
-  );
-  const onBackTrailChangeRef = useRef(onBackTrailChange);
-  onBackTrailChangeRef.current = onBackTrailChange;
-  const setBackTrail = useCallback((next: CollectionRecordReturn[], recordId: string | null) => {
-    setBackTrailState(next);
-    onBackTrailChangeRef.current?.(next, recordId);
-  }, []);
-  // The open record's panel: which record it shows, by its id, where focus goes, and what the shell keeps with the tab.
+  const [backTrail, setBackTrail] = useState<CollectionRecordReturn[]>([]);
+  // The open record's panel: which record it shows, by its id, and where focus goes.
   const recordPanel = useRecordPanel({
-    initialOpenRecord,
-    onOpenRecordChange,
-    initialRecordPanelWidth,
-    onRecordPanelWidthChange,
-    suppressRightPanel,
-    onOpenRightPanel,
     settle: settleRecordBody,
-    onClose: () => setBackTrail([], null),
+    onClose: () => setBackTrail([]),
     // The ⚡ panel may hold a draft, so it is asked to close, and the record opens once it has.
     otherPanel: automationsState.toggle,
   });
@@ -642,7 +616,7 @@ export function CollectionPage({
     const trail = recordFocus.returnTrail ? [...recordFocus.returnTrail] : [];
     const targetId = recordFocus.recordId;
     recordPanel.open(targetId, () => {
-      setBackTrail(trail, targetId);
+      setBackTrail(trail);
     });
     onRecordFocused?.(recordFocus.seq);
   }, [panelReady, recordFocus?.seq]);
@@ -1088,12 +1062,12 @@ export function CollectionPage({
   const openInPanel = useRef(recordPanel.open);
   openInPanel.current = recordPanel.open;
   const openRecord = useCallback(
-    (record: CollectionRecord) => openInPanel.current(record.id, () => setBackTrail([], record.id)),
+    (record: CollectionRecord) => openInPanel.current(record.id, () => setBackTrail([])),
     [setBackTrail],
   );
   openMade.current = (recordId) => {
     setJustMade(recordId);
-    openInPanel.current(recordId, () => setBackTrail([], recordId));
+    openInPanel.current(recordId, () => setBackTrail([]));
   };
 
   const [sought, setSought] = useState<({ id: string } & FoundRecord) | null>(null);
@@ -1139,7 +1113,7 @@ export function CollectionPage({
             : currentTrail;
       if (target.collectionPath === currentPath) {
         openInPanel.current(target.recordId, (changed) => {
-          if (changed) setBackTrail(nextTrail, target.recordId);
+          if (changed) setBackTrail(nextTrail);
         });
         return;
       }
@@ -1912,9 +1886,7 @@ export function CollectionPage({
       ? () => {
           const nextTrail = backTrail.slice(0, -1);
           if (backTarget.collectionPath === collectionPath) {
-            openInPanel.current(backTarget.recordId, () =>
-              setBackTrail(nextTrail, backTarget.recordId),
-            );
+            openInPanel.current(backTarget.recordId, () => setBackTrail(nextTrail));
           } else if (onOpenRelatedRecord) {
             afterBodySaved(() => {
               const accepted = onOpenRelatedRecord({
@@ -1922,7 +1894,7 @@ export function CollectionPage({
                 recordId: backTarget.recordId,
                 ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
               });
-              if (accepted !== false) setBackTrail([], null);
+              if (accepted !== false) setBackTrail([]);
             });
           }
         }
@@ -2159,7 +2131,6 @@ export function CollectionPage({
         },
       ]}
       panel={recordPanelNode ?? automationsPanel}
-      panelHidden={suppressRightPanel}
     >
       {drainCapped ? (
         <div
