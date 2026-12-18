@@ -54,18 +54,23 @@ New apps from `dohc_create_app` start with plain React and `src/styles.css`, wit
 
 ## Calling Collection operations (`dohc-app-channel`)
 
-The host delivers one `MessagePort` to the app window on load. Wait for `{ kind: "dohc-app-channel", version: 1 }` and send `backend.invoke` messages on that port:
+The host delivers one `MessagePort` to the app window on load. Wait for `{ kind: "dohc-app-channel", version: 1 }` and send `backend.invoke` messages on that port. Give each request a timeout, and refresh when the port posts `{ kind: "dataset.changed", dataset, revision }` after someone else changes the Collection:
 
 ```js
 let channelPort;
 const pending = new Map();
 const queue = [];
 
-function send(message) {
+function send(message, timeoutMs = 90_000) {
   return new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
     const frame = { id, ...message };
-    pending.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      // Retry with the same idempotencyKey so a write that did land is not repeated.
+      reject(new Error("The response is unconfirmed. Try the same request again."));
+    }, timeoutMs);
+    pending.set(id, { resolve, reject, timer });
     if (channelPort) channelPort.postMessage(frame);
     else queue.push(frame);
   });
@@ -83,9 +88,14 @@ window.addEventListener("message", (event) => {
   }
   channelPort = event.ports[0];
   channelPort.onmessage = ({ data }) => {
+    if (data?.kind === "dataset.changed") {
+      refresh(data.dataset); // your function that re-reads the changed Collection
+      return;
+    }
     const req = pending.get(data?.id);
     if (!req) return;
     pending.delete(data.id);
+    clearTimeout(req.timer);
     if (data.ok) req.resolve(data.value);
     else req.reject(new Error(data.error?.message ?? `Request failed (${data.status})`));
   };
