@@ -459,12 +459,6 @@ function View(props: SharedWorkspaceViewProps) {
   });
 
   const granter = shareSenderLabel(view.sharerName, view.granterEmail);
-  // A joined workspace's page says its level where Edit would be, naming the
-  // sender as Sharing's row does. A received share's banner already says it.
-  const sender = shareSenderParts(view.sharerName, view.granterEmail);
-  const mark = membership
-    ? levelMark(access, ended, sender.displayName ?? sender.full, otherAccount)
-    : null;
   const [shareChangesSubmitting, setShareChangesSubmitting] = useState(false);
   const submittingShareChangesRef = useRef(false);
   const [shareChangesSkipped, setShareChangesSkipped] = useState<{
@@ -811,6 +805,17 @@ function View(props: SharedWorkspaceViewProps) {
     ],
   );
   const selectedWritable = selected ? pathWritable(selected) : rootWritable;
+  // A joined workspace's page says its level where Edit would be, naming the
+  // sender as Sharing's row does. A folder rule sets the level for its pages.
+  // A received share's banner already says it.
+  const sender = shareSenderParts(view.sharerName, view.granterEmail);
+  const pageLevel =
+    selected && view.fileLevels && !learnedChangedAccess
+      ? levelAtPath(view.fileLevels, selected)
+      : access;
+  const mark = membership
+    ? levelMark(pageLevel, ended, sender.displayName ?? sender.full, otherAccount)
+    : null;
   const selectedRefusal =
     canSendChanges && !selectedWritable ? "This folder is view-only." : refusal;
   const allows = selected
