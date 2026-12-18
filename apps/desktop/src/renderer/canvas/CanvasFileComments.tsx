@@ -222,7 +222,11 @@ export function FileCommentsColumn(props: {
       workspaceId={workspaceId}
       report={report}
       onOpenPath={props.onOpenPath}
-      onRead={() => void threads.retry()}
+      onRead={() => {
+        // Acting on the card answers the request, so resolving it leaves Resolved closed.
+        setRequested(null);
+        void threads.retry();
+      }}
       onSelect={() => {
         setSelected(comment.thread.id);
         if (comment.thread.quote) revealFileComment(workspaceId, path, comment.thread.quote);

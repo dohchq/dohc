@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
@@ -23,6 +23,7 @@ import { LIVE_EDITING_PAUSED_REASON, LIVE_EDITS_WAITING_REASON } from "../readOn
 import { useFileViewHost, type FileViewHost } from "../fileViewHost";
 import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { openWorkLinkInDohc } from "../workLinkOpener";
+import { requestFileComment } from "../workbench/fileComments";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
@@ -1102,6 +1103,18 @@ describe("CanvasRuntimeHost", () => {
     expect(resolved.contains(open!)).toBe(false);
     expect(open!.dataset.threadId).toBe("thread-replied");
 
+    // The person reached it from its highlight, then resolves it.
+    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value() {} });
+    onTestFinished(() => {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    });
+    act(() =>
+      requestFileComment("ws-canvas-1", "Notes/plan.md", {
+        kind: "open",
+        threadIds: ["thread-replied"],
+      }),
+    );
+    await waitFor(() => expect(open!.getAttribute("aria-current")).toBe("true"));
     fireEvent.click(within(open!).getByTestId("file-comment-resolve"));
     await waitFor(() =>
       expect(setChatReaction).toHaveBeenCalledWith({
