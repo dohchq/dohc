@@ -5,8 +5,6 @@ import type {
   InboxArchiveInput,
   InboxListInput,
   InboxMoveInput,
-  InboxUndoArchiveInput,
-  InboxUndoMoveInput,
 } from "@dohc/workspace-contracts/inbox";
 import type { LocalPersonAuthor } from "../workspaces/desktopRecordEdits";
 import {
@@ -14,16 +12,10 @@ import {
   archiveInboxItem,
   listInboxItems,
   moveInboxItem,
-  undoArchiveInboxItem,
-  undoMoveInboxItem,
   type InboxOperationLike,
   type WorkspaceInboxHost,
 } from "../workspaces/workspaceInbox";
-import type {
-  inboxDesktopOperations,
-  inboxReadOperations,
-  inboxWriteOperations,
-} from "./inboxOperations";
+import type { inboxReadOperations, inboxWriteOperations } from "./inboxOperations";
 import type { OperationHandlers } from "./operationTable";
 
 export interface InboxIpcDependencies<Operation extends InboxOperationLike> {
@@ -39,7 +31,6 @@ export function createInboxIpcHandlers<
 ): {
   reads: OperationHandlers<typeof inboxReadOperations, Event, Operation>;
   writes: OperationHandlers<typeof inboxWriteOperations, Event, Operation>;
-  desktop: OperationHandlers<typeof inboxDesktopOperations, Event, Operation>;
 } {
   return {
     reads: {
@@ -71,26 +62,6 @@ export function createInboxIpcHandlers<
       inboxMove: async ({ workspaceId: _workspaceId, ...input }, { operation }) => {
         const person = await deps.localPerson();
         return moveInboxItem(operation, input as InboxMoveInput, person, deps.hostFor(operation));
-      },
-    },
-    desktop: {
-      inboxUndoArchive: async ({ workspaceId: _workspaceId, ...input }, { operation }) => {
-        const person = await deps.localPerson();
-        return undoArchiveInboxItem(
-          operation,
-          input as InboxUndoArchiveInput,
-          person,
-          deps.hostFor(operation),
-        );
-      },
-      inboxUndoMove: async ({ workspaceId: _workspaceId, ...input }, { operation }) => {
-        const person = await deps.localPerson();
-        return undoMoveInboxItem(
-          operation,
-          input as InboxUndoMoveInput,
-          person,
-          deps.hostFor(operation),
-        );
       },
     },
   };

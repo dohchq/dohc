@@ -400,8 +400,6 @@
     "desktop:inbox-add",
     "desktop:inbox-archive",
     "desktop:inbox-move",
-    "desktop:inbox-undo-archive",
-    "desktop:inbox-undo-move",
     "desktop:member-apps-list",
     "desktop:member-app-inspect",
     "desktop:member-app-share",

@@ -293,11 +293,7 @@ import {
   protectedCopyOperations,
 } from "./ipc/writeOperations";
 import { createInboxIpcHandlers } from "./ipc/inboxIpc";
-import {
-  inboxDesktopOperations,
-  inboxReadOperations,
-  inboxWriteOperations,
-} from "./ipc/inboxOperations";
+import { inboxReadOperations, inboxWriteOperations } from "./ipc/inboxOperations";
 import {
   IncomingWebhookCreatedResult,
   type IncomingWebhookCreateInput,
@@ -5669,7 +5665,6 @@ function inboxHostForOperation<State>(
         },
       );
       if (!outcome.ok) throw new Error(outcome.reason);
-      return outcome.remaining;
     },
     onChanged: (paths) => {
       notifyRenderer({
@@ -13822,7 +13817,6 @@ function registerIpcHandlers(): AgentDoors {
   });
   registerOperations(operationBoundary, inboxReadOperations, inboxHandlers.reads);
   registerOperations(operationBoundary, inboxWriteOperations, inboxHandlers.writes);
-  registerOperations(operationBoundary, inboxDesktopOperations, inboxHandlers.desktop);
 
   workspaceEngineIpc.registerHistory();
 

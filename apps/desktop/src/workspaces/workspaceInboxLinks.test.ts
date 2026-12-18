@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatInboxRecordMarkdown } from "@dohc/workspace-contracts/inbox";
-import {
-  extractInboxAttachmentLinks,
-  rewriteInboxMovedNoteMarkdown,
-  rewriteInboxRestoredNoteMarkdown,
-} from "./workspaceInboxLinks";
+import { extractInboxAttachmentLinks, rewriteInboxMovedNoteMarkdown } from "./workspaceInboxLinks";
 
 describe("workspaceInboxLinks (CommonMark AST)", () => {
   it("extracts and rewrites multi-attachment links including escaped brackets, backticks, titles, angle brackets, and multiline labels", () => {
@@ -56,16 +52,6 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
     expect(moved).toContain('[line 1\nline 2](multiline.pdf "Quarterly report")');
     expect(moved).toContain("![spaced](with%20space.png)");
     expect(moved).toContain("[r1]: referenced.txt");
-
-    const editedAfterMove = `${moved}\nFollow-up edit after filing.\n`;
-    const restored = rewriteInboxRestoredNoteMarkdown(editedAfterMove, moves);
-    expect(restored).toContain("Attachment: Incoming/files/my receipt.txt");
-    expect(restored).toContain("[my receipt.txt](files/my%20receipt.txt)");
-    expect(restored).toContain("![back \\[2\\].png](files/back-2.png)");
-    expect(restored).toContain('[line 1\nline 2](files/multiline.pdf "Quarterly report")');
-    expect(restored).toContain("![spaced](files/with%20space.png)");
-    expect(restored).toContain("[r1]: files/referenced.txt");
-    expect(restored).toContain("Follow-up edit after filing.");
   });
 
   it("ignores attachment-like text inside multiline inline code, blockquoted fences, indented code blocks, and fenced blocks", () => {
@@ -109,7 +95,7 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
     expect(moved).toContain("Real attachment: ![real](real.png)");
   });
 
-  it("rebases ordinary relative Markdown links and images across folder depths and restores them on Undo", () => {
+  it("rebases ordinary relative Markdown links and images across folder depths", () => {
     const markdown = [
       "---",
       "id: rec_dddddddddddddddddddddddddd",
@@ -136,12 +122,6 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
     );
     expect(movedToRoot).toContain("[ref-brief]: Docs/spec.md?v=1");
 
-    const restoredFromRoot = rewriteInboxRestoredNoteMarkdown(movedToRoot, [], {
-      fromPath: "Incoming/2026-11-23-rel.md",
-      toPath: "2026-11-23-rel.md",
-    });
-    expect(restoredFromRoot).toBe(markdown);
-
     const movedDeep = rewriteInboxMovedNoteMarkdown(markdown, [], {
       fromPath: "Incoming/2026-11-23-rel.md",
       toPath: "Projects/Q4/2026-11-23-rel.md",
@@ -153,11 +133,5 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
       "Also [Sibling](../../Incoming/sibling.md) and [External](https://example.com) and [Top](#top) and [Outside](../../../escape.md).",
     );
     expect(movedDeep).toContain("[ref-brief]: ../../Docs/spec.md?v=1");
-
-    const restoredFromDeep = rewriteInboxRestoredNoteMarkdown(movedDeep, [], {
-      fromPath: "Incoming/2026-11-23-rel.md",
-      toPath: "Projects/Q4/2026-11-23-rel.md",
-    });
-    expect(restoredFromDeep).toBe(markdown);
   });
 });

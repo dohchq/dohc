@@ -38,6 +38,8 @@ export const RETIRED_CAPABILITY_IDS: readonly string[] = [
   "settings.workspace.reset",
   "version.unversioned.list",
   "inbox.capture.files",
+  "inbox.archive.undo",
+  "inbox.move.undo",
   "direct.list",
   "direct.read",
   "direct.send",
@@ -104,12 +106,6 @@ const LISTED_CAPABILITIES = {
   "inbox.archive": capability("Mark an item in the workspace's Incoming folder as Archived."),
   "inbox.move": capability(
     "Move an item in the workspace's Incoming folder, with any attachments it links there, into an owned folder.",
-  ),
-  "inbox.archive.undo": capability(
-    "Restore an Incoming item's previous Status if it is still Archived.",
-  ),
-  "inbox.move.undo": capability(
-    "Undo a move out of Incoming after checking old paths and preserving later note edits.",
   ),
   "workspace.search": capability(
     "Search pages, Collections, records, and chats in the owning workspace.",

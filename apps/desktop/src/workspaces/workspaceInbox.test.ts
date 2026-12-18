@@ -113,7 +113,6 @@ async function makeWorkspace(overrides?: Partial<InboxOperationLike["workspace"]
       if (!found) throw new Error(`Unknown operation ${operationId}`);
       await mkdir(dirname(join(rootPath, found.fromPath)), { recursive: true });
       await rename(join(rootPath, found.toPath), join(rootPath, found.fromPath));
-      return [];
     },
     registeredRoots: () => [rootPath],
     onChanged: vi.fn(),

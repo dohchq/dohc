@@ -504,39 +504,3 @@ export const InboxCaptureFilesResult = z
   })
   .strict();
 export type InboxCaptureFilesResult = z.infer<typeof InboxCaptureFilesResult>;
-
-export const InboxUndoArchiveInput = z
-  .object({
-    item: z.string().min(1).max(MAX_INBOX_PATH_CHARS),
-    previousStatus: z.string().max(120).nullable(),
-  })
-  .strict();
-export type InboxUndoArchiveInput = z.infer<typeof InboxUndoArchiveInput>;
-
-export const InboxUndoArchiveResult = z
-  .object({
-    path: z.string().min(1).max(MAX_INBOX_PATH_CHARS),
-    restored: z.boolean(),
-    currentStatus: z.string().nullable(),
-  })
-  .strict();
-export type InboxUndoArchiveResult = z.infer<typeof InboxUndoArchiveResult>;
-
-export const InboxUndoMoveInput = z
-  .object({
-    fromPath: z.string().min(1).max(MAX_INBOX_PATH_CHARS),
-    toPath: z.string().min(1).max(MAX_INBOX_PATH_CHARS),
-    operationId: HistoryOperationId.optional(),
-    attachments: z.array(InboxMovedAttachment).max(MAX_INBOX_MOVE_ATTACHMENTS),
-  })
-  .strict();
-export type InboxUndoMoveInput = z.infer<typeof InboxUndoMoveInput>;
-
-// Words for each page whose links History could not restore. The move itself is undone.
-export const InboxUndoMoveResult = z
-  .object({
-    ok: z.literal(true),
-    warnings: z.array(z.string().min(1)),
-  })
-  .strict();
-export type InboxUndoMoveResult = z.infer<typeof InboxUndoMoveResult>;

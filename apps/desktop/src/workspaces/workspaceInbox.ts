@@ -15,7 +15,6 @@ import {
   type CollectionValue,
 } from "@dohc/workspace-contracts";
 import type { ChangeAuthor, MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
-import { withinMove } from "@dohc/workspace-contracts/history-operation";
 import {
   DEFAULT_INBOX_LIST_LIMIT,
   defaultInboxCaptureTitle,
@@ -54,10 +53,6 @@ import {
   type InboxSkippedFile,
   type InboxSource,
   type InboxStatus,
-  type InboxUndoArchiveInput,
-  type InboxUndoArchiveResult,
-  type InboxUndoMoveInput,
-  type InboxUndoMoveResult,
 } from "@dohc/workspace-contracts/inbox";
 import {
   createLocalChangeAuthor,
@@ -81,11 +76,7 @@ import {
   type DroppedFolderCheck,
   type DroppedSource,
 } from "./workspaceFiles";
-import {
-  extractInboxAttachmentLinks,
-  rewriteInboxMovedNoteMarkdown,
-  rewriteInboxRestoredNoteMarkdown,
-} from "./workspaceInboxLinks";
+import { extractInboxAttachmentLinks, rewriteInboxMovedNoteMarkdown } from "./workspaceInboxLinks";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 
 const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
@@ -136,11 +127,7 @@ export interface WorkspaceInboxHost {
     toPath: string;
     author: MomentWriteAuthor;
   }): Promise<{ fromPath: string; toPath: string; operationId?: string }>;
-  // Returns the paths History could not restore, with its words for each.
-  undoOperation?(
-    operationId: string,
-    author: MomentWriteAuthor,
-  ): Promise<readonly { path: string; reason: string }[]>;
+  undoOperation?(operationId: string, author: MomentWriteAuthor): Promise<void>;
   personDisplayName?(): string;
   registeredRoots?(): readonly string[];
   onChanged?(paths?: readonly string[]): void;
@@ -1416,44 +1403,6 @@ export async function archiveInboxItem(
   };
 }
 
-export async function undoArchiveInboxItem(
-  operation: InboxOperationLike,
-  input: InboxUndoArchiveInput,
-  person: LocalPersonAuthor,
-  host: WorkspaceInboxHost,
-): Promise<InboxUndoArchiveResult> {
-  assertWritableInboxWorkspace(operation);
-  const { normalized } = await assertExistingInboxRecord(operation.workspace.rootPath, input.item);
-
-  const editContext = desktopRecordEditContext({
-    capture: host.capture,
-    workspaceRoot: operation.workspace.rootPath,
-    person,
-    withAdapter: host.withAdapter,
-    onCaptureSettled: host.onCaptureSettled,
-    signal: operation.signal,
-  });
-
-  const edited = await setCollectionRecordFields(editContext, {
-    recordPath: normalized,
-    fields: { Status: input.previousStatus },
-    expectedBefore: { Status: "Archived" },
-    author: toRecordChangeAuthor(person, person, host),
-  });
-  const restored = Object.hasOwn(edited.replaced, "Status");
-  const currentStatus = Object.hasOwn(edited.kept, "Status")
-    ? asString(edited.kept.Status as CollectionValue)
-    : input.previousStatus;
-  if (restored) {
-    host.onChanged?.([normalized]);
-  }
-  return {
-    path: normalized,
-    restored,
-    currentStatus,
-  };
-}
-
 async function validateInboxMoveTargetFolder(rootPath: string, rawFolder: string): Promise<string> {
   const trimmed = rawFolder
     .trim()
@@ -1715,163 +1664,4 @@ async function rewriteNoteWithHashGuard(
     }
   }
   return undefined;
-}
-
-async function assertRegularWorkspaceFileForUndo(
-  rootPath: string,
-  rawPath: string,
-  label: string,
-): Promise<string> {
-  const checked = validateUserMaterializePath(rawPath, { platform: process.platform });
-  if (!checked.ok) {
-    throw new Error(`Invalid ${label.toLowerCase()} path: ${rawPath}`);
-  }
-  const absolutePath = join(rootPath, checked.normalized);
-  const info = await lstat(absolutePath).catch(() => null);
-  if (!info || info.isSymbolicLink() || !info.isFile()) {
-    throw new Error(`Cannot undo move. ${checked.normalized} is no longer available.`);
-  }
-  await assertResolvedWorkspacePath({
-    rootPath,
-    absolutePath,
-    spelled: checked.normalized,
-    label,
-    access: "entry",
-  });
-  return checked.normalized;
-}
-
-export async function undoMoveInboxItem(
-  operation: InboxOperationLike,
-  input: InboxUndoMoveInput,
-  person: LocalPersonAuthor,
-  host: WorkspaceInboxHost,
-): Promise<InboxUndoMoveResult> {
-  assertWritableInboxWorkspace(operation);
-  const rootPath = operation.workspace.rootPath;
-
-  const checkedFrom = validateUserMaterializePath(input.fromPath, { platform: process.platform });
-  if (!checkedFrom.ok || !isInboxRecordPath(checkedFrom.normalized)) {
-    throw new Error(`Cannot undo move. ${input.fromPath} is not a valid Incoming item path.`);
-  }
-  const fromPath = checkedFrom.normalized;
-  await assertInsideResolvedSubtree(
-    rootPath,
-    INBOX_COLLECTION_PATH,
-    fromPath,
-    "write",
-    "Incoming item",
-  );
-  const toPath = await assertRegularWorkspaceFileForUndo(rootPath, input.toPath, "Moved item");
-
-  const validatedAttachments: Array<{
-    fromPath: string;
-    toPath: string;
-    operationId?: string;
-  }> = [];
-  for (const att of input.attachments) {
-    const checkedAttFrom = validateUserMaterializePath(att.fromPath, {
-      platform: process.platform,
-    });
-    if (!checkedAttFrom.ok || !isInboxAttachmentPath(checkedAttFrom.normalized)) {
-      throw new Error(`Cannot undo move. ${att.fromPath} is not a valid Incoming attachment path.`);
-    }
-    await assertInsideResolvedSubtree(
-      rootPath,
-      INBOX_FILES_DIR,
-      checkedAttFrom.normalized,
-      "write",
-      "Incoming attachment",
-    );
-    const attTo = await assertRegularWorkspaceFileForUndo(rootPath, att.toPath, "Moved attachment");
-    validatedAttachments.push({
-      fromPath: checkedAttFrom.normalized,
-      toPath: attTo,
-      ...(att.operationId ? { operationId: att.operationId } : {}),
-    });
-  }
-
-  // Refuse before any mutation if any original path is now occupied.
-  if (await pathExists(join(rootPath, fromPath))) {
-    throw new Error(`Cannot undo move. ${fromPath} now occupies the old path. Move it first.`);
-  }
-  for (const att of validatedAttachments) {
-    if (await pathExists(join(rootPath, att.fromPath))) {
-      throw new Error(
-        `Cannot undo move. ${att.fromPath} now occupies the old path. Move it first.`,
-      );
-    }
-  }
-
-  const undoSteps: Array<{ fromPath: string; toPath: string; operationId?: string }> = [
-    { fromPath, toPath, ...(input.operationId ? { operationId: input.operationId } : {}) },
-    ...[...validatedAttachments].reverse(),
-  ];
-  const undoneSteps: Array<{ fromPath: string; toPath: string }> = [];
-  const warnings = new Set<string>();
-
-  try {
-    for (const step of undoSteps) {
-      let movedBack = false;
-      if (step.operationId && host.undoOperation) {
-        try {
-          const remaining = await host.undoOperation(step.operationId, person);
-          const own = remaining.filter((left) =>
-            withinMove(left.path, [step.fromPath, step.toPath]),
-          );
-          if (own.length > 0) throw new Error(own.map((left) => left.reason).join(" "));
-          for (const left of remaining) warnings.add(left.reason);
-          movedBack =
-            (await pathExists(join(rootPath, step.fromPath))) ||
-            !(await pathExists(join(rootPath, step.toPath)));
-        } catch (error) {
-          const alreadyUndone =
-            error instanceof Error && /operation already undone/iu.test(error.message);
-          if (!alreadyUndone) throw error;
-        }
-      }
-      if (!movedBack) {
-        await host.moveFile({
-          fromPath: step.toPath,
-          toPath: step.fromPath,
-          author: person,
-        });
-      }
-      undoneSteps.push({ fromPath: step.fromPath, toPath: step.toPath });
-    }
-
-    await rewriteNoteWithHashGuard(
-      join(rootPath, fromPath),
-      fromPath,
-      (currentText) =>
-        rewriteInboxRestoredNoteMarkdown(currentText, validatedAttachments, {
-          fromPath,
-          toPath,
-        }),
-      person,
-      operation.signal,
-      host,
-    );
-  } catch (error) {
-    for (const step of [...undoneSteps].reverse()) {
-      try {
-        await host.moveFile({
-          fromPath: step.fromPath,
-          toPath: step.toPath,
-          author: person,
-        });
-      } catch {
-        // Best-effort rollback so the original failure is preserved.
-      }
-    }
-    throw error;
-  }
-
-  host.onChanged?.([
-    fromPath,
-    toPath,
-    ...validatedAttachments.flatMap((entry) => [entry.fromPath, entry.toPath]),
-  ]);
-
-  return { ok: true, warnings: [...warnings] };
 }
