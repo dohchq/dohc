@@ -118,8 +118,28 @@ export function compareDocumentRecords(
   return compareCodePoints(a.path, b.path) || compareCodePoints(a.recordId ?? "", b.recordId ?? "");
 }
 
-/** The longest search, in characters, that any surface accepts. */
+/**
+ * The longest search, in characters, that any surface accepts. A character is a Unicode code point, as the engine
+ * counts it, so an emoji is one character although JavaScript's `length` counts two.
+ */
 export const DOCUMENT_SEARCH_MAX_LENGTH = 200;
+
+/** A search's length in characters. */
+const documentSearchLength = (search: string) => Array.from(search).length;
+
+/** Why a search is refused, with the limit, its unit and the search's size, or `undefined` when it fits. */
+export function documentSearchTooLong(search: string): string | undefined {
+  const length = documentSearchLength(search);
+  return length > DOCUMENT_SEARCH_MAX_LENGTH
+    ? `Search is ${length} characters; the limit is ${DOCUMENT_SEARCH_MAX_LENGTH} characters.`
+    : undefined;
+}
+
+/** The search cut to the limit, never through a character. */
+export const clampDocumentSearch = (search: string) =>
+  documentSearchLength(search) > DOCUMENT_SEARCH_MAX_LENGTH
+    ? Array.from(search).slice(0, DOCUMENT_SEARCH_MAX_LENGTH).join("")
+    : search;
 
 /** The fields a search reads, besides the record's name. */
 const DOCUMENT_SEARCH_FIELD_TYPES: ReadonlySet<FieldDefinition["type"]> = new Set([
