@@ -123,6 +123,20 @@ describe("FileInspector renders markdown through the shared component map", () =
     resetOrphanedDrafts();
   });
 
+  it("shows a joined page's level where its Edit toggle would be", async () => {
+    render(
+      <FileInspector
+        workspaceId="ws-1"
+        path="a.md"
+        levelMark={{ label: "View only", title: "Grace lets members view only" }}
+      />,
+    );
+    const mark = await screen.findByTestId("level-mark");
+    expect(mark.textContent).toBe("View only");
+    expect(mark.getAttribute("title")).toBe("Grace lets members view only");
+    expect(screen.queryByTestId("markdown-edit-toggle")).toBeNull();
+  });
+
   it("creates an unresolved link target before opening it, and avoids creation in read-only shares", async () => {
     const read = bridgeMock.readWorkspaceText.getMockImplementation();
     bridgeMock.readWorkspaceText.mockImplementation(async () => ({
