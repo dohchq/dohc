@@ -544,11 +544,6 @@ export async function revealExplorerPath(page: Page, path: string): Promise<void
   await expect(explorerRow(page, path)).toBeVisible();
 }
 
-// An App's row in the sidebar's Apps section. A click opens the App.
-export function explorerAppRow(page: Page, root: string) {
-  return page.locator(`[data-testid="sidebar-app-row"][data-app-root=${cssString(root)}]`);
-}
-
 // Opens one of the left sidebar panels from the activity rail (idempotent).
 async function openRailPanel(
   page: Page,

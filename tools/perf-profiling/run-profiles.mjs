@@ -239,7 +239,6 @@ function summarizeArtifacts(artifacts) {
           typingDurationMs: bigDoc.typingDurationMs,
           savedAfterTypingMs: bigDoc.savedAfterTypingMs ?? null,
           elapsedMs: bigDoc.elapsedMs,
-          markdownOpenMs: bigDoc.rendererMarks?.after?.measures?.["markdown-open"] ?? null,
           taskDurationSeconds: bigDoc.performance?.delta?.TaskDuration ?? null,
           scriptDurationSeconds: bigDoc.performance?.delta?.ScriptDuration ?? null,
         }
