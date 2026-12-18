@@ -2101,3 +2101,120 @@ fn a_tombstone_over_its_journaled_append_is_accepted_and_a_delete_comes_only_fro
         ("Opening".to_owned(), None, 0, 0, 1)
     );
 }
+
+/// A joined Group keeps its read count on each computer. A person's own
+/// message is read on the computer that sent it, so it must be read when it
+/// arrives from their other computer too. Someone else's stays unread.
+#[test]
+fn a_joined_group_counts_your_message_from_your_other_computer_as_read() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_owner_account(&mut engine, "me");
+    for operation in joined_group_ops() {
+        apply_chat_envelope(&mut engine, &operation, &NoFaults).expect("joined Group");
+    }
+
+    apply_chat_envelope(
+        &mut engine,
+        &joined_post("ana-laptop", 0, "from-ana", "ana"),
+        &NoFaults,
+    )
+    .expect("Ana's message");
+    assert_eq!(joined_unread(&mut engine), 1);
+    apply_chat_envelope(
+        &mut engine,
+        &joined_post("my-laptop", 0, "from-me", "me"),
+        &NoFaults,
+    )
+    .expect("my message from my other computer");
+    assert_eq!(
+        joined_unread(&mut engine),
+        0,
+        "your own reply is never unread"
+    );
+    apply_chat_envelope(
+        &mut engine,
+        &joined_post("ana-laptop", 1, "ana-again", "ana"),
+        &NoFaults,
+    )
+    .expect("Ana's reply");
+    assert_eq!(joined_unread(&mut engine), 1);
+}
+
+/// The same holds when your message arrives before its thread and waits.
+#[test]
+fn a_joined_group_counts_your_waiting_message_as_read_once_its_thread_arrives() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_owner_account(&mut engine, "me");
+    let [channel, thread] = joined_group_ops();
+    apply_chat_envelope(&mut engine, &channel, &NoFaults).expect("joined Group");
+    apply_chat_envelope(
+        &mut engine,
+        &joined_post("my-laptop", 0, "from-me", "me"),
+        &NoFaults,
+    )
+    .expect("my message waits for its thread");
+    apply_chat_envelope(&mut engine, &thread, &NoFaults).expect("joined thread");
+    assert_eq!(
+        joined_unread(&mut engine),
+        0,
+        "your own reply is never unread"
+    );
+}
+
+fn joined_group_ops() -> [ReplicationEnvelope; 2] {
+    [
+        envelope(
+            "owner",
+            0,
+            "chat.channel.create",
+            json!({
+                "channelId": "channel-joined",
+                "name": "Joined",
+                "slug": "joined",
+                "kind": "channel",
+                "createdAtMs": 10,
+                "wireId": "group-wire"
+            }),
+        ),
+        envelope(
+            "owner",
+            1,
+            "chat.thread.create",
+            json!({
+                "threadId": "thread-joined",
+                "title": "Joined thread",
+                "createdAtMs": 20,
+                "channelSlug": "joined",
+                "channelWireId": "group-wire",
+                "channelJoined": true
+            }),
+        ),
+    ]
+}
+
+fn joined_post(origin: &str, seq: i64, id: &str, user: &str) -> ReplicationEnvelope {
+    envelope(
+        origin,
+        seq,
+        "chat.message.append",
+        json!({
+            "messageId": id,
+            "threadId": "thread-joined",
+            "authorKind": "human",
+            "authorDisplayName": user,
+            "authorUserId": user,
+            "body": "Hi",
+            "createdAtMs": 30 + seq
+        }),
+    )
+}
+
+fn joined_unread(engine: &mut EngineStore) -> i64 {
+    LinkedChatStore::new(engine)
+        .list_channels("ws")
+        .expect("channels")
+        .into_iter()
+        .find(|summary| summary.channel.channel_id == "channel-joined")
+        .expect("the joined Group")
+        .unread_count
+}

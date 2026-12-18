@@ -8110,6 +8110,40 @@ pub(crate) fn account_read_scope_for_channel(
     Ok((!channel_is_joined(conn, workspace_id, channel_id)?).then_some(account))
 }
 
+/// A message from the person's other computer is read here too, as the send
+/// made it read there. Only a joined Group's thread needs this: elsewhere the
+/// account's read mark from that computer already covers it.
+pub fn read_own_replicated_message(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    thread_id: &str,
+    author_kind: &str,
+    author_user_id: Option<&str>,
+    message_order: i64,
+    now_ms: i64,
+) -> Result<(), DomainError> {
+    if author_kind != "human" {
+        return Ok(());
+    }
+    let Some(author) = author_user_id else {
+        return Ok(());
+    };
+    if account_read_scope(tx, workspace_id)?.as_deref() != Some(author)
+        || account_read_scope_for_thread(tx, workspace_id, thread_id)?.is_some()
+    {
+        return Ok(());
+    }
+    advance_read_cursor(
+        tx,
+        workspace_id,
+        thread_id,
+        message_order.saturating_add(1),
+        now_ms,
+        None,
+    )?;
+    Ok(())
+}
+
 /// The account whose marks decide one thread's reads. Every reader and writer
 /// of a single thread asks here, so a joined Group's thread never takes or
 /// shows an account mark.

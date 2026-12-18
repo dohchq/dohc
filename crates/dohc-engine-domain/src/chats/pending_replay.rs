@@ -995,6 +995,15 @@ fn apply_pending_message(
         &body,
     )?;
     bump_chat_conversation_revision(tx, workspace_id, &payload.thread_id)?;
+    super::read_own_replicated_message(
+        tx,
+        workspace_id,
+        &payload.thread_id,
+        &payload.author_kind,
+        author_user_id.as_deref(),
+        order,
+        payload.created_at_ms,
+    )?;
     automation_claims.extend(claim_group_message_in_tx(
         tx,
         workspace_id,

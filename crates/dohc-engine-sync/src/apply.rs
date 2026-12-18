@@ -11,8 +11,9 @@ use dohc_engine_domain::chats::{
     chat_thread_display_title, deleted_message, erase_deleted_message, free_agent_channel_slug,
     index_replicated_chat_message_search_rows, insert_deleted_message, is_agent_channel_slug,
     is_agent_id, is_well_known_channel_id, normalize_reported_agent, normalize_work_report,
-    personal_agent_may_post_in, record_message_delete, replicated_source_origin,
-    truncate_slug_base, upsert_chat_search_index_row, well_known_channel_id, work_report_json,
+    personal_agent_may_post_in, read_own_replicated_message, record_message_delete,
+    replicated_source_origin, truncate_slug_base, upsert_chat_search_index_row,
+    well_known_channel_id, work_report_json,
 };
 use dohc_engine_domain::{
     AGENT_CHANNEL_NAME, AccountThreadReadCell, CHAT_THREAD_HEADER_MESSAGE_ID, ChannelGroup,
@@ -1977,6 +1978,16 @@ fn apply_message(
     .map_err(|error| map_chat_rule(error, "replicated chat search index maintenance failed"))?;
     bump_chat_conversation_revision(tx, &op.workspace_id, &payload.thread_id)
         .map_err(|error| map_chat_rule(error, "chat conversation revision update failed"))?;
+    read_own_replicated_message(
+        tx,
+        &op.workspace_id,
+        &payload.thread_id,
+        &payload.author_kind,
+        author_user_id.as_deref(),
+        order,
+        payload.created_at_ms,
+    )
+    .map_err(|error| map_chat_rule(error, "chat read state update failed"))?;
     claim_group_message_in_tx(
         tx,
         &op.workspace_id,
