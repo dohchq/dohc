@@ -455,7 +455,8 @@ It retains its existing envelope, channel filtering, and cursor contract.
 
 The relay keeps one browser push subscription per installation at `/sync/push/status`, `/sync/push/subscribe`, and `/sync/push/unsubscribe`.
 Each is a POST with a JSON body, the account session cookie, the public Origin, and the relay exchange key.
-Share-web has no route to them, and no page subscribes a browser.
+Only share-web holds that key, and it no longer forwards to them, so no client reaches them today.
+An installation is named by its `installationId`: 16 random bytes in base64url, minted once by the browser.
 
 Configure all three relay values: `DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY`, `DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY`, and `DOHC_RELAY_PUSH_VAPID_SUBJECT`.
 The keys are a matching P-256 pair in base64url. The subject is a contact URI, such as `mailto:admin@example.com`.
