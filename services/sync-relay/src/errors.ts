@@ -241,6 +241,15 @@ export function relayError(code: RelayErrorCode, message?: string): RelayError {
   return new RelayError(code, message);
 }
 
+/** A check that passed, or its own refusal thrown. */
+export function passed<
+  R extends { ok: true } | { ok: false; code: RelayErrorCode; message: string },
+>(check: R): Extract<R, { ok: true }> {
+  if (check.ok) return check as Extract<R, { ok: true }>;
+  const { code, message } = check as Extract<R, { ok: false }>;
+  throw relayError(code, message);
+}
+
 export function badRequest(message: string): RelayError {
   return new RelayError("bad_request", message);
 }

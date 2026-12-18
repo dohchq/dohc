@@ -3,11 +3,7 @@ import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { relayError } from "../errors";
 import type { StorageContext } from "./context";
-import {
-  createShareInTransaction,
-  revokeShareGrantInTransaction,
-  revokeShareInTransaction,
-} from "./shares";
+import { createShareInTransaction, revokeShareInTransaction } from "./shares";
 import type { SqliteDb, SyncRelayShareGrantRow, SyncRelayShareRow } from "./types";
 
 // A canvas share (ADR 0023) is two shares for one person, linked here: a path
@@ -74,7 +70,7 @@ export function createCanvasShareInTransaction(
 export function canvasShareOf(
   storage: StorageContext,
   shareId: string,
-): { shareId: string; roomShareId: string; part: "canvas" | "room" } | null {
+): { roomShareId: string; part: "canvas" | "room" } | null {
   const row = storage.db
     .prepare(
       "SELECT share_id, chat_share_id FROM sync_relay_canvas_shares WHERE share_id = ? OR chat_share_id = ?",
@@ -82,7 +78,6 @@ export function canvasShareOf(
     .get(shareId, shareId);
   if (!row) return null;
   return {
-    shareId: String(row.share_id),
     roomShareId: String(row.chat_share_id),
     part: row.share_id === shareId ? "canvas" : "room",
   };
@@ -125,43 +120,6 @@ export function restoreCanvasRoom(storage: StorageContext, shareId: string): voi
          WHERE share_id = ? AND status = 'revoked'`,
     )
     .run(roomAccessFor(String(canvas.access) as ShareAccess), link.roomShareId);
-}
-
-/** A recipient leaving the canvas share leaves its Room, and its list with it. */
-export function leaveCanvasRoom(
-  storage: StorageContext,
-  shareId: string,
-  userId: string,
-  nowMs: number,
-): void {
-  const link = canvasShareOf(storage, shareId);
-  if (link?.part !== "canvas") return;
-  const held = storage.db
-    .prepare(
-      `SELECT grant_id FROM sync_relay_share_grants
-         WHERE share_id = ? AND principal_kind = 'user' AND principal_user_id = ? AND status = 'active'`,
-    )
-    .all(link.roomShareId, userId);
-  for (const row of held)
-    revokeShareGrantInTransaction(storage, {
-      shareId: link.roomShareId,
-      grantId: String(row.grant_id),
-      revokedAtMs: nowMs,
-    });
-  const ended = storage.db
-    .prepare(
-      `SELECT MAX(revoked_at_ms) AS at FROM sync_relay_share_grants
-         WHERE share_id = ? AND principal_kind = 'user' AND principal_user_id = ?`,
-    )
-    .get(link.roomShareId, userId);
-  if (ended?.at === null || ended?.at === undefined) return;
-  storage.db
-    .prepare(
-      `INSERT INTO sync_relay_share_departures (share_id, recipient_user_id, left_at_ms)
-         VALUES (?, ?, ?)
-         ON CONFLICT (share_id, recipient_user_id) DO UPDATE SET left_at_ms = excluded.left_at_ms`,
-    )
-    .run(link.roomShareId, userId, Math.max(Math.trunc(nowMs), Number(ended.at)));
 }
 
 /** Moves an invite's waiting list grants to the account claiming it. Runs before the claim. */

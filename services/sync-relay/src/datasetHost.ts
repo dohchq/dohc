@@ -3035,11 +3035,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       ): void {
         owner(auth, input.workspaceId);
         const entries = input.lists.map(({ datasetId, grant }) => {
-          const approved = host.approvedRevision(auth, {
-            workspaceId: input.workspaceId,
-            datasetId,
-          });
-          const writes = approved.definition.operations.some(
+          const scope = { workspaceId: input.workspaceId, datasetId };
+          const { operations } = host.approvedRevision(auth, scope).definition;
+          const writes = operations.some(
             (operation) =>
               !operation.readOnly && grant.operationIds.includes(operation.operationId),
           );
@@ -3048,12 +3046,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               "invalid_access",
               "At View or Comment, a list can only be read. Share the canvas at Edit to let them change it.",
             );
-          return {
-            workspaceId: input.workspaceId,
-            datasetId,
-            principalKey: input.principalKey,
-            grant,
-          };
+          return { ...scope, principalKey: input.principalKey, grant };
         });
         host.setDataGrants(auth, entries, commit);
       },

@@ -7,7 +7,7 @@ import type { LinkGrantTransitionResult, SyncRelayShareGrantRow } from "./types"
 import { revokeShareInTransaction, revokeShareGrantInTransaction } from "./shares";
 import { pauseIncomingWebhooksForWorkspaceSharesInTx } from "./incomingWebhooks";
 import { parseStoredAnyShareSelectorJson } from "../shareFilter";
-import { endCanvasRoom, leaveCanvasRoom, refuseRoomAlone, restoreCanvasRoom } from "./canvasShares";
+import { canvasShareOf, endCanvasRoom, refuseRoomAlone, restoreCanvasRoom } from "./canvasShares";
 
 export const SHARE_REMOVAL_UNDO_MS = 10 * 60 * 1000;
 
@@ -384,34 +384,46 @@ export function leaveShare(
       return { ok: false };
     if (held.length > 0 && input.onlyEnded) return { ok: true, left: false, workspaceId: null };
     if (held.length > 0 && "kind" in selector) return { ok: false };
-    for (const { grant_id } of held) {
-      revokeShareGrantInTransaction(storage, {
-        shareId: input.shareId,
-        grantId: grant_id,
-        revokedAtMs: input.nowMs,
-      });
-    }
-    const [removed] = listRemovedSharesForRecipient(storage, input.userId, input.shareId);
-    if (!removed) throw notFound();
-    if (!input.onlyEnded) {
-      const mine = storage.db
-        .prepare(
-          `SELECT grant_id FROM sync_relay_share_grants
-           WHERE share_id = ? AND principal_kind = 'user' AND principal_user_id = ?`,
-        )
-        .all(input.shareId, input.userId) as { grant_id: string }[];
-      withholdFromUndo(storage, input.shareId, new Set(mine.map((row) => row.grant_id)));
-    }
-    storage.db
-      .prepare(
-        `INSERT INTO sync_relay_share_departures (share_id, recipient_user_id, left_at_ms)
-         VALUES (?, ?, ?)
-         ON CONFLICT (share_id, recipient_user_id) DO UPDATE SET left_at_ms = excluded.left_at_ms`,
-      )
-      .run(input.shareId, input.userId, Math.max(Math.trunc(input.nowMs), removed.removedAtMs));
-    leaveCanvasRoom(storage, input.shareId, input.userId, input.nowMs);
+    if (!depart(storage, input.shareId, input)) throw notFound();
+    // Leaving a canvas share leaves its Room too.
+    const canvas = canvasShareOf(storage, input.shareId);
+    if (canvas?.part === "canvas") depart(storage, canvas.roomShareId, input);
     return { ok: true, left: true, workspaceId: held.length > 0 ? share.workspaceId : null };
   });
+}
+
+/** Ends the recipient's grants on a share and takes it off their list; false when they never held it. */
+function depart(
+  storage: StorageContext,
+  shareId: string,
+  input: { userId: string; nowMs: number; onlyEnded: boolean },
+): boolean {
+  const mine = storage.db
+    .prepare(
+      `SELECT grant_id, status = 'active' AND revoked_at_ms IS NULL AS held
+       FROM sync_relay_share_grants
+       WHERE share_id = ? AND principal_kind = 'user' AND principal_user_id = ?`,
+    )
+    .all(shareId, input.userId) as { grant_id: string; held: number }[];
+  for (const { grant_id } of mine.filter((row) => row.held)) {
+    revokeShareGrantInTransaction(storage, {
+      shareId,
+      grantId: grant_id,
+      revokedAtMs: input.nowMs,
+    });
+  }
+  const [removed] = listRemovedSharesForRecipient(storage, input.userId, shareId);
+  if (!removed) return false;
+  if (!input.onlyEnded)
+    withholdFromUndo(storage, shareId, new Set(mine.map((row) => row.grant_id)));
+  storage.db
+    .prepare(
+      `INSERT INTO sync_relay_share_departures (share_id, recipient_user_id, left_at_ms)
+       VALUES (?, ?, ?)
+       ON CONFLICT (share_id, recipient_user_id) DO UPDATE SET left_at_ms = excluded.left_at_ms`,
+    )
+    .run(shareId, input.userId, Math.max(Math.trunc(input.nowMs), removed.removedAtMs));
+  return true;
 }
 
 export function listRemovedSharesInRecipientList(
