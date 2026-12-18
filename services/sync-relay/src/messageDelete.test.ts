@@ -1,9 +1,11 @@
 import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { afterEach, describe, expect, it } from "vitest";
+import { DiscussionActivityHub } from "./discussionActivity";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import {
   RELAY_EXCHANGE_KEY,
+  SHARE_WEB_ORIGIN,
   chatChannelCreate,
   chatMessageAppend,
   chatThreadCreate,
@@ -22,6 +24,7 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { holdLogReaders } from "./testing/logWakes";
 
 // Moderation: the relay deletes
 // a message in a Group or a file's Comments, rewrites every append of it into
@@ -72,10 +75,13 @@ let heldNames: { hold(): Promise<void> } | null = null;
 // The owner's workspace: a Group, General, a direct message, an agent chat, a
 // channel the log never created, and a file with a Comment thread. Nobody is
 // a member yet.
-async function seed(): Promise<{ storage: SyncRelayStorage; h: SyncRelayHandler }> {
+async function seed(
+  activity = new DiscussionActivityHub(),
+): Promise<{ storage: SyncRelayStorage; h: SyncRelayHandler }> {
   resetOpSeq();
   const storage = await testStorage();
   const h = testHandler(storage, {
+    discussionActivity: activity,
     lookupUserDisplayName: (userId: string) =>
       heldNames ? heldNames.hold().then(() => `Name ${userId}`) : `Name ${userId}`,
     relayExchangeKey: RELAY_EXCHANGE_KEY,
@@ -418,6 +424,49 @@ describe("deleting a message", () => {
 
 // 4c's Group rules and folder rules: a delete reads the actor's reach in that
 // Group, or on the file where it now is.
+describe("who hears a delete", () => {
+  it("wakes every held log reader when an account deletes, and none on a repeat", async () => {
+    const activity = new DiscussionActivityHub();
+    const { h } = await seed(activity);
+    const deleted = holdLogReaders(activity, WORKSPACE);
+    expect((await deleteMessage(h, OWNER, "msg-team", "t-team")).status).toBe(200);
+    await deleted.expectAllAnswered();
+
+    const repeated = holdLogReaders(activity, WORKSPACE);
+    expect((await deleteMessage(h, OWNER, "msg-team", "t-team")).status).toBe(200);
+    await repeated.expectNoneAnswered();
+  });
+
+  it("wakes every held log reader when a member deletes in a browser, and none on a repeat", async () => {
+    const activity = new DiscussionActivityHub();
+    const { h } = await seed(activity);
+    const ana = await member(h, "ana");
+    expect(
+      (await push(h, "ana", ana.shareId, memberBatch("ana", "m-ana", "hello", 0))).status,
+    ).toBe(200);
+    const browserDelete = () =>
+      h(
+        new Request("http://relay.test/sync/named-chat/messages/delete", {
+          ...jsonBody({ shareId: ana.shareId, threadId: "t-team", messageId: "m-ana" }),
+          headers: {
+            "content-type": "application/json",
+            cookie: "session=ana",
+            origin: SHARE_WEB_ORIGIN,
+            "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
+          },
+        }),
+      );
+    const deleted = holdLogReaders(activity, WORKSPACE);
+    const response = await browserDelete();
+    expect(response.status, await response.clone().text()).toBe(200);
+    await deleted.expectAllAnswered();
+
+    const repeated = holdLogReaders(activity, WORKSPACE);
+    expect((await browserDelete()).status).toBe(200);
+    await repeated.expectNoneAnswered();
+  });
+});
+
 describe("deleting where a rule limits members", () => {
   function setGroupRule(h: SyncRelayHandler, as: string, level: "comment" | "view" | "none") {
     return h(

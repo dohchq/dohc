@@ -31,6 +31,7 @@ import {
   testStorage,
   writeAfterTransaction,
 } from "./testing";
+import { holdLogReaders } from "./testing/logWakes";
 
 afterEach(closeTestStorages);
 
@@ -824,6 +825,16 @@ describe("an admin's new Group", () => {
     ).toBe(200);
     return { memberId, shareId: await shareIdOf(h, userId) };
   }
+
+  it("wakes every held log reader when the Group lands", async () => {
+    const activity = new DiscussionActivityHub();
+    const { h } = await seed({ activity });
+    const ana = await admin(h, "ana");
+    const created = holdLogReaders(activity, WORKSPACE);
+    const response = await createGroup(h, "ana", ana.shareId);
+    expect(response.status, await response.clone().text()).toBe(200);
+    await created.expectAllAnswered();
+  });
 
   it("writes the Group into the owner's log from a relay origin, and every member reaches it", async () => {
     const { h } = await seed();

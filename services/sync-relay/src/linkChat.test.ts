@@ -24,6 +24,7 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
+import { holdLogReaders } from "./testing/logWakes";
 
 const OWNER = "acct-owner-7f3a";
 const MEMBER = "acct-member-91c2";
@@ -537,6 +538,21 @@ describe("link posts in a Group's channel", () => {
         }),
       ]),
     );
+  });
+
+  it("wakes every held log reader when a link post lands, and none on its replay", async () => {
+    const f = await fixture();
+    const link = await readWriteLink(f);
+    const posted = holdLogReaders(f.activity, workspaceId);
+    const response = await postChat(f, link.capability, { body: "hello", claimedName: "Sam" });
+    expect(response.status, await response.clone().text()).toBe(200);
+    await posted.expectAllAnswered();
+
+    const replayed = holdLogReaders(f.activity, workspaceId);
+    expect((await postChat(f, link.capability, { body: "hello", claimedName: "Sam" })).status).toBe(
+      200,
+    );
+    await replayed.expectNoneAnswered();
   });
 
   it("refuses a read-only link, including a link lowered to read-only", async () => {

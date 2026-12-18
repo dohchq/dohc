@@ -57,6 +57,7 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
+import { holdLogReaders } from "./testing/logWakes";
 
 const OWNER = "owner";
 const DELETION_KEY = "personal-agent-deletion-key-at-least-32-bytes";
@@ -995,6 +996,35 @@ describe("a personal agent's posts", () => {
       authorDisplayName: "Research",
     });
     expect(count(f, "sync_relay_personal_agent_threads", "agent_id = ?", agent.agentId)).toBe(2);
+  });
+});
+
+describe("who hears a personal agent's chat", () => {
+  it("wakes every held log reader when its post or delete lands, and none on their replays", async () => {
+    const f = await fixture();
+    const agent = await signIn(f, { reach: [{ workspaceId: WS_A, level: "comment" }] });
+    chats(f, WS_A, agent.agentId);
+    const posted = holdLogReaders(f.activity, WS_A);
+    const { message } = (await ok(await post(f, agent, { threadId: "thread-team" }))) as {
+      message: Record<string, string>;
+    };
+    await posted.expectAllAnswered();
+    const reposted = holdLogReaders(f.activity, WS_A);
+    await ok(await post(f, agent, { threadId: "thread-team" }));
+    await reposted.expectNoneAnswered();
+
+    const remove = () =>
+      tool(f, agent, "delete", {
+        workspaceId: WS_A,
+        threadId: message.threadId,
+        messageId: message.messageId,
+      });
+    const deleted = holdLogReaders(f.activity, WS_A);
+    await ok(await remove());
+    await deleted.expectAllAnswered();
+    const redeleted = holdLogReaders(f.activity, WS_A);
+    await ok(await remove());
+    await redeleted.expectNoneAnswered();
   });
 });
 

@@ -26,6 +26,7 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
+import { holdLogReaders } from "./testing/logWakes";
 
 const OWNER = "acct-owner-agent-chat";
 const MEMBER = "acct-member-agent-chat";
@@ -328,6 +329,18 @@ describe("an agent's posts through its link", () => {
     await expectRefused(
       await post(f, { ...agent, accessToken: "x".repeat(43) }, { idempotencyKey: "post-2" }),
     );
+  });
+
+  it("wakes every held log reader when an agent's post lands, and none on its replay", async () => {
+    const f = await fixture();
+    const agent = await connect(f, "read-write");
+    const posted = holdLogReaders(f.activity, workspaceId);
+    await ok(await post(f, agent));
+    await posted.expectAllAnswered();
+
+    const replayed = holdLogReaders(f.activity, workspaceId);
+    await ok(await post(f, agent));
+    await replayed.expectNoneAnswered();
   });
 
   it("refuses a device's op that names an agent connection", async () => {

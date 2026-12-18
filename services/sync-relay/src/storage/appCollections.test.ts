@@ -25,6 +25,8 @@ import type { AcceptAppCollectionInput } from "./appCollections";
 import { createShareReadQueries } from "../shareReadQueries";
 import { ensureLiveLinkPublicPrincipal } from "./liveAuthorSnapshot";
 import { workspaceUsageBytes } from "./workspaces";
+import { DiscussionActivityHub } from "../discussionActivity";
+import { holdLogReaders } from "../testing/logWakes";
 
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const limits = { maxFiles: 10, maxMetadataBytes: 16_384, maxBundleBytes: 4096 };
@@ -549,6 +551,15 @@ it("keeps collection HTTP off by default and rejects ambient or forged authority
   expect((await f.request("POST", { ...f.body, authorityRevision: 1 })).status).toBe(404);
   expect((await f.request("POST", { ...f.body, fields: { destination: null } })).status).toBe(400);
   expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(-1);
+});
+
+it("wakes every held log reader when an app's Collection record lands", async () => {
+  const activity = new DiscussionActivityHub();
+  const f = httpFixture({ discussionActivity: activity });
+  const created = holdLogReaders(activity, "w");
+  const response = await f.request("POST", f.body);
+  expect(response.status, await response.clone().text()).toBe(200);
+  await created.expectAllAnswered();
 });
 
 function ownerHttpFixture(options: Partial<CreateSyncRelayHandlerOptions> = {}) {
