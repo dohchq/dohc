@@ -1,7 +1,11 @@
 import type { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
-import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
-import type { RosterListing } from "@dohc/automation-executor/roster-listing";
+import {
+  looseKey,
+  type FileScope,
+  type ReachRoster,
+} from "@dohc/automation-executor/automation-reach";
+import type { ListedGrant, RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { RosterObservation } from "../automations/shareRoster";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
@@ -38,11 +42,42 @@ export function grantCanEditFiles(grant: OwnerRosterGrant): boolean {
   );
 }
 
+// The paths a grant is limited to, or null for the whole home: a membership, a
+// whole saved version, or a scope that names no paths.
+type Scope = readonly string[] | null;
+const filesScope = (files: FileScope): Scope =>
+  files.memberReach || files.paths.length === 0 ? null : files.paths;
+// A chat grant serves no files, so it reaches no app. A missing selector reaches every app.
+const selectorScope = (selector: ListedGrant["selector"] | undefined): Scope => {
+  if (selector && "kind" in selector && selector.kind === "chat") return [];
+  return selector && "paths" in selector && selector.paths.length > 0 ? selector.paths : null;
+};
+
+/**
+ * Whether a scope covers a path the build reads, or anything inside one. Paths
+ * compare loosely, so a grant spelled in another case still counts.
+ */
+function reachesAny(scope: Scope, paths: readonly string[]): boolean {
+  if (scope === null || paths.length === 0) return true;
+  const read = paths.map(looseKey);
+  return scope.some((granted) => {
+    const key = looseKey(granted);
+    return read.some(
+      (path) =>
+        key === "" ||
+        path === "" ||
+        path === key ||
+        path.startsWith(`${key}/`) ||
+        key.startsWith(`${path}/`),
+    );
+  });
+}
+
 /**
  * Live Reload and Visitor Preview are allowed only in the signed-in owner's own
- * personal workspace when nobody else can edit or has edited its files, so
- * another person's synced change never builds and runs unreviewed under the
- * owner's authority.
+ * personal workspace when nobody else can edit or has edited the files a build
+ * reads, so another person's synced change never builds and runs unreviewed
+ * under the owner's authority.
  */
 export function isSoloPersonalLiveReloadAllowed(input: {
   entry: RegistryEntry | undefined;
@@ -52,6 +87,8 @@ export function isSoloPersonalLiveReloadAllowed(input: {
   roster: ReachRoster;
   rosterListing?: RosterListing | null;
   rosterFreshness?: RosterObservation["freshness"];
+  /** The app's folder, then every file its build captured. */
+  paths: readonly string[];
 }): boolean {
   const {
     entry,
@@ -61,6 +98,7 @@ export function isSoloPersonalLiveReloadAllowed(input: {
     roster,
     rosterListing,
     rosterFreshness,
+    paths,
   } = input;
   if (!entry || entry.kind !== "personal") return false;
   if (shareViewIsPresent(entry.shareView) || entry.joinBootstrapPending) return false;
@@ -76,17 +114,28 @@ export function isSoloPersonalLiveReloadAllowed(input: {
     }
     if (!rosterListing || rosterListing.grants === null) return false;
     if (
-      rosterListing.endedGrants.length > 0 ||
-      rosterListing.formerGrants.length > 0 ||
-      rosterListing.links.some((link) => link.ended)
+      rosterListing.endedGrants.some((grant) => reachesAny(selectorScope(grant.selector), paths)) ||
+      rosterListing.formerGrants.some(({ grant }) =>
+        reachesAny(selectorScope(grant.selector), paths),
+      ) ||
+      rosterListing.links.some(
+        (link) => link.ended && reachesAny(selectorScope(link.grant.selector), paths),
+      )
     ) {
       return false;
     }
   }
   if (entry.remote && rosterFreshness !== "fresh") return false;
   if (roster.kind !== "owner") return false;
-  if (roster.grants.some(grantCanEditFiles)) return false;
-  if ((roster.formerEditors ?? []).length > 0) return false;
+  if (
+    roster.grants.some(
+      (grant) =>
+        grant.files && grantCanEditFiles(grant) && reachesAny(filesScope(grant.files), paths),
+    )
+  )
+    return false;
+  if ((roster.formerEditors ?? []).some((former) => reachesAny(filesScope(former.files), paths)))
+    return false;
   return true;
 }
 

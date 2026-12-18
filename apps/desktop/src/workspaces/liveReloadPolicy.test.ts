@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
-import type { RosterListing } from "@dohc/automation-executor/roster-listing";
+import type { EndedGrant, RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { RegistryEntry } from "./registryStore";
 import {
   checkLiveReloadSourceProvenance,
@@ -53,6 +53,7 @@ const allowed = (input: Partial<PolicyInput> = {}) =>
     roster: soloRoster,
     rosterListing: emptyListing,
     rosterFreshness: "fresh",
+    paths: ["apps/shop"],
     ...input,
   });
 
@@ -126,6 +127,33 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
     ).toBe(false);
   });
 
+  it("stops live reload only where an ended named share reached, and never for an ended Room", () => {
+    const ended = (selector?: EndedGrant["selector"]): EndedGrant => ({
+      shareId: "s-ended",
+      grantId: "g-ended",
+      generation: 1,
+      status: "revoked",
+      granterUserId: "u-owner",
+      granterEmail: "owner@example.com",
+      subjectName: null,
+      sharerName: null,
+      recipientUserId: "u-editor",
+      recipientEmail: "editor@example.com",
+      ...(selector ? { selector } : {}),
+    });
+    const withEnded = (grant: EndedGrant, paths: string[]) =>
+      allowed({ rosterListing: { ...emptyListing, endedGrants: [grant] }, paths });
+    const canvas = ended({ paths: ["canvas-shop"], versionId: null });
+    expect(withEnded(canvas, ["canvas-fair/stock-app"])).toBe(true);
+    expect(withEnded(canvas, ["canvas-shop/stock-app"])).toBe(false);
+    expect(withEnded(ended({ kind: "chat", channelWireId: "c-room" }), ["canvas-fair/app"])).toBe(
+      true,
+    );
+    // A listing that kept no paths, or a whole-home grant, still covers every app.
+    expect(withEnded(ended(), ["canvas-fair/stock-app"])).toBe(false);
+    expect(withEnded(ended({ kind: "workspace" }), ["canvas-fair/stock-app"])).toBe(false);
+  });
+
   it("blocks joined homes, received shares, pending joins, and an unknown or shared-view roster", () => {
     expect(allowed({ joinedThroughServer: true })).toBe(false);
     expect(
@@ -169,6 +197,60 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
       expect(grantCanEditFiles(grant)).toBe(true);
       expect(allowed({ roster: { ...soloRoster, grants: [grant] } })).toBe(false);
     }
+  });
+
+  it("keeps live reload for an app outside a canvas shared at Edit, and stops it for files that share reaches", () => {
+    const canvasA = ownerGrant({ access: "edit", paths: ["Canvases/Shop"] });
+    const roster: ReachRoster = { ...soloRoster, grants: [canvasA] };
+    expect(allowed({ roster, paths: ["Canvases/Fair/stock-app"] })).toBe(true);
+    // A differently spelled folder that names the same place still counts.
+    expect(allowed({ roster, paths: ["canvases/shop/stock-app"] })).toBe(false);
+    expect(allowed({ roster, paths: ["Canvases"] })).toBe(false);
+    // A build that reads a file from the shared canvas beside its own folder.
+    expect(
+      allowed({ roster, paths: ["Canvases/Fair/stock-app", "Canvases/Shop/lib/prices.js"] }),
+    ).toBe(false);
+    // A grant on the whole home, a membership, or a build that names no paths still refuses.
+    for (const grant of [
+      ownerGrant({ access: "edit", paths: [], versionId: "v-1" }),
+      ownerGrant({ access: "view", memberReach: { role: "member", level: "edit", rules: [] } }),
+    ]) {
+      expect(allowed({ roster: { ...soloRoster, grants: [grant] }, paths: ["Library/app"] })).toBe(
+        false,
+      );
+    }
+    expect(allowed({ roster, paths: [] })).toBe(false);
+  });
+
+  it("stops live reload only where a former editor or ended link reached", () => {
+    const former = (paths: string[]) =>
+      ({
+        ...soloRoster,
+        formerEditors: [
+          { grantId: "g-old", holder: "person", files: { paths, versionId: null }, generation: 1 },
+        ],
+      }) as unknown as ReachRoster;
+    expect(allowed({ roster: former(["Canvases/Shop"]), paths: ["Canvases/Fair/app"] })).toBe(true);
+    expect(allowed({ roster: former(["Canvases/Shop"]), paths: ["Canvases/Shop/app"] })).toBe(
+      false,
+    );
+    const endedLink = (paths: string[]) =>
+      ({
+        ...emptyListing,
+        links: [
+          {
+            grant: { selector: { paths, versionId: null }, access: "edit" },
+            ended: true,
+            automationsGeneration: 1,
+          },
+        ],
+      }) as unknown as RosterListing;
+    expect(
+      allowed({ rosterListing: endedLink(["Canvases/Shop"]), paths: ["Canvases/Fair/app"] }),
+    ).toBe(true);
+    expect(
+      allowed({ rosterListing: endedLink(["Canvases/Shop"]), paths: ["Canvases/Shop/app"] }),
+    ).toBe(false);
   });
 });
 

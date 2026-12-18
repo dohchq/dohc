@@ -311,12 +311,15 @@ the update waits for Reload app to protect unfinished work.
 Owners can also toggle live reload on a Main app in its own tab or on the
 canvas. Both automatic and manual live reload are limited to a
 personal workspace this computer created where no other person or share link can
-edit files (an unsynced home, a paused-sync personal home without edit grants, or
-a solo synced personal home verified against the fresh relay roster), so no one
-else's edit runs unreviewed with the owner's access. Joined workspaces, received
-shares, and synced workspaces with any edit/admin member, edit link, or ended
-grant refuse live reload. In addition, every live-reload build checks the
-engine's `remoteChangesApplied` counter before and after capturing source: on
+or could edit the files a build reads (an unsynced home, or a synced or
+paused-sync personal home checked against the relay roster, fresh when syncing),
+so no one else's edit runs unreviewed with the owner's access. Joined workspaces
+and received shares refuse live reload. In the owner's home, an edit grant, edit
+link, former editor, ended grant or ended link refuses it for an app when its
+paths cover the app's folder, a folder inside it, or any file the build reads,
+such as an input beside the folder. An ended chat grant reaches no files. A
+membership that can edit, and a grant whose listing names no paths, refuse it
+for every app. In addition, every live-reload build checks the engine's `remoteChangesApplied` counter before and after capturing source: on
 any synced or paused-sync home (including pre-migration stores whose counter
 starts at zero), live reload starts only when the app matches its approved
 source and latches `needs-review` if a pre-existing unreviewed diff exists or if
