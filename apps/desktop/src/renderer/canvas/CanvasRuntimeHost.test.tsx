@@ -27,6 +27,25 @@ import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
 
+// Opening a Collection in the file modal loads @dnd-kit/dom, which references
+// ResizeObserver while its module evaluates. jsdom has neither observer, and
+// the failed import empties the tree, so the stubs must exist before it runs
+// (CollectionPage.test.tsx precedent).
+vi.hoisted(() => {
+  class ObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords(): never[] {
+      return [];
+    }
+  }
+  Object.assign(globalThis, {
+    ResizeObserver: ObserverStub,
+    IntersectionObserver: ObserverStub,
+  });
+});
+
 // The revision each render of the home file modal received.
 const fileModalRevisions = vi.hoisted(() => [] as number[]);
 // The automation each render of the home file modal was asked to show.
