@@ -72,7 +72,7 @@ import { namedList } from "../../ipc/errorWords";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
-import { WorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/WorkspaceNotices";
+import { useWorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/WorkspaceNotices";
 import { StopAndRestoreDialog, useStopAndRestore } from "../StopAndRestoreDialog";
 import { toggleTheme } from "../theme";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
@@ -757,199 +757,40 @@ export function CanvasRuntimeHost(props: {
     ],
   );
 
-  return (
-    <WorkspaceNotices
-      workspace={workspace}
-      workspaces={props.workspaces}
-      workspaceStopped={workspaceStopped}
-      userSettings={props.settings}
-      syncStatus={syncStatus}
-      ready={ready}
-      sentNotices={props.sentNotices}
-      refreshWorkspaceRegistry={props.refreshWorkspaceRegistry}
-      onSwitchWorkspace={props.onSwitchWorkspace}
-      refreshFiles={refreshFilesForHooks}
-      onOpenShare={(share) => setDialog("openShare", share)}
-      onOpenFile={openHomeFile}
-      onOpenHistory={() => openHomeHistory()}
-      onOpenRecoveryMoment={(momentId, path) => openHomeHistory({ momentId, path })}
-      onOpenConflicts={openConflicts}
-      onRebuildEngineStore={openRebuildEngineStore}
-      onRetryLiveDelivery={retryLiveDelivery}
-      onResumeLiveEditing={resumeLive}
-      onRetryLiveShares={retryShares}
-      onConnectServer={openConnectServer}
-      onSignInAgain={openSignInAgain}
-      onConfirmSyncAccount={() => openSyncSheet("sync")}
-      onOpenSyncSettings={() => openSyncSheet("sync")}
-      onSyncPaused={() => {
-        refreshSyncStatus();
-        void refreshCloudStatusRef.current?.();
-      }}
-      reviewingAccountDeletion={props.accountDeletion.reviewing}
-      onChangePrivacy={changePrivacy}
-      onOpenTarget={openNoticeTarget}
-      bellContainer={workspaceStopped ? null : bellSlot}
-    >
-      {(notices) => {
-        noticesRef.current = notices;
-        return (
-          <RuntimeInner
-            workspace={workspace}
-            workspaces={props.workspaces}
-            settings={props.settings}
-            accountDeletion={props.accountDeletion}
-            refreshWorkspaceRegistry={props.refreshWorkspaceRegistry}
-            onSwitchWorkspace={props.onSwitchWorkspace}
-            ready={ready}
-            initialFiles={props.initialFiles}
-            initialFolders={props.initialFolders}
-            notices={notices}
-            syncStatus={syncStatus}
-            refreshSyncStatus={refreshSyncStatus}
-            refreshCloudStatusRef={refreshCloudStatusRef}
-            versionEpoch={versionEpoch}
-            hasActiveCanvas={hasActiveCanvas}
-            deskFiles={deskFiles}
-            deskFolders={deskFolders}
-            deskCanvasTitles={deskCanvasTitles}
-            folderMissing={folderMissing}
-            folderUnreadable={folderUnreadable}
-            storeUpdateRefusal={storeUpdateRefusal}
-            workspaceStopped={workspaceStopped}
-            stoppedRef={stoppedRef}
-            dialog={dialog}
-            setDialog={setDialog}
-            closeDialog={closeDialog}
-            syncSheetTab={syncSheetTab}
-            setSyncSheetTab={setSyncSheetTab}
-            sharingFocus={sharingFocus}
-            setSharingFocus={setSharingFocus}
-            historyModal={historyModal}
-            setHistoryModal={setHistoryModal}
-            homeFileModal={homeFileModal}
-            setHomeFileModal={setHomeFileModal}
-            automationFocus={automationFocus}
-            setAutomationFocus={setAutomationFocus}
-            homeFileHeading={homeFileHeading}
-            homeFilesModal={homeFilesModal}
-            setHomeFilesModal={setHomeFilesModal}
-            fileRevision={fileRevision}
-            setFileRevision={setFileRevision}
-            proposals={proposals}
-            reloadProposals={reloadProposals}
-            refreshFilesForHooks={refreshFilesForHooks}
-            deskRef={deskRef}
-            registerDesk={registerDesk}
-            openSyncSheet={openSyncSheet}
-            openConnectServer={openConnectServer}
-            openSignInAgain={openSignInAgain}
-            openConflicts={openConflicts}
-            openHomeHistory={openHomeHistory}
-            openHomeFiles={openHomeFiles}
-            openHomeFile={openHomeFile}
-            openRebuildEngineStore={openRebuildEngineStore}
-            openNoticeTarget={openNoticeTarget}
-            onWorkspaceStateChanged={props.onWorkspaceStateChanged}
-            setBellSlot={setBellSlot}
-            engineRebuild={engineRebuild}
-            setEngineRebuild={setEngineRebuild}
-            confirmEngineRebuild={confirmEngineRebuild}
-          >
-            {props.children}
-          </RuntimeInner>
-        );
-      }}
-    </WorkspaceNotices>
-  );
-}
-
-function RuntimeInner(props: {
-  workspace: Workspace;
-  workspaces: Workspace[];
-  settings: DesktopUserSettingsResult | null;
-  accountDeletion: AccountDeletion;
-  refreshWorkspaceRegistry: () => Promise<Workspace[]>;
-  onSwitchWorkspace?: (workspace: Workspace, target?: NoticeTarget) => void;
-  ready: boolean;
-  initialFiles?: readonly WorkspaceFileEntry[];
-  initialFolders?: readonly string[];
-  notices: WorkspaceNoticesHandle;
-  syncStatus: SyncStatusResult | null;
-  refreshSyncStatus: () => void;
-  refreshCloudStatusRef: { current: (() => Promise<unknown>) | null };
-  versionEpoch: number;
-  hasActiveCanvas: boolean;
-  deskFiles: readonly WorkspaceFileEntry[] | null;
-  deskFolders: readonly string[] | null;
-  deskCanvasTitles: ReadonlyMap<string, string> | undefined;
-  folderMissing: boolean;
-  folderUnreadable: boolean;
-  storeUpdateRefusal: NonNullable<SyncStatusResult["engineStoreRefused"]> | null;
-  workspaceStopped: boolean;
-  stoppedRef: { readonly current: boolean };
-  dialog: ReturnType<typeof useShellDialogs>["shown"];
-  setDialog: ReturnType<typeof useShellDialogs>["set"];
-  closeDialog: <K extends ShellDialog>(kind: K) => void;
-  syncSheetTab: CanvasSyncTab;
-  setSyncSheetTab: (tab: CanvasSyncTab) => void;
-  sharingFocus: SharingFocus | null;
-  setSharingFocus: (focus: SharingFocus | null) => void;
-  historyModal: SelectedHistoryMoment | "timeline" | null;
-  setHistoryModal: (modal: SelectedHistoryMoment | "timeline" | null) => void;
-  homeFileModal: string | null;
-  setHomeFileModal: (path: string | null) => void;
-  automationFocus: CanvasAutomationFocus | null;
-  setAutomationFocus: (focus: CanvasAutomationFocus | null) => void;
-  homeFileHeading: HeadingTarget | null;
-  homeFilesModal: { query: string } | null;
-  setHomeFilesModal: (next: { query: string } | null) => void;
-  fileRevision: number;
-  setFileRevision: (updater: (n: number) => number) => void;
-  proposals: readonly import("../../ipc/bridgeContract").ShareProposalRow[];
-  reloadProposals: () => Promise<void>;
-  refreshFilesForHooks: () => Promise<ListWorkspaceFilesResult>;
-  deskRef: { readonly current: CanvasDeskCallbacks | null };
-  registerDesk: (desk: CanvasDeskCallbacks | null) => void;
-  openSyncSheet: (tab?: CanvasSyncTab) => void;
-  openConnectServer: (serverUrl?: string) => void;
-  openSignInAgain: () => void;
-  openConflicts: () => void;
-  openHomeHistory: (moment?: SelectedHistoryMoment) => void;
-  openHomeFiles: (initialQuery?: string) => void;
-  openHomeFile: (path: string, heading?: HeadingTarget) => void;
-  openRebuildEngineStore: () => void;
-  openNoticeTarget: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
-  onWorkspaceStateChanged?: () => void;
-  setBellSlot: (slot: HTMLSpanElement | null) => void;
-  engineRebuild:
-    | { phase: "confirm"; refusal: EngineStoreRefusal }
-    | { phase: "moving"; refusal: EngineStoreRefusal }
-    | { phase: "complete"; result: RebuildEngineStoreResult }
-    | null;
-  setEngineRebuild: (
-    next:
-      | { phase: "confirm"; refusal: EngineStoreRefusal }
-      | { phase: "moving"; refusal: EngineStoreRefusal }
-      | { phase: "complete"; result: RebuildEngineStoreResult }
-      | null,
-  ) => void;
-  confirmEngineRebuild: (refusal: EngineStoreRefusal) => Promise<void>;
-  children: (runtime: CanvasRuntimeHandle) => ReactNode;
-}) {
-  const {
+  const { handle: notices, render: renderNotices } = useWorkspaceNotices({
     workspace,
-    ready,
-    notices,
+    workspaces: props.workspaces,
+    workspaceStopped,
+    userSettings: props.settings,
     syncStatus,
-    refreshSyncStatus,
-    dialog,
-    setDialog,
-    closeDialog,
-    reloadProposals,
-  } = props;
-  const workspaceId = workspace.workspaceId;
-  const session = useWorkspaceSession();
+    ready,
+    sentNotices: props.sentNotices,
+    refreshWorkspaceRegistry: props.refreshWorkspaceRegistry,
+    onSwitchWorkspace: props.onSwitchWorkspace,
+    refreshFiles: refreshFilesForHooks,
+    onOpenShare: (share) => setDialog("openShare", share),
+    onOpenFile: openHomeFile,
+    onOpenHistory: () => openHomeHistory(),
+    onOpenRecoveryMoment: (momentId, path) => openHomeHistory({ momentId, path }),
+    onOpenConflicts: openConflicts,
+    onRebuildEngineStore: openRebuildEngineStore,
+    onRetryLiveDelivery: retryLiveDelivery,
+    onResumeLiveEditing: resumeLive,
+    onRetryLiveShares: retryShares,
+    onConnectServer: openConnectServer,
+    onSignInAgain: openSignInAgain,
+    onConfirmSyncAccount: () => openSyncSheet("sync"),
+    onOpenSyncSettings: () => openSyncSheet("sync"),
+    onSyncPaused: () => {
+      refreshSyncStatus();
+      void refreshCloudStatusRef.current?.();
+    },
+    reviewingAccountDeletion: props.accountDeletion.reviewing,
+    onChangePrivacy: changePrivacy,
+    onOpenTarget: openNoticeTarget,
+    bellContainer: workspaceStopped ? null : bellSlot,
+  });
+  noticesRef.current = notices;
 
   const onCloudStatusUnavailable = useCallback(
     (retry: () => void) => {
@@ -968,12 +809,12 @@ function RuntimeInner(props: {
     readCloudStatusAgainIfBusy,
   } = useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
   useEffect(() => {
-    const ref = props.refreshCloudStatusRef;
+    const ref = refreshCloudStatusRef;
     ref.current = refreshCloudStatus;
     return () => {
       if (ref.current === refreshCloudStatus) ref.current = null;
     };
-  }, [props.refreshCloudStatusRef, refreshCloudStatus]);
+  }, [refreshCloudStatusRef, refreshCloudStatus]);
 
   useEffect(() => {
     if (!ready) return;
@@ -998,8 +839,8 @@ function RuntimeInner(props: {
             retry: () => {
               if (props.accountDeletion.reviewing()) return false;
               if (error.retry?.()) return;
-              if (error.serverUrl !== null) props.openConnectServer(error.serverUrl);
-              else props.openSyncSheet("sync");
+              if (error.serverUrl !== null) openConnectServer(error.serverUrl);
+              else openSyncSheet("sync");
             },
           }),
         showSuccess: notices.showSuccess,
@@ -1013,15 +854,15 @@ function RuntimeInner(props: {
       notices.reportFailure,
       notices.showSuccess,
       notices.showWarning,
-      props.openConnectServer,
-      props.openSyncSheet,
+      openConnectServer,
+      openSyncSheet,
     ],
   );
 
   // Poll share mounts and incoming share proposals on the relay cadence.
   const mountCount = notices.shareMounts.shareMounts.length;
   useEffect(() => {
-    if (!ready || props.workspaceStopped) return;
+    if (!ready || workspaceStopped) return;
     const pull = () => {
       if (mountCount > 0) void notices.shareMounts.refreshShareMounts();
       void reloadProposals();
@@ -1031,7 +872,7 @@ function RuntimeInner(props: {
     return () => clearInterval(timer);
   }, [
     ready,
-    props.workspaceStopped,
+    workspaceStopped,
     mountCount,
     notices.shareMounts.refreshShareMounts,
     reloadProposals,
@@ -1062,17 +903,11 @@ function RuntimeInner(props: {
   const onWorkspaceStateChanged = useCallback(() => {
     advanceCollectionWriteLineage(workspaceId);
     advanceReopenKey(workspaceId);
-    props.setFileRevision((n) => n + 1);
-    void props.deskRef.current?.refreshFiles();
+    setFileRevision((n) => n + 1);
+    void deskRef.current?.refreshFiles();
     props.onWorkspaceStateChanged?.();
     refreshSyncStatus();
-  }, [
-    workspaceId,
-    props.setFileRevision,
-    props.deskRef,
-    props.onWorkspaceStateChanged,
-    refreshSyncStatus,
-  ]);
+  }, [workspaceId, setFileRevision, deskRef, props.onWorkspaceStateChanged, refreshSyncStatus]);
 
   useVersionRounds(workspaceId, beginLineageOperation, onWorkspaceStateChanged);
 
@@ -1081,12 +916,12 @@ function RuntimeInner(props: {
   const shareAfterSetup = useShareAfterSetup({
     workspaceId,
     session,
-    stopped: props.stoppedRef,
+    stopped: stoppedRef,
     ready: shareSetupReady,
     setupOpen: Boolean(dialog.cloud || dialog.settings?.section === "cloud"),
     shareView: false,
     setDialog,
-    refreshFiles: props.refreshFilesForHooks,
+    refreshFiles: refreshFilesForHooks,
     reportShellError: notices.reportError,
     showWarningNotice: notices.showWarning,
   });
@@ -1110,17 +945,17 @@ function RuntimeInner(props: {
       shareAfterSetup.startSetup(target);
       closeDialog("share");
       if (cloudStatus?.connected) {
-        props.openSyncSheet("sync");
+        openSyncSheet("sync");
       } else {
-        props.openConnectServer();
+        openConnectServer();
       }
     },
     [
       shareAfterSetup.startSetup,
       closeDialog,
       cloudStatus?.connected,
-      props.openSyncSheet,
-      props.openConnectServer,
+      openSyncSheet,
+      openConnectServer,
     ],
   );
 
@@ -1133,7 +968,7 @@ function RuntimeInner(props: {
   }, [notices.reportError]);
 
   const stopAndRestore = useStopAndRestore(workspaceId, {
-    ready: ready && !props.workspaceStopped,
+    ready: ready && !workspaceStopped,
     onError: (fallback, error, retry, identity) =>
       notices.reportError(fallback, error, retry, undefined, identity),
   });
@@ -1166,8 +1001,8 @@ function RuntimeInner(props: {
       return;
     }
     if (command === "close-tab") {
-      if (props.engineRebuild) {
-        if (props.engineRebuild.phase !== "moving") props.setEngineRebuild(null);
+      if (engineRebuild) {
+        if (engineRebuild.phase !== "moving") setEngineRebuild(null);
         return;
       }
       // ⌘W closes an open menu, then the topmost panel, such as a
@@ -1202,19 +1037,19 @@ function RuntimeInner(props: {
         closeDialog("settings");
         return;
       }
-      if (props.historyModal) {
-        props.setHistoryModal(null);
+      if (historyModal) {
+        setHistoryModal(null);
         return;
       }
-      if (props.homeFileModal) {
-        props.setHomeFileModal(null);
+      if (homeFileModal) {
+        setHomeFileModal(null);
         return;
       }
-      if (props.homeFilesModal) {
-        props.setHomeFilesModal(null);
+      if (homeFilesModal) {
+        setHomeFilesModal(null);
         return;
       }
-      if (props.deskRef.current?.closeTop()) return;
+      if (deskRef.current?.closeTop()) return;
       if (bridge().platform === "darwin") {
         void bridge()
           .closeThisWindow()
@@ -1224,17 +1059,17 @@ function RuntimeInner(props: {
       }
       return;
     }
-    if (props.workspaceStopped) return;
+    if (workspaceStopped) return;
     if (command === "settings") {
-      props.deskRef.current?.openCanvasSettings();
+      deskRef.current?.openCanvasSettings();
       return;
     }
     if (command === "import-files") {
-      props.deskRef.current?.importFiles();
+      deskRef.current?.importFiles();
       return;
     }
     if (isEditorMenuCommand(command) && !sendToFocusedEditor(command))
-      props.deskRef.current?.openSearch();
+      deskRef.current?.openSearch();
   });
   useEffect(() => bridge().onMenuCommand((command) => onMenuCommand(command)), []);
 
@@ -1251,18 +1086,18 @@ function RuntimeInner(props: {
         void refreshCloudStatus();
         refreshSyncStatus();
       },
-      onConnect: (serverUrl?: string) => props.openConnectServer(serverUrl),
+      onConnect: (serverUrl?: string) => openConnectServer(serverUrl),
       signInExpired: syncStatus?.state === "sign-in-expired",
       protectedFiles: syncStatus?.protectedFiles,
       protectedFilesConfirmed: syncStatus?.protectedFilesConfirmed,
-      onSignInAgain: props.openSignInAgain,
+      onSignInAgain: openSignInAgain,
       onError: (error: import("../shell/connectionNotices").ConnectionErrorReport) => {
         notices.reportFailure({
           message: error.message,
           cause: error.cause,
           retry: () => {
             if (props.accountDeletion.reviewing()) return false;
-            if (!error.retry?.()) props.openSyncSheet("sync");
+            if (!error.retry?.()) openSyncSheet("sync");
           },
         });
       },
@@ -1275,13 +1110,13 @@ function RuntimeInner(props: {
       cloudStatusUnreadable,
       refreshCloudStatus,
       refreshSyncStatus,
-      props.openConnectServer,
+      openConnectServer,
       syncStatus?.state,
       syncStatus?.protectedFiles,
       syncStatus?.protectedFilesConfirmed,
-      props.openSignInAgain,
+      openSignInAgain,
       notices.reportFailure,
-      props.openSyncSheet,
+      openSyncSheet,
       mountCount,
       props.accountDeletion,
     ],
@@ -1302,22 +1137,22 @@ function RuntimeInner(props: {
         shareView: false,
       },
       server: cloudStatus?.serverUrl ?? null,
-      openSyncSettings: () => props.openSyncSheet("sync"),
-      connect: () => props.openConnectServer(),
+      openSyncSettings: () => openSyncSheet("sync"),
+      connect: () => openConnectServer(),
       share: openSharePath,
       openSharing: (target) => {
-        props.setSharingFocus(target);
-        props.openSyncSheet("sharing");
+        setSharingFocus(target);
+        openSyncSheet("sharing");
       },
       sharing: dialog.share !== undefined,
     }),
     [
       cloudStatus,
       cloudStatusUnreadable,
-      props.openSyncSheet,
-      props.openConnectServer,
+      openSyncSheet,
+      openConnectServer,
       openSharePath,
-      props.setSharingFocus,
+      setSharingFocus,
       dialog.share,
     ],
   );
@@ -1368,15 +1203,15 @@ function RuntimeInner(props: {
           <WorkspaceSyncStatus
             syncStatus={syncStatus}
             failedSaves={notices.failedSaves}
-            onOpenConflicts={props.openConflicts}
-            onOpenSyncSettings={() => props.openSyncSheet("sync")}
-            onConnectServer={() => props.openConnectServer()}
-            onSignInAgain={props.openSignInAgain}
+            onOpenConflicts={openConflicts}
+            onOpenSyncSettings={() => openSyncSheet("sync")}
+            onConnectServer={() => openConnectServer()}
+            onSignInAgain={openSignInAgain}
             onOpenNotices={notices.openNotices}
           />
         ) : null}
         <TitlebarUpdateButton update={notices.desktopUpdate} />
-        <span ref={props.setBellSlot} className="inline-flex items-center" />
+        <span ref={setBellSlot} className="inline-flex items-center" />
       </div>
     ),
     [
@@ -1385,11 +1220,11 @@ function RuntimeInner(props: {
       notices.failedSaves,
       notices.openNotices,
       notices.desktopUpdate,
-      props.openConflicts,
-      props.openSyncSheet,
-      props.openConnectServer,
-      props.openSignInAgain,
-      props.setBellSlot,
+      openConflicts,
+      openSyncSheet,
+      openConnectServer,
+      openSignInAgain,
+      setBellSlot,
     ],
   );
 
@@ -1408,27 +1243,27 @@ function RuntimeInner(props: {
       accessContext,
       syncStatus,
       mountContentEpoch: notices.shareMounts.mountContentEpoch,
-      versionEpoch: props.versionEpoch,
-      workspaceStopped: props.workspaceStopped,
+      versionEpoch,
+      workspaceStopped,
       statusBar,
       update: notices.desktopUpdate,
       openSyncSettings: () => {
-        props.setSyncSheetTab("sync");
+        setSyncSheetTab("sync");
         setDialog("settings", {
           section: "cloud",
           fromCanvasSettings: true,
         });
       },
-      openHomeHistory: props.openHomeHistory,
-      openHomeFiles: props.openHomeFiles,
-      openHomeFile: props.openHomeFile,
+      openHomeHistory,
+      openHomeFiles,
+      openHomeFile,
       openSharePath,
-      openConflicts: props.openConflicts,
-      openRebuildEngineStore: props.openRebuildEngineStore,
+      openConflicts,
+      openRebuildEngineStore,
       openNoticeTarget: (target) => {
         const controller = new AbortController();
         activeNoticeControllers.current.add(controller);
-        void Promise.resolve(props.openNoticeTarget(target, controller.signal))
+        void Promise.resolve(openNoticeTarget(target, controller.signal))
           .then(
             (refusal) => {
               if (refusal && !controller.signal.aborted) {
@@ -1446,32 +1281,32 @@ function RuntimeInner(props: {
           });
       },
       openToEditFor,
-      registerDesk: props.registerDesk,
+      registerDesk,
       manageWorkspaces,
     }),
     [
       notices,
       accessContext,
       syncStatus,
-      props.versionEpoch,
-      props.workspaceStopped,
+      versionEpoch,
+      workspaceStopped,
       statusBar,
-      props.setSyncSheetTab,
+      setSyncSheetTab,
       setDialog,
-      props.openHomeHistory,
-      props.openHomeFiles,
-      props.openHomeFile,
+      openHomeHistory,
+      openHomeFiles,
+      openHomeFile,
       openSharePath,
-      props.openConflicts,
-      props.openRebuildEngineStore,
-      props.openNoticeTarget,
+      openConflicts,
+      openRebuildEngineStore,
+      openNoticeTarget,
       openToEditFor,
-      props.registerDesk,
+      registerDesk,
       manageWorkspaces,
     ],
   );
 
-  const embedded = dialog.settings?.fromCanvasSettings && !props.workspaceStopped && ready;
+  const embedded = dialog.settings?.fromCanvasSettings && !workspaceStopped && ready;
   function closeSync() {
     closeDialog("settings");
     shareAfterSetup.settle(refreshCloudStatus());
@@ -1480,22 +1315,22 @@ function RuntimeInner(props: {
     dialog.settings?.section === "cloud" ? (
       <CanvasSyncSheet
         workspaceId={workspaceId}
-        tab={props.syncSheetTab}
-        onTabChange={props.setSyncSheetTab}
-        sharingFocus={props.sharingFocus}
-        onSharingFocused={() => props.setSharingFocus(null)}
+        tab={syncSheetTab}
+        onTabChange={setSyncSheetTab}
+        sharingFocus={sharingFocus}
+        onSharingFocused={() => setSharingFocus(null)}
         onShowSharing={(target) => {
-          props.setSharingFocus(target);
-          props.setSyncSheetTab("sharing");
+          setSharingFocus(target);
+          setSyncSheetTab("sharing");
         }}
-        onSharingOpenTaken={() => props.setSharingFocus(null)}
+        onSharingOpenTaken={() => setSharingFocus(null)}
         cloud={cloudSettings}
         agents={props.settings?.settings.agents}
         accessContext={accessContext}
         aboutNotices={aboutNotices}
         conflictCount={syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null}
-        onReviewConflicts={props.openConflicts}
-        proposals={props.proposals}
+        onReviewConflicts={openConflicts}
+        proposals={proposals}
         onReviewChanges={(proposalId) => setDialog("proposalReview", proposalId)}
         mounts={notices.shareMounts.shareMounts}
         onMountsChanged={() => void notices.shareMounts.reloadShareMounts()}
@@ -1524,8 +1359,8 @@ function RuntimeInner(props: {
       />
     ) : null;
 
-  const allFiles = props.deskFiles ?? props.initialFiles ?? NO_FILES;
-  const allFolders = props.deskFolders ?? props.initialFolders ?? NO_FOLDERS;
+  const allFiles = deskFiles ?? props.initialFiles ?? NO_FILES;
+  const allFolders = deskFolders ?? props.initialFolders ?? NO_FOLDERS;
   // Keyed on the notes themselves: a status read that changes anything else
   // must not repaint every open page.
   const fileViewFacts = JSON.stringify({
@@ -1549,7 +1384,6 @@ function RuntimeInner(props: {
       !isHistoryPaused(syncStatus),
   });
   const { retryHeldCapture } = notices;
-  const { openHomeHistory } = props;
   const fileViewHost = useMemo(() => {
     const facts = JSON.parse(fileViewFacts) as {
       paused: ReturnType<typeof liveEditingPausedEntries>;
@@ -1569,12 +1403,9 @@ function RuntimeInner(props: {
     };
   }, [workspaceId, fileViewFacts, retryHeldCapture, openHomeHistory, aboutNotices]);
 
-  return (
+  return renderNotices(
     <FileViewHostProvider value={fileViewHost}>
-      <div
-        inert={props.workspaceStopped || undefined}
-        className="relative isolate z-0 h-full w-full"
-      >
+      <div inert={workspaceStopped || undefined} className="relative isolate z-0 h-full w-full">
         {props.children(
           embedded
             ? {
@@ -1589,103 +1420,101 @@ function RuntimeInner(props: {
         )}
       </div>
 
-      {props.storeUpdateRefusal ? (
+      {storeUpdateRefusal ? (
         <EngineStoreRefusedCover
           workspace={workspace}
-          refusal={props.storeUpdateRefusal}
+          refusal={storeUpdateRefusal}
           detail={syncStatus?.engineStoreRefusedDetail}
           update={notices.desktopUpdate}
           onRunUpdate={notices.desktopUpdate.run}
           onManageWorkspaces={manageWorkspaces}
         />
-      ) : props.folderMissing || props.folderUnreadable ? (
+      ) : folderMissing || folderUnreadable ? (
         <WorkspaceFolderMissingCover
           workspace={workspace}
-          unreadable={!props.folderMissing}
-          onCheckAgain={props.refreshSyncStatus}
+          unreadable={!folderMissing}
+          onCheckAgain={refreshSyncStatus}
           onManageWorkspaces={manageWorkspaces}
         />
       ) : null}
 
-      {!props.workspaceStopped && props.homeFilesModal ? (
+      {!workspaceStopped && homeFilesModal ? (
         <CanvasHomeFilesModal
-          key={`${workspaceId}:${props.homeFilesModal.query}`}
+          key={`${workspaceId}:${homeFilesModal.query}`}
           workspaceId={workspaceId}
           files={allFiles}
-          revision={props.fileRevision}
-          initialQuery={props.homeFilesModal.query}
-          onOpenFile={props.openHomeFile}
-          onRefreshFiles={() => void props.deskRef.current?.refreshFiles()}
-          onClose={() => props.setHomeFilesModal(null)}
+          revision={fileRevision}
+          initialQuery={homeFilesModal.query}
+          onOpenFile={openHomeFile}
+          onRefreshFiles={() => void deskRef.current?.refreshFiles()}
+          onClose={() => setHomeFilesModal(null)}
         />
       ) : null}
 
-      {!props.workspaceStopped && props.homeFileModal ? (
+      {!workspaceStopped && homeFileModal ? (
         <CanvasFileModal
-          key={`${workspaceId}:${props.homeFileModal}`}
+          key={`${workspaceId}:${homeFileModal}`}
           workspaceId={workspaceId}
-          path={props.homeFileModal}
+          path={homeFileModal}
           files={allFiles}
           folders={allFolders}
-          {...(props.deskCanvasTitles ? { canvasTitles: props.deskCanvasTitles } : {})}
-          revision={props.fileRevision}
-          versionEpoch={props.versionEpoch}
+          {...(deskCanvasTitles ? { canvasTitles: deskCanvasTitles } : {})}
+          revision={fileRevision}
+          versionEpoch={versionEpoch}
           mountContentEpoch={notices.shareMounts.mountContentEpoch}
           presence={chatCollaboration}
           report={report}
           notice={notices.showSuccess}
-          onOpenPath={props.openHomeFile}
-          {...(props.homeFileHeading ? { headingTarget: props.homeFileHeading } : {})}
-          onRefreshFiles={() => props.deskRef.current?.refreshFiles()}
+          onOpenPath={openHomeFile}
+          {...(homeFileHeading ? { headingTarget: homeFileHeading } : {})}
+          onRefreshFiles={() => deskRef.current?.refreshFiles()}
           onSharePath={openSharePath}
-          onOpenToEdit={openToEditFor(props.homeFileModal)}
-          automationFocus={
-            props.automationFocus?.path === props.homeFileModal ? props.automationFocus : null
-          }
-          onAutomationFocused={() => props.setAutomationFocus(null)}
+          onOpenToEdit={openToEditFor(homeFileModal)}
+          automationFocus={automationFocus?.path === homeFileModal ? automationFocus : null}
+          onAutomationFocused={() => setAutomationFocus(null)}
           onOpenSettings={() => {
-            props.setHomeFileModal(null);
-            props.deskRef.current?.openCanvasSettings("automations");
+            setHomeFileModal(null);
+            deskRef.current?.openCanvasSettings("automations");
           }}
           onPlaceOnCanvas={
-            props.hasActiveCanvas
+            hasActiveCanvas
               ? () => {
-                  const target = props.homeFileModal;
-                  props.setHomeFileModal(null);
-                  if (target) props.deskRef.current?.placeFileOnCanvas(target);
+                  const target = homeFileModal;
+                  setHomeFileModal(null);
+                  if (target) deskRef.current?.placeFileOnCanvas(target);
                 }
               : undefined
           }
-          onClose={() => props.setHomeFileModal(null)}
+          onClose={() => setHomeFileModal(null)}
         />
       ) : null}
 
-      {!props.workspaceStopped && props.historyModal ? (
+      {!workspaceStopped && historyModal ? (
         <CanvasHomeHistoryModal
           workspaceId={workspaceId}
           onShowCanvas={
-            props.hasActiveCanvas
+            hasActiveCanvas
               ? () => {
-                  props.setHistoryModal(null);
-                  props.deskRef.current?.openCanvasHistory();
+                  setHistoryModal(null);
+                  deskRef.current?.openCanvasHistory();
                 }
               : undefined
           }
-          initialMoment={props.historyModal === "timeline" ? null : props.historyModal}
+          initialMoment={historyModal === "timeline" ? null : historyModal}
           paused={isHistoryPaused(syncStatus)}
           beginLineageOperation={beginLineageOperation}
           onRestored={(momentId) => {
             notices.onHistoryRestored(momentId);
             onWorkspaceStateChanged();
           }}
-          onOpenFile={props.openHomeFile}
+          onOpenFile={openHomeFile}
           onStopAndRestore={stopAndRestore.open}
           onError={(fallback, error, retry, identity, path) => {
             if (path && notices.onRestoreRefused(path, error)) return;
             notices.reportError(fallback, error, retry ?? null, undefined, identity);
           }}
           onSettled={notices.clearIdentity}
-          onClose={() => props.setHistoryModal(null)}
+          onClose={() => setHistoryModal(null)}
         />
       ) : null}
 
@@ -1789,7 +1618,7 @@ function RuntimeInner(props: {
                 onMounted: (mounted) => {
                   closeDialog("openShare");
                   void notices.shareMounts.reloadShareMounts();
-                  void props.deskRef.current?.refreshFiles();
+                  void deskRef.current?.refreshFiles();
                   const added = addedShareNotice(mounted, () => {
                     void notices.openShareToEdit({ shareId: mounted.shareId, path: null });
                   });
@@ -1817,11 +1646,11 @@ function RuntimeInner(props: {
           }}
           onOpenFile={(path) => {
             stopAndRestore.close();
-            props.openHomeFile(path);
+            openHomeFile(path);
           }}
           onOpenCollection={(path) => {
             stopAndRestore.close();
-            props.openHomeFile(path);
+            openHomeFile(path);
           }}
           onError={(fallback, error, retry, identity) =>
             notices.reportError(fallback, error, retry, undefined, identity)
@@ -1830,10 +1659,10 @@ function RuntimeInner(props: {
         />
       ) : null}
 
-      {props.engineRebuild ? (
+      {engineRebuild ? (
         <Overlay
           onClose={() => {
-            if (props.engineRebuild?.phase !== "moving") props.setEngineRebuild(null);
+            if (engineRebuild?.phase !== "moving") setEngineRebuild(null);
           }}
           panelProps={{
             "data-testid": "engine-rebuild-dialog",
@@ -1844,20 +1673,19 @@ function RuntimeInner(props: {
         >
           <div className="dohc-elevated flex w-[min(440px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-line bg-panel">
             <div className="p-4">
-              {props.engineRebuild.phase === "complete" &&
-              props.engineRebuild.result.outcome === "moved" ? (
+              {engineRebuild.phase === "complete" && engineRebuild.result.outcome === "moved" ? (
                 <>
                   <p id="engine-rebuild-title" className="m-0 text-sm text-ink">
                     Data store moved
                   </p>
                   <p className="mb-0 mt-2 text-xs text-muted">
                     The old data store is at <span>{ENGINE_STORE_BACKUP_DIR}</span>.
-                    {props.engineRebuild.result.reopenFailed
-                      ? ` ${props.engineRebuild.result.reopenFailed}`
+                    {engineRebuild.result.reopenFailed
+                      ? ` ${engineRebuild.result.reopenFailed}`
                       : " dohc is rebuilding history from your files."}
                   </p>
                 </>
-              ) : props.engineRebuild.phase === "complete" ? (
+              ) : engineRebuild.phase === "complete" ? (
                 <>
                   <p id="engine-rebuild-title" className="m-0 text-sm text-ink">
                     dohc did not move the data store
@@ -1866,9 +1694,9 @@ function RuntimeInner(props: {
                     A file or folder already exists at <span>{ENGINE_STORE_BACKUP_DIR}</span>. Move
                     it away, then try again.
                   </p>
-                  {props.engineRebuild.result.reopenFailed ? (
+                  {engineRebuild.result.reopenFailed ? (
                     <p className="mb-0 mt-2 text-xs text-muted">
-                      {props.engineRebuild.result.reopenFailed}
+                      {engineRebuild.result.reopenFailed}
                     </p>
                   ) : null}
                 </>
@@ -1878,7 +1706,7 @@ function RuntimeInner(props: {
                     Move the old data store aside and rebuild?
                   </p>
                   <p className="mb-0 mt-2 text-xs text-muted">
-                    {engineStoreRefusalSentence(props.engineRebuild.refusal)} dohc moves it to{" "}
+                    {engineStoreRefusalSentence(engineRebuild.refusal)} dohc moves it to{" "}
                     <span>{ENGINE_STORE_BACKUP_DIR}</span> and rebuilds history from your files.
                   </p>
                   <p className="mb-0 mt-2 text-xs text-muted">
@@ -1890,38 +1718,37 @@ function RuntimeInner(props: {
               )}
             </div>
             <div className="flex shrink-0 justify-end gap-2 border-t border-line p-3">
-              {props.engineRebuild.phase === "confirm" || props.engineRebuild.phase === "moving" ? (
+              {engineRebuild.phase === "confirm" || engineRebuild.phase === "moving" ? (
                 <>
                   <SecondaryButton
                     autoFocus
-                    disabled={props.engineRebuild.phase === "moving"}
-                    onClick={() => props.setEngineRebuild(null)}
+                    disabled={engineRebuild.phase === "moving"}
+                    onClick={() => setEngineRebuild(null)}
                   >
                     Cancel
                   </SecondaryButton>
                   <PrimaryButton
                     data-testid="engine-rebuild-confirm"
-                    disabled={props.engineRebuild.phase === "moving"}
+                    disabled={engineRebuild.phase === "moving"}
                     onClick={() => {
                       if (
-                        props.engineRebuild &&
-                        (props.engineRebuild.phase === "confirm" ||
-                          props.engineRebuild.phase === "moving")
+                        engineRebuild &&
+                        (engineRebuild.phase === "confirm" || engineRebuild.phase === "moving")
                       ) {
-                        void props.confirmEngineRebuild(props.engineRebuild.refusal);
+                        void confirmEngineRebuild(engineRebuild.refusal);
                       }
                     }}
                   >
-                    {props.engineRebuild.phase === "moving" ? "Moving…" : "Move and rebuild"}
+                    {engineRebuild.phase === "moving" ? "Moving…" : "Move and rebuild"}
                   </PrimaryButton>
                 </>
               ) : (
                 <SecondaryButton
                   key="engine-rebuild-result"
                   autoFocus
-                  onClick={() => props.setEngineRebuild(null)}
+                  onClick={() => setEngineRebuild(null)}
                 >
-                  {props.engineRebuild.result.outcome === "moved" ? "Done" : "Close"}
+                  {engineRebuild.result.outcome === "moved" ? "Done" : "Close"}
                 </SecondaryButton>
               )}
             </div>
@@ -1930,6 +1757,6 @@ function RuntimeInner(props: {
       ) : null}
 
       <ExternalLinkConfirm workspaceId={workspaceId} />
-    </FileViewHostProvider>
+    </FileViewHostProvider>,
   );
 }
