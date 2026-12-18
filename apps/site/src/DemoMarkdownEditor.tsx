@@ -1,5 +1,4 @@
 import { forwardRef, useEffect } from "react";
-import { style as editorCss } from "../../desktop/node_modules/@tiptap/core/src/style";
 import {
   MarkdownEditor,
   type MarkdownEditorHandle,
@@ -7,10 +6,14 @@ import {
 } from "../../desktop/src/renderer/editor/MarkdownEditor";
 import type { DemoEditorFocusTarget } from "./demoEarlyCapture";
 
+// TipTap puts its base styles in the page head as it builds the editor, which
+// MarkdownEditor does during its first render. Head styles do not reach the
+// demo's shadow root, so copy them in.
 function ensureEditorCssInShadow() {
   const host = document.getElementById("desktop-demo");
   const shadow = host?.shadowRoot;
-  if (!shadow || shadow.querySelector("style[data-demo-editor-css]")) return;
+  const editorCss = document.head.querySelector("style[data-tiptap-style]")?.textContent;
+  if (!shadow || !editorCss || shadow.querySelector("style[data-demo-editor-css]")) return;
   const style = document.createElement("style");
   style.dataset.demoEditorCss = "";
   style.textContent = editorCss;
