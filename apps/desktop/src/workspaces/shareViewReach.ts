@@ -61,32 +61,63 @@ export function storedShareViewReach(shareView: unknown): ListedReach | null {
 const lower = (a: ShareAccess | null, b: ShareAccess | null): ShareAccess | null =>
   a === null || b === null ? null : shareAccessRank(a) <= shareAccessRank(b) ? a : b;
 
+// The most folders or Groups a stored reach may list (`parseListedReach`).
+const MAX_LISTED = 100_000;
+
 /**
  * The stored reach with no level above the listed one, at every folder and
- * Group either names. It keeps the stored signatures: the copy still holds
- * what it was pulled under, and its rebuild installs the listed reach.
+ * Group either names. It keeps the stored visibility, which the copy still
+ * holds, so a pull under the listed one closes the copy for its rebuild. Its
+ * `signature` is one the relay never serves, so a pull under the stored
+ * visibility installs the listed levels again. One too large to store gives
+ * no level.
  */
 export function narrowerReach(stored: ListedReach, listed: ListedReach): ListedReach {
-  const folders = [...new Set([...stored.folders, ...listed.folders].map(({ path }) => path))]
-    .map((path) => ({
-      path,
-      level: lower(listedFolderLevel(stored, path), listedFolderLevel(listed, path)),
-    }))
-    .filter((folder): folder is { path: string; level: ShareAccess } => folder.level !== null);
-  const groupDefault = lower(stored.groupDefault, listed.groupDefault)!;
-  const groups = [
-    ...new Set([...stored.groups, ...listed.groups].map(({ channelWireId }) => channelWireId)),
-  ].map((channelWireId) => ({
-    channelWireId,
-    level: lower(listedGroupLevel(stored, channelWireId), listedGroupLevel(listed, channelWireId))!,
-  }));
+  const signature = `narrowed:${stored.signature}`.slice(0, 512);
+  const { visibilitySignature } = stored;
+  const paths = new Set([...stored.folders, ...listed.folders].map(({ path }) => path));
+  const wireIds = new Set(
+    [...stored.groups, ...listed.groups].map(({ channelWireId }) => channelWireId),
+  );
+  if (paths.size > MAX_LISTED || wireIds.size > MAX_LISTED)
+    return {
+      signature,
+      visibilitySignature,
+      rootLevel: null,
+      folders: [],
+      groupDefault: "view",
+      groups: [],
+    };
+  // Each folder takes its nearest listed folder's level, as `listedFolderLevel` does.
+  const folderLevel = (reach: ListedReach) => {
+    const levels = new Map(reach.folders.map(({ path, level }) => [path, level]));
+    return (folder: string): ShareAccess | null => {
+      for (let at = folder; at !== ""; at = at.slice(0, Math.max(0, at.lastIndexOf("/")))) {
+        const level = levels.get(at);
+        if (level !== undefined) return level;
+      }
+      return reach.rootLevel;
+    };
+  };
+  const groupLevel = (reach: ListedReach) => {
+    const levels = new Map(reach.groups.map(({ channelWireId, level }) => [channelWireId, level]));
+    return (channelWireId: string) => levels.get(channelWireId) ?? reach.groupDefault;
+  };
+  const [storedFolder, listedFolder] = [folderLevel(stored), folderLevel(listed)];
+  const [storedGroup, listedGroup] = [groupLevel(stored), groupLevel(listed)];
   return {
-    signature: stored.signature,
-    visibilitySignature: stored.visibilitySignature,
+    signature,
+    visibilitySignature,
     rootLevel: lower(stored.rootLevel, listed.rootLevel),
-    folders,
-    groupDefault,
-    groups,
+    folders: [...paths].flatMap((path) => {
+      const level = lower(storedFolder(path), listedFolder(path));
+      return level === null ? [] : [{ path, level }];
+    }),
+    groupDefault: lower(stored.groupDefault, listed.groupDefault)!,
+    groups: [...wireIds].map((channelWireId) => ({
+      channelWireId,
+      level: lower(storedGroup(channelWireId), listedGroup(channelWireId))!,
+    })),
   };
 }
 

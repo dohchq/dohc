@@ -95,7 +95,9 @@ describe("a joined workspace's reach narrowed under a new visibility", () => {
       "new",
     );
     const narrowed = narrowerReach(stored, listed);
-    expect(narrowed.signature).toBe("old-levels");
+    // The relay never serves this signature, so a pull under the old
+    // visibility installs the listed levels again.
+    expect(narrowed.signature).toBe("narrowed:old-levels");
     expect(narrowed.visibilitySignature).toBe("old-visibility");
     const levels = grantLevels(workspace("comment"), narrowed);
     expect(levels.in("")).toBe("comment");
@@ -120,5 +122,21 @@ describe("a joined workspace's reach narrowed under a new visibility", () => {
     expect(levels.in("")).toBeNull();
     expect(levels.in("Shared")).toBe("comment");
     expect(levels.highest).toBe("comment");
+  });
+
+  it("gives no level when the narrowed reach is too large to store", () => {
+    const many = (prefix: string) =>
+      Array.from({ length: 60_000 }, (_, index) => ({
+        path: `${prefix}${index}`,
+        level: "edit" as const,
+      }));
+    const narrowed = narrowerReach(
+      listedAt("edit", many("a"), "edit", [], "old"),
+      listedAt("comment", many("b"), "comment", [], "new"),
+    );
+    expect(narrowed.visibilitySignature).toBe("old-visibility");
+    const levels = grantLevels(workspace("comment"), narrowed);
+    expect(levels.highest).toBeNull();
+    expect(levels.in("a1")).toBeNull();
   });
 });
