@@ -362,6 +362,49 @@ describe("notices while the signed-in account changes", () => {
   });
 });
 
+it("says a note still needs saving beside held and other refusals", async () => {
+  const local = { obligationOrder: 7, checkpointSha256: REASON_SHA256, headSha256: null };
+  const refusal = (noticeId: string, reason: string, path: string) => ({
+    noticeId,
+    originId: null,
+    originSeq: null,
+    refusalCoordinates: [local],
+    reason,
+    document: {
+      versionId: "main",
+      path,
+      objectId: `o-${noticeId}`,
+      lineageClaimId: "l",
+      conflictId: null,
+    },
+  });
+  let notices = [
+    refusal("pending", "markdown-save-pending", "notes/plan.md"),
+    refusal("held", "markdown-write-held", "notes/held.md"),
+    refusal("other", "Review this file", "notes/other.md"),
+  ];
+  const dismissRefusal = vi.fn(async (_: string, noticeId: string) => {
+    notices = notices.filter((row) => row.noticeId !== noticeId);
+  });
+  const { store } = await computer(null, {
+    refusalNotices: async () => [{ workspaceId: WORKSPACE, notices }],
+    dismissRefusal,
+  });
+  const byId = new Map((await store.list()).notices.map((row) => [row.noticeId, row]));
+  expect(byId.get("pending")).toMatchObject({
+    kind: "sync-refusal",
+    title: "Edits not saved to plan.md",
+    body: "The file still needs saving. dohc kept your edits. Open the note to save them.",
+    target: { path: "notes/plan.md" },
+  });
+  expect(byId.get("pending")!.detail!.split("\n")[0]).toBe("markdown-save-pending");
+  expect(byId.get("held")).toMatchObject({ kind: "markdown-write-held" });
+  expect(byId.get("other")!.body).toContain("Review the file, then try sync again.");
+  await store.mark([byId.get("pending")!], "dismissed", null);
+  expect(dismissRefusal).toHaveBeenCalledWith(WORKSPACE, "pending", [local]);
+  expect((await store.list()).notices.map((row) => row.noticeId).sort()).toEqual(["held", "other"]);
+});
+
 it("rejects a refusal dismissal without shown coordinates", async () => {
   const dismissRefusal = vi.fn(async () => {});
   const first = await computer(null, {

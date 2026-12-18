@@ -9,6 +9,7 @@ import {
   type CollectionCopiesLeft,
   type EngineYDocSaveStateEvent,
   type KeptTyping,
+  type NoticeRow,
   type ListOwnerLiveRecoveryPackagesResult,
   type LiveDraftRecoveryChangedEvent,
   type LiveDraftRecoveryRecord,
@@ -23,6 +24,7 @@ import { resetOrphanedDrafts } from "../orphanedDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { reportInstallationFailure } from "./installationNotices";
 import { CAPTURE_RECOVERY_TITLE } from "./useCaptureRecoveryNotices";
+import type { SentNotices } from "./useSentNotices";
 import {
   WorkspaceNotices,
   type WorkspaceNoticesHandle,
@@ -820,4 +822,88 @@ it("keeps the children's handle when the shell re-renders with the same props", 
   view.rerender(owner());
   expect(seen.length).toBeGreaterThan(1);
   expect(seen.at(-1)).toBe(before);
+});
+
+describe("a note whose edits dohc kept but could not save", () => {
+  const refusal = (
+    noticeId: string,
+    reason: string,
+    title: string,
+    body: string,
+    path: string,
+  ): NoticeRow => ({
+    store: "local",
+    noticeId,
+    kind: "sync-refusal",
+    workspaceId: HOME_A.workspaceId,
+    recipientShareId: null,
+    senderKind: null,
+    senderLabel: null,
+    title,
+    body,
+    detail: `${reason}\nWorkspace: ${HOME_A.workspaceId}`,
+    target: { path },
+    createdAtMs: 1_000,
+    readAtMs: null,
+    postedHere: false,
+  });
+  const pending = refusal(
+    "save-pending",
+    "markdown-save-pending",
+    "Edits not saved to list.md",
+    "The file still needs saving. dohc kept your edits. Open the note to save them.",
+    "stock/list.md",
+  );
+  const other = refusal(
+    "other-refusal",
+    "Review this file",
+    "A change needs your review",
+    'dohc could not update "stock/fair.md". Review the file, then try sync again.',
+    "stock/fair.md",
+  );
+  const sent = (notices: NoticeRow[], toast: NoticeRow | null = null): SentNotices => ({
+    account: null,
+    notices,
+    settled: true,
+    listFailure: null,
+    relist: () => undefined,
+    toast,
+    hideToast: () => undefined,
+    read: async () => undefined,
+    dismiss: async () => undefined,
+  });
+
+  it("offers Open note and no Try again in its own home, beside other refusals", async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+    render(<Owner sentNotices={sent([pending, other])} onOpenFile={onOpenFile} />);
+    const center = await openNotices(user);
+    const row = within(center).getByText("Edits not saved to list.md").closest("li")!;
+    expect(row.textContent).toContain("The file still needs saving. dohc kept your edits.");
+    expect(within(row).queryByRole("button", { name: "Try again" })).toBeNull();
+    await user.click(within(row).getByRole("button", { name: "Open note" }));
+    expect(onOpenFile).toHaveBeenCalledWith("stock/list.md");
+    const otherRow = within(center).getByText("A change needs your review").closest("li")!;
+    expect(within(otherRow).getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("offers Open note and no Try again from another home", async () => {
+    const user = userEvent.setup();
+    render(
+      <Owner
+        workspace={HOME_B}
+        workspaces={[HOME_A, HOME_B]}
+        sentNotices={sent([pending], pending)}
+        onSwitchWorkspace={vi.fn()}
+      />,
+    );
+    const toast = await screen.findByTestId("sent-notice-toast");
+    expect(toast.getAttribute("role")).toBe("status");
+    expect(within(toast).getByRole("button", { name: "Open note" })).toBeTruthy();
+    expect(within(toast).queryByRole("button", { name: "Try again" })).toBeNull();
+    const center = await openNotices(user);
+    const row = within(center).getByTestId(`sent-notice-${pending.noticeId}`);
+    expect(row.textContent).toContain("The file still needs saving.");
+    expect(within(row).queryByRole("button", { name: "Try again" })).toBeNull();
+  });
 });

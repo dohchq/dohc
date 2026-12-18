@@ -3270,9 +3270,8 @@ pub fn prepare_local_ydoc_lineage_in_tx(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureLineage {
     Fold,
-    /// The file holds the bytes capture last recorded, over a released
-    /// chain's tail, or behind a live note whose own write is pending: keep
-    /// the lineage as it is and write nothing.
+    /// The file still holds its original empty bytes or the bytes capture
+    /// last recorded. Record the file without replacing newer note edits.
     KeepTail,
     /// The file changed outside dohc while its note is live. Capture records
     /// none of it; the change is held until the person decides.
@@ -3337,8 +3336,30 @@ pub fn admit_capture_in_tx(
         }
         return Ok(CaptureLineage::Fold);
     }
+    let ordinary_capture = || {
+        // New File can open its empty file before capture sees it. After a
+        // restart, the first capture must not fold that empty file over the
+        // edits the session journaled. A later truncation is an outside edit.
+        if text.is_empty()
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM ydoc_docs d
+                    JOIN ydoc_files_seen USING(workspace_id,version_id,object_id)
+                    WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.object_id=?3 AND d.path=?4
+                      AND d.content_kind IN ('plaintext','richdoc')
+                      AND d.last_settled_sha IS NULL AND d.seed_source_sha256 IS NULL AND d.settle_seq=0
+                      AND d.last_local_update_seq>COALESCE(d.settled_update_seq,0)
+                      AND NOT EXISTS (SELECT 1 FROM moments WHERE workspace_id=?1
+                          AND version_id=?2 AND object_id=?3))",
+                params![key.workspace_id,key.version_id,key.object_id,path],
+                |row| row.get::<_, bool>(0),
+            ).map_err(SyncError::corrupt)?
+        {
+            return Ok(CaptureLineage::KeepTail);
+        }
+        Ok(CaptureLineage::Fold)
+    };
     let Some(lineage) = marker.lineage_claim_id.as_deref() else {
-        return Ok(CaptureLineage::Fold);
+        return ordinary_capture();
     };
     match released_capture(
         tx,
@@ -3349,7 +3370,7 @@ pub fn admit_capture_in_tx(
         head,
         RELEASED_CAPTURE_PROOF_BYTES,
     ) {
-        Ok(ReleasedCapture::Ordinary) => Ok(CaptureLineage::Fold),
+        Ok(ReleasedCapture::Ordinary) => ordinary_capture(),
         Ok(ReleasedCapture::Unchanged) => Ok(CaptureLineage::KeepTail),
         Err(ApplicationError::Storage(error)) => Err(SyncError::Storage(error)),
         Err(_) => Err(SyncError::RetryableState {

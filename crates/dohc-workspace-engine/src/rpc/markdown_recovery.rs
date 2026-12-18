@@ -112,10 +112,10 @@ async fn run(
             .iter()
             .filter_map(|candidate| {
                 let owed = &candidate.obligation;
-                owed.held_checkpoint_sha256.as_ref().map(|checkpoint| {
+                owed.notice_checkpoint().map(|checkpoint| {
                     (
                         owed.order,
-                        checkpoint.clone(),
+                        checkpoint.to_owned(),
                         owed.held_head_sha256.clone(),
                     )
                 })
@@ -180,6 +180,16 @@ async fn run(
                 open.actor.markdown_recovery_epoch(),
             );
             let owed = candidate.obligation.clone();
+            if owed.is_reopen_save() && (!open.is_local_owner() || open.projects_collections()) {
+                attempted.insert(owed.order, fingerprint);
+                continue;
+            }
+            if candidate.resolved {
+                if let Err(error) = open.actor.complete_markdown_obligation(owed, now).await {
+                    eprintln!("engine: could not retire recovered save: {error}");
+                }
+                continue;
+            }
             let document = (owed.key.version_id.clone(), owed.key.object_id.clone());
             if blocked.contains(&document) {
                 attempted.insert(owed.order, fingerprint);
@@ -208,6 +218,10 @@ async fn run(
                 continue;
             }
             attempted.insert(owed.order, fingerprint.clone());
+            if owed.is_reopen_save() && active.is_some() {
+                // The editor owns this save, including any conversion decision.
+                continue;
+            }
             #[cfg(test)]
             pass_attempts.push(owed.key.clone());
             let root_guard = match crate::capture_sink::CapturedRoot::bind(&open.root) {
@@ -321,6 +335,9 @@ async fn run(
             };
             match outcome {
                 Ok(true) => {
+                    if owed.is_reopen_save() {
+                        open.request_collection_reconcile();
+                    }
                     for other in &candidates {
                         if other.obligation.key == owed.key {
                             attempted.remove(&other.obligation.order);
@@ -350,6 +367,14 @@ async fn run(
                 Err(error) => {
                     if super::error::reader_retryable(&error) {
                         reader_retries.push((owed.order, fingerprint));
+                    } else if owed.is_reopen_save()
+                        && !matches!(
+                            error,
+                            RuntimeError::MarkdownWriteHeld { .. } | RuntimeError::Cancelled
+                        )
+                        && let Err(report) = open.actor.report_unwritten_note(owed, now).await
+                    {
+                        eprintln!("engine: could not report pending save: {report}");
                     }
                     if !matches!(error, RuntimeError::MarkdownWriteHeld { .. }) {
                         eprintln!("engine: Markdown recovery retained: {error}");

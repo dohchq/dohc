@@ -68,9 +68,7 @@ async fn rpc_undo_keeps_unpublished_forward_and_later_edit_jobs_out_of_capture()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and_pristine_peers() {
-    use dohc_engine_collab::{
-        ContentKind, DocKey, LocalAppend, MarkerCreation, Regime, WriterDocCache,
-    };
+    use dohc_engine_collab::{ContentKind, DocKey, Regime};
     let root = ScratchDir::new().unwrap();
     let binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     crate::root_binding::write_root_binding(&root, binding).unwrap();
@@ -81,7 +79,6 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
     VersionedTextStore::new(&mut store)
         .ensure_main_version(WS, "main", 1, &NoFaults)
         .unwrap();
-    let mut cache = WriterDocCache::new();
     for (object, source) in [
         ("held", nested.as_str()),
         ("pristine", nested.as_str()),
@@ -95,40 +92,6 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
             )
             .unwrap();
         std::fs::write(root.join(&path), source).unwrap();
-        if object != "safe" {
-            let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
-            doc.format_two_wikilinks_for_test(source).unwrap();
-            let projection = doc.project(ContentKind::Richdoc).unwrap();
-            let canonical = projection.content.clone();
-            assert_eq!(
-                doc.settled_markdown(projection, || Ok::<_, ()>(Some(source.to_owned())), None)
-                    .unwrap()
-                    .content,
-                source,
-                "{canonical:?}"
-            );
-            if object == "held" {
-                doc.richdoc_append_paragraph("Accepted edit awaiting a safe baseline");
-            }
-            dohc_engine_collab::record_local_update(
-                &mut store,
-                &mut cache,
-                &DocKey::new(WS, "main", object).unwrap(),
-                &doc.encode_full_state(),
-                LocalAppend {
-                    marker: Some(MarkerCreation {
-                        path: Some(&path),
-                        content_kind: ContentKind::Richdoc,
-                        regime: Regime::LocalOnly,
-                    }),
-                    ..Default::default()
-                },
-                &NoFaults,
-                2,
-                |_, _, _| Ok(()),
-            )
-            .unwrap();
-        }
     }
     VersionedTextStore::new(&mut store)
         .write_text(
@@ -181,7 +144,45 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
         ))
         .await
         .unwrap();
-    for path in ["held.md", "pristine.md"] {
+    // These are live edits at rename time. Persisting them before workspace
+    // open would also ask startup recovery to save the notes.
+    for object in ["held", "pristine"] {
+        let path = format!("{object}.md");
+        let source = nested.as_str();
+        let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
+        doc.format_two_wikilinks_for_test(source).unwrap();
+        let projection = doc.project(ContentKind::Richdoc).unwrap();
+        let canonical = projection.content.clone();
+        assert_eq!(
+            doc.settled_markdown(projection, || Ok::<_, ()>(Some(source.to_owned())), None)
+                .unwrap()
+                .content,
+            source,
+            "{canonical:?}"
+        );
+        if object == "held" {
+            doc.richdoc_append_paragraph("Accepted edit awaiting a safe baseline");
+        }
+        open.actor
+            .ydoc_record_update(
+                DocKey::new(WS, "main", object).unwrap(),
+                path.clone(),
+                ContentKind::Richdoc,
+                Regime::LocalOnly,
+                doc.encode_full_state(),
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                2,
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
         service
             .ydoc_open(
                 &RequestContext::unbounded(),
