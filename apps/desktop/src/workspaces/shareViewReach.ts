@@ -6,7 +6,7 @@ import {
   parseListedReach,
   type ListedReach,
 } from "@dohc/security-contract/listed-reach";
-import type { ShareAccess } from "@dohc/security-contract/share-selector";
+import { shareAccessRank, type ShareAccess } from "@dohc/security-contract/share-selector";
 import { isRecord } from "@dohc/workspace-core/records";
 import { shareViewIdentityIsIntact } from "./shareViewMarker";
 import { recordedShareSelector } from "./shareViewRecords";
@@ -56,6 +56,38 @@ export function storedShareViewReach(shareView: unknown): ListedReach | null {
   if (!isRecord(shareView)) return null;
   if (recordedShareSelector(shareView.grantedSelector)?.wholeWorkspace !== true) return null;
   return shareView.reach === undefined ? null : parseListedReach(shareView.reach);
+}
+
+const lower = (a: ShareAccess | null, b: ShareAccess | null): ShareAccess | null =>
+  a === null || b === null ? null : shareAccessRank(a) <= shareAccessRank(b) ? a : b;
+
+/**
+ * The stored reach with no level above the listed one, at every folder and
+ * Group either names. It keeps the stored signatures: the copy still holds
+ * what it was pulled under, and its rebuild installs the listed reach.
+ */
+export function narrowerReach(stored: ListedReach, listed: ListedReach): ListedReach {
+  const folders = [...new Set([...stored.folders, ...listed.folders].map(({ path }) => path))]
+    .map((path) => ({
+      path,
+      level: lower(listedFolderLevel(stored, path), listedFolderLevel(listed, path)),
+    }))
+    .filter((folder): folder is { path: string; level: ShareAccess } => folder.level !== null);
+  const groupDefault = lower(stored.groupDefault, listed.groupDefault)!;
+  const groups = [
+    ...new Set([...stored.groups, ...listed.groups].map(({ channelWireId }) => channelWireId)),
+  ].map((channelWireId) => ({
+    channelWireId,
+    level: lower(listedGroupLevel(stored, channelWireId), listedGroupLevel(listed, channelWireId))!,
+  }));
+  return {
+    signature: stored.signature,
+    visibilitySignature: stored.visibilitySignature,
+    rootLevel: lower(stored.rootLevel, listed.rootLevel),
+    folders,
+    groupDefault,
+    groups,
+  };
 }
 
 /**
