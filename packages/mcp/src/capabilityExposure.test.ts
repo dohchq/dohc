@@ -1,28 +1,30 @@
 import { expect, it, vi } from "vitest";
-import { advertisedCapabilityTools } from "./capabilityExposure.fixture";
+import {
+  advertisedCapabilityTools,
+  PINNED_LEVELS,
+  toolsAt,
+  type PinnedTool,
+} from "./capabilityExposure.fixture";
 import mainTools from "./toolsList.main.json";
 import { parseArgs } from "./server";
 
-it.each(["owner", "view", "comment", "edit"] as const)(
-  "preserves main tools/list output for %s",
-  async (level) => {
-    // Hand-reviewed baseline. A PR that adds or changes an MCP tool edits this file directly;
-    // the generator does not regenerate it and folded changes must not hide in delta files.
-    const expected: { name: string; inputSchema: Record<string, unknown> }[] = structuredClone(
-      mainTools[level],
-    );
-    // Hand-reviewed removals: desktop admission counts normalized UTF-8 bytes.
-    for (const name of ["dohc_start_file_chat", "dohc_start_group_chat", "dohc_reply_to_chat"]) {
-      const tool = expected.find((tool) => tool.name === name);
-      if (!tool) continue;
-      const schema = tool.inputSchema as { properties: { body: { maxLength?: number } } };
-      expect(schema.properties.body).not.toHaveProperty("maxLength");
-    }
-    expect(await advertisedCapabilityTools(level === "owner" ? undefined : level)).toEqual(
-      expected,
-    );
-  },
-);
+it.each(PINNED_LEVELS)("preserves main tools/list output for %s", async (level) => {
+  // Hand-reviewed baseline, each tool once with the share levels that list it. A PR that adds
+  // or changes a hand-written MCP tool edits this file directly, and `pnpm write:operation-pins`
+  // writes the declared tools' entries. Folded changes must not hide in delta files.
+  const expected = structuredClone(toolsAt(mainTools as PinnedTool[], level)) as {
+    name: string;
+    inputSchema: Record<string, unknown>;
+  }[];
+  // Hand-reviewed removals: desktop admission counts normalized UTF-8 bytes.
+  for (const name of ["dohc_start_file_chat", "dohc_start_group_chat", "dohc_reply_to_chat"]) {
+    const tool = expected.find((tool) => tool.name === name);
+    if (!tool) continue;
+    const schema = tool.inputSchema as { properties: { body: { maxLength?: number } } };
+    expect(schema.properties.body).not.toHaveProperty("maxLength");
+  }
+  expect(await advertisedCapabilityTools(level === "owner" ? undefined : level)).toEqual(expected);
+});
 
 it("offers workspace setup only to the owner's own agents", async () => {
   const setup = [
