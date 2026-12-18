@@ -392,6 +392,9 @@ describe("decideLiveBuild", () => {
       { beforeCaptureRemoteChanges: 0, afterCaptureRemoteChanges: 1 },
       { afterCaptureRemoteChanges: null },
       { baselineRemoteChanges: 2, beforeCaptureRemoteChanges: 3, afterCaptureRemoteChanges: 3 },
+      // Even an unchanged build latches once a remote change may have arrived.
+      { after: edited.sourceRevision, afterCaptureRemoteChanges: 1 },
+      { candidate: { sourceRevision: approved.sourceRevision }, syncedOrPaused: null },
     ]) {
       const { decision, soloAllowed } = decide(input);
       await expect(decision).resolves.toEqual(latched);
@@ -429,6 +432,13 @@ describe("decideLiveBuild", () => {
       { history: () => [{ sourceRevision: edited.sourceRevision }] },
       { onMain: vi.fn(async () => false) },
     ];
+    const history = vi.fn(() => []);
+    const onMain = vi.fn(async () => true);
+    await expect(
+      decide({ likelySecrets: [{ path: "app/main.ts" }], history, onMain }).decision,
+    ).resolves.toEqual(review);
+    expect(history).not.toHaveBeenCalled();
+    expect(onMain).not.toHaveBeenCalled();
     for (const input of refusals) {
       await expect(decide(input).decision).resolves.toEqual(review);
       // Live reload a person turned on in the view skips these gates.
