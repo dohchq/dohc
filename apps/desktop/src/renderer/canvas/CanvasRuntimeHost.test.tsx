@@ -24,6 +24,7 @@ import { useFileViewHost, type FileViewHost } from "../fileViewHost";
 import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
 
 // The revision each render of the home file modal received.
@@ -347,8 +348,37 @@ const LOSSY_NOTES = [
   "",
 ].join("\n");
 
+// A page an agent just changed, with the History moment that says so.
+function agentChangeBridge() {
+  const page = pageBridge("# Notes\n\nPlan.\n");
+  const moment = {
+    id: "m-1",
+    versionId: "main",
+    path: "notes.md",
+    recordedAtMs: Date.now() - 60_000,
+    operation: "write",
+    origin: "api",
+    momentOrder: 10,
+    authors: [{ kind: "agent", agentId: "agent-1", agentName: "Claude" }],
+    authorPresentations: [{ group: "agent:1", hue: null, self: false }],
+    agentAuthorName: "Claude",
+  };
+  return {
+    ...page.overrides,
+    openEngineYDocSession: vi.fn(async (payload: { sessionId: string }) => ({
+      ...(await page.overrides.openEngineYDocSession(payload)),
+      objectId: "object-1",
+    })),
+    listEngineMoments: vi.fn(async () => ({ moments: [moment] })),
+    readEngineMoment: vi.fn(async () => ({
+      moment: { ...moment, beforeText: "# Notes\n\nDraft.\n", afterText: "# Notes\n\nPlan.\n" },
+    })),
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  resetMarkdownChangeMarksCacheForTests();
   fileModalRevisions.length = 0;
 });
 
@@ -1229,30 +1259,7 @@ describe("CanvasRuntimeHost", () => {
     }
   });
   it("marks an agent's latest change on an open page, and opens that change in History", async () => {
-    const page = pageBridge("# Notes\n\nPlan.\n");
-    const moment = {
-      id: "m-1",
-      versionId: "main",
-      path: "notes.md",
-      recordedAtMs: Date.now() - 60_000,
-      operation: "write",
-      origin: "api",
-      momentOrder: 10,
-      authors: [{ kind: "agent", agentId: "agent-1", agentName: "Claude" }],
-      authorPresentations: [{ group: "agent:1", hue: null, self: false }],
-      agentAuthorName: "Claude",
-    };
-    const { api } = setupBridge({
-      ...page.overrides,
-      openEngineYDocSession: vi.fn(async (payload: { sessionId: string }) => ({
-        ...(await page.overrides.openEngineYDocSession(payload)),
-        objectId: "object-1",
-      })),
-      listEngineMoments: vi.fn(async () => ({ moments: [moment] })),
-      readEngineMoment: vi.fn(async () => ({
-        moment: { ...moment, beforeText: "# Notes\n\nDraft.\n", afterText: "# Notes\n\nPlan.\n" },
-      })),
-    });
+    const { api } = setupBridge(agentChangeBridge());
     let runtime: CanvasRuntimeHandle | undefined;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
     await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
@@ -1272,5 +1279,26 @@ describe("CanvasRuntimeHost", () => {
         expect.objectContaining({ momentId: "m-1" }),
       ),
     );
+  });
+  it.each([
+    ["can't record", { historyRecordingUnavailable: true }],
+    ["has paused", { historyCaptureFailed: true }],
+  ])("marks no changes on a page whose home's History %s", async (_, status) => {
+    const { api } = setupBridge({
+      ...agentChangeBridge(),
+      getSyncStatus: vi.fn(async () => ({ ...SYNCED, ...status })),
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+
+    act(() => runtime!.openHomeFile("notes.md"));
+    await screen.findByTestId("markdown-editor");
+    await waitFor(() => expect(api.openEngineYDocSession).toHaveBeenCalled());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(api.listEngineMoments).not.toHaveBeenCalled();
+    expect(document.querySelector(".dohc-change-mark")).toBeNull();
   });
 });
