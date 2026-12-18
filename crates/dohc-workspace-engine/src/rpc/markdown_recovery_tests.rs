@@ -1059,7 +1059,7 @@ impl Restart {
     }
 }
 
-async fn edit_then_evict(home: &Restart, edit: bool) {
+async fn edit_note(home: &Restart, edit: bool) -> Value {
     let ctx = RequestContext::unbounded();
     let handle = Some(home.handle.clone());
     let (session, egress) = home
@@ -1097,8 +1097,17 @@ async fn edit_then_evict(home: &Restart, edit: bool) {
             .unwrap();
         claim = recorded["lineageClaimId"].clone();
     }
+    json!({"sessionId":session["sessionId"]})
+}
+
+async fn edit_then_evict(home: &Restart, edit: bool) {
+    let session = edit_note(home, edit).await;
     home.service
-        .ydoc_evict(&ctx, handle, json!({"sessionId":session["sessionId"]}))
+        .ydoc_evict(
+            &RequestContext::unbounded(),
+            Some(home.handle.clone()),
+            session,
+        )
         .await
         .unwrap();
 }
@@ -1168,6 +1177,7 @@ async fn interrupted_note(base: &str, edit: bool) -> ScratchDir {
 async fn markdown_recovery_writes_closed_edits_once_on_workspace_open() {
     for (base, edit, capture) in [
         ("before", true, true),
+        ("", true, true),
         ("", true, false),
         ("seed only", false, false),
     ] {
@@ -1193,6 +1203,32 @@ async fn markdown_recovery_writes_closed_edits_once_on_workspace_open() {
             prior = Some(modified());
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_saves_edits_after_a_clean_close_and_reseed() {
+    let scratch = ScratchDir::new().unwrap();
+    let file = scratch.path().join("note.md");
+    std::fs::write(&file, "").unwrap();
+    let home = Restart::open(&scratch, false).await;
+    let session = edit_note(&home, true).await;
+    home.service
+        .ydoc_close(
+            &RequestContext::unbounded(),
+            Some(home.handle.clone()),
+            session,
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "typed ");
+    edit_then_evict(&home, true).await;
+    home.close().await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "typed ");
+
+    let reopened = Restart::open(&scratch, true).await;
+    assert_eq!(reopened.wait_for_recovery().await, None);
+    reopened.close().await;
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "typed typed ");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
