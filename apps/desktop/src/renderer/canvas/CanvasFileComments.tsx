@@ -1,4 +1,4 @@
-import { MessageSquarePlus, X } from "lucide-react";
+import { Check, MessageSquarePlus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatMessageRecord, ChatThreadRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
@@ -28,7 +28,15 @@ import type { Report } from "./types";
 // each Comment is a chat linked to the file, its first message the comment and
 // the rest replies.
 
-type Comment = { thread: ChatThreadRecord; messages: ChatMessageRecord[] };
+// A ✅ on the latest message resolves a comment, so a reply opens it again. Every app
+// already syncs reactions: one without Resolve shows the ✅.
+const RESOLVED = "✅";
+type Comment = {
+  thread: ChatThreadRecord;
+  messages: ChatMessageRecord[];
+  resolvedBy: string[];
+  resolvedByMe: boolean;
+};
 type Read = { kind: "ready"; canStart: boolean; comments: Comment[] } | { kind: "updating" };
 
 const NO_CANDIDATES: never[] = [];
@@ -50,11 +58,23 @@ export function useFileCommentThreads(props: {
       if ("status" in listed) return { kind: "updating" };
       const comments = await Promise.all(
         listed.threads.map(async (thread) => {
-          const { messages } = await bridge().listChatMessages({
-            workspaceId,
-            threadId: thread.id,
-          });
-          return { thread, messages };
+          const [{ messages }, { reactions, viewerAuthorId }] = await Promise.all([
+            bridge().listChatMessages({ workspaceId, threadId: thread.id }),
+            bridge().listChatReactions({ workspaceId, threadId: thread.id }),
+          ]);
+          const last = messages.at(-1);
+          const marks = reactions.filter(
+            (each) => each.messageId === last?.id && each.emoji === RESOLVED,
+          );
+          return {
+            thread,
+            messages,
+            resolvedBy: marks.map((each) => each.authorDisplayName),
+            // Your agent's ✅ is its own reaction, so you take it back by replying.
+            resolvedByMe: marks.some(
+              (each) => each.authorId === viewerAuthorId && each.authorKind === "human",
+            ),
+          };
         }),
       );
       // A comment whose first message never posted has nothing to show.
@@ -85,7 +105,7 @@ export function useFileCommentThreads(props: {
   useEffect(() => {
     if (!ready) return;
     publishFileComments(workspaceId, path, {
-      anchors: anchorsOf(ready.comments.map((each) => each.thread)),
+      anchors: anchorsOf(unresolvedOf(ready.comments).map((each) => each.thread)),
       canComment: ready.canStart,
     });
   }, [path, ready, workspaceId]);
@@ -94,6 +114,10 @@ export function useFileCommentThreads(props: {
 }
 
 export type FileCommentThreads = ReturnType<typeof useFileCommentThreads>;
+
+export function unresolvedOf(comments: Comment[]): Comment[] {
+  return comments.filter((each) => each.resolvedBy.length === 0);
+}
 
 // The comment's own words: the engine took the quote from its first lines.
 function commentWords(thread: ChatThreadRecord, body: string): string {
@@ -186,6 +210,24 @@ export function FileCommentsColumn(props: {
   }, [draft, path, posting, report, threads, workspaceId]);
 
   const canStart = threads.ready?.canStart === true;
+  const card = (comment: Comment) => (
+    <CommentCard
+      key={comment.thread.id}
+      comment={comment}
+      lost={comment.thread.quote !== undefined && places?.get(comment.thread.id) === null}
+      selected={selected === comment.thread.id}
+      workspaceId={workspaceId}
+      report={report}
+      onOpenPath={props.onOpenPath}
+      onRead={() => void threads.retry()}
+      onSelect={() => {
+        setSelected(comment.thread.id);
+        if (comment.thread.quote) revealFileComment(workspaceId, path, comment.thread.quote);
+      }}
+    />
+  );
+  const unresolved = unresolvedOf(comments);
+  const resolved = comments.filter((each) => each.resolvedBy.length > 0);
   return (
     <aside
       ref={column}
@@ -277,22 +319,22 @@ export function FileCommentsColumn(props: {
               : "This file can’t have comments yet."}
           </p>
         ) : null}
-        {comments.map((comment) => (
-          <CommentCard
-            key={comment.thread.id}
-            comment={comment}
-            lost={comment.thread.quote !== undefined && places?.get(comment.thread.id) === null}
-            selected={selected === comment.thread.id}
-            workspaceId={workspaceId}
-            report={report}
-            onOpenPath={props.onOpenPath}
-            onRead={() => void threads.retry()}
-            onSelect={() => {
-              setSelected(comment.thread.id);
-              if (comment.thread.quote) revealFileComment(workspaceId, path, comment.thread.quote);
-            }}
-          />
-        ))}
+        {comments.length > 0 && unresolved.length === 0 && !draft ? (
+          <p className="m-0 py-2 text-[12px] text-muted">No open comments.</p>
+        ) : null}
+        {unresolved.map(card)}
+        {resolved.length > 0 ? (
+          // A Notice for a resolved comment opens it here.
+          <details
+            data-testid="file-comments-resolved"
+            open={resolved.some((each) => each.thread.id === selected) || undefined}
+          >
+            <summary className="cursor-pointer py-1 text-[12px] text-muted hover:text-ink">
+              Resolved ({resolved.length})
+            </summary>
+            <div className="flex flex-col gap-2 pt-1">{resolved.map(card)}</div>
+          </details>
+        ) : null}
       </div>
     </aside>
   );
@@ -328,6 +370,22 @@ function CommentCard(props: {
   // A person's comment goes by its first line, spaces collapsed and cut with "…".
   const named = thread.title.replace(/…$/, "");
   const title = words.replace(/\s+/g, " ").startsWith(named) ? null : thread.title;
+  const last = messages.at(-1)!;
+  const resolved = props.comment.resolvedBy.length > 0;
+  const mark = async (state: "added" | "removed") => {
+    try {
+      await bridge().setChatReaction({
+        workspaceId: props.workspaceId,
+        threadId: thread.id,
+        messageId: last.id,
+        emoji: RESOLVED,
+        state,
+      });
+      props.onRead();
+    } catch (error) {
+      props.report("dohc could not change the comment.", error);
+    }
+  };
   const send = async () => {
     const body = reply.trim();
     if (!body || sending) return;
@@ -350,7 +408,34 @@ function CommentCard(props: {
       onClick={props.onSelect}
       className={`cursor-default rounded-lg border bg-bg ${props.selected ? "border-accent/60 shadow-sm" : "border-line"}`}
     >
-      {props.lost ? (
+      {resolved ? (
+        <div className="flex items-center justify-between gap-2 px-3 pt-2 text-[11px] text-subtle">
+          <span data-testid="file-comment-resolved-by">
+            Resolved by {props.comment.resolvedBy.join(", ")}
+          </span>
+          {props.comment.resolvedByMe ? (
+            <button
+              type="button"
+              onClick={() => void mark("removed")}
+              className="cursor-pointer rounded-md px-1.5 py-0.5 text-muted hover:bg-hover hover:text-ink"
+            >
+              Open again
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <button
+          type="button"
+          aria-label="Resolve"
+          title="Resolve"
+          data-testid="file-comment-resolve"
+          onClick={() => void mark("added")}
+          className="float-right m-1.5 grid size-7 cursor-pointer place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
+        >
+          <Check size={14} aria-hidden />
+        </button>
+      )}
+      {props.lost && !resolved ? (
         <p className="m-0 px-3 pt-2 text-[11px] text-subtle">Can’t find this text in the page.</p>
       ) : null}
       {thread.quote ? <Quote text={thread.quote} /> : null}
@@ -415,7 +500,7 @@ function CommentCard(props: {
             composerId={`file-comment-reply-${thread.id}`}
             value={reply}
             sending={sending}
-            placeholder="Reply…"
+            placeholder={resolved ? "Reply to open it again…" : "Reply…"}
             sendLabel="Reply"
             onChange={setReply}
             onSend={() => void send()}

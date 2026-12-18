@@ -988,6 +988,7 @@ describe("CanvasRuntimeHost", () => {
           },
         ],
       })),
+      listChatReactions: vi.fn(async () => ({ reactions: [], viewerAuthorId: "me" })),
     });
     const scrolled: Element[] = [];
     const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
@@ -1019,6 +1020,102 @@ describe("CanvasRuntimeHost", () => {
       if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
       else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     }
+  });
+
+  it("resolves a comment with a ✅ on its latest message, which only its resolver takes back", async () => {
+    const message = (id: string, threadId: string, body: string) => ({
+      id,
+      threadId,
+      presentation: { group: "human", hue: null, self: false },
+      authorKind: "human",
+      authorDisplayName: "Someone",
+      body,
+      createdAtMs: 1,
+    });
+    const thread = (id: string, title: string) => ({ id, title, createdAtMs: 1, updatedAtMs: 1 });
+    type Tick = { messageId: string; authorId: string; kind: "human" | "agent"; name: string };
+    const ticks: Record<string, Tick[]> = {
+      // Mine, on the reply: resolved, and I may open it again.
+      "thread-mine": [{ messageId: "reply-mine", authorId: "me", kind: "human", name: "Ice" }],
+      // A ✅ on the first message no longer counts once someone replied.
+      "thread-replied": [
+        { messageId: "first-replied", authorId: "kai", kind: "human", name: "Kai" },
+      ],
+      // My agent's ✅ is its own: I open it again by replying.
+      "thread-agent": [{ messageId: "first-agent", authorId: "me", kind: "agent", name: "Agent" }],
+    };
+    const setChatReaction = vi.fn(async () => ({}));
+    setupBridge({
+      listFileChats: vi.fn(async () => ({
+        fileObjectId: "object-1",
+        threads: [
+          thread("thread-mine", "Fix the date"),
+          thread("thread-replied", "Earlier train"),
+          thread("thread-agent", "Book seats"),
+        ],
+      })),
+      listChatMessages: vi.fn(async ({ threadId }: { threadId: string }) => ({
+        messages:
+          threadId === "thread-agent"
+            ? [message("first-agent", threadId, "Book seats")]
+            : [
+                message(threadId.replace("thread", "first"), threadId, "A comment"),
+                message(threadId.replace("thread", "reply"), threadId, "A reply"),
+              ],
+      })),
+      listChatReactions: vi.fn(async ({ threadId }: { threadId: string }) => ({
+        reactions: ticks[threadId]!.map((tick, index) => ({
+          reactionId: `reaction-${index}`,
+          messageId: tick.messageId,
+          threadId,
+          emoji: "✅",
+          authorId: tick.authorId,
+          authorKind: tick.kind,
+          authorDisplayName: tick.name,
+        })),
+        viewerAuthorId: "me",
+      })),
+      setChatReaction,
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+
+    // One comment is open, so the column opens by itself and counts it alone.
+    await waitFor(() => expect(screen.getAllByTestId("file-comment")).toHaveLength(3));
+    expect(screen.getByTestId("file-comments-toggle").textContent).toContain("1");
+    const resolved = screen.getByTestId("file-comments-resolved");
+    expect(within(resolved).getByText("Resolved (2)")).toBeTruthy();
+    const [open] = screen.getAllByTestId("file-comment");
+    expect(resolved.contains(open!)).toBe(false);
+    expect(open!.dataset.threadId).toBe("thread-replied");
+
+    fireEvent.click(within(open!).getByTestId("file-comment-resolve"));
+    await waitFor(() =>
+      expect(setChatReaction).toHaveBeenCalledWith({
+        workspaceId: "ws-canvas-1",
+        threadId: "thread-replied",
+        messageId: "reply-replied",
+        emoji: "✅",
+        state: "added",
+      }),
+    );
+    const [mine, agent] = within(resolved).getAllByTestId("file-comment");
+    expect(within(agent!).getByTestId("file-comment-resolved-by").textContent).toBe(
+      "Resolved by Agent",
+    );
+    expect(within(agent!).queryByText("Open again")).toBeNull();
+    fireEvent.click(within(mine!).getByText("Open again"));
+    await waitFor(() =>
+      expect(setChatReaction).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          threadId: "thread-mine",
+          messageId: "reply-mine",
+          state: "removed",
+        }),
+      ),
+    );
   });
 
   it("drops a comment's draft on Escape and keeps the file window open", async () => {

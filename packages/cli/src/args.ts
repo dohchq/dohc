@@ -1437,7 +1437,8 @@ const CHAT_VERBS = {
   react: {
     verb: "react",
     capabilityId: "chat.react",
-    summary: "Add your reaction to a message, or remove it if it is already there.",
+    summary:
+      "Add your reaction to a message, or remove it if it is already there. A ✅ on the latest message of a file's comment resolves it, and a reply opens it again.",
     operands: "<message> <emoji>",
     parse: ({ operands }) => {
       const [message, emoji, ...extra] = operands;
