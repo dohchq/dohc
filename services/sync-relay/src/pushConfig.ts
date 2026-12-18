@@ -1,12 +1,49 @@
-import { createECDH, createPrivateKey, type KeyObject } from "node:crypto";
+import {
+  createECDH,
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  type KeyObject,
+} from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import {
   isApnsEnvironment,
+  isPushP256Point,
   type ApnsEnvironment,
 } from "@dohc/workspace-contracts/push-subscriptions";
-import { parsePushVapidPublicKey } from "./pushRoutes";
 import { DEFAULT_PUSH_HOSTS } from "./pushEndpoints";
+
+/** A P-256 public key as browsers take it: base64url of the uncompressed point, which must lie on the curve. */
+function isP256PublicKey(value: unknown): value is string {
+  if (!isPushP256Point(value)) return false;
+  const point = Buffer.from(value, "base64url");
+  if (point.length !== 65 || point[0] !== 4) return false;
+  try {
+    createPublicKey({
+      format: "jwk",
+      key: {
+        kty: "EC",
+        crv: "P-256",
+        x: point.subarray(1, 33).toString("base64url"),
+        y: point.subarray(33).toString("base64url"),
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** This server's VAPID public key and its id. A rotated key gets a new id, which ends every binding to the old one. */
+function parsePushVapidPublicKey(value: string): { publicKey: string; keyId: string } {
+  if (!isP256PublicKey(value))
+    throw new TypeError("The push VAPID public key must be a base64url P-256 point.");
+  return {
+    publicKey: value,
+    keyId: createHash("sha256").update(Buffer.from(value, "base64url")).digest("hex"),
+  };
+}
 
 export interface PushConfig {
   publicKey: string;

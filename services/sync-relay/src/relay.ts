@@ -170,9 +170,7 @@ export interface RelayOptions {
   application?: Pick<
     CreateSyncRelayHandlerOptions,
     | "onWorkspaceCreated"
-    | "pushVapidPublicKey"
     | "billingUrl"
-    | "pushHosts"
     | "apnsConfig"
     | "sendShareInvitationEmail"
     | "secretKeyring"
