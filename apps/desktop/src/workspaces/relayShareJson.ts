@@ -3,7 +3,11 @@ import { liveStopHostCopy, liveStopRelayError } from "../ipc/liveEditingStop";
 import { publicationListUnavailable } from "../ipc/ownerAppPublicationIpc";
 import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetResponse";
 import { RelaySessionError } from "../mainChatIpcHandlers";
-import { SERVER_SESSION_ENDED, type RelayShareCredentials } from "./relayShareResponses";
+import {
+  createRelayShareResponses,
+  SERVER_SESSION_ENDED,
+  type RelayShareCredentials,
+} from "./relayShareResponses";
 
 export function relayShareErrorCopy(
   _status: number,
@@ -73,11 +77,16 @@ export type RelayShareJsonOptions =
 // A relay-share call that answers JSON: the signed-in session's bearer goes
 // only to the relay it signed in with, and a refusal becomes the error words
 // the person reads, unless `options` asks to keep that refusal as a result.
+// It sends through the relay-share responses, so a refused session follows
+// their one rule for whether the server ended it.
 export function createRelayShareJson(dependencies: {
   fetch: typeof fetch;
   // Ends the session when it is still the one that asked; true when it did.
   unauthorized(credentials: RelayShareCredentials): Promise<boolean>;
+  // The server ended the last session and nobody has signed in since.
+  sessionEnded(): boolean;
 }) {
+  const responses = createRelayShareResponses(dependencies);
   return async function relayShareJson(
     credentials: RelayShareCredentials,
     path: string,
@@ -89,20 +98,15 @@ export function createRelayShareJson(dependencies: {
     }
     const headers = new Headers(init?.headers);
     if (init?.body && !headers.has("content-type")) headers.set("content-type", "application/json");
-    headers.set("authorization", `Bearer ${credentials.token}`);
-    const response = await dependencies.fetch(
-      `${credentials.relayUrl.replace(/\/+$/, "")}${path}`,
-      {
-        ...init,
-        headers,
-      },
-    );
+    const response = await responses.response(credentials, path, { ...init, headers });
     if (response.status === 401) {
-      // The relay proved a session invalid — but only the session this request
-      // used. `unauthorized` acts if and only if that is still the current one,
-      // and then completely: memory, broadcast, persistent store.
-      const sessionWasCurrent = await dependencies.unauthorized(credentials);
-      throw new RelaySessionError(SERVER_SESSION_ENDED, { sessionWasCurrent });
+      // A refusal of a session that is no longer the current one, as after an
+      // account switch, says nothing about the session signed in now.
+      const ended = responses.endedSession(response);
+      throw new RelaySessionError(
+        ended ? SERVER_SESSION_ENDED : "Your server session changed. Try again.",
+        { sessionWasCurrent: ended },
+      );
     }
     const datasetRoute = datasetResponseAction(path);
     const data = (
