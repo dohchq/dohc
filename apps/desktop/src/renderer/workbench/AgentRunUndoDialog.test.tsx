@@ -147,6 +147,7 @@ describe("AgentRunUndoDialog", () => {
   it.each([
     ["Shop", "ShopcanvasRestore earlier layout"],
     ["Canvas", "CanvasRestore earlier layout"],
+    ["Canvas 2", "Canvas 2Restore earlier layout"],
   ])("shows a canvas layout by the canvas's name, %s", async (title, shown) => {
     const folder = "canvas-263c3c5b-1111-4222-8333-444455556666";
     planUndoAgentRun.mockResolvedValueOnce({

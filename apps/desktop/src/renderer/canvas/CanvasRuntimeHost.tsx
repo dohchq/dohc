@@ -1564,6 +1564,7 @@ export function CanvasRuntimeHost(props: {
           agentRunId={agentRunUndo.agentRunId}
           {...(agentRunUndo.kind ? { kind: agentRunUndo.kind } : {})}
           agentName={agentRunUndo.agentName}
+          canvasTitles={deskCanvasTitles}
           onBeforeRestore={beginLineageOperation}
           onRestored={onWorkspaceStateChanged}
           onSuccessNotice={notices.showSuccess}

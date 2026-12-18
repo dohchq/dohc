@@ -6268,17 +6268,6 @@ export function createWorkspaceEngineCapture(
         );
         continue;
       }
-      // A run can still be credited with a layout the person saved while
-      // History was catching up. Undo here must never remove a canvas.
-      if (isCanvasLayoutPath(path)) {
-        pushSkipped(
-          path,
-          "protected",
-          "Canvas layout. Move or remove widgets on the canvas instead.",
-        );
-        continue;
-      }
-
       let hasPathCollision = collidedObjectIds.has(entry.objectId);
       if (!hasPathCollision) {
         for (const candidatePath of entry.paths) {
@@ -6472,6 +6461,15 @@ export function createWorkspaceEngineCapture(
           path,
           "later-edits",
           "History for this file is no longer available on this version.",
+        );
+        continue;
+      }
+      // Undo puts a canvas's earlier layout back, but never removes a canvas.
+      if (isCanvasLayoutPath(path) && earliest.payload.before === null) {
+        pushSkipped(
+          path,
+          "protected",
+          "Canvas layout. Move or remove widgets on the canvas instead.",
         );
         continue;
       }
