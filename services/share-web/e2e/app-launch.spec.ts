@@ -169,6 +169,8 @@ test("real HTTPS top-level handoff keeps app authority outside its opaque child"
     await page.reload();
     await expect(page.frameLocator("iframe").locator("#root")).toHaveText("App loaded");
     expect(events.filter((e) => e.path === "/bootstrap" && e.status === 200)).toHaveLength(2);
+    // Only the app's own frame can report that it stopped working, so the session below still ends normally.
+    await page.evaluate(() => postMessage({ kind: "dohc-app-error", message: "not the app" }, "*"));
     end();
     await expect(page.getByRole("status")).toHaveText(
       "This app session ended. Reopen the share link.",
@@ -180,7 +182,7 @@ test("real HTTPS top-level handoff keeps app authority outside its opaque child"
   }
 });
 
-test("an app that shows nothing after its first render throws says it couldn't start, without the error", async () => {
+test("an app whose error leaves it blank says it stopped working, without the error", async () => {
   const { viewer, browser, close } = await serveApp(
     `throw new Error("Orders failed to load with key sk-private-detail");`,
   );
@@ -189,7 +191,7 @@ test("an app that shows nothing after its first render throws says it couldn't s
     await page.goto(viewer);
     await page.getByRole("button", { name: "Open app" }).click();
     await expect(page.getByRole("status")).toHaveText(
-      "This app couldn't start. Tell the person who shared it with you.",
+      "This app stopped working. Tell the person who shared it with you.",
     );
     await expect(page.locator("iframe")).toHaveCount(0);
     expect(await page.content()).not.toContain("sk-private-detail");
