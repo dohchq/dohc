@@ -6,7 +6,6 @@ import {
 import { TabGlyph, tabMark, type TabMark } from "./tabGlyph";
 import type { ObjectKind } from "../../../../desktop/src/renderer/ui/KindGlyph";
 import type { WorkspaceFileEntry } from "../../../../desktop/src/ipc/bridgeContract";
-import { editorTabTestId } from "../../../../desktop/src/testPins";
 import { MiddleCutName } from "../../../../desktop/src/renderer/ui/MiddleCutName";
 import { FolderLabel } from "../../../../desktop/src/renderer/ui/PathLine";
 import { focusSurface, useFocusSurface } from "../../../../desktop/src/renderer/ui/focusReturn";
@@ -36,6 +35,13 @@ import { EASE, MOTION, prefersReducedMotion } from "../../../../desktop/src/rend
 export function fileName(path: string, label?: string): string {
   const tab = parseTab(path);
   return TAB_KINDS[tab.kind].title(tab, label);
+}
+
+// A tab's selector names virtual tabs by their dohc:// address and files by their path.
+function editorTabTestId(path: string): string {
+  return TAB_KINDS[parseTab(path).kind].virtual
+    ? `tab-dohc://${path.slice("tab://".length)}`
+    : `tab-${path}`;
 }
 
 function tabTitle(path: string, label?: string): string {

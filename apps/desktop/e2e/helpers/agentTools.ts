@@ -1,12 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { AGENT_TOOLS } from "../../src/agents/agentToolCatalog";
-import type { McpConfigResult } from "../../src/ipc/bridgeContract";
-import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../../src/settings/userSettings";
-import { USER_SETTINGS_FILE } from "../../src/settings/userSettingsStore";
 import { desktopRoot, testSearchPath } from "./desktopApp";
 import { createCanvas, type TempWorkspace } from "./workspace";
 
@@ -32,31 +27,8 @@ export async function installFakeAgentTools(
   return { PATH: path, Path: path };
 }
 
-// Writes settings, before launch, with Nova as the agent "default", started
-// by `command`.
-export async function seedNova(
-  temp: Pick<TempWorkspace, "homeDir">,
-  command: string,
-  settings: DesktopUserSettings = DEFAULT_USER_SETTINGS,
-): Promise<void> {
-  const seeded: DesktopUserSettings = {
-    ...settings,
-    agents: {
-      default: {
-        name: "Nova",
-        hue: "olive",
-        launch: { command },
-        changesFiles: true,
-        enabled: true,
-        timeoutMinutes: 5,
-      },
-    },
-  };
-  await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), `${JSON.stringify(seeded, null, 2)}\n`);
-}
-
 // Opens a new canvas and returns its Room, where every message asks the
-// agent the settings list first (Nova when seeded with seedNova).
+// agent the settings list first.
 export async function openAgentRoom(page: Page, name = "Nova"): Promise<Locator> {
   await createCanvas(page);
   const room = page.locator("[data-current-canvas] [data-canvas-room]");
@@ -65,58 +37,4 @@ export async function openAgentRoom(page: Page, name = "Nova"): Promise<Locator>
   ).toBeVisible();
   await expect(room.getByTestId("chats-lane-composer")).toBeVisible();
   return room;
-}
-
-// Starts e2e/fixtures/agentYouRun.mjs as the agent you run with this id. It
-// connects with the arguments Copy MCP config gives that agent, and answers
-// its first message with `reply`. Stop it with stopAgentYouRun.
-export async function startAgentYouRun(
-  page: Page,
-  workspaceId: string,
-  agentId: string,
-  reply: string,
-): Promise<ChildProcess> {
-  const config = await page.evaluate(
-    (id) =>
-      (
-        window as unknown as {
-          dohcDesktop: { getMcpConfig(payload: { workspaceId: string }): Promise<McpConfigResult> };
-        }
-      ).dohcDesktop.getMcpConfig({ workspaceId: id }),
-    workspaceId,
-  );
-  if ("unavailable" in config) throw new Error(`The MCP config is unavailable: ${config.message}`);
-  return spawn(
-    process.execPath,
-    [
-      resolve(desktopRoot, "e2e/fixtures/agentYouRun.mjs"),
-      reply,
-      ...config.args,
-      "--agent-id",
-      agentId,
-    ],
-    { stdio: ["pipe", "inherit", "inherit"], windowsHide: true },
-  );
-}
-
-// Closing its stdin stops the agent and its MCP server.
-export async function stopAgentYouRun(agent: ChildProcess | null): Promise<void> {
-  if (!agent || agent.exitCode !== null || agent.signalCode !== null) return;
-  const exited = once(agent, "exit");
-  agent.stdin?.end();
-  await exited;
-}
-
-// The agents you run that wait for messages now, as main reports them.
-export async function agentsListening(page: Page): Promise<string[]> {
-  const { agentIds } = await page.evaluate(() =>
-    (
-      window as unknown as {
-        dohcDesktop: {
-          readAgentsListening(payload: Record<string, never>): Promise<{ agentIds: string[] }>;
-        };
-      }
-    ).dohcDesktop.readAgentsListening({}),
-  );
-  return agentIds;
 }

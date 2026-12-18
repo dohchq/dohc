@@ -78,20 +78,7 @@ const SCHEMA_READ_HERE: ReadonlyArray<readonly [string, readonly string[]]> = [
     ["workspace_id", "version_id", "object_id", "seq", "actor_origin_id", "actor_kind"],
   ],
   ["replication_log", ["op_kind", "payload_json"]],
-  [
-    "ydoc_docs",
-    [
-      "workspace_id",
-      "version_id",
-      "object_id",
-      "path",
-      "regime",
-      "head_update_seq",
-      "head_snapshot_seq",
-      "lineage_claim_status",
-    ],
-  ],
-  ["ydoc_snapshots", ["workspace_id", "version_id", "object_id", "up_to_seq"]],
+  ["ydoc_docs", ["workspace_id", "version_id", "object_id", "lineage_claim_status"]],
   [
     "ydoc_owner_bindings",
     [
@@ -267,48 +254,6 @@ export function ydocUpdateAuthors(
   );
 }
 
-// Counts and cursors only: where this owner's copy of its host's live
-// settlements stands against its accepted cursor. Pulled settlement records
-// and settlement moments, by disposition; settlements
-// parked for a later accepted cursor; and any pulled operation deferred for a
-// retry, such as one waiting for an open document.
-export function ownerSettlementState(rootPath: string) {
-  return withEngineDb(rootPath, (db) => {
-    const count = (sql: string) => Number(db.prepare(sql).get()?.n ?? 0);
-    return {
-      // The cursor each pulled settlement covers, and whether its moment is here.
-      settlementRecords: db
-        .prepare(
-          `SELECT json_extract(l.payload_json,'$.record.terminalCursor') AS cursor,
-             EXISTS(SELECT 1 FROM moments m
-               WHERE m.moment_id=json_extract(l.payload_json,'$.record.momentId')) AS moment_here
-           FROM replication_log l WHERE l.imported=1 AND l.op_kind='live.audit.settlement'
-           ORDER BY cursor`,
-        )
-        .all()
-        .map((row) => ({
-          terminalCursor: Number(row.cursor),
-          momentHere: Number(row.moment_here) === 1,
-        })),
-      acceptedCursor: count(
-        "SELECT COALESCE(MAX(accepted_cursor),-1) AS n FROM ydoc_owner_bindings",
-      ),
-      settlementMoments: db
-        .prepare(
-          `SELECT apply_disposition AS disposition, COUNT(*) AS n FROM replication_log
-           WHERE imported=1 AND op_kind='moment.append'
-             AND json_extract(payload_json,'$.momentId') LIKE 'moment-ydoc-%'
-           GROUP BY apply_disposition`,
-        )
-        .all()
-        .map((row) => ({ disposition: String(row.disposition), count: Number(row.n) })),
-      parked: count("SELECT COUNT(*) AS n FROM owner_pending_settlements WHERE applied=0"),
-      parkedApplied: count("SELECT COUNT(*) AS n FROM owner_pending_settlements WHERE applied=1"),
-      deferred: count("SELECT COUNT(*) AS n FROM relay_deferred_ops"),
-    };
-  });
-}
-
 // Every text-carrying moment with its blob text, ordered by moment_order.
 //
 // A moment's `payload_after_blob_sha256` holds a `blobs` digest for text and a
@@ -347,10 +292,6 @@ function readMoments(db: EngineDb, path?: string): EngineMoment[] {
       summary: typeof row.summary === "string" ? row.summary : null,
     };
   });
-}
-
-export function engineMomentsOrEmpty(rootPath: string): EngineMoment[] {
-  return withEngineDb(rootPath, (db) => readMoments(db)) ?? [];
 }
 
 // The projected settle-moment texts for one path (settle points are engine
@@ -407,47 +348,6 @@ export function replicationOpKindsMentioning(rootPath: string, needle: string): 
         .map((row) => row.opKind);
     }) ?? []
   );
-}
-
-/** Where one path's live document stands against its last compaction. Read-only. */
-export interface LiveDocumentFold {
-  regime: string;
-  head: number;
-  snapshot: number;
-  // The newest stored snapshot row, and the journaled updates it should have pruned.
-  snapshotRow: number | null;
-  updatesAtOrBelowSnapshot: number;
-}
-
-// A compaction writes a snapshot row up to the head, moves head_snapshot_seq to
-// it and prunes every update it folded (durable.rs `maybe_compact`).
-export function liveDocumentFold(rootPath: string, path: string): LiveDocumentFold | null {
-  return withEngineDb(rootPath, (db) => {
-    const rows = db
-      .prepare(`SELECT workspace_id, version_id, object_id, regime, head_update_seq AS head, head_snapshot_seq AS snapshot
-      FROM ydoc_docs WHERE path = ?`)
-      .all(path);
-    if (rows.length > 1)
-      throw new Error(`engine.db holds ${rows.length} live documents at ${path}.`);
-    const row = rows[0];
-    if (!row) return null;
-    const key = [row.workspace_id, row.version_id, row.object_id];
-    const snapshotRow = db
-      .prepare(`SELECT MAX(up_to_seq) AS seq FROM ydoc_snapshots
-      WHERE workspace_id = ? AND version_id = ? AND object_id = ?`)
-      .get(...key)?.seq;
-    const folded = db
-      .prepare(`SELECT COUNT(*) AS n FROM ydoc_updates
-      WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND seq <= ?`)
-      .get(...key, row.snapshot)?.n;
-    return {
-      regime: String(row.regime),
-      head: Number(row.head),
-      snapshot: Number(row.snapshot),
-      snapshotRow: snapshotRow === null || snapshotRow === undefined ? null : Number(snapshotRow),
-      updatesAtOrBelowSnapshot: Number(folded ?? 0),
-    };
-  });
 }
 
 // The fixture document is small. A record past this bound is not one this test wrote.
@@ -554,53 +454,6 @@ export function readLiveAuditRecord(
   };
 }
 
-// Failure evidence only: how many changes this owner queued for the server,
-// how many still wait, and how many declared an agent. Its columns are newer
-// than the read gate above, so a store without them reports the error instead.
-export function ownerOutboxDeclarations(
-  rootPath: string,
-): { entries: number; pending: number; declared: number } | { error: string } | null {
-  try {
-    return withEngineDb(rootPath, (db) => {
-      const row = db
-        .prepare(`SELECT COUNT(*) AS entries, COALESCE(SUM(pending), 0) AS pending,
-        COUNT(agent_declaration_json) AS declared FROM owner_ydoc_outbox_entries`)
-        .get();
-      return {
-        entries: Number(row?.entries ?? 0),
-        pending: Number(row?.pending ?? 0),
-        declared: Number(row?.declared ?? 0),
-      };
-    });
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
-  }
-}
-
-// The owner's imported copy of one accepted change's audit record.
-export function ownerAuditRecord(rootPath: string, deliveryId: string): LiveAuditRecord | null {
-  return withEngineDb(rootPath, (db) => readLiveAuditRecord(db, deliveryId));
-}
-
-// The last operation this engine applied from each service host origin of the workspace.
-export function appliedServiceHostSeqs(
-  rootPath: string,
-  workspaceId: string,
-): Record<string, number> {
-  return (
-    withEngineDb(rootPath, (db) =>
-      Object.fromEntries(
-        db
-          .prepare(
-            "SELECT origin_id, acked_seq FROM replication_peers WHERE workspace_id=? AND origin_id LIKE 'service-host:%'",
-          )
-          .all(workspaceId)
-          .map((row) => [String(row.origin_id), Number(row.acked_seq)]),
-      ),
-    ) ?? {}
-  );
-}
-
 // Each update the engine refused for the workspace's Notices, with its own reason.
 // A Notices row shows only one reason for all the refusals it folds together.
 export function noticedRefusals(
@@ -631,32 +484,5 @@ export function replicationOpKindCount(rootPath: string, opKind: string): number
         .get(opKind) as { n: number } | undefined;
       return Number(row?.n ?? 0);
     }) ?? 0
-  );
-}
-
-/** The committed ordinary pull position and native kept-copy records. Read-only. */
-export function outsideWriteRecoveryState(rootPath: string, workspaceId: string) {
-  return withEngineDb(rootPath, (db) => ({
-    pull: db.prepare("SELECT * FROM sync_relay_cursors WHERE workspace_id = ?").all(workspaceId),
-    displacements: db
-      .prepare("SELECT * FROM materialization_displacements WHERE workspace_id = ?")
-      .all(workspaceId),
-    retained: db
-      .prepare("SELECT * FROM materialization_retained WHERE workspace_id = ?")
-      .all(workspaceId),
-  }));
-}
-
-export function outsideCopyPushed(rootPath: string, workspaceId: string, path: string): boolean {
-  return (
-    withEngineDb(rootPath, (db) => {
-      const row = db
-        .prepare(`SELECT EXISTS(SELECT 1 FROM replication_log l
-      JOIN sync_relay_push_state p ON p.workspace_id=l.workspace_id AND p.origin_id=l.origin_id
-      WHERE l.workspace_id=? AND l.imported=0 AND l.op_kind='moment.append'
-      AND json_extract(l.payload_json,'$.path')=? AND p.pushed_seq >= l.origin_seq) AS pushed`)
-        .get(workspaceId, path);
-      return Number(row?.pushed) === 1;
-    }) ?? false
   );
 }

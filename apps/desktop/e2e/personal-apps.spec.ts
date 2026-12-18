@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { settingsNavPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
@@ -137,8 +136,8 @@ test("@two-client a member builds, approves, opens, and shares a Personal app on
 
     // --- The owner adds Ana, who opens the workspace -----------------------
     await openSettings(page);
-    await page.getByTestId(settingsNavPin("general")).click();
-    await page.getByTestId(settingsNavPin("members")).click();
+    await page.getByTestId("settings-nav-general").click();
+    await page.getByTestId("settings-nav-members").click();
     const members = page.getByTestId("settings-members-page");
     await members.getByTestId("settings-members-invite-email").fill(MEMBER.email);
     await members.getByTestId("settings-members-invite-send").click();
@@ -318,8 +317,8 @@ test("@two-client a member builds, approves, opens, and shares a Personal app on
     };
     const share = dialog.getByRole("button", { name: "Share", exact: true });
     await openSettings(page);
-    await page.getByTestId(settingsNavPin("general")).click();
-    await page.getByTestId(settingsNavPin("members")).click();
+    await page.getByTestId("settings-nav-general").click();
+    await page.getByTestId("settings-nav-members").click();
     const allow = page
       .getByTestId("settings-members-app-sharing")
       .getByRole("switch", { name: "Members can share apps" });

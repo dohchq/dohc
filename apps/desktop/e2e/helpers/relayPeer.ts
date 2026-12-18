@@ -1,8 +1,6 @@
 // A minimal relay client for e2e specs that need a second machine. The daemon
 // cannot play that role for file content.
 
-import type { RelayWorkspaceIdentity } from "./syncRelay";
-
 const REQUEST_TIMEOUT_MS = 15_000;
 
 /** A bearer-authenticated JSON request against the relay, status and body raw. */
@@ -48,34 +46,4 @@ export async function claimRelayWorkspace(input: {
         `${claimed.status} ${claimed.body}`,
     );
   }
-}
-
-/**
- * Does the relay serve a log for this workspace? 200 yes, 404 no, anything else
- * throws — reporting a 500 or a 409 as "no bucket" turns a broken relay into a
- * silent absence.
- *
- * `identity` is required once the relay has adopted one: the log routes are the
- * two the identity gate covers, so an identity-free read of an adopted workspace
- * answers 409 `identity_required`.
- */
-export async function relayServesWorkspace(
-  baseUrl: string,
-  token: string,
-  workspaceId: string,
-  identity: RelayWorkspaceIdentity | null = null,
-): Promise<boolean> {
-  const query = new URLSearchParams({ since: "0", limit: "1" });
-  if (identity) {
-    query.set("replicationEpoch", identity.replicationEpoch);
-    query.set("streamIdentity", identity.streamIdentity);
-  }
-  const read = await relayJson(
-    baseUrl,
-    token,
-    `/sync/${encodeURIComponent(workspaceId)}/log?${query.toString()}`,
-  );
-  if (read.status === 200) return true;
-  if (read.status === 404) return false;
-  throw new Error(`relay log read for ${workspaceId} failed: ${read.status} ${read.body}`);
 }

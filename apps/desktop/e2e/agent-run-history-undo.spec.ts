@@ -6,7 +6,6 @@ import type {
   PlanUndoAgentRunResult,
   UndoAgentRunResult,
 } from "@dohc/workspace-contracts/agent-run-undo";
-import { settingsNavPin } from "../src/testPins";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -77,7 +76,7 @@ async function endAgentRun(
 
 async function setTheme(page: import("@playwright/test").Page, theme: "light" | "dark") {
   await openSettings(page);
-  await page.getByTestId(settingsNavPin("appearance")).click();
+  await page.getByTestId("settings-nav-appearance").click();
   await page
     .getByRole("radiogroup", { name: "Theme" })
     .getByRole("radio", { name: theme === "light" ? "Light" : "Dark" })

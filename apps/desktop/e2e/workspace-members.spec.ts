@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
-import { settingsNavPin } from "../src/testPins";
 import { collectionCommand } from "./helpers/dataCollection";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { DohcCliFailure, runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
@@ -112,9 +111,9 @@ async function joinedRoot(temp: { homeDir: string }): Promise<string> {
 
 // Opens Settings on Members, or reloads Members when Settings is already open.
 async function openMembers(page: Page) {
-  if (!(await page.getByTestId(settingsNavPin("members")).isVisible())) await openSettings(page);
-  await page.getByTestId(settingsNavPin("general")).click();
-  await page.getByTestId(settingsNavPin("members")).click();
+  if (!(await page.getByTestId("settings-nav-members").isVisible())) await openSettings(page);
+  await page.getByTestId("settings-nav-general").click();
+  await page.getByTestId("settings-nav-members").click();
   const members = page.getByTestId("settings-members-page");
   await expect(members).toBeVisible({ timeout: 30_000 });
   return members;
@@ -220,7 +219,7 @@ test("@two-client an owner invites, opens the link, and sets roles; members see 
     await expect(kai.getByTestId("settings-members-role")).toHaveText("Admin");
 
     for (const theme of ["Light", "Dark"] as const) {
-      await page.getByTestId(settingsNavPin("appearance")).click();
+      await page.getByTestId("settings-nav-appearance").click();
       await page.getByRole("radio", { name: theme, exact: true }).click();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme.toLowerCase());
       members = await openMembers(page);
