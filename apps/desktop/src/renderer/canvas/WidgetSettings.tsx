@@ -115,6 +115,8 @@ export function WidgetFrame({
   }
   if (views?.fields) items.push(views.fields, "separator");
   if (extraMenu.length > 0) items.push(...extraMenu, "separator");
+  // A widget with nothing to change, like one in a received canvas, shows no menu.
+  const entries = [...items, ...actions];
   return (
     <>
       <div className="cv-head">
@@ -124,25 +126,27 @@ export function WidgetFrame({
             <Minimize2 size={16} />
           </button>
         )}
-        <Menu
-          label="Widget settings"
-          topLayer
-          width={220}
-          open={open}
-          onOpenChange={setOpen}
-          items={[...items, ...actions]}
-          trigger={(trigger) => (
-            <button
-              {...trigger}
-              type="button"
-              className="cv-settings"
-              aria-label="Widget settings"
-              title="Widget settings"
-            >
-              <Ellipsis size={17} />
-            </button>
-          )}
-        />
+        {entries.length > 0 && (
+          <Menu
+            label="Widget settings"
+            topLayer
+            width={220}
+            open={open}
+            onOpenChange={setOpen}
+            items={entries}
+            trigger={(trigger) => (
+              <button
+                {...trigger}
+                type="button"
+                className="cv-settings"
+                aria-label="Widget settings"
+                title="Widget settings"
+              >
+                <Ellipsis size={17} />
+              </button>
+            )}
+          />
+        )}
       </div>
       <div className="cv-body">
         <ActionContext.Provider value={setOwn}>

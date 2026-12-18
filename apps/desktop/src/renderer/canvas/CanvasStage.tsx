@@ -780,7 +780,8 @@ export function CanvasStage(props: Props) {
                           : "Double-click or press Enter to expand"
                     }
                     onDoubleClick={() => {
-                      if (expanded || travel.current <= 4) props.onExpand(p.id);
+                      // Without moving, a grip press starts no gesture, so travel is the last pan's.
+                      if (expanded || !props.onMove || travel.current <= 4) props.onExpand(p.id);
                     }}
                   >
                     <div className="cv-title" id={`cv-title-${p.id}`}>

@@ -444,6 +444,7 @@ it("sizes edges from the plane's handle step without setting it on the plane", a
 });
 
 it("offers no way to rearrange a stage without move, remove and drop handlers", () => {
+  const onExpand = vi.fn();
   render(
     <CanvasStage
       placements={placements}
@@ -452,7 +453,7 @@ it("offers no way to rearrange a stage without move, remove and drop handlers", 
       expandedId={null}
       onCamera={vi.fn()}
       onFocus={vi.fn()}
-      onExpand={vi.fn()}
+      onExpand={onExpand}
       renderTitle={(p) => p.id}
       renderBody={() => null}
     />,
@@ -468,6 +469,12 @@ it("offers no way to rearrange a stage without move, remove and drop handlers", 
   fireEvent.pointerUp(stage, next);
   fireEvent.keyDown(grip, { key: "ArrowRight" });
   expect(app.style.transform).toBe(saved);
+  // Panning first still leaves double-click to expand.
+  fireEvent.pointerDown(stage, press);
+  fireEvent.pointerMove(stage, next);
+  fireEvent.pointerUp(stage, next);
+  doubleClick(grip, stage);
+  expect(onExpand).toHaveBeenCalledWith("stock");
   fireEvent(
     stage,
     Object.assign(new MouseEvent("dragover", { ...press, bubbles: true, cancelable: true }), {

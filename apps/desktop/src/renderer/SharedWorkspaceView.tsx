@@ -677,8 +677,10 @@ function View(props: SharedWorkspaceViewProps) {
     (target: NoticeTarget) => {
       if (target.to === "file") selectFile(target.path);
       else if (target.to === "collection") selectFile(collectionFile(target.path));
-      else if (target.to === "folder") setFilter(target.path);
-      else if (target.to === "automation-controls") {
+      else if (target.to === "folder") {
+        setShowFiles(true);
+        setFilter(target.path);
+      } else if (target.to === "automation-controls") {
         if (target.sharedFile) {
           selectFile(target.sharedFile);
           showWarningNotice(
@@ -722,10 +724,12 @@ function View(props: SharedWorkspaceViewProps) {
     () => [...(files.value?.files ?? [])].sort((a, b) => a.path.localeCompare(b.path)),
     [files.value],
   );
-  const canvasId = useMemo(
-    () => allFiles.map((file) => markerId(file.path)).find(Boolean),
-    [allFiles],
-  );
+  // Only a canvas share opens on its canvas: not a membership, and not a share holding several.
+  const canvasId = useMemo(() => {
+    if (membership) return undefined;
+    const ids = allFiles.flatMap((file) => markerId(file.path) ?? []);
+    return ids.length === 1 ? ids[0] : undefined;
+  }, [allFiles, membership]);
   const shown = filter
     ? allFiles.filter((file) => file.path.toLowerCase().includes(filter.toLowerCase()))
     : allFiles;
@@ -979,11 +983,14 @@ function View(props: SharedWorkspaceViewProps) {
               </div>
             ) : canvasId && !showFiles ? (
               <SharedCanvas
+                key={canvasId}
                 workspaceId={workspaceId}
                 canvasId={canvasId}
                 files={allFiles}
                 folders={files.value?.folders ?? NO_FOLDERS}
                 revision={version + reopenKey + epoch}
+                refreshCauses={causes}
+                accessEnded={ended}
                 allowsFor={allowsFor}
                 onOpenFile={selectFile}
                 report={report}

@@ -921,7 +921,58 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
     expect(called(name)).toEqual([]);
   expect(called("openWorkspace")).toEqual([[{ workspaceId: ID }]]);
 
+  // The owner removes a widget this person has expanded: the rest of the canvas comes back.
+  const grip = within(page).getByRole("group", { name: "Plan" });
+  fireEvent.pointerDown(grip, { pointerId: 3, button: 0, clientX: 10, clientY: 10 });
+  fireEvent.doubleClick(grip);
+  await waitFor(() => expect(widget("chart.html").hasAttribute("inert")).toBe(true));
+  layout.cards = layout.cards.filter((each) => each.reference !== ref("P"));
+  act(() => {
+    for (const listener of versionListeners)
+      listener({ kind: "begin", roundId: 1, workspaceId: ID });
+  });
+  await waitFor(() =>
+    expect(called("answerVersionRound")).toContainEqual([{ roundId: 1, ready: true }]),
+  );
+  act(() => {
+    for (const listener of versionListeners)
+      listener({ kind: "end", roundId: 1, changed: true, activeVersionId: "main" });
+  });
+  await waitFor(() => expect(within(canvas).queryByRole("article", { name: "Plan" })).toBeNull());
+  expect(widget("chart.html").hasAttribute("inert")).toBe(false);
+  // A Refresh reaches the canvas's files as it does in Files.
+  const share = () => within(widget("chart.html")).getByTestId("inspector").dataset.share;
+  expect(share()).toBe("0");
+  refreshResult = () => ({
+    ok: true,
+    status: "updated",
+    changedPaths: 1,
+    excludedPaths: [],
+    unjournalablePaths: [],
+    refusedOps: 0,
+    refusedDetail: null,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(share()).toBe("1"));
+
   fireEvent.click(screen.getByRole("tab", { name: "Files" }));
   fireEvent.click(await screen.findByRole("button", { name: `${folder}/Plan.md` }));
   expect(inspector().dataset.path).toBe(`${folder}/Plan.md`);
+});
+
+it("opens on Files for a membership or a share holding several canvases", async () => {
+  const canvas = () => `canvas-${crypto.randomUUID()}/canvas.dohc.json`;
+  fake("readWorkspaceText").mockRejectedValue(new Error("Not a canvas share."));
+  files = ["Notes.md", canvas()];
+  const view = render(show(withShare({ access: "edit", membership: true, canSendChanges: true })));
+  await screen.findByRole("button", { name: "Notes.md" });
+  expect(screen.queryByRole("tab", { name: "Canvas" })).toBeNull();
+  view.unmount();
+
+  files = ["Notes.md", canvas(), canvas()];
+  fake("readWorkspaceText").mockClear();
+  render(show(withShare({ access: "edit" })));
+  await screen.findByRole("button", { name: "Notes.md" });
+  expect(screen.queryByRole("tab", { name: "Canvas" })).toBeNull();
+  expect(called("readWorkspaceText")).toEqual([]);
 });

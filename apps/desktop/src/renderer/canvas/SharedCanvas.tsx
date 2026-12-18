@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { browserCardSource, isBrowserCard, isKnownCard, workReferences } from "../../canvasLayout";
 import { placement } from "../../canvasPlacement";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import type { RefreshCauses } from "../refreshCauses";
 import type { PathAllows } from "../shell/pathAllows";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -23,6 +24,9 @@ type Props = {
   folders: readonly string[];
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
+  // What the share's own Files view refreshes on, and whether access ended.
+  refreshCauses: RefreshCauses;
+  accessEnded: boolean;
   allowsFor: (path: string) => PathAllows;
   onOpenFile: (path: string) => void;
   report: Report;
@@ -43,7 +47,7 @@ const LATER: Record<keyof typeof ICONS, string> = {
 // the widgets' sources in the share's copy, and changes neither.
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
-  const { report, notice } = props;
+  const { refreshCauses, accessEnded, report, notice } = props;
   const canvas = useWorkspaceQuery(useWorkspaceSession(), {
     key: `shared-canvas:${canvasId}`,
     manual: true,
@@ -94,8 +98,12 @@ export function SharedCanvas(props: Props) {
     fitted.current = true;
     stage.current?.restore(null);
   }, [placements]);
-  const [active, setActive] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [focused, setActive] = useState<string | null>(null);
+  const [opened, setExpanded] = useState<string | null>(null);
+  // The owner can remove a widget while it's focused or expanded here.
+  const shown = (id: string | null) => (placements.some((p) => p.id === id) ? id : null);
+  const active = shown(focused);
+  const expanded = shown(opened);
 
   const ctx = useMemo<FileContext>(
     () => ({
@@ -144,6 +152,8 @@ export function SharedCanvas(props: Props) {
             path={source.path}
             revision={revision}
             allows={allowsFor(source.path)}
+            refreshCauses={refreshCauses}
+            accessEnded={accessEnded}
           />
         </div>
       ) : (
@@ -152,7 +162,7 @@ export function SharedCanvas(props: Props) {
           {source?.kind === "browser" && <p className="wrap-anywhere select-text">{source.url}</p>}
         </div>
       ),
-    [ctx, revision, allowsFor],
+    [ctx, revision, allowsFor, refreshCauses, accessEnded],
   );
 
   return (
@@ -169,7 +179,7 @@ export function SharedCanvas(props: Props) {
           expandedId={expanded}
           onCamera={(next) => void (camera.current = next)}
           onFocus={setActive}
-          onExpand={(id) => setExpanded((old) => (old === id ? null : id))}
+          onExpand={(id) => setExpanded(expanded === id ? null : id)}
           renderTitle={renderTitle}
           renderBody={renderBody}
         />
