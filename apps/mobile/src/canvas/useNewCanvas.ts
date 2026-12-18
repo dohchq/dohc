@@ -1,17 +1,17 @@
 import { canvasWords as words } from "@dohc/interface-words/workspace";
-import { starterTitle, type CreateCanvas } from "@dohc/workspace-contracts/canvas";
+import type { CreateCanvas } from "@dohc/workspace-contracts/canvas";
 import { randomUUID } from "expo-crypto";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAccountStores } from "../account/AccountProvider";
 import { haptics } from "../haptics";
 import { useLatest } from "../useLatest";
 import { useFailureReport } from "../workspace/useView";
-import type { ConnectedCanvas } from "./connected";
+import { nextCanvasTitle, type ConnectedCanvas, type Inventory } from "./connected/model";
 import { canvasCreation } from "./connected/create";
 
 export function useNewCanvas(
   allowed: boolean,
-  entries: readonly ConnectedCanvas[],
+  home: Inventory,
   setSheet: (sheet: null) => void,
   select: (id: string) => void,
 ) {
@@ -73,23 +73,26 @@ export function useNewCanvas(
     void run();
   }
 
+  const { canvases, deleted, status } = home;
+  const title = useMemo(
+    () => nextCanvasTitle({ canvases, deleted, status }),
+    [canvases, deleted, status],
+  );
   return {
     saving,
+    canStart: allowed && title !== null,
     start() {
-      if (busy.current) return;
+      if (busy.current || !title) return;
       const previous = pending.current;
-      if (previous && !entries.some((entry) => entry.id === previous.requestId)) {
+      if (
+        previous &&
+        !canvases.some((entry) => entry.id === previous.requestId) &&
+        !deleted.some((entry) => entry.id === previous.requestId)
+      ) {
         void previous.run();
         return;
       }
-      const titles = entries.flatMap((entry) =>
-        entry.status === "ready"
-          ? [entry.layout.title]
-          : entry.status === "unfinished"
-            ? [entry.title]
-            : [],
-      );
-      save({ requestId: randomUUID(), title: starterTitle(titles), autoTitle: "available" });
+      save({ requestId: randomUUID(), title, autoTitle: "available" });
     },
     finish({ id, title, autoTitle }: Extract<ConnectedCanvas, { status: "unfinished" }>) {
       save({ requestId: id, title, autoTitle });

@@ -20,7 +20,7 @@ import {
 import { FEED_HOLD_MS } from "../../server/workspaceReads";
 import { roomBinding } from "../overview";
 import { canvasCreation } from "./create";
-import { connectedCanvases, shownCards } from "./model";
+import { connectedCanvases, nextCanvasTitle, shownCards } from "./model";
 
 const id = crypto.randomUUID();
 const path = marker(id);
@@ -116,6 +116,56 @@ it("hides a deleted canvas and observes its restoration without a listing change
   expect(rows()).toEqual([]);
   await model.refresh();
   expect(rows()[0]).toMatchObject({ status: "ready", layout });
+});
+
+it("reserves deleted titles for restoration and waits for a failed read to recover", async () => {
+  const { open, server } = fixture();
+  const saved = { ...layout, title: "Canvas" };
+  server.on("POST", prefix + "readText", read({ ...saved, deleted: true }), "offline", read(saved));
+  const { model, rows, data, close } = open();
+  const title = () => nextCanvasTitle(model.snapshot());
+  expect(title()).toBeNull();
+  await expect.poll(title).toBe("Canvas 2");
+  expect(rows()).toEqual([]);
+  expect(model.snapshot()).toBe(model.snapshot());
+  await model.refresh();
+  expect(rows()[0]?.status).toBe("error");
+  expect(title()).toBeNull();
+  await model.refresh();
+  expect(rows()[0]?.status).toBe("ready");
+  expect(model.snapshot().deleted).toEqual([]);
+  expect(title()).toBe("Canvas 2");
+  close();
+  data.stop();
+});
+
+it("stops retrying a confirmed creation deleted before the phone could open it", async () => {
+  const { open, server, signIn } = fixture();
+  const roomId = createdRoomId(id);
+  server.on("POST", prefix + "groupsFull", chats({ ...group, channelWireId: roomId }));
+  server.on("POST", prefix + "listFiles", op({ ok: true, files: [] }));
+  const { data, model, rows, close } = open();
+  await expect.poll(() => model.snapshot().status).toBe("ready");
+  const route = prefix + "createCanvas";
+  server.on("POST", route, op({ ok: true, path, objectId: "a" }));
+  const create = canvasCreation(data, signIn, {
+    requestId: id,
+    title: "Canvas",
+    autoTitle: "available",
+  });
+  expect(await create()).toBe("waiting");
+  server.on(
+    "POST",
+    prefix + "readText",
+    read({ ...layout, title: "Canvas", roomId, deleted: true }),
+  );
+  server.on("POST", prefix + "listFiles", files());
+  expect(await create()).toBe("occupied");
+  expect(rows()).toEqual([]);
+  expect(nextCanvasTitle(model.snapshot())).toBe("Canvas 2");
+  expect(server.calls.filter((call) => call.path === route)).toHaveLength(1);
+  close();
+  data.stop();
 });
 
 it("rejects archived, incomplete, malformed and inaccessible entries", async () => {

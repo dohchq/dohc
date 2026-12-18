@@ -5,6 +5,7 @@ import {
   isKnownCard,
   Layout,
   KnownCard,
+  starterTitle,
 } from "@dohc/workspace-contracts/canvas";
 import { sameFields } from "../../sameFields";
 import type { SignIn } from "../../server/account";
@@ -42,12 +43,27 @@ export type ConnectedCanvas =
       readonly status: "invalid" | "missing" | "locked" | "room-unavailable" | "loading" | "error";
     };
 
+type DeletedCanvas = { readonly id: string; readonly status: "deleted"; readonly title: string };
+
 export interface Inventory {
   readonly status: "unavailable" | "loading" | "error" | "ready";
   readonly workspaceId: string | null;
   readonly instance: number | null;
   readonly canvases: readonly ConnectedCanvas[];
+  readonly deleted: readonly DeletedCanvas[];
   readonly problem: ReadProblem | null;
+}
+
+// Desktop can restore a deleted canvas, so its name is still taken.
+export function nextCanvasTitle(home: Pick<Inventory, "canvases" | "deleted" | "status">) {
+  if (home.status !== "ready") return null;
+  const titles = home.deleted.map((entry) => entry.title);
+  for (const entry of home.canvases) {
+    if (entry.status === "loading" || entry.status === "error") return null;
+    if (entry.status === "ready") titles.push(entry.layout.title);
+    if (entry.status === "unfinished") titles.push(entry.title);
+  }
+  return starterTitle(titles);
 }
 
 const unavailable: Inventory = {
@@ -55,6 +71,7 @@ const unavailable: Inventory = {
   workspaceId: null,
   instance: null,
   canvases: [],
+  deleted: [],
   problem: null,
 };
 const fresh = <T>(state: ViewState<T>) =>
@@ -74,13 +91,13 @@ function bind(
   data: WorkspaceData,
   { id, view }: ReturnType<typeof markers>[number],
   groups: readonly ChatGroup[],
-): ConnectedCanvas | null {
+): ConnectedCanvas | DeletedCanvas {
   const state = data.state(view);
   const value = fresh(state);
   if (!value) return { id, status: state.problem ? "error" : "loading" };
   if (value.status !== "ready") return { id, status: value.status };
   const { layout } = value;
-  if (layout.deleted) return null;
+  if (layout.deleted) return { id, status: "deleted", title: layout.title };
   const { roomId, title, autoTitle } = layout;
   const matches = groups.filter((group) => group.channelWireId === roomId);
   // A phone may have closed between creating the layout and its Room. Only
@@ -136,12 +153,20 @@ export function connectedCanvases(
     const problem = files.problem ?? chats.problem ?? data.feed().problem;
     const groups = fresh(chats);
     const ready = !problem && fresh(files) && groups;
-    const rows = ready ? listed().flatMap((entry) => bind(data, entry, groups) ?? []) : [];
+    const rows: ConnectedCanvas[] = [];
+    const deleted: DeletedCanvas[] = [];
+    if (ready)
+      for (const entry of listed()) {
+        const row = bind(data, entry, groups);
+        if (row.status === "deleted") deleted.push(row);
+        else rows.push(row);
+      }
     const next: Inventory = {
       status: problem ? "error" : ready ? "ready" : "loading",
       workspaceId: data.workspaceId,
       instance: data.instance,
       problem,
+      deleted: keep(previous.deleted, deleted, (row) => row.id, sameFields),
       canvases: keep(previous.canvases, rows, (row) => row.id, sameFields),
     };
     if (!sameFields(previous, next)) previous = next;

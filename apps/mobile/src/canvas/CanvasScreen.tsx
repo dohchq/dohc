@@ -220,10 +220,9 @@ function Overview() {
   );
   const colors = { backgroundColor: theme.raised, borderColor: theme.line };
   const writable = Boolean(current && (sampleBuild ? writesIn(data) : canWriteFiles(data, active)));
-  const create = useNewCanvas(writable, entries, setSheet, setSelection);
+  const create = useNewCanvas(writable, home, setSheet, setSelection);
   const unfinished = selected?.status === "unfinished" ? selected : null;
-  const canCreate =
-    writable && home.status === "ready" && !entries.some((entry) => entry.status === "loading");
+  const canCreate = create.canStart;
   const more = entries.length > 1 || canCreate;
   const title = selected ? nameOf(selected, entries.indexOf(selected)) : null;
   const loading =
@@ -297,7 +296,7 @@ function Overview() {
                 {unfinished ? words.unfinished(unfinished.title) : empty}
               </Text>
             )}
-            {canCreate && unfinished ? (
+            {writable && unfinished ? (
               <ActionPill label={words.finish} onPress={() => create.finish(unfinished)} />
             ) : canCreate && !selected ? (
               <ActionPill label={words.newCanvas} onPress={create.start} />

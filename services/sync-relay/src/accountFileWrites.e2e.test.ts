@@ -29,7 +29,10 @@ import { documentEditUpdate } from "@dohc/ydoc-projection";
 
 import { fileWriteOperations } from "../../../apps/mobile/src/server/fileWrites";
 import { canvasCreation } from "../../../apps/mobile/src/canvas/connected/create";
-import { connectedCanvases } from "../../../apps/mobile/src/canvas/connected/model";
+import {
+  connectedCanvases,
+  nextCanvasTitle,
+} from "../../../apps/mobile/src/canvas/connected/model";
 import { createServerClient } from "../../../apps/mobile/src/server/client";
 import {
   createReadCache,
@@ -708,7 +711,8 @@ describe.skipIf(engine.missing)(
         const create = () =>
           stack.phoneOp<{ ok: true; path: string; objectId: string }>("createCanvas", args);
         const { data, signIn, model } = openPhoneCanvases(stack);
-        expect(await canvasCreation(data, signIn, args)()).toBe("ready");
+        const openOnPhone = canvasCreation(data, signIn, args);
+        expect(await openOnPhone()).toBe("ready");
         expect(model.snapshot().canvases).toMatchObject([
           { id: requestId, status: "ready", layout: { title: args.title } },
         ]);
@@ -820,8 +824,9 @@ describe.skipIf(engine.missing)(
         await writeLayout(JSON.stringify({ ...layout, deleted: true }));
         expect(await create()).toMatchObject({ ok: false });
         expect(await arrange(moves)).toMatchObject(stale);
-        await model.refresh();
+        expect(await openOnPhone()).toBe("occupied");
         expect(model.snapshot().canvases).toEqual([]);
+        expect(nextCanvasTitle(model.snapshot())).toBe("Canvas 2");
       },
       2 * REAL_DAEMON_DEADLINE_MS,
     );
