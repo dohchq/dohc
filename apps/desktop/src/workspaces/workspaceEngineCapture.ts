@@ -534,7 +534,8 @@ export interface WorkspaceEngineCapture {
   registerExpectedEngineEvents(events: readonly ExpectedEngineEvent[]): () => void;
   // Writes text or bytes with an explicit per-operation author. This never changes the
   // workspace's ambient agent slot. Returns the resolved path where the
-  // write landed. With `expectedContentHash`, it first settles every change
+  // write landed. With `typedNotReady`, it throws CaptureNotReadyError,
+  // having written nothing, while capture is still taking in files or is paused. With `expectedContentHash`, it first settles every change
   // the daemon has seen, so none lands over this write, then writes only
   // while the file on disk still hashes to it, and otherwise throws
   // AuthoredTextChangedError. A caller that replaces a file the editor can
@@ -553,6 +554,7 @@ export interface WorkspaceEngineCapture {
       expectedVersionId?: string;
       correlationId?: string;
       beforeWrite?: (resolvedAbsolutePath: string) => Promise<void>;
+      typedNotReady?: boolean;
     },
   ): Promise<{
     resolvedAbsolutePath: string;
@@ -1269,6 +1271,17 @@ export class AuthoredTextChangedError extends Error {
   constructor(readonly path: string) {
     super(`${path} changed since dohc read it.`);
     this.name = "AuthoredTextChangedError";
+  }
+}
+
+// An authored write found capture still taking in files, or paused, before
+// it sent anything to the engine. Nothing was written.
+export class CaptureNotReadyError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Workspace is still updating. Try again.", {
+      cause,
+    });
+    this.name = "CaptureNotReadyError";
   }
 }
 
@@ -6255,8 +6268,8 @@ export function createWorkspaceEngineCapture(
         );
         continue;
       }
-      // The window saves layouts without an author, so a run can be credited
-      // with one the person made. Undo here must never remove a canvas.
+      // A run can still be credited with a layout the person saved while
+      // History was catching up. Undo here must never remove a canvas.
       if (isCanvasLayoutPath(path)) {
         pushSkipped(
           path,
@@ -6879,7 +6892,13 @@ export function createWorkspaceEngineCapture(
           throw new Error("The write was cancelled.");
         }
         const engine = await engineStore();
-        await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
+        try {
+          await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
+        } catch (error) {
+          throw writeOptions.typedNotReady && isCaptureBusy(error)
+            ? new CaptureNotReadyError(error)
+            : error;
+        }
         const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
         // A version switch ahead of this write can leave the content hash unchanged.
         if (

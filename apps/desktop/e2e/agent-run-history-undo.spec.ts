@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { existsSync } from "node:fs";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type {
   PlanUndoAgentRunResult,
@@ -22,14 +22,20 @@ import {
 } from "./helpers/workspace";
 
 const REPORT = "done: checked the exports";
+// A drawing with nothing on it yet, as a first mark's file starts.
+// The first bytes of a PNG, which is enough for an attachment.
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00];
+const EMPTY_SCENE = `${JSON.stringify({ type: "excalidraw", version: 2, source: "dohc", elements: [], appState: {}, files: {} })}\n`;
 const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
 // Screenshots for a PR, when set.
 const shotDir = process.env.UNDO_RUN_SHOT_DIR;
 
 // Nova, the Room's agent, writes each listed file through dohc as its run, then replies.
+// With `gate`, the run writes `started` in that folder and waits for `go` before it writes.
 async function seedWritingAgent(
   temp: TempWorkspace,
   writes: ReadonlyArray<{ path: string; content: string }>,
+  gate?: string,
 ): Promise<void> {
   const writesFile = join(temp.baseDir, "writes.json");
   await writeFile(writesFile, JSON.stringify(writes));
@@ -41,7 +47,9 @@ async function seedWritingAgent(
       default: {
         name: "Nova",
         hue: "olive",
-        launch: { command: `node ${quoted(fakeRunner)} write-files ${quoted(writesFile)}` },
+        launch: {
+          command: `node ${quoted(fakeRunner)} write-files ${quoted(writesFile)}${gate ? ` ${quoted(gate)}` : ""}`,
+        },
         changesFiles: true,
         enabled: true,
         timeoutMinutes: 1,
@@ -267,6 +275,197 @@ test("Undo run restores a one-file run that an agent's undo left to the person a
     await expect(page.getByTestId("workspace-shell-notice")).toContainText(/Undid 1 file\b/);
     expect(existsSync(join(temp.rootPath, layout))).toBe(true);
     await expect(room.getByTestId("chats-lane-composer")).toBeVisible();
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+// Saves text in the page's only workspace the way an editor save does.
+async function saveFromWindow(page: Page, path: string, text: string): Promise<void> {
+  await page.evaluate(
+    async ({ path, text }) => {
+      type Api = {
+        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+        readWorkspaceText(input: {
+          workspaceId: string;
+          relativePath: string;
+        }): Promise<{ contentHash: string }>;
+        writeWorkspaceText(input: {
+          workspaceId: string;
+          relativePath: string;
+          text: string;
+          expectedContentHash: string;
+        }): Promise<{ status: string }>;
+      };
+      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
+      const read = await api.readWorkspaceText({ workspaceId, relativePath: path });
+      const written = await api.writeWorkspaceText({
+        workspaceId,
+        relativePath: path,
+        text,
+        expectedContentHash: read.contentHash,
+      });
+      if (written.status !== "written") throw new Error(`Save of ${path}: ${written.status}`);
+    },
+    { path, text },
+  );
+}
+
+// Creates a file in the page's only workspace the way a first drawing mark does.
+async function createFromWindow(page: Page, path: string, text: string): Promise<void> {
+  await page.evaluate(
+    async ({ path, text }) => {
+      type Api = {
+        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+        createWorkspaceFile(input: {
+          workspaceId: string;
+          relativePath: string;
+          initialText: string;
+          exclusive: boolean;
+        }): Promise<unknown>;
+      };
+      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
+      await api.createWorkspaceFile({
+        workspaceId,
+        relativePath: path,
+        initialText: text,
+        exclusive: true,
+      });
+    },
+    { path, text },
+  );
+}
+
+// Pastes an image into the page's only workspace the way a page editor does.
+async function pasteImageFromWindow(page: Page, path: string, bytes: number[]): Promise<void> {
+  await page.evaluate(
+    async ({ path, bytes }) => {
+      type Api = {
+        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+        writeWorkspaceAsset(input: {
+          workspaceId: string;
+          relativePath: string;
+          bytes: Uint8Array;
+        }): Promise<void>;
+      };
+      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
+      await api.writeWorkspaceAsset({
+        workspaceId,
+        relativePath: path,
+        bytes: new Uint8Array(bytes),
+      });
+    },
+    { path, bytes },
+  );
+}
+
+test("Undo run leaves out the person's own saves made just before and during the run", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await seedWorkspaceManifest(temp, "agent-run-undo-own-saves-e2e");
+    await writeWorkspaceFiles(temp, [
+      { path: "notes/plan.txt", contents: "Initial plan\n" },
+      { path: "notes/before.txt", contents: "Before, first\n" },
+      { path: "notes/during.txt", contents: "During, first\n" },
+    ]);
+    const gate = join(temp.baseDir, "run-gate");
+    await mkdir(gate, { recursive: true });
+    await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }], gate);
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    const page = desktop.page;
+    const room = await openAgentRoom(page);
+    await waitForCliEndpoint(temp.homeDir);
+    const layout = await canvasLayoutPath(temp);
+    const recorded = async (path: string) =>
+      (
+        JSON.parse((await runDohcCli(temp, ["--json", "history", "list", path])).stdout) as {
+          count: number;
+        }
+      ).count;
+    await expect.poll(() => recorded(layout), { timeout: 60_000 }).toBeGreaterThan(0);
+    await expect.poll(() => recorded("notes/during.txt"), { timeout: 60_000 }).toBeGreaterThan(0);
+
+    // The person saves, then asks at once, before dohc has noticed the save on disk.
+    await saveFromWindow(page, "notes/before.txt", "Before, the person's save\n");
+    const composer = room.getByTestId("chats-lane-composer");
+    await composer.fill("update the plan");
+    await composer.press("Enter");
+
+    // While Nova is running, the person saves one file and starts a drawing.
+    await expect.poll(() => existsSync(join(gate, "started")), { timeout: 60_000 }).toBe(true);
+    await saveFromWindow(page, "notes/during.txt", "During, the person's save\n");
+    await createFromWindow(page, "notes/sketch.excalidraw", EMPTY_SCENE);
+    await pasteImageFromWindow(page, "notes/images/dot.png", PNG_SIGNATURE);
+    await writeFile(join(gate, "go"), "");
+    const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
+    await expect(reply).toHaveCount(1);
+    await expect(room.getByTestId("chats-lane-stop-agent-run")).toHaveCount(0);
+
+    // An agent's plan of the run names only Nova's file.
+    const details = await openRunDetails(page, reply);
+    const runId = (await details.getByTestId("chats-run-id").textContent())!;
+    const plan = JSON.parse(
+      (await runDohcCli(temp, ["history", "agent-run-plan", runId, "--json"])).stdout,
+    ) as PlanUndoAgentRunResult;
+    const credited = [...plan.restorable, ...plan.skipped].map((item) => item.path).sort();
+    expect(credited.filter((path) => path !== layout)).toEqual(["notes/plan.txt"]);
+
+    // Undo run offers Nova's file and does not mention the person's.
+    await details.getByTestId("chats-run-undo").click();
+    const dialog = page.getByTestId("agent-run-undo-dialog");
+    await expect(dialog).toContainText("Undo changes from Nova");
+    await expect(dialog.getByTestId("agent-run-undo-restorable-item")).toHaveCount(1);
+    await expect(
+      dialog.locator(
+        '[data-testid="agent-run-undo-restorable-item"][data-undo-path="notes/plan.txt"]',
+      ),
+    ).toBeVisible();
+    for (const path of [
+      "notes/before.txt",
+      "notes/during.txt",
+      "notes/sketch.excalidraw",
+      "notes/images/dot.png",
+    ]) {
+      await expect(dialog.locator(`[data-skip-path="${path}"]`)).toHaveCount(0);
+    }
+    await dialog.getByTestId("agent-run-undo-confirm").click();
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(async () => readFile(join(temp.rootPath, "notes/plan.txt"), "utf8"))
+      .toBe("Initial plan\n");
+    expect(await readFile(join(temp.rootPath, "notes/before.txt"), "utf8")).toBe(
+      "Before, the person's save\n",
+    );
+    expect(await readFile(join(temp.rootPath, "notes/during.txt"), "utf8")).toBe(
+      "During, the person's save\n",
+    );
+    expect(existsSync(join(temp.rootPath, "notes/sketch.excalidraw"))).toBe(true);
+    expect([...(await readFile(join(temp.rootPath, "notes/images/dot.png")))]).toEqual(
+      PNG_SIGNATURE,
+    );
+
+    // History names the person, not Nova, for their own saves.
+    const history = await openHomeHistory(page);
+    const source = (path: string, nth: number) =>
+      history
+        .locator(`[data-testid="engine-moment-open"][data-moment-path="${path}"]`)
+        .nth(nth)
+        .getByTestId("engine-moment-source");
+    // The newest row of Nova's file is the undo; the one under it is Nova's write.
+    await expect(source("notes/plan.txt", 1)).toContainText("Nova");
+    for (const path of [
+      "notes/before.txt",
+      "notes/during.txt",
+      "notes/sketch.excalidraw",
+      "notes/images/dot.png",
+    ]) {
+      await expect(source(path, 0)).toContainText("Sam");
+    }
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

@@ -489,8 +489,14 @@ if (profileTool) {
   );
 } else if (mode === "write-files") {
   // Write each file the JSON file named after the mode lists, as the run,
-  // then reply.
+  // then reply. With a gate folder after it, the run first writes `started`
+  // there and waits for `go`, so a test can act while the run holds the workspace.
   const writes = JSON.parse(readFileSync(process.argv[3], "utf8"));
+  const gate = process.argv[4];
+  if (gate) {
+    writeFileSync(resolve(gate, "started"), String(process.pid));
+    while (!existsSync(resolve(gate, "go"))) await new Promise((done) => setTimeout(done, 50));
+  }
   callMcpTools(
     {
       args: [
