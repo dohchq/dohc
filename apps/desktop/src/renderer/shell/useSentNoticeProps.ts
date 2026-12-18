@@ -16,7 +16,6 @@ import { useAutomationRetry } from "../collections/useAutomationRetry";
 import { useRequestSequence } from "../useRequestSequence";
 import { workspaceName } from "../Titlebar";
 import type { SentNotice } from "../workbench/NoticeCenter";
-import { inputCount } from "../ui/inputCount";
 import type { ShellErrorKind, useShellError } from "./useShellError";
 import type { useKeptTyping } from "./useKeptTyping";
 import { withErrorWords } from "../../ipc/errorWords";
@@ -28,6 +27,7 @@ import {
 import {
   ACCESS_ENDED_NOTE,
   AUTOMATION_NOTICE_KINDS,
+  CHATS_INVITATION_NOTE,
   opensControls,
   sentNoticeTarget,
   targetLookupFailedNote,
@@ -43,8 +43,6 @@ import {
 
 export const NOT_HERE_NOTE =
   "This workspace is not on this computer. Join it from Manage workspaces, then open this Notice again.";
-export const NO_OWN_WORKSPACE_NOTE =
-  "This opens in Chats inside one of your own workspaces. Create a workspace from Manage workspaces, then open this Notice again.";
 // The lookup failures below go to the shell's errors with their cause and Try again.
 export const SHARE_LOOKUP_FAILED_NOTE = "dohc could not open this share.";
 
@@ -84,22 +82,6 @@ export interface NoticeShare {
   level: ShareAccess | null;
   path: string | null;
   controls?: Extract<NoticeTarget, { to: "automation-controls" }>;
-}
-
-// The workspace of this person's own, not a shared view, they opened last:
-// where a Group invitation or message request waits in Chats.
-export function lastOpenedOwnWorkspace(
-  workspaces: readonly WorkspaceSummary[],
-): WorkspaceSummary | null {
-  return workspaces
-    .filter((candidate) => candidate.shareView === undefined)
-    .reduce<WorkspaceSummary | null>(
-      (latest, candidate) =>
-        latest === null || (candidate.lastOpenedAt ?? 0) > (latest.lastOpenedAt ?? 0)
-          ? candidate
-          : latest,
-      null,
-    );
 }
 
 /**
@@ -394,7 +376,6 @@ export function useSentNoticeProps(input: {
     ): Promise<string | null> {
       const identity = openErrorIdentity(notice);
       const epoch = workspace.current();
-      const inputs = inputCount();
       const attempt = (latestOpens.current.get(identity) ?? 0) + 1;
       latestOpens.current.set(identity, attempt);
       const stale = () =>
@@ -466,25 +447,8 @@ export function useSentNoticeProps(input: {
             }
             if (stale()) return null;
             if (!found.found) return ACCESS_ENDED_NOTE;
-            if ("chats" in found) {
-              // A shared view holds no Chats, so Open goes to the workspace of
-              // this person's own they opened last.
-              if (
-                workspaces.some(
-                  (candidate) =>
-                    candidate.workspaceId === workspaceId && candidate.shareView === undefined,
-                )
-              ) {
-                return await openTarget(
-                  { to: "chats-invitation", shareId: place.shareId, inputs },
-                  signal,
-                );
-              }
-              const own = lastOpenedOwnWorkspace(workspaces);
-              if (own === null) return NO_OWN_WORKSPACE_NOTE;
-              onSwitchWorkspace(own, { to: "chats-invitation", shareId: place.shareId, inputs });
-              return null;
-            }
+            // A Group invitation or message request: desktop has no Chats.
+            if ("chats" in found) return CHATS_INVITATION_NOTE;
             const automation =
               controls && AUTOMATION_NOTICE_KINDS.has(notice.kind)
                 ? notice.target?.automation

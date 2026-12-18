@@ -1103,6 +1103,10 @@ function Desk({
     show("settings");
     if (page) setSettingsPage(page);
   }
+  function openAgentSettings(agentId?: string) {
+    show("agents");
+    if (agentId) setAgentFocus({ agentId });
+  }
   const picker = useRef<HTMLDivElement>(null);
   const pickerButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -1580,11 +1584,8 @@ function Desk({
           openSettingsSection(action);
         } else if (action === "add") {
           show("add-agent");
-        } else if (action && typeof action === "object") {
-          show("agents");
-          setAgentFocus({ agentId: action.agentId });
         } else {
-          show("agents");
+          openAgentSettings(action && typeof action === "object" ? action.agentId : undefined);
         }
       },
       openChat: (target) => openChatTarget(target),
@@ -1883,6 +1884,7 @@ function Desk({
     ctx,
     show,
     openSettingsSection,
+    openAgentSettings,
     close,
     openChatTarget,
     retryDeletion,
@@ -1902,6 +1904,7 @@ function Desk({
       hasActiveCanvas: Boolean(current),
       refreshFiles: () => deskCallbackRef.current.refresh(),
       openCanvasSettings: (page) => deskCallbackRef.current.openSettingsSection(page),
+      openAgentSettings: (agentId) => deskCallbackRef.current.openAgentSettings(agentId),
       openCanvasHistory: () => deskCallbackRef.current.show("history"),
       placeFileOnCanvas: (path) => deskCallbackRef.current.ctx?.open({ kind: "file", path }),
       importFiles: () => {

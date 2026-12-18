@@ -732,11 +732,7 @@ function View(props: SharedWorkspaceViewProps) {
         } else {
           showWarningNotice("dohc cannot open automation controls from this shared view yet.");
         }
-      } else if (
-        activationTarget.to === "chat" ||
-        activationTarget.to === "chat-channel" ||
-        activationTarget.to === "chats-invitation"
-      ) {
+      } else if (activationTarget.to === "chat" || activationTarget.to === "chat-channel") {
         showUnavailableChat();
       } else {
         showWarningNotice("dohc cannot open this from this shared view yet.");

@@ -55,6 +55,7 @@ import type { SentNotices } from "../shell/useSentNotices";
 import { useShareAfterSetup } from "../shell/useShareAfterSetup";
 import { useShellDialogs, type ShellDialog } from "../shell/useShellDialogs";
 import { findNoticeChat } from "../shell/findNoticeChat";
+import { versionRefusal } from "../shell/versionRefusal";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
@@ -122,6 +123,8 @@ export interface CanvasDeskCallbacks {
   hasActiveCanvas: boolean;
   refreshFiles: () => Promise<unknown> | void;
   openCanvasSettings: (page?: "automations") => void;
+  // Settings › Agents, at the personal agent whose id is given.
+  openAgentSettings: (agentId?: string) => void;
   openCanvasHistory: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;
@@ -232,6 +235,8 @@ export function CanvasRuntimeHost(props: {
     },
   });
   const syncStatus = syncQuery.value ?? null;
+  const syncStatusRef = useRef(syncStatus);
+  syncStatusRef.current = syncStatus;
   const retrySyncStatus = syncQuery.retry;
   useEffect(() => {
     if (statusReady) void retrySyncStatus();
@@ -516,6 +521,27 @@ export function CanvasRuntimeHost(props: {
     onSwitchWorkspace: props.onSwitchWorkspace,
   });
 
+  // A file too large to edit live with others opens where it is now, in the
+  // open version. The newest status names its path, so a rename still lands
+  // on it and a refusal that has cleared opens nothing.
+  const openSharingDeclined = useCallback(
+    async (versionId: string, objectId: string, signal: AbortSignal): Promise<string | null> => {
+      const declinedNow = () =>
+        syncStatusRef.current?.sharingDeclined?.find(
+          (entry) => entry.versionId === versionId && entry.objectId === objectId,
+        );
+      const asked = declinedNow();
+      if (!asked) return null;
+      const refusal = await versionRefusal(workspaceId, asked);
+      const declined = declinedNow();
+      if (signal.aborted || !declined) return null;
+      if (refusal !== null) return refusal;
+      openHomeFile(declined.path);
+      return null;
+    },
+    [workspaceId, openHomeFile],
+  );
+
   const openNoticeTarget = useCallback(
     (target: NoticeTarget, signal: AbortSignal): RowOpen => {
       if (target.to === "file") {
@@ -620,6 +646,13 @@ export function CanvasRuntimeHost(props: {
         openConnectServer();
         return Promise.resolve(null);
       }
+      if (target.to === "agents-settings") {
+        deskRef.current?.openAgentSettings(target.agent);
+        return Promise.resolve(null);
+      }
+      if (target.to === "sharing-declined") {
+        return openSharingDeclined(target.versionId, target.objectId, signal);
+      }
       return Promise.resolve("dohc cannot open this from the canvas.");
     },
     [
@@ -630,6 +663,7 @@ export function CanvasRuntimeHost(props: {
       openConflicts,
       openSyncSheet,
       openConnectServer,
+      openSharingDeclined,
       setDialog,
       refreshFilesForHooks,
     ],
