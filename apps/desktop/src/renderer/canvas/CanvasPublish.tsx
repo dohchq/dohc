@@ -4,6 +4,7 @@ import type { WorkspaceSummary } from "../../ipc/bridgeContract";
 import { appLinkUrl } from "../appReviewCollectionContext";
 import { bridge } from "../bridge";
 import { CloudLogin } from "../CloudLogin";
+import { ipcErrorMessage } from "../ipcError";
 import { CopyButton } from "../ui/CopyButton";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -100,7 +101,7 @@ export function CanvasPublish({
   const [selected, select] = useState(appRoot);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string>();
+  const [failure, setFailure] = useState<{ action: "publish" | "end"; message: string }>();
   const [ended, setEnded] = useState(false);
   const current = useRef<AbortController | null>(null);
   const session = useWorkspaceSession();
@@ -131,7 +132,8 @@ export function CanvasPublish({
   const draft = review.value?.review;
   const details = draft ?? active;
   const hasChanges = Boolean(active?.phase === "live" && draft && draft.digest !== active.digest);
-  async function change(end: boolean) {
+  // `again` reviews the kept draft before publishing it, and stops for review if it changed.
+  async function change(end: boolean, again = false) {
     const action =
       end && active
         ? { action: "end" as const, deploymentId: active.deploymentId }
@@ -144,10 +146,26 @@ export function CanvasPublish({
     setBusy(true);
     setFailure(undefined);
     try {
+      if (again) {
+        const fresh = await bridge().publishIntake({
+          workspaceId,
+          action: "review",
+          appRoot: selected!,
+        });
+        if (token.signal.aborted) return;
+        if (fresh.review?.digest !== draft?.digest) return void review.retry();
+      }
       await bridge().publishIntake({ workspaceId, ...action });
       if (!token.signal.aborted && end) setEnded(true);
     } catch (error) {
-      if (!token.signal.aborted) setFailure(reason(error));
+      if (!token.signal.aborted)
+        setFailure({
+          action: end ? "end" : "publish",
+          message: ipcErrorMessage(
+            error,
+            end ? "Couldn’t end the link." : "Couldn’t publish the app.",
+          ),
+        });
     } finally {
       void receive();
       await retry();
@@ -300,7 +318,7 @@ export function CanvasPublish({
             )}
             {review.pending && <p role="status">Checking the draft…</p>}
             {review.error && <p role="alert">{reason(review.error)}</p>}
-            {failure && <p role="alert">{failure}</p>}
+            {failure && <p role="alert">{failure.message}</p>}
             {confirm && (
               <p>
                 Ending this link stops new visits and submissions, including from open forms. It
@@ -362,6 +380,19 @@ export function CanvasPublish({
                       >
                         Review again
                       </button>
+                      {failure?.action === "publish" &&
+                        !review.error &&
+                        active?.phase === "starting" &&
+                        draft && (
+                          <button
+                            className="cv-primary"
+                            disabled={busy || review.pending}
+                            onClick={() => void change(false, true)}
+                          >
+                            {busy ? "Publishing…" : "Try again"}
+                            <ArrowRight size={15} />
+                          </button>
+                        )}
                     </>
                   )}
                   {active?.phase !== "live" && !review.error && !failure && draft && (

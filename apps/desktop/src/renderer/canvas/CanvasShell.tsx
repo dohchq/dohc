@@ -1466,12 +1466,24 @@ function Desk({
             }
           }
           const { x, y, width, height } = focus.bounds;
+          const viewLeft = center.x - size.width / 2;
+          const viewRight = center.x + size.width / 2;
+          const viewTop = center.y - size.height / 2;
+          const viewBottom = center.y + size.height / 2;
           const clipped =
-            x < center.x - size.width / 2 ||
-            x + width > center.x + size.width / 2 ||
-            y < center.y - size.height / 2 ||
-            y + height > center.y + size.height / 2;
-          if (clipped && (existing || items.length === 1)) stage.current?.centerOn(focus.bounds);
+            x < viewLeft || x + width > viewRight || y < viewTop || y + height > viewBottom;
+          const added = placed.layout.cards.slice(now.cards.length);
+          const offscreenBatch =
+            added.length > 0 &&
+            added.every(
+              ({ bounds: b }) =>
+                b.x >= viewRight ||
+                b.x + b.width <= viewLeft ||
+                b.y >= viewBottom ||
+                b.y + b.height <= viewTop,
+            );
+          if ((clipped && (existing || items.length === 1)) || offscreenBatch)
+            stage.current?.centerOn(offscreenBatch ? added[0]!.bounds : focus.bounds);
         }
         return placed.layout;
       });
@@ -2677,7 +2689,14 @@ function Desk({
                   key={sheet === "add-agent" ? "add" : "agents"}
                   ctx={ctx}
                   name={workspaceName(workspace)}
-                  onCancelAdd={sheet === "add-agent" ? close : undefined}
+                  onBackToRoom={
+                    sheet === "add-agent"
+                      ? (added) => {
+                          close();
+                          if (added && id) setFocusRoom(id);
+                        }
+                      : undefined
+                  }
                   openAgent={agentFocus ?? undefined}
                 />
               )}

@@ -43,13 +43,14 @@ import { ToolReadiness, type ReadinessTone } from "./ToolReadiness";
 
 export type ToolTileState =
   | { status: "ready"; executable: string }
-  | { status: "sign-in" | "update" | "not-found" };
+  | { status: "sign-in" | "update" | "not-found" | "unchecked" };
 
 const TILE_STATE: Record<ToolTileState["status"], { text: string; tone: ReadinessTone }> = {
   ready: { text: "Ready", tone: "ready" },
   "sign-in": { text: "Sign in first", tone: "blocked" },
   update: { text: "Update first", tone: "blocked" },
   "not-found": { text: "Not found", tone: "unknown" },
+  unchecked: { text: "Could not check", tone: "unknown" },
 };
 
 export type RunsWith = ProfileTool | "t3-code" | "mcp" | "link";
@@ -200,6 +201,7 @@ export function AddAgentSheet(props: {
   // Each tool's readiness, or null while dohc looks or when it could not.
   toolState: (tool: ProfileTool) => ToolTileState | null;
   detectionFailed: boolean;
+  onDetectAgain: () => void;
   hue: AgentHue;
   mcpConfig: (agentId: string) => string | null;
   mcpUnavailable: string | null;
@@ -238,6 +240,9 @@ export function AddAgentSheet(props: {
   if (initial === null && start !== null) setInitial(start);
   const [picked, setPicked] = useState<RunsWith | null>(null);
   const choice = picked ?? start;
+  const recheckable =
+    !looking &&
+    (props.detectionFailed || tools.some((tool) => props.toolState(tool)?.status !== "ready"));
   const [setup, setSetup] = useState(false);
   const onSetup = setup && choice !== null && HAS_SETUP.has(choice);
   const formRef = useRef<HTMLFormElement>(null);
@@ -550,9 +555,23 @@ export function AddAgentSheet(props: {
         </div>
       )}
       <div className="flex flex-col gap-2">
-        <span id="agent-add-runs-with" className="text-[13px] font-medium text-ink">
-          Runs with
-        </span>
+        <div className="flex items-center justify-between gap-2">
+          <span id="agent-add-runs-with" className="text-[13px] font-medium text-ink">
+            Runs with
+          </span>
+          {recheckable && (
+            <SecondaryButton
+              type="button"
+              size="compact"
+              onClick={() => {
+                setInitial(null);
+                props.onDetectAgain();
+              }}
+            >
+              Check again
+            </SecondaryButton>
+          )}
+        </div>
         <div
           role="radiogroup"
           aria-labelledby="agent-add-runs-with"

@@ -559,12 +559,13 @@ function agentLinkChoice(
   };
 }
 
-// What Add agent says about a tool: Ready, Sign in first, Update first or
-// Not found. Null while dohc looks, or when it could not look.
+// What Add agent says about a tool: Ready, Sign in first, Update first, Not
+// found or Could not check. Null while dohc looks, or when it could not look.
 function toolTileState(tool: ProfileTool, tools: AgentToolsResult | null): ToolTileState | null {
   if (!tools) return null;
   const found = tools.tools.find((entry) => entry.tool === tool);
   if (!found?.executable || found.probe === "not-found") return { status: "not-found" };
+  if (found.probe === "failed") return { status: "unchecked" };
   if (found.probe !== "detected" || !supportsAgentProfile(tool, found.version))
     return { status: "update" };
   return found.auth === "signed-out"
@@ -598,7 +599,7 @@ function BrokenAgentRow(props: { problem: AgentProblem; onOpenSettingsFile: () =
   );
 }
 
-type AddRequest = { add: true; onCancelFromRoom?: () => void };
+type AddRequest = { add: true; onBackToRoom?: (added: boolean) => void };
 export type AgentsOpen = { agentId: string } | AddRequest;
 // Settings mounts the list again each time it comes back to Agents, with the
 // same request, so each request is acted on once.
@@ -1036,7 +1037,10 @@ export function AgentList(props: {
         setAddError(saveError);
         return null;
       }
-      if (!options?.keepOpen) setSheet(null);
+      if (!options?.keepOpen) {
+        setSheet(null);
+        sheet?.onBackToRoom?.(true);
+      }
       focusAfter.current = { row: id };
       if (agent.launch && agent.enabled && !paused && checkNote === null)
         void check({ id, ...agent });
@@ -1456,13 +1460,14 @@ export function AgentList(props: {
           agents={settings.agents}
           toolState={(tool) => toolTileState(tool, tools)}
           detectionFailed={detection === "failed"}
+          onDetectAgain={() => void detectTools()}
           hue={newHue}
           mcpConfig={mcpConfig}
           mcpUnavailable={mcpUnavailable}
           mcpAgentId={idFor(false, "agent")}
           agentLink={agentLinkChoice(personal.state, linkWorkspaceId, props.workspaceName)}
           takenElsewhere={takenByPersonal}
-          fromRoom={!!sheet.onCancelFromRoom}
+          fromRoom={!!sheet.onBackToRoom}
           adding={adding}
           addError={addError}
           onClearAddError={setAddError}
@@ -1470,12 +1475,13 @@ export function AgentList(props: {
           onDone={() => {
             setAddError(null);
             setSheet(null);
+            sheet.onBackToRoom?.(true);
           }}
           onCancel={() => {
             focusAfter.current = null;
             setAddError(null);
             setSheet(null);
-            sheet.onCancelFromRoom?.();
+            sheet.onBackToRoom?.(false);
           }}
         />
       ) : null}

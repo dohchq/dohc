@@ -563,3 +563,47 @@ it("removes a signed-in personal agent in one step with confirmation and Undo", 
     expect.any(Function),
   );
 });
+
+const failedCodex: AgentToolsResult = {
+  workingDirectory: "C:\\Work",
+  tools: [
+    {
+      tool: "codex",
+      executable: "C:\\Tools\\codex.exe",
+      version: null,
+      auth: "unknown",
+      probe: "failed",
+    },
+  ],
+};
+
+it("goes back to the Room after adding an agent from the Room", async () => {
+  const onBackToRoom = vi.fn();
+  renderList({ openAgent: { add: true, onBackToRoom } });
+  await within(runsWith("codex")).findByText("Ready");
+  await userEvent.click(runsWith("codex"));
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(onBackToRoom).toHaveBeenCalledWith(true));
+  expect(screen.queryByTestId("agent-add-sheet")).toBeNull();
+});
+
+it("says a tool dohc could not check is unchecked, not out of date", async () => {
+  bridgeMock.detectAgentTools.mockResolvedValue(failedCodex);
+  renderList();
+  await openAdd();
+  await within(runsWith("codex")).findByText("Could not check");
+  expect(within(runsWith("codex")).queryByText("Update first")).toBeNull();
+});
+
+it("checks the tools again and picks one that is now ready", async () => {
+  bridgeMock.detectAgentTools.mockResolvedValueOnce(failedCodex);
+  renderList();
+  const form = await openAdd();
+  await within(runsWith("codex")).findByText("Could not check");
+  expect(runsWith("codex").getAttribute("aria-checked")).toBe("false");
+  await userEvent.click(form.getByRole("button", { name: "Check again" }));
+  await within(runsWith("codex")).findByText("Ready");
+  expect(bridgeMock.detectAgentTools).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(runsWith("codex").getAttribute("aria-checked")).toBe("true"));
+});

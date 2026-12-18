@@ -442,3 +442,100 @@ it("refreshes pre-sync links on Back and hides Review again on syncedHome failur
     expect(screen.queryByRole("button", { name: new RegExp(form.appRoot) })).toBeNull(),
   );
 });
+
+const rawFetchFailed =
+  "Error invoking remote method 'desktop:publish-intake': TypeError: fetch failed";
+
+it("words a raw IPC failure on first publish and retries the saved starting draft", async () => {
+  const digest = scoped.digest;
+  let fails = true;
+  let saved = false;
+  const { publishIntake } = setup(async (input) => {
+    if (input.action === "publish" && fails) {
+      saved = true;
+      throw new Error(rawFetchFailed);
+    }
+    return {
+      account,
+      items: saved ? [{ ...scoped, phase: "starting" }] : [],
+      ...(input.action === "review" ? { review: { ...form, digest } } : {}),
+    };
+  }, form.appRoot);
+  fireEvent.click(await screen.findByRole("button", { name: "Publish app" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("Couldn’t publish the app.");
+  expect(alert.textContent).not.toMatch(/invoking remote method|TypeError/);
+  expect(screen.getByRole("button", { name: "Review again" })).toBeTruthy();
+  fails = false;
+  publishIntake.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(publishIntake.mock.calls.slice(0, 2).map(([input]) => input)).toEqual([
+    { action: "review", workspaceId: "home", appRoot: form.appRoot },
+    { action: "publish", workspaceId: "home", digest },
+  ]);
+});
+
+it("offers only Review again when first publish fails before saving a starting link", async () => {
+  setup(async (input) => {
+    if (input.action === "publish") throw new Error("Review this app again before publishing.");
+    return {
+      account,
+      items: [],
+      ...(input.action === "review" ? { review: { ...form, digest: "a".repeat(64) } } : {}),
+    };
+  }, form.appRoot);
+  fireEvent.click(await screen.findByRole("button", { name: "Publish app" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Review this app again before publishing.",
+  );
+  expect(screen.getByRole("button", { name: "Review again" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+it("stops Try again for review when the draft changed after a failed publish", async () => {
+  let digest = scoped.digest;
+  let saved = false;
+  const { publishIntake } = setup(async (input) => {
+    if (input.action === "publish") {
+      saved = true;
+      throw new Error("Network interrupted.");
+    }
+    return {
+      account,
+      items: saved ? [{ ...scoped, phase: "starting" }] : [],
+      ...(input.action === "review" ? { review: { ...form, digest } } : {}),
+    };
+  }, form.appRoot);
+  fireEvent.click(await screen.findByRole("button", { name: "Publish app" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Network interrupted.");
+  digest = "b".repeat(64);
+  publishIntake.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("button", { name: "Publish app" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(publishIntake.mock.calls.map(([input]) => input.action)).not.toContain("publish");
+  fireEvent.click(screen.getByRole("button", { name: "Publish app" }));
+  expect(publishIntake).toHaveBeenLastCalledWith({
+    action: "publish",
+    workspaceId: "home",
+    digest,
+  });
+});
+
+it("offers no publish Try again after End link fails and keeps raw IPC words out", async () => {
+  setup(async (input) => {
+    if (input.action === "end") throw new Error(rawFetchFailed);
+    return {
+      account,
+      items: [{ ...scoped, phase: "starting" }],
+      ...(input.action === "review" ? { review: { ...form, digest: scoped.digest } } : {}),
+    };
+  }, form.appRoot);
+  fireEvent.click(await screen.findByRole("button", { name: "End link" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm end" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Couldn’t end the link.");
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Publish app" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Review again" })).toBeTruthy();
+});
