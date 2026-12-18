@@ -1,6 +1,6 @@
 use super::*;
 use dohc_engine_collab::markdown_write_obligations::{self as obligations, Kind, Obligation};
-use dohc_engine_collab::{CollabError, LeaseRegistry};
+use dohc_engine_collab::{CollabError, DocKey, LeaseRegistry};
 use dohc_engine_domain::{DomainError, VersionedTextStore};
 use dohc_engine_storage::{NoFaults, TxnOutcome, hex_sha256};
 use rusqlite::{OptionalExtension, params};
@@ -22,6 +22,48 @@ impl MarkdownRecoverySignal {
 pub struct MarkdownRecoveryCandidate {
     pub obligation: Obligation,
     pub fingerprint: String,
+    pub resolved: bool,
+}
+
+// A failed root check can leave only the journaled edits. A failed file replace
+// can instead leave an advanced settlement marker with its write still pending.
+// Never publish a different version, a relay owner's draft or a fenced restore.
+const UNWRITTEN_NOTES: &str = "
+    SELECT d.version_id,d.object_id,d.path,COALESCE(d.lineage_claim_id,''),
+           d.last_local_update_seq,d.head_update_seq,
+           COALESCE(d.last_settled_sha,CASE WHEN d.settle_seq=0 THEN d.seed_source_sha256 END)
+    FROM ydoc_docs d JOIN active_versions USING(workspace_id,version_id)
+    WHERE d.workspace_id=?1 AND d.path IS NOT NULL AND d.content_kind IN ('plaintext','richdoc')
+      AND d.last_local_update_seq>0
+      AND (d.last_local_update_seq>COALESCE(d.settled_update_seq,0)
+        OR (d.last_local_update_seq>d.settle_prior_update_seq AND EXISTS (
+            SELECT 1 FROM moments m JOIN materialization_jobs j ON j.job_id='ydoc-mat_'||m.moment_id
+            WHERE m.workspace_id=d.workspace_id AND m.version_id=d.version_id
+            AND m.object_id=d.object_id AND m.moment_order=d.settle_seq AND j.status='pending')))
+      AND NOT EXISTS (SELECT 1 FROM live_restore_fences f WHERE f.workspace_id=d.workspace_id
+          AND f.main_version_id=d.version_id AND f.object_id=d.object_id)";
+
+fn still_unwritten(store: &EngineStore, owed: &Obligation) -> Result<bool, RuntimeError> {
+    store.read_with(|conn| {
+        if dohc_engine_collab::owner_outbox::owner_holds_live_in(conn, &owed.key)? {
+            return Ok(false);
+        }
+        Ok(conn
+            .prepare_cached(&format!(
+                "{UNWRITTEN_NOTES} AND d.version_id=?2 AND d.object_id=?3
+            AND d.path=?4 AND COALESCE(d.lineage_claim_id,'')=?5"
+            ))
+            .and_then(|mut query| {
+                query.exists(params![
+                    owed.key.workspace_id,
+                    owed.key.version_id,
+                    owed.key.object_id,
+                    owed.path,
+                    owed.lineage_claim_id
+                ])
+            })
+            .map_err(StorageError::corrupt_public)?)
+    })
 }
 
 /// A held save, as a person reviews it: the file on disk beside the bytes
@@ -56,6 +98,96 @@ pub enum HeldChangeUnavailable {
 }
 
 impl ActorHandle {
+    pub async fn queue_unsettled_notes(
+        &self,
+        workspace: String,
+        now_ms: i64,
+    ) -> Result<(), RuntimeError> {
+        self.run(move |store, _| {
+            let notes = store.read_with(|conn| {
+                let mut query = conn.prepare(&format!("{UNWRITTEN_NOTES}
+                    AND NOT EXISTS (SELECT 1 FROM markdown_write_obligations o
+                        WHERE o.workspace_id=d.workspace_id AND o.version_id=d.version_id
+                        AND o.object_id=d.object_id AND o.lineage_claim_id=COALESCE(d.lineage_claim_id,'')
+                        AND o.completed=0)")).map_err(StorageError::corrupt_public)?;
+                query.query_map([&workspace], |row| {
+                    let key = DocKey { workspace_id: workspace.clone(), version_id: row.get(0)?, object_id: row.get(1)? };
+                    let local: i64 = row.get(4)?;
+                    let head: i64 = row.get(5)?;
+                    let base: Option<String> = row.get(6)?;
+                    // A new note may still have just an empty file. Never give
+                    // background recovery permission to recreate a missing one.
+                    let expected = Some(base.unwrap_or_else(|| hex_sha256(b"")));
+                    Ok(Obligation {
+                        order: 0, key, path: row.get(2)?, lineage_claim_id: row.get(3)?,
+                        kind: Kind::Session, operation_id: format!("reopen-save:{local}:{head}"),
+                        retry_inputs: obligations::SettleRetry {
+                            expected_head_sha256: expected.clone(), restore_generation: None,
+                            use_reader: true, head_update_seq: Some(head),
+                        }.to_value(),
+                        held_checkpoint_sha256: None, held_head_sha256: expected,
+                        source_sha256: None, settled_head_sha256: None,
+                    })
+                }).and_then(|rows| rows.collect::<Result<Vec<_>, _>>()).map_err(StorageError::corrupt_public)
+            })?;
+            let failed = store.read_with(|conn| obligations::pending_in(conn, &workspace))?
+                .into_iter().filter(|row| row.is_reopen_save() && row.retry_inputs.get("failedSave").is_some())
+                .collect::<Vec<_>>();
+            if notes.is_empty() && failed.is_empty() { return Ok(()); }
+            super::store_root::check_root()?;
+            match store.write_with(&NoFaults, |tx| {
+                // Give this open a chance to finish before announcing an old failure.
+                for mut note in failed {
+                    if let Some(inputs) = note.retry_inputs.as_object_mut() {
+                        inputs.remove("failedSave");
+                    }
+                    obligations::record_in(tx, &note, now_ms)?;
+                }
+                for note in &notes {
+                    if !dohc_engine_collab::owner_outbox::owner_holds_live_in(tx, &note.key)? {
+                        obligations::record_in(tx, note, now_ms)?;
+                    }
+                }
+                Ok::<_, CollabError>(())
+            })? {
+                TxnOutcome::Committed(()) => Ok(()),
+                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
+            }
+        }).await
+    }
+
+    /// Keep the notice tied to this edit. A materialization error can come
+    /// after the settle transaction has already completed the original row.
+    pub async fn report_unwritten_note(
+        &self,
+        mut owed: Obligation,
+        now_ms: i64,
+    ) -> Result<(), RuntimeError> {
+        self.run(move |store, _| {
+            if !still_unwritten(store, &owed)? {
+                return Ok(());
+            }
+            super::store_root::check_root()?;
+            match store.write_with(&NoFaults, |tx| {
+                if let Some(current) = obligations::pending_in(tx, &owed.key.workspace_id)?
+                    .into_iter()
+                    .find(|row| row.order == owed.order)
+                {
+                    if current.notice_checkpoint().is_some() {
+                        return Ok(());
+                    }
+                    owed = current;
+                }
+                owed.retry_inputs["failedSave"] = hex_sha256(owed.operation_id.as_bytes()).into();
+                obligations::record_in(tx, &owed, now_ms)
+            })? {
+                TxnOutcome::Committed(()) => Ok(()),
+                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
+            }
+        })
+        .await
+    }
+
     pub fn markdown_recovery_wake(&self) -> Arc<tokio::sync::Notify> {
         self.markdown_recovery.wake.clone()
     }
@@ -243,7 +375,10 @@ impl ActorHandle {
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?,
                         row.get::<_, Option<String>>(2)?)))
                     .optional().map_err(dohc_engine_storage::StorageError::corrupt_public))?;
-                let restore = store.read_with(|conn| dohc_engine_collab::live_update_application::restore_generation(conn, key))?;
+                let resolved = obligation.is_reopen_save() && !still_unwritten(store, &obligation)?;
+                let restore = if resolved { None } else {
+                    store.read_with(|conn| dohc_engine_collab::live_update_application::restore_generation(conn, key))?
+                };
                 let resolver = cache.reader_resolver.as_ref().map(|resolver| Arc::as_ptr(resolver) as usize);
                 let materialized = if obligation.kind == Kind::WitnessRefresh {
                     obligation.settled_head_sha256.as_deref().map(|sha|
@@ -255,9 +390,9 @@ impl ActorHandle {
                     "marker": marker.map(|marker| (marker.lineage_claim_id, marker.path, marker.head_update_seq)),
                     "restore": restore, "resolver": resolver, "inputs": obligation.retry_inputs,
                     "refreshHead": obligation.settled_head_sha256,
-                    "materialized": materialized,
+                    "materialized": materialized, "resolved": resolved,
                 }).to_string().as_bytes());
-                candidates.push(MarkdownRecoveryCandidate { obligation, fingerprint });
+                candidates.push(MarkdownRecoveryCandidate { obligation, fingerprint, resolved });
             }
             Ok(candidates)
         }).await
@@ -301,6 +436,9 @@ impl ActorHandle {
                 }
             }
             let marker = marker.ok_or(CollabError::NoMarker)?;
+            if owed.is_reopen_save() && !still_unwritten(store, &owed)? {
+                return Ok(false);
+            }
             if marker.path.as_deref() != Some(owed.path.as_str()) {
                 return Err(DomainError::ConflictStaleTarget.into());
             }
@@ -368,7 +506,14 @@ impl ActorHandle {
                     path: &owed.path,
                     content_kind: marker.content_kind,
                     lineage_claim_id: marker.lineage_claim_id.as_deref(),
-                    expected_head_sha: head,
+                    expected_head_sha: head.or_else(|| {
+                        owed.is_reopen_save().then(|| {
+                            retry
+                                .expected_head_sha256
+                                .clone()
+                                .unwrap_or_else(|| hex_sha256(b""))
+                        })
+                    }),
                     restore_generation: retry.restore_generation,
                     drain_deferred: false,
                     use_reader: retry.use_reader,
@@ -384,7 +529,7 @@ impl ActorHandle {
                         | Kind::SyncProjection => unreachable!("returned above"),
                     },
                 };
-                super::ydoc::ydoc_settle_on_store(
+                let settled = super::ydoc::ydoc_settle_on_store(
                     store,
                     cache,
                     &root,
@@ -396,6 +541,11 @@ impl ActorHandle {
                     Some(root_guard.as_ref()),
                 )?
                 .into_settlement_for_internal_caller()?;
+                if owed.is_reopen_save() && !settled.materialized {
+                    return Err(RuntimeError::CaptureFileHeld {
+                        path: owed.path.clone(),
+                    });
+                }
                 match store
                     .write_with(&NoFaults, |tx| obligations::complete_in(tx, &owed, now_ms))?
                 {

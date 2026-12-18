@@ -230,9 +230,10 @@ fn rows(conn: &Connection, workspace_id: &str) -> Result<Vec<RefusalNotice>, Syn
     for owed in dohc_engine_collab::markdown_write_obligations::pending_in(conn, workspace_id)
         .map_err(crate::ydoc_apply::map_collab_hard_error)?
     {
-        let Some(checkpoint) = owed.held_checkpoint_sha256 else {
+        let Some(checkpoint) = owed.notice_checkpoint().map(str::to_owned) else {
             continue;
         };
+        let held = owed.held_checkpoint_sha256.is_some();
         let dismissed: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM markdown_write_obligation_notice_dismissals \
@@ -246,7 +247,7 @@ fn rows(conn: &Connection, workspace_id: &str) -> Result<Vec<RefusalNotice>, Syn
         }
         let identity = serde_json::json!([
             workspace_id,
-            "lineage",
+            if held { "lineage" } else { "reopen-save" },
             owed.key.version_id,
             owed.key.object_id,
             owed.lineage_claim_id
@@ -263,7 +264,12 @@ fn rows(conn: &Connection, workspace_id: &str) -> Result<Vec<RefusalNotice>, Syn
             }],
             origin_id: None,
             origin_seq: None,
-            reason: "markdown-write-held".into(),
+            reason: if held {
+                "markdown-write-held"
+            } else {
+                "markdown-save-pending"
+            }
+            .into(),
             document: Some(RefusalDocument {
                 version_id: Some(owed.key.version_id),
                 object_id: owed.key.object_id,

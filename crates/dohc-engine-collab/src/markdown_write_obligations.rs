@@ -46,6 +46,17 @@ pub struct Obligation {
 }
 
 impl Obligation {
+    /// A save requested by workspace open has no editor and no conversion consent.
+    pub fn is_reopen_save(&self) -> bool {
+        self.kind == Kind::Session && self.operation_id.starts_with("reopen-save:")
+    }
+
+    pub fn notice_checkpoint(&self) -> Option<&str> {
+        self.held_checkpoint_sha256
+            .as_deref()
+            .or_else(|| self.retry_inputs.get("failedSave")?.as_str())
+    }
+
     /// The inputs an ordinary settle runs again with. Every field defaults and unknown fields are ignored, so rows
     /// written without `headUpdateSeq` read back, and an audited row's `headUpdateSeq` reads the same way.
     pub fn settle_retry(&self) -> Result<SettleRetry, CollabError> {

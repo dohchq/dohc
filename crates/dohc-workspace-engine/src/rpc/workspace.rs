@@ -1335,6 +1335,14 @@ impl EngineService {
             if let Some(capture) = &capture {
                 capture.wait_for_open_ready().await;
             }
+            // Capture first preserves edits made by other tools while dohc was closed.
+            // Inventory before publishing the handle, so new typing cannot enter this pass.
+            if !params.project_collections {
+                actor
+                    .queue_unsettled_notes(params.workspace_id.clone(), now_ms)
+                    .await
+                    .map_err(map_runtime)?;
+            }
             capture
         };
         let automation_recovery =

@@ -28,6 +28,7 @@ import {
   SETTLEMENT_BINDING_CHANGED,
   SHARE_CHAT_REFUSED,
 } from "../../notices/settlementRefusal";
+import { opensNote } from "../../notices/refusalNoticeKind";
 import { TextNotSavedError, type ErrorDetailField } from "./copyDetails";
 import { reportsNoticeText } from "./useReportsNotice";
 import type { DirectWriteNotice, DirectWriteNoticeKind } from "./useShareDirectWrites";
@@ -795,7 +796,8 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
         ...current.filter((error) => error.kind !== "sync-refusal"),
         ...notices.map((notice) => {
           const prior = current.find((error) => error.id === notice.noticeId);
-          const markdownHeld = notice.kind === "markdown-write-held";
+          // A held save, or edits dohc kept but could not save: opening the note continues it.
+          const markdownHeld = opensNote(notice);
           const reason = notice.detail?.split("\n")[0];
           const bindingChanged = reason === SETTLEMENT_BINDING_CHANGED;
           // Sync has moved past these refusals, so there is nothing to try again.

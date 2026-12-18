@@ -57,6 +57,7 @@ import { PathLine } from "../ui/PathLine";
 import { AgentGlyph } from "../ui/KindGlyph";
 import type { AutomationHoldNotice, AutomationStopNotice } from "../shell/useAutomationHolds";
 import { AUTOMATION_NOTICE_KINDS, type NoticeTarget } from "../../notices/noticeTarget";
+import { opensNote } from "../../notices/refusalNoticeKind";
 import { cornerTime } from "../relativeTime";
 import {
   neutralPresentation,
@@ -217,14 +218,14 @@ const retriesRun = (notice: NoticeRow): boolean =>
 // toast stays until closed, and Copy sits beside its text. A run's reply
 // names its message, and its body is the reply's opening words.
 const isFailure = (notice: NoticeRow): boolean =>
-  notice.kind === "markdown-write-held" ||
+  opensNote(notice) ||
   notice.kind === "automation-failed" ||
   notice.kind === "share-move-failed" ||
   (notice.kind === "agent-run" && notice.body !== "" && notice.target?.message === undefined);
 
-// A held change to a lossy note, from another workspace. dohc held it on
-// purpose, so it shows as a warning, not a failure.
-const isHeld = (notice: NoticeRow): boolean => notice.kind === "markdown-write-held";
+// A held change to a lossy note, or edits dohc kept but could not save, from
+// another workspace. Nothing is lost, so it shows as a warning, not a failure.
+const isHeld = opensNote;
 // A wake from the server waits for one of this person's computers to run it;
 // dismissing it would cancel it.
 const sentDismissable = (notice: NoticeRow): boolean => notice.kind !== "automation-wake";

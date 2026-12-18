@@ -44,7 +44,7 @@ import {
   type NoticeRef,
 } from "../ipc/bridgeContract";
 import { relayRequest } from "../workspaces/relayRequest";
-import { isRefusalNoticeKind } from "./refusalNoticeKind";
+import { isRefusalNoticeKind, MARKDOWN_SAVE_PENDING } from "./refusalNoticeKind";
 
 // The local file holds only this computer's notices, so it keeps fewer rows.
 const LOCAL_NOTICE_ROW_LIMIT = 500;
@@ -251,8 +251,7 @@ function unattributedTitle(path: string | null | undefined): string {
   return isNoticeLine(title, NOTICE_TITLE_MAX_CHARS) ? title : lead;
 }
 
-function heldTitle(path: string | null | undefined): string {
-  const lead = "Held a change to ";
+function noteTitle(lead: string, path: string | null | undefined): string {
   const name = path?.slice(path.lastIndexOf("/") + 1) ?? "";
   const title = `${lead}${cutText(name, NOTICE_TITLE_MAX_CHARS - lead.length)}`;
   return name && isNoticeLine(title, NOTICE_TITLE_MAX_CHARS) ? title : `${lead}a note`;
@@ -934,6 +933,8 @@ export function createNoticeStore(deps: {
           const tooLarge = /too large|exceeds|projection.*limit/iu.test(refusal.reason);
           const bindingChanged = refusal.reason === SETTLEMENT_BINDING_CHANGED;
           const markdownHeld = refusal.reason === "markdown-write-held";
+          // Reopening the workspace could not write the note's kept edits to its file.
+          const savePending = refusal.reason === MARKDOWN_SAVE_PENDING;
           // Says only what holds for every refused save: its author names did not sync.
           const attributionRefused = refusal.reason === SETTLEMENT_ATTRIBUTION_REFUSED;
           // A joined workspace's chat message, comment or reaction. It names no file.
@@ -947,17 +948,19 @@ export function createNoticeStore(deps: {
               ? `${document?.path ? name : "This note"} uses a newer format than this version of dohc reads. dohc kept the change it received. Update dohc.`
               : markdownHeld
                 ? "Saving it would also change parts dohc cannot show."
-                : attributionRefused
-                  ? "dohc could not confirm who made one or more saves to this file, so it did not sync their author names. Other History entries keep theirs."
-                  : bindingChanged
-                    ? `The name, location, or sharing of ${name} changed before this save arrived.${target.path ? " Open the file to continue." : ""}`
-                    : `dohc could not update ${name}.${tooLarge ? " The change is too large." : ""} ${
-                        document?.conflictId
-                          ? "Open its conflict and choose a copy."
-                          : tooLarge
-                            ? "Make the file smaller, then try sync again."
-                            : "Review the file, then try sync again."
-                      }`;
+                : savePending
+                  ? "The file still needs saving. dohc kept your edits. Open the note to save them."
+                  : attributionRefused
+                    ? "dohc could not confirm who made one or more saves to this file, so it did not sync their author names. Other History entries keep theirs."
+                    : bindingChanged
+                      ? `The name, location, or sharing of ${name} changed before this save arrived.${target.path ? " Open the file to continue." : ""}`
+                      : `dohc could not update ${name}.${tooLarge ? " The change is too large." : ""} ${
+                          document?.conflictId
+                            ? "Open its conflict and choose a copy."
+                            : tooLarge
+                              ? "Make the file smaller, then try sync again."
+                              : "Review the file, then try sync again."
+                        }`;
           rows.push(
             LocalRow.parse({
               noticeId: refusal.noticeId,
@@ -972,10 +975,12 @@ export function createNoticeStore(deps: {
                   : attributionRefused
                     ? unattributedTitle(document?.path)
                     : markdownHeld
-                      ? heldTitle(document?.path)
-                      : bindingChanged
-                        ? "dohc skipped an earlier save"
-                        : "A change needs your review",
+                      ? noteTitle("Held a change to ", document?.path)
+                      : savePending
+                        ? noteTitle("Edits not saved to ", document?.path)
+                        : bindingChanged
+                          ? "dohc skipped an earlier save"
+                          : "A change needs your review",
               body,
               detail: [
                 refusal.reason,

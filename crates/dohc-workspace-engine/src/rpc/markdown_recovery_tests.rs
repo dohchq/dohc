@@ -989,3 +989,222 @@ pub(crate) fn witness_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_re
         manifest: manifest_path,
     }
 }
+
+struct Restart {
+    service: EngineService,
+    handle: WorkspaceHandle,
+}
+
+impl Restart {
+    async fn open(scratch: &ScratchDir, capture: bool) -> Self {
+        let service = EngineService::new();
+        let mut params = json!({"rootDir":scratch.path(),"workspaceId":"w"});
+        if !capture {
+            params["captureMode"] = json!("none");
+        }
+        let result = service
+            .workspace_open(&RequestContext::unbounded(), params)
+            .await
+            .unwrap();
+        let handle = serde_json::from_value(result["workspace"].clone()).unwrap();
+        Self { service, handle }
+    }
+
+    async fn close(self) {
+        self.service
+            .workspace_close(Some(self.handle))
+            .await
+            .unwrap();
+    }
+
+    async fn notices(&self) -> Vec<Value> {
+        self.service
+            .sync_refusal_notices(
+                &RequestContext::unbounded(),
+                Some(self.handle.clone()),
+                json!({"workspaceId":"w"}),
+            )
+            .await
+            .unwrap()["notices"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    async fn wait_for_recovery(&self) -> Option<Value> {
+        let open = self.service.open(Some(&self.handle)).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let pending = open
+                    .actor
+                    .markdown_recovery_candidates("w".into())
+                    .await
+                    .unwrap();
+                if pending.is_empty()
+                    || pending
+                        .iter()
+                        .any(|row| row.obligation.notice_checkpoint().is_some())
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("background save did not finish");
+        assert!(self.service.sessions.lock_for_test().is_empty());
+        let mut notices = self.notices().await;
+        assert!(notices.len() <= 1, "{notices:?}");
+        notices.pop()
+    }
+}
+
+// The desktop evicts a session when quitting cannot settle it. Use the same
+// RPCs, leaving durable local updates but no live session or pending file job.
+async fn interrupted_note(base: &str, edit: bool) -> ScratchDir {
+    let scratch = ScratchDir::new().unwrap();
+    let file = scratch.path().join("note.md");
+    std::fs::write(&file, base).unwrap();
+    let first = Restart::open(&scratch, false).await;
+    let open = first.service.open(Some(&first.handle)).unwrap();
+    if !base.is_empty() {
+        open.actor
+            .capture_ingest(
+                dohc_engine_runtime::CaptureIngest {
+                    workspace_id: "w".into(),
+                    version_id: "main".into(),
+                    path: "note.md".into(),
+                    text: base.into(),
+                    metadata_origin: "capture".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 1,
+                    request_id: None,
+                    claim_foreign_head: true,
+                },
+                LeaseRegistry::new(),
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+    let ctx = RequestContext::unbounded();
+    let handle = Some(first.handle.clone());
+    let (session, egress) = first
+        .service
+        .ydoc_open(
+            &ctx,
+            handle.clone(),
+            json!({"versionId":"main","path":"note.md","contentKind":"plaintext"}),
+            1,
+        )
+        .await
+        .unwrap();
+    drop(egress);
+    let doc = Ydoc::wire();
+    for (seed, text) in [(true, base), (false, "typed ")] {
+        if (seed && base.is_empty()) || (!seed && !edit) {
+            continue;
+        }
+        first
+            .service
+            .ydoc_record_update(
+                &ctx,
+                handle.clone(),
+                None,
+                json!({
+                    "sessionId":session["sessionId"], "seed":seed,
+                    "expectedLineageClaimId":session["lineageClaimId"],
+                    "updateBase64":STANDARD.encode(doc.plaintext_insert(0,text))
+                }),
+            )
+            .await
+            .unwrap();
+    }
+    first
+        .service
+        .ydoc_evict(&ctx, handle, json!({"sessionId":session["sessionId"]}))
+        .await
+        .unwrap();
+    assert!(
+        open.actor
+            .markdown_recovery_candidates("w".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    drop(open);
+    first.close().await;
+    assert_eq!(std::fs::read_to_string(file).unwrap(), base);
+    scratch
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_writes_closed_edits_once_on_workspace_open() {
+    for (base, edit, capture) in [
+        ("before", true, true),
+        ("", true, false),
+        ("seed only", false, false),
+    ] {
+        let scratch = interrupted_note(base, edit).await;
+        let path = scratch.path().join("note.md");
+        let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let mut prior = (!edit).then(modified);
+        for _ in 0..2 {
+            let reopened = Restart::open(&scratch, capture).await;
+            assert_eq!(reopened.wait_for_recovery().await, None);
+            reopened.close().await;
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                if edit {
+                    format!("typed {base}")
+                } else {
+                    base.to_owned()
+                }
+            );
+            if let Some(time) = prior {
+                assert_eq!(modified(), time);
+            }
+            prior = Some(modified());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_protects_deleted_and_externally_changed_files() {
+    for (base, outside) in [("before", Some("outside")), ("before", None), ("", None)] {
+        let scratch = interrupted_note(base, true).await;
+        let path = scratch.path().join("note.md");
+        if let Some(text) = outside {
+            std::fs::write(&path, text).unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+        // Disable capture to isolate a conflict that hasn't yet been folded
+        // into a recovered copy. A pending save must remain discoverable.
+        let mut prior = None;
+        for _ in 0..2 {
+            let reopened = Restart::open(&scratch, false).await;
+            let notice = reopened.wait_for_recovery().await.unwrap();
+            assert_eq!(notice["reason"], "markdown-save-pending");
+            assert_eq!(notice["document"]["path"], "note.md");
+            assert!(notice["originId"].is_null());
+            if let Some(previous) = prior {
+                assert_eq!(notice, previous);
+            }
+            prior = Some(notice);
+            reopened.close().await;
+            assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), outside);
+        }
+        std::fs::write(&path, base).unwrap();
+        let reopened = Restart::open(&scratch, false).await;
+        assert_eq!(reopened.wait_for_recovery().await, None);
+        reopened.close().await;
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            format!("typed {base}")
+        );
+    }
+}

@@ -4250,6 +4250,9 @@ fn ydoc_settle_attempt_on_store(
                 Preimage::Present(disk_sha.clone())
             }
             (_, Some(snapshot)) => Preimage::Present(snapshot.blob_sha256.clone()),
+            // An unreadable New File still has to exist when a pending
+            // replace replays. Never turn an expected empty file into a create.
+            (None, None) if expected_disk_sha.is_some() => Preimage::Present(empty_sha.clone()),
             (disk, None) => disk.clone().unwrap_or(Preimage::Absent),
         };
         let previous_moment = current
