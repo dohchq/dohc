@@ -137,6 +137,8 @@ export const DECLARED_WRITE_TOOLS = byName(
   (write) => write.mcp.tool,
 );
 
+// Declared tools take their capability from the declaration. A new read or write is
+// declared in packages/workspace-contracts/src/*Declarations.ts, not listed below.
 export const MCP_TOOL_CAPABILITIES = distinct(
   distinct(
     mapNamed(DECLARED_TOOLS, (operation) => [operation.capabilityId] as const),
