@@ -469,12 +469,15 @@ function assertWorkspaceDestination(path: string): void {
   if (error) throw new Error(error);
 }
 
-export async function createFile(
+/**
+ * Checks a new file's path and size as createFile does and makes its folders.
+ * Answers the path as spelled and normalized, and the real target it names.
+ */
+export async function prepareNewFile(
   rootPath: string,
   relativePath: string,
   initialText: string | Uint8Array,
-  options: { exclusive?: boolean } = {},
-): Promise<string> {
+): Promise<{ normalized: string; target: string }> {
   const validated = validateUserMaterializePath(relativePath, { platform: process.platform });
   if (validated.ok || validated.reason === "unsupported-name")
     assertWorkspaceDestination(relativePath);
@@ -485,6 +488,16 @@ export async function createFile(
   const tooLarge = newFileTextLimitReason(validated.normalized, observedBytes);
   if (tooLarge) throw new Error(tooLarge);
   const target = await newFileTarget(rootPath, relativePath, validated.normalized);
+  return { normalized: validated.normalized, target };
+}
+
+export async function createFile(
+  rootPath: string,
+  relativePath: string,
+  initialText: string | Uint8Array,
+  options: { exclusive?: boolean } = {},
+): Promise<string> {
+  const { normalized, target } = await prepareNewFile(rootPath, relativePath, initialText);
   const handle = await open(target, "wx").catch((error: unknown) => {
     if (options.exclusive || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     return null;
@@ -497,10 +510,10 @@ export async function createFile(
         await handle.close();
       }
     } catch (error) {
-      throw new CreatedFileWriteError(validated.normalized, error);
+      throw new CreatedFileWriteError(normalized, error);
     }
   }
-  return validated.normalized;
+  return normalized;
 }
 
 /**

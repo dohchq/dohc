@@ -1,8 +1,13 @@
 import type { RecordShareMove } from "./workspaceShareMoves";
 import { duplicateWorkspaceFile } from "./workspaceDuplicate";
 import { DuplicateWorkspaceFilePayload, DuplicateWorkspaceFileResult } from "../ipc/bridgeContract";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
+import {
+  MAX_VERSIONED_BINARY_FILE_BYTES,
+  VersionedTextStoreError,
+} from "@dohc/workspace-contracts/engine";
 
 import {
   CreateWorkspaceFilePayload,
@@ -33,11 +38,20 @@ import {
   resolveWorkspaceFile,
   resolveWorkspaceMaterializePath,
   withExclusiveWorkspaceOperation,
+  readCurrentContentHash,
+  withOrderedWorkspaceTargetPathInLease,
   withStaleSensitiveWorkspaceOperation,
   writeWorkspaceAssetInLease,
   writeWorkspaceTextInLease,
 } from "./workspaceAssets";
-import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
+import {
+  AuthoredTextChangedError,
+  CaptureNotReadyError,
+  requirePublishedWrite,
+  type WorkspaceEngineCapture,
+} from "./workspaceEngineCapture";
+import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
+import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import type { LocalPersonAuthor } from "./desktopRecordEdits";
 import {
   readWorkspaceHistoryOperation,
@@ -50,7 +64,12 @@ import {
   deleteWorkspacePathByHand,
   moveWorkspacePathByHand,
 } from "./workspaceFileMoves";
-import { createFile, createFolder, normalizeWorkspaceMovePaths } from "./workspaceFiles";
+import {
+  createFile,
+  createFolder,
+  normalizeWorkspaceMovePaths,
+  prepareNewFile,
+} from "./workspaceFiles";
 
 type WorkspaceFileMutationIpcHandler<Event, Result = void> = (
   event: Event,
@@ -105,11 +124,63 @@ export interface WorkspaceFileMutationAuthority<Workspace extends WorkspaceFileM
   assertCurrent(): void;
 }
 
-type MutationCapture = Pick<WorkspaceEngineCapture, "changePathsAs" | "beginFileRename">;
+type MutationCapture = Pick<
+  WorkspaceEngineCapture,
+  "changePathsAs" | "beginFileRename" | "writeAuthoredFile"
+>;
 
 function assertWritableWorkspace(workspace: WorkspaceFileMutationWorkspace): void {
   const refusal = workspaceWriteRefusal(workspace.shareView);
   if (refusal) throw new Error(refusal);
+}
+
+const targetExists = (error: unknown) =>
+  error instanceof VersionedTextStoreError && error.code === "target-path-exists";
+
+/**
+ * Writes the person's file through the engine, so History credits the person
+ * when the write lands and no agent run holding the workspace can claim it
+ * when capture sees the file later. Answers false, having written nothing,
+ * where History does not record the path or capture is still taking in files
+ * or paused; the caller then writes the disk itself, as capture records the
+ * same either way.
+ */
+async function writeAsPerson(
+  capture: MutationCapture | null,
+  rootPath: string,
+  absolutePath: string,
+  content: string | Uint8Array,
+  person: LocalPersonAuthor,
+  options: { expectedContentHash?: string; createOnly?: boolean; signal: AbortSignal },
+): Promise<boolean> {
+  if (!capture) return false;
+  // History keeps no file over this size, so capture has nothing to credit.
+  const size = typeof content === "string" ? Buffer.byteLength(content) : content.byteLength;
+  if (size > MAX_VERSIONED_BINARY_FILE_BYTES) return false;
+  const target = await assertResolvedWorkspacePath({
+    rootPath,
+    absolutePath,
+    spelled: absolutePath,
+    label: "File path",
+    access: "write",
+  });
+  const path = target.relative.replaceAll("\\", "/");
+  if (!historyPathAdmission(await readWorkspaceEnginePolicy(rootPath))(path)) return false;
+  try {
+    const outcome = await capture.writeAuthoredFile(target.resolvedAbsolute, content, person, {
+      ...options,
+      typedNotReady: true,
+      beforeWrite: async (resolvedAbsolute) => {
+        if (resolvedAbsolute !== target.resolvedAbsolute)
+          throw new Error("The file path changed. Check where the path now points.");
+      },
+    });
+    requirePublishedWrite(path, outcome);
+    return true;
+  } catch (error) {
+    if (error instanceof CaptureNotReadyError) return false;
+    throw error;
+  }
 }
 
 /**
@@ -271,18 +342,18 @@ export function createWorkspaceFileMutationOwner<
     },
 
     createFile: async (event, payload) => {
-      return await runMutation(
+      const request = admitMutation(event, payload, CreateWorkspaceFilePayload.parse);
+      // History credits whoever asked, read before the create waits for its workspace.
+      const person = await dependencies.localPerson();
+      return await runAdmittedMutation(
         event,
-        payload,
-        CreateWorkspaceFilePayload.parse,
-        async ({ input, workspace, receivedShare }) => {
+        request,
+        async ({ input, workspace, receivedShare, signal, capture }) => {
           if (!receivedShare) assertWritableWorkspace(workspace);
           return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async (lease) => {
             const path = receivedShare
               ? await createShareViewFile(lease, workspace, input.relativePath, input.initialText)
-              : await createFile(workspace.rootPath, input.relativePath, input.initialText, {
-                  exclusive: input.exclusive,
-                });
+              : await createFileAs(lease, workspace.rootPath, input, person, capture, signal);
             if (typeof path !== "string") {
               throw new Error("Shared file create returned an invalid result.");
             }
@@ -524,11 +595,13 @@ export function createWorkspaceFileMutationOwner<
     },
 
     writeText: async (event, payload) => {
-      return await runMutation(
+      const request = admitMutation(event, payload, WriteWorkspaceTextPayload.parse);
+      // History credits whoever asked, read before the save waits for its workspace.
+      const person = await dependencies.localPerson();
+      return await runAdmittedMutation(
         event,
-        payload,
-        WriteWorkspaceTextPayload.parse,
-        async ({ input, workspace, receivedShare, authorityId, yDocSessions }) => {
+        request,
+        async ({ input, workspace, receivedShare, authorityId, yDocSessions, signal, capture }) => {
           if (!receivedShare) assertWritableWorkspace(workspace);
           if (receivedShare) {
             const result = await withStaleSensitiveWorkspaceOperation(
@@ -550,9 +623,13 @@ export function createWorkspaceFileMutationOwner<
             workspace.rootPath,
             async (lease) => {
               let path: string;
+              let realTarget: string;
               try {
-                path = (await resolveWorkspaceFile(workspace.rootPath, input.relativePath, "write"))
-                  .resolvedPath;
+                ({ resolvedPath: path, realTarget } = await resolveWorkspaceFile(
+                  workspace.rootPath,
+                  input.relativePath,
+                  "write",
+                ));
               } catch (error) {
                 const code = (error as NodeJS.ErrnoException)?.code;
                 if (code === "ENOENT" || code === "ENOTDIR") {
@@ -563,15 +640,28 @@ export function createWorkspaceFileMutationOwner<
                 }
                 throw error;
               }
-              return yDocSessions.withDocumentUnowned(authorityId, path, () =>
-                writeWorkspaceTextInLease(
-                  workspace.rootPath,
+              return yDocSessions.withDocumentUnowned(authorityId, path, async () => {
+                const saved = await saveTextAs(
                   lease,
-                  path,
+                  workspace.rootPath,
+                  realTarget,
                   input.text,
                   input.expectedContentHash,
-                ),
-              );
+                  person,
+                  capture,
+                  signal,
+                );
+                return (
+                  saved ??
+                  (await writeWorkspaceTextInLease(
+                    workspace.rootPath,
+                    lease,
+                    path,
+                    input.text,
+                    input.expectedContentHash,
+                  ))
+                );
+              });
             },
           );
           return WriteWorkspaceTextResult.parse(result);
@@ -580,11 +670,13 @@ export function createWorkspaceFileMutationOwner<
     },
 
     writeAsset: async (event, payload) => {
-      return await runMutation(
+      const request = admitMutation(event, payload, WriteWorkspaceAssetPayload.parse);
+      // History credits whoever asked, read before the write waits for its workspace.
+      const person = await dependencies.localPerson();
+      return await runAdmittedMutation(
         event,
-        payload,
-        WriteWorkspaceAssetPayload.parse,
-        async ({ input, workspace, authorityId, yDocSessions }) => {
+        request,
+        async ({ input, workspace, authorityId, yDocSessions, signal, capture }) => {
           assertWritableWorkspace(workspace);
           await withStaleSensitiveWorkspaceOperation(workspace.rootPath, async (lease) => {
             const requestedPath = normalizeWorkspaceImageAssetPath(input.relativePath);
@@ -592,13 +684,96 @@ export function createWorkspaceFileMutationOwner<
             if (liveDocumentKindForPath(path.resolvedPath) !== null) {
               throw new Error("A live document cannot be replaced by an image attachment.");
             }
-            await yDocSessions.withDocumentUnowned(authorityId, path.resolvedPath, () =>
-              writeWorkspaceAssetInLease(workspace.rootPath, lease, path, input.bytes),
-            );
+            await yDocSessions.withDocumentUnowned(authorityId, path.resolvedPath, async () => {
+              const absolute = join(
+                workspace.rootPath,
+                normalizeWorkspaceImageAssetPath(path.resolvedPath),
+              );
+              try {
+                const written = await withOrderedWorkspaceTargetPathInLease(
+                  workspace.rootPath,
+                  lease,
+                  absolute,
+                  () =>
+                    writeAsPerson(capture, workspace.rootPath, absolute, input.bytes, person, {
+                      createOnly: true,
+                      signal,
+                    }),
+                );
+                if (written) return;
+              } catch (error) {
+                // An attachment already there: the disk write accepts the same bytes and refuses others.
+                if (!targetExists(error)) throw error;
+              }
+              await writeWorkspaceAssetInLease(workspace.rootPath, lease, path, input.bytes);
+            });
             dependencies.onPathSetChanged?.(workspace.workspaceId);
           });
         },
       );
     },
   };
+}
+
+// Saves the person's text through the engine. Answers null when the caller
+// writes the disk itself instead.
+async function saveTextAs(
+  lease: Parameters<typeof withOrderedWorkspaceTargetPathInLease>[1],
+  rootPath: string,
+  realTarget: string,
+  text: string,
+  expectedContentHash: string,
+  person: LocalPersonAuthor,
+  capture: MutationCapture | null,
+  signal: AbortSignal,
+): Promise<WriteWorkspaceTextResult | null> {
+  try {
+    const written = await withOrderedWorkspaceTargetPathInLease(rootPath, lease, realTarget, () =>
+      writeAsPerson(capture, rootPath, realTarget, text, person, { expectedContentHash, signal }),
+    );
+    if (!written) return null;
+    return {
+      status: "written",
+      contentHash: createHash("sha256").update(text).digest("hex"),
+    };
+  } catch (error) {
+    if (!(error instanceof AuthoredTextChangedError)) throw error;
+    return { status: "conflict", currentContentHash: await readCurrentContentHash(realTarget) };
+  }
+}
+
+// Creates the person's new file through the engine, or on the disk where the
+// engine does not record it. Answers the path as spelled and normalized.
+async function createFileAs(
+  lease: Parameters<typeof withOrderedWorkspaceTargetPathInLease>[1],
+  rootPath: string,
+  input: { relativePath: string; initialText: string; exclusive?: boolean },
+  person: LocalPersonAuthor,
+  capture: MutationCapture | null,
+  signal: AbortSignal,
+): Promise<string> {
+  const { normalized, target } = await prepareNewFile(
+    rootPath,
+    input.relativePath,
+    input.initialText,
+  );
+  try {
+    const written = await withOrderedWorkspaceTargetPathInLease(rootPath, lease, target, () =>
+      writeAsPerson(capture, rootPath, target, input.initialText, person, {
+        createOnly: true,
+        signal,
+      }),
+    );
+    if (written) return normalized;
+  } catch (error) {
+    if (!targetExists(error)) throw error;
+    // Without `exclusive`, a file already there is the one asked for.
+    if (!input.exclusive) return normalized;
+    throw Object.assign(new Error(`EEXIST: file already exists, ${input.relativePath}`), {
+      code: "EEXIST",
+    });
+  }
+  return await createFile(rootPath, input.relativePath, input.initialText, {
+    exclusive: input.exclusive,
+  });
 }

@@ -5,12 +5,14 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
+import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -19,7 +21,11 @@ import type {
   ShareViewFiles,
 } from "./shareViewFiles";
 import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
-import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
+import {
+  AuthoredTextChangedError,
+  CaptureNotReadyError,
+  type WorkspaceEngineCapture,
+} from "./workspaceEngineCapture";
 import {
   createWorkspaceFileMutationOwner,
   type WorkspaceFileMutationYDocPort,
@@ -41,7 +47,10 @@ interface TestWorkspace {
   shareMounts?: unknown;
 }
 
-type MutationCapture = Pick<WorkspaceEngineCapture, "changePathsAs" | "beginFileRename">;
+type MutationCapture = Pick<
+  WorkspaceEngineCapture,
+  "changePathsAs" | "beginFileRename" | "writeAuthoredFile"
+>;
 // What the fake path change does before its work, and the finisher it ends with.
 type TestCapture = {
   vacate(path: string): Promise<(removed: boolean) => void>;
@@ -308,6 +317,11 @@ async function harness(
       capture = {
         changePathsAs: next.changePathsAs ?? pathChanges,
         beginFileRename: next.beginFileRename ?? (async () => async () => undefined),
+        writeAuthoredFile:
+          next.writeAuthoredFile ??
+          (async () => {
+            throw new Error("unexpected authored write");
+          }),
       };
     },
   };
@@ -678,4 +692,198 @@ it("admits operation Undo through the mutation owner and refuses missing recover
   expect(await h.owner.undoHistoryOperation(trustedEvent, payload)).toEqual(
     refused("History operations require the owning workspace. Open it to continue."),
   );
+});
+
+describe("a person's own file writes", () => {
+  // Records each authored write and lands it on disk, as the engine would.
+  function recordingCapture(rootPath: string) {
+    const writes: Array<{
+      path: string;
+      author: unknown;
+      options: { expectedContentHash?: string; createOnly?: boolean };
+    }> = [];
+    const writeAuthoredFile = vi.fn<MutationCapture["writeAuthoredFile"]>(
+      async (absolutePath, content, author, options = {}) => {
+        const path = relative(await realpath(rootPath), absolutePath)
+          .split(sep)
+          .join("/");
+        await options.beforeWrite?.(absolutePath);
+        writes.push({
+          path,
+          author,
+          options: {
+            ...(options.expectedContentHash !== undefined
+              ? { expectedContentHash: options.expectedContentHash }
+              : {}),
+            ...(options.createOnly ? { createOnly: true } : {}),
+          },
+        });
+        await mkdir(dirname(absolutePath), { recursive: true });
+        await writeFile(absolutePath, content);
+        return {
+          resolvedAbsolutePath: absolutePath,
+          materializeOutcome: "applied",
+          objectId: "object",
+          momentId: "moment",
+          deduped: false,
+        };
+      },
+    );
+    return { writes, writeAuthoredFile };
+  }
+
+  it("records a save, a new file and an image through History as the person who asked", async () => {
+    const test = await harness();
+    const capture = recordingCapture(test.rootPath);
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: capture.writeAuthoredFile,
+    });
+    const workspaceId = test.workspace.workspaceId;
+
+    await expect(
+      test.owner.createFile(trustedEvent, {
+        workspaceId,
+        relativePath: "notes/sketch.excalidraw",
+        initialText: "{}\n",
+        exclusive: true,
+      }),
+    ).resolves.toEqual({ path: "notes/sketch.excalidraw" });
+    await writeFile(join(test.rootPath, "notes/plan.txt"), "first\n");
+    await expect(
+      test.owner.writeText(trustedEvent, {
+        workspaceId,
+        relativePath: "notes/plan.txt",
+        text: "second\n",
+        expectedContentHash: hash("first\n"),
+      }),
+    ).resolves.toEqual({ status: "written", contentHash: hash("second\n") });
+    await expect(
+      test.owner.writeAsset(trustedEvent, {
+        workspaceId,
+        relativePath: "assets/pixel.png",
+        bytes: new Uint8Array([1, 2, 3]),
+      }),
+    ).resolves.toBeUndefined();
+
+    const person = { kind: "human", humanId: "account-alice" };
+    expect(capture.writes).toEqual([
+      { path: "notes/sketch.excalidraw", author: person, options: { createOnly: true } },
+      {
+        path: "notes/plan.txt",
+        author: person,
+        options: { expectedContentHash: hash("first\n") },
+      },
+      { path: "assets/pixel.png", author: person, options: { createOnly: true } },
+    ]);
+    expect(await readFile(join(test.rootPath, "notes/plan.txt"), "utf8")).toBe("second\n");
+  });
+
+  it("writes the disk itself where History does not record the path or capture is not ready", async () => {
+    const test = await harness();
+    const capture = recordingCapture(test.rootPath);
+    let ready = false;
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: async (...args) => {
+        if (!ready)
+          throw new CaptureNotReadyError(new Error("Workspace is still updating. Try again."));
+        return await capture.writeAuthoredFile(...args);
+      },
+    });
+    const workspaceId = test.workspace.workspaceId;
+    await writeFile(join(test.rootPath, "plan.txt"), "first\n");
+
+    await expect(
+      test.owner.writeText(trustedEvent, {
+        workspaceId,
+        relativePath: "plan.txt",
+        text: "second\n",
+        expectedContentHash: hash("first\n"),
+      }),
+    ).resolves.toEqual({ status: "written", contentHash: hash("second\n") });
+    await expect(
+      test.owner.createFile(trustedEvent, {
+        workspaceId,
+        relativePath: "new.txt",
+        initialText: "new\n",
+      }),
+    ).resolves.toEqual({ path: "new.txt" });
+    ready = true;
+    // History never records a secret file, so nothing can credit it to anyone.
+    await expect(
+      test.owner.createFile(trustedEvent, {
+        workspaceId,
+        relativePath: ".env",
+        initialText: "KEY=1\n",
+      }),
+    ).resolves.toEqual({ path: ".env" });
+
+    // Nor a file over the size History keeps, such as a large CSV export.
+    const large = "a".repeat(10 * 1024 * 1024 + 1);
+    await expect(
+      test.owner.createFile(trustedEvent, {
+        workspaceId,
+        relativePath: "export.csv",
+        initialText: large,
+      }),
+    ).resolves.toEqual({ path: "export.csv" });
+
+    expect(capture.writes).toEqual([]);
+    expect((await readFile(join(test.rootPath, "export.csv"), "utf8")).length).toBe(large.length);
+    expect(await readFile(join(test.rootPath, "plan.txt"), "utf8")).toBe("second\n");
+    expect(await readFile(join(test.rootPath, "new.txt"), "utf8")).toBe("new\n");
+    expect(await readFile(join(test.rootPath, ".env"), "utf8")).toBe("KEY=1\n");
+  });
+
+  it("answers a conflict for a changed file and keeps create's handling of a file already there", async () => {
+    const test = await harness();
+    const exists = new VersionedTextStoreError("target-path-exists", "File already exists: a.txt");
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: async (absolutePath, _content, _author, options = {}) => {
+        if (options.createOnly) throw exists;
+        throw new AuthoredTextChangedError(basename(absolutePath));
+      },
+    });
+    const workspaceId = test.workspace.workspaceId;
+    await writeFile(join(test.rootPath, "a.txt"), "theirs\n");
+
+    await expect(
+      test.owner.writeText(trustedEvent, {
+        workspaceId,
+        relativePath: "a.txt",
+        text: "mine\n",
+        expectedContentHash: hash("before\n"),
+      }),
+    ).resolves.toEqual({ status: "conflict", currentContentHash: hash("theirs\n") });
+    await expect(
+      test.owner.createFile(trustedEvent, { workspaceId, relativePath: "a.txt", initialText: "" }),
+    ).resolves.toEqual({ path: "a.txt" });
+    await expect(
+      test.owner.createFile(trustedEvent, {
+        workspaceId,
+        relativePath: "a.txt",
+        initialText: "",
+        exclusive: true,
+      }),
+    ).rejects.toThrow("EEXIST");
+    // The same image again is accepted, as before; different bytes are refused.
+    await writeFile(join(test.rootPath, "pixel.png"), Buffer.from([1, 2, 3]));
+    await expect(
+      test.owner.writeAsset(trustedEvent, {
+        workspaceId,
+        relativePath: "pixel.png",
+        bytes: new Uint8Array([1, 2, 3]),
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      test.owner.writeAsset(trustedEvent, {
+        workspaceId,
+        relativePath: "pixel.png",
+        bytes: new Uint8Array([4]),
+      }),
+    ).rejects.toThrow("already exists");
+    expect(await readFile(join(test.rootPath, "a.txt"), "utf8")).toBe("theirs\n");
+  });
 });

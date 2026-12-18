@@ -841,7 +841,8 @@ async function readTextTarget(target: string): Promise<WorkspaceTextReadResult> 
   }
 }
 
-async function readCurrentContentHash(target: string): Promise<string | null> {
+// The hash a text read of `target` answers, or null when it is gone or too long to read whole.
+export async function readCurrentContentHash(target: string): Promise<string | null> {
   try {
     return (await readTextTarget(target)).contentHash;
   } catch (error) {
