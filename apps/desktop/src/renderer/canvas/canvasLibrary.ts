@@ -1,5 +1,6 @@
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
+import { isAppFolder } from "@dohc/workspace-core/sites";
 import { datasetColumnFields } from "@dohc/security-contract/dataset";
 import { collectionsRefusalError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
@@ -25,7 +26,15 @@ export async function readApps(workspaceId: string): Promise<LibraryItem[]> {
       (site) =>
         site.authority.kind === "workspace" &&
         site.root !== "." &&
-        site.sourceFiles.includes(`${site.root}/app.publish.json`),
+        isAppFolder(
+          site.root,
+          new Set(
+            site.sourceFiles.flatMap((path) => {
+              const name = path.slice(site.root.length + 1);
+              return name.includes("/") ? [] : [name];
+            }),
+          ),
+        ),
     )
     .map((site) => ({
       title: site.title,

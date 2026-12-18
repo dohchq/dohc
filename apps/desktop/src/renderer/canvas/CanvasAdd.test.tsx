@@ -24,7 +24,17 @@ const api = vi.hoisted(() => ({
         root: "report",
         authority: { kind: "workspace" },
         title: "Report",
+        kind: "static",
+        entryPath: "report/index.html",
         sourceFiles: ["report/index.html"],
+      },
+      {
+        root: "web",
+        authority: { kind: "workspace" },
+        title: "Vite site",
+        kind: "package",
+        entryPath: "web/index.html",
+        sourceFiles: ["web/index.html", "web/package.json"],
       },
       {
         root: "shared",
@@ -279,12 +289,14 @@ it("offers the local table choice on an attached folder and waits for consent", 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("offers the live app and addressed tables, hiding shared apps and unavailable lists", async () => {
+it("offers the live apps and addressed tables, hiding shared apps, sites that build and unavailable lists", async () => {
   const { ctx, close } = picker();
   const table = await screen.findByRole("button", { name: "Add Items, table, Stock" });
   expect(screen.getByText("Place order")).toBeTruthy();
+  // A folder with only index.html is an app too.
+  expect(screen.getByRole("button", { name: "Add Report, app, report" })).toBeTruthy();
   expect(
-    screen.queryByText(/Archived|Ambiguous|Private tool|Report|canvas\.dohc\.json/),
+    screen.queryByText(/Archived|Ambiguous|Private tool|Vite site|canvas\.dohc\.json/),
   ).toBeNull();
   fireEvent.click(table);
   expect(ctx.open).toHaveBeenCalledWith({

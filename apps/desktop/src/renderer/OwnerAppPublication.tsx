@@ -177,7 +177,7 @@ const More = ({ children }: { children: ReactNode }) => (
 );
 
 // onLocalChange runs after anything that may change this device's approvals, so other views read them again.
-// localApproval says how an app approved here opens: in its tab, in the browser, or not at all when it has no app.publish.json.
+// localApproval says how an app approved here opens: in its tab, in the browser, or not at all.
 // access: the shell's workspace server connection, and that server's address, so a signed-out Publish box can say so.
 // forMembers prepares the app for Workspace members as soon as it can, as after Promote.
 type PublicationProps = {

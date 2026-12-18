@@ -28,8 +28,6 @@ import {
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   writeWorkspaceFiles,
-  openExplorerView,
-  explorerAppRow,
 } from "./helpers/workspace";
 
 test("@apps Create form makes no app on cancel, then saves a local form response in its list", async () => {
@@ -127,7 +125,6 @@ test("@apps Create form makes no app on cancel, then saves a local form response
 });
 
 test("@apps opens a static workspace app in the sandboxed preview", async () => {
-  test.fail(true, "Waits on Apps that are only an index.html.");
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   const sentinel = "Static app preview crossed the Electron boundary.";
@@ -141,49 +138,33 @@ test("@apps opens a static workspace app in the sandboxed preview", async () => 
     ]);
 
     desktop = await launchDesktopApp({ workspace: temp });
-    const page = desktop.page;
+    const { page, app: electronApp } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
+    await createCanvas(page);
 
-    await openExplorerView(page);
-    const app = explorerAppRow(page, "demo");
-    await expect(app).toBeVisible({ timeout: 20_000 });
-    await app.click();
-
-    await expect(page.getByTestId("site-preview-page")).toBeVisible();
-    await expect(page.getByTestId("site-preview-frame")).toBeVisible({
-      timeout: 20_000,
-    });
-    await expect(
-      page.frameLocator('[data-testid="site-preview-frame"]').locator("main"),
-    ).toHaveText(sentinel);
-
-    const frame = page.getByTestId("site-preview-frame");
-    for (const theme of ["dark", "light"] as const) {
-      await page.evaluate((nextTheme) => {
-        document.documentElement.dataset.theme = nextTheme;
-      }, theme);
-      await expect
-        .poll(() =>
-          frame.evaluate((element) => {
-            const style = getComputedStyle(element);
-            return {
-              backgroundColor: style.backgroundColor,
-              colorScheme: style.colorScheme,
-            };
-          }),
-        )
-        .toEqual({
-          backgroundColor: "rgb(255, 255, 255)",
-          colorScheme: "light",
-        });
-    }
-
-    await page.getByRole("button", { name: "Show in Files" }).click();
-    const tree = page.getByTestId("file-tree");
-    await expect(tree.locator('[data-testid="tree-row"][data-path="demo"]')).toBeFocused();
-    await expect(
-      tree.locator('[data-testid="tree-row"][data-path="demo/index.html"]'),
-    ).toBeVisible();
+    // A folder with only index.html is an app in the Library, and opens with no workspace data.
+    const widget = await placeCanvasApp(page, "demo");
+    await expect(widget.getByTestId("app-view-unapproved")).toContainText(
+      "It has no access to your workspace data.",
+    );
+    await widget.getByRole("button", { name: "Open app", exact: true }).click();
+    const view = widget.getByTestId("app-view-webview");
+    await expect(view).toBeVisible();
+    const guestId = await view.evaluate((element) =>
+      (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
+    );
+    await expect
+      .poll(() =>
+        electronApp.evaluate(async ({ webContents }, id) => {
+          const frame = webContents
+            .fromId(id)
+            ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc");
+          return frame
+            ? frame.executeJavaScript("document.querySelector('main')?.textContent ?? null", true)
+            : null;
+        }, guestId),
+      )
+      .toBe(sentinel);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -762,7 +743,6 @@ const coverPng = Buffer.from(
 );
 
 test("@apps publishes a static app that a guest opens by link", async ({}, info) => {
-  test.fail(true, "Waits on Apps that are only an index.html.");
   test.setTimeout(180_000);
   const workspace = await createTempWorkspace(),
     workspaceId = randomUUID(),
@@ -870,12 +850,12 @@ test("@apps publishes a static app that a guest opens by link", async ({}, info)
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
 
-    await openExplorerView(page);
-    await explorerAppRow(page, "reading-list").click();
-    await expect(page.getByTestId("site-preview-page")).toBeVisible();
-    await page.getByTestId("site-preview-review").click();
+    await createCanvas(page);
+    const widget = await placeCanvasApp(page, "reading-list");
+    await widgetMenu(widget, "Publish app");
     const publication = page.getByTestId("app-publication-dialog");
-    await publication.getByRole("button", { name: "Create view link", exact: true }).click();
+    const linkRow = publication.getByTestId("app-publish-link");
+    await linkRow.getByRole("button", { name: "Create link", exact: true }).click();
     await expect(
       publication.getByRole("heading", { name: "Publish for anyone with the link", exact: true }),
     ).toBeVisible();
@@ -897,7 +877,7 @@ test("@apps publishes a static app that a guest opens by link", async ({}, info)
         .getByRole("status")
         .filter({ hasText: "App published. Anyone with the link can open it." }),
     ).toBeVisible();
-    const appUrl = await copyAppLink(info, desktop.app, publication);
+    const appUrl = await copyAppLink(info, desktop.app, linkRow);
     await publication.getByRole("button", { name: "Close", exact: true }).click();
 
     const guest = await shared.browser.newPage();

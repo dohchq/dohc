@@ -942,9 +942,15 @@ describe("CLI socket server", () => {
     };
     await mkdir(join(workspaceRoot, folder));
     await writeFile(target, JSON.stringify(layout));
+    // The simplest app an agent writes: a folder with only index.html.
     await mkdir(join(workspaceRoot, "Form"));
-    await writeFile(join(workspaceRoot, "Form", "app.publish.json"), "{}");
+    await writeFile(join(workspaceRoot, "Form", "index.html"), "<p>Form</p>");
+    await writeFile(join(workspaceRoot, "Form", "style.css"), "p { color: red }");
+    await mkdir(join(workspaceRoot, "Site"));
+    await writeFile(join(workspaceRoot, "Site", "index.html"), "<p>Site</p>");
+    await writeFile(join(workspaceRoot, "Site", "package.json"), "{}");
     const reference = "A".repeat(43);
+    const site = "S".repeat(43);
     const reader = { cwd: workspaceRoot, actor: "agent" as const };
     const mcp: ToolContext = {
       root: workspaceRoot,
@@ -960,7 +966,9 @@ describe("CLI socket server", () => {
     context.canvasLink = async (ref) =>
       ref === page
         ? { reference: page, kind: "file", label: note, open: { to: "file", path: note } }
-        : { reference, kind: "app", label: "Form", open: { to: "app", path: "Form" } };
+        : ref === site
+          ? { reference: site, kind: "app", label: "Site", open: { to: "app", path: "Site" } }
+          : { reference, kind: "app", label: "Form", open: { to: "app", path: "Form" } };
     const written: unknown[] = [];
     context.writeFiles = async (files, origin, _id, guard) => {
       const file = files[0]!;
@@ -1037,6 +1045,11 @@ describe("CLI socket server", () => {
     await expect(
       invokeAny("canvasPlace", { ...reader, reference: "B".repeat(43) }),
     ).rejects.toThrow(/available Markdown page/);
+    // A folder that holds a package to build is a site, not an app.
+    await expect(placeWidget(mcp, { reference: site })).resolves.toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("nothing to build"),
+    });
     const tool = vi.fn();
     serverOptions.onToolInvoked = tool;
     const placed = await placeWidget(mcp, { reference });
