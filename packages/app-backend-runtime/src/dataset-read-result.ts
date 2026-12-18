@@ -1,5 +1,6 @@
 import {
   datasetColumnFields,
+  isDatasetWebAddress,
   type DatasetColumnField,
   type DatasetDefinition,
   type DatasetOperation,
@@ -49,7 +50,7 @@ export function validateDatasetReadResult(
         return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
       }
       case "url":
-        return typeof value === "string" && /^https?:\/\/[^\s/?#]+(?:[/?#][^\s]*)?$/i.test(value);
+        return typeof value === "string" && isDatasetWebAddress(value);
       case "select":
         return typeof value === "string" && field.options!.includes(value);
       case "multi-select":
