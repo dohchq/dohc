@@ -522,7 +522,6 @@ const pushConfig = (() => {
     );
   }
 })();
-const pushVapidPublicKey = pushConfig?.publicKey;
 const apnsConfig = (() => {
   try {
     return readApnsConfig(process.env);
@@ -1087,9 +1086,7 @@ const relay = await startRelay({
   listen: { port: requestedPort, host },
   application: {
     ...(analytics ? { onWorkspaceCreated: () => analytics.track("sync_workspace_activated") } : {}),
-    ...(pushVapidPublicKey ? { pushVapidPublicKey } : {}),
     billingUrl: accountLimitConfig.billingUrl,
-    ...(pushConfig ? { pushHosts: pushConfig.hosts } : {}),
     ...(apnsConfig ? { apnsConfig } : {}),
     ...(sendEmail ? { sendShareInvitationEmail: sendEmail } : {}),
     // App sign-in codes go out through the same mail server, which answers within its 5 second timeout.

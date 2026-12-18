@@ -38,7 +38,6 @@ import { createLinkAppPublicationRoutes } from "./linkAppPublicationRoutes";
 import { createLinkAppCollectionRoutes, type AppCollectionPolicy } from "./appCollectionRoutes";
 import { createAppSignIn } from "./appSignInRoutes";
 import { createNamedRecipientChat } from "./namedRecipientChat";
-import { createPushRoutes } from "./pushRoutes";
 import { createPushDeviceRoutes } from "./pushDeviceRoutes";
 import {
   PUSH_DEVICE_PREFERENCES_PATH,
@@ -236,11 +235,8 @@ export interface CreateSyncRelayHandlerOptions {
   liveSockets?: () => { stopWorkspace(workspaceId: string): void } | undefined;
   // The accounts' password fences in Postgres. Absent means personal agents can't sign in here.
   credentialFence?: CredentialFence;
-  // This server's VAPID public key. Absent means alerts are unavailable here.
-  pushVapidPublicKey?: string;
   /** Where an account changes its plan, shown beside its usage. */
   billingUrl?: string | null;
-  pushHosts?: ReadonlySet<string>;
   // The phone's APNs topic and environments. Absent means phone alerts are unavailable here.
   apnsConfig?: ApnsConfig;
   nowMs?: () => number;
@@ -355,9 +351,7 @@ export function createSyncRelayHandler({
   accountSessions,
   ownerLiveSockets = () => undefined,
   credentialFence,
-  pushVapidPublicKey,
   billingUrl = null,
-  pushHosts,
   apnsConfig,
   nowMs = () => Date.now(),
   elapsedMs,
@@ -1127,23 +1121,6 @@ export function createSyncRelayHandler({
       })
     : undefined;
 
-  const push =
-    namedBrowserSessionLimits && resolveAccountSession
-      ? createPushRoutes({
-          storage,
-          publicOrigin: shareWebOrigin!,
-          exchangeKey: relayExchangeKey!,
-          vapidPublicKey: pushVapidPublicKey,
-          pushHosts,
-          limits: namedBrowserSessionLimits,
-          nowMs,
-          resolveAccountSession: async (request) => {
-            const session = await resolveAccountSession(request);
-            if (accountIsFenced(storage, session.userId)) throw notFound();
-            return session;
-          },
-        })
-      : undefined;
   // The phone's own route, outside share-web: a Bearer phone session only.
   const pushDevices = resolvePhoneCapableAccountSession
     ? createPushDeviceRoutes({
@@ -2237,9 +2214,7 @@ export function createSyncRelayHandler({
       ) {
         return pushDevices ? await pushDevices(request) : errorResponse(notFound());
       }
-      if (pathname.startsWith("/sync/push/")) {
-        return push ? await push(request) : errorResponse(notFound());
-      }
+      if (pathname.startsWith("/sync/push/")) return errorResponse(notFound());
       if (request.method === "POST") {
         let parsed: ReturnType<typeof parseRoute> | undefined;
         try {

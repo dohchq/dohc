@@ -453,25 +453,17 @@ It retains its existing envelope, channel filtering, and cursor contract.
 
 ### Browser alerts on the relay
 
-The relay keeps one browser push subscription per installation at `/sync/push/status`, `/sync/push/subscribe`, and `/sync/push/unsubscribe`.
-Each is a POST with a JSON body, the account session cookie, the public Origin, and the relay exchange key.
-Only share-web holds that key, and it no longer forwards to them, so no client reaches them today.
-An installation is named by its `installationId`: 16 random bytes in base64url, minted once by the browser.
+The relay no longer serves the browser push routes, and every path under `/sync/push/` except the phone's below returns 404.
+Browser subscriptions stored before then still get alerts until their sign-in or subscription expires, the account is deleted, or the push service refuses the endpoint.
+No browser can subscribe again, so rotating the VAPID pair ends browser alerts for good.
 
-Configure all three relay values: `DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY`, `DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY`, and `DOHC_RELAY_PUSH_VAPID_SUBJECT`.
+The relay signs those alerts with three values: `DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY`, `DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY`, and `DOHC_RELAY_PUSH_VAPID_SUBJECT`.
 The keys are a matching P-256 pair in base64url. The subject is a contact URI, such as `mailto:admin@example.com`.
-Keep the private key on the relay and reuse the pair after a restart. Rotating the pair requires browsers to subscribe again.
+Keep the private key on the relay and reuse the pair after a restart.
 Partial configuration stops the relay and names each missing value.
-With no push configuration set, status and unsubscribe return `{ok: true, available: false}`. Subscribe receives 409.
-Otherwise each returns `{ok: true, available: true, vapidPublicKey, vapidKeyId, enabled, generation, fingerprint}`.
 `DOHC_RELAY_PUSH_HOSTS` optionally replaces the allowed push hosts with a comma-separated list.
 The defaults are `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `web.push.apple.com`, and `.notify.windows.com`.
 A leading dot matches subdomains, such as a browser endpoint under `notify.windows.com`.
-Subscribe receives 409 when its endpoint is outside that list.
-`fingerprint` is the hex SHA-256 of the stored endpoint. The server never returns an endpoint.
-Alerts are on only for the account sign-in that turned them on, until that sign-in or the browser subscription expires.
-When another account signs in on the same browser and subscribes with the same `installationId` and `endpoint`, the alerts move to that account.
-Another installation's endpoint, or another account's installation with a different endpoint, receives 409. A changed `vapidKeyId` also receives 409.
 
 ### Alerts on the phone
 
