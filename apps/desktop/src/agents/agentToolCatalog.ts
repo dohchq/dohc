@@ -195,7 +195,7 @@ export function supportsAgentProfile(tool: AgentToolId, version: string | null):
       : patch >= minPatch;
 }
 
-// dohc detects Cursor but does not start it yet.
+// Cursor stays in the catalog, but dohc neither probes nor starts it yet.
 const cursorTool = {
   id: "cursor",
   name: "Cursor",

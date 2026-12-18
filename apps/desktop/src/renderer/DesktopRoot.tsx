@@ -592,9 +592,10 @@ export function DesktopRoot() {
   }, [loaded]);
 
   // Welcome, or an owned home about to open: start fetching the canvas home.
-  const wantsCanvasShell = loaded && !isManagerWindow && !workspace?.shareView;
+  const wantsCanvasShell =
+    loaded && !loadError && !isManagerWindow && !oldWindow && !workspace?.shareView;
   useEffect(() => {
-    if (wantsCanvasShell) void loadCanvasShell();
+    if (wantsCanvasShell) void loadCanvasShell().catch(() => undefined);
   }, [wantsCanvasShell]);
 
   if (!loaded) return null;

@@ -658,3 +658,28 @@ it("checks the tools again and picks one that is now ready", async () => {
   expect(bridgeMock.detectAgentTools).toHaveBeenCalledTimes(2);
   await waitFor(() => expect(runsWith("codex").getAttribute("aria-checked")).toBe("true"));
 });
+
+it("skips a second automatic check quietly when an earlier check is still running in the panel", async () => {
+  const firstCheck = deferred<{ ok: boolean; detail: string }>();
+  bridgeMock.runnerSelfTest.mockReturnValueOnce(firstCheck.promise);
+  const onError = vi.fn();
+  renderList({ onError });
+  await openAdd();
+  await within(runsWith("codex")).findByText("Ready");
+  await userEvent.click(runsWith("codex"));
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(bridgeMock.runnerSelfTest).toHaveBeenCalledTimes(1));
+
+  await openAdd();
+  await within(runsWith("codex")).findByText("Ready");
+  await userEvent.click(runsWith("codex"));
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
+  expect(onError).not.toHaveBeenCalled();
+  expect(bridgeMock.runnerSelfTest).toHaveBeenCalledTimes(1);
+
+  firstCheck.resolve({ ok: true, detail: "Replied." });
+  await waitFor(() => expect(onError).not.toHaveBeenCalled());
+});

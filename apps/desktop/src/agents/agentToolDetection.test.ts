@@ -184,8 +184,27 @@ describe("agent detection", () => {
     expect(await toolVersion("claude", executable, resources)).toBe("2.1.317");
     expect(mocks.spawn).toHaveBeenCalledTimes(spawned);
   });
-});
 
+  it("keeps cached versions separate per tool even when launchers resolve to the same binary", async () => {
+    const sharedShim = join(resources, "volta-shim.exe");
+    writeFileSync(sharedShim, "shim");
+    let count = 0;
+    mocks.spawn.mockImplementation(() => {
+      const probeChild = new FakeChild(4321);
+      const reply = count === 0 ? "0.178.0" : "2.1.348";
+      count += 1;
+      queueMicrotask(() => {
+        probeChild.stdout!.emit("data", reply);
+        probeChild.drain(0);
+      });
+      return probeChild;
+    });
+
+    expect(await toolVersion("codex", sharedShim, resources)).toBe("0.178.0");
+    expect(await toolVersion("claude", sharedShim, resources)).toBe("2.1.348");
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("Windows agent probe owner", () => {
   it("starts the installed owner without credentials and admits the exact command over stdin", async () => {

@@ -899,6 +899,7 @@ export function AgentList(props: {
       const identity = checkIdentity(workspaceId, agent.id);
       const blocked = open.current ? checkBlocked.current : await closedPanelBlock();
       if (blocked !== null) {
+        if (options?.auto) return;
         onError?.(
           `dohc could not check ${agent.name}.`,
           undefined,

@@ -135,7 +135,11 @@ export async function probeAgentTools(deps: AgentProbeDependencies): Promise<Age
         reportedVersion(tool.id, executable),
         tool.authArgs ? deps.run(executable, tool.authArgs, deps.signal) : null,
       ]);
-      if (version.status === "rejected" || !version.value) return result;
+      if (version.status === "rejected") {
+        if (!deps.signal.aborted) throw version.reason;
+        return result;
+      }
+      if (!version.value) return result;
       result.version = version.value;
       result.probe = "detected";
       try {

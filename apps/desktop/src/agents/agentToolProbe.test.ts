@@ -153,6 +153,23 @@ describe("read-only agent detection", () => {
     expect(deps.run).toHaveBeenCalledTimes(2);
   });
 
+  it("propagates non-abort version probe setup errors after sibling auth probes settle", async () => {
+    const auth = deferred<ProbeOutput>();
+    const setupFailure = new Error("missing probe owner");
+    const deps = fixture({
+      isExecutable: (path) => path === CLAUDE,
+      run: vi.fn((_executable: string, args: readonly string[]) =>
+        args[0] === "--version" ? Promise.reject(setupFailure) : auth.promise,
+      ),
+    });
+    const detection = observe(probeAgentTools(deps));
+    await turn();
+    expect(detection.seen.outcome).toBeUndefined();
+    auth.resolve({ exitCode: 0, stdout: '{"loggedIn":true}', stderr: "" });
+    await detection.done;
+    expect(detection.seen.outcome).toEqual({ error: setupFailure });
+  });
+
   it("keeps failed auth unknown and never returns identity or diagnostic output", () => {
     expect(
       parseAgentAuth("claude", {

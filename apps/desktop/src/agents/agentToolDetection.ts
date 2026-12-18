@@ -51,14 +51,15 @@ async function stampedVersion(
   resourcesRoot: string,
 ): Promise<string | null> {
   const before = await fileStamp(executable);
-  const kept = before && reportedVersions.get(before.path);
+  const key = before ? `${tool}\0${executable}\0${before.path}` : null;
+  const kept = key ? reportedVersions.get(key) : undefined;
   if (before && kept && sameFile(kept, before)) return kept.version;
   const output = await runProbe(executable, ["--version"], signal, resourcesRoot);
   const version = output.exitCode === 0 ? parseToolVersion(output.stdout) : null;
-  if (before && version && supportsAgentProfile(tool, version)) {
+  if (before && key && version && supportsAgentProfile(tool, version)) {
     // Keep it only when the file is still the one stamped before the check ran.
     const after = await fileStamp(executable);
-    if (after && sameFile(after, before)) reportedVersions.set(before.path, { ...before, version });
+    if (after && sameFile(after, before)) reportedVersions.set(key, { ...before, version });
   }
   return version;
 }
