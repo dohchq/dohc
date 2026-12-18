@@ -1,16 +1,36 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { AppWindow, Globe, LockKeyhole, MessageCircle, Table2 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { browserCardSource, isBrowserCard, isKnownCard, workReferences } from "../../canvasLayout";
+import type { WorkReferenceOpen } from "@dohc/workspace-contracts/links";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  browserCardSource,
+  canvasFolder,
+  isBrowserCard,
+  isKnownCard,
+  isWorkCard,
+  widgetSource,
+  workReferences,
+  type CanvasView,
+} from "../../canvasLayout";
 import { placement } from "../../canvasPlacement";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import type { RefreshCauses } from "../refreshCauses";
 import type { PathAllows } from "../shell/pathAllows";
+import { LazySharedCanvasList } from "../shell/lazyViews";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasFile, type FileContext } from "./CanvasFile";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
+import { useCanvasListChanges, type CanvasListChangeReports } from "./canvasListChanges";
 import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
 import type { Camera, Placement, Report, Source } from "./types";
@@ -24,6 +44,8 @@ type Props = {
   folders: readonly string[];
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
+  // Moves with it, and on every manual Refresh, so a list reads its grant again.
+  listRevision: number;
   // What the share's own Files view refreshes on, and whether access ended.
   refreshCauses: RefreshCauses;
   accessEnded: boolean;
@@ -31,23 +53,32 @@ type Props = {
   onOpenFile: (path: string) => void;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
+  // Where a granted list's changes report once its card has closed.
+  changeReports: CanvasListChangeReports;
 };
 
 const ICONS = { room: MessageCircle, app: AppWindow, browser: Globe, table: Table2 };
 // Widgets a shared canvas doesn't run yet. A web page would load in this
 // person's signed-in browser, and an app would run as its owner's.
-const LATER: Record<keyof typeof ICONS, string> = {
+const LATER: Record<"room" | "app" | "browser", string> = {
   room: "The Room isn't available in shared canvases yet.",
   app: "Apps don't run in shared canvases yet.",
   browser: "Web pages don't open in shared canvases.",
-  table: "Lists aren't available in shared canvases yet.",
 };
+// A list the owner granted this person. Its dataset.json isn't in the share,
+// so it opens by its id, and only a reference the relay lets this person
+// read reaches here.
+type SharedList = { kind: "list"; datasetId: string; tableId: string; view?: CanvasView };
+const sharedSource = (open: WorkReferenceOpen | null): Source | SharedList | undefined =>
+  open?.to === "data" && open.datasetPath === undefined && open.recordId === undefined
+    ? { kind: "list", datasetId: open.datasetId, tableId: open.tableId }
+    : widgetSource(open);
 
 // A received canvas as its owner arranged it. It reads the layout and looks up
 // the widgets' sources in the share's copy, and changes neither.
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
-  const { refreshCauses, accessEnded, report, notice } = props;
+  const { listRevision, refreshCauses, accessEnded, report, notice, changeReports } = props;
   const canvas = useWorkspaceQuery(useWorkspaceSession(), {
     key: `shared-canvas:${canvasId}`,
     manual: true,
@@ -55,8 +86,8 @@ export function SharedCanvas(props: Props) {
       const { layout } = await readLayout(workspaceId, canvasId);
       const references = workReferences(layout.cards);
       const sources = references.length
-        ? await resolveCards(workspaceId, references)
-        : new Map<string, Source>();
+        ? await resolveCards(workspaceId, references, new Map(), sharedSource)
+        : new Map<string, Source | SharedList>();
       return { layout, sources };
     },
   });
@@ -72,24 +103,25 @@ export function SharedCanvas(props: Props) {
         "shared-canvas",
       );
   }, [canvas.error, report, reread]);
+  // Changing a granted list's records needs Edit on the share, while access lasts.
+  const writable = allowsFor(canvasFolder(canvasId)).editable && !accessEnded;
+  // A granted list's changes report here, and go only while this person may make them.
+  useCanvasListChanges(workspaceId, writable, changeReports);
 
   const value = canvas.value;
-  const placements = useMemo(
-    () =>
-      (value?.layout.cards ?? [])
-        .filter(isKnownCard)
-        .map((card) =>
-          placement(
-            card,
-            isBrowserCard(card)
-              ? browserCardSource(card)
-              : card.reference === "room"
-                ? { kind: "room" }
-                : value?.sources.get(card.reference),
-          ),
-        ),
-    [value],
-  );
+  const { placements, lists } = useMemo(() => {
+    const lists = new Map<string, SharedList>();
+    const placements = (value?.layout.cards ?? []).filter(isKnownCard).map((card) => {
+      if (isBrowserCard(card)) return placement(card, browserCardSource(card));
+      if (card.reference === "room") return placement(card, { kind: "room" });
+      const source = value?.sources.get(card.reference);
+      if (source?.kind !== "list") return placement(card, source);
+      lists.set(card.id, { ...source, ...(isWorkCard(card) && { view: card.view }) });
+      return placement(card, undefined);
+    });
+    return { placements, lists };
+  }, [value]);
+  const [titles, setTitles] = useState<Record<string, string>>({});
   const stage = useRef<CanvasStageHandle>(null);
   const camera = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
   const fitted = useRef(false);
@@ -125,32 +157,62 @@ export function SharedCanvas(props: Props) {
     }),
     [workspaceId, files, folders, report, notice, onOpenFile],
   );
-  const renderTitle = useCallback(({ source }: Placement) => {
-    if (!source)
+  const renderTitle = useCallback(
+    ({ id, source }: Placement) => {
+      if (lists.has(id))
+        return (
+          <span className="cv-heading">
+            <Table2 size={16} />
+            <span>{titles[id] ?? ""}</span>
+          </span>
+        );
+      if (!source)
+        return (
+          <span className="cv-heading">
+            <LockKeyhole size={16} />
+            <span>Not shared</span>
+          </span>
+        );
+      if (source.kind === "file")
+        return (
+          <span className="cv-heading">
+            <CanvasFileIcon path={source.path} />
+            <span>{fileDisplayName(source.path)}</span>
+          </span>
+        );
+      const Icon = ICONS[source.kind];
       return (
         <span className="cv-heading">
-          <LockKeyhole size={16} />
-          <span>Not shared</span>
+          <Icon size={16} />
+          <span>{sourceName(source)}</span>
         </span>
       );
-    if (source.kind === "file")
-      return (
-        <span className="cv-heading">
-          <CanvasFileIcon path={source.path} />
-          <span>{fileDisplayName(source.path)}</span>
-        </span>
-      );
-    const Icon = ICONS[source.kind];
-    return (
-      <span className="cv-heading">
-        <Icon size={16} />
-        <span>{sourceName(source)}</span>
-      </span>
-    );
-  }, []);
+    },
+    [lists, titles],
+  );
   const renderBody = useCallback(
-    ({ source }: Placement) =>
-      source?.kind === "file" ? (
+    ({ id, source, bounds }: Placement) => {
+      const list = lists.get(id);
+      if (list)
+        return (
+          <Suspense fallback={<p role="status">Opening list…</p>}>
+            <LazySharedCanvasList
+              workspaceId={workspaceId}
+              placementId={id}
+              datasetId={list.datasetId}
+              tableId={list.tableId}
+              view={list.view}
+              writable={writable}
+              compact={expanded !== id && bounds.width < 520}
+              revision={listRevision}
+              report={report}
+              onTitle={(title) =>
+                setTitles((old) => (old[id] === title ? old : { ...old, [id]: title }))
+              }
+            />
+          </Suspense>
+        );
+      return source?.kind === "file" ? (
         <div className="cv-file">
           <CanvasFile
             ctx={ctx}
@@ -163,11 +225,28 @@ export function SharedCanvas(props: Props) {
         </div>
       ) : (
         <div className="cv-empty px-4">
-          <p>{source ? LATER[source.kind] : "This item isn't part of this share."}</p>
+          <p>
+            {source && source.kind !== "table"
+              ? LATER[source.kind]
+              : "This item isn't part of this share."}
+          </p>
           {source?.kind === "browser" && <p className="wrap-anywhere select-text">{source.url}</p>}
         </div>
-      ),
-    [ctx, revision, allowsFor, refreshCauses, accessEnded],
+      );
+    },
+    [
+      ctx,
+      revision,
+      listRevision,
+      allowsFor,
+      refreshCauses,
+      accessEnded,
+      lists,
+      writable,
+      expanded,
+      workspaceId,
+      report,
+    ],
   );
 
   return (

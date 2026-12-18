@@ -433,3 +433,40 @@ it("allows owner sql and trace while refusing both on shared views", async () =>
     .catch((error) => error);
   expect(isDatasetOwnerOnly(traceRefusal)).toBe(true);
 });
+
+it("names a list by its id only in a received share, where the share's own data answers", async () => {
+  const named = {
+    describe: vi.fn(async (id: string) => ({ datasetId: id })),
+    invoke: vi.fn(async (_request: { datasetId: string }) => ({
+      result: [],
+      revision: 1,
+      replayed: false,
+    })),
+  };
+  const f = fixture(undefined, named as unknown as NamedDatasetData);
+  const byId = { workspaceId: "workspace", datasetId };
+  const invoke = {
+    ...byId,
+    action: "invoke",
+    operationId: datasetId,
+    revision: 1,
+    revisionSha256: f.revision.revisionSha256,
+    input: {},
+    idempotencyKey: "by-id",
+  };
+  // A home has its dataset.json, so a list there is never named by id.
+  for (const request of [{ ...byId, action: "describe" }, invoke])
+    await expect(f.handler("window", request)).rejects.toThrow(/dataset\.json path/);
+  expect(f.host.invoke).not.toHaveBeenCalled();
+  expect(named.describe).not.toHaveBeenCalled();
+
+  f.workspace.shareView = { shareId: "share-1", grantId: "grant-1" };
+  await expect(f.handler("window", { ...byId, action: "describe" })).resolves.toMatchObject({
+    kind: "description",
+    dataset: { datasetId, datasetPath: null },
+  });
+  await expect(f.handler("window", invoke)).resolves.toMatchObject({ kind: "invoked" });
+  expect(named.describe).toHaveBeenCalledWith(datasetId);
+  expect(named.invoke).toHaveBeenCalledWith(expect.objectContaining({ datasetId }));
+  expect(f.host.invoke).not.toHaveBeenCalled();
+});

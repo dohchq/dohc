@@ -162,7 +162,12 @@ export function createWorkReferenceLinks(
       const target = answer.find((view) => view.reference === reference)?.open;
       if (!disposed && ticket === latestOpen && target) {
         const opened = handlers.open(target, ...openIn);
-        if (opened !== false && target.to === "data" && target.recordId !== undefined) {
+        if (
+          opened !== false &&
+          target.to === "data" &&
+          target.datasetPath !== undefined &&
+          target.recordId !== undefined
+        ) {
           requestTransactionalRecordFocus({
             workspaceId,
             datasetPath: target.datasetPath,
@@ -352,7 +357,7 @@ function WorkRefPeekBody(props: {
           collections: formatDeclaredCollections(site.declaredCollections),
         };
       }
-      if (fresh.kind === "data" && fresh.open.to === "data") {
+      if (fresh.kind === "data" && fresh.open.to === "data" && fresh.open.datasetPath) {
         const { datasetPath, tableId, datasetId, recordId } = fresh.open;
         const described = await bridge().dataset({
           workspaceId,

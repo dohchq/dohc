@@ -8,6 +8,9 @@ export const LazyCollectionPage = preloadableLazy(() =>
 export const LazyTransactionalCollection = preloadableLazy(() =>
   import("../ConnectedTransactionalCollection").then((mod) => mod.ConnectedTransactionalCollection),
 );
+export const LazySharedCanvasList = preloadableLazy(() =>
+  import("../canvas/SharedCanvasList").then((mod) => mod.SharedCanvasList),
+);
 export const LazyDatabaseStudioView = preloadableLazy(() =>
   import("../DatabaseStudioView").then((mod) => mod.DatabaseStudioView),
 );

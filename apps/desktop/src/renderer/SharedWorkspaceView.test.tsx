@@ -14,6 +14,12 @@ import type { PathAllows } from "./shell/pathAllows";
 import type { LevelMark } from "./workbench/membershipWords";
 import type { RefreshCauses } from "./refreshCauses";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
+import { collectionChangesAdmitted } from "./collectionChangeShells";
+import {
+  resetWriteQueuesForTests,
+  writeQueueFor,
+  type WriteQueueHost,
+} from "./transactionalWriteQueue";
 
 const mocks = vi.hoisted(() => ({
   writeAccess: vi.fn<(workspaceId: string, refusal: string | null) => void>(),
@@ -62,6 +68,20 @@ vi.mock("./FileInspector", () => ({
 vi.mock("./shell/lazyViews", () => ({
   LazyTransactionalCollection: (props: { datasetPath: string; tableId: string }) => (
     <div data-testid="collection" data-path={props.datasetPath} data-table={props.tableId} />
+  ),
+  LazySharedCanvasList: (props: {
+    datasetId: string;
+    tableId: string;
+    writable: boolean;
+    revision: number;
+  }) => (
+    <div
+      data-testid="shared-list"
+      data-dataset={props.datasetId}
+      data-table={props.tableId}
+      data-writable={String(props.writable)}
+      data-revision={props.revision}
+    />
   ),
   LazyCollectionPage: (props: {
     collectionPath: string;
@@ -870,6 +890,7 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
       card(ref("A"), 1500),
       card(ref("L"), 2000),
       { ...card("browser", 2500), browser: { url } },
+      card(ref("D"), 3000),
     ],
   };
   files = ["Notes.md", `${folder}/canvas.dohc.json`, `${folder}/Plan.md`, `${folder}/chart.html`];
@@ -884,6 +905,8 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
         [ref("P")]: { to: "file", path: `${folder}/Plan.md` },
         [ref("H")]: { to: "file", path: `${folder}/chart.html` },
         [ref("A")]: { to: "app", path: `${folder}/shop` },
+        // A list the owner granted. A list without a grant resolves to nothing.
+        [ref("D")]: { to: "data", datasetId: "stock", tableId: "items" },
       };
       return {
         links: input.references.map((reference) => ({ reference, open: open[reference] ?? null })),
@@ -904,6 +927,11 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   expect(widget("Room").textContent).toContain("isn't available in shared canvases");
   expect(widget("shop").textContent).toContain("Apps don't run in shared canvases");
   expect(widget("Not shared").textContent).toContain("isn't part of this share");
+  // The granted list shows through the share by its id, and the Edit share may change it.
+  const list = within(canvas).getByTestId("shared-list");
+  expect(list.dataset).toMatchObject({ dataset: "stock", table: "items", writable: "true" });
+  // Its changes go to the share once the view is open.
+  expect(collectionChangesAdmitted(ID)).toBe(true);
   expect(widget("example.com").textContent).toContain(url);
   expect(canvas.querySelector(".cv-edge")).toBeNull();
   for (const name of [
@@ -952,6 +980,111 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   fireEvent.click(await screen.findByRole("button", { name: `${folder}/Plan.md` }));
   expect(inspector().dataset.path).toBe(`${folder}/Plan.md`);
   expect(inspector().dataset.editable).toBe("true");
+});
+
+it("sends a granted list's changes from a received canvas only while the share allows Edit", async () => {
+  const canvasId = crypto.randomUUID();
+  const folder = `canvas-${canvasId}`;
+  const layout = {
+    version: 1,
+    id: canvasId,
+    title: "Print fair",
+    channelName: "Print fair room",
+    roomId: "room-1",
+    cards: [
+      {
+        id: crypto.randomUUID(),
+        reference: "D".repeat(43),
+        z: 1,
+        bounds: { x: 0, y: 0, width: 400, height: 300 },
+      },
+    ],
+  };
+  files = [`${folder}/canvas.dohc.json`];
+  fake("readWorkspaceText").mockResolvedValue({
+    text: JSON.stringify(layout),
+    truncated: false,
+    contentHash: "h1",
+  });
+  fake("describeWorkReferences").mockImplementation(async (input: { references: string[] }) => ({
+    links: input.references.map((reference) => ({
+      reference,
+      open: { to: "data", datasetId: "stock", tableId: "items" },
+    })),
+  }));
+  const view = render(show(withShare({ access: "edit" })));
+  const list = await screen.findByTestId("shared-list");
+  expect(list.dataset.writable).toBe("true");
+  expect(collectionChangesAdmitted(ID)).toBe(true);
+  // A Refresh that pulls nothing still reads the list again: the owner may have removed its grant.
+  const before = Number(list.dataset.revision);
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() =>
+    expect(Number(screen.getByTestId("shared-list").dataset.revision)).toBeGreaterThan(before),
+  );
+
+  // Two changes made at Edit: the first is on its way, the second waits behind it.
+  const sent: Array<(answer: { result: { id: number; version: number } }) => void> = [];
+  const edit = { operationId: "edit", kind: "edit", readOnly: false, fieldIds: ["name"] };
+  const queue = writeQueueFor(`${ID}/stock/items`),
+    page = queue.page();
+  page.sync({
+    workspaceId: ID,
+    datasetId: "stock",
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    tableName: "Items",
+    fields: [{ fieldId: "name", name: "Name", type: "text", required: false, unique: false }],
+    operations: [{ ...edit, name: "edit", label: "edit", access: "owner", tableId: "items" }],
+    offline: false,
+    invoke: vi.fn(() => new Promise((resolve) => sent.push(resolve))),
+    onError: vi.fn(),
+    onSettled: vi.fn(),
+    confirmed: vi.fn(),
+    dropped: vi.fn(() => false),
+    unconfirmed: vi.fn(),
+    read: vi.fn(),
+    describe: vi.fn(),
+  } as WriteQueueHost);
+  const closePage = page.open();
+  const change = (id: number, value: string) => ({
+    kind: "edit" as const,
+    record: { id, version: 1 },
+    operationId: "edit",
+    values: {
+      name: {
+        value,
+        under: {
+          fieldId: "name",
+          name: "Name",
+          type: "text" as const,
+          required: false,
+          unique: false,
+        },
+      },
+    },
+    label: "Saved the edit",
+  });
+  queue.enqueue(change(1, "Lanterns"));
+  const waiting = queue.enqueue(change(2, "Kites"));
+  expect(sent).toHaveLength(1);
+
+  // The share drops to View: the list offers no changes, and the waiting one isn't sent.
+  view.rerender(show(withShare({ access: "view" })));
+  await waitFor(() => expect(screen.getByTestId("shared-list").dataset.writable).toBe("false"));
+  expect(collectionChangesAdmitted(ID)).toBe(false);
+  act(() => sent[0]!({ result: { id: 1, version: 2 } }));
+  await waitFor(() => expect(queue.size).toBe(1));
+  expect(sent).toHaveLength(1);
+  expect(queue.find(waiting)?.state).toBe("queued");
+
+  // An Edit share whose access ended sends nothing either.
+  view.rerender(show(withShare({ access: "edit", ended: true })));
+  await waitFor(() => expect(screen.getByTestId("shared-list").dataset.writable).toBe("false"));
+  expect(collectionChangesAdmitted(ID)).toBe(false);
+  expect(sent).toHaveLength(1);
+  closePage();
+  resetWriteQueuesForTests();
 });
 
 it("opens on Files for a membership or a share holding several canvases", async () => {

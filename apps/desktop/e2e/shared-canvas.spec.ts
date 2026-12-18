@@ -1,9 +1,11 @@
 import { expect, test } from "@playwright/test";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { editCell } from "./helpers/dataCollection";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
@@ -22,13 +24,24 @@ import {
 } from "./helpers/workspace";
 
 type ApiWindow = { dohcDesktop: DohcDesktopBridge };
+type Described = {
+  dataset: {
+    datasetId: string;
+    revision: number;
+    revisionSha256: string;
+    tables: Array<{ fields: Array<{ fieldId: string; name: string }> }>;
+    operations: Array<{ operationId: string; kind: string }>;
+  };
+};
 const OWNER = "e2e-canvas-owner";
 const RECIPIENT = "e2e-canvas-recipient";
 const OWNER_WS = "shared-canvas-owner";
 
-// The owner shares one canvas folder by name. The recipient opens it in the
-// isolated shared view and sees the canvas as the owner arranged it: the page,
-// and placeholders for the list and the Room, with nothing to rearrange.
+// The owner shares one canvas folder by name and grants the recipient one of
+// its two lists. The recipient opens it in the isolated shared view and sees
+// the canvas as the owner arranged it: the page, the granted list, whose
+// records they can change, and placeholders for the other list and the Room,
+// with nothing to rearrange.
 test("@canvas-cutover-shares a received canvas shows its widgets in the shared view, read-only in arrangement", async () => {
   test.setTimeout(300_000);
   const ownerTemp = await createTempWorkspace();
@@ -75,7 +88,45 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
       .getAttribute("data-current-canvas");
     const folder = `canvas-${id}`;
     const pagePath = `${folder}/Plan.md`;
+    // New widgets cascade, so Stock, placed last, sits above Prices.
+    await createCanvasList(owner.page, "Prices");
     await createCanvasList(owner.page, "Stock");
+    const dataset = <T>(input: Record<string, unknown>) =>
+      owner!.page.evaluate(
+        async (request) =>
+          (window as unknown as ApiWindow).dohcDesktop.dataset(request as never) as Promise<T>,
+        { workspaceId: OWNER_WS, ...input },
+      );
+    // Each list keeps its Collection in the Library, outside the shared folder.
+    const pathOf = async (name: string) =>
+      (
+        await dataset<{ datasets: Array<{ datasetPath: string; name: string }> }>({
+          action: "list",
+        })
+      ).datasets.find((entry) => entry.name === name)?.datasetPath;
+    const seeded = async (name: string, value: string) => {
+      await expect.poll(() => pathOf(name), { timeout: 30_000 }).toBeTruthy();
+      const datasetPath = (await pathOf(name))!;
+      expect(datasetPath.startsWith(folder)).toBe(false);
+      const { dataset: described } = await dataset<Described>({ action: "describe", datasetPath });
+      const op = (kind: string) => described.operations.find((entry) => entry.kind === kind)!;
+      const pinned = {
+        datasetPath,
+        revision: described.revision,
+        revisionSha256: described.revisionSha256,
+      };
+      const field = described.tables[0]!.fields.find((entry) => entry.name === "Name")!.fieldId;
+      await dataset({
+        action: "invoke",
+        ...pinned,
+        operationId: op("create").operationId,
+        input: { values: { [field]: value } },
+        idempotencyKey: `seed-${name}`,
+      });
+      return { ...pinned, datasetId: described.datasetId, op };
+    };
+    const stock = await seeded("Stock", "Lanterns");
+    const prices = await seeded("Prices", "Secret price");
     await writeWorkspaceFiles(ownerTemp, [
       { path: pagePath, contents: "# Plan\n\nBring the float to the fair.\n" },
     ]);
@@ -110,9 +161,32 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
         access: "edit" as const,
       },
     );
+    // The owner grants the recipient reading and changing Stock's records.
+    // Prices gets no grant.
+    const { DatabaseSync } = createRequire(import.meta.url)(
+      "node:sqlite",
+    ) as typeof import("node:sqlite");
+    const db = new DatabaseSync(relay.dbPath, { readOnly: true });
+    const { grant_id: grantId } = db
+      .prepare(
+        "SELECT grant_id FROM sync_relay_share_grants WHERE share_id = ? AND status = 'active' AND (principal_user_id = ? OR principal_email = ?)",
+      )
+      .get(shared.shareId, RECIPIENT, `${RECIPIENT}@dohc.test`) as { grant_id: string };
+    db.close();
+    await dataset({
+      action: "setGrant",
+      datasetPath: stock.datasetPath,
+      grantId,
+      grant: {
+        revision: stock.revision,
+        revisionSha256: stock.revisionSha256,
+        operationIds: [stock.op("read").operationId, stock.op("edit").operationId],
+        discover: true,
+      },
+    });
     // The owner pushes on its own cadence. Wait until the share serves the
-    // layout that holds the page widget and the page's reference, so the
-    // recipient's first pull has both.
+    // layout and the references of the page and the granted list, so the
+    // recipient's first pull has them. Prices' reference is never served.
     await expect
       .poll(
         async () => {
@@ -128,7 +202,8 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
           const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
           return paths.has(pagePath) &&
             paths.has(`${folder}/canvas.dohc.json`) &&
-            workReferences.some((mapping) => mapping.reference === reference)
+            workReferences.some((mapping) => mapping.reference === reference) &&
+            workReferences.length === 2
             ? "served"
             : "";
         },
@@ -159,8 +234,72 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
     const plan = canvasWidget(page, "Plan");
     await expect(plan).toContainText("Bring the float to the fair.", { timeout: 60_000 });
     await expect(canvasWidget(page, "Room")).toContainText("isn't available in shared canvases");
-    // Lists reach a shared canvas later. Its widget says the list isn't in this share.
+    // The granted list shows its records, and the recipient changes one. The
+    // owner's Collection has the change.
+    const list = canvasWidget(page, "Stock");
+    const grid = list.getByRole("grid");
+    await expect(grid).toContainText("Lanterns", { timeout: 60_000 });
+    await editCell(
+      grid,
+      grid.getByRole("gridcell").filter({ hasText: "Lanterns" }),
+      "Paper lanterns",
+    );
+    await expect(list).toContainText("Paper lanterns");
+    const readStock = () =>
+      dataset({
+        action: "invoke",
+        datasetPath: stock.datasetPath,
+        revision: stock.revision,
+        revisionSha256: stock.revisionSha256,
+        operationId: stock.op("read").operationId,
+        input: { limit: 10 },
+        idempotencyKey: `read-stock-${Date.now()}`,
+      }).then((answer) => JSON.stringify(answer));
+    await expect.poll(readStock, { timeout: 30_000 }).toContain("Paper lanterns");
+    // The list without a grant says it isn't in this share, and no request
+    // from the recipient reads its records.
     await expect(canvasWidget(page, "Not shared")).toContainText("isn't part of this share");
+    await expect(page.getByText("Secret price")).toHaveCount(0);
+    const received = await page.evaluate(async () => {
+      const registry = await (window as unknown as ApiWindow).dohcDesktop.getWorkspaceRegistry();
+      return registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
+    });
+    const asRecipient = (input: Record<string, unknown>) =>
+      page.evaluate(
+        (request) =>
+          (window as unknown as ApiWindow).dohcDesktop
+            .dataset(request as never)
+            .then((answer) => JSON.stringify(answer))
+            .catch((error: unknown) => `rejected: ${String(error)}`),
+        { workspaceId: received, datasetId: prices.datasetId, ...input },
+      );
+    const tries = [
+      await asRecipient({ action: "describe" }),
+      await asRecipient({
+        action: "invoke",
+        revision: prices.revision,
+        revisionSha256: prices.revisionSha256,
+        operationId: prices.op("read").operationId,
+        input: { limit: 10 },
+        idempotencyKey: "read-prices",
+      }),
+    ];
+    for (const answer of tries) {
+      expect(answer).not.toContain("Secret price");
+      expect(answer).not.toContain('"kind":"description"');
+      expect(answer).not.toContain('"kind":"invoked"');
+    }
+    // The owner's own home never answers a request by id.
+    expect(
+      await owner.page.evaluate(
+        (request) =>
+          (window as unknown as ApiWindow).dohcDesktop
+            .dataset(request as never)
+            .then(() => "answered")
+            .catch((error: unknown) => String(error)),
+        { workspaceId: OWNER_WS, datasetId: stock.datasetId, action: "describe" as const },
+      ),
+    ).toContain("dataset.json path");
 
     // Nothing rearranges the owner's canvas: no resize edges, and the widget
     // menu has no Remove or Reset size.

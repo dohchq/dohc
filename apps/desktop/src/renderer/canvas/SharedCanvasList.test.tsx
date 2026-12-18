@@ -1,0 +1,199 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import { afterEach, expect, it, vi } from "vitest";
+import type { TransactionalCollectionPageProps } from "../TransactionalCollectionPage";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { SharedCanvasList } from "./SharedCanvasList";
+
+const backend = vi.hoisted(() => ({ dataset: vi.fn() }));
+const page = vi.hoisted(() => ({ props: null as TransactionalCollectionPageProps | null }));
+vi.mock("../bridge", () => ({ bridge: () => backend }));
+vi.mock("../TransactionalCollectionPage", () => ({
+  TransactionalCollectionPage: (props: TransactionalCollectionPageProps) => {
+    page.props = props;
+    return <div data-testid="records" />;
+  },
+}));
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const operation = (n: number, kind: "read" | "edit") => ({
+  operationId: id(n),
+  tableId: id(2),
+  name: kind,
+  label: kind,
+  kind,
+  access: "owner" as const,
+  readOnly: kind === "read",
+  fieldIds: [id(3)],
+});
+const stock: DatasetDescription = {
+  datasetId: id(1),
+  name: "Stock",
+  revision: 1,
+  revisionSha256: "a".repeat(64),
+  tables: [
+    {
+      tableId: id(2),
+      name: "Prints",
+      fields: [{ fieldId: id(3), name: "Name", type: "text", required: true, unique: false }],
+    },
+  ],
+  operations: [operation(4, "read"), operation(5, "edit")],
+};
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  page.props = null;
+});
+
+const change = {
+  workspaceId: "received",
+  datasetId: id(1),
+  revision: 1,
+  revisionSha256: stock.revisionSha256,
+  operationId: id(5),
+  input: {},
+  idempotencyKey: "change-1",
+};
+function show(writable: boolean, onTitle = vi.fn()) {
+  const list = (revision: number) => (
+    <WorkspaceSessionProvider workspaceId="received">
+      <SharedCanvasList
+        workspaceId="received"
+        placementId="card-1"
+        datasetId={id(1)}
+        tableId={id(2)}
+        writable={writable}
+        compact={false}
+        revision={revision}
+        report={vi.fn()}
+        onTitle={onTitle}
+      />
+    </WorkspaceSessionProvider>
+  );
+  const view = render(list(0));
+  return { refresh: (revision: number) => view.rerender(list(revision)) };
+}
+const described = (extra: object = {}) => ({
+  kind: "description",
+  dataset: { ...stock, datasetPath: null },
+  ...extra,
+});
+
+it("reads and changes a granted list by its id through the share, never by a path", async () => {
+  backend.dataset.mockImplementation(async (request: { action: string }) =>
+    request.action === "describe"
+      ? { kind: "description", dataset: { ...stock, datasetPath: null } }
+      : { kind: "invoked", result: [], revision: 1, replayed: false },
+  );
+  const onTitle = vi.fn();
+  show(true, onTitle);
+  await screen.findByTestId("records");
+  expect(backend.dataset).toHaveBeenCalledWith({
+    workspaceId: "received",
+    datasetId: id(1),
+    action: "describe",
+  });
+  await waitFor(() => expect(onTitle).toHaveBeenCalledWith("Prints"));
+  // The page offers what the relay listed for this person's grant.
+  expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4), id(5)]);
+  const change = {
+    workspaceId: "received",
+    datasetId: id(1),
+    revision: 1,
+    revisionSha256: stock.revisionSha256,
+    operationId: id(5),
+    input: {},
+    idempotencyKey: "change-1",
+  };
+  await act(() => page.props!.invoke(change, new AbortController().signal));
+  expect(backend.dataset).toHaveBeenLastCalledWith({ ...change, action: "invoke" });
+  expect(JSON.stringify(backend.dataset.mock.calls)).not.toContain("datasetPath");
+});
+
+it("offers no changes on a share below Edit, even when the grant lists one", async () => {
+  backend.dataset.mockResolvedValue({
+    kind: "description",
+    dataset: { ...stock, datasetPath: null },
+  });
+  show(false);
+  await screen.findByTestId("records");
+  expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
+});
+
+it("shows no rows once the owner removes the grant, and the list again after a Refresh", async () => {
+  backend.dataset.mockResolvedValue(described());
+  const { refresh } = show(true);
+  await screen.findByTestId("records");
+  backend.dataset.mockRejectedValue(new Error("Not found."));
+  refresh(1);
+  await screen.findByText("This list can't be shown.");
+  expect(screen.queryByTestId("records")).toBeNull();
+  backend.dataset.mockResolvedValue(described());
+  refresh(2);
+  await screen.findByTestId("records");
+  // The page's own Refresh describes the list again, and then reads its rows again.
+  const shown = page.props!.recordsVersion!;
+  const calls = backend.dataset.mock.calls.length;
+  await act(async () => page.props!.onRefresh!());
+  await waitFor(() => expect(page.props!.recordsVersion).toBe(shown + 1));
+  expect(backend.dataset.mock.calls.length).toBe(calls + 1);
+});
+
+it("offers no changes on this computer's saved copy of the list", async () => {
+  const copy = { offline: true, savedAtMs: 5 };
+  backend.dataset.mockResolvedValue(described({ copy }));
+  show(true);
+  await screen.findByTestId("records");
+  expect(page.props!.copy).toEqual(copy);
+  expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
+});
+
+it("keeps a list hidden after a failed read until a new read answers", async () => {
+  backend.dataset.mockResolvedValue(described());
+  const onTitle = vi.fn();
+  const { refresh } = show(true, onTitle);
+  await screen.findByTestId("records");
+  backend.dataset.mockRejectedValue(new Error("Not found."));
+  refresh(1);
+  await screen.findByText("This list can't be shown.");
+  // The title goes with the rows.
+  await waitFor(() => expect(onTitle).toHaveBeenLastCalledWith(""));
+  let answer!: (value: unknown) => void;
+  backend.dataset.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  refresh(2);
+  await waitFor(() => expect(answer).toBeDefined());
+  // While the new read is out, the list it replaced stays hidden.
+  expect(screen.queryByTestId("records")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("This list can't be shown.");
+  await act(async () => answer(described()));
+  await screen.findByTestId("records");
+});
+
+it("takes a saved copy from a change's answer, and not from one a newer read replaced", async () => {
+  const copy = { offline: true, savedAtMs: 5 };
+  const offline = { kind: "invoked", result: [], revision: 1, replayed: false, copy };
+  let answer!: (value: unknown) => void;
+  backend.dataset.mockImplementation(async (request: { action: string }) =>
+    request.action === "describe" ? described() : new Promise((resolve) => (answer = resolve)),
+  );
+  const { refresh } = show(true);
+  await screen.findByTestId("records");
+  // A change goes out, then a Refresh reads the list again before the change answers.
+  const late = page.props!.invoke(change, new AbortController().signal);
+  const shown = page.props!.recordsVersion!;
+  refresh(1);
+  await waitFor(() => expect(page.props!.recordsVersion).toBe(shown + 1));
+  await act(async () => {
+    answer(offline);
+    await late;
+  });
+  expect(page.props!.copy).toBeUndefined();
+  expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4), id(5)]);
+  // A change that answers from this computer's saved copy leaves the list read-only.
+  backend.dataset.mockResolvedValue(offline);
+  await act(() => page.props!.invoke(change, new AbortController().signal));
+  expect(page.props!.copy).toEqual(copy);
+  expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
+});

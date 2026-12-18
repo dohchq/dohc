@@ -185,11 +185,13 @@ export const WorkReferenceOpen = z.discriminatedUnion("to", [
   z.object({ to: z.literal("collection"), path: z.string().min(1) }).strict(),
   // An app by its folder.
   z.object({ to: z.literal("app"), path: z.string().min(1) }).strict(),
-  // A data Collection's table or record, by its dataset.json.
+  // A data Collection's table or record, by its dataset.json. A received
+  // share holds no dataset.json for a list its owner granted, so there the
+  // table opens by its id alone.
   z
     .object({
       to: z.literal("data"),
-      datasetPath: z.string().min(1),
+      datasetPath: z.string().min(1).optional(),
       tableId: z.string().min(1),
       datasetId: z.string().min(1).max(128),
       recordId: WorkRecordId.optional(),
