@@ -3,19 +3,16 @@ import type { ReactNode } from "react";
 import { LazySourceCodeEditor } from "./LazySourceCodeEditor";
 import { PreloadableFallback } from "./preloadableLazy";
 import { ViewActions } from "./fileInspectorUi";
-import type { PendingTextUndo } from "./fileEditorUndo";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
 import { PendingState } from "./ui/PendingState";
 import { StateMark } from "./ui/StateMark";
-import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
+import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
 
 // A text, code or JSON file's actions in its tab row: the save state and
 // Share. The tab's icon already says what the file is.
 export function TextViewActions(props: {
   testId: string;
   onShare?: () => void;
-  // The app this file is the entry of: Run opens its local preview.
-  onRun?: () => void;
   controls?: ReactNode;
   saveState: SaveState;
   truncated?: boolean;
@@ -24,7 +21,6 @@ export function TextViewActions(props: {
   return (
     <ViewActions
       onShare={props.onShare}
-      onRun={props.onRun}
       actions={props.controls}
       status={
         <StateMark
@@ -56,13 +52,8 @@ export function TextEditorView({
   reopenKey,
   switchReadPending,
   switchUnresyncedRef,
-  onSaveStateChange,
-  registerDraftFlush,
-  pendingUndo,
-  onPendingUndoConsumed,
   localBuffer,
   onShare,
-  onRun,
   controls,
   renderPreview,
   onScrollLineApplied,
@@ -82,17 +73,12 @@ export function TextEditorView({
   path: string;
   truncated?: boolean;
   readOnly?: boolean;
-  onSaveStateChange?: (state: SaveState) => void;
-  registerDraftFlush?: (flush: DraftFlush | null) => void;
-  pendingUndo?: PendingTextUndo;
-  onPendingUndoConsumed?: (token: number) => void;
   localBuffer: SharedLocalDocument;
   // Search-result landing for read-only text views: scroll the
   // pre so the matched line sits in the upper third.
   scrollLine?: number;
   onScrollLineApplied?: () => void;
   onShare?: () => void;
-  onRun?: () => void;
   // Beside Share in the tab row.
   controls?: ReactNode;
   // Shown in place of the editor, which stays mounted to keep its undo history.
@@ -111,8 +97,6 @@ export function TextEditorView({
     reopenKey,
     switchReadPending,
     switchUnresyncedRef,
-    onSaveStateChange,
-    registerDraftFlush,
     localBuffer,
   });
   const preview = renderPreview?.(editor.draft);
@@ -121,7 +105,6 @@ export function TextEditorView({
       <TextViewActions
         testId={testId}
         onShare={onShare}
-        onRun={onRun}
         controls={controls}
         saveState={editor.saveState}
         truncated={truncated}
@@ -139,8 +122,6 @@ export function TextEditorView({
             readOnly={truncated || readOnly}
             scrollLine={scrollLine}
             onScrollLineApplied={onScrollLineApplied}
-            pendingUndo={pendingUndo}
-            onPendingUndoConsumed={onPendingUndoConsumed}
             onChange={editor.setDraft}
             onSave={() => void editor.saveNow()}
           />

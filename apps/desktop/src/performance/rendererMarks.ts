@@ -16,10 +16,6 @@ export function readSwitchTimeline(): SwitchTimelineEntry[] {
   return rendererMarks.readSwitchTimeline();
 }
 
-export function fileOpenStartMark(groupId: string): string {
-  return `file-open-start:${groupId}`;
-}
-
 declare global {
   interface Window {
     // Present only when the preload exposed the test bridge (DOHC_DESKTOP_TEST=1).

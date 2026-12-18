@@ -192,7 +192,6 @@ function withWrite(snapshot: Snapshot, write: CellWrite): Snapshot {
 export function DatabaseStudioView(props: {
   workspaceId: string;
   path: string;
-  fileOpenStartMark?: string;
   refreshKey?: number;
   onSharePath?: (path: string) => void;
   // Mounted shares (and other read-only surfaces): cells never enter edit
@@ -261,15 +260,14 @@ export function DatabaseStudioView(props: {
       });
   }, [workspaceId, path, refreshKey]);
 
-  // Performance measure (post-commit, snapshot rendered): click → read-only
-  // snapshot read → first page of rows on screen.
+  // Performance mark (post-commit, snapshot rendered): the first page of rows
+  // is on screen.
   useEffect(() => {
     if (snapshot) {
-      rendererMarks.measureSince("sqlite-first-page", props.fileOpenStartMark ?? "file-open-start");
       // Last-wins: readers poll this epoch for freshness (see FileInspector).
       rendererMarks.mark("sqlite-first-page-rendered");
     }
-  }, [props.fileOpenStartMark, snapshot]);
+  }, [snapshot]);
 
   // A write shows only in the database it was written to, while it is open.
   const shown = useMemo(

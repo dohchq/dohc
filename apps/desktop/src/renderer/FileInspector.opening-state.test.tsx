@@ -22,7 +22,7 @@ import {
   resetOrphanedDraftsAndSettle,
   TEST_CONTENT_HASH,
 } from "./FileInspector.draft-fixture";
-import { type DraftFlush } from "./useAutosavedTextDraft";
+import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "./pendingEditorDrafts";
 
 setupFileInspectorTests();
 
@@ -106,17 +106,13 @@ describe("markdown document opening state", () => {
     };
   }
 
-  async function renderLegacyMarkdown(
-    bridge: ReturnType<typeof makeHeldOpenBridge>,
-    registerDraftFlush?: (flush: DraftFlush | null) => void,
-  ) {
+  async function renderLegacyMarkdown(bridge: ReturnType<typeof makeHeldOpenBridge>) {
     vi.stubGlobal("dohcDesktop", bridge.bridgeMock);
     const view = render(
       <FileInspector
         workspaceId="ws-1"
         path="a.md"
         refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
-        registerDraftFlush={registerDraftFlush}
       />,
     );
     await waitFor(() => expect(bridge.bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(1));
@@ -223,10 +219,7 @@ describe("markdown document opening state", () => {
         resolveConflict = () => resolve({ status: "conflict", currentContentHash: externalHash });
       });
       bridge.bridgeMock.writeWorkspaceText.mockImplementationOnce(() => heldConflict);
-      let registeredFlush: DraftFlush | null = null;
-      await renderLegacyMarkdown(bridge, (flush) => {
-        registeredFlush = flush;
-      });
+      await renderLegacyMarkdown(bridge);
       const editor = await screen.findByTestId("markdown-editor");
       expect(editor.classList.contains("dohc-code-editor")).toBe(false);
 
@@ -237,11 +230,8 @@ describe("markdown document opening state", () => {
       await waitFor(() =>
         expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("saving"),
       );
-      const flush = await waitFor(() => {
-        if (!registeredFlush) throw new Error("draft flush has not registered");
-        return registeredFlush;
-      });
-      const firstFlush = flush();
+      await waitFor(() => expect(hasPendingEditorDrafts()).toBe(true));
+      const firstFlush = settlePendingEditorDrafts();
       await waitFor(() => expect(bridge.bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1));
       const firstIssuedBody = bridge.bridgeMock.writeWorkspaceText.mock.calls[0]?.[0].text;
       expect(firstIssuedBody).toContain("L1");

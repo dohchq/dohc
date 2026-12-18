@@ -1,6 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import { act, screen, waitFor } from "@testing-library/react";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { AUTOSAVE_DEBOUNCE_MS } from "./useAutosavedTextDraft";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "../workspaces/workspaceTextLimits";
@@ -226,17 +226,17 @@ export async function findSourceEditor(): Promise<CodeEditorTestHost> {
   });
 }
 
-// Why the toggle can be missing at all: registerSourceToggle lands in a
-// passive effect, and findByTestId resolves from a MutationObserver callback
-// that can beat React's effect flush on a busy box. `toggle?.()` then silently
-// does nothing -- the component stays in WYSIWYG and the test spends its whole
-// asyncUtil window waiting for a source view nobody ever asked for. Never
-// optional-chain a missing toggle away; wait for it.
-export async function toggleSourceOnce(read: () => (() => void) | null): Promise<void> {
-  const toggle = await waitFor(() => {
-    const registered = read();
-    if (!registered) throw new Error("registerSourceToggle has not run yet");
-    return registered;
-  });
-  act(() => toggle());
+// Presses the page's own Edit toggle, which walks read, editor and source,
+// until the source editor shows. Each press waits for the mode to change.
+export async function openSourceView(): Promise<void> {
+  for (let press = 0; press < 3; press += 1) {
+    if (screen.queryByTestId("markdown-editor")?.classList.contains("dohc-code-editor")) return;
+    const toggle = await findEnabledMarkdownEditToggle();
+    const label = toggle.textContent;
+    act(() => toggle.click());
+    await waitFor(() =>
+      expect(screen.getByTestId("markdown-edit-toggle").textContent).not.toBe(label),
+    );
+  }
+  await findSourceEditor();
 }

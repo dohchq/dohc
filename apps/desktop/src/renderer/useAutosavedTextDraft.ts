@@ -52,8 +52,6 @@ export function useAutosavedTextDraft(props: {
   // armed until this hook applies the landed body.
   switchReadPending: boolean;
   switchUnresyncedRef: { current: boolean };
-  onSaveStateChange?: (state: SaveState) => void;
-  registerDraftFlush?: (flush: DraftFlush | null) => void;
   refreshAfterConflict: () => void;
   localBuffer: SharedLocalDocument;
   // A refusal the parent assigns during its own render. It reaches a write
@@ -327,10 +325,6 @@ export function useAutosavedTextDraft(props: {
     conflictRefreshRequestId.current = requestId;
     props.refreshAfterConflict();
   }
-
-  useEffect(() => {
-    props.onSaveStateChange?.(saveState);
-  }, [saveState, props.onSaveStateChange]);
 
   useEffect(() => {
     const id = conflictDraftId.current;
@@ -740,7 +734,7 @@ export function useAutosavedTextDraft(props: {
     saveTimer.current = setTimeout(() => void saveNow(), AUTOSAVE_DEBOUNCE_MS);
   }
 
-  const { workspaceId, path, registerDraftFlush, localBuffer } = props;
+  const { workspaceId, path, localBuffer } = props;
   useEffect(() => {
     unmounted.current = false;
     const retireAfterSettlement = () => {
@@ -867,11 +861,9 @@ export function useAutosavedTextDraft(props: {
       flushInFlight.current = flush;
       return flush;
     };
-    registerDraftFlush?.(flushDraft);
     exitFlush.current = flushDraft;
-    return () => registerDraftFlush?.(null);
     // writeDraftNow uses refs for the draft; workspace/path are stable per keyed inspector.
-  }, [registerDraftFlush]);
+  }, []);
 
   const pendingDraftTargetRef = useRef({ workspaceId, path });
   pendingDraftTargetRef.current = { workspaceId, path };

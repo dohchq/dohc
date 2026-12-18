@@ -12,7 +12,6 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
-import { flushSync } from "react-dom";
 import type { ImportToDatabaseResult } from "../ipc/bridgeContract";
 import { hasPrimaryModifier } from "../shortcuts/shortcutRegistry";
 import { bridge } from "./bridge";
@@ -36,7 +35,7 @@ import {
 import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
 import { StateMark } from "./ui/StateMark";
 import { isComposingKey } from "./ui/keys";
-import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
+import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
 
 // Derives where a CSV/JSON import materializes: a sibling .sqlite, table named
 // after the file. Keeps the import one click and the result next to its source.
@@ -131,7 +130,6 @@ function deletedWords(deleted: DeleteRun["rows"]): string {
 interface ImportHooks {
   onOpenPath?: (path: string) => void;
   onNotice?: CsvNoticeCallback;
-  onClosePath?: (path: string) => void;
   onError?: ReportButtonError;
 }
 
@@ -154,7 +152,6 @@ function undoImport(
   hooks: ImportHooks,
 ): () => void {
   const run = async () => {
-    flushSync(() => hooks.onClosePath?.(result.path));
     try {
       await bridge().undoDatabaseImport({ workspaceId, operationId: result.operationId });
     } catch (cause) {
@@ -513,14 +510,11 @@ export function CsvView({
   reopenKey,
   switchReadPending,
   switchUnresyncedRef,
-  onSaveStateChange,
-  registerDraftFlush,
   localBuffer,
   csvSource,
   onShare,
   onError,
   onNotice,
-  onClosePath,
 }: {
   reopenKey?: number;
   switchReadPending: boolean;
@@ -539,18 +533,15 @@ export function CsvView({
   // is read-only.
   truncated?: boolean;
   readOnly?: boolean;
-  onSaveStateChange?: (state: SaveState) => void;
-  registerDraftFlush?: (flush: DraftFlush | null) => void;
   localBuffer: SharedLocalDocument;
   // Where the file comes from. Only a workspace's own CSV is offered Import
   // on its preview's bound.
   csvSource?: "workspace-file" | "received-share" | "dataset";
   onShare?: () => void;
-  // The shell's hooks: a failed import is a toast and a Notices row, and a
-  // finished one a toast whose Undo closes the database's tabs.
+  // A failed import is a toast and a Notices row, and a finished one a toast
+  // with Undo.
   onError?: ReportButtonError;
   onNotice?: CsvNoticeCallback;
-  onClosePath?: (path: string) => void;
 }) {
   const locked = Boolean(truncated || readOnly);
   const [raw, setRaw] = useState(false);
@@ -596,8 +587,6 @@ export function CsvView({
     reopenKey,
     switchReadPending,
     switchUnresyncedRef,
-    onSaveStateChange,
-    registerDraftFlush,
     localBuffer,
   });
   const delimiter = delimiterForPath(path);
@@ -919,7 +908,7 @@ export function CsvView({
     if (locked) return;
     const current = () =>
       target.current?.workspaceId === workspaceId && target.current.path === path;
-    const hooks = { onOpenPath, onNotice, onClosePath, onError };
+    const hooks = { onOpenPath, onNotice, onError };
     try {
       const result = await importCsv(workspaceId, path);
       if (result && current()) imported(workspaceId, result, hooks);

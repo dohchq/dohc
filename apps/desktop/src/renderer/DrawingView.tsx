@@ -1,4 +1,3 @@
-import type { SaveState } from "@dohc/workspace-contracts/save-state";
 import type { BinaryFileData } from "@excalidraw/excalidraw/types";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ExcalidrawCanvasProps } from "./ExcalidrawCanvas";
@@ -24,7 +23,7 @@ import { PendingState } from "./ui/PendingState";
 import { StateMark } from "./ui/StateMark";
 import { editingStopped } from "./readOnlyReasons";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
-import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
+import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
 
 export const LazyExcalidrawCanvas = preloadableLazy<ExcalidrawCanvasProps>(() => {
   pointExcalidrawAtAppFonts();
@@ -47,8 +46,6 @@ export function DrawingView({
   reopenKey,
   switchReadPending,
   switchUnresyncedRef,
-  onSaveStateChange,
-  registerDraftFlush,
   onShare,
   notice,
   recoveryNotices,
@@ -73,33 +70,17 @@ export function DrawingView({
   reopenKey?: number;
   switchReadPending: boolean;
   switchUnresyncedRef: { current: boolean };
-  registerDraftFlush?: (flush: DraftFlush | null) => void;
   onShare?: () => void;
   notice?: React.ReactNode;
   recoveryNotices: React.ReactNode;
   engine: UseEngineDoc;
   onRetryEngineOpen: () => void;
   presenceFactory?: ExcalidrawPresenceFactory | null;
-  onSaveStateChange?: (state: SaveState) => void;
   localBuffer: SharedLocalDocument;
   onButtonError?: ReportButtonError;
 }) {
   const engineMode = engine.available && engine.doc !== null;
   const engineReadOnly = !engine.engineMayEdit;
-  const engineModeRef = useRef(engineMode);
-  engineModeRef.current = engineMode;
-  const flushEngineRef = useRef(engine.flushPendingLocalUpdates);
-  flushEngineRef.current = engine.flushPendingLocalUpdates;
-  const registerFlush = useMemo(
-    () =>
-      registerDraftFlush &&
-      ((flush: DraftFlush | null) =>
-        registerDraftFlush(
-          flush &&
-            ((options) => (engineModeRef.current ? flushEngineRef.current() : flush(options))),
-        )),
-    [registerDraftFlush],
-  );
   const editor = useAutosavedTextDraft({
     body,
     contentHash,
@@ -113,8 +94,6 @@ export function DrawingView({
     reopenKey,
     switchReadPending,
     switchUnresyncedRef,
-    onSaveStateChange: engineMode || engine.opening ? undefined : onSaveStateChange,
-    registerDraftFlush: registerFlush,
     localBuffer,
   });
   const blankFile = !engineMode && editor.getDraft().trim() === "";
@@ -154,11 +133,6 @@ export function DrawingView({
     }
     // valueRevision advances only when the hook accepts a new disk snapshot.
   }, [editor.valueRevision, truncated]);
-
-  useEffect(() => {
-    if (!engineMode) return;
-    onSaveStateChange?.(engine.saveState);
-  }, [engineMode, engine.saveState, onSaveStateChange]);
 
   const canvasReadOnly = readOnly || engineReadOnly;
   const drawingReady = engineMode || document.value !== null;

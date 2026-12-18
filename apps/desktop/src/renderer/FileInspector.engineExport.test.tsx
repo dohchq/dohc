@@ -184,23 +184,4 @@ describe("engine-mode DocumentMenu exports the live editor body, not stale props
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(yDocToMarkdown(doc)));
     remote.destroy();
   });
-
-  it("flushes pending live edits before the shell starts a path mutation", async () => {
-    let registeredFlush: (() => Promise<void>) | null = null;
-    render(
-      <FileInspector
-        workspaceId="ws-1"
-        path="a.md"
-        registerDraftFlush={(flush) => {
-          registeredFlush = flush;
-        }}
-      />,
-    );
-    await screen.findByTestId("editor-stub");
-    await waitFor(() => expect(registeredFlush).not.toBeNull());
-
-    await registeredFlush!();
-
-    expect(flushPendingLocalUpdates).toHaveBeenCalledOnce();
-  });
 });

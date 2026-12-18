@@ -96,7 +96,7 @@ describe("raw HTML in a browser", () => {
   });
 
   it.each([["that matches the restore", "Shared."]])(
-    "keeps a pending undo out of a shared document from loading through recovery, with local text %s",
+    "loads a shared document through recovery without writing to it, with local text %s",
     async (_name, value) => {
       const first = receivedYDoc("Shared.");
       const recovered = receivedYDoc("Shared.");
@@ -105,7 +105,6 @@ describe("raw HTML in a browser", () => {
       first.on("update", recordUpdate);
       recovered.on("update", recordUpdate);
       const onDirty = vi.fn();
-      const onPendingUndoConsumed = vi.fn();
       const props = (
         ydoc: Y.Doc,
         status: "connecting" | "connected" | "disconnected",
@@ -118,8 +117,6 @@ describe("raw HTML in a browser", () => {
           path: "notes/raw.md",
           knownFiles: [],
           collab: { ydoc, status, peerCount: 0, synced },
-          pendingUndo: { token: 1, undoText: rawHtml.markdown, restoredText: "Shared." },
-          onPendingUndoConsumed,
         });
       const shared = canonical.nodeFromJSON(parseRichdocMarkdown("Shared.")).toJSON();
       const boundEditor = (previous?: Editor) =>
@@ -134,7 +131,6 @@ describe("raw HTML in a browser", () => {
         expect(editor.getJSON()).toEqual(shared);
         expect(updates).toEqual([]);
         expect(onDirty).not.toHaveBeenCalled();
-        expect(onPendingUndoConsumed).not.toHaveBeenCalled();
       };
       const view = render(props(first, "connecting", false));
       try {

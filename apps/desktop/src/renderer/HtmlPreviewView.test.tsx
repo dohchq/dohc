@@ -69,7 +69,6 @@ describe("an HTML file's Preview and Source", () => {
       await waitFor(() => expect(editorHost().querySelector(".cm-content")).not.toBeNull());
       expect(mode("Source").getAttribute("aria-checked")).toBe("true");
       expect(editorHidden()).toBe(false);
-      expect(screen.queryByTestId("file-run-app")).toBeNull();
       expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
     },
   );
