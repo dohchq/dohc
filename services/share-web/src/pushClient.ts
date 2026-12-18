@@ -10,8 +10,7 @@ import {
   parseNamedLiveBrowserClientLimits,
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
-import { createNamedRelayCalls } from "./namedRelayCalls";
-import { fromThisSite } from "./fetchSite";
+import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 
 const cacheHeaders = { "cache-control": "private, no-store" };
 
@@ -32,14 +31,7 @@ export function createPushClient(options: {
   fetchRelay(request: Request): Promise<Response>;
 }) {
   const limits = parseNamedLiveBrowserClientLimits(options.limits),
-    origin = new URL(options.publicOrigin);
-  if (
-    origin.protocol !== "https:" ||
-    origin.origin !== options.publicOrigin ||
-    options.exchangeKey.length < 32
-  ) {
-    throw new TypeError("Invalid push configuration.");
-  }
+    door = createAccountDoor(options, "Invalid push configuration.");
   const maxRequestBytes = Math.min(limits.maxRequestBytes, PUSH_MAX_REQUEST_BYTES);
   const refuse = () =>
     Response.json({ ok: false, error: "not found" }, { status: 404, headers: cacheHeaders });
@@ -59,13 +51,7 @@ export function createPushClient(options: {
     if (
       !(PUSH_PATHS as readonly string[]).includes(path) ||
       request.method !== "POST" ||
-      url.search ||
-      request.signal.aborted ||
-      request.headers.get("host") !== origin.host ||
-      !fromThisSite(request) ||
-      request.headers.get("origin") !== options.publicOrigin ||
-      request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
-        "application/json"
+      !door.admits(request)
     )
       return refuse();
     const cookie = namedAccountCookie(request.headers.get("cookie"), options.publicOrigin);
@@ -95,18 +81,7 @@ export function createPushClient(options: {
       }
       if (Buffer.byteLength(body) > maxRequestBytes) return tooLarge();
       const response = await relay(
-        new Request(new URL(`/sync${path}`, options.relayUrl), {
-          method: "POST",
-          redirect: "manual",
-          signal,
-          body,
-          headers: {
-            cookie,
-            origin: options.publicOrigin,
-            "x-dohc-relay-exchange-key": options.exchangeKey,
-            "content-type": "application/json",
-          },
-        }),
+        door.relayRequest(`/sync${path}`, { method: "POST", signal, cookie, body }),
       );
       if (response.redirected || response.headers.has("location")) return refuse();
       if (response.status >= 500) return unavailable();

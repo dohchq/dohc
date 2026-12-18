@@ -14,9 +14,8 @@ import {
   parseNamedLiveBrowserClientLimits,
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
-import { createNamedRelayCalls } from "./namedRelayCalls";
+import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 import { isSessionDiscriminator } from "./sessionDiscriminator";
-import { fromThisSite } from "./fetchSite";
 
 export function createNamedLiveTicketClient(options: {
   relayUrl: string;
@@ -26,13 +25,7 @@ export function createNamedLiveTicketClient(options: {
   fetchRelay(request: Request): Promise<Response>;
 }) {
   const limits = parseNamedLiveBrowserClientLimits(options.limits),
-    origin = new URL(options.publicOrigin);
-  if (
-    origin.protocol !== "https:" ||
-    origin.origin !== options.publicOrigin ||
-    options.exchangeKey.length < 32
-  )
-    throw new TypeError("Invalid named live ticket transport.");
+    door = createAccountDoor(options, "Invalid named live ticket transport.");
   const refusal = () => Response.json({ ok: false, error: "not found" }, { status: 404 });
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
@@ -45,14 +38,8 @@ export function createNamedLiveTicketClient(options: {
     const url = new URL(request.url);
     if (
       url.pathname !== "/api/live/named-ticket" ||
-      url.search ||
       request.method !== "POST" ||
-      request.signal.aborted ||
-      request.headers.get("host") !== origin.host ||
-      request.headers.get("origin") !== options.publicOrigin ||
-      !fromThisSite(request) ||
-      request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
-        "application/json" ||
+      !door.admits(request) ||
       calls.full
     )
       return refusal();
@@ -76,18 +63,7 @@ export function createNamedLiveTicketClient(options: {
       });
       if (Buffer.byteLength(body) > limits.maxRequestBytes) return refusal();
       const response = await relay(
-        new Request(new URL("/sync/live/named-tickets", options.relayUrl), {
-          method: "POST",
-          redirect: "manual",
-          signal,
-          body,
-          headers: {
-            "content-type": "application/json",
-            cookie,
-            origin: options.publicOrigin,
-            "x-dohc-relay-exchange-key": options.exchangeKey,
-          },
-        }),
+        door.relayRequest("/sync/live/named-tickets", { method: "POST", signal, cookie, body }),
       );
       if (
         ![200, NAMED_LIVE_STOPPED_STATUS, LINK_REFUSALS.link_live_starting.status].includes(

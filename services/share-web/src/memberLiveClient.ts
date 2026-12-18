@@ -7,10 +7,9 @@ import {
   parseNamedLiveBrowserClientLimits,
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
-import { createNamedRelayCalls } from "./namedRelayCalls";
+import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 import { isSessionDiscriminator } from "./sessionDiscriminator";
 import { selfHostLiveProfile } from "../../sync-relay/src/selfHostLiveProfile";
-import { fromThisSite } from "./fetchSite";
 
 export const MEMBER_OPEN_PATH = "/api/live/member-open";
 export const MEMBER_READY_PATH = "/api/live/member-ready";
@@ -36,15 +35,9 @@ export function createMemberLiveClient(options: {
   readiness?: { maxPendingRequests: number; maxPendingPerUser: number };
   fetchRelay(request: Request): Promise<Response>;
 }) {
-  const limits = parseNamedLiveBrowserClientLimits(options.limits),
-    origin = new URL(options.publicOrigin);
+  const limits = parseNamedLiveBrowserClientLimits(options.limits);
   const readiness = options.readiness ?? selfHostLiveProfile().desktopReadiness;
-  if (
-    origin.protocol !== "https:" ||
-    origin.origin !== options.publicOrigin ||
-    options.exchangeKey.length < 32
-  )
-    throw new TypeError("Invalid member live transport.");
+  const door = createAccountDoor(options, "Invalid member live transport.");
   const refusal = () =>
     Response.json(
       { ok: false, error: "not found" },
@@ -82,14 +75,8 @@ export function createMemberLiveClient(options: {
     const pool = ready ? readyCalls : calls;
     if (
       (!ready && !owner && url.pathname !== MEMBER_OPEN_PATH) ||
-      url.search ||
       request.method !== "POST" ||
-      request.signal.aborted ||
-      request.headers.get("host") !== origin.host ||
-      request.headers.get("origin") !== options.publicOrigin ||
-      !fromThisSite(request) ||
-      request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
-        "application/json" ||
+      !door.admits(request) ||
       pool.full
     )
       return refusal();
@@ -117,27 +104,13 @@ export function createMemberLiveClient(options: {
         );
         if (Buffer.byteLength(body) > limits.maxRequestBytes) return refusal();
         const response = await relay(
-          new Request(
-            new URL(
-              owner
-                ? `/sync/${encodeURIComponent(parseLiveUpdateIdentifier(value.workspaceId, "workspace ID"))}/ops/openPage`
-                : ready
-                  ? "/sync/live/member-ready"
-                  : "/sync/live/member-open",
-              options.relayUrl,
-            ),
-            {
-              method: "POST",
-              redirect: "manual",
-              signal,
-              body,
-              headers: {
-                "content-type": "application/json",
-                cookie,
-                origin: options.publicOrigin,
-                "x-dohc-relay-exchange-key": options.exchangeKey,
-              },
-            },
+          door.relayRequest(
+            owner
+              ? `/sync/${encodeURIComponent(parseLiveUpdateIdentifier(value.workspaceId, "workspace ID"))}/ops/openPage`
+              : ready
+                ? "/sync/live/member-ready"
+                : "/sync/live/member-open",
+            { method: "POST", signal, cookie, body },
           ),
         );
         const kind = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
