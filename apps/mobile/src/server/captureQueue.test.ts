@@ -15,7 +15,7 @@ const okCapture = (): Answer => ({
     ok: true,
     result: {
       ok: true,
-      path: "Inbox/2026-11-28-quick-note-aaaaaa.md",
+      path: "Incoming/2026-11-28-quick-note-aaaaaa.md",
       objectId: "obj-1",
       recordId: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
     },

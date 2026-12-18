@@ -3018,9 +3018,10 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       },
     },
   },
-  inbox: {
-    summary: "Capture notes and links into the workspace Inbox and triage them.",
-    notes: ["Creates Inbox/ lazily on first capture. Listing does not create Inbox/."],
+  incoming: {
+    summary:
+      "Add notes and links to the workspace's Incoming folder, where agents and other tools leave things that have not been put anywhere yet, and sort them.",
+    notes: ["Creates Incoming/ on first use. Listing does not create Incoming/."],
     verbs: {
       add: declaredWrite("inboxAdd", (input) => {
         const title = lastValue(input, "--title");
@@ -3034,7 +3035,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         }
         const body = input.operands.length > 0 ? input.operands.join(" ") : undefined;
         if (!title?.trim() && !url?.trim() && !body?.trim()) {
-          fail("inbox add requires --title, --url, or body text");
+          fail("incoming add requires --title, --url, or body text");
         }
         const parsed = InboxAddInput.safeParse({
           ...(title !== undefined ? { title } : {}),
@@ -3043,22 +3044,22 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           ...(body !== undefined ? { body } : {}),
         });
         if (!parsed.success) {
-          fail(parsed.error.issues[0]?.message ?? "invalid inbox add input");
+          fail(parsed.error.issues[0]?.message ?? "invalid incoming add input");
         }
         return parsed.data;
       }),
       archive: declaredWrite("inboxArchive", ({ operands }) => {
         const [item, ...extra] = operands;
-        if (!item) fail("inbox archive requires a path under Inbox/");
-        noExtraArgs(extra, "inbox archive");
+        if (!item) fail("incoming archive requires a path under Incoming/");
+        noExtraArgs(extra, "incoming archive");
         return InboxArchiveInput.parse({ item });
       }),
       move: declaredWrite("inboxMove", ({ operands }) => {
         const [item, rawFolder, ...extra] = operands;
         if (!item || rawFolder === undefined) {
-          fail("inbox move requires a path under Inbox/ and a target folder");
+          fail("incoming move requires a path under Incoming/ and a target folder");
         }
-        noExtraArgs(extra, "inbox move");
+        noExtraArgs(extra, "incoming move");
         const targetFolder = rawFolder === "." ? "" : rawFolder;
         return InboxMoveInput.parse({ item, targetFolder });
       }),
@@ -3907,6 +3908,9 @@ function stripGlobalFlags(argv: readonly string[]): {
   };
 }
 
+// A command that was renamed, so an agent that types the old name learns the new one.
+const RENAMED_COMMANDS: Readonly<Record<string, string>> = { inbox: "incoming" };
+
 /** Leads into the help command for an unknown name, with the name it likely meant when there is one. */
 function seeHelp(name: string, candidates: readonly string[]): string {
   const meant = nearest(name, candidates);
@@ -3924,6 +3928,9 @@ export function parseCliArguments(
   const [commandName, verbName, ...tokens] = help ? names : global.tokens;
   if (!commandName) return { help: [] };
   const command = lookup(CLI_COMMANDS, commandName);
+  const renamed = lookup(RENAMED_COMMANDS, commandName);
+  if (!command && renamed)
+    fail(`'dohc ${commandName}' is now 'dohc ${renamed}'; run dohc ${renamed} --help`);
   if (!command)
     fail(
       `unknown command '${commandName}'; ${seeHelp(commandName, Object.keys(CLI_COMMANDS))} dohc --help`,

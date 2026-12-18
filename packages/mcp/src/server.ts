@@ -157,6 +157,13 @@ const RETIRED_TOOLS: ReadonlySet<string> = new Set([
 ]);
 const retiredNote = (arg: string) =>
   `dohc-mcp: ignoring ${arg}; account direct messages were removed from dohc.\n`;
+// Tools that were renamed. An old config that names one offers it under its new name.
+const RENAMED_TOOLS: Readonly<Record<string, McpToolName>> = {
+  dohc_inbox_add: "dohc_incoming_add",
+  dohc_inbox_archive: "dohc_incoming_archive",
+  dohc_inbox_list: "dohc_incoming_list",
+  dohc_inbox_move: "dohc_incoming_move",
+};
 
 export function parseArgs(argv: string[]): ToolContext {
   let root = nonEmptyArg(process.cwd(), "workspace root");
@@ -173,9 +180,15 @@ export function parseArgs(argv: string[]): ToolContext {
     else if (flag === "--tool") {
       const name = argv[++i];
       toolsNamed = true;
+      const renamed = name !== undefined && Object.hasOwn(RENAMED_TOOLS, name);
       if (name !== undefined && RETIRED_TOOLS.has(name))
         process.stderr.write(retiredNote(`--tool ${name}`));
-      else tools.add(toolArg(name));
+      else if (renamed) {
+        process.stderr.write(
+          `dohc-mcp: --tool ${name} is now --tool ${RENAMED_TOOLS[name]}; using that.\n`,
+        );
+        tools.add(RENAMED_TOOLS[name]!);
+      } else tools.add(toolArg(name));
     } else if (flag === "--agent-id") agentId = agentIdArg(argv[++i]);
     // An old config that still passes this keeps every other tool.
     else if (flag === "--account-dms") process.stderr.write(retiredNote(flag));
@@ -401,7 +414,7 @@ function toolExposure(ctx: ToolContext) {
 export function createDohcMcpServer(ctx: ToolContext): McpServer {
   const exposes = toolExposure(ctx);
   const server = new McpServer(
-    { name: "dohc", version: "0.3.0" },
+    { name: "dohc", version: "0.4.0" },
     { instructions: buildInstructions(exposes) },
   );
 

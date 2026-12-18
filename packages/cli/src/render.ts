@@ -987,7 +987,7 @@ ${rotated.endpointUrl}`;
       return renderUndoAgentRun(result as Extract<CliResultByVerb["undoAgentRun"], { ok: true }>);
     case "inboxList": {
       const list = result as CliResultByVerb["inboxList"];
-      if (!list.exists || list.items.length === 0) return "Inbox is empty.";
+      if (!list.exists || list.items.length === 0) return "Incoming is empty.";
       const lines = list.items.map((item) => {
         const parts = [
           `[${item.status ?? "New"}]`,
@@ -1003,7 +1003,7 @@ ${rotated.endpointUrl}`;
     }
     case "inboxAdd": {
       const added = result as CliResultByVerb["inboxAdd"];
-      return added.ok ? `Captured ${lineSafe(added.title)} · ${added.path}` : added.reason;
+      return added.ok ? `Added ${lineSafe(added.title)} · ${added.path}` : added.reason;
     }
     case "inboxArchive": {
       const archived = result as CliResultByVerb["inboxArchive"];

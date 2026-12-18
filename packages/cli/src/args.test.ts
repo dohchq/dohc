@@ -542,6 +542,19 @@ describe("parseCliArguments", () => {
     expect(parseCliArguments(["chat", "--help", "post"], {})).toEqual({ help: ["chat", "post"] });
   });
 
+  it("adds to the Incoming folder and points the old inbox command at it", () => {
+    expect(
+      parseCliArguments(["incoming", "add", "--title", "Follow up", "Send it"], {}),
+    ).toMatchObject({
+      verb: "inboxAdd",
+      title: "Follow up",
+      body: "Send it",
+    });
+    expect(() => parseCliArguments(["inbox", "add", "--title", "Follow up"], {})).toThrow(
+      "'dohc inbox' is now 'dohc incoming'; run dohc incoming --help",
+    );
+  });
+
   it("reads --help as verb input once operands start", () => {
     expect(
       parseCliArguments(["chat", "post", "general", "Use", "-h", "for", "help"], {}),

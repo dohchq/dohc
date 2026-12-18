@@ -15,9 +15,9 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
       kind: "file",
       receivedIso: "2026-11-23T12:00:00Z",
       attachments: [
-        { path: "Inbox/files/my receipt.txt", isImage: false, label: "my receipt.txt" },
-        { path: "Inbox/files/back-2.png", isImage: true, label: "back [2].png" },
-        { path: "Inbox/files/notes.pdf", isImage: false, label: "notes `v1.pdf" },
+        { path: "Incoming/files/my receipt.txt", isImage: false, label: "my receipt.txt" },
+        { path: "Incoming/files/back-2.png", isImage: true, label: "back [2].png" },
+        { path: "Incoming/files/notes.pdf", isImage: false, label: "notes `v1.pdf" },
       ],
       body: [
         '[line 1\nline 2](files/multiline.pdf "Quarterly report")',
@@ -31,21 +31,21 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
     });
 
     expect(extractInboxAttachmentLinks(markdown)).toEqual([
-      "Inbox/files/my receipt.txt",
-      "Inbox/files/back-2.png",
-      "Inbox/files/notes.pdf",
-      "Inbox/files/multiline.pdf",
-      "Inbox/files/with space.png",
-      "Inbox/files/referenced.txt",
+      "Incoming/files/my receipt.txt",
+      "Incoming/files/back-2.png",
+      "Incoming/files/notes.pdf",
+      "Incoming/files/multiline.pdf",
+      "Incoming/files/with space.png",
+      "Incoming/files/referenced.txt",
     ]);
 
     const moves = [
-      { fromPath: "Inbox/files/my receipt.txt", toPath: "Projects/my receipt.txt" },
-      { fromPath: "Inbox/files/back-2.png", toPath: "Projects/back-2-renamed.png" },
-      { fromPath: "Inbox/files/notes.pdf", toPath: "Projects/notes.pdf" },
-      { fromPath: "Inbox/files/multiline.pdf", toPath: "Projects/multiline.pdf" },
-      { fromPath: "Inbox/files/with space.png", toPath: "Projects/with space.png" },
-      { fromPath: "Inbox/files/referenced.txt", toPath: "Projects/referenced.txt" },
+      { fromPath: "Incoming/files/my receipt.txt", toPath: "Projects/my receipt.txt" },
+      { fromPath: "Incoming/files/back-2.png", toPath: "Projects/back-2-renamed.png" },
+      { fromPath: "Incoming/files/notes.pdf", toPath: "Projects/notes.pdf" },
+      { fromPath: "Incoming/files/multiline.pdf", toPath: "Projects/multiline.pdf" },
+      { fromPath: "Incoming/files/with space.png", toPath: "Projects/with space.png" },
+      { fromPath: "Incoming/files/referenced.txt", toPath: "Projects/referenced.txt" },
     ];
 
     const moved = rewriteInboxMovedNoteMarkdown(markdown, moves);
@@ -59,7 +59,7 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
 
     const editedAfterMove = `${moved}\nFollow-up edit after filing.\n`;
     const restored = rewriteInboxRestoredNoteMarkdown(editedAfterMove, moves);
-    expect(restored).toContain("Attachment: Inbox/files/my receipt.txt");
+    expect(restored).toContain("Attachment: Incoming/files/my receipt.txt");
     expect(restored).toContain("[my receipt.txt](files/my%20receipt.txt)");
     expect(restored).toContain("![back \\[2\\].png](files/back-2.png)");
     expect(restored).toContain('[line 1\nline 2](files/multiline.pdf "Quarterly report")');
@@ -93,14 +93,14 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
       "",
     ].join("\n");
 
-    expect(extractInboxAttachmentLinks(markdown)).toEqual(["Inbox/files/real.png"]);
+    expect(extractInboxAttachmentLinks(markdown)).toEqual(["Incoming/files/real.png"]);
 
     const moved = rewriteInboxMovedNoteMarkdown(markdown, [
-      { fromPath: "Inbox/files/multiline-code.png", toPath: "Projects/multiline-code.png" },
-      { fromPath: "Inbox/files/quoted-fence.png", toPath: "Projects/quoted-fence.png" },
-      { fromPath: "Inbox/files/indented.png", toPath: "Projects/indented.png" },
-      { fromPath: "Inbox/files/fenced.png", toPath: "Projects/fenced.png" },
-      { fromPath: "Inbox/files/real.png", toPath: "Projects/real.png" },
+      { fromPath: "Incoming/files/multiline-code.png", toPath: "Projects/multiline-code.png" },
+      { fromPath: "Incoming/files/quoted-fence.png", toPath: "Projects/quoted-fence.png" },
+      { fromPath: "Incoming/files/indented.png", toPath: "Projects/indented.png" },
+      { fromPath: "Incoming/files/fenced.png", toPath: "Projects/fenced.png" },
+      { fromPath: "Incoming/files/real.png", toPath: "Projects/real.png" },
     ]);
     expect(moved).toContain("[example](files/multiline-code.png)`");
     expect(moved).toContain("> ![quoted fence](files/quoted-fence.png)");
@@ -125,37 +125,37 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
     ].join("\n");
 
     const movedToRoot = rewriteInboxMovedNoteMarkdown(markdown, [], {
-      fromPath: "Inbox/2026-11-23-rel.md",
+      fromPath: "Incoming/2026-11-23-rel.md",
       toPath: "2026-11-23-rel.md",
     });
     expect(movedToRoot).toContain(
       "See [Brief](Docs/brief.md#budget) and ![Logo](assets/logo.png).",
     );
     expect(movedToRoot).toContain(
-      "Also [Sibling](Inbox/sibling.md) and [External](https://example.com) and [Top](#top) and [Outside](../escape.md).",
+      "Also [Sibling](Incoming/sibling.md) and [External](https://example.com) and [Top](#top) and [Outside](../escape.md).",
     );
     expect(movedToRoot).toContain("[ref-brief]: Docs/spec.md?v=1");
 
     const restoredFromRoot = rewriteInboxRestoredNoteMarkdown(movedToRoot, [], {
-      fromPath: "Inbox/2026-11-23-rel.md",
+      fromPath: "Incoming/2026-11-23-rel.md",
       toPath: "2026-11-23-rel.md",
     });
     expect(restoredFromRoot).toBe(markdown);
 
     const movedDeep = rewriteInboxMovedNoteMarkdown(markdown, [], {
-      fromPath: "Inbox/2026-11-23-rel.md",
+      fromPath: "Incoming/2026-11-23-rel.md",
       toPath: "Projects/Q4/2026-11-23-rel.md",
     });
     expect(movedDeep).toContain(
       "See [Brief](../../Docs/brief.md#budget) and ![Logo](../../assets/logo.png).",
     );
     expect(movedDeep).toContain(
-      "Also [Sibling](../../Inbox/sibling.md) and [External](https://example.com) and [Top](#top) and [Outside](../../../escape.md).",
+      "Also [Sibling](../../Incoming/sibling.md) and [External](https://example.com) and [Top](#top) and [Outside](../../../escape.md).",
     );
     expect(movedDeep).toContain("[ref-brief]: ../../Docs/spec.md?v=1");
 
     const restoredFromDeep = rewriteInboxRestoredNoteMarkdown(movedDeep, [], {
-      fromPath: "Inbox/2026-11-23-rel.md",
+      fromPath: "Incoming/2026-11-23-rel.md",
       toPath: "Projects/Q4/2026-11-23-rel.md",
     });
     expect(restoredFromDeep).toBe(markdown);

@@ -175,7 +175,7 @@ export function mintInboxRecordId(): string {
 function assertWritableInboxWorkspace(operation: InboxOperationLike): void {
   operation.assertCurrent();
   if (operation.workspace.readOnly || operation.workspace.shareView !== undefined) {
-    throw new Error("Inbox requires the owning writable workspace. Open it to continue.");
+    throw new Error("Incoming requires the owning writable workspace. Open it to continue.");
   }
 }
 
@@ -322,7 +322,7 @@ async function hasInboxSchema(rootPath: string): Promise<boolean> {
       INBOX_COLLECTION_PATH,
       INBOX_SCHEMA_PATH,
       "entry",
-      "Inbox schema",
+      "Incoming schema",
     );
     return true;
   } catch {
@@ -351,7 +351,7 @@ async function ensureInboxCollection(
     INBOX_COLLECTION_PATH,
     INBOX_SCHEMA_PATH,
     "write",
-    "Inbox schema",
+    "Incoming schema",
   );
   const schemaAbs = join(rootPath, INBOX_SCHEMA_PATH);
   const existingSchema = await lstat(schemaAbs).catch(() => null);
@@ -360,6 +360,12 @@ async function ensureInboxCollection(
       throw new Error(`Cannot use ${INBOX_SCHEMA_PATH} because it is not a regular file.`);
     }
     return false;
+  }
+  // A person's own folder that happens to share the name stays theirs.
+  if (inboxStat && (await readdir(inboxAbs)).length > 0) {
+    throw new Error(
+      `A folder named ${INBOX_COLLECTION_PATH} already exists and is not a Collection. Rename it, then try again.`,
+    );
   }
 
   try {
@@ -391,7 +397,7 @@ async function allocateUniqueWorkspacePath(
     const relativePath = dirRelative ? `${dirRelative}/${candidateName}` : candidateName;
     const checked = validateUserMaterializePath(relativePath, { platform: "win32" });
     if (!checked.ok) {
-      throw new Error(`Invalid Inbox file path (${checked.reason}): ${relativePath}`);
+      throw new Error(`Invalid Incoming file path (${checked.reason}): ${relativePath}`);
     }
     const reservedKey = checked.normalized.toLowerCase();
     if (reserved?.has(reservedKey)) continue;
@@ -403,7 +409,7 @@ async function allocateUniqueWorkspacePath(
           dirRelative,
           checked.normalized,
           "write",
-          "Inbox path",
+          "Incoming path",
         );
       } else {
         await assertResolvedWorkspacePath({
@@ -521,7 +527,7 @@ async function scanInboxRecordsFromDisk(
       INBOX_COLLECTION_PATH,
       INBOX_SCHEMA_PATH,
       "entry",
-      "Inbox folder",
+      "Incoming folder",
     );
   } catch {
     return [];
@@ -546,7 +552,7 @@ async function scanInboxRecordsFromDisk(
         INBOX_COLLECTION_PATH,
         relativePath,
         "entry",
-        "Inbox record",
+        "Incoming record",
       );
       const fields = await readFrontmatterMap(absolutePath);
       const status = asStatus(asString(fields.get("Status")));
@@ -582,7 +588,7 @@ export async function listInboxItems(
   host: Pick<WorkspaceInboxHost, "withAdapter">,
 ): Promise<InboxListResult> {
   if (workspace.readOnly || workspace.shareView !== undefined) {
-    throw new Error("Inbox requires the owning writable workspace. Open it to continue.");
+    throw new Error("Incoming requires the owning writable workspace. Open it to continue.");
   }
   if (!(await hasInboxSchema(workspace.rootPath))) {
     return { exists: false, items: [], hasMore: false };
@@ -703,7 +709,7 @@ export async function addInboxItem(
   const cleanedTitle = input.title ? sanitizeInboxSingleLine(input.title) : "";
   const body = input.body ?? "";
   if (!cleanedTitle && !validatedUrl && !body.trim()) {
-    throw new Error("Enter a title, link, or note to capture into Inbox.");
+    throw new Error("Enter a title, link, or note to add to Incoming.");
   }
 
   const title = defaultTitleForCapture({ title: cleanedTitle, url: validatedUrl, body });
@@ -1064,7 +1070,7 @@ export async function captureFilesToInbox(
           INBOX_FILES_DIR,
           INBOX_FILES_DIR,
           "write",
-          "Inbox files folder",
+          "Incoming files folder",
         );
         filesDirChecked = true;
       }
@@ -1347,14 +1353,14 @@ async function assertExistingInboxRecord(
   const absolutePath = join(rootPath, checked.normalized);
   const info = await lstat(absolutePath).catch(() => null);
   if (!info || info.isSymbolicLink() || !info.isFile()) {
-    throw new Error(`Inbox item not found at ${checked.normalized}.`);
+    throw new Error(`Incoming item not found at ${checked.normalized}.`);
   }
   await assertInsideResolvedSubtree(
     rootPath,
     INBOX_COLLECTION_PATH,
     checked.normalized,
     "entry",
-    "Inbox item",
+    "Incoming item",
   );
   return { normalized: checked.normalized, absolutePath };
 }
@@ -1460,10 +1466,10 @@ async function validateInboxMoveTargetFolder(rootPath: string, rawFolder: string
   }
   const normalized = checked.normalized;
   if (normalized === INBOX_COLLECTION_PATH || normalized.startsWith(`${INBOX_COLLECTION_PATH}/`)) {
-    throw new Error("Choose a folder outside Inbox/.");
+    throw new Error("Choose a folder outside Incoming/.");
   }
   if (isSharedWithMePath(normalized)) {
-    throw new Error("Cannot move Inbox items into a received share under shared-with-me/.");
+    throw new Error("Cannot move Incoming items into a received share under shared-with-me/.");
   }
   if (classifyEngineFilePath(normalized).kind !== "tracked") {
     throw new Error(
@@ -1497,7 +1503,7 @@ async function validateInboxMoveTargetFolder(rootPath: string, rawFolder: string
     resolvedRel.startsWith(`${INBOX_COLLECTION_PATH}/`) ||
     isSharedWithMePath(resolvedRel)
   ) {
-    throw new Error("Choose a folder outside Inbox/ and shared-with-me/.");
+    throw new Error("Choose a folder outside Incoming/ and shared-with-me/.");
   }
   return normalized;
 }
@@ -1524,7 +1530,7 @@ async function collectValidInboxAttachmentsForMove(
     if (seen.has(checkedAttachment.normalized)) continue;
     if (checkedAttachment.normalized.length > MAX_INBOX_PATH_CHARS) {
       throw new Error(
-        `Inbox attachment path is ${checkedAttachment.normalized.length} characters, exceeding the ${MAX_INBOX_PATH_CHARS}-character limit. Move it manually first.`,
+        `Incoming attachment path is ${checkedAttachment.normalized.length} characters, exceeding the ${MAX_INBOX_PATH_CHARS}-character limit. Move it manually first.`,
       );
     }
     const attachmentAbs = join(rootPath, checkedAttachment.normalized);
@@ -1535,7 +1541,7 @@ async function collectValidInboxAttachmentsForMove(
       INBOX_FILES_DIR,
       checkedAttachment.normalized,
       "entry",
-      "Inbox attachment",
+      "Incoming attachment",
     );
     seen.add(checkedAttachment.normalized);
     valid.push(checkedAttachment.normalized);
@@ -1594,7 +1600,7 @@ export async function moveInboxItem(
     const attachmentsToMove = await collectValidInboxAttachmentsForMove(rootPath, settledNoteText);
     if (attachmentsToMove.length > MAX_INBOX_MOVE_ATTACHMENTS) {
       throw new Error(
-        `This Inbox item links ${attachmentsToMove.length} attachments, exceeding the ${MAX_INBOX_MOVE_ATTACHMENTS}-attachment limit. Move some files manually first.`,
+        `This Incoming item links ${attachmentsToMove.length} attachments, exceeding the ${MAX_INBOX_MOVE_ATTACHMENTS}-attachment limit. Move some files manually first.`,
       );
     }
 
@@ -1746,7 +1752,7 @@ export async function undoMoveInboxItem(
 
   const checkedFrom = validateUserMaterializePath(input.fromPath, { platform: process.platform });
   if (!checkedFrom.ok || !isInboxRecordPath(checkedFrom.normalized)) {
-    throw new Error(`Cannot undo move. ${input.fromPath} is not a valid Inbox item path.`);
+    throw new Error(`Cannot undo move. ${input.fromPath} is not a valid Incoming item path.`);
   }
   const fromPath = checkedFrom.normalized;
   await assertInsideResolvedSubtree(
@@ -1754,7 +1760,7 @@ export async function undoMoveInboxItem(
     INBOX_COLLECTION_PATH,
     fromPath,
     "write",
-    "Inbox item",
+    "Incoming item",
   );
   const toPath = await assertRegularWorkspaceFileForUndo(rootPath, input.toPath, "Moved item");
 
@@ -1768,14 +1774,14 @@ export async function undoMoveInboxItem(
       platform: process.platform,
     });
     if (!checkedAttFrom.ok || !isInboxAttachmentPath(checkedAttFrom.normalized)) {
-      throw new Error(`Cannot undo move. ${att.fromPath} is not a valid Inbox attachment path.`);
+      throw new Error(`Cannot undo move. ${att.fromPath} is not a valid Incoming attachment path.`);
     }
     await assertInsideResolvedSubtree(
       rootPath,
       INBOX_FILES_DIR,
       checkedAttFrom.normalized,
       "write",
-      "Inbox attachment",
+      "Incoming attachment",
     );
     const attTo = await assertRegularWorkspaceFileForUndo(rootPath, att.toPath, "Moved attachment");
     validatedAttachments.push({

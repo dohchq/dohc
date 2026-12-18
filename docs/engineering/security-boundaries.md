@@ -1198,7 +1198,7 @@ Main refuses `..`, absolute paths, and any path whose resolved location leaves t
 
 Incoming webhooks accept unauthenticated HTTPS `POST` deliveries at `/sync/hooks/:token`.
 A document webhook turns each delivery into a quarantined Markdown record inside a private
-Collection (defaulting to `Inbox`) owned by the workspace owner. A Collection action webhook
+Collection (defaulting to `Incoming`) owned by the workspace owner. A Collection action webhook
 runs one action of a Collection the server hosts, with the JSON body as its input.
 
 - **Routing and log redaction.** `/sync/hooks/:token` is matched before `/sync/:workspaceId`

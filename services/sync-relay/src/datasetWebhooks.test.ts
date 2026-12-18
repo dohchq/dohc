@@ -461,12 +461,13 @@ it("creates Dataset webhooks on shared Collections, and keeps every share guard 
     access: "edit",
   });
   const dataset = await f.created();
-  expect((await f.create({ collectionPath: "Inbox", action: undefined })).status).toBe(201);
-  const inbox = (await f.create({ name: "Inbox hook", collectionPath: "Inbox", action: undefined }))
-    .body.webhook.webhookId;
+  expect((await f.create({ collectionPath: "Incoming", action: undefined })).status).toBe(201);
+  const inbox = (
+    await f.create({ name: "Inbox hook", collectionPath: "Incoming", action: undefined })
+  ).body.webhook.webhookId;
   await createShare(f.handler, "owner", "w", {
     recipientUserId: "helper",
-    paths: ["Inbox", "Orders"],
+    paths: ["Incoming", "Orders"],
     access: "view",
   });
   expect(f.webhookRow(inbox).paused).toBe(1);
@@ -474,7 +475,7 @@ it("creates Dataset webhooks on shared Collections, and keeps every share guard 
   expect((await f.post(dataset.token, JSON.stringify({ name: "Shared" }))).status).toBe(202);
   expect(await f.drain()).toEqual({ settled: 1, progressed: true });
   expect(await f.names()).toEqual(["Shared"]);
-  const shared = await f.create({ collectionPath: "Inbox", action: undefined });
+  const shared = await f.create({ collectionPath: "Incoming", action: undefined });
   expect(shared.status).toBe(409);
 });
 

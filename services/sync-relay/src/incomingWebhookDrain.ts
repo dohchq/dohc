@@ -47,6 +47,12 @@ export interface IncomingWebhookDrainAdapter {
       depth: number;
     };
   }): Promise<unknown>;
+  listTextFilePage(input: {
+    workspaceId: string;
+    versionId: string;
+    under: string;
+    limit: number;
+  }): Promise<{ files: readonly { path: string }[] }>;
   getCollectionRecord(input: {
     collectionPath: string;
     recordId: string;
@@ -317,7 +323,20 @@ export async function drainIncomingWebhooksForWorkspace(
       let boundCollectionId: string | null = null;
 
       if (schemaFile === null) {
-        if (collectionPath === INBOX_COLLECTION_PATH && authBeforeSchema.collectionId === null) {
+        const createsIncoming =
+          collectionPath === INBOX_COLLECTION_PATH && authBeforeSchema.collectionId === null;
+        // A person's own folder that happens to share the name stays theirs.
+        const ownFolder =
+          createsIncoming &&
+          (
+            await context.adapter.listTextFilePage({
+              workspaceId: context.workspaceId,
+              versionId: version.id,
+              under: INBOX_COLLECTION_PATH,
+              limit: 1,
+            })
+          ).files.length > 0;
+        if (createsIncoming && !ownFolder) {
           const authBeforeInbox = context.storage.incomingWebhooks.verifyPublicationAuthority({
             workspaceId: context.workspaceId,
             ownerUserId: context.ownerUserId,
@@ -341,15 +360,15 @@ export async function drainIncomingWebhooksForWorkspace(
               text: INBOX_COLLECTION_YAML,
               publish: true,
               createOnly: true,
-              requestId: `incoming-webhook-inbox-init:${context.workspaceId}`,
+              requestId: `incoming-webhook-incoming-init:${context.workspaceId}`,
               author: webhookAuthor,
               metadata: {
                 origin: "api",
-                summary: "Created Inbox collection for incoming webhook",
+                summary: "Created Incoming collection for incoming webhook",
               },
             });
           } catch {
-            // Concurrent Inbox creation — re-read below to confirm.
+            // Concurrent Incoming creation — re-read below to confirm.
           }
           schemaFile = await context.adapter.readTextFile({
             workspaceId: context.workspaceId,
@@ -357,11 +376,13 @@ export async function drainIncomingWebhooksForWorkspace(
             path: INBOX_SCHEMA_PATH,
           });
           if (schemaFile === null) {
-            throw new Error("Could not create Inbox/collection.yaml for incoming webhook.");
+            throw new Error("Could not create Incoming/collection.yaml for incoming webhook.");
           }
           boundCollectionId = schemaFile.objectId;
         } else {
-          const reason = "Paused because the target Collection no longer exists.";
+          const reason = ownFolder
+            ? `Paused because a folder named ${INBOX_COLLECTION_PATH} already exists and is not a Collection. Rename it, then resume this webhook.`
+            : "Paused because the target Collection no longer exists.";
           progressed = true;
           context.storage.incomingWebhooks.settleDelivery({
             workspaceId: context.workspaceId,

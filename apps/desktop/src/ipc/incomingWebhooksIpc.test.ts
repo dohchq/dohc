@@ -8,7 +8,7 @@ import { incomingWebhooksHandlers } from "./incomingWebhooksIpc";
 const sampleWebhook = {
   webhookId: "whk_aaaaaaaaaaaaaaaaaaaaaaaa",
   name: "iPhone Shortcut",
-  collectionPath: "Inbox",
+  collectionPath: "Incoming",
   collectionId: null,
   paused: false,
   pauseReason: null,
@@ -58,7 +58,7 @@ describe("incomingWebhooksHandlers", () => {
       handlers.createIncomingWebhook(
         {
           workspaceId: "ws-other",
-          input: { name: "Hook", collectionPath: "Inbox" },
+          input: { name: "Hook", collectionPath: "Incoming" },
         },
         { event: { sender: "win-1" } },
       ),

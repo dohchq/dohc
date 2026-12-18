@@ -99,17 +99,17 @@ const LISTED_CAPABILITIES = {
   "drawing.read": capability("Read a drawing's elements, as an open canvas holds them."),
   "drawing.create": capability("Create a drawing, optionally with elements."),
   "drawing.edit": capability("Add, change, or delete a drawing's elements."),
-  "inbox.list": capability("List items in the workspace Inbox Collection."),
-  "inbox.add": capability("Capture a note or link into the workspace Inbox Collection."),
-  "inbox.archive": capability("Mark a workspace Inbox item as Archived."),
+  "inbox.list": capability("List items in the workspace's Incoming folder."),
+  "inbox.add": capability("Add a note or link to the workspace's Incoming folder."),
+  "inbox.archive": capability("Mark an item in the workspace's Incoming folder as Archived."),
   "inbox.move": capability(
-    "Move a workspace Inbox item and any linked Inbox attachments into an owned folder.",
+    "Move an item in the workspace's Incoming folder, with any attachments it links there, into an owned folder.",
   ),
   "inbox.archive.undo": capability(
-    "Restore a workspace Inbox item's previous Status if it is still Archived.",
+    "Restore an Incoming item's previous Status if it is still Archived.",
   ),
   "inbox.move.undo": capability(
-    "Undo a workspace Inbox move after checking old paths and preserving later note edits.",
+    "Undo a move out of Incoming after checking old paths and preserving later note edits.",
   ),
   "workspace.search": capability(
     "Search pages, Collections, records, and chats in the owning workspace.",

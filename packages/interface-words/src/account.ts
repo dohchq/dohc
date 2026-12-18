@@ -70,7 +70,7 @@ export const accountWords = {
     if (counts === null || captures === null)
       return captures === undefined
         ? "dohc could not check this phone for unsent messages. Signing out deletes any it has."
-        : "dohc could not check this phone for unsent messages or Inbox captures. Signing out deletes any it has.";
+        : "dohc could not check this phone for unsent messages or notes for Incoming. Signing out deletes any it has.";
     const { unsent, maySend } = counts;
     const lines = [
       unsent === 1
@@ -84,9 +84,9 @@ export const accountWords = {
           ? `${maySend} messages may still send.`
           : null,
       captures === 1
-        ? "1 Inbox capture hasn't been sent. Signing out deletes it."
+        ? "1 note for Incoming hasn't been sent. Signing out deletes it."
         : captures && captures > 1
-          ? `${captures} Inbox captures haven't been sent. Signing out deletes them.`
+          ? `${captures} notes for Incoming haven't been sent. Signing out deletes them.`
           : null,
     ].filter((line) => line !== null);
     return lines.length > 0

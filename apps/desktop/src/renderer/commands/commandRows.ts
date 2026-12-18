@@ -126,11 +126,11 @@ export const COMMAND_ROWS = {
     keywords: ["form", "signup", "list", "blank", "create"],
   },
   "quick-capture": {
-    label: "Capture to Inbox",
+    label: "Add to Incoming",
     availability: "localWorkspace",
     group: "Create",
     icon: "inbox",
-    keywords: ["inbox", "capture", "quick capture", "drop", "triage", "clip"],
+    keywords: ["incoming", "inbox", "capture", "quick capture", "drop", "triage", "clip"],
   },
   "quick-open": {
     label: "Go to",

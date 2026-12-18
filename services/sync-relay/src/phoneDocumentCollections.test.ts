@@ -445,8 +445,8 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
         }) as never,
     });
     await claimWorkspace(h, "ana", "cap");
-    const originalPath = "Inbox/2026-11-28-flight-receipts-abc123.md";
-    const renamedPath = "Inbox/renamed.md";
+    const originalPath = "Incoming/2026-11-28-flight-receipts-abc123.md";
+    const renamedPath = "Incoming/renamed.md";
     const text = "---\nTitle: Flight receipts\n---\n\nCheck boarding pass\n";
     await putBlob(h, "ana", "cap", text);
     await appendLog(h, "ana", "cap", [
@@ -515,5 +515,87 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
       objectId: "obj-cap-1",
     });
     expect(writeCalls).toBe(0);
+  });
+
+  it("refuses a phone capture when a person's own folder is named Incoming", async () => {
+    const storage = (await testStorage()) as StorageContext;
+    const writes: string[] = [];
+    const respond = (id: number, result: unknown) => ({ type: "response", id, ok: true, result });
+    const replica = {
+      workspace: "/tmp/unused",
+      withRecordWork: async <T>(work: () => Promise<T>) => work(),
+      sync: async () => undefined,
+      client: {
+        sendRequest: async (req: {
+          id: number;
+          method: string;
+          params?: Record<string, unknown>;
+        }) => {
+          if (req.method === "versions.ensureMain")
+            return respond(req.id, {
+              id: "main",
+              workspaceId: "own",
+              kind: "main",
+              name: "main",
+              createdAtMs: 1,
+            });
+          if (req.method === "files.resolve") {
+            const targets = Array.isArray(req.params?.targets) ? req.params.targets : [];
+            return respond(req.id, {
+              versionId: "main",
+              results: targets.map(() => ({ status: "absent" })),
+            });
+          }
+          if (req.method === "versionedText.read") return respond(req.id, null);
+          if (req.method === "versionedText.list")
+            return respond(req.id, {
+              files: [
+                {
+                  path: "Incoming/scan.txt",
+                  objectId: "obj-scan",
+                  contentKind: "text",
+                  sha256: "0".repeat(64),
+                  byteLength: 4,
+                  binarySha256: null,
+                  updatedAtMs: 1,
+                  latestMomentId: "mom-scan",
+                  metadataOrigin: "user",
+                  hasYdocMarker: false,
+                },
+              ],
+              nextAfterPath: null,
+            });
+          writes.push(req.method);
+          throw new Error(`unexpected write call: ${req.method}`);
+        },
+        close() {},
+      },
+    };
+    const h = testHandler(storage, {
+      resolvePhoneCapableAccountSession: resolveAccountSession,
+      serverCopies: () =>
+        ({
+          withServerCopy: async (
+            _owner: string,
+            _ws: string,
+            _visitor: unknown,
+            work: (r: typeof replica) => Promise<unknown>,
+          ) => work(replica),
+          hold() {},
+          endHold() {},
+        }) as never,
+    });
+    await claimWorkspace(h, "ana", "own");
+    const refused = await h(
+      postOp("own", "captureInboxItem", "ana", { body: "Quick note", requestId: "req-own-1" }),
+    );
+    expect(refused.status).toBe(200);
+    expect((await refused.json()).result).toEqual({
+      ok: false,
+      refusal: "folder-occupied",
+      reason:
+        "A folder named Incoming already exists and is not a Collection. Rename it, then try again.",
+    });
+    expect(writes).toEqual([]);
   });
 });

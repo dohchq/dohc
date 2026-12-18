@@ -2,7 +2,9 @@ import { dump } from "js-yaml";
 import { z } from "zod";
 import { HistoryOperationId } from "./historyOperation";
 
-export const INBOX_COLLECTION_PATH = "Inbox";
+// The folder where agents and other tools leave things that have not been put anywhere yet.
+// Workspaces from before the rename keep their old Inbox/ as an ordinary folder.
+export const INBOX_COLLECTION_PATH = "Incoming";
 export const INBOX_SCHEMA_PATH = `${INBOX_COLLECTION_PATH}/collection.yaml`;
 export const INBOX_FILES_DIR = `${INBOX_COLLECTION_PATH}/files`;
 
@@ -33,8 +35,8 @@ export type InboxKind = (typeof INBOX_KINDS)[number];
 export type InboxPastedImageMimeType = (typeof INBOX_PASTED_IMAGE_MIME_TYPES)[number];
 
 export const INBOX_COLLECTION_YAML = `version: 1
-name: Inbox
-description: Captured notes, links, files, and webhooks waiting to be filed.
+name: Incoming
+description: Notes, links, files and webhook deliveries that agents and other tools left here, waiting to be put somewhere.
 fields:
   Title:
     type: text
@@ -111,7 +113,7 @@ export function validateInboxUrl(raw: string): string {
     throw new Error("Link is not a valid URL. Use an http:// or https:// address.");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("Only http:// and https:// links can be saved in Inbox.");
+    throw new Error("Only http:// and https:// links can be saved in Incoming.");
   }
   if (parsed.href.length > MAX_INBOX_URL_CHARS) {
     throw new Error(`Link exceeds ${MAX_INBOX_URL_CHARS} characters. Use a shorter URL.`);
@@ -247,7 +249,7 @@ export function formatInboxRecordMarkdown(input: FormatInboxRecordInput): string
   const primaryAttachment = input.attachment ?? input.attachments?.[0]?.path;
   if (primaryAttachment !== undefined && primaryAttachment.trim() !== "") {
     if (!isInboxAttachmentPath(primaryAttachment)) {
-      throw new Error("Inbox attachment path must stay inside Inbox/files/.");
+      throw new Error("Incoming attachment path must stay inside Incoming/files/.");
     }
     frontmatter.Attachment = primaryAttachment;
   }
@@ -279,7 +281,7 @@ export function formatInboxRecordMarkdown(input: FormatInboxRecordInput): string
 
   for (const item of attachmentEntries) {
     if (!isInboxAttachmentPath(item.path)) {
-      throw new Error("Inbox attachment path must stay inside Inbox/files/.");
+      throw new Error("Incoming attachment path must stay inside Incoming/files/.");
     }
     const relFromInbox = item.path.slice(INBOX_COLLECTION_PATH.length + 1);
     const encoded = encodeMarkdownTarget(relFromInbox);
@@ -293,7 +295,7 @@ export function formatInboxRecordMarkdown(input: FormatInboxRecordInput): string
     : rawBody.replace(/\u0000/gu, "").replace(/\r\n?/gu, "\n");
   const maxBodyBytes = input.maxBodyBytes ?? MAX_INBOX_BODY_BYTES;
   if (Buffer.byteLength(cleanedBody, "utf8") > maxBodyBytes) {
-    throw new Error(`Inbox body exceeds ${maxBodyBytes} bytes. Shorten the text.`);
+    throw new Error(`Incoming body exceeds ${maxBodyBytes} bytes. Shorten the text.`);
   }
   const cleanedHeader = (input.quarantineBodyHeader ?? "")
     .replace(/\u0000/gu, "")

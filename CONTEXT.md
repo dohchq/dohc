@@ -32,8 +32,8 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Lossy note** | Markdown note the editor cannot round-trip without altering; opens read-only. | reader-built note, unsupported note |
 | **Collection / Record / Field / View** | A Collection holds typed records and named views. A Document Collection uses Markdown records and `collection.yaml`. A Data Collection uses a Dataset and `dataset.json`. | calling the underlying Collection a table or database |
 | **Relation** | Typed field referencing records by ID (survives renames). Distinct from a body prose link. | link, backlink |
-| **Notice** | Item in Notices for a local error/finished task or a message sent to a person. Never lands in Inbox. | notification, alert, inbox |
-| **Inbox** | Workspace's private `Inbox/` Document Collection for captures, dropped files, and webhooks. | Notices, triage queue |
+| **Notice** | Item in Notices for a local error/finished task or a message sent to a person. Never lands in Incoming. | notification, alert, inbox |
+| **Incoming** | Workspace's private `Incoming/` Document Collection where agents and other tools leave notes, links, dropped files and webhook deliveries that have not been put anywhere yet. Workspaces from before the rename keep their old `Inbox/` as an ordinary folder. | Inbox, Notices, triage queue |
 | **Moment** | Recorded file change inside a workspace version (writes, renames, deletes, restores). | version, snapshot, checkpoint |
 | **Automation / Personal step** | Collection rule (trigger, conditions, steps). Personal steps run under one person's reach. | workflow, zap, private step |
 | **Group** | Named chat space in the workspace UI (posts, chat, or both). Distinct from an editor split group. | channel, space, calling every Group a Room |

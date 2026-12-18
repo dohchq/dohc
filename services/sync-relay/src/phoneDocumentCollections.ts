@@ -763,7 +763,7 @@ export async function runPhoneDocumentCollectionWrite(
       (body.url !== undefined && typeof body.url !== "string") ||
       (body.kind !== undefined && body.kind !== "note" && body.kind !== "link")
     )
-      throw badRequest("Invalid Inbox item arguments.");
+      throw badRequest("Invalid Incoming item arguments.");
     const rawTitle = body.title ? sanitizeInboxSingleLine(body.title) : "";
     const noteBody = body.body ?? "";
     let url: string | undefined;
@@ -771,7 +771,7 @@ export async function runPhoneDocumentCollectionWrite(
       try {
         url = validateInboxUrl(body.url);
       } catch (error) {
-        throw badRequest(error instanceof Error ? error.message : "Invalid Inbox link.");
+        throw badRequest(error instanceof Error ? error.message : "Invalid Incoming link.");
       }
     }
     const kind = body.kind ?? (url ? "link" : "note");
@@ -792,7 +792,7 @@ export async function runPhoneDocumentCollectionWrite(
         body: noteBody,
       });
     } catch (error) {
-      throw badRequest(error instanceof Error ? error.message : "Invalid Inbox item.");
+      throw badRequest(error instanceof Error ? error.message : "Invalid Incoming item.");
     }
     const occupied = (reason: string) => ({ ok: false, refusal: "folder-occupied", reason });
     const result = await withCopy(async (replica, files) => {
@@ -848,7 +848,8 @@ export async function runPhoneDocumentCollectionWrite(
       const rootHit = (
         await files.resolveFiles({ workspaceId, targets: [{ path: INBOX_COLLECTION_PATH }] })
       ).results[0];
-      if (rootHit?.status === "found") return occupied("A file named Inbox already exists.");
+      if (rootHit?.status === "found")
+        return occupied(`A file named ${INBOX_COLLECTION_PATH} already exists.`);
       const schemaFile = await files.readTextFile({
         workspaceId,
         versionId: "main",
@@ -856,23 +857,27 @@ export async function runPhoneDocumentCollectionWrite(
       });
       if (schemaFile) {
         if (schemaFile.contentKind !== "text")
-          return occupied("Inbox cannot be used as a Collection.");
+          return occupied(`${INBOX_COLLECTION_PATH} cannot be used as a Collection.`);
       } else {
         if (
           (
-            await files.listTextFileMetadata({
+            await files.listTextFilePage({
               workspaceId,
               versionId: "main",
-              under: INBOX_SCHEMA_PATH,
+              under: INBOX_COLLECTION_PATH,
+              limit: 1,
             })
-          ).length > 0
+          ).files.length > 0
         )
-          return occupied("Inbox cannot be used as a Collection.");
+          // A person's own folder that happens to share the name stays theirs.
+          return occupied(
+            `A folder named ${INBOX_COLLECTION_PATH} already exists and is not a Collection. Rename it, then try again.`,
+          );
         const createdSchema = await createIdempotentFile(files, {
           workspaceId,
           path: INBOX_SCHEMA_PATH,
           text: INBOX_COLLECTION_YAML,
-          requestId: `${requestId}:inbox`,
+          requestId: `${requestId}:incoming`,
           correlationId: `phone-inbox-schema:${requestId}`,
           author,
         });
@@ -881,7 +886,7 @@ export async function runPhoneDocumentCollectionWrite(
           (await files.readTextFile({ workspaceId, versionId: "main", path: INBOX_SCHEMA_PATH }))
             ?.contentKind !== "text"
         )
-          return occupied("Inbox cannot be used as a Collection.");
+          return occupied(`${INBOX_COLLECTION_PATH} cannot be used as a Collection.`);
       }
       const suffix = recordId.slice(-6).toLowerCase();
       const base = `${INBOX_COLLECTION_PATH}/${receivedIso.slice(0, 10)}-${safeInboxSlug(title, kind, 52)}-${suffix}`;

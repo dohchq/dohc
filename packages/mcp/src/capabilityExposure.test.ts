@@ -65,3 +65,16 @@ it("ignores the retired --account-dms flag and offers no direct message tools", 
   const names = (await advertisedCapabilityTools()).map((tool) => tool.name);
   expect(names.filter((name) => retired.includes(name))).toEqual([]);
 });
+
+it("keeps an MCP config that names an old Inbox tool working under its new name", async () => {
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    const ctx = parseArgs(["--workspace", "/capability-snapshot", "--tool", "dohc_inbox_add"]);
+    expect(stderr).toHaveBeenCalledWith(
+      "dohc-mcp: --tool dohc_inbox_add is now --tool dohc_incoming_add; using that.\n",
+    );
+    expect([...(ctx.tools ?? [])]).toEqual(["dohc_incoming_add"]);
+  } finally {
+    stderr.mockRestore();
+  }
+});

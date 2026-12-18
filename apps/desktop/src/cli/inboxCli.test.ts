@@ -183,10 +183,10 @@ describe("inbox CLI & MCP doors", () => {
 
     // Received share folder refuses list, add, archive, move.
     for (const argv of [
-      ["inbox", "list"],
-      ["inbox", "add", "--title", "Blocked"],
-      ["inbox", "archive", "Inbox/item.md"],
-      ["inbox", "move", "Inbox/item.md", "Projects"],
+      ["incoming", "list"],
+      ["incoming", "add", "--title", "Blocked"],
+      ["incoming", "archive", "Incoming/item.md"],
+      ["incoming", "move", "Incoming/item.md", "Projects"],
     ]) {
       const refused = await executeCli({ argv, cwd: sharedDir, client });
       expect(refused.exitCode).not.toBe(0);
@@ -195,12 +195,12 @@ describe("inbox CLI & MCP doors", () => {
 
     // MCP owner tool records Source: agent.
     const ctx: ToolContext = { root: owner.rootPath, home: owner.stateDir };
-    const mcpAdded = await requestDeclaredWriteTool(ctx, "dohc_inbox_add", {
+    const mcpAdded = await requestDeclaredWriteTool(ctx, "dohc_incoming_add", {
       title: "Agent triage item",
       body: "Captured by connected agent",
     });
     expect(mcpAdded).toMatchObject({ ok: true, title: "Agent triage item" });
-    const mcpListed = (await requestDeclaredTool(ctx, "dohc_inbox_list", {})) as {
+    const mcpListed = (await requestDeclaredTool(ctx, "dohc_incoming_list", {})) as {
       exists: boolean;
       items: Array<{ title: string; source: string }>;
     };
@@ -208,36 +208,36 @@ describe("inbox CLI & MCP doors", () => {
     expect(mcpListed.items[0]).toMatchObject({ title: "Agent triage item", source: "agent" });
 
     // Colon in item/targetFolder is refused at the socket boundary.
-    const colonRefused = await requestDeclaredWriteTool(ctx, "dohc_inbox_archive", {
-      item: "Inbox/bad:name.md",
+    const colonRefused = await requestDeclaredWriteTool(ctx, "dohc_incoming_archive", {
+      item: "Incoming/bad:name.md",
     });
     expect(colonRefused).toMatchObject({ ok: false });
 
     // Read-only workspace refuses Inbox list and writes.
     const readOnly = await startInboxServer({ readOnly: true });
     const roList = await executeCli({
-      argv: ["inbox", "list"],
+      argv: ["incoming", "list"],
       cwd: readOnly.rootPath,
       client: { stateDir: readOnly.stateDir },
     });
     expect(roList.exitCode).not.toBe(0);
     expect(roList.stderr).toMatch(/owning writable workspace|read-only|own workspace/i);
     const roAdd = await executeCli({
-      argv: ["inbox", "add", "--title", "Readonly"],
+      argv: ["incoming", "add", "--title", "Readonly"],
       cwd: readOnly.rootPath,
       client: { stateDir: readOnly.stateDir },
     });
     expect(roAdd.exitCode).not.toBe(0);
     expect(roAdd.stderr).toMatch(/read-only/i);
     const roArchive = await executeCli({
-      argv: ["inbox", "archive", "Inbox/item.md"],
+      argv: ["incoming", "archive", "Incoming/item.md"],
       cwd: readOnly.rootPath,
       client: { stateDir: readOnly.stateDir },
     });
     expect(roArchive.exitCode).not.toBe(0);
     expect(roArchive.stderr).toMatch(/read-only/i);
     const roMove = await executeCli({
-      argv: ["inbox", "move", "Inbox/item.md", "Projects"],
+      argv: ["incoming", "move", "Incoming/item.md", "Projects"],
       cwd: readOnly.rootPath,
       client: { stateDir: readOnly.stateDir },
     });
