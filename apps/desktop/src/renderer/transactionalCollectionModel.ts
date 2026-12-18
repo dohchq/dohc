@@ -1,6 +1,7 @@
 import { parseAppBackendJson, type AppBackendJson } from "@dohc/security-contract/app-backend";
 import {
   datasetColumnFields,
+  isDatasetWebAddress,
   type DatasetColumnField,
   type DatasetDescription,
   type DatasetOperation,
@@ -210,17 +211,7 @@ export function inputProblem(field: TransactionalField, value: AppBackendJson): 
     )
       return `Choose a related record for ${field.name}.`;
   }
-  if (field.type === "url") {
-    try {
-      if (
-        typeof value !== "string" ||
-        !/^https?:\/\/[^\s/?#]+(?:[/?#][^\s]*)?$/i.test(value) ||
-        !new URL(value).hostname
-      )
-        return "Enter a web address.";
-    } catch {
-      return "Enter a web address.";
-    }
-  }
+  if (field.type === "url" && (typeof value !== "string" || !isDatasetWebAddress(value)))
+    return "Enter a web address.";
   return null;
 }

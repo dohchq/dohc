@@ -1,6 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
-import { datasetColumnFields, type DatasetDescription } from "@dohc/security-contract/dataset";
+import {
+  datasetColumnFields,
+  isDatasetWebAddress,
+  type DatasetDescription,
+} from "@dohc/security-contract/dataset";
 import { datasetRevisionHistoryReversible } from "../workspaces/datasetHistoryReversibility";
 import { DatasetSchemaChange, type DatasetMigrationPreparation } from "@dohc/cli/dataset";
 import {
@@ -80,15 +84,6 @@ const types: Array<[FieldType, string]> = [
   ["url", "URL"],
   ["attachment", "File"],
 ];
-
-function validUrlDefault(value: string): boolean {
-  if (value.trim() !== value || /\s/u.test(value)) return false;
-  try {
-    return ["http:", "https:"].includes(new URL(value).protocol);
-  } catch {
-    return false;
-  }
-}
 
 function ruleSummary(draft: RuleDraft, today: Date): string {
   const parts: string[] = [];
@@ -429,7 +424,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
         }
         field.default = chosen;
       } else if (type === "url") {
-        if (!validUrlDefault(defaultText)) {
+        if (!isDatasetWebAddress(defaultText)) {
           return {
             ok: false,
             error: { target: "default", message: "Enter an http:// or https:// URL." },
