@@ -80,11 +80,7 @@ import { memberOperations } from "./memberOperations";
 import { workspaceFileOperations } from "./workspaceFileOperations";
 import { workspaceSecretsOperations } from "./workspaceSecretsOperations";
 import { incomingWebhooksOperations } from "./incomingWebhooksOperations";
-import {
-  inboxDesktopOperations,
-  inboxReadOperations,
-  inboxWriteOperations,
-} from "./inboxOperations";
+import { inboxReadOperations, inboxWriteOperations } from "./inboxOperations";
 import { explorerMenuOperations } from "./explorerMenuOperations";
 import { memberAppsReadOperations, memberAppsWriteOperations } from "./memberAppsOperations";
 
@@ -152,7 +148,6 @@ export const OPERATION_TABLES = [
   incomingWebhooksOperations,
   inboxReadOperations,
   inboxWriteOperations,
-  inboxDesktopOperations,
   noticeOperations,
   sharedViewAccessOperations,
   shareDirectWriteDeliveryOperations,

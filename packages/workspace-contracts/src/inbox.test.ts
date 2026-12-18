@@ -5,7 +5,6 @@ import {
   formatInboxRecordMarkdown,
   INBOX_COLLECTION_YAML,
   InboxMoveResult,
-  InboxUndoMoveInput,
   isInboxAttachmentPath,
   isInboxRecordPath,
   MAX_INBOX_IMAGE_BYTES,
@@ -115,7 +114,7 @@ describe("inbox contracts", () => {
     expect(markdown).toContain("![back \\[2\\] \\`v1.png](files/back-2.png)");
   });
 
-  it("keeps InboxMoveResult and InboxUndoMoveInput bounds aligned for large batches and long paths", () => {
+  it("accepts an InboxMoveResult for large batches and long paths", () => {
     const longFolder = `Projects/${"a".repeat(250)}/${"b".repeat(250)}`;
     const attachments = Array.from({ length: 105 }, (_, i) => ({
       fromPath: `Incoming/files/file-${i}.txt`,
@@ -128,7 +127,6 @@ describe("inbox contracts", () => {
     };
     expect(payload.toPath.length).toBeGreaterThan(512);
     expect(InboxMoveResult.parse(payload)).toEqual(payload);
-    expect(InboxUndoMoveInput.parse(payload)).toEqual(payload);
   });
 
   it("derives default Incoming titles from explicit title, URL, body, or fallback", () => {

@@ -259,8 +259,6 @@
   "desktop:inbox-add": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "inbox.add" },
   "desktop:inbox-archive": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "inbox.archive" },
   "desktop:inbox-move": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "inbox.move" },
-  "desktop:inbox-undo-archive": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "inbox.archive.undo" },
-  "desktop:inbox-undo-move": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "inbox.move.undo" },
   "desktop:list-incoming-webhooks": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "incomingWebhooksHandlers.currentRendererSession" }, "capability": "workspace.webhooks.list" },
   "desktop:create-incoming-webhook": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "incomingWebhooksHandlers.currentRendererSession" }, "capability": "workspace.webhooks.create" },
   "desktop:update-incoming-webhook": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "incomingWebhooksHandlers.currentRendererSession" }, "capability": "workspace.webhooks.update" },
