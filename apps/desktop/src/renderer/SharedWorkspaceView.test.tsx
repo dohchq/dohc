@@ -4,7 +4,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   RefreshSharedViewPayload,
   RefreshSharedViewResult,
-  VersionRoundMessage,
   WorkspaceActivatedMessage,
   WorkspaceSummary,
 } from "../ipc/bridgeContract";
@@ -157,7 +156,6 @@ const withShare = (shareView: Partial<NonNullable<WorkspaceSummary["shareView"]>
 const NO_EDIT = "This share does not have Edit access.";
 
 const fakes = new Map<string, ReturnType<typeof vi.fn>>();
-const versionListeners = new Set<(message: VersionRoundMessage) => void>();
 const cloudListeners = new Set<(event: { phase: "settled" | "starting" }) => void>();
 let files = ["Notes.md", "Plan/Board.excalidraw"];
 let refreshResult = (_payload: RefreshSharedViewPayload): RefreshSharedViewResult => ({
@@ -179,10 +177,6 @@ const known: Record<string, (...args: never[]) => unknown> = {
   cloudStatus: async () => ({ connected: false }),
   checkSharedViewAccess: async () => ({ status: "unverified" }),
   refreshSharedView: async (payload: RefreshSharedViewPayload) => refreshResult(payload),
-  onVersionRound: (listener: (message: VersionRoundMessage) => void) => {
-    versionListeners.add(listener);
-    return () => versionListeners.delete(listener);
-  },
   onCloudSessionChanged: (listener: (event: { phase: "settled" | "starting" }) => void) => {
     cloudListeners.add(listener);
     return () => cloudListeners.delete(listener);
@@ -229,7 +223,6 @@ const inspector = () => screen.getByTestId("inspector");
 beforeEach(() => {
   fakes.clear();
   mocks.collectionProps = null;
-  versionListeners.clear();
   cloudListeners.clear();
   files = ["Notes.md", "Plan/Board.excalidraw"];
   mocks.settleDrafts.mockResolvedValue(true);
@@ -291,36 +284,6 @@ it("takes writes back as soon as an access check reads a lower level", async () 
   await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
   expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("comment");
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, expect.stringContaining("changed"));
-});
-
-it("saves open edits before a version round, and refuses when they cannot be saved", async () => {
-  render(show(VIEW_SHARE));
-  await screen.findByRole("button", { name: "Notes.md" });
-  const hear = (message: VersionRoundMessage) =>
-    act(() => {
-      for (const listener of versionListeners) listener(message);
-    });
-  const lists = called("listWorkspaceFiles").length;
-  hear({ kind: "begin", roundId: 1, workspaceId: ID });
-  await waitFor(() =>
-    expect(called("answerVersionRound")).toContainEqual([{ roundId: 1, ready: true }]),
-  );
-  expect(mocks.settleDrafts).toHaveBeenCalledOnce();
-  expect(mocks.closeHidden).toHaveBeenCalledWith(ID);
-  hear({ kind: "end", roundId: 1, changed: true, activeVersionId: "main" });
-  await waitFor(() => expect(called("listWorkspaceFiles").length).toBeGreaterThan(lists));
-
-  mocks.settleDrafts.mockResolvedValueOnce(false);
-  hear({ kind: "begin", roundId: 2, workspaceId: ID });
-  await waitFor(() =>
-    expect(called("answerVersionRound")).toContainEqual([
-      {
-        roundId: 2,
-        ready: false,
-        reason: "Open edits could not be saved before changing versions.",
-      },
-    ]),
-  );
 });
 
 it("lists the files again and rereads the open file after a Refresh that changed files", async () => {

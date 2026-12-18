@@ -22,11 +22,8 @@ import { joinedByAnother } from "../ipc/joinedAccountWords";
 import type { NoticeTarget } from "../notices/noticeTarget";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { bridge } from "./bridge";
-import { closeHiddenEngineDocs } from "./collab/engineDocLease";
 import { CollectionFieldMarksProvider } from "./collections/collectionFieldMarks";
-import { beginCollectionLineageOperation } from "./collections/collectionLineageGate";
 import {
-  advanceCollectionWriteLineage,
   setCollectionFieldWriteAccess,
   settlePreviousWorkspace,
   useCollectionWriteLineage,
@@ -44,7 +41,6 @@ import type { HeadingTarget } from "./MarkdownView";
 import { loadLiveDraftRecovery, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { isDatasetDescriptor } from "./path";
 import { pathAllows } from "./shell/pathAllows";
-import { settlePendingEditorDrafts } from "./pendingEditorDrafts";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
 import { shareUnjournalableNotice } from "./shareUnjournalableNotice";
@@ -55,7 +51,6 @@ import { useDocumentSaveNotices } from "./shell/useDocumentSaveNotices";
 import { type ShareViewRefresh, useShareDirectWrites } from "./shell/useShareDirectWrites";
 import { useSharedViewAccess } from "./shell/useSharedViewAccess";
 import { ShellErrorReporter, ShellNoticeClear, useShellError } from "./shell/useShellError";
-import { useVersionRounds } from "./shell/useVersionRounds";
 import { useWorkLinkOpener } from "./shell/useWorkLinkOpener";
 import { useWindowNotices } from "./shell/useWindowNotices";
 import { JoinedWorkspaceMark, Titlebar, workspaceName } from "./Titlebar";
@@ -302,7 +297,6 @@ function View(props: SharedWorkspaceViewProps) {
   }, [filesFailed, reportShellError, reloadFiles]);
 
   const [epoch, setEpoch] = useState(0);
-  const [version, setVersion] = useState(0);
   const [editVerified, setEditVerified] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
@@ -574,33 +568,8 @@ function View(props: SharedWorkspaceViewProps) {
     showNotice: notices.showDirectWriteNotice,
   });
 
-  // A version change from the CLI or the MCP saves open edits first, or refuses.
-  const beginLineageOperation = useCallback(async () => {
-    const release = await beginCollectionLineageOperation(workspaceId, async () => {
-      if (!(await settlePendingEditorDrafts()))
-        throw new Error("Open edits could not be saved before changing versions.");
-    });
-    let resume: () => void;
-    try {
-      resume = await closeHiddenEngineDocs(workspaceId);
-    } catch (error) {
-      release();
-      throw error;
-    }
-    return () => {
-      resume();
-      release();
-    };
-  }, [workspaceId]);
   const reopenKey = useReopenKey(workspaceId);
   useEffect(() => watchLiveSessions(workspaceId), [workspaceId]);
-  const onVersionChanged = useCallback(() => {
-    advanceCollectionWriteLineage(workspaceId);
-    advanceReopenKey(workspaceId);
-    setVersion((n) => n + 1);
-    void reloadFiles();
-  }, [workspaceId, reloadFiles]);
-  useVersionRounds(workspaceId, beginLineageOperation, onVersionChanged);
 
   // Undo with focus on the viewer itself goes to the page it shows.
   useEffect(() => {
@@ -763,11 +732,11 @@ function View(props: SharedWorkspaceViewProps) {
   const causes = useMemo<RefreshCauses>(
     () => ({
       ...NO_REFRESH_CAUSES,
-      version: version + reopenKey,
+      version: reopenKey,
       share: epoch,
       shareEditVerified: editVerified,
     }),
-    [version, reopenKey, epoch, editVerified],
+    [reopenKey, epoch, editVerified],
   );
   // Before any Collection control can queue a write. Keep this tied to
   // workspace-wide write reach (`canSendChanges`), never the currently selected
@@ -1077,7 +1046,7 @@ function View(props: SharedWorkspaceViewProps) {
                         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                           <Suspense fallback={null}>
                             <LazyCollectionPage
-                              key={`${workspaceId}:${collectionFolder}:${collectionLineage}:${version + reopenKey}`}
+                              key={`${workspaceId}:${collectionFolder}:${collectionLineage}:${reopenKey}`}
                               workspaceId={workspaceId}
                               collectionPath={collectionFolder}
                               readOnly={!allows.editable}
