@@ -451,15 +451,12 @@ They require the recipient account cookie, configured public Origin, and relay e
 The desktop transport also accepts `hold` on `GET /sync/shares/:shareId/log`.
 It retains its existing envelope, channel filtering, and cursor contract.
 
-### Alerts on this device
+### Browser alerts on the relay
 
-A signed-in browser keeps one push subscription per installation on this server.
-Each endpoint is a POST with a JSON body, the public Origin, and the account session cookie.
-The browser mints `installationId` once: 16 random bytes in base64url.
-
-- `POST /api/push/status` takes `{installationId}` and returns the installation's state.
-- `POST /api/push/subscribe` takes `{installationId, vapidKeyId, endpoint, p256dh, auth, expiresAtMs}`.
-- `POST /api/push/unsubscribe` takes `{installationId}`.
+The relay keeps one browser push subscription per installation at `/sync/push/status`, `/sync/push/subscribe`, and `/sync/push/unsubscribe`.
+Each is a POST with a JSON body, the account session cookie, the public Origin, and the relay exchange key.
+Only share-web holds that key, and it no longer forwards to them, so no client reaches them today.
+An installation is named by its `installationId`: 16 random bytes in base64url, minted once by the browser.
 
 Configure all three relay values: `DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY`, `DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY`, and `DOHC_RELAY_PUSH_VAPID_SUBJECT`.
 The keys are a matching P-256 pair in base64url. The subject is a contact URI, such as `mailto:admin@example.com`.
@@ -475,8 +472,6 @@ Subscribe receives 409 when its endpoint is outside that list.
 Alerts are on only for the account sign-in that turned them on, until that sign-in or the browser subscription expires.
 When another account signs in on the same browser and subscribes with the same `installationId` and `endpoint`, the alerts move to that account.
 Another installation's endpoint, or another account's installation with a different endpoint, receives 409. A changed `vapidKeyId` also receives 409.
-Link holders and signed-out browsers receive 401.
-The trusted relay endpoints are POSTs to `/sync/push/status`, `/sync/push/subscribe`, and `/sync/push/unsubscribe`.
 
 ### Alerts on the phone
 
