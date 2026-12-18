@@ -913,6 +913,42 @@ describe("CanvasRuntimeHost", () => {
     expect(screen.queryByText(/could not check which version/)).toBeNull();
   });
 
+  it("resumes live editing from the Notice and names a document that fails again", async () => {
+    const resumeOwnerLiveDocument = vi.fn(async ({ path }: { path: string }) => {
+      if (path === "Plans/big.md") throw new Error("It is larger than 256 KB.");
+      return {};
+    });
+    setupBridge({
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        ownerLiveDelivery: "retrying",
+        ownerLiveDeliveryReason: "session-host-refused",
+      })),
+      listOwnerLiveDocuments: vi.fn(async () => ({
+        documents: ["Plans/a.md", "Plans/big.md"].map((path) => ({
+          path,
+          objectId: `object-${path}`,
+          status: "unavailable",
+          reason: "session-host-refused",
+          canResume: true,
+        })),
+        nextCursor: null,
+      })),
+      resumeOwnerLiveDocument,
+    });
+    renderHost(vi.fn());
+    fireEvent.click(await screen.findByTestId("owner-live-delivery-toast-action"));
+    expect(
+      await screen.findByText(
+        'dohc could not start live editing for "Plans/big.md". It is larger than 256 KB.',
+      ),
+    ).toBeTruthy();
+    expect(resumeOwnerLiveDocument.mock.calls.map(([input]) => input.path)).toEqual([
+      "Plans/a.md",
+      "Plans/big.md",
+    ]);
+  });
+
   it("loads share proposals once when the workspace becomes ready", async () => {
     const { api } = setupBridge();
     const openSettings = vi.fn();

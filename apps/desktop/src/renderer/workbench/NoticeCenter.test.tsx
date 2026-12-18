@@ -26,7 +26,8 @@ type StatusProps = {
   onRefreshShareView?: () => void;
   onRebuildEngineStore?: () => void;
   onRetryLiveDelivery?: () => void;
-  onOpenLiveDocuments?: () => void;
+  onResumeLiveEditing?: () => void;
+  onRetryLiveShares?: () => void;
   onOpenSharingDeclined?: (versionId: string, objectId: string) => void;
   onConnectServer?: () => void;
   onSignInAgain?: () => void;
@@ -53,7 +54,8 @@ function ShellNotices(props: NoticeProps) {
       refreshShareView: props.onRefreshShareView ?? (() => {}),
       rebuildEngineStore: props.onRebuildEngineStore ?? (() => {}),
       retryLiveDelivery: props.onRetryLiveDelivery,
-      openLiveDocuments: props.onOpenLiveDocuments,
+      resumeLiveEditing: props.onResumeLiveEditing,
+      retryLiveShares: props.onRetryLiveShares,
       openSharingDeclined: props.onOpenSharingDeclined,
       connectServer: props.onConnectServer,
       signInAgain: props.onSignInAgain,
@@ -249,6 +251,60 @@ describe("notice center", () => {
     expect(screen.getByTestId("notice-owner-live-delivery")).toBeTruthy();
     expect(screen.getByTestId("notice-owner-live-refusals")).toBeTruthy();
     expect(screen.queryByTestId("notice-sharing-declined-main:object-1")).toBeNull();
+  });
+});
+
+describe("live editing Notices", () => {
+  // Each reason's way forward, from the Notice itself: Try again runs the
+  // connection retry, or the owner's Resume, or nothing can help.
+  it.each([
+    ["unsent-edits-limit", "retry"],
+    ["document-unavailable", "resume"],
+    ["workspace-changed", "none"],
+    ["session-host-refused", "resume"],
+    ["session-host-diverged", null],
+    ["note-format-old", null],
+    ["live-document-without-lineage", "resume"],
+    ["live-seed-fidelity-refused", "resume"],
+    ["live-edit-unadmitted", "resume"],
+    ["live-history-over-budget", "resume"],
+    ["live-history-held", null],
+    ["live-start-failing", "resume"],
+    ["conflict-parent-withheld", null],
+  ] as const)("%s offers %s from the Notice", async (reason, step) => {
+    const user = userEvent.setup();
+    const onRetryLiveDelivery = vi.fn();
+    const onResumeLiveEditing = vi.fn();
+    renderNotices({
+      syncStatus: liveDeliveryStatus("retrying", reason),
+      onRetryLiveDelivery,
+      onResumeLiveEditing,
+    });
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const row = screen.getByTestId("notice-owner-live-delivery");
+    expect(row.textContent).not.toMatch(/Live documents/);
+    const tryAgain = within(row).queryByRole("button", { name: "Try again" });
+    if (step === null) {
+      expect(tryAgain).toBeNull();
+      return;
+    }
+    await user.click(tryAgain!);
+    expect(onRetryLiveDelivery).toHaveBeenCalledTimes(step === "retry" ? 1 : 0);
+    expect(onResumeLiveEditing).toHaveBeenCalledTimes(step === "resume" ? 1 : 0);
+  });
+
+  it("starts each refused share again from the refusals Notice", async () => {
+    const user = userEvent.setup();
+    const onRetryLiveShares = vi.fn();
+    renderNotices({
+      syncStatus: { ...liveDeliveryStatus("active"), hasOwnerLiveRefusals: true },
+      onRetryLiveShares,
+    });
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const row = screen.getByTestId("notice-owner-live-refusals");
+    expect(row.textContent).not.toMatch(/Live documents/);
+    await user.click(within(row).getByRole("button", { name: "Try again" }));
+    expect(onRetryLiveShares).toHaveBeenCalledTimes(1);
   });
 });
 

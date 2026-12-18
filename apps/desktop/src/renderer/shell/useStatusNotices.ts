@@ -29,8 +29,10 @@ export interface StatusSteps {
   // to when the question closes.
   rebuildEngineStore: () => void;
   retryLiveDelivery?: (() => void) | undefined;
-  // Absent in a shared view.
-  openLiveDocuments?: (() => void) | undefined;
+  // The owner's Resume for each document that offers one. Absent in a shared view.
+  resumeLiveEditing?: (() => void) | undefined;
+  // Starts live editing again for each share the server refused it for.
+  retryLiveShares?: (() => void) | undefined;
   openSharingDeclined?: ((versionId: string, objectId: string) => void) | undefined;
   connectServer?: (() => void) | undefined;
   signInAgain?: (() => void) | undefined;
@@ -40,10 +42,9 @@ export interface StatusSteps {
 
 // Owner live delivery, and only while it is retrying: what stopped, and the
 // way forward. A stable reason is not a connection the engine can dial
-// again, so it never offers Try again — resuming a document there would
-// rebind an identity the user has not asked for. The transient case is the
-// only one the retry command can help.
-type LiveDeliveryRecovery = "retry" | "live-documents" | "restart";
+// again, so its Try again is the owner's Resume of each document that offers
+// one, never the connection retry. "none" when no Resume can help.
+type LiveDeliveryRecovery = "retry" | "resume" | "restart" | "none";
 function liveDeliveryCopy(
   reason: SyncStatusResult["ownerLiveDeliveryReason"],
   pausedPaths: readonly string[] = [],
@@ -71,36 +72,37 @@ function liveDeliveryCopy(
   if (reason === "document-unavailable") {
     return {
       title: "Live editing paused",
-      body: "A live document in this workspace is no longer available. Open Live documents to review it.",
-      recovery: "live-documents",
+      body: "A live document in this workspace is no longer available. Your edits are saved on this computer. Try again to resume live editing.",
+      recovery: "resume",
       Icon: RefreshCw,
     };
   }
+  // The server offers no Resume once the workspace changed under a document.
   if (reason === "workspace-changed") {
     return {
       title: "Live editing paused",
-      body: "This workspace changed while live editing was running. Open Live documents to review affected documents.",
-      recovery: "live-documents",
+      body: "This workspace changed while live editing was running. Open the document again to start live editing.",
+      recovery: "none",
       Icon: RefreshCw,
     };
   }
-  // Resume in Live documents is the owner's Try again for this document.
-  // Nothing retries until then, so it shows the warning, not the retry mark.
+  // Try again resumes it. Nothing retries until then, so it shows the
+  // warning, not the retry mark.
   if (reason === "session-host-refused") {
     return {
       title: "Live editing stopped",
-      body: "The server stopped live editing for a document in this workspace. Your copy and its History are unchanged. Others cannot edit it live. Open Live documents to try again.",
-      recovery: "live-documents",
+      body: "The server stopped live editing for a document in this workspace. Your copy and its History are unchanged. Others cannot edit it live until you try again.",
+      recovery: "resume",
       Icon: AlertTriangle,
     };
   }
   // Nothing the owner does in dohc continues a server copy that diverged, so
-  // nothing offers a Resume. Live documents shows which documents it stopped.
+  // nothing offers a Resume.
   if (reason === "session-host-diverged") {
     return {
       title: "Live editing stopped",
       body: "The server stopped live editing because its copy of this workspace no longer matches the synced one. Live edits may not have reached your files, and others cannot edit them live. Contact the server's operator.",
-      recovery: "live-documents",
+      recovery: "none",
       Icon: AlertTriangle,
     };
   }
@@ -108,44 +110,45 @@ function liveDeliveryCopy(
     return {
       title: "Live editing stopped",
       body: "A document in this workspace uses an old note format, so live editing stopped. dohc rebuilds it the next time you open it. Your copy and its History are unchanged.",
-      recovery: "live-documents",
+      recovery: "none",
       Icon: AlertTriangle,
     };
   }
   // A Resume alone fails again: the server can start only a document that
-  // dohc has opened once, so the owner's first step is to open it.
+  // dohc has opened once, so the owner's first step is to open it. A Try
+  // again that fails names the document.
   if (reason === "live-document-without-lineage") {
     return {
       title: "Live editing cannot start",
-      body: "The server cannot start live editing for a document until you open it once in dohc. Notes larger than 256 KB do not open as live documents. Open Live documents to see which document it is, make it smaller or split it if needed, open it in dohc, and then resume live editing.",
-      recovery: "live-documents",
+      body: "The server cannot start live editing for a document until you open it once in dohc. Notes larger than 256 KB do not open as live documents. Open the document in dohc, making it smaller or splitting it first if needed, then try again.",
+      recovery: "resume",
       Icon: AlertTriangle,
     };
   }
   if (reason === "live-seed-fidelity-refused") {
     return {
       title: "Live editing cannot start",
-      body: "Live editing would change a file's Markdown. The file is unchanged. Edit the Markdown to try again, or open Live documents to resume live editing.",
-      recovery: "live-documents",
+      body: "Live editing would change a file's Markdown. The file is unchanged. Edit the Markdown, then try again.",
+      recovery: "resume",
       Icon: AlertTriangle,
     };
   }
-  // The server's copy is missing an owner edit. Resume in Live documents
-  // retries it, as it does for a refused document.
+  // The server's copy is missing an owner edit. Try again resumes it, as it
+  // does for a refused document.
   if (reason === "live-edit-unadmitted") {
     return {
       title: "Live editing stopped",
-      body: "The server has not applied an edit to a document in this workspace. You can keep editing it in dohc, but others cannot edit it live. Open Live documents to resume live editing.",
-      recovery: "live-documents",
+      body: "The server has not applied an edit to a document in this workspace. You can keep editing it in dohc, but others cannot edit it live until you try again.",
+      recovery: "resume",
       Icon: AlertTriangle,
     };
   }
-  // Resume in Live documents tries again now. An older server doesn't try again by itself, so it keeps the warning mark.
+  // Try again resumes it now. An older server doesn't try again by itself, so it keeps the warning mark.
   if (reason === "live-history-over-budget") {
     return {
       title: "Live editing cannot start",
-      body: "A document in this workspace has too much edit history for the server to check, so live editing cannot start. Your edits are saved and keep syncing. Open Live documents to try again.",
-      recovery: "live-documents",
+      body: "A document in this workspace has too much edit history for the server to check, so live editing cannot start. Your edits are saved and keep syncing. Try again to check it now.",
+      recovery: "resume",
       Icon: AlertTriangle,
     };
   }
@@ -153,24 +156,24 @@ function liveDeliveryCopy(
     return {
       title: historyHeldWords.title,
       body: historyHeldWords.body,
-      recovery: "live-documents",
+      recovery: "none",
       Icon: RefreshCw,
     };
   }
-  // The server keeps trying it, so it shows the retry mark. Resume in Live documents tries now.
+  // The server keeps trying it, so it shows the retry mark. Try again tries now.
   if (reason === "live-start-failing") {
     return {
       title: "Live editing cannot start",
-      body: "The server cannot start live editing for a document in this workspace and keeps trying. Open Live documents to see which one.",
-      recovery: "live-documents",
+      body: "The server cannot start live editing for a document in this workspace and keeps trying. Try again to start it now.",
+      recovery: "resume",
       Icon: RefreshCw,
     };
   }
   if (reason === "conflict-parent-withheld") {
     return {
       title: "Live editing cannot resume",
-      body: "A conflict was resolved in a document, so live editing cannot resume for it. People with the link can still read the last shared version, but your edits may not reach them. Open Live documents to make a copy that can go live.",
-      recovery: "live-documents",
+      body: "A conflict was resolved in a document, so live editing cannot resume for it. People with the link can still read the last shared version, but your edits may not reach them. Share a copy of the document to edit it live with them again.",
+      recovery: "none",
       Icon: AlertTriangle,
     };
   }
@@ -227,10 +230,10 @@ function useLasted(key: string | null, ms: number): boolean {
 }
 
 // Owner live enrollment refusals: one workspace fact, however many shares it
-// covers. Only the list can name them, so the notice sends the user there.
+// covers. Try again starts each one again; one that fails again names its files.
 const OWNER_LIVE_REFUSALS_TITLE = "Some shares could not start live editing";
 const OWNER_LIVE_REFUSALS_BODY =
-  "Open Live documents to see which files are affected and try again.";
+  "Others cannot edit some shared files live. Your edits are saved on this computer. Try again to start live editing for them.";
 
 // A synced workspace that can't sync on this computer's session. No row
 // blames the server, and none has a dismiss: each stays until sync can run
@@ -369,7 +372,8 @@ export function useStatusNotices(input: {
     refreshShareView,
     rebuildEngineStore,
     retryLiveDelivery,
-    openLiveDocuments,
+    resumeLiveEditing,
+    retryLiveShares,
     openSharingDeclined,
     connectServer,
     signInAgain,
@@ -463,22 +467,20 @@ export function useStatusNotices(input: {
     if (liveDelivery && liveDeliveryKey) {
       // One control for the row and the toast, so they can never offer
       // different ways out of the same state. A restart has no command to call.
-      const action =
+      const tryAgain =
         liveDelivery.recovery === "retry"
-          ? retryLiveDelivery && { label: "Try again", onClick: retryLiveDelivery }
-          : liveDelivery.recovery === "live-documents"
-            ? openLiveDocuments && { label: "Live documents", onClick: openLiveDocuments }
+          ? retryLiveDelivery
+          : liveDelivery.recovery === "resume"
+            ? resumeLiveEditing
             : undefined;
+      const action = tryAgain && { label: "Try again", onClick: tryAgain };
       next.push({
         id: "owner-live-delivery",
         tone: "warning",
         title: liveDelivery.title,
         body: liveDelivery.body,
+        // Try again changes state, so the row itself opens nothing.
         ...(action ? { actions: [action] } : {}),
-        // Try again changes state, so the row goes only where Live documents goes.
-        ...(liveDelivery.recovery === "live-documents" && openLiveDocuments
-          ? { target: { to: "live-documents" } as const }
-          : {}),
         onRead: () => tell(liveDeliveryPlace, liveDeliveryKey),
         revision: liveDeliveryKey,
         copy: { report: liveDeliveryDetails },
@@ -495,20 +497,15 @@ export function useStatusNotices(input: {
       });
     }
 
-    // Enrollment refused for at least one share. Live documents lists them
-    // with their files; nothing here promises a retry will succeed.
+    // Enrollment refused for at least one share. Nothing here promises a
+    // retry will succeed.
     if (refusalsKey) {
       next.push({
         id: "owner-live-refusals",
         tone: "warning",
         title: OWNER_LIVE_REFUSALS_TITLE,
         body: OWNER_LIVE_REFUSALS_BODY,
-        ...(openLiveDocuments
-          ? {
-              actions: [{ label: "Live documents", onClick: openLiveDocuments }],
-              target: { to: "live-documents" } as const,
-            }
-          : {}),
+        ...(retryLiveShares ? { actions: [{ label: "Try again", onClick: retryLiveShares }] } : {}),
         onRead: () => tell(refusalsPlace, refusalsKey),
         revision: refusalsKey,
         copy: { report: refusalsDetails },
@@ -735,7 +732,8 @@ export function useStatusNotices(input: {
     refreshShareView,
     rebuildEngineStore,
     retryLiveDelivery,
-    openLiveDocuments,
+    resumeLiveEditing,
+    retryLiveShares,
     openSharingDeclined,
     connectServer,
     signInAgain,

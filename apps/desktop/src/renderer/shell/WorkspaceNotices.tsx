@@ -145,6 +145,8 @@ export interface WorkspaceNoticesProps {
   onOpenConflicts?: (() => void) | undefined;
   onRebuildEngineStore?: (() => void) | undefined;
   onRetryLiveDelivery?: (() => void) | undefined;
+  onResumeLiveEditing?: (() => void) | undefined;
+  onRetryLiveShares?: (() => void) | undefined;
   onConnectServer?: ((serverUrl?: string) => void) | undefined;
   onSignInAgain?: (() => void) | undefined;
   onConfirmSyncAccount?: (() => void) | undefined;
@@ -678,6 +680,8 @@ export function WorkspaceNotices(props: WorkspaceNoticesProps) {
       refreshShareView: () => undefined,
       rebuildEngineStore: () => latest.current.onRebuildEngineStore?.(),
       retryLiveDelivery: props.onRetryLiveDelivery,
+      resumeLiveEditing: props.onResumeLiveEditing,
+      retryLiveShares: props.onRetryLiveShares,
       openSharingDeclined,
       connectServer: props.onConnectServer ? () => latest.current.onConnectServer?.() : undefined,
       signInAgain: props.onSignInAgain,
