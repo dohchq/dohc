@@ -145,6 +145,7 @@ export default function Arrange(props: Props) {
     if (!alive.current || busy.current) return;
     if (dirty && !(await askDiscardEdits())) return;
     if (!alive.current || busy.current) return;
+    if (reload || refused) data?.invalidate(views.sketch(drawing));
     if (reload) void refresh();
     close();
   }

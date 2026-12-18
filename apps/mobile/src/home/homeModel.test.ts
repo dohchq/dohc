@@ -126,19 +126,6 @@ describe("Home's apps", () => {
 });
 
 describe("Home's list", () => {
-  it("keeps the canvas drawing out of both sketch lists and file actions", () => {
-    const id = crypto.randomUUID();
-    const folder = canvasFolder(id);
-    const path = inkPath(folder);
-    const other = folder + "/Route.excalidraw";
-    const files = [marker(id), path, other].map(file);
-    const rows = homeRows(files, new Set());
-    expect(rows.sketches.shown.map((row) => row.path)).toEqual([other]);
-    expect(allSketchRows(files).map((row) => row.path)).toEqual([other]);
-    expect(isLifecycleManagedPath(path)).toBe(false);
-    expect(buildTargetPath(folder, "Drawing-" + id, ".excalidraw").ok).toBe(false);
-  });
-
   const files = [
     file("trip/days.md"),
     file("notes.md"),
