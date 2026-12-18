@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -911,6 +912,42 @@ test("@canvas-cutover @canvas-cutover-home missing workspace folder shows Worksp
     expect(ws.workspaceId).toBeTruthy();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("@canvas-cutover-home an outside agent places an existing Markdown page once and it reopens", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    const path = "Lantern/Volunteer brief.md";
+    const contents = "# Check-in\n\nKit, one spot open.\n";
+    await writeWorkspaceFiles(workspace, [{ path, contents }]);
+    desktop = await launchDesktopApp({ workspace });
+    await openWorkspaceFromFirstRun(desktop.page, workspace);
+    await createCanvas(desktop.page);
+    await waitForCliEndpoint(workspace.homeDir);
+    const cli = async <V extends keyof CliResultByVerb>(
+      ...args: string[]
+    ): Promise<CliResultByVerb[V]> =>
+      JSON.parse((await runDohcCli(workspace, ["--json", ...args])).stdout);
+    const { reference } = await cli<"link">("chat", "link", "--path", path);
+    const place = () => cli<"canvasPlace">("canvas", "place", "--", reference);
+    const placed = await place();
+    expect(placed.status).toBe("placed");
+    await expect(desktop.page.getByTestId("markdown-editor")).toContainText("Kit, one spot open.");
+    expect(await place()).toMatchObject({ status: "already-present", widgetId: placed.widgetId });
+    expect((await cli<"linksWork">("links", "work", "--", reference)).links[0]).toMatchObject({
+      open: null,
+      label: "",
+    });
+    await desktop.close();
+    desktop = null;
+    desktop = await launchDesktopApp({ workspace });
+    await expect(desktop.page.getByTestId("markdown-editor")).toContainText("Kit, one spot open.");
+    expect(await readFile(join(workspace.rootPath, path), "utf8")).toBe(contents);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
 
