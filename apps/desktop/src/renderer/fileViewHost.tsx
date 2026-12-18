@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { OwnerLiveQuarantine, SyncStatusResult } from "../ipc/bridgeContract";
+import type { AboutNotices } from "./workbench/AccessStatus";
 
 // What the home around a file view knows about its files from its status
 // reads, so each view looks up its own path and its callers pass nothing. The
@@ -17,6 +18,12 @@ export type FileViewHost = {
   // written, and the retry that asks capture to try them again.
   captureHeld: ReadonlySet<string>;
   retryHeldCapture: (path: string) => void;
+  // Whether History records here, so a page can mark another hand's latest
+  // change, and where a mark's full change opens.
+  historyEnabled: boolean;
+  openMomentDiff: (momentId: string, path: string) => void;
+  // Where a page reports that it could not read its marks.
+  markNotices: AboutNotices;
 };
 
 const FileViewHostContext = createContext<FileViewHost | null>(null);

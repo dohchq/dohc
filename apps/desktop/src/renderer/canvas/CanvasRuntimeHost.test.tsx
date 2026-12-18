@@ -1228,4 +1228,49 @@ describe("CanvasRuntimeHost", () => {
       else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     }
   });
+  it("marks an agent's latest change on an open page, and opens that change in History", async () => {
+    const page = pageBridge("# Notes\n\nPlan.\n");
+    const moment = {
+      id: "m-1",
+      versionId: "main",
+      path: "notes.md",
+      recordedAtMs: Date.now() - 60_000,
+      operation: "write",
+      origin: "api",
+      momentOrder: 10,
+      authors: [{ kind: "agent", agentId: "agent-1", agentName: "Claude" }],
+      authorPresentations: [{ group: "agent:1", hue: null, self: false }],
+      agentAuthorName: "Claude",
+    };
+    const { api } = setupBridge({
+      ...page.overrides,
+      openEngineYDocSession: vi.fn(async (payload: { sessionId: string }) => ({
+        ...(await page.overrides.openEngineYDocSession(payload)),
+        objectId: "object-1",
+      })),
+      listEngineMoments: vi.fn(async () => ({ moments: [moment] })),
+      readEngineMoment: vi.fn(async () => ({
+        moment: { ...moment, beforeText: "# Notes\n\nDraft.\n", afterText: "# Notes\n\nPlan.\n" },
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+
+    act(() => runtime!.openHomeFile("notes.md"));
+    const mark = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".dohc-change-mark");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    fireEvent.click(mark);
+    fireEvent.click(await screen.findByTestId("editor-change-mark-open-diff"));
+    const history = await screen.findByTestId("canvas-home-history-modal");
+    expect(within(history).getByRole("heading", { name: "History change" })).toBeTruthy();
+    await waitFor(() =>
+      expect(api.readEngineMoment).toHaveBeenCalledWith(
+        expect.objectContaining({ momentId: "m-1" }),
+      ),
+    );
+  });
 });
