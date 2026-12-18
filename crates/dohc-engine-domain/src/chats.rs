@@ -8114,7 +8114,8 @@ pub(crate) fn account_read_scope_for_channel(
 /// made it read there. Only a joined Group's thread needs this: elsewhere the
 /// account's read mark from that computer already covers it. The cursor stops
 /// at the first other person's message still unread here: nothing says the
-/// other computer had received it, whatever the two messages' times.
+/// other computer had received it, whatever the two messages' times. A
+/// deleted message is never unread, so the cursor moves past it.
 pub fn read_own_replicated_message(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -8141,6 +8142,7 @@ pub fn read_own_replicated_message(
             "SELECT MIN(message_order) FROM chat_messages \
              WHERE workspace_id = ?1 AND thread_id = ?2 \
                AND message_order >= ?3 AND message_order < ?4 \
+               AND deleted_at_ms IS NULL \
                AND NOT (author_kind = 'human' AND author_user_id IS ?5)",
             params![workspace_id, thread_id, read, message_order, author],
             |row| row.get(0),

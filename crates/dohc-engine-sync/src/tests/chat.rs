@@ -2176,11 +2176,51 @@ fn a_joined_group_keeps_an_unread_message_unread_when_your_reply_arrives() {
             &NoFaults,
         )
         .expect("my reply from my other computer");
-        assert!(
-            joined_unread(&mut engine) >= 1,
+        assert_eq!(
+            joined_unread(&mut engine),
+            2,
             "Ana's message at {ana_at} stays unread after your reply at {my_at}"
         );
     }
+}
+
+/// A deleted message is never unread, so it does not hold your reply unread.
+#[test]
+fn a_joined_group_counts_your_reply_as_read_past_a_deleted_message() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_owner_account(&mut engine, "me");
+    for operation in joined_group_ops() {
+        apply_chat_envelope(&mut engine, &operation, &NoFaults).expect("joined Group");
+    }
+    apply_chat_envelope(
+        &mut engine,
+        &joined_post("ana-laptop", 0, "from-ana", "ana", 30),
+        &NoFaults,
+    )
+    .expect("Ana's message");
+    apply_chat_envelope(
+        &mut engine,
+        &envelope(
+            DELETE_ORIGIN,
+            0,
+            "chat.message.delete",
+            message_delete("from-ana", "thread-joined"),
+        ),
+        &NoFaults,
+    )
+    .expect("the relay deletes Ana's message");
+    assert_eq!(joined_unread(&mut engine), 0);
+    apply_chat_envelope(
+        &mut engine,
+        &joined_post("my-laptop", 0, "from-me", "me", 40),
+        &NoFaults,
+    )
+    .expect("my message from my other computer");
+    assert_eq!(
+        joined_unread(&mut engine),
+        0,
+        "your own reply is never unread"
+    );
 }
 
 /// The same holds when your message arrives before its thread and waits.
