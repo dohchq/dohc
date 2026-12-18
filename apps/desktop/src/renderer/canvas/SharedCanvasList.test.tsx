@@ -47,6 +47,15 @@ afterEach(() => {
   page.props = null;
 });
 
+const change = {
+  workspaceId: "received",
+  datasetId: id(1),
+  revision: 1,
+  revisionSha256: stock.revisionSha256,
+  operationId: id(5),
+  input: {},
+  idempotencyKey: "change-1",
+};
 function show(writable: boolean, onTitle = vi.fn()) {
   const list = (revision: number) => (
     <WorkspaceSessionProvider workspaceId="received">
@@ -137,6 +146,54 @@ it("offers no changes on this computer's saved copy of the list", async () => {
   backend.dataset.mockResolvedValue(described({ copy }));
   show(true);
   await screen.findByTestId("records");
+  expect(page.props!.copy).toEqual(copy);
+  expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
+});
+
+it("keeps a list hidden after a failed read until a new read answers", async () => {
+  backend.dataset.mockResolvedValue(described());
+  const onTitle = vi.fn();
+  const { refresh } = show(true, onTitle);
+  await screen.findByTestId("records");
+  backend.dataset.mockRejectedValue(new Error("Not found."));
+  refresh(1);
+  await screen.findByText("This list can't be shown.");
+  // The title goes with the rows.
+  await waitFor(() => expect(onTitle).toHaveBeenLastCalledWith(""));
+  let answer!: (value: unknown) => void;
+  backend.dataset.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  refresh(2);
+  await waitFor(() => expect(answer).toBeDefined());
+  // While the new read is out, the list it replaced stays hidden.
+  expect(screen.queryByTestId("records")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("This list can't be shown.");
+  await act(async () => answer(described()));
+  await screen.findByTestId("records");
+});
+
+it("takes a saved copy from a change's answer, and not from one a newer read replaced", async () => {
+  const copy = { offline: true, savedAtMs: 5 };
+  const offline = { kind: "invoked", result: [], revision: 1, replayed: false, copy };
+  let answer!: (value: unknown) => void;
+  backend.dataset.mockImplementation(async (request: { action: string }) =>
+    request.action === "describe" ? described() : new Promise((resolve) => (answer = resolve)),
+  );
+  const { refresh } = show(true);
+  await screen.findByTestId("records");
+  // A change goes out, then a Refresh reads the list again before the change answers.
+  const late = page.props!.invoke(change, new AbortController().signal);
+  const shown = page.props!.recordsVersion!;
+  refresh(1);
+  await waitFor(() => expect(page.props!.recordsVersion).toBe(shown + 1));
+  await act(async () => {
+    answer(offline);
+    await late;
+  });
+  expect(page.props!.copy).toBeUndefined();
+  expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4), id(5)]);
+  // A change that answers from this computer's saved copy leaves the list read-only.
+  backend.dataset.mockResolvedValue(offline);
+  await act(() => page.props!.invoke(change, new AbortController().signal));
   expect(page.props!.copy).toEqual(copy);
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
 });

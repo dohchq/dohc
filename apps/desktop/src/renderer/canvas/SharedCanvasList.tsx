@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { DatasetCopyStatus } from "@dohc/cli/dataset";
 import type { CanvasView } from "../../canvasLayout";
 import { tableView } from "./canvasPlacement";
 import { bridge } from "../bridge";
@@ -29,22 +30,33 @@ type Props = {
 // relay lists and runs only the operations the grant holds.
 export function SharedCanvasList(props: Props) {
   const { workspaceId, datasetId, tableId, writable, report, onTitle } = props;
-  // Each read of the list numbers its answer, and the page reads its rows again on a new one.
+  // Each read of the list is numbered, and the page reads its rows again on a new answer.
   const reads = useRef(0);
+  // The newest read that failed. What an older read answered stays hidden, even while a new one is out.
+  const [failed, setFailed] = useState(0);
   const described = useWorkspaceQuery(useWorkspaceSession(), {
     key: `shared-list:${datasetId}`,
     manual: true,
     load: async () => {
-      const result = await bridge().dataset({ workspaceId, datasetId, action: "describe" });
-      if (result.kind !== "description") throw Error("dohc could not read this list.");
-      return { dataset: result.dataset, copy: result.copy, read: ++reads.current };
+      const read = ++reads.current;
+      try {
+        const result = await bridge().dataset({ workspaceId, datasetId, action: "describe" });
+        if (result.kind !== "description") throw Error("dohc could not read this list.");
+        return { dataset: result.dataset, copy: result.copy, read };
+      } catch (error) {
+        setFailed((newest) => Math.max(newest, read));
+        throw error;
+      }
     },
   });
   const reread = described.retry;
   useEffect(() => void reread(), [reread, props.revision]);
-  // A failed read keeps its last answer, which may be a grant the owner has since removed.
-  const value = described.error ? undefined : described.value;
-  const copy = value?.copy;
+  // A failed read may mean the owner removed the grant, so the last answer no longer shows.
+  const hidden = !!described.error || failed > (described.value?.read ?? 0);
+  const value = hidden ? undefined : described.value;
+  // A change can answer from this computer's saved copy too, until a newer read replaces it.
+  const [answered, setAnswered] = useState<{ read: number; copy?: DatasetCopyStatus }>();
+  const copy = answered && answered.read === value?.read ? answered.copy : value?.copy;
   const dataset = useMemo(() => {
     if (!value || value.dataset.archived) return null;
     // Below Edit, and on this computer's saved copy, the list offers no changes.
@@ -56,16 +68,17 @@ export function SharedCanvasList(props: Props) {
     });
   }, [value, copy, writable]);
   const title = dataset?.tables.find((table) => table.tableId === tableId)?.name;
-  useEffect(() => void (title && onTitle(title)), [title, onTitle]);
+  useEffect(() => onTitle(title ?? ""), [title, onTitle]);
   // Searching and sorting here stay with this person. The owner's layout doesn't change.
   const [view, setView] = useState(() => tableView(props.placementId, props.view));
 
   if (!dataset)
     return (
       <p role="status" className="cv-empty px-4">
-        {described.error || value?.dataset.archived ? "This list can't be shown." : "Opening list…"}
+        {hidden || value?.dataset.archived ? "This list can't be shown." : "Opening list…"}
       </p>
     );
+  const shown = value?.read;
   const invoke = async (input: TransactionalInvoke, signal: AbortSignal) => {
     const result = await bridge().dataset({ ...input, action: "invoke" });
     signal.throwIfAborted();
@@ -75,6 +88,8 @@ export function SharedCanvasList(props: Props) {
         refusal: { code: result.code, message: result.message },
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
+    if (shown !== undefined && shown === reads.current)
+      setAnswered({ read: shown, copy: result.copy });
     return result;
   };
   return (

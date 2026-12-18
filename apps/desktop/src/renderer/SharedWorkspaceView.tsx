@@ -299,6 +299,8 @@ function View(props: SharedWorkspaceViewProps) {
 
   const [epoch, setEpoch] = useState(0);
   const [editVerified, setEditVerified] = useState(0);
+  // Each manual Refresh, changed or not: a canvas's lists read their grants again.
+  const [refreshed, setRefreshed] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
   const [skipped, setSkipped] = useState(
@@ -368,6 +370,7 @@ function View(props: SharedWorkspaceViewProps) {
         if (outcome.shownLive) await reload();
         else if (outcome.changedPaths > 0) await repaint();
         if (!background) await reloadSkipped().catch(NOOP);
+        if (!background && !admission.superseded) setRefreshed((n) => n + 1);
         if (outcome.status === "ended") return "ended";
         if (outcome.held) return "held";
         return background && outcome.changedPaths > 0 ? "changed" : "current";
@@ -999,6 +1002,7 @@ function View(props: SharedWorkspaceViewProps) {
                 files={allFiles}
                 folders={files.value?.folders ?? NO_FOLDERS}
                 revision={reopenKey + epoch}
+                listRevision={reopenKey + epoch + refreshed}
                 refreshCauses={causes}
                 accessEnded={ended}
                 allowsFor={allowsFor}

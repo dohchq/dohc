@@ -69,12 +69,18 @@ vi.mock("./shell/lazyViews", () => ({
   LazyTransactionalCollection: (props: { datasetPath: string; tableId: string }) => (
     <div data-testid="collection" data-path={props.datasetPath} data-table={props.tableId} />
   ),
-  LazySharedCanvasList: (props: { datasetId: string; tableId: string; writable: boolean }) => (
+  LazySharedCanvasList: (props: {
+    datasetId: string;
+    tableId: string;
+    writable: boolean;
+    revision: number;
+  }) => (
     <div
       data-testid="shared-list"
       data-dataset={props.datasetId}
       data-table={props.tableId}
       data-writable={String(props.writable)}
+      data-revision={props.revision}
     />
   ),
   LazyCollectionPage: (props: {
@@ -1010,6 +1016,12 @@ it("sends a granted list's changes from a received canvas only while the share a
   const list = await screen.findByTestId("shared-list");
   expect(list.dataset.writable).toBe("true");
   expect(collectionChangesAdmitted(ID)).toBe(true);
+  // A Refresh that pulls nothing still reads the list again: the owner may have removed its grant.
+  const before = Number(list.dataset.revision);
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() =>
+    expect(Number(screen.getByTestId("shared-list").dataset.revision)).toBeGreaterThan(before),
+  );
 
   // Two changes made at Edit: the first is on its way, the second waits behind it.
   const sent: Array<(answer: { result: { id: number; version: number } }) => void> = [];

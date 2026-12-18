@@ -44,6 +44,8 @@ type Props = {
   folders: readonly string[];
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
+  // Moves with it, and on every manual Refresh, so a list reads its grant again.
+  listRevision: number;
   // What the share's own Files view refreshes on, and whether access ended.
   refreshCauses: RefreshCauses;
   accessEnded: boolean;
@@ -76,7 +78,7 @@ const sharedSource = (open: WorkReferenceOpen | null): Source | SharedList | und
 // the widgets' sources in the share's copy, and changes neither.
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
-  const { refreshCauses, accessEnded, report, notice, changeReports } = props;
+  const { listRevision, refreshCauses, accessEnded, report, notice, changeReports } = props;
   const canvas = useWorkspaceQuery(useWorkspaceSession(), {
     key: `shared-canvas:${canvasId}`,
     manual: true,
@@ -202,7 +204,7 @@ export function SharedCanvas(props: Props) {
               view={list.view}
               writable={writable}
               compact={expanded !== id && bounds.width < 520}
-              revision={revision}
+              revision={listRevision}
               report={report}
               onTitle={(title) =>
                 setTitles((old) => (old[id] === title ? old : { ...old, [id]: title }))
@@ -235,6 +237,7 @@ export function SharedCanvas(props: Props) {
     [
       ctx,
       revision,
+      listRevision,
       allowsFor,
       refreshCauses,
       accessEnded,
