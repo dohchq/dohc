@@ -1,7 +1,6 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
-import { desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { test, expect, type Page } from "@playwright/test";
-import { writeFile } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
@@ -12,8 +11,8 @@ import {
   createTempWorkspace,
   openCanvasSettings,
   openHomeFile,
-  openSettings,
   openWorkspaceFromFirstRun,
+  seedWorkspaceSettings,
   setCanvasTheme,
   writeWorkspaceFiles,
   type TempWorkspace,
@@ -99,25 +98,6 @@ test("draws a switch's thumb inside its track, on and off", async () => {
       await expect(toggle).toHaveAttribute("aria-checked", checked);
       await expect.poll(thumbPlace).toBe(place);
     }
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
-
-test("settings search finds matching sections and shows an empty result", async () => {
-  const temp = await createTempWorkspace();
-  let desktop: LaunchedDesktopApp | null = null;
-
-  try {
-    desktop = await openWorkspace(temp, await installFakeAgentTools(temp));
-    await openSettings(desktop.page);
-    await desktop.page.getByTestId(desktopPins.settingsSearch).fill("theme");
-    await expect(desktop.page.getByTestId(settingsSectionPin("appearance"))).toBeVisible();
-    await desktop.page.getByTestId(desktopPins.settingsSearch).fill("mcp");
-    await expect(desktop.page.getByTestId(settingsSectionPin("agents"))).toBeVisible();
-    await desktop.page.getByTestId(desktopPins.settingsSearch).fill("definitely-no-setting");
-    await expect(desktop.page.getByTestId(desktopPins.settingsEmptySearch)).toBeVisible();
-    await desktop.page.getByTestId(desktopPins.settingsSearch).fill("");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -338,17 +318,50 @@ test("a theme change repaints the canvas tabs and an open note in one frame", as
       (window as Window & { themedEditor?: Element }).themedEditor = element;
     });
     await editor.getByText("Line 40 of the plan.", { exact: true }).click();
-    await page.keyboard.press("Home");
-    await page.keyboard.press("Shift+End");
-    const editorState = () =>
-      page.evaluate(() => ({
+    // Select the line through the editor, which sets its own state and the
+    // page's together. A keyboard selection reaches the editor only when
+    // selectionchange arrives, and a redraw before then puts the old caret back.
+    type TiptapElement = Element & {
+      editor?: {
+        state: {
+          selection: { from: number; to: number };
+          doc: {
+            textBetween(from: number, to: number): string;
+            descendants(
+              visit: (node: { isTextblock: boolean; textContent: string }, pos: number) => void,
+            ): void;
+          };
+        };
+        commands: { setTextSelection(range: { from: number; to: number }): boolean };
+      };
+    };
+    await editor.evaluate((element, text) => {
+      const tiptap = (element as TiptapElement).editor;
+      if (!tiptap) throw new Error("the note has no editor");
+      let from = -1;
+      tiptap.state.doc.descendants((node, pos) => {
+        if (from < 0 && node.isTextblock && node.textContent === text) from = pos + 1;
+      });
+      if (from < 0) throw new Error(`no "${text}" in the note`);
+      tiptap.commands.setTextSelection({ from, to: from + text.length });
+    }, "Line 40 of the plan.");
+    const editorSelection = () =>
+      editor.evaluate((element) => {
+        const state = (element as TiptapElement).editor?.state;
+        return state ? state.doc.textBetween(state.selection.from, state.selection.to) : null;
+      });
+    await expect.poll(editorSelection).toBe("Line 40 of the plan.");
+    const editorState = async () => ({
+      ...(await page.evaluate(() => ({
         sameEditor:
           document.querySelector(
             '[data-testid="canvas-file-modal"] [data-testid="markdown-editor"][data-note-format="2"][contenteditable="true"]',
           ) === (window as Window & { themedEditor?: Element }).themedEditor,
         scrollTop: document.querySelector<HTMLElement>("[data-themed-scroller]")!.scrollTop,
         selection: getSelection()?.toString(),
-      }));
+      }))),
+      editorSelection: await editorSelection(),
+    });
     const before = await editorState();
     expect(before.sameEditor).toBe(true);
     expect(before.scrollTop).toBeGreaterThan(0);
@@ -378,27 +391,47 @@ test("a theme change repaints the canvas tabs and an open note in one frame", as
   }
 });
 
-test("attachment location setting persists across reopen", async () => {
+// Where pasted images go has no control on the canvas. It is a workspace
+// setting in .dohc/local/settings.local.json, read on every paste.
+test("a pasted image lands where the workspace's attachment setting says", async () => {
   const temp = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
 
   try {
+    await writeWorkspaceFiles(temp, [
+      { path: "notes/plan.md", contents: "# Plan\n\nPaste here.\n" },
+    ]);
+    await seedWorkspaceSettings(temp, { files: { attachmentLocation: "same-folder" } });
     desktop = await openWorkspace(temp);
-    await openSettings(desktop.page);
-    await desktop.page.getByTestId(settingsNavPin("files")).click();
-    await expect(desktop.page.getByTestId(settingsSectionPin("files"))).toBeVisible();
-
-    await expect(desktop.page.getByTestId("attachment-folder-input")).toBeEnabled();
-    await desktop.page.getByTestId("attachment-location-same-folder").click();
-    await expect(desktop.page.getByTestId("attachment-folder-input")).toBeDisabled();
-
-    await closeSettings(desktop.page);
-    await openSettings(desktop.page);
-    await desktop.page.getByTestId(settingsNavPin("files")).click();
-    await expect(desktop.page.getByTestId("attachment-location-same-folder")).toHaveAttribute(
-      "aria-checked",
-      "true",
+    const note = await openHomeFile(desktop.page, "notes/plan.md");
+    // The editor takes edits once the engine binds the note.
+    const editor = note.locator(
+      '[data-testid="markdown-editor"][data-note-format="2"][contenteditable="true"]',
     );
+    await editor.getByText("Paste here.", { exact: true }).click();
+    await editor.evaluate((element) => {
+      const png = Uint8Array.from(
+        atob(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+        ),
+        (char) => char.charCodeAt(0),
+      );
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([png], "dot.png", { type: "image/png" }));
+      element.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+    });
+    await expect(editor.locator("img").first()).toBeVisible();
+    // Same folder puts the image beside the note, where the default would
+    // have made notes/assets.
+    const notes = join(temp.rootPath, "notes");
+    await expect
+      .poll(async () => (await readdir(notes)).filter((name) => name.endsWith(".png")).length, {
+        timeout: 20_000,
+      })
+      .toBe(1);
+    expect(await readdir(notes)).not.toContain("assets");
     expect(fatalLogs(desktop)).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
