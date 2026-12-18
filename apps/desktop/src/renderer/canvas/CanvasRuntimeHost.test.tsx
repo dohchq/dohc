@@ -2,7 +2,10 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
 import type {
+  OwnerLiveQuarantine,
   SyncStatusResult,
   VersionRoundMessage,
   WorkspaceSummary,
@@ -12,6 +15,8 @@ import { onEditorMenuCommand } from "../editor/editorMenuCommands";
 import { confirmExternalOpen } from "../ExternalLinkConfirm";
 import { Overlay } from "../Overlay";
 import { Menu } from "../ui/Menu";
+import { LIVE_EDITING_PAUSED_REASON, LIVE_EDITS_WAITING_REASON } from "../readOnlyReasons";
+import { useFileViewHost, type FileViewHost } from "../fileViewHost";
 import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -895,5 +900,74 @@ describe("CanvasRuntimeHost", () => {
 
     act(() => emitActivity(["recreated.md"], { pathSetChanged: false }));
     await waitFor(() => expect(fileModalRevisions.at(-1)).toBe(before + 1));
+  });
+
+  it("keeps a home page read-only while its live edits are paused, and editable once they send", async () => {
+    let status: SyncStatusResult = { ...SYNCED, ownerLivePausedPaths: ["notes.md"] };
+    const kept = (row: Partial<OwnerLiveQuarantine>): OwnerLiveQuarantine => ({
+      objectId: "object-1",
+      path: "notes.md",
+      reason: "refused",
+      storedOn: "this-computer",
+      incident: "incident-1",
+      recovery: "paused",
+      ...row,
+    });
+    const { api, emitActivity } = setupBridge({
+      getSyncStatus: vi.fn(async () => status),
+      readWorkspaceText: vi.fn(async () => ({
+        text: "# Notes\n\nPlan.\n",
+        truncated: false,
+        contentHash: "a".repeat(64),
+      })),
+      openEngineYDocSession: vi.fn(async () => ({
+        available: true,
+        initialUpdate: Y.encodeStateAsUpdate(markdownToYDoc("# Notes\n\nPlan.\n")),
+        lineageGeneration: 1,
+      })),
+      applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true })),
+      closeEngineYDocSession: vi.fn(async () => undefined),
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+    act(() => runtime!.openHomeFile("notes.md"));
+    const chip = () => screen.getByTestId("markdown-save-state");
+    const editable = () => screen.getByTestId("markdown-editor").getAttribute("contenteditable");
+
+    // Too many edits wait to reach the server: they end by themselves.
+    await waitFor(() => expect(chip().getAttribute("title")).toBe(LIVE_EDITS_WAITING_REASON));
+    expect(chip().dataset.state).toBe("read-only");
+    expect(editable()).toBe("false");
+
+    // The server refused the note's edits and holds them.
+    status = { ...SYNCED, ownerLiveQuarantines: [kept({})] };
+    act(() => emitActivity([]));
+    await waitFor(() => expect(chip().getAttribute("title")).toBe(LIVE_EDITING_PAUSED_REASON));
+
+    // Kept edits set aside by a restore hold none of the note's current edits.
+    status = { ...SYNCED, ownerLiveQuarantines: [kept({ saveOnly: true })] };
+    act(() => emitActivity([]));
+    await waitFor(() => expect(editable()).toBe("true"));
+    expect(screen.queryByTestId("markdown-save-state")?.dataset.state).not.toBe("read-only");
+  });
+
+  it("hands open pages the same paused list when a status read changes nothing about it", async () => {
+    let status: SyncStatusResult = { ...SYNCED, ownerLivePausedPaths: ["notes.md"] };
+    const { api, emitActivity } = setupBridge({ getSyncStatus: vi.fn(async () => status) });
+    const seen: (FileViewHost | null)[] = [];
+    function Probe() {
+      seen.push(useFileViewHost(WORKSPACE.workspaceId));
+      return null;
+    }
+    renderHost(vi.fn(), { desk: <Probe /> });
+    await waitFor(() => expect(seen.at(-1)?.liveEditingPaused.get("notes.md")).toBe("full"));
+    const first = seen.at(-1);
+
+    status = { ...status, lastSyncedAtMs: SYNCED.lastSyncedAtMs! + 1, pendingChangeCount: 2 };
+    act(() => emitActivity([]));
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(2));
+    await act(async () => undefined);
+    expect(seen.at(-1)).toBe(first);
   });
 });

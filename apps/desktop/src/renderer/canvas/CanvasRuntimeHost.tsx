@@ -40,6 +40,7 @@ import {
   watchLiveSessions,
 } from "../documentVersionKey";
 import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
+import { FileViewHostProvider, liveEditingPausedEntries } from "../fileViewHost";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { OpenSharedView, shareLevel } from "../OpenSharedView";
 import { dialogPanel, Overlay } from "../Overlay";
@@ -1430,9 +1431,23 @@ function RuntimeInner(props: {
 
   const allFiles = props.deskFiles ?? props.initialFiles ?? NO_FILES;
   const allFolders = props.deskFolders ?? props.initialFolders ?? NO_FOLDERS;
+  // Keyed on the paused notes themselves: a status read that changes anything
+  // else must not repaint every open page.
+  const livePausedKey = JSON.stringify(
+    liveEditingPausedEntries(syncStatus?.ownerLivePausedPaths, syncStatus?.ownerLiveQuarantines),
+  );
+  const fileViewHost = useMemo(
+    () => ({
+      workspaceId,
+      liveEditingPaused: new Map(
+        JSON.parse(livePausedKey) as ReturnType<typeof liveEditingPausedEntries>,
+      ),
+    }),
+    [workspaceId, livePausedKey],
+  );
 
   return (
-    <>
+    <FileViewHostProvider value={fileViewHost}>
       <div
         inert={props.workspaceStopped || undefined}
         className="relative isolate z-0 h-full w-full"
@@ -1786,6 +1801,6 @@ function RuntimeInner(props: {
       ) : null}
 
       <ExternalLinkConfirm workspaceId={workspaceId} />
-    </>
+    </FileViewHostProvider>
   );
 }
