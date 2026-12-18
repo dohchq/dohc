@@ -89,10 +89,23 @@ vi.mock("./shell/lazyViews", () => ({
   },
 }));
 vi.mock("./workbench/NoticeCenter", () => ({
-  NoticeCenter: (props: { workspaceErrors?: readonly { id: string; message: string }[] }) => (
+  NoticeCenter: (props: {
+    workspaceErrors?: readonly { id: string; message: string; target?: NoticeTarget }[];
+    onOpenTarget?: (target: NoticeTarget, signal: AbortSignal) => Promise<string | null>;
+  }) => (
     <ul data-testid="notices">
       {props.workspaceErrors?.map((error) => (
-        <li key={error.id}>{error.message}</li>
+        <li key={error.id}>
+          {error.message}
+          {error.target && props.onOpenTarget ? (
+            <button
+              type="button"
+              onClick={() => void props.onOpenTarget?.(error.target!, new AbortController().signal)}
+            >
+              Open row
+            </button>
+          ) : null}
+        </li>
       ))}
     </ul>
   ),
@@ -692,6 +705,28 @@ it("handles NoticeTarget activations including automation-controls sharedFile an
     ),
   );
   expect(handled).toHaveBeenCalledWith(12);
+});
+
+it("opens the file a Notice row is about, inside this shared view", async () => {
+  let saveState: ((event: unknown) => void) | null = null;
+  fake("onEngineYDocSaveState").mockImplementation((listener: (event: unknown) => void) => {
+    saveState = listener;
+    return () => undefined;
+  });
+  render(show(VIEW_SHARE));
+  await screen.findByRole("button", { name: "Notes.md" });
+  expect(screen.queryByTestId("inspector")).toBeNull();
+  act(() =>
+    saveState?.({
+      workspaceId: ID,
+      path: "Plan/Board.excalidraw",
+      sessionId: "s1",
+      textRemoved: { text: "gone" },
+    }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Open row" }));
+  await waitFor(() => expect(inspector().dataset.path).toBe("Plan/Board.excalidraw"));
+  expect(called("switchWorkspace")).toHaveLength(0);
 });
 
 it("opens root-level collection.yaml as a regular file in FileInspector", async () => {

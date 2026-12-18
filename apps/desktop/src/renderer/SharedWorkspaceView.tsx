@@ -96,6 +96,7 @@ const NOT_READY_ROW = "share-editing-not-ready";
 const REOPEN =
   "This share must be reopened. In Manage workspaces, choose Remove from list on its row, then open the share code again. Its folder stays.";
 const NOOP = () => undefined;
+const OPENS_HERE: ReadonlySet<NoticeTarget["to"]> = new Set(["file", "collection", "folder"]);
 
 export function SharedWorkspaceView(props: SharedWorkspaceViewProps) {
   return (
@@ -668,17 +669,6 @@ function View(props: SharedWorkspaceViewProps) {
     };
   }, [ready, workspaceId, admission, reportShellError]);
   const recoveries = useAllOrphanedDrafts().some((row) => row.workspaceId === workspaceId);
-  // No onOpenTarget reaches Notices here, so a row's target opens nothing.
-  const workspaceErrors = useMemo<WorkspaceErrorNotice[]>(
-    () =>
-      noticeRows(
-        notices.shellErrors,
-        { kind: "shared", shareId: view.shareId ?? null },
-        bridge().platform,
-      ),
-    [notices.shellErrors, view.shareId],
-  );
-
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [selectedTables, setSelectedTables] = useState<Record<string, string>>({});
@@ -713,6 +703,39 @@ function View(props: SharedWorkspaceViewProps) {
   const activationTarget = props.activation?.target;
   const onActivationHandled = props.onActivationHandled;
   const handledActivationRef = useRef<number | null>(null);
+  // What a Notice target opens here: a file of this share, inside this view.
+  // Nothing opens in another workspace from a shared view.
+  const openHere = useCallback(
+    (target: NoticeTarget): boolean => {
+      if (target.to === "file") selectFile(target.path);
+      else if (target.to === "collection")
+        selectFile(target.path ? `${target.path}/collection.yaml` : "collection.yaml");
+      else if (target.to === "folder") setFilter(target.path);
+      else return false;
+      return true;
+    },
+    [selectFile],
+  );
+  // A row opens what it is about when this view can open it; other rows
+  // keep no target, so they offer no open.
+  const workspaceErrors = useMemo<WorkspaceErrorNotice[]>(
+    () =>
+      noticeRows(
+        notices.shellErrors,
+        { kind: "shared", shareId: view.shareId ?? null },
+        bridge().platform,
+      ).map(({ target, ...row }) =>
+        target && OPENS_HERE.has(target.to) ? { ...row, target } : row,
+      ),
+    [notices.shellErrors, view.shareId],
+  );
+  const openRowTarget = useCallback(
+    async (target: NoticeTarget) => {
+      openHere(target);
+      return null;
+    },
+    [openHere],
+  );
   useEffect(() => {
     if (activationId === undefined || handledActivationRef.current === activationId) return;
     handledActivationRef.current = activationId;
@@ -720,16 +743,8 @@ function View(props: SharedWorkspaceViewProps) {
       selectFile(activationFile);
     } else if (activationMessage) {
       showUnavailableChat();
-    } else if (activationTarget) {
-      if (activationTarget.to === "file") {
-        selectFile(activationTarget.path);
-      } else if (activationTarget.to === "collection") {
-        selectFile(
-          activationTarget.path ? `${activationTarget.path}/collection.yaml` : "collection.yaml",
-        );
-      } else if (activationTarget.to === "folder") {
-        setFilter(activationTarget.path);
-      } else if (activationTarget.to === "automation-controls") {
+    } else if (activationTarget && !openHere(activationTarget)) {
+      if (activationTarget.to === "automation-controls") {
         if (activationTarget.sharedFile) {
           selectFile(activationTarget.sharedFile);
           showWarningNotice(
@@ -751,6 +766,7 @@ function View(props: SharedWorkspaceViewProps) {
     activationMessage,
     activationTarget,
     onActivationHandled,
+    openHere,
     selectFile,
     showUnavailableChat,
     showWarningNotice,
@@ -1161,6 +1177,7 @@ function View(props: SharedWorkspaceViewProps) {
                   host="corner"
                   activeAgentRun={null}
                   onOpenHistory={NOOP}
+                  onOpenTarget={openRowTarget}
                   workspaceErrors={workspaceErrors}
                   onRetryWorkspaceError={notices.retryShellError}
                   onWorkspaceErrorAction={notices.runShellErrorAction}
