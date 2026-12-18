@@ -5,6 +5,7 @@ import type { CollectionAutomations } from "@dohc/automation-executor/collection
 import { createServerRuns, type ServerAnswer, type ServerRequest } from "../automations/serverRuns";
 
 type ServerReply = Omit<NonNullable<ServerAnswer>, "asker"> | null;
+import { automationPlaceOperations } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 import { registerCollectionAutomationsIpc } from "./collectionAutomationsIpc";
 import { createAutomationControls } from "../workspaces/automationControls";
@@ -150,6 +151,8 @@ function fixture(
     fieldMarks,
     datasetFieldMarks,
     datasetCollection,
+    whereIs: async (automationId: string) =>
+      automationId === "collection:Tasks#stamp" ? { collectionPath: "Tasks", dataset: null } : null,
     holdState: () => ({ holds: [], stops: [stop], unreadable: false, unprovenPaths: [] }),
     dismissStops,
     shareImpact,
@@ -280,6 +283,24 @@ describe("writing automations.yaml from the panel", () => {
       f.write({ expectedContentHash: null, automations: [{ ...stamp, do: "set everything" }] }),
     ).resolves.toMatchObject({ status: "refused" });
     expect(f.createFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("finding an automation's Collection for a Notice", () => {
+  it("names where it is now, says when nothing here runs it, and refuses in a shared view", async () => {
+    const find = (automationId: string, sharedView = false) =>
+      fixture({ sharedView }).call(automationPlaceOperations.findAutomationCollection.channel, {
+        automationId,
+      });
+    await expect(find("collection:Tasks#stamp")).resolves.toEqual({
+      status: "found",
+      collectionPath: "Tasks",
+      dataset: null,
+    });
+    await expect(find("collection:Gone#stamp")).resolves.toEqual({ status: "missing" });
+    await expect(find("collection:Tasks#stamp", true)).resolves.toEqual({
+      status: "unavailable",
+    });
   });
 });
 

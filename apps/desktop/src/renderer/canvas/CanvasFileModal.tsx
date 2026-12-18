@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import type { ExcalidrawPresenceFactory } from "../collab/excalidrawPresence";
+import type { AutomationFocus } from "../collections/AutomationsPanel";
 import type { CollectionTableView } from "../collectionTableViews";
 import { useCollectionWriteLineage } from "../collections/recordFieldWrites";
 import {
@@ -26,6 +27,9 @@ import type { Report } from "./types";
 
 const NOOP = () => undefined;
 
+/** A Notice's ask to show an automation in the ⚡ panel of the Collection file at `path`, on the List `tableId` names. */
+export type CanvasAutomationFocus = AutomationFocus & { path: string; tableId: string | null };
+
 export function CanvasFileModal(props: {
   workspaceId: string;
   path: string;
@@ -46,6 +50,8 @@ export function CanvasFileModal(props: {
   onOpenToEdit?: () => void;
   onPlaceOnCanvas?: () => void;
   onOpenSettings?: () => void;
+  automationFocus?: CanvasAutomationFocus | null;
+  onAutomationFocused?: () => void;
   onClose: () => void;
 }) {
   const { workspaceId, path, files, folders, revision, versionEpoch, mountContentEpoch } = props;
@@ -58,6 +64,11 @@ export function CanvasFileModal(props: {
   const collectionLineage = useCollectionWriteLineage(workspaceId);
   const allows = pathAllows({ shareView: false }, path);
   const [showSchema, setShowSchema] = useState(false);
+  // A Notice's automation shows in the Collection view, not in its source.
+  const focusSeq = props.automationFocus?.seq;
+  useEffect(() => {
+    if (focusSeq !== undefined) setShowSchema(false);
+  }, [focusSeq]);
   const [activeViewName, setActiveViewName] = useState<string | null>(null);
   const kind = fileKindForPath(path).displayKind;
   const causes = useMemo<RefreshCauses>(
@@ -172,6 +183,8 @@ export function CanvasFileModal(props: {
               onOpenSettings={props.onOpenSettings ?? NOOP}
               onTitle={setListTitle}
               onNotList={() => setNotList(true)}
+              automationFocus={props.automationFocus ?? null}
+              onAutomationFocused={props.onAutomationFocused ?? NOOP}
             />
           </div>
         ) : null}
@@ -193,8 +206,8 @@ export function CanvasFileModal(props: {
                 onOpenScheduleSettings={props.onOpenSettings ?? NOOP}
                 onError={(fallback, error, retry) => props.report(fallback, error, retry)}
                 onNotice={props.notice}
-                automationFocus={null}
-                onAutomationFocused={NOOP}
+                automationFocus={props.automationFocus ?? null}
+                onAutomationFocused={props.onAutomationFocused ?? NOOP}
               />
             </div>
           </>
@@ -231,6 +244,8 @@ function DatasetList(props: {
   onOpenSettings: () => void;
   onTitle: (title: string) => void;
   onNotList: () => void;
+  automationFocus: CanvasAutomationFocus | null;
+  onAutomationFocused: () => void;
 }) {
   const { workspaceId, path, onNotList } = props;
   // An archived List still opens, so its Owner can restore it.
@@ -252,10 +267,18 @@ function DatasetList(props: {
   }, [notList, onNotList]);
   const dataset = described.value?.kind === "description" ? described.value.dataset : null;
   const tables = dataset?.tables;
-  const [selected, setSelected] = useState<string | null>(null);
-  const table = tables?.find((entry) => entry.tableId === selected) ?? tables?.[0];
+  const { automationFocus } = props;
+  const [selected, setSelected] = useState<string | null>(automationFocus?.tableId ?? null);
   // A view names its table's fields, so each List starts from its plain table.
   const [view, setView] = useState(tableView);
+  // A Notice's automation opens on the List whose panel lists it.
+  useEffect(() => {
+    const next = automationFocus?.tableId;
+    if (!next || next === selected) return;
+    setSelected(next);
+    setView(tableView());
+  }, [automationFocus?.seq]);
+  const table = tables?.find((entry) => entry.tableId === selected) ?? tables?.[0];
   if (!table)
     return (described.value === undefined && !described.error) || notList ? (
       <p role="status" className="m-auto text-[13px] text-muted">
@@ -304,6 +327,10 @@ function DatasetList(props: {
             onOpenFile={props.onOpenPath}
             onFormCreated={NOOP}
             onOpenScheduleSettings={props.onOpenSettings}
+            {...(automationFocus &&
+            (automationFocus.tableId === null || automationFocus.tableId === table.tableId)
+              ? { automationFocus, onAutomationFocused: props.onAutomationFocused }
+              : {})}
           />
         </PreloadableFallback>
       </div>

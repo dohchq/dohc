@@ -96,6 +96,7 @@
   "desktop:make-work-reference": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "work.reference.make" },
   "desktop:make-message-link": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.message.link" },
   "desktop:resolve-work-link": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "work.link.resolve" },
+  "desktop:find-automation-collection": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "automation.notice.open" },
   "desktop:describe-work-references": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "work.reference.describe" },
   "desktop:dismiss-crash-report": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "crash.dismiss" },
   "desktop:mark-crash-report-read": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "crash.mark" },

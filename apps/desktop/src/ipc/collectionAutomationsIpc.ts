@@ -32,6 +32,7 @@ import {
   type AutomationShareImpactResult,
   type IncomingWebhookSharePause,
   type CheckCollectionAutomationResult,
+  automationPlaceOperations,
   type FindDatasetCollectionResult,
   type ConfirmCollectionAutomationStepResult,
   type ListAutomationGroupsResult,
@@ -560,6 +561,23 @@ export function registerCollectionAutomationsIpc<
           : await operation.state.collectionAutomations.datasetCollection(input.datasetId),
     );
   });
+
+  registerOperations<typeof automationPlaceOperations, Event, Operation>(
+    {
+      handle: registerHandler,
+      assertTrustedSender,
+      withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
+        withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
+    },
+    automationPlaceOperations,
+    {
+      findAutomationCollection: async ({ workspaceId, automationId }, { operation }) => {
+        if (dependencies.sharedViewOf(workspaceId)) return { status: "unavailable" };
+        const found = await operation.state.collectionAutomations.whereIs(automationId);
+        return found === null ? { status: "missing" } : { status: "found", ...found };
+      },
+    },
+  );
 
   registerHandler(CHANNELS.confirmCollectionAutomationStep, async (event, payload) => {
     assertTrustedSender(event);
