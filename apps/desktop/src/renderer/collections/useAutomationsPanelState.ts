@@ -11,8 +11,6 @@ export function useAutomationsPanelState(options: {
   reload: () => void;
   /** The open panel may hold a draft, so a close asks it first. False for a note that holds nothing. */
   asksToClose: boolean;
-  /** Runs `show` once the page can give the panel its place, as after an open record's body saved. Absent, at once. */
-  beforeShow?: (show: () => void) => void;
 }) {
   const latest = useRef(options);
   latest.current = options;
@@ -26,13 +24,8 @@ export function useAutomationsPanelState(options: {
   const afterClose = useRef<(() => void) | null>(null);
   // An ask takes effect only once the panel shows, so one the page never shows leaves nothing behind.
   const show = useCallback((ask?: () => void) => {
-    const then = () => {
-      ask?.();
-      setOpen(true);
-    };
-    const { beforeShow } = latest.current;
-    if (beforeShow) beforeShow(then);
-    else then();
+    ask?.();
+    setOpen(true);
   }, []);
   useEffect(() => {
     if (open) latest.current.reload();

@@ -253,13 +253,6 @@ function makeBridge(
   };
 }
 
-const body = (path: string) => (
-  <div data-testid="record-body" data-path={path}>
-    <div data-testid="body-text" contentEditable suppressContentEditableWarning tabIndex={0} />
-    <button type="button">Source</button>
-  </div>
-);
-
 function page(props: Partial<CollectionPageProps> = {}) {
   return (
     <>
@@ -276,7 +269,6 @@ function page(props: Partial<CollectionPageProps> = {}) {
         onNotice={() => undefined}
         automationFocus={null}
         onAutomationFocused={() => undefined}
-        renderRecordBody={body}
         {...props}
       />
       <CollectionFieldWriteHost />
@@ -333,7 +325,6 @@ const closePage = (view: ReturnType<typeof renderPage>) =>
       <CollectionFieldWriteHost />
     </>,
   );
-const shownBody = () => within(panel()).getByTestId("record-body");
 
 describe("a document record's panel", () => {
   it("opens a record beside the table from its row and from Ctrl+Enter on a selected cell, marks its row, and leaves the table in use and its rows as they were", async () => {
@@ -384,8 +375,6 @@ describe("a document record's panel", () => {
       expect(propertyEditor("notes")).toBeNull();
       fireEvent.click(within(property("done")).getByRole("checkbox"));
       expect(doc.getMap("frontmatter").get("done")).toBeUndefined();
-      // The shell draws the body, read-only by its own rule for the file.
-      expect(shownBody().dataset.path).toBe("tasks/Plan.md");
     },
   );
 });

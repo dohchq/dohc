@@ -2,11 +2,10 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
 import { isComposingKey } from "../ui/keys";
 import { RECORD_PANEL_DEFAULT_WIDTH } from "../workbench/workbenchState";
-import { isRecordBodyTextKey } from "./RecordPanel";
 
 // What both kinds of Collection page do with the record panel: which record
 // is open, where focus goes, and which side panel has the place at the right
-// of the view. Each page gives the panel its record's fields and body.
+// of the view. Each page gives the panel its record's fields.
 
 export interface RecordPanelOptions {
   /**
@@ -14,11 +13,6 @@ export interface RecordPanelOptions {
    * then runs `then`. A person who keeps a draft there keeps the panel, and `then` never runs.
    */
   otherPanel?: { open: boolean; close(then: () => void): void };
-  /**
-   * Runs `then` once what the open record holds unsaved is saved, as before the record leaves the panel. A
-   * save that fails keeps the record, and `then` never runs. Absent, the record holds nothing of its own.
-   */
-  settle?(then: () => void): void;
   /** The panel closes, before focus leaves it. */
   onClose?(): void;
 }
@@ -46,20 +40,6 @@ export function useRecordPanel(options: RecordPanelOptions) {
       alive.current = false;
     };
   }, []);
-  const settle = (then: () => void) =>
-    latest.current.settle ? latest.current.settle(then) : then();
-  /**
-   * Runs `then` once what the open record holds unsaved is saved, as before something else takes the record's
-   * place. With no record open it runs at once. It never runs once the page has closed.
-   */
-  function afterSettled(then: () => void): void {
-    const run = () => {
-      if (alive.current) then();
-    };
-    if (openKeyRef.current !== null) settle(run);
-    else run();
-  }
-
   /**
    * Opens a record in the panel, in place of the record it shows. Focus moves
    * to the panel, and comes back to what opened it when the panel closes.
@@ -82,13 +62,8 @@ export function useRecordPanel(options: RecordPanelOptions) {
       setOpenKey(key);
     };
     // One side panel shows at a time. The other panel closes first, and keeps its place if the person keeps a draft there.
-    const take = () => {
-      if (latest.current.otherPanel?.open) latest.current.otherPanel.close(show);
-      else show();
-    };
-    // The record this one replaces keeps the panel until what it holds is saved.
-    if (openKeyRef.current !== null && openKeyRef.current !== key) settle(take);
-    else take();
+    if (latest.current.otherPanel?.open) latest.current.otherPanel.close(show);
+    else show();
   }
 
   /**
@@ -98,10 +73,6 @@ export function useRecordPanel(options: RecordPanelOptions) {
    */
   function close(focus: "opener" | "table" | "none", fromPage = false): void {
     if (openKeyRef.current === null) return;
-    settle(() => closeNow(focus, fromPage));
-  }
-  function closeNow(focus: "opener" | "table" | "none", fromPage = false): void {
-    if (!alive.current || openKeyRef.current === null) return;
     latest.current.onClose?.();
     const active = document.activeElement,
       from = opener.current;
@@ -127,10 +98,10 @@ export function useRecordPanel(options: RecordPanelOptions) {
     if (!element.current?.contains(document.activeElement))
       element.current?.focus({ preventScroll: true });
   }, [openKey]);
-  // The other panel takes the side panel's place when it opens. The record has left the page by then, so nothing of it waits to be saved.
+  // The other panel takes the side panel's place when it opens.
   const otherPanelOpen = options.otherPanel?.open ?? false;
   useLayoutEffect(() => {
-    if (otherPanelOpen) closeNow("none");
+    if (otherPanelOpen) close("none");
   }, [otherPanelOpen]);
 
   /**
@@ -148,7 +119,6 @@ export function useRecordPanel(options: RecordPanelOptions) {
       return;
     // A dialog a control of the page opens is the page's child in React, not on the page.
     if (!event.currentTarget.contains(event.target as Node)) return;
-    if (isRecordBodyTextKey(event)) return;
     event.preventDefault();
     close("opener", true);
   }
@@ -181,7 +151,6 @@ export function useRecordPanel(options: RecordPanelOptions) {
     setWidth,
     open,
     close,
-    afterSettled,
     otherPanelOpen,
     onPageKeyDown,
   };
