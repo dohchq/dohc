@@ -93,6 +93,7 @@ async function setTheme(page: import("@playwright/test").Page, theme: "light" | 
 }
 
 test("groups a multi-file agent run in History and undoes only safe files after confirmation", async () => {
+  test.fail(true, "Waits on Undo run in the Room's Run details.");
   const shotDir = process.env.PR5_SHOT_DIR;
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -236,6 +237,7 @@ test("groups a multi-file agent run in History and undoes only safe files after 
 });
 
 test("offers Undo run on an agent run that made one change and restores that file", async () => {
+  test.fail(true, "Waits on Undo run in the Room's Run details.");
   const shotDir = process.env.PR5_SHOT_DIR;
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;

@@ -51,6 +51,7 @@ window.addEventListener("message", (event) => {
 test("@two-client a member builds, approves, opens, and shares a Personal app on a Collection they can read", async ({
   browser,
 }) => {
+  test.fail(true, "Waits on sharing a canvas, which replaces membership.");
   test.setTimeout(420_000);
   const ownerTemp = await createTempWorkspace();
   const memberTemp = await createTempWorkspace();

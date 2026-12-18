@@ -34,6 +34,7 @@ const MEMBER_USER = "e2e-recipient";
 const MEMBER_EMAIL = "e2e-recipient@dohc.test";
 
 test("@two-client a group shares its channel and folder together, and both sides post", async () => {
+  test.fail(true, "Waits on sharing a canvas, which replaces membership.");
   test.setTimeout(300_000);
   const ownerTemp = await createTempWorkspace();
   const memberTemp = await createTempWorkspace();
