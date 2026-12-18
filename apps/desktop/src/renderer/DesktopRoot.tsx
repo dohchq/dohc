@@ -16,7 +16,6 @@ import {
 } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { applyLookSettings, differsOnlyInLook } from "./theme";
-import { WorkspaceManager } from "./WorkspaceManager";
 import { ServerLinkDialog } from "./CloudLogin";
 import { Overlay, dialogPanel } from "./Overlay";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
@@ -51,9 +50,16 @@ import { PendingSendsProvider } from "./workbench/pendingSends";
 import { useAccountDeletion } from "./shell/useAccountDeletion";
 import { useOldWindowState } from "./shell/oldWindowState";
 import { OldWindowScreen, UnsupportedWorkspaceModeScreen } from "./canvas/CanvasStoppedCover";
+import { CanvasFirstRun } from "./canvas/CanvasFirstRun";
 
+// Welcome renders from the entry chunk. The canvas home is fetched as soon as
+// a workspace window knows it needs one, so it parses while Welcome shows.
+const loadCanvasShell = () => import("./canvas/CanvasShell");
 const CanvasShell = lazy(() =>
-  import("./canvas/CanvasShell").then((module) => ({ default: module.CanvasShell })),
+  loadCanvasShell().then((module) => ({ default: module.CanvasShell })),
+);
+const WorkspaceManager = lazy(() =>
+  import("./WorkspaceManager").then((module) => ({ default: module.WorkspaceManager })),
 );
 const SharedWorkspaceView = lazy(() =>
   import("./SharedWorkspaceView").then((module) => ({ default: module.SharedWorkspaceView })),
@@ -585,6 +591,13 @@ export function DesktopRoot() {
     }
   }, [loaded]);
 
+  // Welcome, or an owned home about to open: start fetching the canvas home.
+  const wantsCanvasShell =
+    loaded && !loadError && !isManagerWindow && !oldWindow && !workspace?.shareView;
+  useEffect(() => {
+    if (wantsCanvasShell) void loadCanvasShell().catch(() => undefined);
+  }, [wantsCanvasShell]);
+
   if (!loaded) return null;
   if (loadError) {
     const loadDetailsText = errorDetails([
@@ -640,19 +653,21 @@ export function DesktopRoot() {
     // then this one closes. Nothing else ever renders here.
     return (
       <WorkspacePathOpenFailures.Provider value={pathOpenFailures}>
-        <WorkspaceManager
-          workspaces={workspaces}
-          current={null}
-          handoffStatus={shareHandoffStatus}
-          onDismissShareHandoff={dismissShareHandoff}
-          onShareHandoffOpened={dismissShareHandoff}
-          onForgot={refreshWorkspaceRegistry}
-          onOpenWorkspace={(next) =>
-            bridge()
-              .openWorkspaceWindow({ workspaceId: next.workspaceId })
-              .then(() => bridge().closeThisWindow())
-          }
-        />
+        <Suspense fallback={null}>
+          <WorkspaceManager
+            workspaces={workspaces}
+            current={null}
+            handoffStatus={shareHandoffStatus}
+            onDismissShareHandoff={dismissShareHandoff}
+            onShareHandoffOpened={dismissShareHandoff}
+            onForgot={refreshWorkspaceRegistry}
+            onOpenWorkspace={(next) =>
+              bridge()
+                .openWorkspaceWindow({ workspaceId: next.workspaceId })
+                .then(() => bridge().closeThisWindow())
+            }
+          />
+        </Suspense>
       </WorkspacePathOpenFailures.Provider>
     );
   }
@@ -721,14 +736,14 @@ export function DesktopRoot() {
       <ReactionStoreProvider workspaceId={workspace?.workspaceId ?? null}>
         <PendingSendsProvider workspaceId={workspace?.workspaceId ?? null}>
           {!workspace ? (
-            <Suspense fallback={null}>
-              <CanvasShell
+            <>
+              <CanvasFirstRun
                 onWorkspaceReady={openWorkspace}
                 userSettings={userSettings}
                 onUserSettingsChange={acceptUserSettings}
               />
               {linksOverlay}
-            </Suspense>
+            </>
           ) : oldWindow ? (
             <StandaloneNotices>
               <div className="relative">

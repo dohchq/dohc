@@ -2185,7 +2185,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     if (!workspace) return { ok: false, detail: "That workspace is not available." };
     if (shuttingDown) return { ok: false, detail: "dohc is quitting." };
     if (workspaceProcessReserved(workspace)) {
-      return { ok: false, detail: "An agent is already active in this workspace." };
+      return { ok: false, busy: true, detail: "An agent is already active in this workspace." };
     }
     selfTestReservations.add(workspaceId);
     let reservationHeldByProcess = false;
@@ -2227,12 +2227,13 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           selfTests.has(workspaceId) ||
           options.runSlotOccupied?.(workspace) === true
         ) {
-          return {
-            ok: false,
-            detail: shuttingDown
-              ? "dohc is quitting."
-              : "An agent became active before the test could start.",
-          };
+          return shuttingDown
+            ? { ok: false, detail: "dohc is quitting." }
+            : {
+                ok: false,
+                busy: true,
+                detail: "An agent became active before the test could start.",
+              };
         }
         // The same reply form as a real run, so passing proves replies work.
         const prompt =

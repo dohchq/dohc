@@ -96,7 +96,6 @@ import {
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CanvasFirstRun } from "./CanvasFirstRun";
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
 import { CanvasFooter, CanvasStyle, type QuickSection, palette } from "./CanvasFooter";
 import { CanvasData } from "./CanvasData";
@@ -180,11 +179,6 @@ type Props = {
   workspace: WorkspaceSummary;
   settings: DesktopUserSettingsResult | null;
   workspaces: WorkspaceSummary[];
-};
-type FirstRunProps = {
-  onWorkspaceReady: (workspace: WorkspaceSummary) => void;
-  userSettings?: DesktopUserSettingsResult | null;
-  onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
 };
 type Sheet =
   | { action: "rename" | "style"; canvas: string }
@@ -287,16 +281,7 @@ function Panel({
   );
 }
 
-export function CanvasShell(props: Props | FirstRunProps) {
-  if ("onWorkspaceReady" in props) {
-    return (
-      <CanvasFirstRun
-        onWorkspaceReady={props.onWorkspaceReady}
-        userSettings={props.userSettings}
-        onUserSettingsChange={props.onUserSettingsChange}
-      />
-    );
-  }
+export function CanvasShell(props: Props) {
   return (
     <WorkspaceSessionProvider workspaceId={props.workspace.workspaceId}>
       <CollectionFieldMarksProvider workspaceId={props.workspace.workspaceId}>

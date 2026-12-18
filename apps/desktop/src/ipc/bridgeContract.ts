@@ -7285,6 +7285,8 @@ export const RunnerSelfTestResult = z
     logPath: z.string().min(1).max(4_096).optional(),
     // The runner replied, but not as the check's run, so the check can't pass.
     unconfirmed: z.literal(true).optional(),
+    // Another agent or check held the workspace, so the check didn't start.
+    busy: z.literal(true).optional(),
   })
   .strict();
 export type RunnerSelfTestResult = z.infer<typeof RunnerSelfTestResult>;

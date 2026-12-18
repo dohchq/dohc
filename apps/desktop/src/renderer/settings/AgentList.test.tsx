@@ -140,8 +140,12 @@ const SETTINGS: DesktopUserSettings = {
 
 const detectTools = bridgeMock.detectAgentTools.getMockImplementation()!;
 const listThreads = bridgeMock.listAgentToolThreads.getMockImplementation()!;
+const readSettings = bridgeMock.getUserSettings.getMockImplementation()!;
+const selfTest = bridgeMock.runnerSelfTest.getMockImplementation()!;
 beforeEach(() => {
   vi.clearAllMocks();
+  bridgeMock.getUserSettings.mockImplementation(readSettings);
+  bridgeMock.runnerSelfTest.mockImplementation(selfTest);
   bridgeMock.detectAgentTools.mockImplementation(detectTools);
   bridgeMock.listAgentToolThreads.mockImplementation(listThreads);
   _pausedListener = null;
@@ -380,6 +384,53 @@ it("doesn't check an agent added in one workspace after the panel moves to anoth
   expect(bridgeMock.runnerSelfTest).not.toHaveBeenCalled();
 });
 
+const BUSY: RunnerSelfTestResult = {
+  ok: false,
+  busy: true,
+  detail: "An agent is already active in this workspace.",
+};
+
+it("skips the check after Add quietly when another agent holds the workspace", async () => {
+  bridgeMock.runnerSelfTest.mockResolvedValue(BUSY);
+  const { onSave, onError, rerender } = renderList();
+  // The added agent stays listed, so a failed check would be reported.
+  onSave.mockImplementation(async (settings) => {
+    bridgeMock.getUserSettings.mockResolvedValue({ settings, source: "stored" });
+    return { settings, source: "stored" };
+  });
+  await addAgent("codex");
+  await waitFor(() => expect(bridgeMock.runnerSelfTest).toHaveBeenCalledOnce());
+  const saved = onSave.mock.calls[0]![0];
+  const added = Object.keys(saved.agents).find((id) => !Object.hasOwn(SETTINGS.agents, id))!;
+  expect(bridgeMock.runnerSelfTest).toHaveBeenCalledWith({ workspaceId: "ws-1", agentId: added });
+  rerender({ settings: saved });
+  const agentPage = await openAgent(saved.agents[added]!.name);
+  await waitFor(() =>
+    expect(agentPage.getByTestId("agent-check-state").textContent).toContain("Not checked"),
+  );
+  expect(agentPage.getByTestId("agent-check").textContent).toBe("Send test");
+  expect(onError).not.toHaveBeenCalled();
+});
+
+it("says why Send test didn't run when another agent holds the workspace", async () => {
+  bridgeMock.runnerSelfTest.mockResolvedValue(BUSY);
+  const { onError } = renderList();
+  const agentPage = await openAgent("Codex");
+  await userEvent.click(agentPage.getByTestId("agent-check"));
+  await waitFor(() =>
+    expect(onError).toHaveBeenCalledWith(
+      "The agent Codex did not reply to the check.",
+      undefined,
+      expect.any(Function),
+      [["Cause", BUSY.detail]],
+      expect.anything(),
+    ),
+  );
+  await waitFor(() =>
+    expect(agentPage.getByTestId("agent-check-state").textContent).toContain("Did not reply"),
+  );
+});
+
 it("asks before removing the agent automations wake, and names the one they wake next", async () => {
   const { onSave, onNotice } = renderList();
   await removeAgent("Claude Code");
@@ -606,4 +657,29 @@ it("checks the tools again and picks one that is now ready", async () => {
   await within(runsWith("codex")).findByText("Ready");
   expect(bridgeMock.detectAgentTools).toHaveBeenCalledTimes(2);
   await waitFor(() => expect(runsWith("codex").getAttribute("aria-checked")).toBe("true"));
+});
+
+it("skips a second automatic check quietly when an earlier check is still running in the panel", async () => {
+  const firstCheck = deferred<{ ok: boolean; detail: string }>();
+  bridgeMock.runnerSelfTest.mockReturnValueOnce(firstCheck.promise);
+  const onError = vi.fn();
+  renderList({ onError });
+  await openAdd();
+  await within(runsWith("codex")).findByText("Ready");
+  await userEvent.click(runsWith("codex"));
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(bridgeMock.runnerSelfTest).toHaveBeenCalledTimes(1));
+
+  await openAdd();
+  await within(runsWith("codex")).findByText("Ready");
+  await userEvent.click(runsWith("codex"));
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
+  expect(onError).not.toHaveBeenCalled();
+  expect(bridgeMock.runnerSelfTest).toHaveBeenCalledTimes(1);
+
+  firstCheck.resolve({ ok: true, detail: "Replied." });
+  await waitFor(() => expect(onError).not.toHaveBeenCalled());
 });

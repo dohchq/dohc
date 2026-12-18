@@ -42,27 +42,34 @@ function sameFile(a: FileStamp, b: FileStamp): boolean {
   return a.path === b.path && a.size === b.size && a.mtimeMs === b.mtimeMs;
 }
 
-export async function toolVersion(
+// Detection and the check before each run share one cache, so opening
+// Settings again and the first run after it don't spawn `--version`.
+async function stampedVersion(
+  tool: AgentToolId,
+  executable: string,
+  signal: AbortSignal,
+  resourcesRoot: string,
+): Promise<string | null> {
+  const before = await fileStamp(executable);
+  const key = before ? `${tool}\0${executable}\0${before.path}` : null;
+  const kept = key ? reportedVersions.get(key) : undefined;
+  if (before && kept && sameFile(kept, before)) return kept.version;
+  const output = await runProbe(executable, ["--version"], signal, resourcesRoot);
+  const version = output.exitCode === 0 ? parseToolVersion(output.stdout) : null;
+  if (before && key && version && supportsAgentProfile(tool, version)) {
+    // Keep it only when the file is still the one stamped before the check ran.
+    const after = await fileStamp(executable);
+    if (after && sameFile(after, before)) reportedVersions.set(key, { ...before, version });
+  }
+  return version;
+}
+
+export function toolVersion(
   tool: AgentToolId,
   executable: string,
   resourcesRoot: string,
 ): Promise<string | null> {
-  const before = await fileStamp(executable);
-  const kept = before && reportedVersions.get(before.path);
-  if (before && kept && sameFile(kept, before)) return kept.version;
-  const output = await runProbe(
-    executable,
-    ["--version"],
-    new AbortController().signal,
-    resourcesRoot,
-  );
-  const version = output.exitCode === 0 ? parseToolVersion(output.stdout) : null;
-  if (before && version && supportsAgentProfile(tool, version)) {
-    // Keep it only when the file is still the one stamped before the check ran.
-    const after = await fileStamp(executable);
-    if (after && sameFile(after, before)) reportedVersions.set(before.path, { ...before, version });
-  }
-  return version;
+  return stampedVersion(tool, executable, new AbortController().signal, resourcesRoot);
 }
 
 export function detectAgentTools(
@@ -78,6 +85,8 @@ export function detectAgentTools(
     signal,
     stat: statSync,
     run: (executable, args, probeSignal) => runProbe(executable, args, probeSignal, resourcesRoot),
+    version: (tool, executable, probeSignal) =>
+      stampedVersion(tool, executable, probeSignal, resourcesRoot),
     codexMayRunWithoutLogin: () =>
       codexMayRunWithoutLogin(process.env, codexConfigFiles(process.env, process.platform)),
     realPath: (path) => {

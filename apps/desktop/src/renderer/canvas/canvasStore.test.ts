@@ -83,6 +83,11 @@ const desk = vi.hoisted(() => {
   };
 });
 vi.mock("../bridge", () => ({ bridge: () => desk }));
+// Earlier tests leave spies in place, so later ones call the unmocked desk through these.
+const unmocked = {
+  readWorkspaceText: desk.readWorkspaceText,
+  createChatChannel: desk.createChatChannel,
+};
 const home = "home";
 it("gives identically titled canvases distinct rooms and resumes only the marked creation", async () => {
   const plan = newCanvas("Print fair");
@@ -110,6 +115,68 @@ it("reapplies edits to untouched cards when another window changes the title", a
   expect((await openCanvas(home, first.layout.id, desk.channels)).layout).toEqual(saved.layout);
   await expect(saveChanges(home, first, { ...first.layout, title: "Conflicting" })).rejects.toThrow(
     /another edit/i,
+  );
+});
+it("reads a fresh marker while creating its Room, without listing Rooms", async () => {
+  const plan = newCanvas("Shop");
+  const list = vi.spyOn(desk, "listChatChannels");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const started: string[] = [];
+  const read = vi.spyOn(desk, "readWorkspaceText").mockImplementation(async (input) => {
+    started.push("read");
+    await gate;
+    return unmocked.readWorkspaceText(input);
+  });
+  const create = vi.spyOn(desk, "createChatChannel").mockImplementation(async (input) => {
+    started.push("room");
+    await gate;
+    return unmocked.createChatChannel(input);
+  });
+  const pending = createCanvas(home, plan);
+  await vi.waitFor(() => expect(started.sort()).toEqual(["read", "room"]));
+  release();
+  const created = await pending;
+  expect(list).not.toHaveBeenCalled();
+  expect(created.layout.roomId).toBe(created.channel.id);
+  expect(JSON.parse(desk.files.get(`canvas-${plan.id}/canvas.dohc.json`)!).roomId).toBe(
+    created.channel.id,
+  );
+  for (const spy of [list, read, create]) spy.mockRestore();
+});
+it("lets a fresh Room creation finish before reporting a failed marker read", async () => {
+  const plan = newCanvas("Shop");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let roomStarted = false;
+  let roomSettled = false;
+  const read = vi.spyOn(desk, "readWorkspaceText").mockRejectedValueOnce(Error("read failed"));
+  const create = vi.spyOn(desk, "createChatChannel").mockImplementationOnce(async (input) => {
+    roomStarted = true;
+    await gate;
+    try {
+      return await unmocked.createChatChannel(input);
+    } finally {
+      roomSettled = true;
+    }
+  });
+  let rejected = false;
+  const pending = createCanvas(home, plan).catch((error: unknown) => {
+    rejected = true;
+    throw error;
+  });
+  await vi.waitFor(() => expect(roomStarted).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(rejected).toBe(false);
+  release();
+  await expect(pending).rejects.toThrow("read failed");
+  expect(roomSettled).toBe(true);
+  read.mockRestore();
+  create.mockRestore();
+  // The marker came first, so a retry adopts the Room the first attempt made.
+  const recovered = await createCanvas(home, plan);
+  expect(desk.channels.filter((c) => c.folderPath === recovered.channel.folderPath)).toHaveLength(
+    1,
   );
 });
 it("refuses to overwrite a concurrent layout and never treats a missing reference as an executable path", async () => {

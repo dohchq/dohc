@@ -16,8 +16,31 @@ import { deferred, type Deferred } from "../testing/deferred";
 
 const shellReactions = vi.hoisted(() => ({ current: null as ReactionStore | null }));
 
-vi.mock("./canvas/CanvasShell", async () => {
+vi.mock("./canvas/CanvasFirstRun", async () => {
   const { NewWorkspaceCard } = await import("./NewWorkspaceCard");
+  return {
+    CanvasFirstRun: (props: { onWorkspaceReady: (workspace: Workspace) => void }) => (
+      <div data-testid="first-run">
+        <NewWorkspaceCard canvasHome onWorkspaceReady={(next) => props.onWorkspaceReady(next)} />
+        <button
+          type="button"
+          onClick={() =>
+            props.onWorkspaceReady({
+              workspaceId: "a",
+              rootPath: "/tmp/a",
+              kind: "personal",
+              mode: "local-first",
+            })
+          }
+        >
+          Open a
+        </button>
+      </div>
+    ),
+  };
+});
+
+vi.mock("./canvas/CanvasShell", async () => {
   const { useReactions } = await import("./workbench/reactionStore");
   function ActiveCanvasMock(props: {
     workspace: Workspace;
@@ -45,45 +68,7 @@ vi.mock("./canvas/CanvasShell", async () => {
     );
   }
   return {
-    CanvasShell: (props: {
-      workspace?: Workspace;
-      workspaces?: Workspace[];
-      activation?: { id: number; file?: string; message?: WorkspaceActivatedMessage };
-      onActivationHandled?: (id: number) => void;
-      onWorkspaceReady?: (workspace: Workspace) => void;
-    }) => {
-      if (!props.workspace) {
-        return (
-          <div data-testid="first-run">
-            <NewWorkspaceCard
-              canvasHome
-              onWorkspaceReady={(next) => props.onWorkspaceReady?.(next)}
-            />
-            <button
-              type="button"
-              onClick={() =>
-                props.onWorkspaceReady?.({
-                  workspaceId: "a",
-                  rootPath: "/tmp/a",
-                  kind: "personal",
-                  mode: "local-first",
-                })
-              }
-            >
-              Open a
-            </button>
-          </div>
-        );
-      }
-      return (
-        <ActiveCanvasMock
-          workspace={props.workspace}
-          workspaces={props.workspaces}
-          activation={props.activation}
-          onActivationHandled={props.onActivationHandled}
-        />
-      );
-    },
+    CanvasShell: ActiveCanvasMock,
   };
 });
 

@@ -133,6 +133,40 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
       initialText: print(plan),
       exclusive: true,
     });
+  // This creation owns the folder it just made, so no other Room can be there.
+  // The marker is written first, so a retry after a lost reply still resumes it.
+  if (fresh && !plan.roomId) {
+    const failures: unknown[] = [];
+    const track = <T>(work: Promise<T>) =>
+      work.catch((error: unknown) => {
+        failures.push(error);
+        throw error;
+      });
+    const [read, created] = await Promise.allSettled([
+      track(readLayout(workspaceId, plan.id)),
+      track(
+        bridge().createChatChannel({
+          workspaceId,
+          folderPath,
+          name: plan.channelName,
+          type: "chat",
+        }),
+      ),
+    ]);
+    if (read.status === "rejected" || created.status === "rejected") throw failures[0];
+    const { layout, hash } = read.value;
+    if (layout.channelName !== plan.channelName)
+      throw new OccupiedFolder(
+        "Another canvas uses this folder. Choose New canvas to start in a new folder.",
+      );
+    const cards = layout.cards.length ? layout.cards : plan.cards;
+    const finished = { ...layout, cards, roomId: identity(created.value.channel) };
+    return {
+      layout: finished,
+      channel: created.value.channel,
+      hash: await saveCanvas(workspaceId, finished, hash),
+    };
+  }
   const { layout, hash } = await readLayout(workspaceId, plan.id);
   if (layout.channelName !== plan.channelName)
     throw new OccupiedFolder(

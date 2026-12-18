@@ -18,6 +18,8 @@ import { reportInstallationFailure } from "../shell/installationNotices";
 import { useStandaloneReportsNotice } from "../shell/useReportsNotice";
 import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import { useWindowNotices } from "../shell/useWindowNotices";
+// Welcome loads before the canvas home, so it brings the canvas styles itself.
+import "./shell.css";
 
 function reportCutOffPrivacySave(
   change: {
