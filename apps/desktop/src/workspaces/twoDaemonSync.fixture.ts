@@ -517,7 +517,7 @@ const renameRepro = {
 const reproErrorText = (error: unknown) =>
   error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 const ownedRenameRefusal = `dohc cannot move "${renameRepro.oldPath}" while it has live editing on
-In Live documents, stop live editing for this page, then move it again.`;
+Stop live editing for this page, then move it again.`;
 
 async function runRenameRepro(
   kind: RenameReproCase,
@@ -1637,7 +1637,7 @@ type DeleteReproCase =
 const ownedDeleteRefusal = (
   action: "delete" | "restore",
 ) => `LivePageOwnedError: dohc cannot ${action} "${renameRepro.oldPath}" while it has live editing on
-In Live documents, stop live editing for this page, then ${action} it again.`;
+Stop live editing for this page, then ${action} it again.`;
 
 async function runDeleteRepro(
   kind: DeleteReproCase,

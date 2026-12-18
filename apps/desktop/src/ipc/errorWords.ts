@@ -1001,6 +1001,14 @@ export function isLiveEditingRefusal(error: unknown): boolean {
   return name === "LiveFolderError" || name === "HistoryOffError" || name === "LivePageOwnedError";
 }
 
+/** The page, or the folder, a live-editing refusal names: what its Stop live editing stops. */
+export function liveStopScope(error: unknown): { path: string; folder: boolean } | null {
+  const { name, message } = parse(error);
+  if (name !== "LivePageOwnedError" && name !== "LiveFolderError") return null;
+  const path = /"(.+)"/u.exec(message.split("\n")[0] ?? "")?.[1];
+  return path ? { path, folder: name === "LiveFolderError" } : null;
+}
+
 /** A page this computer owns live can't be moved, deleted or restored, or have such a change undone. */
 export function isLivePageOwnedRefusal(error: unknown): boolean {
   return parse(error).name === "LivePageOwnedError";
@@ -1014,12 +1022,11 @@ export function livePageTitle(path: string, action: LivePageAction): string {
 }
 
 /** The body for an Undo, and for a move that would replace the page. */
-export const LIVE_PAGE_TRY_AGAIN_BODY =
-  "In Live documents, stop live editing for this page, then try again.";
+export const LIVE_PAGE_TRY_AGAIN_BODY = "Stop live editing for this page, then try again.";
 
 export function livePageBody(action: LivePageAction): string {
   if (action === "replace") return LIVE_PAGE_TRY_AGAIN_BODY;
-  return `In Live documents, stop live editing for this page, then ${action} it again.`;
+  return `Stop live editing for this page, then ${action} it again.`;
 }
 
 /** Up to three quoted names, then how many more. */
@@ -1028,15 +1035,6 @@ export function namedList(names: readonly string[]): string {
   const more = names.length - shown.length;
   if (more > 0) return `${shown.join(", ")} and ${more} more`;
   return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
-}
-
-/** Several pages one move or delete could not change, for live editing. */
-export function livePagesTitle(paths: readonly string[], action: "move" | "delete"): string {
-  return `dohc cannot ${action} ${namedList(paths)} while they have live editing on`;
-}
-
-export function livePagesBody(action: "move" | "delete"): string {
-  return `In Live documents, stop live editing for these pages, then ${action} them again.`;
 }
 
 /** The change an Undo would reverse: a rename, a move, or a copy's creation. */

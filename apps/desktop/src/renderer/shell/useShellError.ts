@@ -7,6 +7,8 @@ import type { ReportKinds } from "../../ipc/bridgeContract";
 import {
   isLiveEditingRefusal,
   isPrivacyDenied,
+  liveStopScope,
+  namedList,
   isStoppedWorkspaceCall,
   isStoppedWorkspaceRead,
   KEEPABLE_COLLECTIONS_REFUSALS,
@@ -31,6 +33,7 @@ import {
 import { opensNote } from "../../notices/refusalNoticeKind";
 import { TextNotSavedError, type ErrorDetailField } from "./copyDetails";
 import { reportsNoticeText } from "./useReportsNotice";
+import { stopLiveEditing } from "./stopLiveEditing";
 import type { DirectWriteNotice, DirectWriteNoticeKind } from "./useShareDirectWrites";
 import { STALL_MS } from "../ui/useShownAfter";
 import { formatClock } from "../time";
@@ -380,6 +383,47 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
     };
     return { label: "Open System Settings", run };
   }, [push]);
+  // The step a live-editing refusal offers: stop live editing for its page,
+  // or each page in its folder, then run the refused step again. A failure
+  // files its own row, in the workspace that asked.
+  const stopLiveAction = useCallback(
+    (
+      scope: { path: string; folder: boolean },
+      then: ShellError["retry"],
+    ): NonNullable<ShellError["action"]> => {
+      const run = (): void => {
+        const owner = currentWorkspace.current;
+        void stopLiveEditing(owner, scope).then(
+          (paths) => {
+            if (currentWorkspace.current !== owner) return;
+            if (then) {
+              then();
+              return;
+            }
+            push({
+              tone: "success",
+              message: paths.length
+                ? `Live editing stopped for ${namedList(paths)}.`
+                : `No page in "${scope.path}" has live editing on now.`,
+              retry: null,
+            });
+          },
+          (error: unknown) => {
+            if (currentWorkspace.current !== owner) return;
+            const { cause } = readError(error);
+            push({
+              message: withErrorWords("dohc could not stop live editing.", error),
+              ...(cause ? { details: [["Cause", cause]] } : {}),
+              retry: run,
+              identity: "stop-live-editing",
+            });
+          },
+        );
+      };
+      return { label: "Stop live editing", run, ends: true };
+    },
+    [push],
+  );
   // Keeps the workspace's Collections on this computer, then runs `then`,
   // such as the step that was refused. Main asks first when another
   // computer may have them, and nothing runs when the person cancels. A
@@ -558,6 +602,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
       if (isStoppedWorkspaceRead(error) || reportSharedViewRefusal(error)) return;
       const { cause, title, words, canRetry, details: explanation } = readError(error);
       const sharedFileRefusal = refusalCode(error) === "share-collision-record";
+      const liveStop = liveStopScope(error);
       const partial = error instanceof CreationPartialError ? error.partial : undefined;
       const details: ReadonlyArray<ErrorDetailField> = partial
         ? [
@@ -611,14 +656,16 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
                     ends: true,
                   },
                 }
-              : {}),
+              : liveStop
+                ? { action: stopLiveAction(liveStop, retry) }
+                : {}),
           ...(kind ? { kind } : {}),
           ...(onDismiss ? { onDismiss } : {}),
         },
         quiet || waitedForCollectionMove(error) ? "quiet" : false,
       );
     },
-    [push, privacySettingsAction, keepCollectionsHere, reportSharedViewRefusal],
+    [push, privacySettingsAction, keepCollectionsHere, stopLiveAction, reportSharedViewRefusal],
   );
   // A failure already worded for the person. Report facts, such as a raw
   // cause, go into Copy details only; so does `cause`, the error that caused
@@ -667,11 +714,14 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
       const title =
         failure.title ??
         (isLiveEditingRefusal(failure.cause) ? readError(failure.cause).title : undefined);
+      const liveStop = liveStopScope(failure.cause);
       const action =
         failure.action ??
         (isPrivacyDenied(failure.message) || isPrivacyDenied(failure.cause)
           ? privacySettingsAction
-          : undefined);
+          : liveStop
+            ? stopLiveAction(liveStop, failure.retry ?? null)
+            : undefined);
       const details: ReadonlyArray<ErrorDetailField> = [
         ...(failure.details ?? []),
         ...(cause ? [["Cause", cause] as const] : []),
@@ -701,7 +751,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
         failure.quiet ? "quiet" : failure.repeat ? "repeat" : false,
       );
     },
-    [push, privacySettingsAction, reportSharedViewRefusal],
+    [push, privacySettingsAction, stopLiveAction, reportSharedViewRefusal],
   );
   // A folder Open folder could not open. The reason leads, with no title
   // before it, and the folder goes in the report. Choose another folder

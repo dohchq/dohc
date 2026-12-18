@@ -210,8 +210,8 @@ type LiveFolderAction = "move" | "delete" | "replace";
 
 export function liveFolderBody(action: LiveFolderAction): string {
   if (action === "replace")
-    return "In Live documents, stop live editing for every page in this folder, then try again.";
-  return `In Live documents, stop live editing for every page in this folder, then ${action} the folder again.`;
+    return "Stop live editing for every page in this folder, then try again.";
+  return `Stop live editing for every page in this folder, then ${action} the folder again.`;
 }
 
 export function liveFolderTitle(folder: string, action: LiveFolderAction): string {

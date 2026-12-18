@@ -343,7 +343,7 @@ describe("recipient record restoration", () => {
 
   describe("a page they created that has live editing on", () => {
     const LIVE =
-      'dohc can\'t restore "trip/One.md" while it has live editing on\nIn Live documents, stop live editing for this page, then restore it again.';
+      'dohc can\'t restore "trip/One.md" while it has live editing on\nStop live editing for this page, then restore it again.';
     // The engine refuses while live editing is on; the Stop's release may settle a last edit by `settledBy`.
     // A `deferred` release leaves the engine refusing after the Stop.
     function livePage(

@@ -333,14 +333,14 @@ it("refuses deleting an owned page, or a folder that holds one, before anything 
     name: "LiveFolderError",
     message: [
       `dohc cannot delete "notes" while a page in it has live editing on`,
-      "In Live documents, stop live editing for every page in this folder, then delete the folder again.",
+      "Stop live editing for every page in this folder, then delete the folder again.",
     ].join(String.fromCharCode(10)),
   });
   await expect(deleteThroughCapture(capture, "notes/page.md")).rejects.toMatchObject({
     name: "LivePageOwnedError",
     message: [
       `dohc cannot delete "notes/page.md" while it has live editing on`,
-      "In Live documents, stop live editing for this page, then delete it again.",
+      "Stop live editing for this page, then delete it again.",
     ].join(String.fromCharCode(10)),
   });
   expect(await readFile(join(rootPath, "notes/page.md"), "utf8")).toBe("original");
@@ -376,14 +376,14 @@ it("refuses a move that would replace an owned page or a folder that holds one, 
     name: "LivePageOwnedError",
     message: [
       `dohc cannot replace "notes/target.md" while it has live editing on`,
-      "In Live documents, stop live editing for this page, then try again.",
+      "Stop live editing for this page, then try again.",
     ].join(String.fromCharCode(10)),
   });
   expect(await replace("box")).toMatchObject({
     name: "LiveFolderError",
     message: [
       `dohc cannot replace "box" while a page in it has live editing on`,
-      "In Live documents, stop live editing for every page in this folder, then try again.",
+      "Stop live editing for every page in this folder, then try again.",
     ].join(String.fromCharCode(10)),
   });
   expect(work).not.toHaveBeenCalled();
