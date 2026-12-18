@@ -87,6 +87,8 @@ export function ChatLane(props: {
   onNotice?: (message: string) => void;
   // Opens Settings at Agents, from a failed run whose agent is gone.
   onOpenAgentSettings?: () => void;
+  // Undo run in an ended run's details, where this home can undo it.
+  onUndoRun?: (run: ChatRunRecord, message: ChatMessageRecord) => void;
   // Bumped by the host when a thread starts.
   revision: number;
   // The agents in Settings, to name and color the one at work here.
@@ -769,6 +771,7 @@ export function ChatLane(props: {
         chatIds={reactionThreads}
         messages={messageDelete.shown(messages)}
         runs={runs}
+        {...(props.onUndoRun ? { onUndoRun: props.onUndoRun } : {})}
         loading={loading}
         emptyPicture={room.picture}
         emptyLabel={

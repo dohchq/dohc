@@ -10,7 +10,11 @@ import {
 import { ArrowRight, Bot, ChevronDown, MessageCircle, Settings2 } from "lucide-react";
 import { z } from "zod";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
-import { CHAT_FILE_REFERENCES_MAX } from "../../ipc/bridgeContract";
+import {
+  CHAT_FILE_REFERENCES_MAX,
+  type ChatMessageRecord,
+  type ChatRunRecord,
+} from "../../ipc/bridgeContract";
 import {
   extractChatFileReferences,
   formatChatFileReferenceToken,
@@ -468,6 +472,15 @@ function Room({
           onError={report}
           onNotice={ctx.notice}
           onOpenAgentSettings={ctx.openSettings}
+          {...(ctx.undoAgentRun
+            ? {
+                onUndoRun: (run: ChatRunRecord, message: ChatMessageRecord) =>
+                  ctx.undoAgentRun?.({
+                    agentRunId: run.runId,
+                    agentName: message.authorDisplayName,
+                  }),
+              }
+            : {})}
           focusMessageId={focusMessageId}
           focusThreadId={focusThreadId}
           onFocusLanded={onFocusLanded}

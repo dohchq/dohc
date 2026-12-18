@@ -1612,6 +1612,7 @@ function Desk({
       refresh,
       sharePath: runtime.openSharePath,
       openToEditFor: runtime.openToEditFor,
+      undoAgentRun: runtime.undoAgentRun,
       mountContentEpoch: runtime.mountContentEpoch,
       versionEpoch: runtime.versionEpoch,
     };
