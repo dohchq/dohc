@@ -1,5 +1,5 @@
 import type { LinksConnectionsResult } from "@dohc/workspace-contracts/links";
-import { AppWindow, Database, Table2, Waypoints } from "lucide-react";
+import { AppWindow, Database, PanelsTopLeft, Table2, Waypoints } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { bridge } from "../bridge";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -66,11 +66,13 @@ export function canvasConnections(
 
 export function CanvasData({
   ctx,
+  alsoOn,
   connections,
   sources,
   open,
 }: {
   ctx: CanvasContext;
+  alsoOn: [string, { name: string; canvases: string[] }][];
   connections: boolean;
   sources: Source[];
   open: (source: Extract<Source, { kind: "table" }>) => void;
@@ -93,16 +95,35 @@ export function CanvasData({
     readRevision.current = ctx.revision;
     void retry();
   }, [ctx.revision, retry]);
-  if (query.error)
+  const rows = alsoOn.map(([ref, { name, canvases }]) => (
+    <div className="cv-link" key={ref}>
+      <span>
+        <Waypoints size={16} />
+        {name}
+      </span>
+      <small>Also on</small>
+      <span>
+        <PanelsTopLeft size={16} />
+        {canvases.join(", ")}
+      </span>
+    </div>
+  ));
+  if (query.error || !query.value)
     return (
-      <div role="alert">
-        Couldn’t load canvas data.{" "}
-        <button className="cv-btn" onClick={() => void query.retry()}>
-          Try again
-        </button>
-      </div>
+      <section className="cv-related">
+        {rows}
+        {query.error ? (
+          <div role="alert">
+            Couldn’t load canvas data.{" "}
+            <button className="cv-btn" onClick={() => void query.retry()}>
+              Try again
+            </button>
+          </div>
+        ) : (
+          <p role="status">Loading…</p>
+        )}
+      </section>
     );
-  if (!query.value) return <p role="status">Loading…</p>;
   const { graph, items } = query.value;
   const { links, datasets } = canvasConnections(graph, sources, ctx.channel.id);
   const records = items.flatMap(({ source, title, detail }) =>
@@ -110,6 +131,7 @@ export function CanvasData({
   );
   return (
     <section className="cv-related">
+      {rows}
       {!graph.complete && <p>Some connections couldn’t be shown.</p>}
       {connections ? (
         links.length ? (
@@ -126,7 +148,7 @@ export function CanvasData({
               </span>
             </div>
           ))
-        ) : (
+        ) : rows.length ? null : (
           <p>No app or data connections found on this canvas.</p>
         )
       ) : records.length ? (

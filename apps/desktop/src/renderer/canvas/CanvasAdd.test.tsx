@@ -298,6 +298,52 @@ it("offers the live app and addressed tables, hiding shared apps and unavailable
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("places an existing note before offering a new Markdown file in search", async () => {
+  const ctx = context();
+  const path = "Shop/Market notes.md";
+  ctx.files = [{ path, kind: "file" }];
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "note" } });
+  await screen.findByRole("button", { name: /^Add Market notes/ });
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(screen.getByText("Market notes.md").closest("button"));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(screen.getByText("Markdown").closest("button"));
+  input.focus();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path });
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
+it("waits for a delayed match before Enter and keeps Room after it", async () => {
+  const sites = deferred<Awaited<ReturnType<typeof api.listSites>>>();
+  api.listSites.mockReturnValueOnce(sites.promise);
+  const { ctx } = picker();
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "room" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).not.toHaveBeenCalled();
+  sites.resolve({
+    sites: [
+      {
+        root: "rooms",
+        authority: { kind: "workspace" },
+        title: "Room bookings",
+        sourceFiles: ["rooms/app.publish.json"],
+      },
+    ],
+  });
+  await screen.findByRole("button", { name: /^Add Room bookings/ });
+  expect(screen.getByText("Canvas chat")).toBeTruthy();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledExactlyOnceWith({ kind: "app", path: "rooms" });
+});
+
 it("uses the current search to place an app by keyboard", async () => {
   const { ctx } = picker();
   await screen.findByText("Place order");

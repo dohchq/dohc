@@ -587,6 +587,38 @@ export function CanvasAdd({
       <small>Blank list</small>
     </button>
   );
+  // Search puts existing matches before new ones, so Enter reuses what is there.
+  const creation = (
+    <>
+      {showMarkdown && (
+        <button
+          className="cv-add-entry"
+          onClick={() => {
+            close();
+            void createMarkdown(ctx);
+          }}
+        >
+          <CanvasArtwork workspaceId={ctx.workspaceId} item={markdown} />
+          <span>{markdown.title}</span>
+          <small>
+            <FileText size={13} />
+            {markdown.detail}
+          </small>
+        </button>
+      )}
+      {showRoom && (
+        <button className="cv-add-entry" onClick={() => add({ kind: "room" })}>
+          <span className="cv-art" data-art="room" aria-hidden />
+          <span>Room</span>
+          <small>
+            <MessageCircle size={13} />
+            Canvas chat
+          </small>
+        </button>
+      )}
+      {fresh}
+    </>
+  );
   const heading = drafted
     ? `New ${drafted}`
     : choosingFor
@@ -712,7 +744,8 @@ export function CanvasAdd({
                     event.preventDefault();
                     first?.focus();
                   }
-                  if (event.key === "Enter" && first && needle) {
+                  // Until a first read finishes, an empty result must not create something new.
+                  if (event.key === "Enter" && first && needle && (list.length || !pending)) {
                     event.preventDefault();
                     first.click();
                   }
@@ -791,33 +824,7 @@ export function CanvasAdd({
                 else entries[index + 1]?.focus();
               }}
             >
-              {showMarkdown && (
-                <button
-                  className="cv-add-entry"
-                  onClick={() => {
-                    close();
-                    void createMarkdown(ctx);
-                  }}
-                >
-                  <CanvasArtwork workspaceId={ctx.workspaceId} item={markdown} />
-                  <span>{markdown.title}</span>
-                  <small>
-                    <FileText size={13} />
-                    {markdown.detail}
-                  </small>
-                </button>
-              )}
-              {showRoom && (
-                <button className="cv-add-entry" onClick={() => add({ kind: "room" })}>
-                  <span className="cv-art" data-art="room" aria-hidden />
-                  <span>Room</span>
-                  <small>
-                    <MessageCircle size={13} />
-                    Canvas chat
-                  </small>
-                </button>
-              )}
-              {!needle && fresh}
+              {!needle && creation}
               {list.slice(0, limit).map((item) => {
                 if ("folder" in item)
                   return (
@@ -912,7 +919,7 @@ export function CanvasAdd({
               {list.length > limit && (
                 <button onClick={() => setLimit(limit + 60)}>Show more</button>
               )}
-              {needle && fresh}
+              {needle && creation}
               {pending && <p role="status">Loading…</p>}
               {queries.map(
                 (query, i) =>
