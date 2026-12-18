@@ -22,7 +22,6 @@ import {
 } from "../../canvasLayout";
 import { placement } from "../../canvasPlacement";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
-import { admitCollectionChanges, openCollectionChangeShell } from "../collectionChangeShells";
 import type { RefreshCauses } from "../refreshCauses";
 import type { PathAllows } from "../shell/pathAllows";
 import { LazySharedCanvasList } from "../shell/lazyViews";
@@ -31,6 +30,7 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasFile, type FileContext } from "./CanvasFile";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
+import { useCanvasListChanges, type CanvasListChangeReports } from "./canvasListChanges";
 import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
 import type { Camera, Placement, Report, Source } from "./types";
@@ -51,16 +51,17 @@ type Props = {
   onOpenFile: (path: string) => void;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
+  // Where a granted list's changes report once its card has closed.
+  changeReports: CanvasListChangeReports;
 };
 
 const ICONS = { room: MessageCircle, app: AppWindow, browser: Globe, table: Table2 };
 // Widgets a shared canvas doesn't run yet. A web page would load in this
 // person's signed-in browser, and an app would run as its owner's.
-const LATER: Record<keyof typeof ICONS, string> = {
+const LATER: Record<"room" | "app" | "browser", string> = {
   room: "The Room isn't available in shared canvases yet.",
   app: "Apps don't run in shared canvases yet.",
   browser: "Web pages don't open in shared canvases.",
-  table: "Lists aren't available in shared canvases yet.",
 };
 // A list the owner granted this person. Its dataset.json isn't in the share,
 // so it opens by its id, and only a reference the relay lets this person
@@ -75,7 +76,7 @@ const sharedSource = (open: WorkReferenceOpen | null): Source | SharedList | und
 // the widgets' sources in the share's copy, and changes neither.
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
-  const { refreshCauses, accessEnded, report, notice } = props;
+  const { refreshCauses, accessEnded, report, notice, changeReports } = props;
   const canvas = useWorkspaceQuery(useWorkspaceSession(), {
     key: `shared-canvas:${canvasId}`,
     manual: true,
@@ -100,18 +101,10 @@ export function SharedCanvas(props: Props) {
         "shared-canvas",
       );
   }, [canvas.error, report, reread]);
-  // A granted list's changes go once this view is open, and report here.
-  useLayoutEffect(() => {
-    const close = openCollectionChangeShell(workspaceId, {
-      onError: (fallback, error, retry, identity) => report(fallback, error, retry, identity),
-      onNotice: notice,
-    });
-    const end = admitCollectionChanges(workspaceId);
-    return () => {
-      end();
-      close();
-    };
-  }, [workspaceId, report, notice]);
+  // Changing a granted list's records needs Edit on the share, while access lasts.
+  const writable = allowsFor(canvasFolder(canvasId)).editable && !accessEnded;
+  // A granted list's changes report here, and go only while this person may make them.
+  useCanvasListChanges(workspaceId, writable, changeReports);
 
   const value = canvas.value;
   const { placements, lists } = useMemo(() => {
@@ -195,8 +188,6 @@ export function SharedCanvas(props: Props) {
     },
     [lists, titles],
   );
-  // Changing a granted list's records needs Edit on the share, as the relay checks.
-  const writable = allowsFor(canvasFolder(canvasId)).editable;
   const renderBody = useCallback(
     ({ id, source, bounds }: Placement) => {
       const list = lists.get(id);
@@ -232,7 +223,11 @@ export function SharedCanvas(props: Props) {
         </div>
       ) : (
         <div className="cv-empty px-4">
-          <p>{source ? LATER[source.kind] : "This item isn't part of this share."}</p>
+          <p>
+            {source && source.kind !== "table"
+              ? LATER[source.kind]
+              : "This item isn't part of this share."}
+          </p>
           {source?.kind === "browser" && <p className="wrap-anywhere select-text">{source.url}</p>}
         </div>
       );

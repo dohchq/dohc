@@ -817,6 +817,10 @@ function View(props: SharedWorkspaceViewProps) {
       reportShellError(fallback, error, retry ?? null, undefined, identity),
     [reportShellError],
   );
+  const changeReports = useMemo(
+    () => ({ reportError: reportShellError, clearIdentity, showSuccess: showSuccessNotice }),
+    [reportShellError, clearIdentity, showSuccessNotice],
+  );
   const createCollectionRecord = useCreateCollectionRecord({
     workspaceId,
     files: allFiles,
@@ -1001,6 +1005,7 @@ function View(props: SharedWorkspaceViewProps) {
                 onOpenFile={selectFile}
                 report={report}
                 notice={showSuccessNotice}
+                changeReports={changeReports}
               />
             ) : (
               <div className="flex min-h-0 flex-1">

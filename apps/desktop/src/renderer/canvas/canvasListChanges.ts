@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { admitCollectionChanges, openCollectionChangeShell } from "../collectionChangeShells";
 import type { useConnectionNotices } from "../shell/connectionNotices";
 
-type Reports = Pick<
+export type CanvasListChangeReports = Pick<
   ReturnType<typeof useConnectionNotices>,
   "reportError" | "clearIdentity" | "showSuccess"
 >;
@@ -11,7 +11,11 @@ type Reports = Pick<
  * A list card's record changes report to the canvas's notices once the card has closed,
  * and send only once `opened` says main has admitted this workspace's session.
  */
-export function useCanvasListChanges(workspaceId: string, opened: boolean, reports: Reports) {
+export function useCanvasListChanges(
+  workspaceId: string,
+  opened: boolean,
+  reports: CanvasListChangeReports,
+) {
   const current = useRef(reports);
   current.current = reports;
   useLayoutEffect(

@@ -357,11 +357,14 @@ function WorkRefPeekBody(props: {
           collections: formatDeclaredCollections(site.declaredCollections),
         };
       }
-      if (fresh.kind === "data" && fresh.open.to === "data") {
+      if (fresh.kind === "data" && fresh.open.to === "data" && fresh.open.datasetPath) {
         const { datasetPath, tableId, datasetId, recordId } = fresh.open;
-        // A received share names a granted list by its id alone.
-        const address = datasetPath ? { datasetPath, expectedDatasetId: datasetId } : { datasetId };
-        const described = await bridge().dataset({ workspaceId, ...address, action: "describe" });
+        const described = await bridge().dataset({
+          workspaceId,
+          datasetPath,
+          expectedDatasetId: datasetId,
+          action: "describe",
+        });
         if (signal.aborted || described.kind !== "description" || described.dataset.archived)
           return { status: "unavailable" };
         const model = transactionalDescription(described.dataset);
@@ -376,7 +379,7 @@ function WorkRefPeekBody(props: {
         const visibleFields = table.fields.filter(
           (f) => readOp.fieldIds.includes(f.fieldId) && !isGeneratedRecordIdField(f),
         );
-        const folder = datasetPath ? dirnameOf(datasetPath) : "";
+        const folder = dirnameOf(datasetPath);
         if (recordId === undefined) {
           return {
             status: "dataCollection",
@@ -397,7 +400,8 @@ function WorkRefPeekBody(props: {
         }
         const invoked = await bridge().dataset({
           workspaceId,
-          ...address,
+          datasetPath,
+          expectedDatasetId: model.datasetId,
           action: "invoke",
           revision: model.revision,
           revisionSha256: model.revisionSha256,

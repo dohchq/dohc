@@ -48,7 +48,7 @@ afterEach(() => {
 });
 
 function show(writable: boolean, onTitle = vi.fn()) {
-  render(
+  const list = (revision: number) => (
     <WorkspaceSessionProvider workspaceId="received">
       <SharedCanvasList
         workspaceId="received"
@@ -57,13 +57,20 @@ function show(writable: boolean, onTitle = vi.fn()) {
         tableId={id(2)}
         writable={writable}
         compact={false}
-        revision={0}
+        revision={revision}
         report={vi.fn()}
         onTitle={onTitle}
       />
-    </WorkspaceSessionProvider>,
+    </WorkspaceSessionProvider>
   );
+  const view = render(list(0));
+  return { refresh: (revision: number) => view.rerender(list(revision)) };
 }
+const described = (extra: object = {}) => ({
+  kind: "description",
+  dataset: { ...stock, datasetPath: null },
+  ...extra,
+});
 
 it("reads and changes a granted list by its id through the share, never by a path", async () => {
   backend.dataset.mockImplementation(async (request: { action: string }) =>
@@ -103,5 +110,33 @@ it("offers no changes on a share below Edit, even when the grant lists one", asy
   });
   show(false);
   await screen.findByTestId("records");
+  expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
+});
+
+it("shows no rows once the owner removes the grant, and the list again after a Refresh", async () => {
+  backend.dataset.mockResolvedValue(described());
+  const { refresh } = show(true);
+  await screen.findByTestId("records");
+  backend.dataset.mockRejectedValue(new Error("Not found."));
+  refresh(1);
+  await screen.findByText("This list can't be shown.");
+  expect(screen.queryByTestId("records")).toBeNull();
+  backend.dataset.mockResolvedValue(described());
+  refresh(2);
+  await screen.findByTestId("records");
+  // The page's own Refresh describes the list again, and then reads its rows again.
+  const shown = page.props!.recordsVersion!;
+  const calls = backend.dataset.mock.calls.length;
+  await act(async () => page.props!.onRefresh!());
+  await waitFor(() => expect(page.props!.recordsVersion).toBe(shown + 1));
+  expect(backend.dataset.mock.calls.length).toBe(calls + 1);
+});
+
+it("offers no changes on this computer's saved copy of the list", async () => {
+  const copy = { offline: true, savedAtMs: 5 };
+  backend.dataset.mockResolvedValue(described({ copy }));
+  show(true);
+  await screen.findByTestId("records");
+  expect(page.props!.copy).toEqual(copy);
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
 });
