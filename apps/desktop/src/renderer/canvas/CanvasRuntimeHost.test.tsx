@@ -1044,7 +1044,18 @@ describe("CanvasRuntimeHost", () => {
       // My agent's ✅ is its own: I open it again by replying.
       "thread-agent": [{ messageId: "first-agent", authorId: "me", kind: "agent", name: "Agent" }],
     };
-    const setChatReaction = vi.fn(async () => ({}));
+    const setChatReaction = vi.fn(
+      async (set: { threadId: string; messageId: string; state: string }) => {
+        if (set.state === "added")
+          ticks[set.threadId]!.push({
+            messageId: set.messageId,
+            authorId: "me",
+            kind: "human",
+            name: "Ice",
+          });
+        return {};
+      },
+    );
     setupBridge({
       listFileChats: vi.fn(async () => ({
         fileObjectId: "object-1",
@@ -1101,7 +1112,10 @@ describe("CanvasRuntimeHost", () => {
         state: "added",
       }),
     );
-    const [mine, agent] = within(resolved).getAllByTestId("file-comment");
+    // It moves under Resolved, which stays closed.
+    await waitFor(() => expect(within(resolved).getByText("Resolved (3)")).toBeTruthy());
+    expect((resolved as HTMLDetailsElement).open).toBe(false);
+    const [mine, , agent] = within(resolved).getAllByTestId("file-comment");
     expect(within(agent!).getByTestId("file-comment-resolved-by").textContent).toBe(
       "Resolved by Agent",
     );

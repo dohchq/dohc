@@ -1,5 +1,5 @@
 import { Check, MessageSquarePlus, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatMessageRecord, ChatThreadRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { quotedCommentBody, withoutMarkdownMarks } from "../editor/commentAnchors";
@@ -144,6 +144,8 @@ export function FileCommentsColumn(props: {
   const [posting, setPosting] = useState(false);
   const column = useRef<HTMLElement | null>(null);
   const [scrollTo, setScrollTo] = useState<string | null>(null);
+  // Opens Resolved for the comment a Notice or highlight asked for, not for any selection.
+  const [requested, setRequested] = useState<string | null>(null);
 
   // The Page asks to open a highlighted comment or to start one on a selection.
   const request = useFileCommentRequest(workspaceId, path);
@@ -157,6 +159,7 @@ export function FileCommentsColumn(props: {
       const threadId = request.threadIds[0] ?? null;
       setSelected(threadId);
       setScrollTo(threadId);
+      setRequested(threadId);
     }
   }, [onOpen, path, request, workspaceId]);
   // A Notice can open the window before its comments load, so scroll once the card is there.
@@ -324,10 +327,9 @@ export function FileCommentsColumn(props: {
         ) : null}
         {unresolved.map(card)}
         {resolved.length > 0 ? (
-          // A Notice for a resolved comment opens it here.
           <details
             data-testid="file-comments-resolved"
-            open={resolved.some((each) => each.thread.id === selected) || undefined}
+            open={resolved.some((each) => each.thread.id === requested) || undefined}
           >
             <summary className="cursor-pointer py-1 text-[12px] text-muted hover:text-ink">
               Resolved ({resolved.length})
@@ -372,7 +374,9 @@ function CommentCard(props: {
   const title = words.replace(/\s+/g, " ").startsWith(named) ? null : thread.title;
   const last = messages.at(-1)!;
   const resolved = props.comment.resolvedBy.length > 0;
-  const mark = async (state: "added" | "removed") => {
+  const mark = async (event: MouseEvent, state: "added" | "removed") => {
+    // Resolving doesn't select the card, so the Page stays put.
+    event.stopPropagation();
     try {
       await bridge().setChatReaction({
         workspaceId: props.workspaceId,
@@ -416,7 +420,7 @@ function CommentCard(props: {
           {props.comment.resolvedByMe ? (
             <button
               type="button"
-              onClick={() => void mark("removed")}
+              onClick={(event) => void mark(event, "removed")}
               className="cursor-pointer rounded-md px-1.5 py-0.5 text-muted hover:bg-hover hover:text-ink"
             >
               Open again
@@ -429,7 +433,7 @@ function CommentCard(props: {
           aria-label="Resolve"
           title="Resolve"
           data-testid="file-comment-resolve"
-          onClick={() => void mark("added")}
+          onClick={(event) => void mark(event, "added")}
           className="float-right m-1.5 grid size-7 cursor-pointer place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
         >
           <Check size={14} aria-hidden />
