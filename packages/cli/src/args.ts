@@ -2437,7 +2437,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
   prepareLocal: {
     summary: "Prepare an app to open on this computer.",
     notes: [
-      "Review the source and any Collection access it asks for, then approve. The app folder needs app.publish.json. A folder without one publishes only on a link.",
+      "Review the source and any Collection access it asks for, then approve. The app folder holds app.publish.json, or only an index.html with nothing to build, which gets no workspace data.",
       versionNote,
     ],
   },

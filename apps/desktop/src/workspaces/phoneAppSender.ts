@@ -1,12 +1,7 @@
 import { errorMessage } from "./workspaceError";
-import { posix } from "node:path";
 import { z } from "zod";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import {
-  BUILD_OUTPUT_DIRS,
-  isSharedWithMePath,
-  SITE_DISCOVERY_FILE_NAMES,
-} from "@dohc/workspace-core";
+import { isAppFolder, isSharedWithMePath, SITE_DISCOVERY_FILE_NAMES } from "@dohc/workspace-core";
 import type { createOwnerAppPublicationHandler } from "../ipc/ownerAppPublicationIpc";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import type { CloudSyncSnapshot } from "./relaySyncEngine";
@@ -28,10 +23,7 @@ export function sendableRoots(paths: readonly string[]): string[] {
   return [...folders].flatMap(([root, names]) =>
     !isSharedWithMePath(root) &&
     !root.split("/").some((part) => part.startsWith(".") || part === "node_modules") &&
-    (names.has("app.publish.json") ||
-      (names.has("index.html") &&
-        names.size === 1 &&
-        !BUILD_OUTPUT_DIRS.includes(posix.basename(root))))
+    isAppFolder(root, names)
       ? [root]
       : [],
   );

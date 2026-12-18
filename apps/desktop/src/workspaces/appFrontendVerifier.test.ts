@@ -263,7 +263,7 @@ describe("verifyLocalAppFrontend", () => {
 
     const noManifest = await verifyLocalAppFrontend(
       { action: "verifyFrontend", workspaceId: "ws-1", appRoot: "apps/empty", versionId: "main" },
-      baseDeps({ "apps/empty/index.html": "<!doctype html><h1>Hi</h1>" }),
+      baseDeps({ "apps/empty/notes.md": "# Notes" }),
     );
     expect(noManifest.ok).toBe(false);
     expect(noManifest.stage).toBe("compile");

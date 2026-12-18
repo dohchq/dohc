@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discoverSites, parseDohcSiteConfig, presentBuildOutput } from "./sites";
+import { discoverSites, isAppFolder, parseDohcSiteConfig, presentBuildOutput } from "./sites";
 
 describe("site package derived facts", () => {
   const base = {
@@ -23,6 +23,22 @@ describe("site package derived facts", () => {
         sourceFiles: ["sites/report/dist/index.html"],
       }),
     ).toBe("dist");
+  });
+});
+
+describe("isAppFolder", () => {
+  const app = (root: string, ...names: string[]) => isAppFolder(root, new Set(names));
+  it("takes a folder with app.publish.json, or with index.html as its only site file", () => {
+    expect(app("orders", "app.publish.json", "package.json")).toBe(true);
+    expect(app("report", "index.html", "style.css", "app.js")).toBe(true);
+  });
+  it("leaves out a folder with something to build, a build output, and a folder without either", () => {
+    expect(app("web", "index.html", "package.json")).toBe(false);
+    expect(app("web", "index.html", "dohc.json")).toBe(false);
+    expect(app("web", "index.html", "vite.config.ts")).toBe(false);
+    expect(app("web", "index.html", "pnpm-lock.yaml")).toBe(false);
+    expect(app("web/dist", "index.html")).toBe(false);
+    expect(app("notes", "readme.md")).toBe(false);
   });
 });
 

@@ -358,12 +358,8 @@ function staticDeclaration(
     throw new Error(
       `dohc found no index.html or app.publish.json in ${appRoot}. Add one to publish this app.`,
     );
-  const inputs = [
-    entryPath,
-    ...paths.filter(
-      (path) => isPortableNamePath(path) && staticAppFile.test(path) && !staticAppExcluded(path),
-    ),
-  ];
+  // The same files an app.publish.json without inputs selects, so a Collection's files stay out.
+  const inputs = discoverAppInputs(appRoot, entryPath, paths, []);
   if (inputs.length >= inputBounds.maxInputFiles)
     throw new Error(
       `${appRoot} has more than ${inputBounds.maxInputFiles - 1} files to publish. List the files to publish in an app.publish.json.`,
@@ -427,8 +423,8 @@ export async function prepareOwnerAppPublication(
 }
 
 /**
- * Local approval captures the same immutable source without creating a share grant. It needs app.publish.json:
- * dohc shows a folder without one as a site, which offers no review to see or remove an approval.
+ * Local approval captures the same immutable source without creating a share grant. A folder without
+ * app.publish.json prepares as a static page that requests no capabilities, as it publishes.
  */
 export async function prepareLocalAppPublication(
   input: Pick<OwnerPublicationSelection, "workspaceId" | "appRoot"> & { versionId: string },
@@ -461,7 +457,6 @@ async function selectAppSources(
   versionId: string,
   allowed: (path: string) => boolean,
   dependencies: SourceDependencies,
-  requireManifest = false,
 ) {
   const { adapter, signal, assertCurrent } = dependencies;
   // A received share may grant an app's files one by one, without its folder.
@@ -487,8 +482,6 @@ async function selectAppSources(
   assertCurrent();
   signal.throwIfAborted();
   const hasManifest = folder.includes(manifestPath);
-  if (requireManifest && !hasManifest)
-    throw new Error(`Add app.publish.json to ${input.appRoot} before approving it on this device.`);
   const capture = async (paths: string[], maxInputBytes: number) => {
     assertCurrent();
     signal.throwIfAborted();
@@ -672,7 +665,7 @@ async function prepareAppSources(
   versionId: string,
   allowed: (path: string) => boolean,
   dependencies: AppPublicationPreparationDependencies,
-  requireManifest = false,
+  local = false,
   publicRoot?: string,
 ): Promise<PreparedAppSources> {
   const { adapter, signal, assertCurrent } = dependencies;
@@ -682,7 +675,6 @@ async function prepareAppSources(
     readVersion,
     allowed,
     dependencies,
-    requireManifest,
   );
   if (declared.external && dependencies.sharedPath)
     throw new Error("Shared app verification does not run external service calls.");
@@ -693,7 +685,7 @@ async function prepareAppSources(
     throw new Error(
       "Personal apps can't add files to a document Collection. Use a Collection with actions instead.",
     );
-  if (declared.external && declared.collection && !requireManifest)
+  if (declared.external && declared.collection && !local)
     throw new Error("Apps that create Collection files can't call outside services when shared.");
   const selected = { metadata, files: await adapter.hydrateCapturedSources(metadata, signal) };
   assertCurrent();

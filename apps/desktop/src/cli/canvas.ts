@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
@@ -19,6 +19,7 @@ import {
 } from "../workspaces/roomLayout";
 import { roomChannel, roomOf } from "../workspaces/room";
 import { HIDDEN_IN_NAMES } from "@dohc/workspace-contracts/names";
+import { isAppFolder } from "@dohc/workspace-core/sites";
 import type { CliServerOptions, CliWorkspaceContext } from "./cliServer";
 import { CliCommandError } from "./socketAdmission";
 import { editOrigin } from "./socketWriter";
@@ -441,12 +442,17 @@ export async function roomCanvas(
           );
       } else if (source.kind !== "app") {
         throw new CliCommandError(unavailable);
-      } else if (
-        !(
-          await lstat(join(context.rootPath, source.path, "app.publish.json")).catch(() => null)
-        )?.isFile()
-      ) {
-        throw new CliCommandError("Finish the app's app.publish.json before placing it.");
+      } else {
+        const folder = join(context.rootPath, source.path);
+        const names = new Set(await readdir(folder).catch(() => []));
+        const marker = names.has("app.publish.json") ? "app.publish.json" : "index.html";
+        if (
+          !isAppFolder(source.path, names) ||
+          !(await lstat(join(folder, marker)).catch(() => null))?.isFile()
+        )
+          throw new CliCommandError(
+            "Add app.publish.json to place this folder as an app, or keep an index.html with nothing to build.",
+          );
       }
       check();
       const anchor = cards.find((card) => card.reference === "room")?.bounds;

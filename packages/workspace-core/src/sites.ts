@@ -235,6 +235,19 @@ export const SITE_DISCOVERY_FILE_NAMES: readonly string[] = [
   ...FRAMEWORK_CONFIG_NAMES,
 ];
 
+/**
+ * A folder is an App when it holds app.publish.json, or when index.html is its only site file: a page
+ * with nothing to build, which runs with no workspace data. `names` are the folder's own file names.
+ */
+export function isAppFolder(root: string, names: ReadonlySet<string>): boolean {
+  if (names.has("app.publish.json")) return true;
+  return (
+    names.has("index.html") &&
+    !BUILD_OUTPUT_DIRS.includes(pathBasename(root)) &&
+    SITE_DISCOVERY_FILE_NAMES.every((name) => name === "index.html" || !names.has(name))
+  );
+}
+
 const IGNORED_SITE_SEGMENTS = new Set([
   ".bun",
   ".cache",

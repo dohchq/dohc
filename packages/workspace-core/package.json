@@ -14,7 +14,8 @@
     "./html": "./src/html.ts",
     "./records": "./src/records.ts",
     "./versionCompare": "./src/versionCompare.ts",
-    "./app-source": "./src/appSource.ts"
+    "./app-source": "./src/appSource.ts",
+    "./sites": "./src/sites.ts"
   },
   "dependencies": {
     "@dohc/workspace-contracts": "workspace:*"

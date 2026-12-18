@@ -95,26 +95,6 @@ function harness(
   };
 }
 
-it("refuses to approve a folder without app.publish.json on this device, before reading its sources", async () => {
-  const h = harness();
-  h.sources.delete("app/app.publish.json");
-  h.sources.set("app/index.html", "<p>Notes</p>");
-  await expect(
-    prepareLocalAppPublication(
-      { workspaceId: "w", appRoot: "app", versionId: "main" },
-      {
-        adapter: h.adapter,
-        signal: h.controller.signal,
-        assertCurrent() {},
-        deferredWrites: [],
-        compile: h.compile,
-      },
-    ),
-  ).rejects.toThrow("Add app.publish.json to app before approving it on this device.");
-  expect(h.capturePaths).toEqual([]);
-  expect(h.compile).not.toHaveBeenCalled();
-});
-
 describe("the starter app New app creates", () => {
   const review = (sources: Map<string, string>, appRoot: string) =>
     prepareLocalAppPublication(
@@ -223,11 +203,38 @@ describe("app without app.publish.json", () => {
       "other/index.html": "<p>Other</p>",
     });
     const { candidate, files } = await h.prepare();
-    expect(h.capturePaths).toEqual([["app/index.html", "app/App.JS", "app/style.css"]]);
+    expect(h.capturePaths).toEqual([["app/App.JS", "app/index.html", "app/style.css"]]);
     expect(candidate.entryPath).toBe("app/index.html");
     expect(candidate.capabilities).toEqual([]);
     expect(candidate.dependencies).toEqual(["app/App.JS", "app/index.html", "app/style.css"]);
     expect(files.map((file) => file.path)).toEqual(["bundle.js", "page.json"]);
+  });
+
+  it("prepares on this device the same files, with no capabilities, as it publishes", async () => {
+    const h = harness();
+    page(h, {
+      "app/index.html": '<!doctype html><h1>Trip</h1><script src="app.js"></script>',
+      "app/app.js": "document.title = 'Trip';",
+      "app/dataset.json": "{}",
+      "app/guests/dataset.json": "{}",
+      "app/guests/rows.json": "[]",
+    });
+    const published = await h.prepare();
+    // A Collection's files stay out, as they do for an app.publish.json without inputs.
+    expect(h.capturePaths).toEqual([["app/app.js", "app/index.html"]]);
+    const local = await prepareLocalAppPublication(
+      { workspaceId: "w", appRoot: "app", versionId: "main" },
+      {
+        adapter: h.adapter,
+        signal: h.controller.signal,
+        assertCurrent() {},
+        deferredWrites: [],
+        compile: h.compile,
+      },
+    );
+    expect(local.candidate.capabilities).toEqual([]);
+    expect(local.candidate.dependencies).toEqual(["app/app.js", "app/index.html"]);
+    expect(local.candidate).toEqual(published.candidate);
   });
 
   it("lists each source file that holds a likely secret token by path and prefix, never the token", async () => {
