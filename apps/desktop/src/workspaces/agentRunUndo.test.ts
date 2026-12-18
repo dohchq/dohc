@@ -733,4 +733,37 @@ describe("planUndoAgentRun and undoAgentRun", () => {
       await engine.stop();
     }
   });
+
+  it("leaves canvas layouts to the canvas, even when the run is credited with one", async () => {
+    const root = await createTestScratch("dohc-agent-run-undo-canvas-");
+    const loopback = new VersionedLoopbackEngine();
+    const engine = createCapture(root, loopback);
+    const layout = "canvas-263c3c5b-1111-4222-8333-444455556666/canvas.dohc.json";
+    try {
+      await writeDisk(root, "notes/plan.md", "Initial plan\n");
+      await engine.flush();
+
+      const run = agentAuthor("run-canvas");
+      await engine.writeAuthoredFile(join(root, layout), '{"widgets":[]}\n', run);
+      await engine.writeAuthoredFile(join(root, "notes/plan.md"), "Rover plan\n", run);
+
+      const plan = await engine.planUndoAgentRun("run-canvas");
+      expect(plan.restorable.map((item) => item.path)).toEqual(["notes/plan.md"]);
+      expect(plan.skipped).toEqual([
+        {
+          path: layout,
+          reason: "protected",
+          detail: "Canvas layout. Move or remove widgets on the canvas instead.",
+        },
+      ]);
+
+      const undone = await engine.undoAgentRun("run-canvas", RESTORER, {
+        expectedPlanToken: plan.planToken,
+      });
+      expect(undone.restored.map((item) => item.path)).toEqual(["notes/plan.md"]);
+      expect(await readDisk(root, layout)).toBe('{"widgets":[]}\n');
+    } finally {
+      await engine.stop();
+    }
+  });
 });
