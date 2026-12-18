@@ -288,7 +288,7 @@ export function createNamedRecipientChatClient(options: {
               signal,
               cookie,
               ...(body === undefined ? {} : { body }),
-              ...(owned === null ? {} : { headers: { authorization: `DohcOwner ${owned}` } }),
+              ...(owned === null ? {} : { authorization: `DohcOwner ${owned}` }),
             }),
           );
           if (response.redirected || response.headers.has("location")) return refuse();

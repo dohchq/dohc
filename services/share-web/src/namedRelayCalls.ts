@@ -17,7 +17,7 @@ export function createAccountDoor(
   )
     throw new TypeError(invalid);
   return {
-    /** Not cancelled, for this host, not from another site, and a write is this origin's JSON with no query. */
+    /** Not cancelled, for this host, not from another site, and anything but a read is this origin's JSON with no query. */
     admits(request: Request): boolean {
       if (
         request.signal.aborted ||
@@ -26,14 +26,14 @@ export function createAccountDoor(
       )
         return false;
       return (
-        request.method !== "POST" ||
+        request.method === "GET" ||
         (!new URL(request.url).search &&
           request.headers.get("origin") === options.publicOrigin &&
           request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ===
             "application/json")
       );
     },
-    /** A relay request that never follows a redirect. A body is JSON. The route's own headers can't replace these. */
+    /** A relay request that never follows a redirect. A body is JSON. An owner's page also names its workspace. */
     relayRequest(
       path: string,
       init: {
@@ -41,7 +41,7 @@ export function createAccountDoor(
         signal: AbortSignal;
         cookie: string;
         body?: string;
-        headers?: Record<string, string>;
+        authorization?: string;
       },
     ): Request {
       return new Request(new URL(path, options.relayUrl), {
@@ -50,7 +50,7 @@ export function createAccountDoor(
         signal: init.signal,
         ...(init.body === undefined ? {} : { body: init.body }),
         headers: {
-          ...init.headers,
+          ...(init.authorization === undefined ? {} : { authorization: init.authorization }),
           ...(init.body === undefined ? {} : { "content-type": "application/json" }),
           cookie: init.cookie,
           origin: options.publicOrigin,

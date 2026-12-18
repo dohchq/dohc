@@ -57,7 +57,10 @@ it("admits a signed-in page's request and sends the relay this server's credenti
     { ...write, headers: { ...write.headers, "content-type": "text/plain" } },
     { ...write, headers: { ...write.headers, "sec-fetch-site": "cross-site" } },
     { headers: { host: "other.example.test" } },
-  ])
+    { headers: { "sec-fetch-site": "cross-site" } },
+    { signal: AbortSignal.abort() },
+    { ...write, method: "PUT", headers: { ...write.headers, origin: "https://sibling.test" } },
+  ] as Array<RequestInit & { path?: string }>)
     expect(door.admits(page(refused))).toBe(false);
 
   const sent = door.relayRequest("/sync/x?y=1", {
@@ -65,7 +68,7 @@ it("admits a signed-in page's request and sends the relay this server's credenti
     signal: new AbortController().signal,
     cookie: "session=a",
     body: "{}",
-    headers: { authorization: "DohcOwner w", origin: "https://evil.test" },
+    authorization: "DohcOwner w",
   });
   expect(sent.url).toBe("http://relay.invalid/sync/x?y=1");
   expect(sent.redirect).toBe("manual");

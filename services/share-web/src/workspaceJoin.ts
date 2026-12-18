@@ -36,7 +36,7 @@ const RELAY_CODES: Record<string, JoinRefusal> = {
 const headers = { "cache-control": "private, no-store" };
 const refusal = (code: JoinRefusal) =>
   Response.json({ ok: false, code }, { status: JOIN_REFUSAL_STATUS[code], headers });
-const contentType = (response: Response | Request) =>
+const contentType = (response: Response) =>
   response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
 
 /**
