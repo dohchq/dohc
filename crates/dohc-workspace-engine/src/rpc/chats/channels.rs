@@ -121,6 +121,8 @@ struct ChannelSummaryWire<'a> {
     channel: ChannelWire<'a>,
     thread_count: i64,
     unread_count: i64,
+    /// Always present (`null` when unmapped), matching `chats.channels.getWireId`.
+    wire_id: Option<&'a str>,
 }
 
 fn channel_summary_json(summary: &ChatChannelSummary) -> Value {
@@ -128,6 +130,7 @@ fn channel_summary_json(summary: &ChatChannelSummary) -> Value {
         channel: ChannelWire::from(&summary.channel),
         thread_count: summary.thread_count,
         unread_count: summary.unread_count,
+        wire_id: summary.wire_id.as_deref(),
     })
 }
 

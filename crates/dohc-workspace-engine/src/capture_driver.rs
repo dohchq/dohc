@@ -3163,6 +3163,20 @@ pub(crate) fn pass_correlation_id(prefix: &str) -> String {
     )
 }
 
+/// The most paths one `capture.momentRecorded` event names, the desktop's
+/// `MAX_ACTIVITY_EVENT_PATHS`, also bounded by encoded byte budget so long or
+/// heavily escaped paths cannot approach the smallest negotiable wire frame.
+const MAX_EVENT_PATHS: usize = 512;
+const MAX_EVENT_PATH_BYTES: usize = 256 * 1024;
+
+fn estimated_json_path_bytes(path: &str) -> usize {
+    let escaped = path
+        .bytes()
+        .filter(|&b| b < 0x20 || b == b'"' || b == b'\\')
+        .count();
+    path.len() + escaped * 5 + 3
+}
+
 /// Bounded `capture.momentRecorded` payload: the renderer needs the ping and
 /// enough context to scope a refresh; a huge baseline pass must never blow
 /// the wire frame budget.
@@ -3171,16 +3185,25 @@ fn moment_recorded_payload(
     applied_paths: &[String],
     not_owned_paths: &[String],
 ) -> serde_json::Value {
-    const MAX_EVENT_PATHS: usize = 32;
+    let mut paths = Vec::new();
+    let mut bytes = 0usize;
+    for path in applied_paths
+        .iter()
+        .chain(not_owned_paths)
+        .take(MAX_EVENT_PATHS)
+    {
+        let next = bytes.saturating_add(estimated_json_path_bytes(path));
+        if !paths.is_empty() && next > MAX_EVENT_PATH_BYTES {
+            break;
+        }
+        bytes = next;
+        paths.push(path);
+    }
     serde_json::json!({
         "workspaceId": workspace_id,
         "appliedCount": applied_paths.len(),
         "notOwnedCount": not_owned_paths.len(),
-        "paths": applied_paths
-            .iter()
-            .chain(not_owned_paths)
-            .take(MAX_EVENT_PATHS)
-            .collect::<Vec<_>>(),
+        "paths": paths,
     })
 }
 
@@ -4041,3 +4064,48 @@ mod live_session_deferral_tests;
 
 #[cfg(test)]
 mod selected_recovery_replay_tests;
+
+#[cfg(test)]
+mod moment_recorded_payload_tests {
+    use super::{MAX_EVENT_PATHS, moment_recorded_payload};
+
+    fn paths(prefix: &str, count: usize) -> Vec<String> {
+        (0..count)
+            .map(|index| format!("{prefix}/{index}.md"))
+            .collect()
+    }
+
+    fn named(payload: &serde_json::Value) -> Vec<&str> {
+        payload["paths"]
+            .as_array()
+            .expect("paths")
+            .iter()
+            .map(|path| path.as_str().expect("path"))
+            .collect()
+    }
+
+    #[test]
+    fn a_burst_names_every_path_up_to_the_desktop_limit() {
+        let applied = paths("notes", 40);
+        let payload = moment_recorded_payload("workspace", &applied, &[]);
+        assert_eq!(payload["appliedCount"], 40);
+        assert_eq!(payload["notOwnedCount"], 0);
+        assert_eq!(named(&payload), applied);
+
+        let applied = paths("notes", 590);
+        let not_owned = paths("private", 10);
+        let payload = moment_recorded_payload("workspace", &applied, &not_owned);
+        assert_eq!(payload["appliedCount"], 590);
+        assert_eq!(payload["notOwnedCount"], 10);
+        assert_eq!(MAX_EVENT_PATHS, 512);
+        assert_eq!(named(&payload), applied[..MAX_EVENT_PATHS]);
+
+        let long_path = format!("{}.md", "a".repeat(1020));
+        let long_applied = vec![long_path; MAX_EVENT_PATHS];
+        let payload = moment_recorded_payload("workspace", &long_applied, &[]);
+        assert_eq!(payload["appliedCount"], MAX_EVENT_PATHS);
+        let wire_bytes = serde_json::to_vec(&payload).expect("serialize").len();
+        assert!(wire_bytes <= 300 * 1024, "wire bytes {wire_bytes}");
+        assert!(named(&payload).len() < MAX_EVENT_PATHS);
+    }
+}

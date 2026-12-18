@@ -6086,10 +6086,28 @@ fn group_collection_records(
     Ok(groups)
 }
 
+/// Registers the collection query SQL on `conn` once. Registering a function
+/// or collation that already exists expires every prepared statement on the
+/// connection, including the statement cache, and fails while any statement
+/// is running, so later queries only check that it is there.
+fn ensure_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainError> {
+    // The collation is registered last, so its presence means the
+    // functions are registered too.
+    let registered = conn
+        .prepare_cached("SELECT 1 FROM pragma_collation_list WHERE name = 'DOHC_COLLECTION_JSON'")
+        .and_then(|mut statement| statement.exists([]))
+        .map_err(crate::DomainError::sql_corrupt)?;
+    if registered {
+        return Ok(());
+    }
+    register_collection_query_sql(conn)
+}
+
 /// Registers the connection-scoped SQL pieces the collection query pushdown
-/// needs: a collation reproducing `compare_json` over stored `value_json`
-/// text, and the filter matcher. Registration replaces any previous copy, so
-/// repeating it per query is cheap and idempotent.
+/// needs: the filter and search matchers, then a collation reproducing
+/// `compare_json` over stored `value_json` text. The collation goes last
+/// because `ensure_collection_query_sql` reads its presence as proof of the
+/// rest.
 ///
 /// Cost: the collation parses both JSON operands on every comparison, about
 /// n log(page) parses per query, where the old in-memory sort parsed each
@@ -6097,18 +6115,6 @@ fn group_collection_records(
 /// the collection; a 100k-record sort on string-heavy fields is the
 /// case to benchmark before relying on it.
 fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainError> {
-    conn.create_collation("DOHC_COLLECTION_JSON", |left, right| {
-        match (
-            serde_json::from_str::<Value>(left),
-            serde_json::from_str::<Value>(right),
-        ) {
-            (Ok(left), Ok(right)) => compare_json(&left, &right),
-            // value_json is CHECK json_valid; an unparsable operand still
-            // needs a total order, so fall back to byte order.
-            _ => left.cmp(right),
-        }
-    })
-    .map_err(crate::DomainError::sql_corrupt)?;
     conn.create_scalar_function(
         "dohc_collection_filter_match",
         3,
@@ -6169,6 +6175,18 @@ fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainE
             Ok(value) => text_matches(&value),
             Err(_) => false,
         })
+    })
+    .map_err(crate::DomainError::sql_corrupt)?;
+    conn.create_collation("DOHC_COLLECTION_JSON", |left, right| {
+        match (
+            serde_json::from_str::<Value>(left),
+            serde_json::from_str::<Value>(right),
+        ) {
+            (Ok(left), Ok(right)) => compare_json(&left, &right),
+            // value_json is CHECK json_valid; an unparsable operand still
+            // needs a total order, so fall back to byte order.
+            _ => left.cmp(right),
+        }
     })
     .map_err(crate::DomainError::sql_corrupt)?;
     Ok(())
@@ -6389,7 +6407,7 @@ pub fn query_collection_records(
     } else {
         None
     };
-    register_collection_query_sql(conn)?;
+    ensure_collection_query_sql(conn)?;
     let mut parameters = vec![
         rusqlite::types::Value::Text(workspace_id.to_owned()),
         rusqlite::types::Value::Text(version_id.clone()),

@@ -859,6 +859,10 @@ export interface ChatChannelSummary extends ChatChannel {
   // Derived: sum over the channel's threads of messages past the (single
   // local user's) read cursor. Never stored.
   unreadCount: number;
+  // The channel's canonical wire id when the engine lists it: null when the
+  // channel has none, absent when the store does not report it (callers then
+  // ask getChannelWireId).
+  wireId?: string | null;
 }
 
 // Per-thread monotonic read cursor (the spec's ThreadReadState, simplified to
