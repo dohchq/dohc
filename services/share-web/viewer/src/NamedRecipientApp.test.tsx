@@ -252,3 +252,24 @@ it("refuses an account mismatch in the selected-grant response", async () => {
   expect(container.textContent).toContain("could not open this invitation");
   expect(container.textContent).not.toContain("docs/a.md");
 });
+
+it("says the session ended when the account check refuses a file", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) =>
+      String(input) === "/api/account/session"
+        ? jsonResponse({ user: { id: "alice", name: "Alice" } })
+        : jsonResponse(files()),
+    ),
+  );
+  await render();
+  await click("docs/a.md");
+  // The transport refuses this way when the account check finds no session or another account.
+  await act(async () => {
+    sessions[0]!.state = { ...sessions[0]!.state, status: "refused", reason: "account-changed" };
+    sessions[0]!.notify();
+  });
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    "Your session ended, or this browser signed in to another account. Choose Refresh files to sign in again.",
+  );
+});
