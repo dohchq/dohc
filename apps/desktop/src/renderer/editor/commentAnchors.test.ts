@@ -8,6 +8,18 @@ describe("findQuote", () => {
     expect(findQuote(d, "Ship on Friday")).toBeNull();
     expect(findQuote(d, "   ")).toBeNull();
   });
+
+  it("finds a passage an agent quoted from the Markdown, marks and all", () => {
+    const d = doc(paragraph("Friday 14"), paragraph("Fushimi Inari at dawn, then tea"));
+    for (const quote of [
+      "## Friday 14",
+      "- Fushimi Inari at **dawn**",
+      "[Fushimi Inari](https://example.com) at dawn",
+      "`Fushimi` Inari",
+    ])
+      expect(findQuote(d, quote), quote).not.toBeNull();
+    expect(findQuote(d, "## Friday 15")).toBeNull();
+  });
 });
 
 describe("quotedCommentBody", () => {

@@ -49,14 +49,27 @@ function rangeOf(index: TextIndex, start: number, end: number) {
   return { from: index.positions[start]!, to: index.positions[end - 1]! + 1 };
 }
 
+// An agent that read the Markdown file may quote it with its marks: a heading's
+// `##`, a list item's `-`, `**bold**`, a link's `[words](target)`. The Page
+// shows only the words.
+export function withoutMarkdownMarks(quote: string): string {
+  return normalizeQuote(
+    quote
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/(^|\s)(?:#{1,6}|[-*+]|\d+[.)]|>|\[[ xX]\])(?=\s)/g, "$1")
+      .replace(/(\*\*|__|~~|`|\*|\b_|_\b)/g, ""),
+  );
+}
+
 export function quoteFinder(doc: ProseMirrorNode) {
   const index = textIndex(doc);
-  return (quote: string): { from: number; to: number } | null => {
-    const wanted = normalizeQuote(quote);
+  const find = (wanted: string) => {
     if (!wanted) return null;
     const at = index.text.indexOf(wanted);
     return at === -1 ? null : rangeOf(index, at, at + wanted.length);
   };
+  return (quote: string): { from: number; to: number } | null =>
+    find(normalizeQuote(quote)) ?? find(withoutMarkdownMarks(quote));
 }
 
 export function findQuote(doc: ProseMirrorNode, quote: string) {

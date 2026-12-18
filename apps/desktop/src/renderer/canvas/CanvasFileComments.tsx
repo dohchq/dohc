@@ -1,0 +1,419 @@
+import { MessageSquarePlus, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ChatMessageRecord, ChatThreadRecord } from "../../ipc/bridgeContract";
+import { bridge } from "../bridge";
+import { quotedCommentBody } from "../editor/commentAnchors";
+import { relativeTime } from "../relativeTime";
+import { AgentName, ChatAvatar } from "../workbench/ChatAvatar";
+import {
+  chatAuthorLabel,
+  ChatComposer,
+  DeletedMessageLine,
+  MentionText,
+} from "../workbench/chatMessages";
+import {
+  anchorsOf,
+  clearFileComments,
+  publishFileComments,
+  revealFileComment,
+  takeFileCommentRequest,
+  useCommentPlaces,
+  useFileCommentRequest,
+} from "../workbench/fileComments";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
+import type { Report } from "./types";
+
+// A file's comments, read the way the agent's `fileChats` and `chat` read them:
+// each Comment is a chat linked to the file, its first message the comment and
+// the rest replies.
+
+type Comment = { thread: ChatThreadRecord; messages: ChatMessageRecord[] };
+type Read = { kind: "ready"; canStart: boolean; comments: Comment[] } | { kind: "updating" };
+
+const NO_CANDIDATES: never[] = [];
+// The engine is still reading the workspace's files in; it ends ready, so ask again.
+const UPDATING_RETRY_MS = 1_000;
+
+export function useFileCommentThreads(props: {
+  workspaceId: string;
+  path: string;
+  // False where this workspace keeps no records for the file.
+  enabled: boolean;
+}) {
+  const { workspaceId, path, enabled } = props;
+  const key = JSON.stringify([workspaceId, path]);
+  // Messages of each thread as last read, so a new read asks only for threads that changed.
+  const kept = useRef<{ key: string; comments: Map<string, Comment> }>({
+    key,
+    comments: new Map(),
+  });
+  const read = useWorkspaceQuery<Read | null>(useWorkspaceSession(), {
+    key,
+    load: async (signal) => {
+      if (!enabled) return null;
+      const listed = await bridge().listFileChats({ workspaceId, path });
+      if ("status" in listed) return { kind: "updating" };
+      const before = kept.current.key === key ? kept.current.comments : new Map<string, Comment>();
+      const comments = await Promise.all(
+        listed.threads.map(async (thread) => {
+          const last = before.get(thread.id);
+          if (last && last.thread.updatedAtMs === thread.updatedAtMs) return { ...last, thread };
+          const { messages } = await bridge().listChatMessages({
+            workspaceId,
+            threadId: thread.id,
+          });
+          return { thread, messages };
+        }),
+      );
+      if (!signal.aborted)
+        kept.current = { key, comments: new Map(comments.map((each) => [each.thread.id, each])) };
+      // A comment whose first message never posted has nothing to show.
+      return {
+        kind: "ready",
+        canStart: listed.fileObjectId !== null,
+        comments: comments.filter((each) => each.messages.length > 0),
+      };
+    },
+  });
+  const { retry } = read;
+  useEffect(
+    () =>
+      bridge().onWorkspaceActivity((event) => {
+        if (event.workspaceId === undefined || event.workspaceId === workspaceId) void retry();
+      }),
+    [retry, workspaceId],
+  );
+  const updating = read.value?.kind === "updating";
+  useEffect(() => {
+    if (!updating) return;
+    const timer = window.setTimeout(() => void retry(), UPDATING_RETRY_MS);
+    return () => window.clearTimeout(timer);
+  }, [retry, updating, read.value]);
+  const ready = read.value?.kind === "ready" ? read.value : null;
+  useEffect(() => {
+    if (!ready) return;
+    publishFileComments(workspaceId, path, {
+      anchors: anchorsOf(ready.comments.map((each) => each.thread)),
+      canComment: ready.canStart,
+    });
+  }, [path, ready, workspaceId]);
+  useEffect(() => () => clearFileComments(workspaceId, path), [path, workspaceId]);
+  return { ready, error: read.error, retry };
+}
+
+export type FileCommentThreads = ReturnType<typeof useFileCommentThreads>;
+
+// The comment's own words: the engine took the quote from its first lines.
+function commentWords(thread: ChatThreadRecord, body: string): string {
+  if (!thread.quote) return body;
+  const lines = body.split("\n");
+  let at = 0;
+  while (at < lines.length && lines[at]!.startsWith(">")) at += 1;
+  return lines.slice(at).join("\n").trim();
+}
+
+export function FileCommentsColumn(props: {
+  workspaceId: string;
+  path: string;
+  threads: FileCommentThreads;
+  report: Report;
+  onOpenPath: (path: string) => void;
+  onOpen: () => void;
+  onClose: () => void;
+}) {
+  const { workspaceId, path, threads, report } = props;
+  const places = useCommentPlaces(workspaceId, path);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{
+    quote: string | null;
+    text: string;
+    threadId?: string;
+  } | null>(null);
+  const [posting, setPosting] = useState(false);
+  const cards = useRef(new Map<string, HTMLElement>());
+
+  // The Page asks to open a highlighted comment or to start one on a selection.
+  const request = useFileCommentRequest(workspaceId, path);
+  const { onOpen } = props;
+  useEffect(() => {
+    if (!request) return;
+    takeFileCommentRequest(workspaceId, path, request);
+    onOpen();
+    if (request.kind === "comment") setDraft({ quote: request.quote, text: "" });
+    else {
+      const threadId = request.threadIds[0] ?? null;
+      setSelected(threadId);
+      if (threadId)
+        requestAnimationFrame(() =>
+          cards.current.get(threadId)?.scrollIntoView({ block: "nearest" }),
+        );
+    }
+  }, [onOpen, path, request, workspaceId]);
+
+  // A new draft takes the typing at once, as the Page's Comment button promises.
+  const drafting = draft !== null;
+  useEffect(() => {
+    if (drafting)
+      requestAnimationFrame(() => document.getElementById("file-comment-draft")?.focus());
+  }, [drafting]);
+
+  const comments = useMemo(() => {
+    const listed = threads.ready?.comments ?? [];
+    const order = (each: Comment) => places?.get(each.thread.id) ?? Number.POSITIVE_INFINITY;
+    return [...listed].sort(
+      (a, b) => order(a) - order(b) || a.thread.createdAtMs - b.thread.createdAtMs,
+    );
+  }, [places, threads.ready]);
+
+  const post = useCallback(async () => {
+    if (!draft || draft.text.trim() === "" || posting) return;
+    setPosting(true);
+    let threadId = draft.threadId;
+    try {
+      if (!threadId) {
+        threadId = (await bridge().createFileChat({ workspaceId, path })).thread.id;
+        // Try again posts into the comment this press started.
+        const started = threadId;
+        setDraft((current) => (current ? { ...current, threadId: started } : current));
+      }
+      const body = draft.quote
+        ? quotedCommentBody(draft.quote, draft.text.trim())
+        : draft.text.trim();
+      await bridge().sendChatMessage({ workspaceId, threadId, body });
+      setDraft(null);
+      setSelected(threadId);
+      void threads.retry();
+    } catch (error) {
+      report("dohc could not post the comment.", error);
+    } finally {
+      setPosting(false);
+    }
+  }, [draft, path, posting, report, threads, workspaceId]);
+
+  const canStart = threads.ready?.canStart === true;
+  return (
+    <aside
+      aria-label="Comments"
+      data-testid="file-comments"
+      className="flex w-[300px] shrink-0 flex-col overflow-hidden border-l border-line bg-bg max-[760px]:absolute max-[760px]:inset-y-0 max-[760px]:right-0 max-[760px]:z-10 max-[760px]:shadow-lg"
+    >
+      <header className="flex shrink-0 items-center justify-between gap-2 px-3 py-2">
+        <h3 className="m-0 text-[13px] font-semibold text-ink">Comments</h3>
+        <div className="flex items-center gap-1">
+          {canStart ? (
+            <button
+              type="button"
+              data-testid="file-comment-new"
+              onClick={() => setDraft({ quote: null, text: "" })}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink"
+            >
+              <MessageSquarePlus size={13} aria-hidden />
+              New comment
+            </button>
+          ) : null}
+          <button
+            type="button"
+            aria-label="Close comments"
+            onClick={props.onClose}
+            className="grid size-7 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
+          >
+            <X size={14} aria-hidden />
+          </button>
+        </div>
+      </header>
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-3">
+        {draft ? (
+          <section
+            data-testid="file-comment-draft"
+            className="rounded-lg border border-accent/50 bg-bg shadow-sm"
+          >
+            {draft.quote ? <Quote text={draft.quote} /> : null}
+            <ChatComposer
+              testIdPrefix="file-comment-draft"
+              composerId="file-comment-draft"
+              value={draft.text}
+              sending={posting}
+              placeholder={draft.quote ? "Comment on this text…" : "Comment on this file…"}
+              sendLabel="Comment"
+              onChange={(text) => setDraft((current) => (current ? { ...current, text } : current))}
+              onSend={() => void post()}
+              onEscape={() => setDraft(null)}
+            />
+          </section>
+        ) : null}
+        {threads.ready === null ? (
+          threads.error ? (
+            <div className="flex flex-col items-start gap-2 py-2 text-[12px] text-muted">
+              <p role="status" className="m-0">
+                Couldn’t load comments.
+              </p>
+              <button
+                type="button"
+                onClick={() => void threads.retry()}
+                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-line px-2 text-ink hover:bg-hover"
+              >
+                Try again
+              </button>
+            </div>
+          ) : (
+            <p role="status" className="m-0 py-2 text-[12px] text-muted">
+              Loading comments…
+            </p>
+          )
+        ) : comments.length === 0 && !draft ? (
+          <p
+            data-testid="file-comments-empty"
+            className="m-0 py-2 text-[12px] leading-5 text-muted"
+          >
+            {canStart
+              ? "No comments yet. Select text in the page to comment on it, or comment on the whole file."
+              : "This file can’t have comments yet."}
+          </p>
+        ) : null}
+        {comments.map((comment) => (
+          <CommentCard
+            key={comment.thread.id}
+            comment={comment}
+            lost={comment.thread.quote !== undefined && places?.get(comment.thread.id) === null}
+            selected={selected === comment.thread.id}
+            workspaceId={workspaceId}
+            report={report}
+            onOpenPath={props.onOpenPath}
+            onRead={() => void threads.retry()}
+            cardRef={(node) => {
+              if (node) cards.current.set(comment.thread.id, node);
+              else cards.current.delete(comment.thread.id);
+            }}
+            onSelect={() => {
+              setSelected(comment.thread.id);
+              if (comment.thread.quote) revealFileComment(workspaceId, path, comment.thread.quote);
+            }}
+          />
+        ))}
+      </div>
+    </aside>
+  );
+}
+
+function Quote(props: { text: string }) {
+  return (
+    <p
+      data-testid="file-comment-quote"
+      className="m-0 line-clamp-3 border-l-2 border-accent/60 px-3 pt-2 text-[12px] italic leading-5 text-muted"
+    >
+      {props.text}
+    </p>
+  );
+}
+
+function CommentCard(props: {
+  comment: Comment;
+  lost: boolean;
+  selected: boolean;
+  workspaceId: string;
+  report: Report;
+  onOpenPath: (path: string) => void;
+  onRead: () => void;
+  onSelect: () => void;
+  cardRef: (node: HTMLElement | null) => void;
+}) {
+  const { thread, messages } = props.comment;
+  const [reply, setReply] = useState("");
+  const [sending, setSending] = useState(false);
+  const first = messages[0]!;
+  const words = commentWords(thread, first.body);
+  // An agent names its comment; a person's comment goes by its first words.
+  const title = words.startsWith(thread.title) ? null : thread.title;
+  const send = async () => {
+    const body = reply.trim();
+    if (!body || sending) return;
+    setSending(true);
+    try {
+      await bridge().sendChatMessage({ workspaceId: props.workspaceId, threadId: thread.id, body });
+      setReply("");
+      props.onRead();
+    } catch (error) {
+      props.report("dohc could not post the reply.", error);
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <section
+      ref={props.cardRef}
+      data-testid="file-comment"
+      data-thread-id={thread.id}
+      aria-current={props.selected ? "true" : undefined}
+      onClick={props.onSelect}
+      className={`cursor-default rounded-lg border bg-bg ${props.selected ? "border-accent/60 shadow-sm" : "border-line"}`}
+    >
+      {props.lost ? (
+        <p className="m-0 px-3 pt-2 text-[11px] text-subtle">Can’t find this text in the page.</p>
+      ) : null}
+      {thread.quote ? <Quote text={thread.quote} /> : null}
+      {title ? (
+        <p
+          data-testid="file-comment-title"
+          className="m-0 px-3 pt-2 text-[13px] font-medium text-ink"
+        >
+          {title}
+        </p>
+      ) : null}
+      <ol className="m-0 flex list-none flex-col gap-2 p-3">
+        {messages.map((message, index) => (
+          <li
+            key={message.id}
+            data-testid="file-comment-message"
+            data-author-kind={message.authorKind}
+          >
+            <div className="flex items-center gap-1.5 text-[12px]">
+              <ChatAvatar
+                name={chatAuthorLabel(message)}
+                kind={message.authorKind}
+                presentation={message.presentation}
+                size="strip"
+                {...(message.linkAgent ? { linkAgent: true } : {})}
+              />
+              <span className="truncate font-medium text-ink">
+                <AgentName
+                  kind={message.authorKind}
+                  presentation={message.presentation}
+                  {...(message.linkAgent ? { linkAgent: true } : {})}
+                >
+                  {chatAuthorLabel(message)}
+                </AgentName>
+              </span>
+              <span className="shrink-0 text-subtle">{relativeTime(message.createdAtMs)}</span>
+            </div>
+            {message.deletedAtMs !== undefined ? (
+              <DeletedMessageLine testId="file-comment-deleted" className="pl-6" />
+            ) : (
+              <div
+                data-testid="file-comment-body"
+                className="whitespace-pre-wrap break-words pl-6 text-[13px] leading-5 text-ink"
+              >
+                <MentionText
+                  body={index === 0 ? words : message.body}
+                  candidates={NO_CANDIDATES}
+                  {...(message.attachments ? { attachments: message.attachments } : {})}
+                  onOpenPath={props.onOpenPath}
+                />
+              </div>
+            )}
+          </li>
+        ))}
+      </ol>
+      <ChatComposer
+        testIdPrefix="file-comment-reply"
+        composerId={`file-comment-reply-${thread.id}`}
+        value={reply}
+        sending={sending}
+        placeholder="Reply…"
+        sendLabel="Reply"
+        onChange={setReply}
+        onSend={() => void send()}
+      />
+    </section>
+  );
+}
