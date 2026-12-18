@@ -63,7 +63,6 @@ import {
 import type {
   BrowserViewEvent,
   DesktopUserSettingsResult,
-  WorkspaceActivatedMessage,
   WorkspaceFileEntry,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
@@ -162,19 +161,13 @@ type CanvasActions = Required<
   Pick<CanvasContext, "open" | "openSettings" | "openChat" | "changeView">
 >;
 
-type CanvasActivation = {
-  id: number;
-  file?: string;
-  message?: WorkspaceActivatedMessage;
-  target?: NoticeTarget;
-};
 type Props = {
   accountDeletion: AccountDeletion;
   sentNotices?: SentNotices;
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
   onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
-  activation?: CanvasActivation;
+  activation?: { id: number; target: NoticeTarget };
   onActivationHandled?: (id: number) => void;
   workspace: WorkspaceSummary;
   settings: DesktopUserSettingsResult | null;
@@ -1929,16 +1922,17 @@ function Desk({
     if (runtime.workspaceStopped || !activation || handledActivationRef.current === activation.id)
       return;
     handledActivationRef.current = activation.id;
-    if (activation.file) {
-      runtime.openHomeFile(activation.file);
-    } else if (activation.message) {
+    const { target } = activation;
+    // A message, as a work link names it, opens where it is named without the
+    // lookup the canvas makes for a Notice row's chat.
+    if (target.to === "chat" && target.message !== undefined) {
       deskCallbackRef.current.openChatTarget({
-        channelId: activation.message.channelId,
-        threadId: activation.message.threadId,
-        messageId: activation.message.messageId,
+        channelId: target.channel ?? null,
+        threadId: target.thread,
+        messageId: target.message,
       });
-    } else if (activation.target) {
-      runtime.openNoticeTarget(activation.target);
+    } else {
+      runtime.openNoticeTarget(target);
     }
     onActivationHandled?.(activation.id);
   }, [activation, onActivationHandled, runtime]);

@@ -4,7 +4,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   RefreshSharedViewPayload,
   RefreshSharedViewResult,
-  WorkspaceActivatedMessage,
   WorkspaceSummary,
 } from "../ipc/bridgeContract";
 import type { NoticeTarget } from "../notices/noticeTarget";
@@ -207,12 +206,7 @@ const called = (name: string) => fake(name).mock.calls;
 
 function show(
   workspace: WorkspaceSummary,
-  activation?: {
-    id: number;
-    file?: string;
-    message?: WorkspaceActivatedMessage;
-    target?: NoticeTarget;
-  },
+  activation?: { id: number; target: NoticeTarget },
   onActivationHandled?: (id: number) => void,
 ) {
   return (
@@ -314,19 +308,23 @@ it("lists the files again and rereads the open file after a Refresh that changed
 
 it("selects the file an activation names", async () => {
   const handled = vi.fn();
-  const view = render(show(VIEW_SHARE, { id: 1, file: "Plan/Board.excalidraw" }, handled));
+  const view = render(
+    show(VIEW_SHARE, { id: 1, target: { to: "file", path: "Plan/Board.excalidraw" } }, handled),
+  );
   await screen.findByRole("button", { name: "Notes.md" });
   expect(inspector().dataset.path).toBe("Plan/Board.excalidraw");
   expect(handled).toHaveBeenCalledWith(1);
   fireEvent.click(screen.getByRole("button", { name: "Notes.md" }));
-  view.rerender(show(VIEW_SHARE, { id: 2, file: "Plan/Board.excalidraw" }, handled));
+  view.rerender(
+    show(VIEW_SHARE, { id: 2, target: { to: "file", path: "Plan/Board.excalidraw" } }, handled),
+  );
   await waitFor(() => expect(inspector().dataset.path).toBe("Plan/Board.excalidraw"));
   expect(handled).toHaveBeenCalledWith(2);
 });
 
 it("opens a section link at that section, and the next open at the top", async () => {
   files = ["Notes.md", "Steps.md"];
-  render(show(VIEW_SHARE, { id: 1, file: "Notes.md" }));
+  render(show(VIEW_SHARE, { id: 1, target: { to: "file", path: "Notes.md" } }));
   await screen.findByRole("button", { name: "Notes.md" });
   fireEvent.click(screen.getByRole("button", { name: "Follow section link" }));
   await waitFor(() => expect(inspector().dataset.path).toBe("Steps.md"));
@@ -490,22 +488,6 @@ it("shows Send changes for Edit workspace members and folder-rule Edit members, 
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
 });
 
-it("reports an explicit notice when a chat message activation targets a shared view", async () => {
-  const handled = vi.fn();
-  render(
-    show(
-      VIEW_SHARE,
-      { id: 7, message: { channelId: "chan-1", threadId: "thread-1", messageId: "msg-1" } },
-      handled,
-    ),
-  );
-  await screen.findByRole("button", { name: "Notes.md" });
-  expect(handled).toHaveBeenCalledWith(7);
-  expect(screen.getByTestId("notices").textContent).toContain(
-    "dohc cannot open chat messages from this shared view yet.",
-  );
-});
-
 it("stays fail-closed during cloud session refresh and reports cloudStatus failures on joined workspaces", async () => {
   const joined = withShare({
     access: "edit",
@@ -658,6 +640,74 @@ it("handles NoticeTarget activations including automation-controls sharedFile an
   );
   expect(handled).toHaveBeenCalledWith(12);
 });
+
+// What each Notice target kind does in a shared view: it opens a file,
+// Collection, or folder of this share, says why it cannot, or both. A new
+// kind fails to compile here until the shared view decides.
+const CANNOT_HERE = "dohc cannot open this from this shared view yet.";
+const NO_CHAT_HERE = "dohc cannot open chat messages from this shared view yet.";
+type SharedOpens = { file: string } | { collection: string } | { filter: string };
+const SHARED_TARGETS: {
+  [K in NoticeTarget["to"]]: {
+    target: Extract<NoticeTarget, { to: K }>;
+    opens?: SharedOpens;
+    says?: string;
+  };
+} = {
+  file: { target: { to: "file", path: "Notes.md" }, opens: { file: "Notes.md" } },
+  folder: { target: { to: "folder", path: "tasks" }, opens: { filter: "tasks" } },
+  collection: { target: { to: "collection", path: "tasks" }, opens: { collection: "tasks" } },
+  "automation-controls": {
+    target: {
+      to: "automation-controls",
+      automation: "triage",
+      sharedFile: "tasks/automations.yaml",
+    },
+    opens: { file: "tasks/automations.yaml" },
+    says: "dohc cannot open automation controls from this shared view yet; opened its file instead.",
+  },
+  chat: { target: { to: "chat", thread: "thread-1", message: "msg-1" }, says: NO_CHAT_HERE },
+  "chat-channel": { target: { to: "chat-channel", channel: "chan-1" }, says: NO_CHAT_HERE },
+  automation: { target: { to: "automation", automation: "triage" }, says: CANNOT_HERE },
+  "share-changes": { target: { to: "share-changes", proposalId: "proposal-1" }, says: CANNOT_HERE },
+  "sharing-declined": {
+    target: { to: "sharing-declined", versionId: "main", objectId: "object-1" },
+    says: CANNOT_HERE,
+  },
+  history: { target: { to: "history" }, says: CANNOT_HERE },
+  "history-change": {
+    target: { to: "history-change", moment: "moment-1", path: "Notes.md" },
+    says: CANNOT_HERE,
+  },
+  conflicts: { target: { to: "conflicts" }, says: CANNOT_HERE },
+  "sync-settings": { target: { to: "sync-settings" }, says: CANNOT_HERE },
+  "server-connection": { target: { to: "server-connection" }, says: CANNOT_HERE },
+  "privacy-settings": { target: { to: "privacy-settings" }, says: CANNOT_HERE },
+  "agents-settings": { target: { to: "agents-settings", agent: "agent-7" }, says: CANNOT_HERE },
+};
+
+it.each(Object.entries(SHARED_TARGETS))(
+  "opens a %s Notice target inside this shared view, or says why it cannot",
+  async (_kind, { target, opens, says }) => {
+    files = ["Notes.md", "tasks/collection.yaml", "tasks/automations.yaml"];
+    const handled = vi.fn();
+    render(show(VIEW_SHARE, { id: 1, target }, handled));
+    await screen.findByRole("button", { name: "tasks/automations.yaml" });
+    expect(handled).toHaveBeenCalledWith(1);
+    if (opens && "file" in opens)
+      await waitFor(() => expect(inspector().dataset.path).toBe(opens.file));
+    if (opens && "collection" in opens)
+      await waitFor(() =>
+        expect(screen.getByTestId("doc-collection").dataset.path).toBe(opens.collection),
+      );
+    if (opens && "filter" in opens)
+      expect(screen.getByLabelText<HTMLInputElement>("Filter files").value).toBe(opens.filter);
+    if (says !== undefined)
+      await waitFor(() => expect(screen.getByTestId("notices").textContent).toContain(says));
+    else expect(screen.queryByText(/dohc cannot open/)).toBeNull();
+    expect(called("switchWorkspace")).toHaveLength(0);
+  },
+);
 
 it("opens the file a Notice row is about, inside this shared view", async () => {
   let saveState: ((event: unknown) => void) | null = null;

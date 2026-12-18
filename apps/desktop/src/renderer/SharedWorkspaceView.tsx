@@ -14,7 +14,6 @@ import {
   SHARE_EDITING_NOT_READY_MESSAGE,
   type CheckSharedViewAccessResult,
   type RefreshSharedViewPayload,
-  type WorkspaceActivatedMessage,
   type WorkspaceSummary,
 } from "../ipc/bridgeContract";
 import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
@@ -47,6 +46,7 @@ import { NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
 import { shareUnjournalableNotice } from "./shareUnjournalableNotice";
 import { useAccessSavedNotice } from "./shell/accessSavedNotice";
+import { collectionFile } from "./shell/findNoticeAutomation";
 import { noticeRows } from "./shell/noticeRows";
 import { LazyCollectionPage, LazyTransactionalCollection } from "./shell/lazyViews";
 import { useDocumentSaveNotices } from "./shell/useDocumentSaveNotices";
@@ -70,13 +70,8 @@ export type SharedWorkspaceViewProps = {
   workspaces: WorkspaceSummary[];
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
   onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
-  // A file, chat message, or notice target deep link to handle once. A new id handles it again.
-  activation?: {
-    id: number;
-    file?: string;
-    message?: WorkspaceActivatedMessage;
-    target?: NoticeTarget;
-  };
+  // A Notice target or deep link to handle once. A new id handles it again.
+  activation?: { id: number; target: NoticeTarget };
   onActivationHandled?: (id: number) => void;
 };
 
@@ -666,24 +661,30 @@ function View(props: SharedWorkspaceViewProps) {
     onOpenMessage: showUnavailableChat,
     onSwitchWorkspace: props.onSwitchWorkspace,
   });
-  const activationId = props.activation?.id;
-  const activationFile = props.activation?.file;
-  const activationMessage = props.activation?.message;
-  const activationTarget = props.activation?.target;
+  const activation = props.activation;
   const onActivationHandled = props.onActivationHandled;
   const handledActivationRef = useRef<number | null>(null);
-  // What a Notice target opens here: a file of this share, inside this view.
-  // Nothing opens in another workspace from a shared view.
-  const openHere = useCallback(
-    (target: NoticeTarget): boolean => {
+  // What a Notice target opens here: a file of this share, inside this view,
+  // or a warning that says why it cannot. Nothing opens in another workspace
+  // from a shared view.
+  const openTarget = useCallback(
+    (target: NoticeTarget) => {
       if (target.to === "file") selectFile(target.path);
-      else if (target.to === "collection")
-        selectFile(target.path ? `${target.path}/collection.yaml` : "collection.yaml");
+      else if (target.to === "collection") selectFile(collectionFile(target.path));
       else if (target.to === "folder") setFilter(target.path);
-      else return false;
-      return true;
+      else if (target.to === "automation-controls") {
+        if (target.sharedFile) {
+          selectFile(target.sharedFile);
+          showWarningNotice(
+            "dohc cannot open automation controls from this shared view yet; opened its file instead.",
+          );
+        } else {
+          showWarningNotice("dohc cannot open automation controls from this shared view yet.");
+        }
+      } else if (target.to === "chat" || target.to === "chat-channel") showUnavailableChat();
+      else showWarningNotice("dohc cannot open this from this shared view yet.");
     },
-    [selectFile],
+    [selectFile, showUnavailableChat, showWarningNotice],
   );
   // A row opens what it is about when this view can open it; other rows
   // keep no target, so they offer no open.
@@ -700,46 +701,17 @@ function View(props: SharedWorkspaceViewProps) {
   );
   const openRowTarget = useCallback(
     async (target: NoticeTarget) => {
-      openHere(target);
+      openTarget(target);
       return null;
     },
-    [openHere],
+    [openTarget],
   );
   useEffect(() => {
-    if (activationId === undefined || handledActivationRef.current === activationId) return;
-    handledActivationRef.current = activationId;
-    if (activationFile) {
-      selectFile(activationFile);
-    } else if (activationMessage) {
-      showUnavailableChat();
-    } else if (activationTarget && !openHere(activationTarget)) {
-      if (activationTarget.to === "automation-controls") {
-        if (activationTarget.sharedFile) {
-          selectFile(activationTarget.sharedFile);
-          showWarningNotice(
-            "dohc cannot open automation controls from this shared view yet; opened its file instead.",
-          );
-        } else {
-          showWarningNotice("dohc cannot open automation controls from this shared view yet.");
-        }
-      } else if (activationTarget.to === "chat" || activationTarget.to === "chat-channel") {
-        showUnavailableChat();
-      } else {
-        showWarningNotice("dohc cannot open this from this shared view yet.");
-      }
-    }
-    onActivationHandled?.(activationId);
-  }, [
-    activationId,
-    activationFile,
-    activationMessage,
-    activationTarget,
-    onActivationHandled,
-    openHere,
-    selectFile,
-    showUnavailableChat,
-    showWarningNotice,
-  ]);
+    if (!activation || handledActivationRef.current === activation.id) return;
+    handledActivationRef.current = activation.id;
+    openTarget(activation.target);
+    onActivationHandled?.(activation.id);
+  }, [activation, onActivationHandled, openTarget]);
   const allFiles = useMemo(
     () => [...(files.value?.files ?? [])].sort((a, b) => a.path.localeCompare(b.path)),
     [files.value],

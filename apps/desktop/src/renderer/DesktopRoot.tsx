@@ -11,7 +11,6 @@ import {
   WorkspaceRegistryResult,
   type DesktopUserSettingsResult as DesktopUserSettingsSnapshot,
   type ShareHandoffStatus as ShareHandoffStatusSnapshot,
-  type WorkspaceActivatedMessage,
   type WorkspaceSummary as Workspace,
 } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
@@ -44,7 +43,7 @@ import {
   useHeldWorkspacePathOpenFailures,
   WorkspacePathOpenFailures,
 } from "./shell/workspacePathOpenFailures";
-import type { NoticeTarget } from "../notices/noticeTarget";
+import { workLinkTarget, type NoticeTarget } from "../notices/noticeTarget";
 import { ReactionStoreProvider } from "./workbench/reactionStore";
 import { PendingSendsProvider } from "./workbench/pendingSends";
 import { useAccountDeletion } from "./shell/useAccountDeletion";
@@ -344,9 +343,7 @@ export function DesktopRoot() {
   const [activation, setActivation] = useState<{
     id: number;
     workspaceId: string;
-    file?: string;
-    message?: WorkspaceActivatedMessage;
-    target?: NoticeTarget;
+    target: NoticeTarget;
   } | null>(null);
 
   const refreshWorkspaceRegistry = useCallback(async (): Promise<Workspace[]> => {
@@ -556,17 +553,17 @@ export function DesktopRoot() {
       setWorkspaces((known) =>
         known.some((entry) => entry.workspaceId === next.workspaceId) ? known : [...known, next],
       );
-      if (file !== undefined || message !== undefined) {
-        const id = ++activationSeq.current;
-        setActivation({
-          id,
-          workspaceId: next.workspaceId,
-          ...(file !== undefined ? { file } : {}),
-          ...(message !== undefined ? { message } : {}),
-        });
-      } else {
-        setActivation(null);
-      }
+      const target: NoticeTarget | undefined =
+        file !== undefined
+          ? { to: "file", path: file }
+          : message !== undefined
+            ? workLinkTarget(message)
+            : undefined;
+      setActivation(
+        target === undefined
+          ? null
+          : { id: ++activationSeq.current, workspaceId: next.workspaceId, target },
+      );
       setWorkspace(next);
     });
   }, []);
@@ -675,26 +672,11 @@ export function DesktopRoot() {
     setWorkspaces((known) =>
       known.some((entry) => entry.workspaceId === next.workspaceId) ? known : [...known, next],
     );
-    if (target !== undefined) {
-      const id = ++activationSeq.current;
-      if (target.to === "file") {
-        setActivation({ id, workspaceId: next.workspaceId, file: target.path });
-      } else if (target.to === "chat" && target.message !== undefined) {
-        setActivation({
-          id,
-          workspaceId: next.workspaceId,
-          message: {
-            channelId: target.channel ?? null,
-            threadId: target.thread,
-            messageId: target.message,
-          },
-        });
-      } else {
-        setActivation({ id, workspaceId: next.workspaceId, target });
-      }
-    } else {
-      setActivation(null);
-    }
+    setActivation(
+      target === undefined
+        ? null
+        : { id: ++activationSeq.current, workspaceId: next.workspaceId, target },
+    );
     setWorkspace(next);
   }
   const handleActivationHandled = (id: number) => {
@@ -702,12 +684,7 @@ export function DesktopRoot() {
   };
   const activeActivation =
     workspace && activation?.workspaceId === workspace.workspaceId
-      ? {
-          id: activation.id,
-          ...(activation.file !== undefined ? { file: activation.file } : {}),
-          ...(activation.message !== undefined ? { message: activation.message } : {}),
-          ...(activation.target !== undefined ? { target: activation.target } : {}),
-        }
+      ? { id: activation.id, target: activation.target }
       : undefined;
   const linksOverlay = (
     /* A link must leave the current guest and its unsent inputs mounted. */

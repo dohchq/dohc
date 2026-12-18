@@ -7,6 +7,7 @@ import type {
   WorkspaceActivityEvent,
   WorkspaceSummary as Workspace,
 } from "../ipc/bridgeContract";
+import type { NoticeTarget } from "../notices/noticeTarget";
 import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
 import { ipcWireError } from "../ipc/errorWords";
 import { RegistryReadError } from "../workspaces/registryReadFailure";
@@ -45,7 +46,7 @@ vi.mock("./canvas/CanvasShell", async () => {
   function ActiveCanvasMock(props: {
     workspace: Workspace;
     workspaces?: Workspace[];
-    activation?: { id: number; file?: string; message?: WorkspaceActivatedMessage };
+    activation?: { id: number; target: NoticeTarget };
     onActivationHandled?: (id: number) => void;
   }) {
     shellReactions.current = useReactions();
@@ -76,7 +77,7 @@ vi.mock("./SharedWorkspaceView", () => ({
   SharedWorkspaceView: (props: {
     workspace: Workspace;
     workspaces: Workspace[];
-    activation?: { id: number; file?: string };
+    activation?: { id: number; target: NoticeTarget };
   }) => (
     <div data-testid="shared-workspace-view">
       <span data-testid="active-workspace">{props.workspace.workspaceId}</span>
@@ -239,6 +240,29 @@ describe("DesktopRoot routing and links", () => {
     render(<DesktopRoot />);
     await screen.findByTestId("canvas-shell");
     expect(screen.queryByTestId("shared-workspace-view")).toBeNull();
+  });
+
+  it("hands the window main's file or work link message as one Notice target", async () => {
+    const h = setup();
+    h.replace([{ ...workspace("a"), sync: "on" }]);
+    render(<DesktopRoot />);
+    const activation = async () =>
+      JSON.parse((await screen.findByTestId("activation-json")).textContent ?? "null");
+    act(() => h.activate(workspace("a"), "Notes/plan.md"));
+    expect(await activation()).toEqual({ id: 1, target: { to: "file", path: "Notes/plan.md" } });
+    act(() =>
+      h.activate(workspace("a"), undefined, {
+        channelId: null,
+        threadId: "thread-1",
+        messageId: "msg-1",
+      }),
+    );
+    expect(await activation()).toEqual({
+      id: 2,
+      target: { to: "chat", thread: "thread-1", message: "msg-1" },
+    });
+    fireEvent.click(screen.getByTestId("handle-activation"));
+    expect(await activation()).toBeNull();
   });
 
   it("routes received shares to SharedWorkspaceView and never CanvasShell", async () => {
