@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
+import type { StorageContext } from "./storage/context";
+import { enrolledPathCoverage } from "./storage/serviceHostEnrollment";
+import { serviceHostSharePaths } from "./serviceHostEnrollmentRoutes";
 import { authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
 import { effectiveShareSelector, fileSideOf, pathLevel } from "./shareFilter";
 import {
@@ -132,6 +135,40 @@ async function propose(
   );
 }
 
+// A View link on a share of the canvas, exchanged for its capability token.
+async function viewLink(h: SyncRelayHandler): Promise<string> {
+  const share = await json(
+    await h(
+      request(
+        OWNER,
+        `/sync/${WORKSPACE}/shares`,
+        jsonBody({ recipientUserId: RECIPIENT, paths: [CANVAS], access: "view" }),
+      ),
+    ),
+  );
+  const link = await json(
+    await h(
+      request(
+        OWNER,
+        `/sync/${WORKSPACE}/shares/${String(share.shareId)}/links`,
+        jsonBody({ access: "view" }),
+      ),
+    ),
+  );
+  const exchange = await json(
+    await h(
+      request(null, "/sync/link-exchange", {
+        ...jsonBody({ secret: linkSecret(link.url) }),
+        headers: {
+          "content-type": "application/json",
+          "x-dohc-relay-exchange-key": "link-read-preflight-relay-key-at-least-32",
+        },
+      }),
+    ),
+  );
+  return String(exchange.capabilityToken);
+}
+
 describe("lists inside a shared canvas", () => {
   it("stay out of an Edit recipient's log, blobs and live editing, current or moved out", async () => {
     const { storage, h } = await seedCanvas();
@@ -225,36 +262,7 @@ describe("lists inside a shared canvas", () => {
 
   it("stay out of a link's listing and current feed, and a page moved into one departs", async () => {
     const { h } = await seedCanvas();
-    const share = await json(
-      await h(
-        request(
-          OWNER,
-          `/sync/${WORKSPACE}/shares`,
-          jsonBody({ recipientUserId: RECIPIENT, paths: [CANVAS], access: "view" }),
-        ),
-      ),
-    );
-    const link = await json(
-      await h(
-        request(
-          OWNER,
-          `/sync/${WORKSPACE}/shares/${String(share.shareId)}/links`,
-          jsonBody({ access: "view" }),
-        ),
-      ),
-    );
-    const exchange = await json(
-      await h(
-        request(null, "/sync/link-exchange", {
-          ...jsonBody({ secret: linkSecret(link.url) }),
-          headers: {
-            "content-type": "application/json",
-            "x-dohc-relay-exchange-key": "link-read-preflight-relay-key-at-least-32",
-          },
-        }),
-      ),
-    );
-    const capability = String(exchange.capabilityToken);
+    const capability = await viewLink(h);
     const feed = async (since: unknown) => {
       const response = await h(
         linkRequest(capability, `/sync/link/log?current=true&since=${String(since)}&limit=500`),
@@ -334,5 +342,132 @@ describe("lists inside a shared canvas", () => {
     expect(pathLevel(files, `${CANVAS}/stock/schema.sql`)).toBeNull();
     const covered = fileSideOf(effectiveShareSelector("covered", group, "read-write")!)!;
     expect(pathLevel(covered, `${CANVAS}/stock/schema.sql`)).toBe("edit");
+  });
+
+  it("let a link read a page whose bytes many hidden records share", async () => {
+    const { h } = await seedCanvas();
+    // Blank records sort ahead of the blank page that shares their bytes.
+    await putBlob(h, OWNER, WORKSPACE, "name: Drafts\n");
+    await putBlob(h, OWNER, WORKSPACE, "blank");
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(`${CANVAS}/drafts/collection.yaml`, "name: Drafts\n"),
+      ...Array.from({ length: 16 }, (_, i) =>
+        moment(`${CANVAS}/drafts/r${String(i).padStart(2, "0")}.md`, "blank"),
+      ),
+      moment(`${CANVAS}/zz.md`, "blank"),
+    ]);
+    const capability = await viewLink(h);
+    const read = await h(linkRequest(capability, `/sync/link/blobs/${sha256("blank")}`));
+    expect(read.status, await read.clone().text()).toBe(200);
+    expect(await read.text()).toBe("blank");
+  });
+
+  it("leave a canvas's own pages for live hosting, however many records a list holds", async () => {
+    const { storage, h } = await seedCanvas();
+    const records = Array.from({ length: 64 }, (_, i) => `record ${i}`);
+    for (const content of ["name: Journal\n", ...records])
+      await putBlob(h, OWNER, WORKSPACE, content);
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(`${CANVAS}/journal/collection.yaml`, "name: Journal\n"),
+      ...records.map((content, i) => moment(`${CANVAS}/journal/r${i}.md`, content)),
+    ]);
+    const shareId = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    expect(
+      serviceHostSharePaths(storage, { workspaceId: WORKSPACE, ownerUserId: OWNER, shareId }),
+    ).toEqual([PAGE]);
+    const share = storage.getShare(shareId)!;
+    const covers = enrolledPathCoverage(storage as unknown as StorageContext, {
+      share_id: shareId,
+      workspace_id: WORKSPACE,
+      granter_user_id: OWNER,
+      selector_json: share.selectorJson,
+      created_at_ms: share.createdAtMs,
+    });
+    expect(covers(PAGE)).toBe(true);
+    expect(covers(`${CANVAS}/notes/a.md`)).toBe(false);
+    expect(covers(`${CANVAS}/journal/r0.md`)).toBe(false);
+    storage.claimWorkspaceIdentity({
+      workspaceId: WORKSPACE,
+      replicationEpoch: "epoch",
+      streamIdentity: "stream",
+    });
+    expect(() =>
+      storage.checkServiceHostDocuments({
+        workspaceId: WORKSPACE,
+        ownerUserId: OWNER,
+        shareId,
+        paths: [`${CANVAS}/journal/r0.md`],
+      }),
+    ).toThrow(/covering this path/);
+  });
+
+  it("refuse a recipient's new list in a shared canvas, directly or proposed", async () => {
+    const { h } = await seedCanvas();
+    const shareId = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    const schema = "name: Tasks\nfields:\n  Title:\n    type: text\n";
+    await h(
+      request(RECIPIENT, `/sync/shares/${shareId}/blobs/${sha256(schema)}`, {
+        method: "PUT",
+        body: new TextEncoder().encode(schema),
+      }),
+    );
+    const direct = await h(
+      request(
+        RECIPIENT,
+        `/sync/shares/${shareId}/collection-writes`,
+        jsonBody({
+          submitId: "new-list",
+          changes: [
+            {
+              basedOnPath: null,
+              basedOnBlobSha256: null,
+              operation: "write",
+              afterPath: `${CANVAS}/tasks/collection.yaml`,
+              afterBlobSha256: sha256(schema),
+              afterContentKind: "text",
+              afterByteLength: new TextEncoder().encode(schema).byteLength,
+              recordedAtMs: 1,
+            },
+          ],
+        }),
+      ),
+    );
+    expect(direct.status, await direct.clone().text()).toBe(403);
+    for (const marker of ["collection.yaml", "dataset.json", "Dataset.JSON"]) {
+      const proposed = await propose(h, shareId, `new-${marker}`, {
+        basedOnPath: null,
+        basedOn: null,
+        afterPath: `${CANVAS}/tasks/${marker}`,
+      });
+      expect(proposed.status, `${marker}: ${await proposed.clone().text()}`).toBe(403);
+    }
+    // A page beside them is still the recipient's to add.
+    const page = await propose(h, shareId, "new-page", {
+      basedOnPath: null,
+      basedOn: null,
+      afterPath: `${CANVAS}/tasks.md`,
+    });
+    expect(page.status, await page.clone().text()).toBe(200);
+  });
+
+  it("match a list folder however a disk would spell it", () => {
+    const files = fileSideOf(
+      effectiveShareSelector(
+        () => [`${CANVAS}/Straße`],
+        { paths: [CANVAS], versionId: null },
+        "edit",
+      )!,
+    )!;
+    expect(pathLevel(files, `${CANVAS}/STRASSE/a.md`)).toBeNull();
+    expect(pathLevel(files, `${CANVAS}/strasse/a.md`)).toBeNull();
+    expect(pathLevel(files, `${CANVAS}/street/a.md`)).toBe("edit");
   });
 });

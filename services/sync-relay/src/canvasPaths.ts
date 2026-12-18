@@ -1,4 +1,5 @@
 import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
+import { pathCollisionKey } from "./pathCollisionKey";
 
 // Paths a canvas folder gives meaning to. A canvas folder sits at the workspace root.
 
@@ -23,7 +24,8 @@ const LIST_MARKERS = ["dataset.json", "collection.yaml"];
 /** The list folder inside a canvas folder that this marker path names, or null. */
 export function canvasListFolderOf(path: string): string | null {
   const slash = path.lastIndexOf("/");
-  if (slash < 0 || !LIST_MARKERS.includes(path.slice(slash + 1).toLowerCase())) return null;
+  if (slash < 0 || !LIST_MARKERS.includes(pathCollisionKey(path.slice(slash + 1)))) return null;
   const folder = path.slice(0, slash);
+  // A marker at the canvas folder's own top names the whole canvas, which a share then leaves out.
   return inCanvasFolder(folder) ? folder : null;
 }

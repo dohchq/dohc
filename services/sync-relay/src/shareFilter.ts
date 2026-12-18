@@ -21,7 +21,7 @@ import { createAccountlessPathProjection } from "./accountlessPathProjection";
 import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
 import { asRecord } from "@dohc/workspace-core";
 import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
-import { inCanvasFolder, isCanvasLayoutPath } from "./canvasPaths";
+import { canvasListFolderOf, inCanvasFolder, isCanvasLayoutPath } from "./canvasPaths";
 import { RELAY_ERRORS } from "./errors";
 import { pathCollisionKey } from "./pathCollisionKey";
 import {
@@ -169,10 +169,32 @@ function listsLeftOut(
   if (lists === "covered" || !paths.some(inCanvasFolder)) return null;
   let folders: string[] | undefined;
   return (path) => {
-    folders ??= lists().map((folder) => folder.toLowerCase());
-    const lower = path.toLowerCase();
-    return folders.some((folder) => lower === folder || lower.startsWith(`${folder}/`));
+    folders ??= lists().map(pathCollisionKey);
+    const key = pathCollisionKey(path);
+    return folders.some((folder) => key === folder || key.startsWith(`${folder}/`));
   };
+}
+
+// The `levelAt` of each selector that leaves canvas lists out. A spread copy
+// of the selector keeps its function, so it stays known.
+const LEAVES_OUT_LISTS = new WeakSet<(path: string) => ShareAccess | null>();
+function levelLeavingOut(
+  leavesOut: (path: string) => boolean,
+  access: ShareAccess,
+): (path: string) => ShareAccess | null {
+  const levelAt = (path: string) => (leavesOut(path) ? null : access);
+  LEAVES_OUT_LISTS.add(levelAt);
+  return levelAt;
+}
+
+// A recipient whose share leaves canvas lists out can't start one either: a
+// list marker would take its folder out of their own share.
+function startsLeftOutList(selector: ShareSelector, path: string): boolean {
+  return (
+    selector.levelAt !== undefined &&
+    LEAVES_OUT_LISTS.has(selector.levelAt) &&
+    canvasListFolderOf(path) !== null
+  );
 }
 
 // A workspace share's selector needs the member's reach, which only share
@@ -193,7 +215,7 @@ export function effectiveShareSelector(
   return {
     ...selector,
     access,
-    ...(leavesOut ? { levelAt: (path: string) => (leavesOut(path) ? null : access) } : {}),
+    ...(leavesOut ? { levelAt: levelLeavingOut(leavesOut, access) } : {}),
   };
 }
 
@@ -231,7 +253,7 @@ export function fileHalfOfGroup(selector: GroupShareSelector): PathShareSelector
     paths: selector.paths,
     versionId: null,
     access,
-    ...(leavesOut ? { levelAt: (path: string) => (leavesOut(path) ? null : access) } : {}),
+    ...(leavesOut ? { levelAt: levelLeavingOut(leavesOut, access) } : {}),
   };
 }
 
@@ -1971,7 +1993,8 @@ export function filterProposedChangeForShare(
   // The destination is tested exactly as the source is: a change that lands
   // outside the selector is refused rather than admitted and clipped later.
   const afterPath = visibleSharePath(selector, claimedAfterPath);
-  if (afterPath === null || isCanvasLayoutPath(afterPath)) return { allowed: false };
+  if (afterPath === null || isCanvasLayoutPath(afterPath) || startsLeftOutList(selector, afterPath))
+    return { allowed: false };
   if (pathLevel(selector, afterPath) !== "edit") return { allowed: false };
 
   const afterContentKind = record.afterContentKind;

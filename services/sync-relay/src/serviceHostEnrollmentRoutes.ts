@@ -7,6 +7,7 @@ import {
 } from "./storage/serviceHostEnrollment";
 import { DRAIN_TIMEOUT_HEADER, readBoundedJson } from "@dohc/service-http";
 import type { ResolveActor } from "@dohc/workspace-auth/session";
+import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import type { LiveNoteAction, LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
 import type { SyncRelayStorage } from "./storage";
@@ -135,7 +136,10 @@ export function serviceHostSharePaths(
 ): string[] {
   const share = storage.getShare(input.shareId),
     parsed = share && parseStoredAnyShareSelectorJson(share.selectorJson);
-  const selector = parsed && effectiveShareSelector("covered", parsed, "edit");
+  const selector =
+    share &&
+    parsed &&
+    effectiveShareSelector(() => storage.canvasListFolders(share.workspaceId), parsed, "edit");
   if (
     !share ||
     share.workspaceId !== input.workspaceId ||
@@ -158,6 +162,7 @@ export function serviceHostSharePaths(
       (file) =>
         file.contentKind === "text" &&
         liveDocumentKindForPath(file.path) === "richdoc" &&
+        visibleSharePath(selector, file.path) === file.path &&
         (!input.missingOnly || !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)),
     )
     .map((file) => file.path);
@@ -237,6 +242,7 @@ export function serviceHostEnrollmentRefusals(
     cursor = share.shareId;
     if (share.granterUserId !== ownerUserId) continue;
     const parsed = parseStoredAnyShareSelectorJson(share.selectorJson);
+    // Picks the share only. `serviceHostSharePaths` judges its paths.
     const selector = parsed && effectiveShareSelector("covered", parsed, "edit");
     if (!selector || !isLiveEditShareSelector(selector) || "kind" in selector) continue;
     try {

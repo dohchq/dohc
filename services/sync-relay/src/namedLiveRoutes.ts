@@ -615,6 +615,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
             !path ||
             createAccountlessPathProjection(authority.effectiveSelector).projectPath(path) ===
               null ||
+            visibleSharePath(authority.effectiveSelector, path) === null ||
             storage.objectIdAtPathInVersion({
               workspaceId: context.workspaceId,
               versionId: authority.effectiveSelector.versionId ?? "main",
