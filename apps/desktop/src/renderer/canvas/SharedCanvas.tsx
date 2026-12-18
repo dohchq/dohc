@@ -104,6 +104,11 @@ export function SharedCanvas(props: Props) {
   const shown = (id: string | null) => (placements.some((p) => p.id === id) ? id : null);
   const active = shown(focused);
   const expanded = shown(opened);
+  // Forget it too, so the owner undoing the removal doesn't reopen it here.
+  useEffect(() => {
+    if (focused !== active) setActive(null);
+    if (opened !== expanded) setExpanded(null);
+  }, [focused, active, opened, expanded]);
 
   const ctx = useMemo<FileContext>(
     () => ({

@@ -759,6 +759,8 @@ function View(props: SharedWorkspaceViewProps) {
   const pathWritable = useCallback(
     (path: string): boolean => {
       if (damaged || ended || editingNotReady || otherAccount || accountUnverified) return false;
+      // Only the owner arranges a canvas.
+      if (markerId(path)) return false;
       if (view.fileLevels && !learnedChangedAccess) {
         return levelAtPath(view.fileLevels, path) === "edit";
       }
@@ -792,7 +794,11 @@ function View(props: SharedWorkspaceViewProps) {
     ? levelMark(pageLevel, ended, sender.displayName ?? sender.full, otherAccount)
     : null;
   const selectedRefusal =
-    canSendChanges && !selectedWritable ? "This folder is view-only." : refusal;
+    canSendChanges && !selectedWritable
+      ? selected && markerId(selected)
+        ? "Only the owner can arrange this canvas."
+        : "This folder is view-only."
+      : refusal;
   const allows = selected ? allowsFor(selected) : null;
   const collectionFolder = selected ? documentCollectionFolder(selected) : null;
   const collectionLineage = useCollectionWriteLineage(workspaceId);

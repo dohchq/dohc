@@ -116,7 +116,7 @@ export function WidgetFrame({
   if (views?.fields) items.push(views.fields, "separator");
   if (extraMenu.length > 0) items.push(...extraMenu, "separator");
   // A widget with nothing to change, like one in a received canvas, shows no menu.
-  const entries = [...items, ...actions];
+  const entries = actions.length ? [...items, ...actions] : items.slice(0, -1);
   return (
     <>
       <div className="cv-head">

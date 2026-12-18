@@ -956,8 +956,13 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   await waitFor(() => expect(share()).toBe("1"));
 
   fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+  // Only the owner arranges the canvas, so its layout stays read-only at Edit.
+  fireEvent.click(await screen.findByRole("button", { name: `${folder}/canvas.dohc.json` }));
+  await waitFor(() => expect(inspector().dataset.path).toBe(`${folder}/canvas.dohc.json`));
+  expect(inspector().dataset.editable).toBe("false");
   fireEvent.click(await screen.findByRole("button", { name: `${folder}/Plan.md` }));
   expect(inspector().dataset.path).toBe(`${folder}/Plan.md`);
+  expect(inspector().dataset.editable).toBe("true");
 });
 
 it("opens on Files for a membership or a share holding several canvases", async () => {
