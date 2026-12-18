@@ -50,7 +50,9 @@ const DATASET = id(1),
   GUEST_STATUS = id(22),
   GUEST_READ = id(23),
   GUEST_CREATE = id(24),
-  GUEST_REMOVE = id(25);
+  GUEST_REMOVE = id(25),
+  GUEST_BALANCE = id(26),
+  GUEST_TAGS = id(27);
 const definition: DatasetDefinition = {
   formatVersion: 1,
   datasetId: DATASET,
@@ -158,6 +160,23 @@ const definition: DatasetDefinition = {
           unique: false,
         },
         {
+          fieldId: GUEST_BALANCE,
+          name: "Balance",
+          sqlColumn: "balance",
+          type: "number",
+          required: false,
+          unique: false,
+        },
+        {
+          fieldId: GUEST_TAGS,
+          name: "Tags",
+          sqlColumn: "tags",
+          type: "multi-select",
+          options: ["A", "B"],
+          required: false,
+          unique: false,
+        },
+        {
           fieldId: GUEST_STATUS,
           name: "Status",
           sqlColumn: "status",
@@ -232,7 +251,7 @@ const definition: DatasetDefinition = {
       kind: "read",
       access: "owner",
       readOnly: true,
-      fieldIds: [GUEST_KEY, GUEST_NAME, GUEST_PAID, GUEST_STATUS],
+      fieldIds: [GUEST_KEY, GUEST_NAME, GUEST_PAID, GUEST_BALANCE, GUEST_TAGS, GUEST_STATUS],
     },
     {
       operationId: GUEST_CREATE,
@@ -242,7 +261,7 @@ const definition: DatasetDefinition = {
       kind: "create",
       access: "owner",
       readOnly: false,
-      fieldIds: [GUEST_NAME, GUEST_PAID, GUEST_STATUS],
+      fieldIds: [GUEST_NAME, GUEST_PAID, GUEST_BALANCE, GUEST_TAGS, GUEST_STATUS],
     },
     {
       operationId: GUEST_REMOVE,
@@ -258,7 +277,7 @@ const definition: DatasetDefinition = {
 };
 const schemaSql = `CREATE TABLE people(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,paid INTEGER,email TEXT,receipt TEXT,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;
 CREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL,text TEXT NOT NULL,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;
-CREATE TABLE guests(id TEXT PRIMARY KEY NOT NULL,name TEXT,paid INTEGER NOT NULL,status TEXT NOT NULL,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`;
+CREATE TABLE guests(id TEXT PRIMARY KEY NOT NULL,name TEXT,paid INTEGER NOT NULL,balance REAL,tags TEXT,status TEXT NOT NULL,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`;
 const operationSource = generateDatasetOperations(definition);
 const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
 const scope = { workspaceId: "w", datasetId: DATASET };
@@ -504,11 +523,21 @@ it("lists, describes, and reads a Collection's records a page at a time", async 
           fields: [
             field(GUEST_NAME, "Name", "text"),
             field(GUEST_PAID, "Paid", "checkbox"),
+            field(GUEST_BALANCE, "Balance", "number"),
+            { ...field(GUEST_TAGS, "Tags", "multi-select"), options: ["A", "B"] },
             { ...field(GUEST_STATUS, "Status", "select"), options: ["Unpaid", "Paid"] },
           ],
           createFields: [
             { fieldId: GUEST_NAME, name: "Name", type: "text", required: false },
             { fieldId: GUEST_PAID, name: "Paid", type: "checkbox", required: true },
+            { fieldId: GUEST_BALANCE, name: "Balance", type: "number", required: false },
+            {
+              fieldId: GUEST_TAGS,
+              name: "Tags",
+              type: "multi-select",
+              required: false,
+              options: ["A", "B"],
+            },
             {
               fieldId: GUEST_STATUS,
               name: "Status",
@@ -542,6 +571,65 @@ it("lists, describes, and reads a Collection's records a page at a time", async 
   const next = await f.records({ id: "r49", value: "r49" });
   expect(rowKeys(next)).toEqual(["r50"]);
   expect(next.body.result).toMatchObject({ status: "ready", nextCursor: null });
+});
+
+it("applies saved equality filters before paging and refuses inaccessible or invalid criteria", async () => {
+  const f = await phone(KEYS);
+  const query = (filters: unknown, extra = {}) =>
+    f.op("collectionRecords", { datasetId: DATASET, tableId: PEOPLE, filters, ...extra });
+  const unpaid = [
+    { fieldId: PAID, value: false },
+    { fieldId: RECEIPT, value: null },
+  ];
+  expect(rowKeys(await query(unpaid))).toEqual(KEYS.slice(1));
+  expect(rowKeys(await query(unpaid, { search: " r0" }))).toEqual(KEYS.slice(1, 10));
+  expect(rowKeys(await query(unpaid, { after: { id: "r49", value: "r49" } }))).toEqual(["r50"]);
+  expect((await query(unpaid, { recordId: "r00" })).status).toBe(400);
+  expect((await query([{ fieldId: EMAIL, value: null }])).status).toBe(400);
+  for (const value of [0, ["no"]]) {
+    expect((await query([{ fieldId: PAID, value }])).body.result).toEqual({
+      status: "refused",
+      reason: "unsupported-query",
+    });
+  }
+  for (const filters of [null, {}, Array(21).fill(unpaid[0]), [{ fieldId: PAID, value: {} }]])
+    expect((await query(filters)).status).toBe(400);
+});
+
+it("keeps zero and ordered multi-select values in the same read", async () => {
+  const f = await phone([]);
+  for (const [balance, tags] of [
+    [0, ["A", "B"]],
+    [1, ["A", "B"]],
+    [0, ["B", "A"]],
+  ] as const)
+    await f.host.invoke(owner, {
+      ...scope,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId: GUEST_CREATE,
+      input: {
+        values: {
+          [GUEST_PAID]: false,
+          [GUEST_STATUS]: "Unpaid",
+          [GUEST_BALANCE]: balance,
+          [GUEST_TAGS]: [...tags],
+        },
+      },
+      idempotencyKey: balance + tags.join(""),
+    });
+  const response = await f.op("collectionRecords", {
+    datasetId: DATASET,
+    tableId: GUESTS,
+    filters: [
+      { fieldId: GUEST_BALANCE, value: 0 },
+      { fieldId: GUEST_TAGS, value: ["A", "B"] },
+    ],
+  });
+  expect(response.body.result).toMatchObject({
+    status: "ready",
+    rows: [{ values: { [GUEST_BALANCE]: 0, [GUEST_TAGS]: ["A", "B"] } }],
+  });
 });
 
 it("refuses another account, Show on phone off, a revoked sign-in and a fenced account", async () => {
@@ -991,6 +1079,17 @@ it("resolves cross-dataset relation labels and enforces visibility and Member au
     },
   });
   const ana = "ana:ana-phone:phone";
+  const related = () =>
+    f.op(
+      "collectionRecords",
+      {
+        datasetId: DATASET,
+        tableId: PEOPLE,
+        filters: [{ fieldId: NAME, value: "Person r00" }],
+      },
+      ana,
+    );
+  expect((await related()).status).toBe(400);
   const anaPage = await f.records(undefined, ana);
   expect(anaPage.status).toBe(200);
   expect((anaPage.body.result as { relations: unknown }).relations).toEqual({});
@@ -1018,6 +1117,14 @@ it("resolves cross-dataset relation labels and enforces visibility and Member au
   expect((await f.records(undefined, ana)).body.result).toMatchObject({
     relations: { [NAME]: { '"Person r00"': "Globex Corp" } },
   });
+  expect(rowKeys(await related())).toEqual(["r00"]);
+  let reads = 0;
+  f.during(() => {
+    if (++reads === 2) pushFile(f.storage, "accounts-dataset", targetFile, null);
+  });
+  expect(await related()).toEqual(notFound);
+  f.during(() => undefined);
+  pushFile(f.storage, "accounts-dataset", null, targetFile);
   // If TARGET_DS becomes invisible mid-read (after invoke), zero labels leak and options return 404.
   let targetCalls = 0;
   f.during(() => {

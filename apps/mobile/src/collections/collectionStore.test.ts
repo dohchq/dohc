@@ -176,6 +176,39 @@ describe("a Collection's records", () => {
     expect(server.calls.at(-1)?.path).toBe(OPS + "/collection");
   });
 
+  it("pins a widget's filters and table through paging, temporary search and reload", async () => {
+    const { server, collections } = setup();
+    pages(server);
+    const filters = [{ fieldId: "f-paid", value: false }];
+    const target = { tableId: "t-people", kind: "table", filters, search: " fair " } as const;
+    await collections.open(D, target);
+    await collections.more();
+    await collections.setQuery({ search: "shop" });
+    await collections.chooseTable("t-notes");
+    await collections.reload();
+    expect(collections.view()?.tableId).toBe("t-people");
+    const reads = server.calls
+      .filter((c) => c.path === OPS + "/collectionRecords")
+      .map((c) => c.body);
+    const saved = { datasetId: D, tableId: "t-people", search: " fair ", filters };
+    const temporary = { ...saved, search: "shop" };
+    expect(reads).toEqual([
+      saved,
+      { ...saved, after: { id: "a1", value: "a1" } },
+      temporary,
+      temporary,
+    ]);
+    collections.close(D);
+    for (const bad of [
+      { filters: [{ fieldId: "gone", value: 0 }] },
+      { kind: "calendar" as const, field: "f-paid" },
+    ]) {
+      await collections.open(D, { ...target, ...bad });
+      expect(collections.view()).toMatchObject({ rows: [], queryUnsupported: true });
+      expect(server.calls.at(-1)?.path).toBe(OPS + "/collection");
+    }
+  });
+
   it("reads the first table's first page, then the next as asked, and stops at the end", async () => {
     const { server, collections } = setup();
     pages(server);
@@ -289,6 +322,21 @@ describe("a record's change", () => {
     files: Record<string, string> = {},
     relations: Record<string, Record<string, string>> = {},
   ) => ok({ status: "ready", rows, nextCursor: null, files, relations });
+
+  it("rechecks membership after an edit when the only criterion is a filter", async () => {
+    const { server, collections } = setup();
+    const filters = [{ fieldId: "f-name", value: "a0" }];
+    server.on("POST", OPS + "/collectionRecords", records(["a0"], null), records([], null));
+    server.on("POST", EDIT, ok({ saved: { version: 2, priorValue: "a0" } }));
+    await collections.open(D, { tableId: "t-people", kind: "table", filters });
+    collections.openRecord(collections.view()!.rows[0]!);
+    change(collections, "f-name", "Maya");
+    await answered(collections);
+    while (collections.view()?.reading) await new Promise((done) => setImmediate(done));
+    expect(server.calls.at(-1)?.body).toMatchObject({ filters });
+    expect(collections.view()?.rows).toEqual([]);
+    expect(collections.view()?.opened?.record.values["f-name"]).toBe("Maya");
+  });
 
   it("sends the field's change with a random key and the rules' stamp, then shows it saved, with Undo", async () => {
     const { server, collections } = await onRecord();
@@ -465,6 +513,17 @@ describe("a new record and a deletion", () => {
   async function read(collections: WorkspaceCollections) {
     while (collections.view()?.reading) await tick();
   }
+
+  it("refreshes a filtered widget instead of inserting a new nonmatching record", async () => {
+    const { server, collections, stored } = await onList();
+    const filters = [{ fieldId: "f-paid", value: false }];
+    await collections.open(D, { tableId: "t-people", kind: "table", filters });
+    server.on("POST", CREATE, adds(stored));
+    expect(await collections.create()).toBe(true);
+    await read(collections);
+    expect(bodies(server, RECORDS).at(-1)).toEqual({ datasetId: D, tableId: "t-people", filters });
+    expect(names(collections.view()?.rows)).toEqual(["a0", "a1"]);
+  });
 
   it("adds a record with a random key and the rules' stamp, lists it first, and opens it as the server has it", async () => {
     const { server, collections, stored } = await onList();

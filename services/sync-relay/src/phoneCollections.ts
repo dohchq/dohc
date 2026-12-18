@@ -14,6 +14,8 @@ import {
   type AppBackendJson,
 } from "@dohc/security-contract/app-backend";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
+import { CollectionTableView } from "@dohc/workspace-contracts/canvas";
 import { DRAIN_TIMEOUT_HEADER, jsonResponse } from "@dohc/service-http";
 import type { AccountSession } from "@dohc/workspace-auth/session";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
@@ -1023,47 +1025,44 @@ export function createPhoneCollections(options: {
     const body = args(
       input.args,
       ["datasetId", "tableId"],
-      ["after", "recordId", "search", "sort"],
+      ["after", "recordId", "search", "sort", "filters"],
     );
     const datasetId = id(body.datasetId),
       tableId = id(body.tableId),
       after = cursor(body.after),
       recordId = body.recordId,
       search = searchTerm(body.search);
-    let sort: { fieldId: string; direction: "asc" | "desc" } | undefined;
-    if (body.sort !== undefined) {
-      const raw = args(body.sort, ["fieldId", "direction"]);
-      if (
-        typeof raw.fieldId !== "string" ||
-        !ID.test(raw.fieldId) ||
-        (raw.direction !== "asc" && raw.direction !== "desc")
-      )
-        throw badRequest("Invalid Collection arguments.");
-      sort = { fieldId: raw.fieldId, direction: raw.direction };
-    }
-    if (
-      recordId !== undefined &&
-      (!isRecordId(recordId) || after || search !== undefined || sort !== undefined)
-    )
+    const parsed = CollectionTableView.shape.filters.optional().safeParse(body.filters);
+    if (!parsed.success) throw badRequest("Invalid Collection arguments.");
+    const filters = parsed.data;
+    const order = CollectionTableView.shape.sort.unwrap().optional().safeParse(body.sort);
+    if (!order.success) throw badRequest("Invalid Collection arguments.");
+    const sort = order.data;
+    const querying = search !== undefined || sort !== undefined || filters !== undefined;
+    if (recordId !== undefined && (!isRecordId(recordId) || after || querying))
       throw badRequest("Invalid Collection arguments.");
     const description = describe(host, auth, workspaceId, datasetId);
     const table = description.tables.find((table) => table.tableId === tableId);
     if (!table) throw notFound();
     const read = readOperation(description, tableId);
     if (!read) return { status: "refused", reason: "no-read" };
-    if (sort) {
-      const sortField = table.fields.find((f) => f.fieldId === sort.fieldId);
+    const targets: { relation: DescribedRelation; target: RelationTarget }[] = [];
+    for (const { fieldId } of [...(filters ?? []), ...(sort ? [sort] : [])]) {
+      const field = table.fields.find((f) => f.fieldId === fieldId);
       if (
-        !sortField ||
-        !read.fieldIds.includes(sort.fieldId) ||
-        sortField.type === "button" ||
-        sortField.type === "attachment" ||
-        sortField.type === "multi-select" ||
-        (sortField.type === "relation" &&
-          (sortField.relation?.many !== false ||
-            relationTarget(host, auth, workspaceId, description, sortField.relation) === null))
+        !field ||
+        !read.fieldIds.includes(fieldId) ||
+        field.type === "button" ||
+        field.generated ||
+        (fieldId === sort?.fieldId && !supportsDatasetSort(field))
       )
         throw badRequest("Invalid Collection arguments.");
+      if (field.type === "relation") {
+        const relation = field.relation;
+        const target = relation && relationTarget(host, auth, workspaceId, description, relation);
+        if (!relation || !target) throw badRequest("Invalid Collection arguments.");
+        targets.push({ relation, target });
+      }
     }
     const key = table.primaryKeyFieldId;
     if (recordId !== undefined && (!key || !read.fieldIds.includes(key))) throw notFound();
@@ -1083,16 +1082,13 @@ export function createPhoneCollections(options: {
                 ...(after ? { after } : {}),
                 ...(search ? { search } : {}),
                 ...(sort ? { sort } : {}),
+                ...(filters?.length ? { filters } : {}),
               },
         idempotencyKey: randomUUID(),
         signal: input.signal,
       }));
     } catch (error) {
-      if (
-        (search !== undefined || sort !== undefined) &&
-        isAppBackendRuntimeError(error) &&
-        error.refusal.code === "invalid_input"
-      ) {
+      if (querying && isAppBackendRuntimeError(error) && error.refusal.code === "invalid_input") {
         const fresh = await answers(datasetId);
         if (!readOperation(fresh, tableId)) return { status: "refused", reason: "no-read" };
         return { status: "refused", reason: "unsupported-query" };
@@ -1237,6 +1233,9 @@ export function createPhoneCollections(options: {
       !read.fieldIds.every((fid) => freshRead.fieldIds.includes(fid))
     )
       throw notFound();
+    for (const { relation, target } of targets)
+      if (!sameTarget(relationTarget(host, auth, workspaceId, fresh, relation), target))
+        throw notFound();
     const relations: Record<string, Record<string, string>> = {};
     for (const group of resolved) {
       if (!sameTarget(relationTarget(host, auth, workspaceId, fresh, group.relation), group.target))

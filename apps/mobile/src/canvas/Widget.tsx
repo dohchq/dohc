@@ -49,7 +49,11 @@ export function widgetInfo(source: Source, theme: ReturnType<typeof useTheme>) {
         : kind === "loading"
           ? documentWords.loading
           : canvasWords.unavailable;
-  return { name, Icon, ink };
+  return {
+    name: source.kind === "list" && source.presentation ? name + " · " + source.presentation : name,
+    Icon,
+    ink,
+  };
 }
 
 export const widgetBackground = (
@@ -75,13 +79,17 @@ export function Widget({
   const { name, Icon, ink } = widgetInfo(source, theme);
   const web = source.kind === "browser" ? source : null;
   const disabled = kind === "loading" || web?.desktop === true;
-  const caption =
-    web &&
-    [web.name !== web.host ? web.host : null, web.desktop ? canvasWords.desktop : null]
-      .filter(Boolean)
-      .join(" · ");
+  const list = source.kind === "list" ? source : null;
+  const caption = list
+    ? list.caption
+    : web &&
+      [web.name !== web.host ? web.host : null, web.desktop ? canvasWords.desktop : null]
+        .filter(Boolean)
+        .join(" · ");
   const note = sticky && kind === "page";
-  const type = "name" in source ? (note ? canvasWords.note : canvasWords[source.kind]) : null;
+  const type =
+    list?.presentation ??
+    ("name" in source ? (note ? canvasWords.note : canvasWords[source.kind]) : null);
   return (
     <Pressable
       accessibilityRole="button"
@@ -112,7 +120,7 @@ export function Widget({
       </View>
       <View style={{ flexShrink: 1 }}>
         <Text style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}>
-          {name}
+          {compact ? name : (list?.name ?? name)}
         </Text>
         {caption ? <Text style={[styles.kind, { color: theme.muted }]}>{caption}</Text> : null}
       </View>

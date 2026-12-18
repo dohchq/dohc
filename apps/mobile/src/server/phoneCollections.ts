@@ -1,3 +1,4 @@
+import type { WorkCard } from "@dohc/workspace-contracts/canvas";
 import type { DatasetColumnFieldType } from "@dohc/security-contract/dataset";
 import { CollectionListItem, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import {
@@ -14,6 +15,8 @@ import type { ServerClient, UploadSource } from "./client";
 
 // The account operations for a workspace's transactional Collections (the relay's phoneCollections.ts): reads, a
 // change to one field of a record, and a new record or a deletion.
+
+export type WidgetView = NonNullable<Model<typeof WorkCard>["view"]>;
 
 export interface CollectionRelation {
   readonly many: boolean;
@@ -467,7 +470,7 @@ export function collectionOperations(
       datasetId: string,
       table: CollectionTable,
       after: RecordCursor | null,
-      query?: { readonly search?: string; readonly sort?: RecordSort | null },
+      query?: Pick<WidgetView, "search" | "sort" | "filters">,
     ) =>
       run(
         "collectionRecords",
@@ -477,6 +480,7 @@ export function collectionOperations(
           ...(after ? { after } : {}),
           ...(query?.search ? { search: query.search } : {}),
           ...(query?.sort ? { sort: query.sort } : {}),
+          ...(query?.filters?.length ? { filters: query.filters } : {}),
         },
         (result) => readPage(result, table),
       ),

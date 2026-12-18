@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import type { TableTarget } from "../collections/collectionStore";
 import { views } from "../server/workspaceData";
 import { ScreenFailure } from "../workspace/ListStates";
 import { useView } from "../workspace/useView";
@@ -18,7 +19,18 @@ import { useConnectedCanvases } from "./connected";
 import { roomBinding, type RoomPin } from "./overview";
 import { RoomConversation } from "./room/RoomConversation";
 
+type ListTicket = {
+  ticket: string;
+  instance: number;
+  workspaceId: string;
+  datasetId: string;
+  target: TableTarget;
+};
+
 type Session = {
+  openList(datasetId: string, target: TableTarget): void;
+  list: ListTicket | null;
+  clearList(): void;
   home: ReturnType<typeof useConnectedCanvases>;
   openRoom(pin: RoomPin): void;
   clearPending: () => void;
@@ -41,15 +53,44 @@ export function CanvasSession({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<Session["pending"]>(null);
   const { data } = useAccountStores();
   const signIn = useSignIn();
+  const [list, setList] = useState<ListTicket | null>(null);
+  const openList = useCallback(
+    (datasetId: string, target: TableTarget) => {
+      if (!data?.isOpen() || data.joined || !signIn.isCurrent()) return;
+      const ticket = Crypto.randomUUID();
+      setList({
+        ticket,
+        instance: data.instance,
+        workspaceId: data.workspaceId,
+        datasetId,
+        target,
+      });
+      router.push({ pathname: "/collection", params: { ticket } });
+    },
+    [router, data, signIn],
+  );
   function openRoom(pin: RoomPin) {
     if (!data?.isOpen() || !signIn.isCurrent() || !roomBinding(pin, home)) return;
     const ticket = Crypto.randomUUID();
     setPending({ ticket, pin });
     router.push({ pathname: "/room", params: { ticket } });
   }
-  useEffect(() => setPending(null), [data, signIn]);
+  useEffect(() => {
+    setPending(null);
+    setList(null);
+  }, [data, signIn]);
   return (
-    <Context value={{ home, openRoom, pending, clearPending: () => setPending(null) }}>
+    <Context
+      value={{
+        home,
+        list,
+        openList,
+        clearList: () => setList(null),
+        openRoom,
+        pending,
+        clearPending: () => setPending(null),
+      }}
+    >
       {children}
     </Context>
   );

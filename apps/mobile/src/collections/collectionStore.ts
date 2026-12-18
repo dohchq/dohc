@@ -19,6 +19,7 @@ import {
   type RelationLabels,
   type RelationOptionsPage,
   type UploadAnswer,
+  type WidgetView,
   type WriteRefusal,
 } from "../server/phoneCollections";
 import type { ReadProblem } from "../server/workspaceData";
@@ -130,7 +131,32 @@ export interface CollectionView {
   readonly opened: OpenRecord | null;
 }
 
-export type TableTarget = { tableId: string; search?: string; sort?: RecordSort | null };
+export type TableTarget = { tableId: string } & Partial<WidgetView>;
+
+const queriedRows = (view: CollectionView) =>
+  Boolean(view.search || view.sort || view.target?.filters?.length);
+
+function supportsWidget(table: CollectionTable, target: TableTarget) {
+  const field = (id: string) => table.fields.find((f) => f.fieldId === id);
+  if (
+    target.filters?.some(({ fieldId }) => {
+      const f = field(fieldId);
+      return !f || (f.type === "relation" && !f.relation);
+    })
+  )
+    return false;
+  if (
+    target.sort &&
+    !table.fields.some((f) => f.fieldId === target.sort!.fieldId && supportsDatasetSort(f))
+  )
+    return false;
+  if (target.search && !supportsSearch(table.fields)) return false;
+  if (target.kind === "board" || target.kind === "calendar") {
+    const f = target.field && field(target.field);
+    return !!f && (target.kind === "calendar" ? f.type === "date" : supportsDatasetSort(f));
+  }
+  return true;
+}
 
 export interface WorkspaceCollections {
   readonly signIn: object;
@@ -299,7 +325,7 @@ export function createWorkspaceCollections(
             }
           : opened,
     });
-    if (now.tableId === tableId && (now.search || now.sort)) void read("refresh", false);
+    if (now.tableId === tableId && queriedRows(now)) void read("refresh", false);
   };
   // An answer lands only while its change is still the record's, so one Discard dropped, or a store cleared, never
   // comes back.
@@ -382,7 +408,7 @@ export function createWorkspaceCollections(
         current.record,
         now.rows.find((row) => row.id === answer.id),
       );
-      const queried = Boolean(now.search || now.sort);
+      const queried = queriedRows(now);
       const opens = screen !== null && recordReads.isLatest(screen);
       update(datasetId, {
         rows: queried ? now.rows : [record, ...now.rows.filter((row) => row.id !== record.id)],
@@ -453,12 +479,17 @@ export function createWorkspaceCollections(
             : null;
         sameSort = activeSort === now.sort;
         page =
-          now.target && table && (!sameSort || (now.search && !supportsSearch(table.fields)))
+          now.target &&
+          table &&
+          (!sameSort ||
+            !supportsWidget(table, now.target) ||
+            (now.search && !supportsSearch(table.fields)))
             ? { status: "unsupported-query" }
             : table
               ? await operations.records(datasetId, table, more && sameSort ? now.next : null, {
                   search: now.search,
                   sort: activeSort,
+                  filters: now.target?.filters,
                 })
               : null;
         if (!lands() || !view) return;
@@ -475,6 +506,7 @@ export function createWorkspaceCollections(
           next: null,
           refused: false,
           queryUnsupported: true,
+          opened: null,
           reading: null,
           problem: null,
         });
@@ -657,7 +689,7 @@ export function createWorkspaceCollections(
     },
     reload: () => read("refresh", true),
     chooseTable(tableId) {
-      if (!view || view.tableId === tableId) return Promise.resolve();
+      if (!view || view.target?.kind || view.tableId === tableId) return Promise.resolve();
       update(view.datasetId, {
         tableId,
         rows: [],
