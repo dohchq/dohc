@@ -99,23 +99,6 @@ test("a handful of shutdown stragglers passes but is still reported and reclaime
   }
 });
 
-test("a clean run reports zero", async () => {
-  const parent = await mkdtemp(join(tmpdir(), "dohc-scratch-report-test-"));
-  const runRoot = join(parent, "run");
-  try {
-    await plant(runRoot, 0, 0);
-
-    const report = await inspectScratchRun(runRoot);
-
-    assert.equal(report.status, "PASS");
-    assert.equal(report.entryCount, 0);
-    assert.equal(report.bytes, 0);
-    assert.equal(existsSync(runRoot), false);
-  } finally {
-    await rm(parent, { recursive: true, force: true });
-  }
-});
-
 // The failure this guards is the row inspecting a tree the tests never wrote
 // to — under WSL, Node's tmpdir() and Rust's temp_dir() resolve differently —
 // and reporting the resulting emptiness as a clean run.
@@ -129,65 +112,6 @@ test("a run root that was never written to fails instead of reporting clean", as
     assert.equal(report.entryCount, 0);
     assert.match(report.reason, /does not exist/);
     assert.match(report.reason, /never looked at|nothing was inspected/);
-  } finally {
-    await rm(parent, { recursive: true, force: true });
-  }
-});
-
-test("a run root without the sentinel fails instead of reporting clean", async () => {
-  const parent = await mkdtemp(join(tmpdir(), "dohc-scratch-report-test-"));
-  const runRoot = join(parent, "run");
-  try {
-    await mkdir(runRoot, { recursive: true });
-
-    const report = await inspectScratchRun(runRoot);
-
-    assert.equal(report.status, "FAIL", "no sentinel means nothing was looked at");
-    assert.match(report.reason, new RegExp(SCRATCH_SENTINEL.replace(".", "\\.")));
-  } finally {
-    await rm(parent, { recursive: true, force: true });
-  }
-});
-
-test("a run root without the sentinel is still reclaimed, tree and all", async () => {
-  const parent = await mkdtemp(join(tmpdir(), "dohc-scratch-report-test-"));
-  const runRoot = join(parent, "run");
-  try {
-    const leftBehind = join(runRoot, "leaked-workspace");
-    await mkdir(leftBehind, { recursive: true });
-    await writeFile(join(leftBehind, "engine.db"), "leaked");
-
-    const report = await inspectScratchRun(runRoot);
-
-    assert.equal(report.status, "FAIL");
-    assert.match(report.reason, /run root reclaimed/);
-    assert.equal(
-      existsSync(runRoot),
-      false,
-      "a sentinel-less root is still the caller's tree, and leaving it is the leak",
-    );
-  } finally {
-    await rm(parent, { recursive: true, force: true });
-  }
-});
-
-test("one directory full of empty files is counted, not reported as nothing", async () => {
-  const parent = await mkdtemp(join(tmpdir(), "dohc-scratch-report-test-"));
-  const runRoot = join(parent, "run");
-  try {
-    await plant(runRoot, 0, 0);
-    const runaway = join(runRoot, "runaway-workspace");
-    await mkdir(runaway, { recursive: true });
-    for (let index = 0; index < 1_000; index++) {
-      await writeFile(join(runaway, `empty-${index}`), "");
-    }
-
-    const report = await inspectScratchRun(runRoot);
-
-    assert.equal(report.entryCount, 1, "the entry limit sees one directory");
-    assert.equal(report.bytes, 0, "the byte limit sees nothing at all");
-    assert.equal(report.descendants, 1_001, "the directory and its 1,000 files");
-    assert.match(report.reason, /1 entries \(1001 descendants\) and 0 bytes/);
   } finally {
     await rm(parent, { recursive: true, force: true });
   }

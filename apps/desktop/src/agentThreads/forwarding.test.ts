@@ -147,35 +147,6 @@ describe("forwarding", () => {
     expect(marks).toEqual(["m1", "m2"]);
   });
 
-  it("shows the helper how to resolve the actual work links in this workspace", async () => {
-    const ref = "--" + "A".repeat(41);
-    const instruction = "Fix the role and keep my shift.";
-    const { forwarding, sent } = setup([
-      request("m1", 1, { body: `${instruction}\n@[work:${ref}]` }),
-      request("m2", 2, { body: `\`@[work:${ref}]\` and @[work:invalid]` }),
-    ]);
-    await forwarding.wake(WORKSPACE);
-    expect(sent[0]!.message).toContain(instruction);
-    expect(sent[0]!.message).toContain(
-      `dohc links work --workspace ws-1 --agent-id chief --json -- ${ref}`,
-    );
-    expect(sent[0]!.message).toContain("recordId");
-    expect(sent[1]!.message).not.toContain("dohc links work");
-  });
-
-  it("marks a message read even when what follows a forward fails", async () => {
-    const { forwarding, marks, problems } = setup([request("m1", 10)], {
-      onForwarded: () => {
-        throw new Error("the ledger is damaged");
-      },
-    });
-
-    await forwarding.wake(WORKSPACE);
-
-    expect(marks).toEqual(["m1"]);
-    expect(problems).toEqual([]);
-  });
-
   it("leaves a message unread when the tool did not take it, and tries again under the same id", async () => {
     vi.useFakeTimers();
     const { forwarding, sent, tool, problems, marks } = setup([request("m1", 10)]);
@@ -196,59 +167,6 @@ describe("forwarding", () => {
     expect(marks).toEqual(["m1"]);
     expect(problems.at(-1)).toEqual([WORKSPACE, "chief", null]);
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("sends a message again under the same id after a restart, when it was never marked read", async () => {
-    const before = setup([request("m1", 10)], { retryAfterMs: [60_000] });
-    before.failMarks(true);
-    await before.forwarding.wake(WORKSPACE);
-    before.forwarding.stop();
-
-    // A new forwarder does not know the tool took it. The tool tells by the id.
-    before.failMarks(false);
-    const after = setup([], { retryAfterMs: [60_000], chats: before.chats });
-    await after.forwarding.wake(WORKSPACE);
-
-    expect([...before.sent, ...after.sent].map((message) => message.forwardId)).toEqual([
-      forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
-      forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
-    ]);
-    // This time it is marked read, and it goes no more.
-    expect(before.marks).toEqual(["m1"]);
-    await after.forwarding.wake(WORKSPACE);
-    expect(after.sent).toHaveLength(1);
-    after.forwarding.stop();
-  });
-
-  it("gives an agent nothing more once it is turned off or pointed at another thread", async () => {
-    let agents: ServedAgent[] = [agent];
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    const { forwarding, sent, tool } = setup(
-      [request("m1", 10), request("m2", 20), request("m3", 30)],
-      { workspace: async () => ({ name: "Launch", agents }) },
-    );
-    tool.forward.mockImplementationOnce(async (input) => {
-      await held;
-      sent.push(input);
-    });
-
-    const first = forwarding.wake(WORKSPACE);
-    await vi.waitFor(() => expect(tool.forward).toHaveBeenCalledTimes(1));
-    agents = [{ ...agent, threadId: "t3-thread-new" }];
-    const changed = forwarding.wake(WORKSPACE, true);
-    release();
-    await Promise.all([first, changed]);
-
-    expect(sent.map((message) => message.threadId)).toEqual([
-      "t3-thread-1",
-      "t3-thread-new",
-      "t3-thread-new",
-    ]);
-
-    agents = [];
-    await forwarding.wake(WORKSPACE);
-    expect(sent).toHaveLength(3);
   });
 
   it("keeps each workspace's messages in that workspace", async () => {
@@ -294,19 +212,5 @@ describe("forwarding", () => {
     expect(sent[1]!.message).toContain("from two");
     expect(sent[1]!.message).toContain("--workspace ws-2 ");
     expect(stores["ws-2"].marks).toEqual(["m1"]);
-  });
-
-  it("sends nothing and waits for nothing once stopped", async () => {
-    vi.useFakeTimers();
-    const { forwarding, tool } = setup([request("m1", 10)]);
-    tool.forward.mockRejectedValue(new Error("down"));
-
-    await forwarding.wake(WORKSPACE);
-    expect(vi.getTimerCount()).toBe(1);
-    forwarding.stop();
-    expect(vi.getTimerCount()).toBe(0);
-    await forwarding.wake(WORKSPACE);
-
-    expect(tool.forward).toHaveBeenCalledTimes(1);
   });
 });

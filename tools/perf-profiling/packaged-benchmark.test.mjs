@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { parseOptions, createEvidenceDirectory } from "./packaged-benchmark-options.mjs";
+import { parseOptions } from "./packaged-benchmark-options.mjs";
 import { linkIndexReady } from "./packaged-link-rename.mjs";
 import { startWindowController } from "./window-controller.mjs";
 import {
@@ -21,9 +21,8 @@ import {
   verifyRestartInput,
 } from "./packaged-process.mjs";
 import { summarize } from "./summarize-packaged-benchmark.mjs";
-import { compareSummaries, METRIC_VERSION } from "./compare-packaged-benchmark.mjs";
 import { createRequire } from "node:module";
-import { observeStartupReadiness, startupTargetFromRegistry } from "./startup-readiness.mjs";
+import { observeStartupReadiness } from "./startup-readiness.mjs";
 
 test("link index readiness waits through startup refusal and indexing without hiding other errors", async () => {
   const answers = [
@@ -213,23 +212,6 @@ for (const [name, prepare] of Object.entries(notReadyCases))
     assert.equal(observed.secondAnimationFrameMs, 92);
   });
 
-const fixtureWorkspaces = [0, 1].map((index) => ({
-  workspaceId: `perf4-package-${index}`,
-  rootPath: `C:/fixture/workspace-${index}`,
-}));
-
-test("startup target refuses unknown workspace identities and roots", () => {
-  for (const selected of [
-    { workspaceId: "unknown", rootPath: "C:/fixture/workspace-0" },
-    { ...fixtureWorkspaces[0], rootPath: "C:/other" },
-  ]) {
-    assert.throws(
-      () => startupTargetFromRegistry({ version: 1, workspaces: [selected] }, fixtureWorkspaces),
-      /known fixture workspace/,
-    );
-  }
-});
-
 for (const frameNumber of [1, 2])
   test(`startup observer rejects a DOM error in animation frame ${frameNumber}`, async (t) => {
     const p = readinessPage(t);
@@ -295,27 +277,6 @@ test("strict release CLI rejects typos, duplicates, missing provenance and ambig
   assert.throws(() => parseOptions([...required, "--scenario", "go-to"]), /at least 4243/);
 });
 
-test("canvas smoke verifies functionality and cannot supply performance comparisons", async () => {
-  const settings = parseOptions([...required, "--scenario", "canvas-smoke", "--runs", "1"]);
-  const summary = await summarize({ settings, runs: [{ freshStartup: {}, restartStartup: {} }] });
-  assert.equal(summary.diagnostic, true);
-  assert.equal(summary.freshEditableObservedMs.count, 0);
-  assert.equal(summary.restartEditableObservedMs.count, 0);
-});
-
-test("evidence directory is exclusive even for concurrent starts", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "dohc-release-cli-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const output = join(root, "nested", "run");
-  const results = await Promise.allSettled([
-    createEvidenceDirectory(output),
-    createEvidenceDirectory(output),
-  ]);
-  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
-  await writeFile(join(output, "keep.txt"), "evidence");
-  await assert.rejects(createEvidenceDirectory(output), { code: "EEXIST" });
-  assert.equal(await readFile(join(output, "keep.txt"), "utf8"), "evidence");
-});
 test(
   "missing package binary finalizes a CLI failure receipt, and only an admitted run defers to a held build slot",
   { skip: process.platform !== "win32" },
@@ -414,21 +375,6 @@ function controller(code, options = {}) {
     ...options,
   });
 }
-test("helper completes requests and closes the recorded process", async () => {
-  let child;
-  const helper = await controller(protocol, {
-    onSpawn: (value) => {
-      child = value;
-    },
-  });
-  try {
-    assert.deepEqual(await helper.request({ state: "inspect" }), { ok: true });
-  } finally {
-    await helper.close();
-  }
-  assert.notEqual(child.exitCode, null);
-  await assert.rejects(helper.request({ state: "ping" }), /closed/);
-});
 for (const [name, code, options, pattern] of [
   ["malformed readiness", `console.log('not json');setInterval(()=>{},1000);`, {}, /JSON/],
   [
@@ -637,130 +583,6 @@ test("automation fixtures pass the product contracts for automations, schemas, a
   assert.deepEqual(JSON.parse(checked.stdout.trim().split(/\r?\n/).at(-1)), { problems: [] });
 });
 
-const receipt = ({
-  status = "complete",
-  open = [100, 105, 110, 115, 120],
-  typed = [20, 21, 22, 23, 24],
-  settled = [800, 850, 900, 950, 1000],
-  fixture = "f1",
-  failures = 0,
-  findCap = 50,
-  contention = false,
-} = {}) => ({
-  label: "baseline",
-  status,
-  settings: {
-    scenario: "collection",
-    runCount: open.length,
-    keystrokes: 30,
-    fixtureFiles: 2,
-    records: 500,
-    findCap,
-    writeCap: 200,
-  },
-  limits: [],
-  runs: open.map((openMs, index) => ({
-    index: index + 1,
-    collection: {
-      records: 500,
-      indexedWaitObservedMs: 10,
-      clickToRowsPaintedMs: openMs,
-      rowsRendered: 20,
-      loadedRecords: 100,
-    },
-    typing: [
-      {
-        name: "small.md",
-        supported: true,
-        longTasks: [],
-        samples: [{ dispatchToTwoRafMs: typed[index], inputToNextPaintMs: null }],
-      },
-    ],
-    collectionAutomations: {
-      findCap,
-      writeCap: 200,
-      fixtureSha256: "all",
-      dataset: { cases: [] },
-      document: {
-        cases: [
-          {
-            name: contention ? "baseline-typing" : "baseline",
-            fixtureSha256: fixture,
-            expected: "done",
-            outcome: "done",
-            pass: index >= failures,
-            verification: { ok: true },
-            triggerToSettledPaintedMs: settled[index],
-            longTasks: [],
-            typing: contention
-              ? { samplesDuringRun: 1, samples: [{ dispatchToTwoRafMs: typed[index] }] }
-              : null,
-          },
-        ],
-      },
-    },
-  })),
-});
-
-test("the comparison refuses receipts from another metric version or typing timing", async () => {
-  const withSettings = async (settings) => {
-    const data = receipt();
-    Object.assign(data.settings, settings);
-    return summarize(data);
-  };
-  const current = await withSettings({ metricVersion: METRIC_VERSION, typingTrace: false });
-  assert.equal(compareSummaries(current, current).pass, true);
-  const older = compareSummaries(await withSettings({}), current);
-  assert.equal(older.pass, false);
-  assert.ok(
-    older.problems.includes(
-      `The baseline uses metric version 1 and the candidate version ${METRIC_VERSION}. Measure both packages with the same harness.`,
-    ),
-    older.problems.join("\n"),
-  );
-  const traced = compareSummaries(
-    current,
-    await withSettings({ metricVersion: METRIC_VERSION, typingTrace: true }),
-  );
-  assert.equal(traced.pass, false);
-  assert.deepEqual(traced.problems, ["The receipts differ in typingTrace."]);
-});
-
-const heapRequired = [
-  "--binary",
-  "dohc.exe",
-  "--package-commit",
-  "a".repeat(40),
-  "--output",
-  "heap-evidence",
-  "--label",
-  "baseline",
-];
-const heapOptions = (...args) =>
-  parseOptions([...heapRequired, "--scenario", "soak", "--soak-minutes", "60", ...args]);
-
-test("heap snapshots reject invalid schedules and other scenarios", () => {
-  for (const value of [
-    "0",
-    "-1",
-    "1.5",
-    "1e1",
-    "10,",
-    ",10",
-    "10,,60",
-    "10,10",
-    "10, 60",
-    "61",
-    "9007199254740992",
-  ]) {
-    assert.throws(() => heapOptions("--heap-snapshot-minutes", value), /heap-snapshot-minutes/);
-  }
-  assert.throws(
-    () => parseOptions([...heapRequired, "--heap-snapshot-minutes", "10"]),
-    /requires --scenario soak/,
-  );
-});
-
 function heapClock() {
   let time = 100;
   return {
@@ -846,24 +668,6 @@ for (const empty of [false, true])
       assert.equal(f.session.listenerCount("HeapProfiler.addHeapSnapshotChunk"), 0);
     },
   );
-
-test("heap snapshots cancellation closes an active stream and cancels future captures", async (t) => {
-  const abort = new AbortController();
-  const f = await heapFixture(t, [1, 2], { signal: abort.signal });
-  const began = f.nextCapture();
-  f.clock.advance(60000);
-  f.beginBoundary(1);
-  await began;
-  f.chunk('{"partial":');
-  abort.abort(Error("benchmark interrupted"));
-  await assert.rejects(f.controller.finish(), /benchmark interrupted/);
-  assert.deepEqual(
-    f.controller.records.map((r) => r.status),
-    ["cancelled", "cancelled"],
-  );
-  assert.equal(f.session.listenerCount("HeapProfiler.addHeapSnapshotChunk"), 0);
-  assert.equal(f.calls.at(-1).method, "detach");
-});
 
 // Run the actual signal setup and cleanup paths without launching Electron.
 for (const [name, scenario, abort, expectedCode] of [

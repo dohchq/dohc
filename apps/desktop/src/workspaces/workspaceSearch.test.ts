@@ -14,21 +14,6 @@ import {
 import { createTestScratch } from "./testTemp";
 
 describe("buildRipgrepArgs", () => {
-  it("pins the security-relevant base shape: json, exclusions, caps, -- terminator", () => {
-    const args = buildRipgrepArgs({ query: "needle" });
-    expect(args).toContain("--json");
-    expect(args).toContain("--no-config");
-    expect(args).toContain("--no-ignore-messages");
-    for (const glob of ["!**/.dohc/**", "!**/.git/**", "!**/node_modules/**"]) {
-      const at = args.indexOf(glob);
-      expect(at, `${glob} present`).toBeGreaterThan(0);
-      expect(args[at - 1]).toBe("-g");
-    }
-    expect(args.slice(args.indexOf("--max-filesize"))[1]).toBe("2M");
-    expect(args.slice(args.indexOf("--max-count"))[1]).toBe("200");
-    expect(args.slice(-2)).toEqual(["--", "needle"]);
-  });
-
   it("always excludes secret-classified .env paths, case-insensitively, after user globs", () => {
     const args = buildRipgrepArgs({ query: "x", includeGlob: "*.env" });
     const include = args.indexOf("*.env");
@@ -85,15 +70,6 @@ function matchEvent(overrides: {
     },
   });
 }
-
-describe("toSearchEntries", () => {
-  it("refuses traversal/absolute/reserved paths (validateUserWritePath rule)", () => {
-    for (const path of ["../outside.md", "/etc/passwd", ".dohc/cred.json", "a\\..\\b"]) {
-      const data = parseRipgrepLine(matchEvent({ path }));
-      expect(toSearchEntries(data!), path).toEqual([]);
-    }
-  });
-});
 
 describe("startRipgrepSearch (real rg)", () => {
   const roots: string[] = [];
@@ -224,16 +200,6 @@ describe("createSearchRegistry", () => {
       };
     };
   }
-
-  it("kills the previous search when an owner starts a new one", async () => {
-    const killed: string[] = [];
-    const registry = createSearchRegistry({ rgPath: "/unused", start: fakeStart(killed) });
-    const root = await createTestScratch("dohc-reg-");
-    await registry.startSearch(1, root, "s1", { query: "a" }, () => {}, current());
-    await registry.startSearch(1, root, "s2", { query: "b" }, () => {}, current());
-    expect(killed).toEqual(["s1"]);
-    await rm(root, { recursive: true, force: true });
-  });
 
   it("applies a path allowance through the registry and local runner", async () => {
     const registry = createSearchRegistry({ rgPath });

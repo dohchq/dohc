@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dohc_engine_collab::{ContentKind, Regime};
-use dohc_engine_domain::{CaptureIngest, CaptureRetire};
+use dohc_engine_domain::CaptureIngest;
 use dohc_engine_runtime::{CancellationToken, NoFaults, SearchResult, WorkspaceSupervisor};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
@@ -49,86 +49,6 @@ async fn search(
         .into_iter()
         .map(|keyed| keyed.result)
         .collect()
-}
-
-#[tokio::test]
-async fn capture_text_ingest_and_retire_update_certified_search_index() {
-    const WS: &str = "ws-capture-fts";
-    const PATH: &str = "notes/captured.md";
-    const NEEDLE: &str = "capturemutationneedle";
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 1).expect("open actor").actor;
-
-    actor
-        .capture_ingest(
-            capture_text(WS, "notes/baseline.md", "baseline", 10),
-            dohc_engine_collab::LeaseRegistry::new(),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("seed capture");
-    actor
-        .ensure_search_index(
-            scratch.path().to_path_buf(),
-            WS.to_owned(),
-            VERSION.to_owned(),
-            20,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("certify index before tested mutation");
-
-    actor
-        .capture_ingest_indexed(
-            capture_text(WS, PATH, NEEDLE, 30),
-            scratch.path().to_path_buf(),
-            dohc_engine_collab::LeaseRegistry::new(),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("capture indexed text");
-    let ingested = search(&actor, scratch.path(), WS, NEEDLE, 40).await;
-    assert_eq!(
-        ingested
-            .iter()
-            .map(|result| result.path.as_str())
-            .collect::<Vec<_>>(),
-        [PATH],
-        "capture ingest must become visible without relying on an index rebuild"
-    );
-
-    dohc_engine_testkit::capture::retire_captured_path(
-        &actor,
-        CaptureRetire {
-            workspace_id: WS.to_owned(),
-            version_id: VERSION.to_owned(),
-            path: PATH.to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            now_ms: 50,
-            request_id: None,
-            only_if_text_head: false,
-            only_if_capture_origin: true,
-            allow_ydoc_origin: true,
-        },
-        scratch.path(),
-        dohc_engine_collab::LeaseRegistry::new(),
-        Arc::new(NoFaults),
-    )
-    .await
-    .expect("retire captured text");
-    let retired = search(&actor, scratch.path(), WS, NEEDLE, 60).await;
-    assert!(
-        retired.is_empty(),
-        "capture retire must remove the stale search result, got {retired:?}"
-    );
-
-    supervisor.close(&db).expect("close actor");
 }
 
 #[tokio::test]

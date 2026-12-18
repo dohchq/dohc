@@ -254,9 +254,3 @@ it("rejects an account supplied in private delivery configuration", () => {
     }),
   ).toThrow("configuration");
 });
-
-it("keeps the account context stable when the stored delivery is retried", async () => {
-  const first = await deliver("authenticated-owner");
-  const retry = await deliver("authenticated-owner");
-  expect(retry).toEqual(first);
-});

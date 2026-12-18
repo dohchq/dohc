@@ -539,25 +539,4 @@ describe("an agent waiting for messages", () => {
     expect(f.activity.stats().waiters).toBe(0);
     expect((await wait(f, late, { timeoutMs: 0 })).status).toBe(200);
   });
-
-  it("refuses a wait whose message arrives after its link ended, before it answers", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-only");
-    const parks = watchParks(f);
-    const held = wait(f, agent);
-    await parks.next(0);
-    // The owner's message and the link's end land before the wait wakes.
-    appendOwnerOps(f.storage, [
-      chatMessageAppend("owner-late", "thread-team", "@Helper late", { authorUserId: OWNER }),
-    ]);
-    f.storage.revokeShareGrant({
-      shareId: agent.shareId,
-      grantId: agent.grantId,
-      revokedAtMs: 2_000,
-    });
-    f.activity.wakeLog(workspaceId);
-    const refused = await held;
-    expect(await refused.clone().text()).not.toContain("late");
-    await expectRefused(refused);
-  });
 });

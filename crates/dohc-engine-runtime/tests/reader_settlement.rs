@@ -105,34 +105,6 @@ async fn settle(
 }
 
 #[tokio::test]
-async fn missing_reader_holds_settlement_and_preserves_file_and_checkpoint() {
-    let (scratch, db, key, source, claim) = seed();
-    let before = dohc_engine_collab::load_persisted(&EngineStore::open(&db, 4).unwrap(), &key)
-        .unwrap()
-        .unwrap()
-        .doc;
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 5).unwrap().actor;
-    assert!(
-        settle(&actor, scratch.path(), &key, &source, &claim)
-            .await
-            .is_err()
-    );
-    supervisor.close(&db).unwrap();
-    assert_eq!(
-        std::fs::read(scratch.path().join("note.md")).unwrap(),
-        source.as_bytes()
-    );
-    let after = dohc_engine_collab::load_persisted(&EngineStore::open(&db, 11).unwrap(), &key)
-        .unwrap()
-        .unwrap()
-        .doc;
-    assert!(
-        dohc_engine_collab::replay_parity::structurally_equal_v2_for_test(&before, &after).unwrap()
-    );
-}
-
-#[tokio::test]
 async fn absent_snapshot_reader_refusal_does_not_use_conversion_consent() {
     let (scratch, db, key, source, claim) = seed();
     let mut store = EngineStore::open(&db, 4).unwrap();

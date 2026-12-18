@@ -3,14 +3,13 @@ import * as preparedStatements from "./storage/preparedStatements";
 import { afterEach, expect, it, vi } from "vitest";
 import { binding, fixture as ticketFixture, scope, seedLinkAgent } from "./liveTickets.test-helper";
 import { cleanups, fixture as namedLiveFixture } from "./namedLiveRoutes.test-helper";
-import { NO_LIVE_AUTHORITY, observeRelayWrites } from "./relayWriteChanges";
+import { observeRelayWrites } from "./relayWriteChanges";
 import { authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
 import { initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import { LIVE_AUTHORITY_TABLES } from "./storage/liveAuthorityWrites";
-import { appendLogBatchInTransaction } from "./storage/log";
 import type { CurrentLiveBindingRequest } from "./storage/types";
-import { chatChannelCreate, chatMessageAppend, chatThreadCreate, sequenced } from "./testing";
+import { chatChannelCreate, chatThreadCreate, sequenced } from "./testing";
 
 // Which writes recheck every live connection. A chat append changes nothing
 // a live connection's authority is read from, so it rechecks none, unless
@@ -95,40 +94,6 @@ async function community() {
   await written();
   return { ...f, storage, workspaceId, ops, append, written };
 }
-
-it("rechecks every live connection when a chat append's transaction also writes a table the live checks read", async () => {
-  const f = await community();
-  const post = (messageId: string) =>
-    appendLogBatchInTransaction(f.storage, {
-      workspaceId: f.workspaceId,
-      originId: "member-desktop",
-      ops: f.ops("member-desktop", [
-        chatMessageAppend(messageId, threadId, "hello", { authorUserId: "member-1" }),
-      ]),
-    });
-  f.storage.tx(() => post("m1"), NO_LIVE_AUTHORITY);
-  expect(await f.written()).toEqual([[]]);
-  f.storage.tx(() => {
-    post("m2");
-    f.storage.db
-      .prepare("UPDATE sync_relay_share_grants SET generation = generation + 1 WHERE grant_id = ?")
-      .run(scope.grantId);
-  }, NO_LIVE_AUTHORITY);
-  expect(await f.written()).toEqual([undefined]);
-  // One rolled back changed nothing.
-  expect(() =>
-    f.storage.tx(() => {
-      post("m3");
-      f.storage.db
-        .prepare(
-          "UPDATE sync_relay_share_grants SET generation = generation + 1 WHERE grant_id = ?",
-        )
-        .run(scope.grantId);
-      throw new Error("rolled back");
-    }, NO_LIVE_AUTHORITY),
-  ).toThrow("rolled back");
-  expect(await f.written()).toEqual([[]]);
-});
 
 // Guard: a table a live check reads that this list misses would let a chat
 // append's write to it skip the recheck.

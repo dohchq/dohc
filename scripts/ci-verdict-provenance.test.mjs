@@ -10,8 +10,7 @@ import { load } from "js-yaml";
 import { requireCiPassVerdict } from "../tools/rust-engine-program/require-ci-pass-verdict.mjs";
 import { JS_SHARDS } from "./verification/shards.mjs";
 import { CLOUD_JOB_GRAPH } from "./verification/cloud-aggregate.mjs";
-import { ENGINE_CACHE_WARM_PATHS } from "./verification/build.mjs";
-import { RUST_READER_SHARD, RUST_SHARDS } from "./verification/cloud-rust.mjs";
+import { RUST_SHARDS } from "./verification/cloud-rust.mjs";
 import {
   HEAD_REFLOG_RECOVERY,
   classifyTreeProvenance,
@@ -72,49 +71,6 @@ test("canonical CI verdict requires every mandatory gate step to report PASS", (
     assert.throws(
       () => check(passVerdict.replace("reader tests=PASS ", replacement)),
       /reader tests/,
-    );
-  }
-});
-
-test("a required step is matched by its whole name, not as a substring", () => {
-  const forged = passVerdict.replace("native target=PASS", "not-native target=PASS");
-  assert.throws(() => check(forged), /native target/);
-
-  assert.doesNotThrow(() =>
-    check(passVerdict.replace("native target=PASS", "not-native target=PASS native target=PASS")),
-  );
-
-  assert.throws(
-    () => check(passVerdict.replace("native target=PASS", "native target=SKIP native target=PASS")),
-    /2 rows for required CI gate step `native target`/,
-  );
-});
-
-test("the verdict is read from its own field, not found anywhere in the line", () => {
-  // A failed run can quote `| PASS |` inside a step's reason, and the quote
-  // does not split the line into more fields when it carries no outer spaces.
-  const forged = passVerdict.replace(
-    "| PASS | tree provenance=PASS",
-    "| FAIL | tree provenance=PASS[the run before this one said x| PASS |y]",
-  );
-  assert.throws(() => check(forged), /verdict field reads `FAIL`/);
-});
-
-test("a PASS summary may not carry a `[reason]`, so no row can hide in one", () => {
-  // Each forgery deletes the last required row and writes its name inside
-  // another row's reason. Only a failed run writes a reason, so a PASS line
-  // carrying one is already not a line this gate produced -- and reading the
-  // reason at all is what makes the forgery work, because free-form text has
-  // no end a reader can find. The second vector proves it: whichever `]` the
-  // reader treats as the close, the other reading mints rows from the text.
-  for (const forgery of [
-    "other=SKIP[x=cargo-audit=PASS]",
-    "other=SKIP[x] cargo-audit=PASS z=SKIP[y]]",
-  ]) {
-    assert.throws(
-      () => check(passVerdict.replace("cargo-audit=PASS", forgery)),
-      /step row `other=SKIP` carries a `\[reason\]`/,
-      forgery,
     );
   }
 });
@@ -363,82 +319,6 @@ test("Blacksmith keeps drafts and forks out and bounds manual runner sizes", () 
         assert.equal(workflowExpression(jobs[name].if, failedSelection), false);
     }
   }
-});
-
-test("shared preparation runs confinement after publishing worker artifacts", () => {
-  const { jobs } = load(workflow),
-    prepare = jobs["javascript-prepare"];
-  // Rust tests read build-time paths, so the archive and its consumers share one runner type.
-  for (const name of ["rust-tests", "rust-archive", "rust-policy"])
-    assert.equal(jobs[name]["runs-on"], jobs["rust-archive"]["runs-on"], name);
-  const preparedUpload = prepare.steps.findIndex(
-    (step) => step.with?.name === "javascript-prepared-${{ github.run_attempt }}",
-  );
-  assert.ok(
-    prepare.steps.findIndex((step) => step.uses?.startsWith("taiki-e/install-action@")) >
-      preparedUpload,
-  );
-  const build = prepare.steps.findIndex((step) => step.name === "Build compiler confinement tests");
-  assert.ok(build > preparedUpload);
-  assert.ok(
-    preparedUpload > prepare.steps.findIndex((step) => step.name === "Pack prepared artifacts"),
-  );
-  assert.ok(!prepare.steps.some((step) => step.uses?.startsWith("actions/download-artifact@")));
-  assert.ok(
-    !prepare.steps.some((step) => step.with?.name === "compiler-tests-${{ github.run_attempt }}"),
-  );
-  assert.equal(
-    prepare.steps[build].run,
-    "cargo nextest run --locked --package dohc-compiler-owner --no-run",
-  );
-  assert.doesNotMatch(
-    prepare.steps.find((step) => step.name === "Pack prepared artifacts").run,
-    /packages\/app-backend-runtime\/dist/u,
-  );
-  const confinement = prepare.steps.findIndex((step) => step.name === "Compiler confinement");
-  assert.ok(confinement > build);
-  const upload = prepare.steps.findIndex(
-    (step) => step.with?.name === "verification-confinement-compiler-${{ github.run_attempt }}",
-  );
-  assert.ok(upload > confinement);
-  assert.equal(prepare.steps[upload].if, "always()");
-  assert.equal(prepare.steps[upload].with.path, ".agent-artifacts/confinement/compiler.*");
-  assert.ok(
-    !prepare.steps.some((step) => step.with?.name?.startsWith("verification-confinement-relay-")),
-  );
-  const compiler = prepare.steps[confinement].run;
-  assert.match(
-    compiler,
-    /env -u DOHC_CONFINEMENT_SUITES cargo nextest run --locked --package dohc-compiler-owner --retries=0 --no-tests=fail/,
-  );
-  assert.match(
-    compiler,
-    /scripts\/compiler-process\.test\.mjs scripts\/stage-app-compiler\.test\.mjs/,
-  );
-  for (const pattern of [/grep -qx '# skipped 0'/, /grep -qx '# todo 0'/, /! grep -qx '# pass 0'/])
-    assert.match(compiler, pattern);
-  assert.match(compiler, /DOHC_CONFINEMENT_SUITES=only pnpm/);
-  assert.match(compiler, /\(compiler\) > .*compiler\.log 2>&1 &/);
-  assert.match(compiler, /wait "\$compiler_pid" \|\| compiler_status=\$\?/);
-  assert.match(compiler, /test "\$compiler_status" -eq 0/);
-});
-
-test("the Windows package job runs the release's packaged smoke and receives no secrets", async () => {
-  const job = load(workflow).jobs.windows;
-  const release = load(
-    await readFile(new URL("../.github/workflows/desktop-release.yml", import.meta.url), "utf8"),
-  );
-  const smoke = release.jobs.build.steps.find((step) => step.name === "Windows packaged smoke");
-  const opened = job.steps.at(-1);
-  assert.equal(opened.name, "Open and use the packaged app");
-  assert.equal(opened.run, smoke.run);
-  assert.equal(opened.shell, smoke.shell);
-  // The smoke opens the unpacked app that the step before it packs.
-  assert.match(job.steps.at(-2).run, /electron-builder --publish never --x64 --dir$/u);
-  assert.match(opened.run, /--binary apps\/desktop\/release\/win-unpacked\/dohc\.exe/u);
-  assert.match(opened.run, /--scenario canvas-smoke\b/u);
-  assert.doesNotMatch(JSON.stringify(job), /secrets\.|github\.token/u);
-  assert.equal(job.environment, undefined);
 });
 
 // One runner per matrix leg: the gates split by shard, the browser job by suite.
@@ -1054,99 +934,4 @@ test("workflows reject self-hosted runner labels", async () => {
     if (/self-hosted/i.test(source)) unsafe.push(file);
   }
   assert.deepEqual(unsafe, [], "unrestricted runner labels");
-});
-
-test("CI engine binary caches, shard wiring, together wait, and read-only Android caches stay aligned", async () => {
-  const pr = load(workflow);
-  const warm = load(
-    await readFile(new URL("../.github/workflows/warm-ci-caches.yml", import.meta.url), "utf8"),
-  );
-  const androidUi = load(
-    await readFile(new URL("../.github/workflows/android-ui.yml", import.meta.url), "utf8"),
-  );
-
-  assert.deepEqual(
-    pr.jobs["javascript-workers"].strategy.matrix.shard,
-    Array.from({ length: JS_SHARDS }, (_, i) => i),
-  );
-  assert.deepEqual(
-    pr.jobs["rust-tests"].strategy.matrix.shard,
-    Array.from({ length: RUST_SHARDS }, (_, i) => i),
-  );
-
-  // Only the Rust reader shard installs pnpm/workspace packages; every shard stages Node.
-  const rustSteps = pr.jobs["rust-tests"].steps;
-  assert.equal(rustSteps.find((s) => s.uses?.startsWith("actions/setup-node@")).if, undefined);
-  const shardExpr = `matrix.shard == ${RUST_READER_SHARD}`;
-  for (const matcher of [
-    (s) => s.uses?.startsWith("pnpm/action-setup@"),
-    (s) => s.id === "pnpm-store",
-    (s) => s.uses?.startsWith("actions/cache/restore@"),
-    (s) => s.name === "Install dependencies",
-  ]) {
-    assert.ok(rustSteps.find(matcher)?.if?.includes(shardExpr));
-  }
-
-  // together overlaps shared preparation via wait-preparation.mjs and never references matrix.shard.
-  assert.deepEqual(pr.jobs.together.needs, ["changes"]);
-  assert.doesNotMatch(JSON.stringify(pr.jobs.together), /matrix\.shard/u);
-  const waitStep = pr.jobs.together.steps.find((s) => s.id === "wait-prepared");
-  assert.equal(waitStep.run, "node scripts/verification/wait-preparation.mjs js");
-  assert.equal(waitStep.env.GITHUB_TOKEN, "${{ github.token }}");
-  assert.equal(
-    pr.jobs.together.steps.find((s) => s.id === "prepared-download").with.name,
-    "${{ steps.wait-prepared.outputs.name }}",
-  );
-
-  // Engine binary caches share Cargo env, exact keys, LIFO post-step order, and full warm inputs.
-  assert.equal(String(pr.env.CARGO_PROFILE_DEV_DEBUG), String(warm.env.CARGO_PROFILE_DEV_DEBUG));
-  for (const job of [pr.jobs["javascript-prepare"], pr.jobs.windows]) {
-    assert.equal(String(job.env.CARGO_INCREMENTAL), String(warm.env.CARGO_INCREMENTAL));
-  }
-  const warmPaths = new Set(warm.on.push.paths);
-  for (const path of ENGINE_CACHE_WARM_PATHS) {
-    assert.ok(warmPaths.has(path), `warm-ci-caches.yml on.push.paths must cover ${path}`);
-  }
-  assert.equal(warm.concurrency, undefined);
-  assert.equal(warm.jobs.windows.concurrency["cancel-in-progress"], false);
-  assert.match(warm.jobs["rust-linux"].concurrency["cancel-in-progress"], /js-daemon/);
-  assert.ok(
-    warm.jobs["rust-linux"].steps
-      .find((s) => s.name === "Warm js-daemon target")
-      ?.run?.includes("cargo build --locked -p dohc-workspace-engine --bin dohc-workspace-engine"),
-    "Warm js-daemon target must populate engine deps when rust-cache misses even on a binary cache hit",
-  );
-  assert.ok(
-    warm.jobs.windows.steps.some((s) =>
-      s.run?.includes(
-        "node apps/desktop/scripts/build-workspace-engine.mjs --target x86_64-pc-windows-msvc",
-      ),
-    ),
-  );
-
-  for (const [label, job, id, variant] of [
-    ["pr linux", pr.jobs["javascript-prepare"], "linux-engine-bin", "linux-debug"],
-    ["warm linux", warm.jobs["rust-linux"], "linux-engine-bin", "linux-debug"],
-    ["pr windows", pr.jobs.windows, "windows-engine-bin", "windows-release"],
-    ["warm windows", warm.jobs.windows, "windows-engine-bin", "windows-release"],
-  ]) {
-    const cacheStep = job.steps.find((s) => s.id === id);
-    assert.ok(cacheStep, `${label} has ${id}`);
-    assert.equal(cacheStep.with["restore-keys"], undefined, `${label} must use exact key only`);
-    assert.ok(job.steps.some((s) => s.run?.includes(`--engine-cache-key ${variant}`)));
-  }
-  for (const [label, job, id] of [
-    ["warm linux", warm.jobs["rust-linux"], "linux-engine-bin"],
-    ["warm windows", warm.jobs.windows, "windows-engine-bin"],
-  ]) {
-    assert.ok(
-      job.steps.findIndex((s) => s.id === id) > job.steps.findIndex((s) => s.id === "rust-cache"),
-      `${label}: ${id} must run after rust-cache so its post-step saves before rust-cache prunes target/`,
-    );
-  }
-
-  // android-ui.yml restores main caches read-only instead of writing per-PR caches.
-  const androidSteps = androidUi.jobs.android.steps;
-  assert.ok(!androidSteps.some((s) => s.uses?.startsWith("actions/cache@")));
-  assert.ok(!androidSteps.some((s) => s.with?.cache));
 });

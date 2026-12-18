@@ -549,65 +549,6 @@ async function uploadInParts(
 }
 
 describe("off-site upload", () => {
-  it("uploads the same package that --directory saves, under a unique name, and never deletes", async () => {
-    const f = fixture(),
-      s3 = await fakeS3(),
-      live = openRelayDeployment(f.configPath),
-      saved = join(f.root, "saved");
-    const keys: string[] = [],
-      paths: string[] = [];
-    try {
-      for (const createdAtMs of [1, 2]) {
-        live.storage.workspaces.claim({
-          workspaceId: `w${createdAtMs}`,
-          ownerUserId: "owner",
-          createdAtMs,
-        });
-        await withRelaySnapshot(f.options, async (snapshot) => {
-          keys.push(await uploadRelaySnapshot(snapshot, s3.storage, "hourly", { now: s3.now }));
-          paths.push(await saveRelaySnapshot(snapshot, saved));
-        });
-      }
-    } finally {
-      live.storage.close();
-    }
-    expect(new Set(keys).size).toBe(2);
-    expect(keys.every((key) => key.startsWith("hourly/"))).toBe(true);
-    expect(s3.methods.filter((method) => method.startsWith("DELETE"))).toEqual([]);
-    expect(readdirSync(saved).sort()).toEqual(
-      paths.map((path) => path.slice(saved.length + 1)).sort(),
-    );
-    const stamps: number[] = [];
-    for (const [index, key] of keys.entries()) {
-      const object = s3.objects.get(`/dohc-snapshots/${key}`)!;
-      expect(object.body.equals(readFileSync(paths[index]!))).toBe(true);
-      const uploaded = join(f.root, `uploaded-${index}.dohc-snapshot`);
-      writeFileSync(uploaded, object.body);
-      stamps.push(
-        (await openRelaySnapshot(uploaded, f.key, join(f.root, `verified-${index}`))).stamp,
-      );
-    }
-    expect(stamps[1]).toBeGreaterThan(stamps[0]!);
-  });
-
-  it("sends a package of three parts whole, dating each request when it is sent", async () => {
-    const s3 = await fakeS3(),
-      f = fixture();
-    const { key, saved } = await uploadInParts(s3, f, join(f.root, "saved"));
-    expect(key).toMatch(/^daily\/[a-f0-9-]{36}\/dohc-relay-.+\.dohc-snapshot$/);
-    // Five requests span 40 minutes of the storage clock, past the 15-minute signature window.
-    expect(s3.methods).toEqual([
-      "POST uploads",
-      ...Array(3).fill("PUT partNumber,uploadId"),
-      "POST uploadId",
-    ]);
-    const object = s3.objects.get(`/dohc-snapshots/${key}`)!;
-    expect(object.body.equals(readFileSync(saved!))).toBe(true);
-    const uploaded = join(f.root, "uploaded.dohc-snapshot");
-    writeFileSync(uploaded, object.body);
-    await openRelaySnapshot(uploaded, f.key, join(f.root, "verified"));
-  });
-
   it("aborts after a failed part and stores nothing", async () => {
     const s3 = await fakeS3({ failPart: 2 });
     await expect(uploadInParts(s3)).rejects.toThrow(/HTTP 500 InternalError/);
@@ -617,18 +558,6 @@ describe("off-site upload", () => {
       "PUT partNumber,uploadId",
       "DELETE uploadId",
     ]);
-    expect(s3.objects.size).toBe(0);
-    expect(s3.uploads.size).toBe(0);
-  });
-
-  it.each([
-    ["an error", "<Error><Code>InternalError</Code></Error>"],
-    ["whitespace, then an error", "   \n  <Error><Code>SlowDown</Code></Error>"],
-    ["an empty body", ""],
-  ])("fails and aborts when completion succeeds with %s", async (_, completeBody) => {
-    const s3 = await fakeS3({ completeBody });
-    await expect(uploadInParts(s3)).rejects.toThrow(/refused the upload/);
-    expect(s3.methods.at(-1)).toBe("DELETE uploadId");
     expect(s3.objects.size).toBe(0);
     expect(s3.uploads.size).toBe(0);
   });

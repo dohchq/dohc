@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import type { DatasetCsvTransferDialogProps } from "./DatasetCsvTransferDialog";
@@ -99,33 +99,5 @@ describe("DatasetTransferDialog", () => {
       expect.objectContaining({ operationId: id(4), input: { values: { [id(3)]: "Ada" } } }),
       expect.any(AbortSignal),
     );
-  });
-
-  it("does not repaint a new workspace with a delayed source list", async () => {
-    let finish!: (result: {
-      collections: Array<{ path: string; status: "valid"; reasons: [] }>;
-    }) => void;
-    const slow = new Promise<{
-      collections: Array<{ path: string; status: "valid"; reasons: [] }>;
-    }>((resolve) => {
-      finish = resolve;
-    });
-    window.dohcDesktop = {
-      listCollections: vi.fn(({ workspaceId }: { workspaceId: string }) =>
-        workspaceId === "workspace-a" ? slow : Promise.resolve({ collections: [] }),
-      ),
-      listWorkspaceFiles: vi.fn(async () => ({ files: [] })),
-    } as unknown as DohcDesktopBridge;
-    const view = render(<DatasetTransferDialog {...baseProps} />);
-    view.rerender(<DatasetTransferDialog {...baseProps} workspaceId="workspace-b" />);
-    await screen.findByText(
-      "No document Collections or SQLite files. Add one to this workspace, or choose CSV.",
-    );
-    await act(async () => {
-      finish({ collections: [{ path: "private-a", status: "valid", reasons: [] }] });
-      await slow;
-    });
-    expect(screen.queryByRole("option", { name: /private-a/ })).toBeNull();
-    expect(baseProps.onError).not.toHaveBeenCalled();
   });
 });

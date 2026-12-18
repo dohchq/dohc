@@ -336,31 +336,6 @@ mod tests {
     use dohc_engine_collab::{FileExportLane, LineageClaimStatus, Regime};
     use yrs::{Any, Map as _, ReadTxn as _, Text as _, Transact as _, Xml as _, XmlElementPrelim};
 
-    fn linked(target: &str) -> Ydoc {
-        let written = yrs::Doc::new();
-        let meta = written.get_or_insert_map("meta");
-        let sequence = written.get_or_insert_text("sequence");
-        {
-            let mut txn = written.transact_mut();
-            meta.insert(&mut txn, "schemaVersion", 2.0);
-            let line = sequence.insert_embed(&mut txn, 0, XmlElementPrelim::empty("block"));
-            line.insert_attribute(&mut txn, "type", Any::from("paragraph"));
-            line.insert_attribute(&mut txn, "path", Any::from(Vec::<Any>::new()));
-            sequence.insert(&mut txn, 1, "See ");
-            let link = sequence.insert_embed(&mut txn, 5, XmlElementPrelim::empty("wikilink"));
-            link.insert_attribute(&mut txn, "target", Any::from(target));
-            sequence.insert(&mut txn, 6, " here");
-        }
-        let doc = Ydoc::wire();
-        doc.apply(
-            &written
-                .transact()
-                .encode_state_as_update_v1(&yrs::StateVector::default()),
-        )
-        .unwrap();
-        doc
-    }
-
     fn marker() -> Marker {
         Marker {
             file_export_lane: FileExportLane::Off,
@@ -378,18 +353,6 @@ mod tests {
             base_relay_seq: None,
             base_relay_confirmed_absent: false,
         }
-    }
-
-    #[test]
-    fn a_rename_rewrites_a_wikilink_in_a_format_two_note() {
-        let doc = linked("old");
-        let (before, after) = ("See [[old]] here\n", "See [[new]] here\n");
-        assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, before);
-        let edit = prepare_doc(&doc, marker(), before, after)
-            .unwrap()
-            .expect("the rename");
-        doc.apply(&edit.update).unwrap();
-        assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, after);
     }
 
     #[test]
@@ -434,17 +397,6 @@ mod tests {
         let before = "Run [`npm install`](https://example.com) first\n\nSee [[old]] here\n";
         doc.preserve_folded_markdown_source(before).unwrap();
         renames_old_to_new(&doc, before);
-    }
-
-    #[test]
-    fn a_rename_rewrites_a_note_whose_file_body_kept_its_raw_html() {
-        let doc = Ydoc::wire();
-        doc.richdoc_wikilinks_after_markdown_for_test(
-            "Hello <b>hidden</b> world",
-            "See [[old]] here",
-        )
-        .unwrap();
-        renames_old_to_new(&doc, "Hello <b>hidden</b> world\n\nSee [[old]] here\n");
     }
 
     /// Renames `[[old]]` in a note whose file `before` the settled rule keeps

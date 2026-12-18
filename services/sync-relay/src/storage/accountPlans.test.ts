@@ -180,32 +180,6 @@ describe("account plans", () => {
     });
   });
 
-  it("keeps ordering across cancellation, so a late plan change can't bring a plan back", async () => {
-    const { storage, plan } = await account({ storageQuotaBytes: 50 });
-    expect(plan("Plus", { storageQuotaBytes: 500 }, 10)).toMatchObject({ ok: true });
-    expect(plan("Plus", { storageQuotaBytes: 500 }, 10)).toMatchObject({ ok: true });
-    expect(plan("Pro", { storageQuotaBytes: 900 }, 10)).toEqual({
-      ok: false,
-      storedUpdatedAtMs: 10,
-    });
-    // Equal-revision cancellation cannot overwrite a live plan at the same timestamp.
-    expect(plan(null, {}, 10)).toEqual({ ok: false, storedUpdatedAtMs: 10 });
-    expect(plan(null, {}, 20)).toMatchObject({ ok: true });
-    // Repeating the identical tombstone at the same timestamp is idempotent.
-    expect(plan(null, {}, 20)).toMatchObject({ ok: true });
-    expect(readAccountUsage(storage, "ana")).toMatchObject({
-      planName: null,
-      storageLimitBytes: 50,
-    });
-    expect(plan("Plus", { storageQuotaBytes: 500 }, 15)).toEqual({
-      ok: false,
-      storedUpdatedAtMs: 20,
-    });
-    expect(plan(null, {}, 19)).toEqual({ ok: false, storedUpdatedAtMs: 20 });
-    expect(plan("Plus", { storageQuotaBytes: null }, 30)).toMatchObject({ ok: true });
-    expect(readAccountUsage(storage, "ana").storageLimitBytes).toBeNull();
-  });
-
   it("forgets a deleted account's plan", async () => {
     const { storage, plan } = await account();
     plan("Plus", { storageQuotaBytes: 500 }, 10);

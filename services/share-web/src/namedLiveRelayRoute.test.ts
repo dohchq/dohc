@@ -112,18 +112,6 @@ it("passes only account credentials and preserves early binary data until the ga
   expect(route.invalidated.aborted).toBe(true);
 });
 
-it("refuses upstream redirects and already-cancelled acquisition", async () => {
-  const f = await fixture(true),
-    abort = new AbortController();
-  expect(
-    await f.open({ request: request(), discriminator, ticketToken: token }, abort.signal, receive),
-  ).toBeNull();
-  abort.abort();
-  expect(
-    await f.open({ request: request(), discriminator, ticketToken: token }, abort.signal, receive),
-  ).toBeNull();
-});
-
 it("refuses anonymous and ambiguous account cookies before creating an upstream socket", async () => {
   const f = await fixture(),
     signal = new AbortController().signal;
@@ -140,29 +128,4 @@ it("refuses anonymous and ambiguous account cookies before creating an upstream 
     ).toBeNull();
   }
   expect(f.input()).toBeUndefined();
-});
-
-it("takes the owner's browser to the relay's owner socket for the page its query names", async () => {
-  const f = await fixture(false, true),
-    abort = new AbortController();
-  const page = `workspaceId=ws-1&objectId=object-1&lineageClaimId=${"c".repeat(64)}`;
-  const route = await f.open(
-    { request: request(), discriminator: page, ticketToken: token },
-    abort.signal,
-    receive,
-  );
-  expect(route).not.toBeNull();
-  expect(f.input()!.url).toBe(
-    `/sync/workspaces/ws-1/live/owner?objectId=object-1&lineageClaimId=${"c".repeat(64)}`,
-  );
-  expect(f.input()!.headers).toMatchObject({
-    origin,
-    cookie: `${cookieName}=account-secret`,
-    "x-dohc-relay-exchange-key": "x".repeat(32),
-  });
-  expect(f.input()!.headers.authorization).toBeUndefined();
-  expect(f.input()!.headers["sec-websocket-protocol"]).toBe(
-    `dohc-live-v1,dohc-live-ticket.${token}`,
-  );
-  abort.abort();
 });

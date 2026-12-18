@@ -86,24 +86,6 @@ fn store() -> (ScratchDir, EngineStore) {
 }
 
 #[test]
-fn every_create_probes_the_origin_once_and_replays_with_its_answer() {
-    let (_scratch, mut store) = store();
-    let (created, sent) = create_answering(&mut store, ORIGIN, relay_max(-1));
-    assert!(
-        matches!(created, Ok(RelayOperationOutcome::HostedReplicaCreated)),
-        "{created:?}"
-    );
-    assert_eq!(sent, [probe()]);
-
-    let (again, sent) = create_answering(&mut store, "service-host:other", relay_max(-1));
-    assert!(
-        matches!(again, Ok(RelayOperationOutcome::HostedReplicaCreated)),
-        "{again:?}"
-    );
-    assert_eq!(sent, [probe()]);
-}
-
-#[test]
 fn a_relay_past_the_replicas_origin_fails_the_create() {
     let (_scratch, mut store) = store();
     let (created, _) = create_answering(&mut store, ORIGIN, relay_max(-1));

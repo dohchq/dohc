@@ -456,52 +456,6 @@ export function applyShareViewFileImport(
   }) as Promise<{ imported: string[]; skipped: number }>;
 }
 
-/**
- * The same store, with one method made to fail at the Nth call.
- *
- * A mid-apply failure is the case a folder operation cannot test any other
- * way: the engine has to accept some of the files and then refuse one, which
- * no arrangement of inputs produces on demand.
- */
-export function storeFailingAt(
-  store: CaptureVersionedTextStore,
-  method: "renameTextFile" | "deleteTextFile",
-  ...calls: number[]
-): CaptureVersionedTextStore {
-  let seen = 0;
-  return new Proxy(store, {
-    get(target, property, receiver) {
-      const value = Reflect.get(target, property, receiver) as unknown;
-      if (property !== method || typeof value !== "function") return value;
-      return (...args: unknown[]) => {
-        seen += 1;
-        if (calls.includes(seen)) {
-          return Promise.reject(new Error(`engine refused ${method} call ${seen}`));
-        }
-        return (value as (...inner: unknown[]) => unknown).apply(target, args);
-      };
-    },
-  }) as CaptureVersionedTextStore;
-}
-
-// The move RPC answers when the filesystem changed; the store row settles
-// through the capture pipeline afterwards, so an instant read can see both
-// case-variants of one entry. Poll for the settled listing — a refused
-// rename never reaches it and fails showing the store's actual state.
-export function waitForStorePaths(
-  harnessed: Harness,
-  expected: string[],
-  message: string,
-): Promise<void> {
-  return expect
-    .poll(() => storePaths(harnessed), {
-      timeout: 30_000,
-      interval: 25,
-      message,
-    })
-    .toEqual(expected);
-}
-
 export async function storePaths(harnessed: Harness): Promise<string[]> {
   const main = await harnessed.store.ensureMainVersion({
     workspaceId: harnessed.workspaceId,

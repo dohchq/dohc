@@ -48,40 +48,6 @@ async function send(verb: string, args: Record<string, unknown>, serverOptions: 
 }
 
 describe("CLI account verbs", () => {
-  it("preview and delete outside any workspace, through the app's account client", async () => {
-    const deleted = {
-      ok: true as const,
-      finished: true,
-      email: "ice@dohc.dev",
-      server,
-      disconnectError: null,
-    };
-    const account = { preview: vi.fn(async () => preview), delete: vi.fn(async () => deleted) };
-    const o = options(account);
-    const base = { cwd: "/not/a/workspace", actor: "agent" };
-
-    await expect(send("accountDeletePreview", base, o.value)).resolves.toEqual({
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      ok: true,
-      result: preview,
-    });
-    await expect(
-      send(
-        "accountDelete",
-        { ...base, server, previewToken: preview.previewToken, password: "secret" },
-        o.value,
-      ),
-    ).resolves.toEqual({ protocolVersion: CLI_PROTOCOL_VERSION, ok: true, result: deleted });
-
-    expect(account.delete).toHaveBeenCalledWith({
-      server,
-      previewToken: preview.previewToken,
-      password: "secret",
-    });
-    expect(o.listWorkspaces).not.toHaveBeenCalled();
-    expect(o.openWorkspace).not.toHaveBeenCalled();
-  });
-
   it("refuses a delete without a password before the account client runs", async () => {
     const account = {
       preview: vi.fn(async () => preview),

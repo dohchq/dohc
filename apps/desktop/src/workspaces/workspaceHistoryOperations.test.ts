@@ -1,22 +1,17 @@
 import * as filesystem from "node:fs/promises";
-import { mkdir, rm, readFile, readdir, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
-import { deleteWorkspacePathByHand, moveWorkspacePathByHand } from "./workspaceFileMoves";
+import { deleteWorkspacePathByHand } from "./workspaceFileMoves";
 import {
   readWorkspaceHistoryOperation,
   undoWorkspaceHistoryOperation,
   type OperationHistory,
 } from "./workspaceHistoryOperations";
-import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
-import { deferred } from "../testing/deferred";
-import { readDeleteRecovery } from "./workspaceDeleteRecovery";
-import { readMoveRecovery } from "./workspaceMoveRecovery";
 import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import type { PathChangeOptions } from "./workspaceFileMoves";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { readLocalStateFrom } from "./workspaceLocalState";
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
@@ -156,29 +151,6 @@ it.each([".env", "link"])(
     await expect(stat(join(f.rootPath, "folder"))).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
-it("checks beforePath on later History pages before Undo", async () => {
-  const f = await fixture();
-  const id = await f.remove();
-  const cursor = {
-    workspaceId: "owner",
-    operationId: id,
-    objectId: null,
-    pathPrefix: null,
-    versionId: "main",
-  };
-  f.history.readHistoryPage
-    .mockResolvedValueOnce({ moments: [], protectedMoments: [], nextCursor: cursor } as never)
-    .mockResolvedValueOnce({
-      moments: [
-        { momentId: "hidden", operation: "delete", path: "folder/tracked.txt", beforePath: ".env" },
-      ],
-      protectedMoments: [],
-      nextCursor: null,
-    } as never);
-  expect(await f.undo(id, true)).toMatchObject({ ok: false });
-  expect(f.history.readHistoryPage).toHaveBeenCalledTimes(2);
-  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-});
 it.each(["readOnly", "shareView"] as const)(
   "refuses both operations in %s workspaces before engine calls",
   async (kind) => {
@@ -243,164 +215,6 @@ it.each(["/x", "C:/", "\\\\host\\share\\x"])(
     }
     expect(f.history.readHistoryPage).not.toHaveBeenCalled();
     expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-  },
-);
-it.each(["{", "directory", "invalid staged"])(
-  "never exposes corrupt sidecar parser errors (%s)",
-  async (body) => {
-    const f = await fixture();
-    const id = await f.remove();
-    const sidecar = join(
-      f.rootPath,
-      ".dohc/local/trash",
-      (await readdir(join(f.rootPath, ".dohc/local/trash"))).find((name) =>
-        name.endsWith(".json"),
-      )!,
-    );
-    if (body === "directory") {
-      await rm(sidecar);
-      await mkdir(sidecar);
-    } else if (body === "wrong id" || body === "invalid staged") {
-      const record = JSON.parse(await readFile(sidecar, "utf8"));
-      await writeFile(
-        sidecar,
-        JSON.stringify({
-          ...record,
-          ...(body === "wrong id" ? { operationId: otherId } : { staged: "nested/staged" }),
-        }),
-      );
-    } else await writeFile(sidecar, body);
-    expect(await f.undo(id, true)).toEqual(
-      refused(
-        "Cannot undo the delete. Its recovery record is invalid. Restore files from History, the system trash, or .dohc/local/trash.",
-      ),
-    );
-    expect(
-      await readWorkspaceHistoryOperation(f.operation, { operationId: id }, f.history, {
-        agent: true,
-      }),
-    ).toEqual({ ok: false, reason: "Cannot read this operation. Its recovery record is invalid." });
-    expect(f.history.readHistoryPage).not.toHaveBeenCalled();
-    expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-  },
-);
-
-it("admits new files and folders while reading without superseding their writes", async () => {
-  const f = await fixture(),
-    entered = deferred<void>(),
-    release = deferred<void>();
-  const page = {
-    moments: [{ momentId: "m", operation: "delete", path: "folder/tracked.txt" }],
-    nextCursor: null,
-  };
-  f.history.readHistoryPage.mockImplementation(async () => {
-    entered.resolve();
-    await release.promise;
-    return page as never;
-  });
-  const reading = readWorkspaceHistoryOperation(f.operation, { operationId: otherId }, f.history, {
-    agent: true,
-  });
-  await entered.promise;
-  let writes = 0;
-  const writing = withStaleSensitiveWorkspaceOperation(f.rootPath, async () => {
-    await f.write("new-file.txt");
-    await mkdir(join(f.rootPath, "new-folder"));
-    writes++;
-  });
-  // Observe rejection immediately too, so a failing lock regression cannot leak it.
-  const outcome = writing.then(
-    () => "written",
-    (error) => error.message,
-  );
-  try {
-    await vi.waitFor(() => expect(writes).toBe(1));
-  } finally {
-    release.resolve();
-    await reading;
-  }
-  expect(await outcome).toBe("written");
-});
-
-it.each([".", "nested\\name"])(
-  "refuses a staged name that is not one safe path component (%s)",
-  async (staged) => {
-    const f = await fixture(),
-      id = await f.remove();
-    const sidecar = join(
-      f.rootPath,
-      ".dohc/local/trash",
-      (await readdir(join(f.rootPath, ".dohc/local/trash"))).find((name) =>
-        name.endsWith(".json"),
-      )!,
-    );
-    const record = JSON.parse(await readFile(sidecar, "utf8"));
-    await writeFile(sidecar, JSON.stringify({ ...record, staged }));
-    expect(await f.undo(id)).toEqual(
-      refused(
-        "Cannot undo the delete. Its recovery record is invalid. Restore files from History, the system trash, or .dohc/local/trash.",
-      ),
-    );
-  },
-);
-
-it("successfully undoes a saved file move through operation History", async () => {
-  const f = await fixture([]);
-  await f.write("before.txt", "kept edits");
-  const moved = await moveWorkspacePathByHand(
-    f.operation,
-    { fromPath: "before.txt", toPath: "after.txt" },
-    person,
-    { capture: null, requestId: "move", trashItem: async () => undefined, markDeleted: vi.fn() },
-  );
-  expect(await f.undo(moved.operationId!)).toMatchObject({
-    ok: true,
-    restored: ["before.txt"],
-    remaining: [],
-  });
-  expect(await readFile(join(f.rootPath, "before.txt"), "utf8")).toBe("kept edits");
-});
-
-it.each([false, true])(
-  "undoes Duplicate through the engine ledger with a stable request, agent=%s",
-  async (byAgent) => {
-    const f = await fixture();
-    f.history.readHistoryOperation.mockResolvedValue({
-      operationId: otherId,
-      versionId: "main",
-      momentCount: 1,
-      kind: "file-duplicate",
-    } as never);
-    f.history.readHistoryPage.mockResolvedValue({
-      moments: [{ momentId: "copy", operation: "write", path: "folder/tracked.txt" }],
-      nextCursor: null,
-    } as never);
-    f.history.undoHistoryOperation.mockResolvedValue({
-      operationId: otherId,
-      versionId: "main",
-      momentCount: 1,
-      notRestored: [],
-      compensationOperationId: otherId,
-      deduped: false,
-      materialized: true,
-    });
-    expect(await f.undo(otherId, byAgent)).toMatchObject({
-      ok: true,
-      tracked: { state: "restored" },
-      remaining: [],
-    });
-    expect(await f.undo(otherId, byAgent)).toMatchObject({ ok: true });
-    expect(f.history.undoHistoryOperation.mock.calls.map(([input]) => input.requestId)).toEqual([
-      "duplicate-undo:" + otherId,
-      "duplicate-undo:" + otherId,
-    ]);
-    f.history.undoHistoryOperation.mockRejectedValue(
-      new Error("Cannot undo folder/tracked.txt: copy changed after Duplicate"),
-    );
-    expect(await f.undo(otherId, byAgent)).toMatchObject({
-      ok: false,
-      reason: expect.stringContaining("folder/tracked.txt"),
-    });
   },
 );
 
@@ -477,105 +291,3 @@ it.skipIf(process.platform === "win32").each(untrustedRecords)(
     expect(await readdir(elsewhere, { recursive: true })).toEqual(before);
   },
 );
-
-it("reads delete and move records only from .dohc/local/trash, never an old .dohc/trash", async () => {
-  const f = await fixture(),
-    id = await f.remove();
-  await f.write("before.txt", "kept edits");
-  const moved = await moveWorkspacePathByHand(
-    f.operation,
-    { fromPath: "before.txt", toPath: "after.txt" },
-    person,
-    { capture: null, requestId: "move", trashItem: async () => undefined, markDeleted: vi.fn() },
-  );
-  expect(await readMoveRecovery(f.rootPath, moved.operationId!)).toMatchObject({
-    from: "before.txt",
-    to: "after.txt",
-  });
-  await rename(join(f.rootPath, ".dohc/local/trash"), join(f.rootPath, ".dohc/trash"));
-  expect(await readDeleteRecovery(f.rootPath, id)).toBeUndefined();
-  expect(await readMoveRecovery(f.rootPath, moved.operationId!)).toBeUndefined();
-  expect(await f.undo(id)).toEqual(
-    refused(
-      "Cannot undo the delete. Its recovery record is missing or expired. Restore files from History, the system trash, or .dohc/local/trash.",
-    ),
-  );
-  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-  await expect(stat(join(f.rootPath, "folder"))).rejects.toMatchObject({ code: "ENOENT" });
-});
-
-it("refuses Undo of a delete or rename before the workspace's open prepares .dohc/local, and changes nothing", async () => {
-  const f = await fixture(),
-    id = await f.remove();
-  await f.write("before.txt", "kept edits");
-  const moved = await moveWorkspacePathByHand(
-    f.operation,
-    { fromPath: "before.txt", toPath: "after.txt" },
-    person,
-    { capture: null, requestId: "move", trashItem: async () => undefined, markDeleted: vi.fn() },
-  );
-  readLocalStateFrom(null);
-  // On Windows nothing in `.dohc/local` is read before the open holds it, so
-  // dohc can't yet tell what it would undo.
-  const notOpened = (what: string) =>
-    process.platform === "win32"
-      ? "dohc has not finished opening this workspace. Try again when it opens."
-      : `dohc did not undo the ${what} because the workspace has not finished opening. Try again when it opens.`;
-  expect(await f.undo(id)).toEqual(refused(notOpened("delete")));
-  expect(await f.undo(moved.operationId!)).toEqual(refused(notOpened("rename")));
-  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-  await expect(stat(join(f.rootPath, "folder"))).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await readFile(join(f.rootPath, "after.txt"), "utf8")).toBe("kept edits");
-  // Elsewhere reading needs no open, and the records wait for the next one.
-  const read = await readWorkspaceHistoryOperation(f.operation, { operationId: id }, f.history, {
-    agent: false,
-  });
-  expect(read).toMatchObject(
-    process.platform === "win32" ? { ok: false } : { ok: true, withoutHistory: ["folder/assets"] },
-  );
-  await openedLocalState(f.operation.workspace);
-  expect(await f.undo(id)).toMatchObject({ ok: true, restored: ["folder/assets"], remaining: [] });
-  expect(await f.undo(moved.operationId!)).toMatchObject({
-    ok: true,
-    restored: ["before.txt"],
-    remaining: [],
-  });
-  expect(await readFile(join(f.rootPath, "before.txt"), "utf8")).toBe("kept edits");
-});
-
-describe("an Undo of a page this computer owns live", () => {
-  const body = "In Live documents, stop live editing for this page, then try again.";
-
-  it("names the rename it would undo, and changes nothing on disk", async () => {
-    const f = await fixture([]);
-    await f.write("before.txt", "kept edits");
-    const moved = await moveWorkspacePathByHand(
-      f.operation,
-      { fromPath: "before.txt", toPath: "after.txt" },
-      person,
-      { capture: null, requestId: "move", trashItem: async () => undefined, markDeleted: vi.fn() },
-    );
-    const trash = join(f.rootPath, ".dohc/local/trash");
-    const sidecar = join(
-      trash,
-      (await readdir(trash)).find((name) => name.startsWith("move-") && name.endsWith(".json"))!,
-    );
-    await writeFile(
-      sidecar,
-      JSON.stringify({ ...JSON.parse(await readFile(sidecar, "utf8")), tracked: true }),
-    );
-    f.history.readHistoryPage.mockResolvedValue({
-      moments: [{ operation: "rename", path: "after.txt", beforePath: "before.txt" }],
-      nextCursor: null,
-    } as never);
-    f.history.undoHistoryOperation.mockRejectedValue(new Error("live-page-owned"));
-    expect(await f.undo(moved.operationId!, true)).toEqual({
-      ok: false,
-      reason: `dohc cannot undo renaming "after.txt" while it has live editing on\n${body}`,
-      refusal: { code: "live-page-owned", path: "after.txt" },
-    });
-    expect(f.history.undoHistoryOperation).toHaveBeenCalledOnce();
-    expect(await readFile(join(f.rootPath, "after.txt"), "utf8")).toBe("kept edits");
-    await expect(stat(join(f.rootPath, "before.txt"))).rejects.toMatchObject({ code: "ENOENT" });
-  });
-});

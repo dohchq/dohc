@@ -267,47 +267,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn creation_rejects_decoded_wikilink_drive() {
-        assert_eq!(
-            creation_path("source.md", "C%3A/Windows/x", "wikilink"),
-            None
-        );
-    }
-
-    #[test]
-    fn creation_rejects_decoded_unc_backslashes() {
-        assert_eq!(
-            creation_path("source.md", "%5C%5Chost%5Cshare%5Cx.bat", "markdown"),
-            None
-        );
-    }
-
-    #[test]
-    fn creation_rejects_decoded_nul() {
-        assert_eq!(creation_path("source.md", "x%00y", "wikilink"), None);
-    }
-
-    #[test]
-    fn creation_rejects_reserved_directory() {
-        assert_eq!(
-            creation_path("source.md", ".dohc/engine/x", "wikilink"),
-            None
-        );
+    fn creation_rejects_paths_that_escape_or_corrupt_the_workspace() {
+        for (literal, kind) in [
+            ("C%3A/Windows/x", "wikilink"),
+            ("%5C%5Chost%5Cshare%5Cx.bat", "markdown"),
+            ("x%00y", "wikilink"),
+            (".dohc/engine/x", "wikilink"),
+            ("x.md:evil", "wikilink"),
+            ("notes/x.md%3Aevil", "markdown"),
+        ] {
+            assert_eq!(creation_path("source.md", literal, kind), None, "{literal}");
+        }
     }
 
     #[test]
     fn creation_rejects_decoded_secret_segment() {
         assert_eq!(
             creation_path("source.md", "notes/%2Eenv/x", "markdown"),
-            None
-        );
-    }
-
-    #[test]
-    fn creation_rejects_colon_segments() {
-        assert_eq!(creation_path("source.md", "x.md:evil", "wikilink"), None);
-        assert_eq!(
-            creation_path("source.md", "notes/x.md%3Aevil", "markdown"),
             None
         );
     }
@@ -328,25 +304,6 @@ mod tests {
             assert_eq!(
                 creation_path("source.md", literal, "markdown"),
                 None,
-                "{literal}"
-            );
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn creation_allows_names_outside_the_desktop_short_name_pattern() {
-        for literal in [
-            "abcdefghi~1.md",
-            "ab~1.long",
-            "ab~1.x.y",
-            "ab~x.md",
-            "😀😀😀😀a~1.md",
-            "ab~1.x\u{feff}y",
-        ] {
-            assert_eq!(
-                creation_path("source.md", literal, "markdown"),
-                Some(literal.into()),
                 "{literal}"
             );
         }

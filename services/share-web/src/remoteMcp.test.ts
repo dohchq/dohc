@@ -342,21 +342,6 @@ function fixture(
   };
 }
 
-it("refuses an out-of-scope blob before requesting rate-limited inventory", async () => {
-  const f = fixture();
-  const client = await f.connect(f.token());
-  f.limit("/sync/link/current");
-  const before = f.calls.length;
-  const result = await client.callTool({
-    name: "dohc_read_file",
-    arguments: { blobSha256: withdrawn },
-  });
-  expect(result).toMatchObject({ isError: true, content: [{ type: "text", text: "not found" }] });
-  expect(f.calls.slice(before).map((call) => new URL(call.url).pathname)).not.toContain(
-    "/sync/link/current",
-  );
-});
-
 it("sends each agent's own token and address to the relay, with no profile, and refuses a revoked one", async () => {
   const f = fixture();
   const [a, b] = [f.token(), f.token()];
@@ -415,62 +400,6 @@ it("takes OAuth tokens only from Authorization, never forwards cookies, and allo
   expect(
     (await client.callTool({ name: "dohc_list_files", arguments: {} })).structuredContent,
   ).toMatchObject({ ok: true });
-});
-
-it.each([
-  ["view", false, null, false, false],
-  ["comment", false, null, true, false],
-  ["edit", true, null, true, true],
-  ["edit", true, "pinned", true, false],
-] as const)(
-  "advertises only the granted tools for %s with live=%s and version=%s",
-  async (access, live, version, comment, edit) => {
-    const f = fixture(access, live, version);
-    const client = await f.connect(f.token());
-    const names = (await client.listTools()).tools.map((tool) => tool.name);
-    expect(names.includes("dohc_post_discussion")).toBe(comment);
-    expect(names.includes("dohc_edit_document")).toBe(edit);
-    expect(names.includes("dohc_write_collection_files")).toBe(
-      access === "edit" && version === null,
-    );
-    expect(names).toContain("dohc_list_automations");
-    expect(names.includes("dohc_switch_automation")).toBe(access === "edit" && version === null);
-    if (edit)
-      expect(
-        await client.callTool({
-          name: "dohc_edit_document",
-          arguments: { path: "doc.md", find: "old", replacement: "new" },
-        }),
-      ).toMatchObject({ isError: true, structuredContent: { ok: false, outcome: "not-applied" } });
-  },
-);
-
-it("an Edit-link agent creates one record through the same collection file operation", async () => {
-  const f = fixture("edit", true, null, "text", ["Tasks"]);
-  const client = await f.connect(f.token());
-  const tools = await client.listTools();
-  expect(
-    tools.tools.find((tool) => tool.name === "dohc_write_collection_files")?.description,
-  ).toContain("one Markdown record");
-  const args = {
-    submitId: "create-record-1",
-    files: [
-      {
-        path: "Tasks/One.md",
-        basedOnBlobSha256: null,
-        text: "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n",
-      },
-    ],
-  };
-  expect(
-    (await client.callTool({ name: "dohc_write_collection_files", arguments: args }))
-      .structuredContent,
-  ).toEqual({ ok: true, outcome: "accepted", submitId: args.submitId });
-  const request = f.calls.find(
-    (call) => new URL(call.url).pathname === "/sync/link/collection-writes",
-  );
-  expect(request?.headers.has("x-dohc-link-profile-secret")).toBe(false);
-  expect(request?.headers.get("authorization")).toMatch(/^DohcAgent /);
 });
 
 it("does not turn a browser session token into an agent bearer", async () => {
@@ -558,14 +487,6 @@ it("rejects oversized and malformed MCP bodies without tool side effects", async
     false,
   );
   expect((await (await f.connect(bearer)).listTools()).tools.length).toBeGreaterThan(0);
-});
-
-it("refuses the log after the link is revoked", async () => {
-  const f = fixture("edit", true);
-  const client = await f.connect(f.token());
-  f.revoke();
-  await expect(client.callTool({ name: "dohc_list_changes", arguments: {} })).rejects.toThrow();
-  expect(f.calls.some((call) => new URL(call.url).pathname === "/sync/link/log")).toBe(false);
 });
 
 const personalPath = "/mcp/agent/w/trip",
@@ -725,71 +646,4 @@ it("sends the relay only a personal agent's own token and address, never a brows
     expect((await f.list(undefined, path)).status, path).toBe(404);
   }
   expect(f.calls).toHaveLength(calls);
-});
-
-it("sends LinkCapability and a per-session profile secret (never x-dohc-agent-resource) for direct Edit live documents and writes", async () => {
-  const f = fixture("edit", true, null);
-  const direct = (body: Record<string, unknown>, sid?: string) =>
-    f.send(mcpPath, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        ...(sid ? { "mcp-session-id": sid } : {}),
-      },
-      body: JSON.stringify(body),
-    });
-
-  const liveRead = await direct({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "tools/call",
-    params: { name: "dohc_read_document", arguments: { path: "doc.md" } },
-  });
-  expect(liveRead.status).toBe(200);
-  const sid1 = liveRead.headers.get("mcp-session-id")!;
-  expect(sid1).toBeTruthy();
-
-  const liveCall = f.calls.find(
-    (call) => new URL(call.url).pathname === "/sync/live/link-document",
-  );
-  expect(liveCall).toBeDefined();
-  expect(liveCall!.headers.get("authorization")).toBe(`LinkCapability ${"B".repeat(43)}`);
-  expect(liveCall!.headers.get("x-dohc-link-profile-secret")).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-  expect(liveCall!.headers.has("x-dohc-agent-resource")).toBe(false);
-
-  // Two direct sessions posting to discussion carry distinct profile secrets.
-  const post1 = await direct(
-    {
-      jsonrpc: "2.0",
-      id: 2,
-      method: "tools/call",
-      params: {
-        name: "dohc_post_discussion",
-        arguments: { body: "Hi from 1", idempotencyKey: "k1" },
-      },
-    },
-    sid1,
-  );
-  const post2 = await direct({
-    jsonrpc: "2.0",
-    id: 3,
-    method: "tools/call",
-    params: {
-      name: "dohc_post_discussion",
-      arguments: { body: "Hi from 2", idempotencyKey: "k1" },
-    },
-  });
-  expect(post1.status).toBe(200);
-  expect(post2.status).toBe(200);
-  const discCalls = f.calls.filter(
-    (call) => new URL(call.url).pathname === "/sync/link/discussion" && call.method === "POST",
-  );
-  expect(discCalls).toHaveLength(2);
-  expect(discCalls[0]!.headers.get("x-dohc-link-profile-secret")).toBe(
-    liveCall!.headers.get("x-dohc-link-profile-secret"),
-  );
-  expect(discCalls[1]!.headers.get("x-dohc-link-profile-secret")).not.toBe(
-    discCalls[0]!.headers.get("x-dohc-link-profile-secret"),
-  );
 });

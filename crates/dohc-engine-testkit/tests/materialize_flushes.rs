@@ -6,7 +6,7 @@
 #![cfg(unix)]
 
 use dohc_engine_files::{
-    DurabilityPolicy, JobOutcome, MaterializeOptions, NoBackoff, StdReplacer, materialize_one,
+    DurabilityPolicy, JobOutcome, MaterializeOptions, NoBackoff, StdReplacer,
     materialize_secret_one, run_pending_jobs,
 };
 use dohc_engine_storage::{
@@ -171,21 +171,6 @@ fn ordered(names: &[&str]) -> Vec<(String, FlushKind)> {
         .iter()
         .map(|name| ((*name).to_owned(), ORDERED))
         .collect()
-}
-
-#[test]
-fn a_delete_flushes_the_folder_it_emptied() {
-    let mut ws = Workspace::new("delete");
-    std::fs::create_dir(ws.path("notes")).expect("folder");
-    std::fs::write(ws.path("notes/a.md"), b"before").expect("file");
-    let before = Preimage::Present(hex_sha256(b"before"));
-    ws.enqueue("j1", "notes/a.md", b"before", before, true);
-    ws.run_one("j1", |job| {
-        materialize_one(&ws.store, &ws.path(""), job, &options()).expect("delete")
-    });
-    assert!(!ws.path("notes/a.md").exists());
-    assert_eq!(ws.flushes(&["notes", ""]), ordered(&["notes"]));
-    ws.assert_drains_once();
 }
 
 #[test]

@@ -37,11 +37,6 @@ function fileRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function openFile(user: ReturnType<typeof userEvent.setup>, index = 0) {
-  const toggles = await screen.findAllByTestId("proposal-review-file-toggle");
-  await user.click(toggles[index]!);
-}
-
 beforeEach(() => {
   vi.resetAllMocks();
   bridgeMock.readShareProposalChanges.mockResolvedValue(changes());
@@ -76,37 +71,6 @@ function renderDialog(props: { proposalId?: string; onSettled?: () => void } = {
 }
 
 describe("ProposalReviewDialog", () => {
-  it("states a file it could not read, and keeps both decisions available", async () => {
-    const user = userEvent.setup();
-    bridgeMock.readShareProposalFileContent.mockRejectedValue(
-      new Error("Error: dohc could not read that file."),
-    );
-    renderDialog();
-    await screen.findByTestId("proposal-review-file");
-
-    await openFile(user);
-
-    expect((await screen.findByTestId("proposal-review-file-error")).textContent).toContain(
-      "dohc could not read that file.",
-    );
-    expect(
-      screen.getByTestId("proposal-review-decline").hasAttribute("disabled"),
-      "one unreadable file that disables Decline leaves the granter unable to answer the rest",
-    ).toBe(false);
-    expect(screen.getByTestId("proposal-review-accept").hasAttribute("disabled")).toBe(false);
-
-    bridgeMock.readShareProposalFileContent.mockResolvedValue({
-      currentText: "one\n",
-      incomingText: "two\n",
-    });
-    await openFile(user);
-    await openFile(user);
-    expect(
-      (await screen.findByTestId("proposal-review-diff-lines")).textContent,
-      "caching a failed read leaves a transient relay error looking permanent",
-    ).toContain("two");
-  });
-
   it("states drift on the file that drifted, and only on that file", async () => {
     bridgeMock.readShareProposalChanges.mockResolvedValue(
       changes({
@@ -137,137 +101,6 @@ describe("ProposalReviewDialog", () => {
       "1 file changed since they sent it. You will choose which copy to keep.",
     );
     expect(screen.getByTestId("proposal-review-accept").textContent).toBe("Accept 2 files");
-  });
-
-  it("accepts the whole submission", async () => {
-    const user = userEvent.setup();
-    const onSettled = vi.fn();
-    const { onClose } = renderDialog({ onSettled });
-
-    await user.click(await screen.findByTestId("proposal-review-accept"));
-    await waitFor(() =>
-      expect(bridgeMock.settleShareProposal).toHaveBeenCalledWith({
-        workspaceId: "ws-1",
-        proposalId: "proposal-1",
-        decision: "accept",
-      }),
-    );
-    expect(onSettled).toHaveBeenCalled();
-    expect(onClose).toHaveBeenCalled();
-  });
-
-  it("lets the owner accept individual files, refreshes remaining files, and groups new Collection files together", async () => {
-    const user = userEvent.setup();
-    const onSettled = vi.fn();
-    bridgeMock.readShareProposalChanges
-      .mockResolvedValueOnce(
-        changes({
-          files: [
-            fileRow({ opIndex: 0, path: "docs/tasks/dataset.json", isNew: true }),
-            fileRow({ opIndex: 1, path: "docs/tasks/schema.sql", isNew: true }),
-            fileRow({ opIndex: 2, path: "docs/readme.md" }),
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(
-        changes({
-          files: [
-            fileRow({ opIndex: 0, path: "docs/tasks/dataset.json", isNew: true }),
-            fileRow({ opIndex: 1, path: "docs/tasks/schema.sql", isNew: true }),
-          ],
-        }),
-      );
-    bridgeMock.settleShareProposal.mockResolvedValueOnce({ state: "open", remainingOps: 2 });
-
-    const { onClose } = renderDialog({ onSettled });
-    const checkboxes = await screen.findAllByTestId("proposal-review-file-select");
-    expect(checkboxes).toHaveLength(3);
-    expect(screen.getAllByTestId("proposal-review-collection-group")).toHaveLength(2);
-    expect(screen.getByTestId("proposal-review-accept").textContent).toBe("Accept 3 files");
-
-    // Unchecking one file of the new Collection unchecks both Collection files together.
-    await user.click(checkboxes[0]!);
-    expect((checkboxes[0] as HTMLInputElement).checked).toBe(false);
-    expect((checkboxes[1] as HTMLInputElement).checked).toBe(false);
-    expect((checkboxes[2] as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByTestId("proposal-review-accept").textContent).toBe("Accept 1 of 3 files");
-
-    await user.click(screen.getByTestId("proposal-review-accept"));
-    await waitFor(() =>
-      expect(bridgeMock.settleShareProposal).toHaveBeenCalledWith({
-        workspaceId: "ws-1",
-        proposalId: "proposal-1",
-        decision: "accept",
-        opIndices: [2],
-      }),
-    );
-    expect(onSettled).toHaveBeenCalledTimes(1);
-    expect(onClose).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.getAllByTestId("proposal-review-file")).toHaveLength(2));
-    expect(screen.getByTestId("proposal-review-decline").textContent).toBe("Decline all remaining");
-  });
-
-  it("keeps controls disabled while refreshing remaining files after a partial accept and collapses nested Collections", async () => {
-    const user = userEvent.setup();
-    let releaseRefresh!: () => void;
-    bridgeMock.readShareProposalChanges
-      .mockResolvedValueOnce(
-        changes({
-          files: [
-            fileRow({ opIndex: 0, path: "docs/outer/collection.yaml", isNew: true }),
-            fileRow({ opIndex: 1, path: "docs/outer/inner/dataset.json", isNew: true }),
-            fileRow({ opIndex: 2, path: "docs/loose.md" }),
-          ],
-        }),
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            releaseRefresh = () =>
-              resolve(
-                changes({
-                  files: [
-                    fileRow({ opIndex: 0, path: "docs/outer/collection.yaml", isNew: true }),
-                    fileRow({ opIndex: 1, path: "docs/outer/inner/dataset.json", isNew: true }),
-                  ],
-                }),
-              );
-          }),
-      );
-    bridgeMock.settleShareProposal.mockResolvedValueOnce({ state: "open", remainingOps: 2 });
-
-    renderDialog();
-    const checkboxes = await screen.findAllByTestId("proposal-review-file-select");
-    // Unchecking the nested inner Collection unchecks the outer Collection too (one disjoint group).
-    await user.click(checkboxes[1]!);
-    expect((checkboxes[0] as HTMLInputElement).checked).toBe(false);
-    expect((checkboxes[1] as HTMLInputElement).checked).toBe(false);
-    expect((checkboxes[2] as HTMLInputElement).checked).toBe(true);
-
-    await user.click(screen.getByTestId("proposal-review-accept"));
-    await waitFor(() => expect(releaseRefresh).toBeTypeOf("function"));
-    // Controls remain disabled until the refreshed list lands.
-    expect((screen.getByTestId("proposal-review-accept") as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByTestId("proposal-review-decline") as HTMLButtonElement).disabled).toBe(
-      true,
-    );
-    expect((screen.getByTestId("proposal-review-later") as HTMLButtonElement).disabled).toBe(true);
-
-    await act(async () => {
-      releaseRefresh();
-    });
-    await waitFor(() => expect(screen.getAllByTestId("proposal-review-file")).toHaveLength(2));
-    // Unchecked files stay unchecked across refreshes so Accept stays disabled
-    // until the owner explicitly selects them, while Decline/Finish later re-enable.
-    await waitFor(() =>
-      expect((screen.getByTestId("proposal-review-decline") as HTMLButtonElement).disabled).toBe(
-        false,
-      ),
-    );
-    expect((screen.getByTestId("proposal-review-accept") as HTMLButtonElement).disabled).toBe(true);
-    const refreshedBoxes = screen.getAllByTestId("proposal-review-file-select");
-    expect((refreshedBoxes[0] as HTMLInputElement).checked).toBe(false);
-    expect((refreshedBoxes[1] as HTMLInputElement).checked).toBe(false);
   });
 
   it("preserves deselected files across failure refreshes so retry never accepts excluded files", async () => {

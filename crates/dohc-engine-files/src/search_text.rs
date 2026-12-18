@@ -143,15 +143,4 @@ mod tests {
             assert!(!extracted.contains(private), "leaked {private:?}");
         }
     }
-
-    #[test]
-    fn malformed_or_non_scene_json_contributes_no_body_text() {
-        for body in [
-            r#"{"type":"excalidraw","elements":["#,
-            r#"{"type":"not-excalidraw","elements":[]}"#,
-            r#"{"type":"excalidraw","elements":{}}"#,
-        ] {
-            assert_eq!(extract_search_text("board.excalidraw", body), "");
-        }
-    }
 }

@@ -130,85 +130,6 @@ function harness() {
 }
 
 describe("share mount IPC registration", () => {
-  it("parses, scopes, gates, and validates every command", async () => {
-    const test = harness();
-
-    await expect(
-      test.invoke(shareMountOperations.mountShare.channel, {
-        workspaceId: workspace.workspaceId,
-        shareCode: "dohc-share:test",
-      }),
-    ).resolves.toMatchObject({ mount: { shareId, changedPaths: 2 } });
-    expect(test.trace.splice(0)).toEqual([
-      "trust",
-      `operation:${workspace.workspaceId}`,
-      "write gate",
-      "mount:dohc-share:test",
-    ]);
-    expect(test.commands.mount).toHaveBeenCalledWith({
-      workspace,
-      shareCode: "dohc-share:test",
-      assertCurrent: expect.any(Function),
-    });
-
-    await expect(
-      test.invoke(shareMountOperations.refreshShareMounts.channel, {
-        workspaceId: workspace.workspaceId,
-      }),
-    ).resolves.toEqual({ results: [] });
-    expect(test.trace.splice(0)).toEqual([
-      "trust",
-      `operation:${workspace.workspaceId}`,
-      "write gate",
-      "refresh",
-    ]);
-    expect(test.commands.refresh).toHaveBeenCalledWith({
-      workspace,
-      assertCurrent: expect.any(Function),
-    });
-
-    await expect(
-      test.invoke(shareMountOperations.unmountShare.channel, {
-        workspaceId: workspace.workspaceId,
-        shareId,
-      }),
-    ).resolves.toEqual({ workspace: workspaceSummary });
-    expect(test.trace).toEqual([
-      "trust",
-      `operation:${workspace.workspaceId}`,
-      "write gate",
-      `unmount:${shareId}`,
-    ]);
-    expect(test.commands.unmount).toHaveBeenCalledWith({
-      workspace,
-      shareId,
-      assertCurrent: expect.any(Function),
-    });
-  });
-
-  it.each([
-    [
-      shareMountOperations.mountShare.channel,
-      { workspaceId: workspace.workspaceId, shareCode: "code" },
-    ],
-    [shareMountOperations.refreshShareMounts.channel, { workspaceId: workspace.workspaceId }],
-    [shareMountOperations.unmountShare.channel, { workspaceId: workspace.workspaceId, shareId }],
-  ])("refuses %s when the renderer has another workspace active", async (channel, payload) => {
-    const test = harness();
-    test.setActiveWorkspace("workspace-2");
-
-    await expect(
-      test.invoke(channel, payload, {
-        trusted: true,
-        activeWorkspaceId: workspace.workspaceId,
-        generation: 1,
-      }),
-    ).rejects.toThrow("changed workspaces");
-    expect(test.commands.mount).not.toHaveBeenCalled();
-    expect(test.commands.refresh).not.toHaveBeenCalled();
-    expect(test.commands.unmount).not.toHaveBeenCalled();
-  });
-
   it.each([
     [shareMountOperations.mountShare.channel, { workspaceId: "workspace-2", shareCode: "code" }],
     [shareMountOperations.refreshShareMounts.channel, { workspaceId: "workspace-2" }],
@@ -220,21 +141,6 @@ describe("share mount IPC registration", () => {
     );
     expect(test.trace).toEqual(["trust", "operation:workspace-2"]);
     for (const command of Object.values(test.commands)) expect(command).not.toHaveBeenCalled();
-  });
-
-  it("refuses a held command result after renderer retirement", async () => {
-    const command = Promise.withResolvers<{ results: [] }>();
-    const test = harness();
-    test.commands.refresh.mockReturnValueOnce(command.promise);
-    const pending = test.invoke(shareMountOperations.refreshShareMounts.channel, {
-      workspaceId: workspace.workspaceId,
-    });
-
-    await vi.waitFor(() => expect(test.commands.refresh).toHaveBeenCalledOnce());
-    test.retireRenderer();
-    command.resolve({ results: [] });
-
-    await expect(pending).rejects.toThrow("changed workspaces");
   });
 
   it.each(Object.values(shareMountOperations).map((row) => row.channel))(

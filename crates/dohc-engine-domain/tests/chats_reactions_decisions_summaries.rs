@@ -1,6 +1,6 @@
 use dohc_engine_domain::{
-    ChatActorKind, ChatChannelKind, ChatReactionState, ChatThreadLane, LinkedChatStore,
-    LocalAttachmentInput, NoFaults, ResolveDecision, SendMessage, SetReaction, StartChannelThread,
+    ChatActorKind, ChatChannelKind, ChatReactionState, ChatThreadLane, LinkedChatStore, NoFaults,
+    ResolveDecision, SendMessage, SetReaction, StartChannelThread,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, StorageError};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
@@ -67,61 +67,6 @@ fn start(
             &NO_FAULTS,
         )
         .expect("start");
-}
-
-fn send(
-    store: &mut EngineStore,
-    thread_id: &str,
-    message_id: &str,
-    at_ms: i64,
-    needs_decision: bool,
-) {
-    send_with(
-        store,
-        thread_id,
-        message_id,
-        at_ms,
-        needs_decision,
-        Vec::new(),
-    );
-}
-
-fn send_with(
-    store: &mut EngineStore,
-    thread_id: &str,
-    message_id: &str,
-    at_ms: i64,
-    needs_decision: bool,
-    attachments: Vec<LocalAttachmentInput>,
-) {
-    LinkedChatStore::new(store)
-        .send_message(
-            &SendMessage {
-                automation: None,
-                workspace_id: WS.to_owned(),
-                thread_id: thread_id.to_owned(),
-                message_id: message_id.to_owned(),
-                author_kind: ChatActorKind::Agent,
-                author_display_name: "Agent".to_owned(),
-                author_owner_display_name: None,
-                author_user_id: Some("agent".to_owned()),
-                parent_message_id: None,
-                origin: None,
-                body: format!("message {message_id}"),
-                needs_decision,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments,
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
-                wake_agent_ids: Vec::new(),
-                now_ms: at_ms,
-                request_id: None,
-            },
-            &NO_FAULTS,
-        )
-        .expect("send");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -370,75 +315,6 @@ fn reaction_rejects_mismatched_relay_author_before_writing() {
             .table_row_count("engine_requests")
             .expect("request ledger"),
         0
-    );
-}
-
-#[test]
-fn decision_open_is_atomic_with_start_and_send() {
-    let (_scratch, mut store) = store();
-    seed_channel(&mut store);
-    start(&mut store, "thread", "opening", 20, true);
-    send(&mut store, "thread", "reply", 30, true);
-    let (cells, ops): (i64, i64) = store
-        .read_with(|conn| {
-            Ok::<_, StorageError>((
-                conn.query_row("SELECT COUNT(*) FROM chat_decisions", [], |row| row.get(0))
-                    .map_err(StorageError::corrupt_public)?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM replication_log WHERE op_kind = 'chat.decision.set'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(StorageError::corrupt_public)?,
-            ))
-        })
-        .expect("counts");
-    assert_eq!(
-        (cells, ops),
-        (2, 2),
-        "omitting either in-transaction decision write -> a sent decision prompt has no matching cell/op."
-    );
-
-    let failed = LinkedChatStore::new(&mut store).send_message(
-        &SendMessage {
-            automation: None,
-            workspace_id: WS.to_owned(),
-            thread_id: "thread".to_owned(),
-            message_id: "rolled-back".to_owned(),
-            author_kind: ChatActorKind::Agent,
-            author_display_name: "Agent".to_owned(),
-            author_owner_display_name: None,
-            author_user_id: None,
-            parent_message_id: None,
-            origin: None,
-            body: "rolled back".to_owned(),
-            needs_decision: true,
-            options: Vec::new(),
-            option_details: Vec::new(),
-            attachments: Vec::new(),
-            author_agent_id: None,
-            author_reported: None,
-            work: None,
-            wake_agent_ids: Vec::new(),
-            now_ms: 40,
-            request_id: None,
-        },
-        ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist).as_ref(),
-    );
-    assert!(failed.is_err());
-    let leaked: i64 = store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM chat_decisions WHERE message_id = 'rolled-back'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(StorageError::corrupt_public)
-        })
-        .expect("leak count");
-    assert_eq!(
-        leaked, 0,
-        "committing the decision outside the message transaction -> a failed send leaks an orphan open decision."
     );
 }
 

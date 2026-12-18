@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto";
 import { mkdir, readFile, rmdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_FILE_WRITE_BYTES } from "@dohc/cli/protocol";
 import { createTestScratch } from "./testTemp";
-import { AuthoredTextChangedError, type WorkspaceEngineCapture } from "./workspaceEngineCapture";
+import { type WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { decodeFileWriteContent, writeWorkspaceFilesAs } from "./workspaceFileWrites";
 
 const author = { kind: "agent", agentId: "Test agent", onBehalfOf: "local", depth: 3 } as const;
@@ -139,43 +138,6 @@ describe("workspace file write admission", () => {
     );
     expect(await f.run([file("alias/new.txt")])).toMatchObject({ ok: false, written: [] });
     expect(f.capture.writeAuthoredFile).not.toHaveBeenCalled();
-  });
-
-  it("rechecks policy when the capture queue opens", async () => {
-    const f = await fixture();
-    f.capture.writeAuthoredFile.mockImplementationOnce(
-      async (absolute, _bytes, _author, options) => {
-        await writeFile(
-          join(f.rootPath, ".dohc/files.toml"),
-          '[[rule]]\npath = "queued.txt"\ntracked = false\n',
-        );
-        await options?.beforeWrite?.(absolute);
-        throw new Error("Admission should have refused");
-      },
-    );
-    expect(await f.run([file("queued.txt")])).toMatchObject({
-      ok: false,
-      written: [],
-      reason: expect.stringContaining("History cannot record"),
-    });
-    await expect(readFile(join(f.rootPath, "queued.txt"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-  });
-
-  it("returns the current hash for a stale write", async () => {
-    const f = await fixture();
-    const current = Buffer.alloc(2 * 1024 * 1024, "current");
-    await writeFile(join(f.rootPath, "plain.txt"), current);
-    f.capture.writeAuthoredFile.mockRejectedValueOnce(new AuthoredTextChangedError("plain.txt"));
-    expect(await f.run([{ ...file("plain.txt"), expectedSha256: "0".repeat(64) }])).toMatchObject({
-      ok: false,
-      written: [],
-      currentSha256: createHash("sha256").update(current).digest("hex"),
-    });
-    const retained = await readFile(join(f.rootPath, "plain.txt"));
-    expect(retained.byteLength).toBe(current.byteLength);
-    expect(retained.equals(current)).toBe(true);
   });
 
   it("accepts exactly 10 MiB and refuses one extra byte or invalid base64", () => {

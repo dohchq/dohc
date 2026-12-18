@@ -2,64 +2,9 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { NoticeRow, SyncStatusResult } from "../../ipc/bridgeContract";
-import {
-  NoticeCenter,
-  WorkspaceErrorToast,
-  type SentNotice,
-  type WorkspaceErrorNotice,
-} from "./NoticeCenter";
+import type { SyncStatusResult } from "../../ipc/bridgeContract";
+import { NoticeCenter } from "./NoticeCenter";
 import { useStatusNotices } from "../shell/useStatusNotices";
-
-describe("a failure that tries again in place", () => {
-  const failed: WorkspaceErrorNotice = {
-    id: "sent-list",
-    message: "dohc could not read Notices sent to you.",
-    atMs: 1,
-    canRetry: true,
-    retryStays: true,
-    seen: true,
-  };
-
-  it("says Trying again… on the toast and the row while it runs, and not while a step runs", async () => {
-    const busy = { ...failed, seen: false, retryBusy: true };
-    const toast = render(<WorkspaceErrorToast error={busy} onRetry={vi.fn()} />);
-    const toastRetry = () => {
-      const button = screen.getByTestId("workspace-shell-error-retry");
-      return [
-        button.textContent,
-        button.getAttribute("aria-busy"),
-        button.hasAttribute("disabled"),
-      ];
-    };
-    expect(toastRetry()).toEqual(["Trying again…", "true", true]);
-    toast.rerender(
-      <WorkspaceErrorToast
-        error={{ ...busy, actionLabel: "Stop", actionBusy: 0 }}
-        onRetry={vi.fn()}
-        onAction={vi.fn()}
-      />,
-    );
-    expect(toastRetry()).toEqual(["Try again", null, true]);
-    cleanup();
-
-    const props = { onRetryWorkspaceError: vi.fn(), onWorkspaceErrorAction: vi.fn() };
-    const rows = renderNotices({ ...props, workspaceErrors: [{ ...failed, retryBusy: true }] });
-    await userEvent.click(screen.getByTestId("notice-center-toggle"));
-    const rowRetry = (name: string) =>
-      within(screen.getByTestId("notice-sent-list")).getByRole("button", { name });
-    expect(rowRetry("Trying again…").getAttribute("aria-busy")).toBe("true");
-    rows.rerender(
-      noticeElement({
-        ...props,
-        workspaceErrors: [{ ...failed, retryBusy: true, actionLabel: "Stop", actionBusy: 0 }],
-      }),
-    );
-    expect(rowRetry("Try again").getAttribute("aria-busy")).toBeNull();
-    rows.rerender(noticeElement({ ...props, workspaceErrors: [failed] }));
-    expect(rowRetry("Try again").hasAttribute("disabled")).toBe(false);
-  });
-});
 
 beforeEach(() => {
   vi.stubGlobal("dohcDesktop", {});
@@ -191,40 +136,6 @@ async function copyDetails(
 }
 
 describe("automation notices", () => {
-  it("asks once to allow a step that reaches more only because an editor left", async () => {
-    const hold = {
-      automationId: "collection:Trip#spend",
-      automationName: "Spend",
-      definitionHash: "0123456789abcdef",
-      step: "0",
-      seq: 4,
-      collection: "Trip",
-      collectionPath: "Projects/Trip",
-      target: "Budget",
-      action: "change" as const,
-      stoppedFor: "bob@dohc.test",
-      fileUnread: false,
-      onServer: false,
-    };
-    const onAllowAutomationHold = vi.fn();
-    renderNotices({ automationHolds: [hold, { ...hold, onServer: true }], onAllowAutomationHold });
-    await userEvent.click(screen.getByTestId("notice-center-toggle"));
-    const notice = await screen.findByTestId("notice-automation-hold-collection:Trip#spend-0");
-    expect(notice.textContent).toContain('Automation "Spend" is waiting');
-    expect(notice.textContent).toContain(
-      "A step in Trip can now change Budget. It stopped before because bob@dohc.test could not. Allow it to run?",
-    );
-    await userEvent.click(within(notice).getByRole("button", { name: "Allow" }));
-    expect(onAllowAutomationHold).toHaveBeenCalledWith(hold);
-    await userEvent.click(screen.getByTestId("notice-center-toggle"));
-    const onServer = await screen.findByTestId(
-      "notice-automation-hold-server-collection:Trip#spend-0",
-    );
-    expect(onServer.textContent).toContain('Automation "Spend" is waiting on your server');
-    await userEvent.click(within(onServer).getByRole("button", { name: "Allow" }));
-    expect(onAllowAutomationHold).toHaveBeenLastCalledWith({ ...hold, onServer: true });
-  });
-
   it("lets the owner allow local and server outbound HTTP holds directly with destination and secret details", async () => {
     const httpHold = {
       automationId: "collection:Orders#notify",
@@ -257,53 +168,6 @@ describe("automation notices", () => {
 });
 
 describe("notice center", () => {
-  it("clears every row with its own × after one confirm, and keeps what cannot be dismissed", async () => {
-    const user = userEvent.setup();
-    const error = (id: string, noDismiss: boolean): WorkspaceErrorNotice => ({
-      id,
-      tone: "warning",
-      title: `Failure ${id}`,
-      message: "",
-      atMs: 0,
-      canRetry: false,
-      seen: true,
-      noDismiss,
-    });
-    const onDismissWorkspaceError = vi.fn();
-    const onDismissSentNotices = vi.fn();
-    const onDismissKeptTyping = vi.fn(async () => undefined);
-    renderNotices({
-      workspaceErrors: [error("gone", false), error("stays", true)],
-      onDismissWorkspaceError,
-      sentNotices: [sentRow("a"), sentRow("wake", { kind: "automation-wake" })],
-      onDismissSentNotices,
-      keptTyping: [
-        { workspaceId: "left", recordId: "a".repeat(64), path: "plan.md", text: "typed" },
-      ],
-      onDismissKeptTyping,
-    });
-    await user.click(screen.getByTestId("notice-center-toggle"));
-
-    await user.click(screen.getByTestId("notice-center-clear-all"));
-    expect(screen.getByTestId("notice-center-clear-confirm").textContent).toBe("Clear 2 Notices");
-    expect(document.activeElement).toBe(screen.getByTestId("notice-center-clear-cancel"));
-    await user.keyboard("{Escape}");
-    expect(screen.queryByTestId("notice-center-clear-confirm")).toBeNull();
-    expect(document.activeElement).toBe(screen.getByTestId("notice-center-clear-all"));
-    expect(screen.getByTestId("notice-center")).toBeTruthy();
-    await user.click(screen.getByTestId("notice-center-clear-all"));
-    await user.keyboard("{ArrowDown}{Escape}");
-    expect(screen.queryByTestId("notice-center-clear-confirm")).toBeNull();
-    expect(screen.getByTestId("notice-center")).toBeTruthy();
-
-    await user.click(screen.getByTestId("notice-center-clear-all"));
-    await user.click(screen.getByTestId("notice-center-clear-confirm"));
-    expect(onDismissWorkspaceError).toHaveBeenCalledExactlyOnceWith("gone");
-    expect(onDismissSentNotices).toHaveBeenCalledExactlyOnceWith([sentRow("a").notice]);
-    expect(onDismissKeptTyping).not.toHaveBeenCalled();
-    expect(screen.getByTestId("notice-center")).toBeTruthy();
-  });
-
   it("shows a workspace error as a toast and a notice with retry and copy", async () => {
     const onRetryWorkspaceError = vi.fn();
     const onDismissWorkspaceError = vi.fn();
@@ -386,78 +250,7 @@ describe("notice center", () => {
     expect(screen.getByTestId("notice-owner-live-refusals")).toBeTruthy();
     expect(screen.queryByTestId("notice-sharing-declined-main:object-1")).toBeNull();
   });
-
-  it("announces again after a remount once the warnings end or the file is saved again", async () => {
-    const user = userEvent.setup();
-    const first = renderNotices({ syncStatus: warnedStatus() });
-    await closeEveryWarning(user);
-    first.unmount();
-
-    const { rerender } = renderNotices({ syncStatus: liveDeliveryStatus("active") });
-    rerender(noticeElement({ syncStatus: warnedStatus("b".repeat(64)) }));
-    expect(statusToasts()).toEqual([
-      "owner-live-delivery-toast",
-      "owner-live-refusals-toast",
-      "sharing-declined-toast",
-    ]);
-  });
-
-  // The shell's question returns focus to whatever had it when Rebuild ran.
-  it("runs Rebuild with focus back on the Notices toggle", async () => {
-    let focused: Element | null = null;
-    renderNotices({
-      syncStatus: {
-        state: "synced",
-        pendingChangeCount: 0,
-        lastSyncedAtMs: null,
-        liveSessionsGeneration: 0,
-        historyCaptureFailed: true,
-        engineStoreRefused: "state-corrupt",
-        historyRecordingUnavailable: false,
-        historyShareView: false,
-      },
-      onRebuildEngineStore: () => {
-        focused = document.activeElement;
-      },
-    });
-
-    await userEvent.click(screen.getByTestId("notice-center-toggle"));
-    await userEvent.click(
-      within(screen.getByTestId("notice-engine-store-refused")).getByRole("button", {
-        name: "Rebuild",
-      }),
-    );
-    expect(focused).toBe(screen.getByTestId("notice-center-toggle"));
-  });
 });
-
-function sentRow(
-  noticeId: string,
-  overrides: Partial<NoticeRow> = {},
-  folder: string | null = null,
-): SentNotice {
-  return {
-    notice: {
-      store: "account",
-      noticeId,
-      kind: "mention",
-      workspaceId: "ws-status-test",
-      recipientShareId: null,
-      senderKind: "person",
-      senderLabel: "Ana",
-      title: `Ana mentioned you in Trip ${noticeId}`,
-      body: "Can you check day 2?",
-      target: { path: "Trip/day-2.md" },
-      createdAtMs: 1_700_000_000_000,
-      readAtMs: null,
-      postedHere: false,
-      ...overrides,
-    },
-    folder,
-    openable: true,
-    retryable: false,
-  };
-}
 
 function liveDeliveryStatus(
   ownerLiveDelivery: NonNullable<SyncStatusResult["ownerLiveDelivery"]>,

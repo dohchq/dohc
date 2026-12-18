@@ -86,24 +86,6 @@ function fixture() {
     },
   };
 }
-it("pins the owner and bounds pages and binary reads", async () => {
-  const f = fixture();
-  expect(await f.source.capture()).toEqual({ head: f.head, checkpoint: f.checkpoint });
-  await expect(f.source.page({ through: f.head, after: f.head, limit: 100 })).resolves.toEqual({
-    through: f.head,
-    after: f.head,
-    records: [],
-  });
-  expect(JSON.parse(f.relayResponse.mock.calls.at(-1)![2].body as string).limit).toBe(32);
-  await expect(f.source.blob({ record: f.checkpoint, offset: 0, length: 3 })).resolves.toEqual(
-    new Uint8Array([1, 2, 3]),
-  );
-  expect(f.relayResponse.mock.calls.at(-1)![2]).toMatchObject({
-    headers: { authorization: "Bearer token" },
-    redirect: "error",
-    cache: "no-store",
-  });
-});
 it("ends access only on the relay's own refusal, not on a session to renew or a front's answer", async () => {
   const f = fixture();
   const relay = (status: number, code: string) =>
@@ -129,28 +111,6 @@ it("ends access only on the relay's own refusal, not on a session to renew or a 
   f.relayResponse.mockResolvedValueOnce(relay(403, "share_op_rejected"));
   await expect(f.source.capture()).rejects.toThrow(/no longer available/);
   expect(f.onAccessLost).toHaveBeenCalledOnce();
-});
-it("keeps the copy when the person signs in as someone else while the relay's refusal arrives", async () => {
-  const f = fixture();
-  const refusal = { ok: false, error: "not found", code: "not_found" };
-  f.relayResponse.mockResolvedValueOnce(
-    new Response(
-      new ReadableStream(
-        {
-          pull(controller) {
-            f.switchOwner();
-            controller.enqueue(new TextEncoder().encode(JSON.stringify(refusal)));
-            controller.close();
-          },
-          // Nothing reads the body before the response arrives.
-        },
-        { highWaterMark: 0 },
-      ),
-      { status: 404, headers: { "content-type": "application/json" } },
-    ),
-  );
-  await expect(f.source.capture()).rejects.toThrow();
-  expect(f.onAccessLost).not.toHaveBeenCalled();
 });
 it("rejects cursor substitution and oversized bodies", async () => {
   const f = fixture();

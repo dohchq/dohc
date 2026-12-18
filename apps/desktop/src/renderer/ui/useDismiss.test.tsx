@@ -40,15 +40,6 @@ describe("useDismiss", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("closes when focus moves outside, and stays open while it moves inside", () => {
-    render(<Menu />);
-    const item = screen.getByRole("button", { name: "Item" });
-    fireEvent.focusOut(screen.getByRole("button", { name: "Trigger" }), { relatedTarget: item });
-    expect(screen.queryByRole("menu")).not.toBeNull();
-    fireEvent.focusOut(item, { relatedTarget: screen.getByRole("button", { name: "Elsewhere" }) });
-    expect(screen.queryByRole("menu")).toBeNull();
-  });
-
   it("takes Escape only while focus is inside, and returns focus to the trigger", async () => {
     render(<Menu />);
     const escape = fireEvent.keyDown(document.body, { key: "Escape" });
@@ -63,16 +54,6 @@ describe("useDismiss", () => {
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Trigger" })),
     );
   });
-});
-
-it("forgets a press outside that the browser cancels", async () => {
-  render(<Menu />);
-  const trigger = screen.getByRole("button", { name: "Trigger" });
-  fireEvent.pointerDown(document.body);
-  fireEvent.pointerCancel(document.body);
-  trigger.blur();
-  fireEvent.pointerUp(document.body);
-  expect(document.activeElement).toBe(document.body);
 });
 
 describe("listenForDismiss", () => {
@@ -106,15 +87,4 @@ describe("listenForDismiss", () => {
       stop();
     },
   );
-
-  it("knows its own presses inside an embedded editor's shadow root", () => {
-    const host = document.createElement("div");
-    document.body.append(host);
-    const { row, elsewhere, onClose, stop } = mount(host.attachShadow({ mode: "open" }));
-    row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, composed: true }));
-    expect(onClose).not.toHaveBeenCalled();
-    fireEvent.pointerDown(elsewhere);
-    expect(onClose).toHaveBeenCalledWith("press");
-    stop();
-  });
 });

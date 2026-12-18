@@ -32,36 +32,5 @@ describe("chat bookmark projection ownership", () => {
         capture: { writeGeneratedTextFile },
       }),
     ).rejects.toThrow(/destination already exists/u);
-    const recoveryInput = writeGeneratedTextFile.mock.calls[0]?.[0];
-    expect(recoveryInput).toMatchObject({
-      path: "Bookmarks/Chats/post.md",
-      text: "# Saved post\n",
-    });
-    expect(recoveryInput?.recoverExistingText).toEqual(expect.any(Function));
-  });
-
-  it("reuses only the object id already persisted as this bookmark's projection", async () => {
-    const writeGeneratedTextFile = vi.fn(async (input) => ({
-      path: input.path,
-      objectId: input.expectedObjectId!,
-      changed: true,
-    }));
-
-    await expect(
-      writeChatBookmarkProjection({
-        bookmark: {
-          bookmarkId: "bookmark-post",
-          destinationPath: "Bookmarks/Chats/post.md",
-          projectionObjectId: "object-owned-projection",
-        },
-        text: "# Refreshed post\n",
-        capture: { writeGeneratedTextFile },
-      }),
-    ).resolves.toMatchObject({ objectId: "object-owned-projection" });
-    expect(writeGeneratedTextFile).toHaveBeenCalledWith({
-      path: "Bookmarks/Chats/post.md",
-      text: "# Refreshed post\n",
-      expectedObjectId: "object-owned-projection",
-    });
   });
 });

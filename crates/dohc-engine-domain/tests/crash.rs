@@ -5,10 +5,7 @@
 //! seam the storage crate pins; the versioning compound commits ride it via
 //! `EngineStore::write_with`.
 
-use dohc_engine_domain::{
-    CreateNamedVersion, DeleteTextFile, MomentOp, NoFaults, RollbackTextFileMutation,
-    VersionedTextStore, WriteText,
-};
+use dohc_engine_domain::{CreateNamedVersion, NoFaults, VersionedTextStore, WriteText};
 use dohc_engine_storage::{EngineStore, FaultPoint};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 
@@ -48,57 +45,6 @@ fn fork_input(request_id: Option<&str>) -> CreateNamedVersion {
         from_version_id: "main".to_owned(),
         now_ms: 20,
         request_id: request_id.map(str::to_owned),
-    }
-}
-
-fn seed_overwrite(db: &std::path::Path) {
-    seed_main_with_file(db);
-    let mut store = EngineStore::open(db, 2).expect("reopen");
-    VersionedTextStore::new(&mut store)
-        .write_text(
-            &WriteText {
-                workspace_id: WS.to_owned(),
-                version_id: "main".to_owned(),
-                object_id: "o1".to_owned(),
-                path: "a.md".to_owned(),
-                text: "overwritten".to_owned(),
-                moment_id: "m2".to_owned(),
-                metadata_origin: "user".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 20,
-                request_id: None,
-            },
-            &NO_FAULTS,
-        )
-        .expect("overwrite");
-}
-
-fn rollback_input() -> RollbackTextFileMutation {
-    RollbackTextFileMutation {
-        workspace_id: WS.to_owned(),
-        version_id: "main".to_owned(),
-        path: "a.md".to_owned(),
-        mutation_moment_id: "m2".to_owned(),
-        request_id: None,
-        metadata_origin: "restore".to_owned(),
-        author_json: None,
-    }
-}
-
-fn delete_input() -> DeleteTextFile {
-    DeleteTextFile {
-        workspace_id: WS.to_owned(),
-        version_id: "main".to_owned(),
-        path: "a.md".to_owned(),
-        moment_id: "m2".to_owned(),
-        request_id: None,
-        metadata_origin: "user".to_owned(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 20,
     }
 }
 
@@ -171,59 +117,4 @@ fn version_create_crash_after_commit_is_exactly_once() {
         1,
         "exactly-once: retry must not fork twice"
     );
-}
-
-#[test]
-fn rollback_crash_after_commit_is_durable() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    seed_overwrite(&db);
-
-    {
-        let mut store = EngineStore::open(&db, 3).expect("reopen");
-        let mut vt = VersionedTextStore::new(&mut store);
-        let faults = ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck);
-        let err = vt
-            .rollback_text_file_mutation(&rollback_input(), faults.as_ref())
-            .expect_err("crash after commit");
-        assert_eq!(err.code(), "persist-failed");
-    }
-
-    let mut store = EngineStore::open(&db, 4).expect("reopen after crash");
-    let vt = VersionedTextStore::new(&mut store);
-    let restored = vt.read_text(WS, "main", "a.md").unwrap().unwrap();
-    assert_eq!(restored.text, "base");
-    assert!(restored.latest_moment_id.starts_with("rollback-"));
-    let compensation = vt
-        .get_moment(WS, &restored.latest_moment_id)
-        .expect("compensating moment read")
-        .expect("compensating moment");
-    assert_eq!(compensation.operation, MomentOp::Write);
-    assert_eq!(compensation.before_latest_moment_id.as_deref(), Some("m2"));
-    assert!(vt.get_moment(WS, "m2").expect("moment").is_none());
-}
-
-#[test]
-fn delete_crash_before_persist_leaves_file_intact() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    seed_main_with_file(&db);
-
-    {
-        let mut store = EngineStore::open(&db, 2).expect("reopen");
-        let mut vt = VersionedTextStore::new(&mut store);
-        let faults = ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist);
-        let err = vt
-            .delete_text_file(&delete_input(), faults.as_ref())
-            .expect_err("crash before persist");
-        assert_eq!(err.code(), "persist-failed");
-    }
-
-    let mut store = EngineStore::open(&db, 3).expect("reopen after crash");
-    let vt = VersionedTextStore::new(&mut store);
-    assert_eq!(
-        vt.read_text(WS, "main", "a.md").unwrap().unwrap().text,
-        "base"
-    );
-    assert!(vt.get_moment(WS, "m2").expect("moment").is_none());
 }

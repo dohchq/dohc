@@ -141,18 +141,20 @@ describe("OwnerYDocOutbox restore-fenced discovery", () => {
     ]);
   });
 
-  it.each([
-    { queues: [{ ...row, pendingBytes: 0 }], next: null },
-    { queues: [{ ...row, oldestEntryAtMs: null }], next: null },
-    { queues: [{ ...row, binding: { ...binding, restoreFenceGeneration: -1 } }], next: null },
-    { queues: [row, row], next: null },
-    { queues: [row], next: "another-queue" },
-    { queues: [], next: "old-queue" },
-    { queues: [row], next: null, extra: true },
-  ])("rejects malformed or unbounded discovery responses", async (reply) => {
-    await expect(outbox(requester(reply)).listRestoreFenced({ limit: 1 })).rejects.toThrow(
-      TypeError,
-    );
+  it("rejects malformed or unbounded discovery responses", async () => {
+    for (const reply of [
+      { queues: [{ ...row, pendingBytes: 0 }], next: null },
+      { queues: [{ ...row, oldestEntryAtMs: null }], next: null },
+      { queues: [{ ...row, binding: { ...binding, restoreFenceGeneration: -1 } }], next: null },
+      { queues: [row, row], next: null },
+      { queues: [row], next: "another-queue" },
+      { queues: [], next: "old-queue" },
+      { queues: [row], next: null, extra: true },
+    ]) {
+      await expect(outbox(requester(reply)).listRestoreFenced({ limit: 1 })).rejects.toThrow(
+        TypeError,
+      );
+    }
   });
 });
 
@@ -521,37 +523,39 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
     );
   });
 
-  it.each([
-    "binding",
-    "base-digest",
-    "base-length",
-    "cursor-snapshot",
-    "cursor-sequence",
-    "missing-cursor",
-    "update-hash",
-    "changed",
-  ])("refuses a delivery head with %s damage before returning an entry", async (damage) => {
-    const result = pendingResult();
-    result.binding.lineageClaimId = result.baseUpdateDigest;
-    const expected = { ...result.binding };
-    if (damage === "binding") result.binding.objectId = "other";
-    if (damage === "base-digest") result.baseUpdateDigest = "f".repeat(64);
-    const responses = pages(result, 4096),
-      header = responses[0]!;
-    const raw = JSON.parse(Buffer.from(header.bytesBase64, "base64").toString());
-    if (damage === "base-length") raw.baseByteLength = 0;
-    if (damage === "cursor-snapshot") raw.firstEntryCursor.snapshot = "f".repeat(64);
-    if (damage === "cursor-sequence") raw.firstEntryCursor.sequence = raw.nextSequence;
-    if (damage === "missing-cursor") delete raw.firstEntryCursor;
-    const bytes = Buffer.from(JSON.stringify(raw));
-    header.bytesBase64 = bytes.toString("base64");
-    header.digest = sha(bytes);
-    header.totalBytes = bytes.length;
-    if (damage === "update-hash")
-      responses.find((page) => page.part === "update")!.bytesBase64 = "BQYH";
-    const run = deliveryReader(responses, expected, damage === "changed" ? 3 : undefined);
-    await expect(run.read()).rejects.toThrow();
-    expect(run.requests.length).toBeLessThanOrEqual(3);
+  it("refuses a damaged delivery head before returning an entry", async () => {
+    for (const damage of [
+      "binding",
+      "base-digest",
+      "base-length",
+      "cursor-snapshot",
+      "cursor-sequence",
+      "missing-cursor",
+      "update-hash",
+      "changed",
+    ]) {
+      const result = pendingResult();
+      result.binding.lineageClaimId = result.baseUpdateDigest;
+      const expected = { ...result.binding };
+      if (damage === "binding") result.binding.objectId = "other";
+      if (damage === "base-digest") result.baseUpdateDigest = "f".repeat(64);
+      const responses = pages(result, 4096),
+        header = responses[0]!;
+      const raw = JSON.parse(Buffer.from(header.bytesBase64, "base64").toString());
+      if (damage === "base-length") raw.baseByteLength = 0;
+      if (damage === "cursor-snapshot") raw.firstEntryCursor.snapshot = "f".repeat(64);
+      if (damage === "cursor-sequence") raw.firstEntryCursor.sequence = raw.nextSequence;
+      if (damage === "missing-cursor") delete raw.firstEntryCursor;
+      const bytes = Buffer.from(JSON.stringify(raw));
+      header.bytesBase64 = bytes.toString("base64");
+      header.digest = sha(bytes);
+      header.totalBytes = bytes.length;
+      if (damage === "update-hash")
+        responses.find((page) => page.part === "update")!.bytesBase64 = "BQYH";
+      const run = deliveryReader(responses, expected, damage === "changed" ? 3 : undefined);
+      await expect(run.read()).rejects.toThrow();
+      expect(run.requests.length).toBeLessThanOrEqual(3);
+    }
   });
 
   it("refuses corrupt blob bytes even when the advertised length is unchanged", async () => {

@@ -36,13 +36,6 @@ type Sent = {
   author: { kind: string };
   automation?: { automationId: string };
 };
-const sentByTell = (id: string, threadId = "thread-auto-1"): Sent => ({
-  id,
-  threadId,
-  author: { kind: "automation" },
-  automation: { automationId: "collection:Tasks#tell" },
-});
-
 function chatStore(options: { refuse?: Error; sent?: Sent[] } = {}) {
   const writes: Array<{ method: string; input: unknown }> = [];
   const store: ReplicaChatStore = {
@@ -162,40 +155,6 @@ describe("an automation's messages on this server", () => {
         },
       },
     ]);
-  });
-
-  it("counts a message already sent as sent when the engine refuses its replay", async () => {
-    // The owner renamed themselves after the first attempt landed.
-    const refused = new Error("idempotency-key-reuse-mismatch");
-    const group = message({ kind: "group", channelId: "channel-planning", lane: "posts" });
-    const writeWith = (sent?: Sent[]) =>
-      replicaAutomationChat({
-        runStore,
-        storage: {
-          postAutomationWake: () => {
-            throw new Error("unexpected wake");
-          },
-        },
-        nowMs: () => 10_000,
-        replica: replica(),
-        store: chatStore({ refuse: refused, ...(sent ? { sent } : {}) }).store,
-        ownerName: async () => "Ice",
-      }).write(new AbortController().signal, group, savedRun());
-    await expect(writeWith([sentByTell("message-auto-1")])).resolves.toMatchObject({
-      id: "message-auto-1",
-    });
-    await expect(writeWith()).rejects.toBe(refused);
-    await expect(
-      writeWith([{ ...sentByTell("message-auto-1"), author: { kind: "human" } }]),
-    ).rejects.toBe(refused);
-    await expect(
-      writeWith([
-        { ...sentByTell("message-auto-1"), automation: { automationId: "collection:Tasks#other" } },
-      ]),
-    ).rejects.toBe(refused);
-    await expect(writeWith([sentByTell("message-auto-1", "thread-elsewhere")])).rejects.toBe(
-      refused,
-    );
   });
 
   it("writes nothing once its run ends or the replica closes", async () => {

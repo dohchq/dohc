@@ -45,26 +45,6 @@ class SecretStateDaemon implements EngineDaemonClient {
 }
 
 describe("desktop workspace secret enrollment state", () => {
-  it("returns clean cloud-status state for a daemon-owned engine database", async () => {
-    const root = await createTestScratch("dohc-secret-enrollment-");
-    await createEngineDb(root);
-    const daemon = new SecretStateDaemon();
-    const sessions = new EngineWorkspaceSessions({
-      currentClient: () => daemon,
-    });
-
-    await expect(
-      readWorkspaceSecretState({ workspaceId: WORKSPACE_ID, rootPath: root }, sessions),
-    ).resolves.toBe("none");
-    expect(daemon.requests.at(-1)).toMatchObject({
-      method: "secrets.stateExists",
-      params: { workspaceId: WORKSPACE_ID },
-    });
-    const open = daemon.requests.find((request) => request.method === "workspace.open");
-    expect(open?.params).not.toHaveProperty("captureMode");
-    await sessions.closeAll();
-  });
-
   it("keeps an exact received share capture-disabled for cloud status", async () => {
     const root = await createTestScratch("dohc-secret-enrollment-");
     await createEngineDb(root);

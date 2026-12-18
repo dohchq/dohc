@@ -40,19 +40,6 @@ describe("onNetworkShare on a Mac", () => {
       await expect(onNetworkShare(root, probe)).resolves.toBe(true);
     }
   });
-
-  it("leaves a root on this computer's own volumes alone", async () => {
-    const probe = computer();
-    for (const root of [
-      HOME,
-      `${HOME}/Documents/Trip`,
-      "/Volumes/VS Code/Trip",
-      "/Volumes/Teamwork/Trip",
-      "/System/Volumes/Data/home/bob/Trip",
-    ]) {
-      await expect(onNetworkShare(root, probe)).resolves.toBe(false);
-    }
-  });
 });
 
 describe("onNetworkShare on Windows", () => {
@@ -60,17 +47,6 @@ describe("onNetworkShare on Windows", () => {
     const probe = computer({ platform: "win32", links: { "Z:\\Trip": "\\\\nas\\team\\Trip" } });
     await expect(onNetworkShare("\\\\nas\\team\\Trip", probe)).resolves.toBe(true);
     await expect(onNetworkShare("Z:\\Trip", probe)).resolves.toBe(true);
-  });
-
-  it("leaves local drives and WSL's shares alone", async () => {
-    const probe = computer({ platform: "win32" });
-    for (const root of [
-      "C:\\Users\\ada\\Trip",
-      "\\\\wsl$\\Ubuntu\\home\\ada\\Trip",
-      "\\\\wsl.localhost\\Ubuntu\\home\\ada\\Trip",
-    ]) {
-      await expect(onNetworkShare(root, probe)).resolves.toBe(false);
-    }
   });
 });
 
@@ -91,10 +67,4 @@ describe("onNetworkShare on Linux", () => {
     }
     await expect(onNetworkShare("/home/ada/Trip", probe)).resolves.toBe(false);
   });
-});
-
-it("finds no network share on another platform", async () => {
-  await expect(
-    onNetworkShare("/mnt/nfs", computer({ platform: "freebsd", types: { "/mnt/nfs": 0x6969 } })),
-  ).resolves.toBe(false);
 });

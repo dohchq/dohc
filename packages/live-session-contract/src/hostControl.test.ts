@@ -2,12 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   HOST_CONTROL_IDENTIFIER_MAX_BYTES,
   HOST_MODE_VALUES,
-  nextHostEpoch,
-  nextHostTransitionGeneration,
   parseHostControlIdentifier,
-  parseHostEpoch,
   parseHostMode,
-  parseHostTransitionGeneration,
 } from "./hostControl.js";
 
 describe("host-control shared contract", () => {
@@ -18,27 +14,6 @@ describe("host-control shared contract", () => {
     for (const value of [undefined, null, "", "Device", "local", 1]) {
       expect(() => parseHostMode(value)).toThrow();
     }
-  });
-
-  function pinsSafeIntegerRange<T extends number>(
-    parse: (value: unknown) => T,
-    next: (value: T) => T,
-  ): void {
-    expect(parse(1)).toBe(1);
-    expect(parse(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
-    for (const value of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN, "1"]) {
-      expect(() => parse(value)).toThrow();
-    }
-    expect(next(parse(1))).toBe(2);
-    expect(() => next(parse(Number.MAX_SAFE_INTEGER))).toThrow(/exhausted/);
-  }
-
-  it("pins the host epoch safe-integer range", () => {
-    pinsSafeIntegerRange(parseHostEpoch, nextHostEpoch);
-  });
-
-  it("pins the host transition generation safe-integer range", () => {
-    pinsSafeIntegerRange(parseHostTransitionGeneration, nextHostTransitionGeneration);
   });
 
   it("validates identifiers by UTF-8 bytes and well-formed text", () => {

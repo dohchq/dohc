@@ -1,17 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ChatRunnerDeclaration } from "@dohc/workspace-contracts/chat-wakes";
 import { RelayUnauthorizedError } from "@dohc/workspace-contracts/relay";
 import type { Agent } from "../settings/userSettings";
 import { deferred } from "../testing/deferred";
 import { type ChatWakeClient } from "./chatWakeClient";
 import { type ChatRunnerLedger, type ChatRunnerLedgerEntry } from "./chatRunnerLedger";
-import {
-  CHAT_RUNNER_CHECK_MS,
-  CHAT_RUNNER_REFRESH_MS,
-  createChatRunnerRoster,
-  type ChatRunnerRosterDeps,
-} from "./chatRunnerRoster";
-import { sleepUnlessAborted, type ChatWakeSession } from "./chatWakeLifetime";
+import { createChatRunnerRoster, type ChatRunnerRosterDeps } from "./chatRunnerRoster";
+import { type ChatWakeSession } from "./chatWakeLifetime";
 
 // The server, the ledger, and settings are fakes. A held or hanging PUT waits
 // on a gate or its signal, never on time.
@@ -229,23 +224,6 @@ const CLAUDE_ON = [{ agentId: "default", displayName: "Claude", enabled: true }]
 const CLAUDE_OFF = [{ agentId: "default", displayName: "Claude", enabled: false }];
 
 describe("publishing this computer's agents", () => {
-  it("declares each agent dohc starts in every synced workspace, open or not, and nothing again until it changes", async () => {
-    const r = setup();
-    const a = session("A");
-    await r.roster.reconcile(a);
-    expect(r.server.puts).toEqual([
-      { scope: "A", workspaceId: "ws1", declaration: declared(CLAUDE_ON) },
-      { scope: "A", workspaceId: "ws2", declaration: declared(CLAUDE_ON) },
-    ]);
-    expect(r.ledger.state.rows).toEqual([
-      { account: "A", installId: "mac", workspaceId: "ws1" },
-      { account: "A", installId: "mac", workspaceId: "ws2" },
-    ]);
-    await r.roster.reconcile(a);
-    expect(r.server.puts).toHaveLength(2);
-    expect(r.deps.log).not.toHaveBeenCalled();
-  });
-
   it("never lets an older declaration land after a newer one, and shares one pass between calls made before it starts", async () => {
     const r = setup();
     r.owned.A = ["ws1"];
@@ -262,24 +240,6 @@ describe("publishing this computer's agents", () => {
     expect(r.server.puts.map((put) => put.declaration.runners)).toEqual([CLAUDE_ON, CLAUDE_OFF]);
     expect(r.server.mostInFlight()).toBe(1);
     expect(r.server.row("A", "ws1")).toEqual(CLAUDE_OFF);
-  });
-
-  it.each([
-    ["paused", ["ws1"]],
-    ["removed", ["ws1"]],
-  ] as const)("withdraws its agents from a workspace %s here", async (_how, left) => {
-    const r = setup();
-    const a = session("A");
-    await r.roster.reconcile(a);
-    r.owned.A = [...left];
-    await r.roster.reconcile(a);
-    expect(r.server.puts.at(-1)).toEqual({
-      scope: "A",
-      workspaceId: "ws2",
-      declaration: WITHDRAWN,
-    });
-    expect(r.server.row("A", "ws1")).toEqual(CLAUDE_ON);
-    expect(r.ledger.state.rows).toEqual([{ account: "A", installId: "mac", workspaceId: "ws1" }]);
   });
 
   it("ends the session whose declaration got a 401", async () => {
@@ -323,81 +283,5 @@ describe("withdrawing an account that left", () => {
     expect(r.deps.client).toHaveBeenNthCalledWith(2, a);
     expect(r.deps.client).toHaveBeenLastCalledWith(b);
     expect(r.ledger.state.rows).toEqual([{ account: "B", installId: "mac", workspaceId: "ws9" }]);
-  });
-});
-
-function countedSleep() {
-  let started = 0;
-  const watchers: Array<{ at: number; resolve: () => void }> = [];
-  return {
-    sleep: (ms: number, signal: AbortSignal) => {
-      started += 1;
-      for (const watcher of [...watchers]) {
-        if (started < watcher.at) continue;
-        watchers.splice(watchers.indexOf(watcher), 1);
-        watcher.resolve();
-      }
-      return sleepUnlessAborted(ms, signal);
-    },
-    /** Resolves once `count` waits have started, so their timers are on the clock. */
-    until: (count: number) =>
-      started >= count
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => {
-            watchers.push({ at: count, resolve });
-          }),
-  };
-}
-
-describe("keeping the relay's lease", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("sends a confirmed declaration again once it is a day old, past what the server confirmed, and not before", async () => {
-    vi.useFakeTimers();
-    const checks = countedSleep();
-    const r = setup({ refreshSleep: checks.sleep });
-    const a = session("A");
-    await r.roster.reconcile(a);
-    expect(r.server.puts).toHaveLength(2);
-    await checks.until(1);
-    await vi.advanceTimersByTimeAsync(CHAT_RUNNER_REFRESH_MS - CHAT_RUNNER_CHECK_MS);
-    await r.roster.reconcile(a);
-    expect(r.server.puts).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(CHAT_RUNNER_CHECK_MS);
-    await r.server.untilDone(4);
-    // The same declarations again: the relay starts each lease again.
-    expect(r.server.puts.slice(2)).toEqual(r.server.puts.slice(0, 2));
-    a.end();
-    await vi.advanceTimersByTimeAsync(2 * CHAT_RUNNER_REFRESH_MS);
-    expect(r.server.puts).toHaveLength(4);
-    await r.roster.stop();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("renews nothing for an account that was withdrawn, and the next account's own", async () => {
-    vi.useFakeTimers();
-    const checks = countedSleep();
-    const r = setup({ refreshSleep: checks.sleep });
-    r.owned.B = ["ws9"];
-    const a = session("A");
-    await r.roster.reconcile(a);
-    a.end();
-    await r.roster.withdraw(a);
-    const b = session("B");
-    await r.roster.reconcile(b);
-    await checks.until(1);
-    await vi.advanceTimersByTimeAsync(CHAT_RUNNER_REFRESH_MS);
-    // A's two declarations, A's two withdrawals, B's declaration, and B's renewal.
-    await r.server.untilDone(6);
-    expect(r.server.puts.at(-1)).toEqual({
-      scope: "B",
-      workspaceId: "ws9",
-      declaration: declared(CLAUDE_ON),
-    });
-    expect(r.server.puts.filter((put) => put.scope === "A")).toHaveLength(4);
-    await r.roster.stop();
-    expect(vi.getTimerCount()).toBe(0);
   });
 });

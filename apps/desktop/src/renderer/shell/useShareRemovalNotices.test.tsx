@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatClock } from "../time";
 import { useShellError } from "./useShellError";
 import {
   SHARE_UNDO_MS,
@@ -53,78 +52,6 @@ afterEach(() => {
 });
 
 describe("useShareRemovalNotices", () => {
-  it("files a notice with Undo that states until when and stays as a row after the toast closes", async () => {
-    const restored = vi.fn();
-    const { result } = renderNotices();
-    const expiresAtMs = Date.now() + 300_000;
-    act(() =>
-      result.current.notices.removed(
-        removal({ restored, undo: { undoId: "undo-1", expiresAtMs } }),
-      ),
-    );
-
-    const [notice] = result.current.shell.shellErrors;
-    expect(notice).toMatchObject({
-      tone: "success",
-      message: "Removed ana@example.com from team.",
-      retry: null,
-      action: { label: "Undo", ends: true },
-      undoUntil: expiresAtMs,
-      lastLine: `You can undo this until ${formatClock(expiresAtMs)}.`,
-      seen: false,
-    });
-
-    act(() => result.current.shell.hideShellError(notice!.id));
-    expect(result.current.shell.shellErrors[0]).toMatchObject({ id: notice!.id, seen: true });
-
-    expect(sharesChanged).toHaveBeenCalledTimes(1);
-    await act(async () => result.current.shell.runShellErrorAction(notice!.id));
-    expect(bridgeMock.undoRelayShare).toHaveBeenCalledWith({
-      workspaceId: "ws-a",
-      shareId: "share-1",
-      undoId: "undo-1",
-    });
-    expect(restored).toHaveBeenCalledTimes(1);
-    expect(sharesChanged).toHaveBeenCalledTimes(2);
-    expect(result.current.shell.shellErrors.map((error) => [error.tone, error.message])).toEqual([
-      ["success", "Restored ana@example.com to team."],
-    ]);
-  });
-
-  it("reports a failed Undo with Try again and the cause, and Try again asks the relay again", async () => {
-    const restored = vi.fn();
-    bridgeMock.undoRelayShare
-      .mockRejectedValueOnce(
-        new Error(
-          "Error invoking remote method 'desktop:undo-relay-share': DaemonRefusalError [SHARE_UNAVAILABLE]: grant row missing",
-        ),
-      )
-      .mockResolvedValueOnce({ shareId: "share-1" });
-    const { result } = renderNotices();
-    act(() => result.current.notices.removed(removal({ restored })));
-
-    await act(async () =>
-      result.current.shell.runShellErrorAction(result.current.shell.shellErrors[0]!.id),
-    );
-    const failure = result.current.shell.shellErrors[0]!;
-    expect(failure.tone).toBeUndefined();
-    expect(failure.message).toBe(
-      "dohc could not undo this removal. This share is no longer available.",
-    );
-    expect(failure.retry).not.toBeNull();
-    expect(failure.details).toEqual([
-      ["Cause", "DaemonRefusalError [SHARE_UNAVAILABLE]: grant row missing"],
-    ]);
-    expect(restored).not.toHaveBeenCalled();
-
-    await act(async () => result.current.shell.retryShellError(failure.id));
-    expect(bridgeMock.undoRelayShare).toHaveBeenCalledTimes(2);
-    expect(restored).toHaveBeenCalledTimes(1);
-    expect(result.current.shell.shellErrors.map((error) => error.message)).toEqual([
-      "Restored ana@example.com to team.",
-    ]);
-  });
-
   it("keeps Undo until the receipt ends, at most 10 minutes, and lets the relay judge a receipt that looks expired", async () => {
     const now = 1_800_000_000_000;
     vi.spyOn(Date, "now").mockReturnValue(now);

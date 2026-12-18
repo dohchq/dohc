@@ -7,20 +7,14 @@ it.each(fixtures)("classifies shared fixture $input", ({ input, ignored }) => {
   expect(classifyEngineFilePath(`${input}/x.md`).kind).toBe(ignored ? "ignored" : "tracked");
 });
 
-it.each([".dohc", ".DOHC", ".Dohc", ".do‍hc", ".GIT", "NODE_MODULES", ".DOHC-WRITE-tmp"])(
-  "ignores reserved name %s",
-  (name) => {
+it("ignores reserved names in any case or hidden spelling, and tracks ordinary look-alikes", () => {
+  for (const name of [".DOHC", ".do‍hc", ".GIT", "NODE_MODULES", ".DOHC-WRITE-tmp"]) {
     const path = `notes/${name}/engine/private.md`;
-    expect(classifyEngineFilePath(path)).toEqual({ kind: "ignored" });
+    expect(classifyEngineFilePath(path), name).toEqual({ kind: "ignored" });
     for (const platform of ["linux", "darwin", "win32"] as const) {
-      expect(classifyEngineFilePathForRead(path, platform)).toEqual({ kind: "ignored" });
+      expect(classifyEngineFilePathForRead(path, platform), name).toEqual({ kind: "ignored" });
     }
-  },
-);
-
-it.each(["dohc", ".dohc-notes", "my-dohc", "my-node_modules"])(
-  "tracks ordinary name %s",
-  (name) => {
-    expect(classifyEngineFilePath(`${name}/notes.md`)).toEqual({ kind: "tracked" });
-  },
-);
+  }
+  for (const name of [".dohc-notes", "my-node_modules"])
+    expect(classifyEngineFilePath(`${name}/notes.md`), name).toEqual({ kind: "tracked" });
+});

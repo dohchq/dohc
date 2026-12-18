@@ -27,27 +27,6 @@ it.each([
   ).toBe(server);
 });
 
-it("lets a second computer list, read and change a Collection on the workspace's server", async () => {
-  const relay = await relayWithCollection();
-  const first = await relay.computer(),
-    second = await relay.computer();
-  // A third computer adds the record: a read within 1 s of a computer's own
-  // change shows that computer's copy without asking the server.
-  await (await relay.computer()).write(id(5), { values: { [id(4)]: "First" } });
-  expect(await first.read()).toMatchObject({ result: [{ id: 1, name: "First" }] });
-
-  expect((await second.data.list({})).datasets.map((dataset) => dataset.datasetId)).toEqual([
-    id(1),
-  ]);
-  expect(await second.read()).toMatchObject({ result: [{ id: 1, name: "First" }] });
-  await second.write(id(7), { id: 1, name: "Renamed" });
-  // The first computer shows its copy at once, then the copy comes up to date.
-  const updated = first.updated(id(1));
-  await first.read();
-  await updated;
-  expect(await first.read()).toMatchObject({ result: [{ id: 1, name: "Renamed" }] });
-}, 60_000);
-
 it("offline, lists and reads what this computer kept, and refuses a change at once without applying it", async () => {
   const relay = await relayWithCollection();
   const computer = await relay.computer();

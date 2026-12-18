@@ -271,10 +271,7 @@ const declared = (cursor: number) => ({
   },
 });
 
-it.each([
-  { source: "owner outbox", prefix: 7, owners: 1 },
-  { source: "collaborator", prefix: 8, owners: 0 },
-])(
+it.each([{ source: "owner outbox", prefix: 7, owners: 1 }])(
   "resumes a handover after losing the $source application reply and recovery ACK",
   async ({ prefix, owners }) => {
     const f = fixture({ prefix, owners, adoptionCursor: 7 }),

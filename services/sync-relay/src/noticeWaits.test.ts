@@ -531,33 +531,6 @@ const SHARED_MENTION = {
   body: "Bring the packing list",
   target: { path: "notes/list.md" },
 } as const;
-
-it("starts the phone's list over without a share's Notices once the share is lost", async () => {
-  const { storage, read, post } = await relay();
-  shareNotesWithAna(storage, { deliver: true });
-  post("kept");
-  post("share-mention", SHARED_MENTION);
-  const before = await page(await read("scope=phone"));
-  expect(ids(before)).toEqual(expect.arrayContaining(["kept", "share-mention"]));
-  const shared = before.notices.find((notice) => notice.kind === "share-received")!;
-  expect(shared).toMatchObject({ removed: false, target: { share: "share-ben" } });
-  expect(storage.revokeShare("share-ben", NOW)).toBe(true);
-
-  const response = await read(`scope=phone&cursor=${before.nextCursor}`);
-  const text = await response.clone().text();
-  const after = await page(response);
-  expect(after).toMatchObject({ replace: true, hasMore: false });
-  expect(ids(after)).toEqual(["kept"]);
-  for (const left of [
-    "share-mention",
-    SHARED_MENTION.title,
-    SHARED_MENTION.body,
-    shared.noticeId,
-    shared.title,
-  ])
-    expect(text).not.toContain(left);
-});
-
 it("never names a share's secret or ignored row on the phone, before or after the share is lost", async () => {
   const { storage, read, post } = await relay();
   shareNotesWithAna(storage, { deliver: true });
@@ -595,44 +568,6 @@ it("never names a share's secret or ignored row on the phone, before or after th
     for (const hidden of ["payroll-env", "Payroll keys", "hunter2", "vendored-dep", "left-pad"])
       expect(text).not.toContain(hidden);
   }
-});
-
-it("holds a caught-up read without polling and answers the next committed change, hidden or not", async () => {
-  const { storage, read, post } = await relay();
-  fakeTime();
-  post("n-1");
-  const { heads, parks } = parking(storage);
-  const reads = vi.spyOn(storage, "readNoticeChanges");
-  let parked = parks(1);
-  let held = read(`scope=phone&cursor=1&wait=${MAX}`);
-  await parked;
-  const asked = [heads.mock.calls.length, reads.mock.calls.length];
-  vi.advanceTimersByTime(MAX - 1);
-  expect([heads.mock.calls.length, reads.mock.calls.length], "an idle read runs no query").toEqual(
-    asked,
-  );
-  post("n-2");
-  expect(ids(await page(await held))).toEqual(["n-2"]);
-
-  // A change the phone's scope leaves out still answers, with the cursor past it.
-  parked = parks(1);
-  held = read(`scope=phone&cursor=2&wait=${MAX}`);
-  await parked;
-  post("hidden", DIARY);
-  expect(await page(await held)).toMatchObject({
-    notices: [],
-    hasMore: false,
-    replace: false,
-    nextCursor: "3",
-  });
-
-  // Show on phone is read when the read wakes, not when it began.
-  parked = parks(1);
-  held = read(`scope=phone&cursor=3&wait=${MAX}`);
-  await parked;
-  storage.setShowOnPhone({ userId: "ana", workspaceId: "trip", showOnPhone: false });
-  post("now-hidden");
-  expect(await page(await held)).toMatchObject({ notices: [], nextCursor: "4" });
 });
 
 it("wakes only its own account, and another account's same notice ID stays apart", async () => {

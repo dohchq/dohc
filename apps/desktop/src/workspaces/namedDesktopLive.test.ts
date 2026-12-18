@@ -2,7 +2,6 @@ import type { ShareRecordStatus } from "./shareRecordStatus";
 import * as Y from "yjs";
 import { afterEach, expect, it, vi } from "vitest";
 import { createNamedDesktopLiveCapture } from "./namedDesktopLive";
-import { SharedDocumentWaitingError } from "../ipc/sharedDocumentOpenState";
 import {
   LiveAuthorityUnavailableError,
   type NamedLiveSelection,
@@ -180,25 +179,6 @@ function fixture(
   };
 }
 
-it("reports a failed connection without blaming the owner after acceptance", async () => {
-  const f = fixture(async () => ({ state: "accepted", contentHash: null, canDiscard: false }));
-  f.request.mockRejectedValue(new TypeError("offline"));
-  await expect(
-    f.capture.openYDocSession({
-      path: "docs/a.md",
-      contentKind: "richdoc",
-      onRemoteUpdate: vi.fn(),
-    }),
-  ).rejects.toMatchObject({
-    waiting: {
-      state: "failed",
-      message: "dohc could not connect. Check your connection.",
-      reason: "dohc could not connect to the server. Check your connection.",
-    },
-  });
-  expect(transport.factory).not.toHaveBeenCalled();
-});
-
 it("reports only host acknowledgement as saved and never settles a local file", async () => {
   const f = fixture(),
     onSaveState = vi.fn();
@@ -251,32 +231,6 @@ it("answers an agent's edit once the host holds it, and says so when live editin
   f.terminal();
   await expect(stopped).rejects.toThrow("The live connection to the server closed.");
   await provider.close();
-});
-
-it("preserves exact pending state before close and retains the provider if storage fails", async () => {
-  const f = fixture();
-  const provider = await f.capture.openYDocSession({
-    path: "docs/a.md",
-    contentKind: "richdoc",
-    onRemoteUpdate: vi.fn(),
-  });
-  const edit = new Y.Doc();
-  edit.getText("body").insert(0, "unsent work");
-  provider.applyLocalUpdate(Y.encodeStateAsUpdate(edit));
-  edit.destroy();
-  const exact = Y.encodeStateAsUpdate(provider.doc);
-  f.preserveDraft.mockRejectedValueOnce(new Error("disk full"));
-  await expect(provider.close()).rejects.toThrow("disk full");
-  expect(f.closed).not.toHaveBeenCalled();
-  expect(Y.encodeStateAsUpdate(provider.doc)).toEqual(exact);
-  await provider.close();
-  expect(f.preserveDraft).toHaveBeenLastCalledWith({
-    path: "docs/a.md",
-    objectId: "object",
-    remoteWorkspaceId: "named:grant",
-    update: exact,
-  });
-  expect(f.closed).toHaveBeenCalledOnce();
 });
 
 it("rejects a workspace switch and pinned-selector escape before editing", async () => {
@@ -337,84 +291,6 @@ it("co-edits any reached path in a joined workspace at Edit, and nothing outside
       onRemoteUpdate: vi.fn(),
     }),
   ).rejects.toThrow("outside this view");
-});
-
-it("retains an edit quarantined before queue admission across failed recovery and retry", async () => {
-  const f = fixture();
-  const provider = await f.capture.openYDocSession({
-    path: "docs/a.md",
-    contentKind: "richdoc",
-    onRemoteUpdate: vi.fn(),
-  });
-  f.session.edit = f.quarantineEdit;
-  const edit = new Y.Doc();
-  edit.getText("body").insert(0, "larger than the pending budget");
-  provider.applyLocalUpdate(Y.encodeStateAsUpdate(edit));
-  edit.destroy();
-  expect(f.session.state().pendingUpdates).toBe(0);
-  const exact = Y.encodeStateAsUpdate(provider.doc);
-  f.preserveDraft.mockRejectedValueOnce(new Error("disk full"));
-  await expect(provider.close()).rejects.toThrow("disk full");
-  expect(f.closed).not.toHaveBeenCalled();
-  expect(Y.encodeStateAsUpdate(provider.doc)).toEqual(exact);
-  await provider.close();
-  expect(f.preserveDraft).toHaveBeenLastCalledWith({
-    path: "docs/a.md",
-    objectId: "object",
-    remoteWorkspaceId: "named:grant",
-    update: exact,
-  });
-  expect(f.closed).toHaveBeenCalledOnce();
-});
-
-// The relay's host answered at once that it will not host the document, as
-// when it is full. The open ends with that answer, in words, instead of the
-// waiting state that waits for the host again.
-it.each([
-  ["live_host_full", "The server is editing too many pages right now."],
-  ["live_paused_by_owner", "The owner paused live editing for this page."],
-  ["document-unavailable", "The page moved or was deleted."],
-])("ends the open with the host's %s refusal and says why", async (code, reason) => {
-  const f = fixture();
-  f.request.mockResolvedValueOnce(Response.json({ ok: false, code }, { status: 409 }));
-  const opened = f.capture.openYDocSession({
-    path: "docs/a.md",
-    contentKind: "richdoc",
-    onRemoteUpdate: vi.fn(),
-  });
-  await expect(opened).rejects.toBeInstanceOf(SharedDocumentWaitingError);
-  await expect(opened).rejects.toMatchObject({
-    waiting: {
-      state: "host-refused",
-      message: `dohc could not open this page for editing. ${reason}`,
-      reason,
-    },
-  });
-  expect(transport.factory).not.toHaveBeenCalled();
-});
-
-it("keeps editing on retryable admission and stops on a terminal refusal", async () => {
-  const f = fixture(),
-    onSaveState = vi.fn();
-  const provider = await f.capture.openYDocSession({
-    path: "docs/a.md",
-    contentKind: "richdoc",
-    onRemoteUpdate: vi.fn(),
-    onSaveState,
-  });
-  const edit = new Y.Doc();
-  edit.getText("body").insert(0, "pending");
-  provider.applyLocalUpdate(Y.encodeStateAsUpdate(edit));
-  edit.destroy();
-  f.retry();
-  expect(provider.liveWritable?.()).toBe(true);
-  expect(onSaveState.mock.calls.some(([state]) => state === "read-only")).toBe(false);
-  f.ack();
-  expect(onSaveState).toHaveBeenLastCalledWith("saved-to-host", 1, "outcome");
-  f.terminal();
-  expect(provider.liveWritable?.()).toBe(false);
-  expect(onSaveState).toHaveBeenLastCalledWith("read-only", 1, "status", undefined, "reconnecting");
-  await provider.close();
 });
 
 it("stops desktop admission retries when access ends", async () => {

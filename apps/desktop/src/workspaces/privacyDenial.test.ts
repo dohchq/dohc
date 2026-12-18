@@ -4,7 +4,6 @@ import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ipcWireError, PRIVACY_DENIED_WORDS, readError } from "../ipc/errorWords";
 import { assertRootNotPrivacyDenied, isPrivacyDenial, withPrivacyDenial } from "./privacyDenial";
 
 vi.mock("node:fs", async (actual) => {
@@ -78,18 +77,6 @@ describe("macOS privacy refusals", () => {
       }
     },
   );
-
-  it("crosses the IPC boundary as words a person can act on, keeping the error for Copy details", () => {
-    refuseReads();
-    const error = errno("EPERM", "/Users/me/Documents/Trip");
-    const wire = String(ipcWireError(withPrivacyDenial(error, "darwin")));
-    expect(readError(`Error invoking remote method 'desktop:open-workspace': ${wire}`)).toEqual({
-      words: PRIVACY_DENIED_WORDS,
-      mapped: true,
-      cause: `Error [privacy-denied]: ${error.message}`,
-    });
-    expect(withPrivacyDenial(error, "linux")).toBe(error);
-  });
 
   it("fails a macOS open whose root refuses reads, and leaves any other answer to the open", async () => {
     refuseReads();

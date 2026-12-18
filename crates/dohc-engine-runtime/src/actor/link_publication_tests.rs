@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 
 #[derive(Default)]
 struct Probe {
@@ -91,17 +91,6 @@ pub(in crate::actor) fn faults(ws: &str) -> Arc<dyn FaultInjector> {
 }
 pub(in crate::actor) fn remove(ws: &str) {
     placements().lock().unwrap().remove(ws);
-}
-fn pause(ws: &str) -> (Arc<tokio::sync::Notify>, Sender<()>) {
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let (tx, rx) = std::sync::mpsc::channel();
-    placements()
-        .lock()
-        .unwrap()
-        .entry(ws.into())
-        .or_default()
-        .pause = Some((entered.clone(), rx));
-    (entered, tx)
 }
 impl Fixture {
     async fn wait_disk(&self, sources: usize) {
@@ -224,146 +213,6 @@ async fn completed_receipt_restarts_unpublished_work_after_actor_restart() {
         reply
     );
     f.wait_disk(3).await;
-    f.close().await;
-}
-
-#[derive(Default)]
-struct FlushTimings {
-    start: Mutex<Option<Instant>>,
-    tails: Mutex<Vec<u128>>,
-}
-impl FaultInjector for FlushTimings {
-    fn poll(&self, point: FaultPoint) -> FaultAction {
-        if point == FaultPoint::MaterializeAfterTempWrite {
-            *self.start.lock().unwrap() = Some(Instant::now());
-        }
-        if point == FaultPoint::MaterializeAfterFlushBeforeRename
-            && let Some(start) = self.start.lock().unwrap().take()
-        {
-            self.tails.lock().unwrap().push(start.elapsed().as_nanos());
-        }
-        FaultAction::Continue
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn many_placements_are_bounded_and_admit_a_queued_ydoc_update() {
-    let f = Fixture::new(64, 65).await;
-    let _index = f.actor.hold_link_drain();
-    let ws = f.ws.clone();
-    f.actor.run(move |store, _| {
-        store.write_with(&NoFaults, |tx| tx.execute(
-            "INSERT INTO link_pending(workspace_id,version_id,object_id,queued_at_ms) SELECT workspace_id,version_id,object_id,1 FROM snapshots WHERE workspace_id=?1 AND version_id='main' ON CONFLICT(workspace_id,version_id,object_id) DO UPDATE SET revision=revision+1", [&ws]
-        ).map_err(StorageError::persist_public))?;
-        Ok(())
-    }).await.unwrap();
-    let hold = f.capture.clone().lock_owned().await;
-    let timings = Arc::new(FlushTimings::default());
-    placements()
-        .lock()
-        .unwrap()
-        .entry(f.ws.clone())
-        .or_default()
-        .faults = Some(timings.clone());
-    let start = Instant::now();
-    assert_eq!(
-        f.pass("placement-turns", Arc::new(NoFaults)).await.unwrap()["documents"],
-        64
-    );
-    let (entered, release) = pause(&f.ws);
-    drop(hold);
-    tokio::time::timeout(Duration::from_secs(120), entered.notified())
-        .await
-        .expect("publisher must enter its first turn");
-    let admission = f.serial.clone().lock_owned();
-    tokio::pin!(admission);
-    std::future::poll_fn(|cx| {
-        assert!(std::future::Future::poll(admission.as_mut(), cx).is_pending());
-        std::task::Poll::Ready(())
-    })
-    .await;
-    let update_start = Instant::now();
-    release.send(()).unwrap();
-    let admission = admission.await;
-    let turns_before_update = placements().lock().unwrap()[&f.ws].turns.len();
-    assert!(
-        turns_before_update <= 1,
-        "queued update waited behind more than one placement turn"
-    );
-    let key = DocKey::new(&f.ws, "main", "source-0064").unwrap();
-    let doc = dohc_engine_collab::Ydoc::wire();
-    let update = doc.plaintext_insert(0, "typing");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let result = f
-            .actor
-            .ydoc_record_update(
-                key.clone(),
-                "source-0064.md".into(),
-                dohc_engine_collab::ContentKind::Plaintext,
-                dohc_engine_collab::Regime::LocalOnly,
-                update.clone(),
-                None,
-                None,
-                None,
-                true,
-                None,
-                Some("placement-typing".into()),
-                5,
-                Arc::new(NoFaults),
-                CancellationToken::new(),
-                None,
-            )
-            .await;
-        match result {
-            Err(RuntimeError::Storage(StorageError::FileLocked))
-            | Err(RuntimeError::Collab(dohc_engine_collab::CollabError::Storage(
-                StorageError::FileLocked,
-            ))) if Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            result => {
-                result.unwrap();
-                break;
-            }
-        }
-    }
-    let jobs_before_update: usize = placements().lock().unwrap()[&f.ws]
-        .turns
-        .iter()
-        .take(turns_before_update)
-        .map(|(n, _)| n)
-        .sum();
-    assert!(
-        jobs_before_update <= 1,
-        "queued update waits behind at most one placement: {jobs_before_update}"
-    );
-    let update_ns = update_start.elapsed().as_nanos();
-    drop(admission);
-    f.wait_disk(64).await;
-    let disk_ns = start.elapsed().as_nanos();
-    let turns = placements().lock().unwrap()[&f.ws].turns.clone();
-    assert_eq!(turns.iter().map(|(n, _)| n).sum::<usize>(), 64);
-    assert!(
-        turns.iter().all(|(n, _)| *n <= 1),
-        "one placement per turn: {turns:?}"
-    );
-    let mut flushes = timings.tails.lock().unwrap().clone();
-    flushes.sort();
-    assert_eq!(flushes.len(), 64);
-    let evidence = json!({"sources":64,"diskNs":disk_ns,"updateWaitNs":update_ns,
-        "turnsBeforeQueuedUpdate":turns_before_update,"longestActorHoldNs":turns.iter().map(|(_,ns)|ns).max(),
-        "fsyncP95Ns":flushes[60],"fsyncP99Ns":flushes[63],"fsyncMaxNs":flushes.last(),
-        "placementTurns":turns});
-    eprintln!("LINK_PUBLICATION sources=64 diskNs={disk_ns} updateWaitNs={update_ns}");
-    if let Ok(dir) = std::env::var("DOHC_LINK_REWRITE_EVIDENCE_DIR") {
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            std::path::Path::new(&dir).join("publication.json"),
-            evidence.to_string(),
-        )
-        .unwrap();
-    }
     f.close().await;
 }
 

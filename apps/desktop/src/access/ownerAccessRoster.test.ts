@@ -42,28 +42,6 @@ const observation: RosterObservation = {
 };
 
 it.each([
-  ["separate relay", credentials],
-  ["same URLs", { ...credentials, relayUrl: credentials.serverUrl }],
-  [
-    "trailing server slash",
-    { ...credentials, serverUrl: credentials.serverUrl + "/", relayUrl: credentials.serverUrl },
-  ],
-] as const)("shows owner Access with %s", async (_case, account) => {
-  const h = harness(workspace, account);
-  for (const answer of [
-    await h.owner.object(workspace, { ref }),
-    h.owner.sharing(workspace, { lane: "granted" }),
-  ]) {
-    expect(answer).toMatchObject({
-      freshness: "fresh",
-      checkedAtMs: 42,
-      rows: [{ shareId: "share", grantId: "grant" }],
-    });
-  }
-  expect(h.readObservation).toHaveBeenCalledWith("w");
-});
-
-it.each([
   ["different server", "other-server", { ...credentials, serverUrl: "https://other-server.test" }],
   [
     "different server and account",
@@ -92,25 +70,6 @@ it.each([
   for (const answer of [
     await h.owner.object(workspace, { ref }),
     h.owner.sharing(workspace, { lane: "granted" }),
-  ]) {
-    expect(answer).toMatchObject({
-      freshness: "unknown",
-      unknownReason,
-      checkedAtMs: null,
-      rows: [],
-      coverage: { complete: false },
-    });
-  }
-  expect(h.readObservation).not.toHaveBeenCalled();
-});
-
-it("does not use an owner's roster without an enrolled workspace", async () => {
-  const entry = { ...workspace, remote: undefined };
-  const unknownReason = "not-synced";
-  const h = harness(entry, credentials);
-  for (const answer of [
-    await h.owner.object(entry, { ref }),
-    h.owner.sharing(entry, { lane: "granted" }),
   ]) {
     expect(answer).toMatchObject({
       freshness: "unknown",

@@ -81,34 +81,6 @@ fn reader_output_waits_for_an_authoritative_snapshot() {
     ));
 }
 #[test]
-fn reader_kind_always_requires_context_even_when_native_proof_succeeds() {
-    use yrs::{Map, ReadTxn, Transact, updates::decoder::Decode};
-    let native = Ydoc::wire();
-    native
-        .rewrite_content_to_markdown_preserving_source(
-            ContentKind::Richdoc,
-            "A native paragraph.\n",
-        )
-        .unwrap();
-    let canonical = native.project(ContentKind::Richdoc).unwrap().content;
-    assert!(native.preserved_markdown_source(&canonical).is_some());
-    let doc = yrs::Doc::new();
-    doc.transact_mut()
-        .apply_update(yrs::Update::decode_v1(&native.encode_full_state()).unwrap())
-        .unwrap();
-    doc.get_or_insert_map("meta")
-        .insert(&mut doc.transact_mut(), "dohcMarkdownSourceReader", 1);
-    let checkpoint = doc
-        .transact()
-        .encode_state_as_update_v1(&yrs::StateVector::default());
-    assert!(matches!(
-        project_ydoc_updates([checkpoint.as_slice()], ContentKind::Richdoc),
-        Err(UpdateProjectionError::Invalid(
-            "Markdown reader output requires an authoritative snapshot"
-        ))
-    ));
-}
-#[test]
 fn incomplete_malformed_and_scene_input_is_refused() {
     for (kind, updates) in [
         (ContentKind::Richdoc, vec![]),

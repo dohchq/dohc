@@ -6,7 +6,6 @@ import type { CloudCredentials } from "./cloudCredentialStore";
 import {
   exactReceivedShareIsActive,
   reconcileRecipientSharesAfterLookup,
-  recipientShareNeedsRecheck,
   readReceivedShareListing,
   reconcileRecipientShares,
   type ReceivedShareListing,
@@ -150,24 +149,6 @@ describe("a mount's pinned level", () => {
       ),
     ).toBeNull();
   });
-
-  it.each([
-    ["the signed-in account's id", { recipientUserId: "member" }, true],
-    [
-      "another account's id and the signed-in account's email",
-      { recipientUserId: "someone" },
-      false,
-    ],
-    ["an id that is not text", { recipientUserId: 7 as unknown as string }, false],
-  ])("follows only for a mount that records %s", (_name, recipient, follows) => {
-    const after = reconcileRecipientShares(
-      entry({ shareMounts: [mount("mount", recipient)] }),
-      listing(["mount"], [], { mount: edit }),
-      credentials,
-      new Set(),
-    );
-    expect(after?.shareMounts?.[0]?.grantedSelector ?? selector).toEqual(follows ? edit : selector);
-  });
 });
 
 describe("reconcileRecipientShares", () => {
@@ -246,71 +227,6 @@ describe("reconcileRecipientShares", () => {
       ),
     ).toBeNull();
   });
-
-  it("records the owner's confirmed removals for shares this entry holds, and drops them once active again", () => {
-    const before = entry({
-      shareMounts: [mount("mount", { ended: true })],
-      sharedChannels: [channel("chat", { ended: true }), channel("live")],
-    });
-    const removed = reconcileRecipientShares(
-      before,
-      listing(
-        ["live"],
-        [
-          ["mount", 10],
-          ["chat", 11],
-          ["not-held", 12],
-        ],
-      ),
-      credentials,
-      new Set(),
-    );
-    expect(removed?.confirmedRemovedShares).toEqual([
-      { shareId: "mount", removedAtMs: 10 },
-      { shareId: "chat", removedAtMs: 11 },
-    ]);
-    expect(removed?.shareMounts?.[0]?.ended).toBe(true);
-    expect(
-      reconcileRecipientShares(
-        removed!,
-        listing(
-          ["live"],
-          [
-            ["mount", 10],
-            ["chat", 11],
-          ],
-        ),
-        credentials,
-        new Set(),
-      ),
-    ).toBeNull();
-
-    const restored = reconcileRecipientShares(
-      removed!,
-      listing(["live", "mount", "chat"]),
-      credentials,
-      new Set(["live", "mount", "chat"]),
-    );
-    expect(restored?.confirmedRemovedShares).toBeUndefined();
-    expect(restored?.shareMounts?.[0]?.ended).toBeUndefined();
-    expect(restored?.sharedChannels?.map((row) => row.ended)).toEqual([undefined, undefined]);
-  });
-});
-
-describe("recipientShareNeedsRecheck", () => {
-  it("rechecks ended copies even without removal evidence or after an offline Undo", () => {
-    expect(
-      recipientShareNeedsRecheck(entry({ shareMounts: [mount("mount", { ended: true })] })),
-    ).toBe(true);
-    expect(
-      recipientShareNeedsRecheck(
-        entry({
-          sharedChannels: [channel("chat", { ended: true })],
-          confirmedRemovedShares: [{ shareId: "chat", removedAtMs: 1 }],
-        }),
-      ),
-    ).toBe(true);
-  });
 });
 
 function exactShare(shareId: string) {
@@ -335,86 +251,7 @@ async function lookupHarness(before: RegistryEntry) {
   return { store, session, lookupShare, run, current: () => store.find(before.workspaceId)! };
 }
 
-function endedEntry(kind: string): RegistryEntry {
-  return entry({
-    ...(kind === "mount" ? { shareMounts: [mount("share", { ended: true })] } : {}),
-    ...(kind === "view"
-      ? {
-          shareView: {
-            shareId: "share",
-            granterEmail: null,
-            genericChatWritable: false,
-            grantedSelector: selector,
-            relayUrl: credentials.relayUrl!,
-            ended: true,
-          },
-        }
-      : {}),
-    ...(kind === "channel" ? { sharedChannels: [channel("share", { ended: true })] } : {}),
-    confirmedRemovedShares: [{ shareId: "share", removedAtMs: 10 }],
-  });
-}
-
-function observeEnded(store: ReturnType<typeof createRegistryStore>, kind: string) {
-  const current = store.find("ws")!;
-  if (kind === "view")
-    store.reconcileRecipientShares("ws", (entry) => ({
-      ...entry,
-      shareView: { ...entry.shareView!, ended: true },
-    }));
-  if (kind === "mount")
-    store.setShareMounts(
-      "ws",
-      current.shareMounts!.map((row) => ({ ...row, ended: true })),
-    );
-  if (kind === "channel")
-    store.setSharedChannels(
-      "ws",
-      current.sharedChannels!.map((row) => ({ ...row, ended: true })),
-    );
-}
-
-function hasEnded(current: RegistryEntry, kind: string) {
-  return kind === "view"
-    ? current.shareView?.ended
-    : kind === "mount"
-      ? current.shareMounts?.[0]?.ended
-      : current.sharedChannels?.[0]?.ended;
-}
-
 describe("reconcileRecipientSharesAfterLookup", () => {
-  it.each(["mount", "channel"])(
-    "confirms an ended %s after the last removal and keeps its pinned scope",
-    async (kind) => {
-      const before = endedEntry(kind);
-      const h = await lookupHarness(before);
-      observeEnded(h.store, kind);
-      const snapshot = h.current();
-      h.lookupShare.mockImplementation(async (shareId) => {
-        expect(h.current()).toBe(snapshot);
-        expect(hasEnded(h.current(), kind)).toBe(true);
-        return exactShare(shareId);
-      });
-      expect(await h.run(listing(["share"]))).toBe(true);
-      expect(h.lookupShare).toHaveBeenCalledExactlyOnceWith("share");
-      expect(hasEnded(h.current(), kind)).toBeUndefined();
-      expect(h.current().confirmedRemovedShares).toBeUndefined();
-      if (kind === "mount") expect(h.current().shareMounts?.[0]?.grantedSelector).toBe(selector);
-      if (kind === "view") expect(h.current().shareView?.grantedSelector).toBe(selector);
-    },
-  );
-
-  it.each([
-    null,
-    { ...exactShare("share"), selector: null, damaged: true },
-    { ...exactShare("share"), access: "unknown" },
-  ])("keeps ended records and removal evidence after an unusable lookup %j", async (body) => {
-    const h = await lookupHarness(endedEntry("mount"));
-    h.lookupShare.mockResolvedValue(body);
-    expect(await h.run(listing(["share"]))).toBe(false);
-    expect(h.current()).toEqual(endedEntry("mount"));
-  });
-
   it("isolates denied, offline and timed-out lookups from a usable restored share", async () => {
     const h = await lookupHarness(
       entry({

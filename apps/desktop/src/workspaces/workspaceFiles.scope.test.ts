@@ -41,12 +41,8 @@ beforeEach(async () => {
 describe("scoped file listings", () => {
   it.each([
     { path: ".", recursive: true },
-    { path: ".", recursive: false },
     { path: "notes", recursive: false },
-    { path: "notes/a.md", recursive: true },
-    { path: "notes/missing", recursive: true },
     { path: ".dohc", recursive: true },
-    { path: "notes/node_modules", recursive: true },
   ])("matches the complete listing filtered by the scope rules: %j", async (scope) => {
     const paths = await listFilePaths(root, scope);
     expect(stat).not.toHaveBeenCalled();

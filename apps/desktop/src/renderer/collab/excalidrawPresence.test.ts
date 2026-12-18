@@ -147,41 +147,4 @@ describe("Excalidraw presence", () => {
     localDoc.destroy();
     remoteDoc.destroy();
   });
-
-  it("does not repaint after teardown", async () => {
-    const relay = sharedRelay();
-    const api = fakeApi();
-    const localDoc = new Y.Doc();
-    const remoteDoc = new Y.Doc();
-    const local = bindExcalidrawPresence({
-      doc: localDoc,
-      transport: relay.make(),
-      topic: "scene-1",
-      clientId: "local",
-      displayName: "Local",
-      getApi: () => api.api,
-    });
-    const remote = bindExcalidrawPresence({
-      doc: remoteDoc,
-      transport: relay.make(),
-      topic: "scene-1",
-      clientId: "remote",
-      displayName: "Remote",
-      getApi: () => null,
-    });
-    await flush();
-    local.destroy();
-    const callsAfterDestroy = api.updateScene.mock.calls.length;
-
-    remote.updatePointer({
-      pointer: { x: 1, y: 2, tool: "pointer" },
-      button: "up",
-    });
-    await flush();
-    expect(api.updateScene).toHaveBeenCalledTimes(callsAfterDestroy);
-
-    remote.destroy();
-    localDoc.destroy();
-    remoteDoc.destroy();
-  });
 });

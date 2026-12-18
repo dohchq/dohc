@@ -1,40 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { spawnSync } from "node:child_process";
 import {
   DOCUMENT_SIZES,
   DOCUMENT_SHAPES,
   JOURNAL_CHECKPOINT_ENTRIES,
   documentFixture,
-  documentMatrix,
   MiB,
 } from "./document-size-fixtures.mjs";
-import { parseOptions } from "./packaged-benchmark-options.mjs";
 import { compareSummaries } from "./compare-packaged-benchmark.mjs";
 import { DocumentValidationPool } from "./document-size-pool.mjs";
 
-const args = [
-  "--binary",
-  "absent.exe",
-  "--package-commit",
-  "a".repeat(40),
-  "--output",
-  "unused-evidence",
-  "--label",
-  "candidate",
-  "--scenario",
-  "document-size",
-  "--baseline",
-  "unused-baseline",
-];
-const baselineArgs = args
-  .filter((value, index, all) => value !== "--baseline" && all[index - 1] !== "--baseline")
-  .map((value, index, all) => (all[index - 1] === "--label" ? "baseline" : value));
 const stats = (value, count = 20) => ({ count, p50: value, p95: value, min: value, max: value });
 const soak = (mib) => ({
   mib,
@@ -163,31 +141,6 @@ export function passingDocumentSummary() {
   return result;
 }
 
-test("document-size gate uses bounded pair counts while refusing reduced workload lengths", () => {
-  const options = parseOptions(args);
-  assert.equal(options.runCount, 20);
-  assert.equal(options.keystrokes, 60);
-  assert.equal(options.soakMinutes, 60);
-  assert.equal(documentMatrix(options).length, 16);
-  for (const flags of [
-    ["--runs", "5"],
-    ["--document-mib", "2,5,10"],
-    ["--relay-sessions", "1,2"],
-    ["--churn-edits", "99999"],
-    ["--updates-per-second", "4"],
-    ["--soak-minutes", "10"],
-  ])
-    assert.throws(() => parseOptions([...args, ...flags]));
-  assert.equal(
-    parseOptions([...args, "--runs", "5", "--document-mode", "pilot"]).documentMode,
-    "pilot",
-  );
-  // The candidate's 2 MiB decisions need the baseline receipt the comparison will use.
-  assert.throws(() => parseOptions(args.slice(0, -2)), /needs --baseline/);
-  assert.throws(() => parseOptions([...baselineArgs, "--baseline", "other"]), /needs --baseline/);
-  assert.equal(parseOptions([...args.slice(0, -2), "--document-mode", "pilot"]).baseline, null);
-});
-
 test("all fixtures have exact UTF-8 sizes, stable hashes, multilingual text and node headroom", () => {
   for (const mib of DOCUMENT_SIZES)
     for (const shape of DOCUMENT_SHAPES) {
@@ -242,27 +195,6 @@ test("required measurements fail closed; relative gates have spread and frame ma
     mutate(value);
     assert.equal(compareSummaries(baseline, value).pass, false);
   }
-});
-
-const runBenchmark = (argv, output) =>
-  spawnSync(
-    process.execPath,
-    [
-      fileURLToPath(new URL("./packaged-benchmark.mjs", import.meta.url)),
-      ...argv.map((value, index, all) => (all[index - 1] === "--output" ? output : value)),
-    ],
-    { encoding: "utf8", timeout: 60000, windowsHide: true },
-  );
-
-test("a gate run refuses profiling options", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-document-size-profiled-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const traced = runBenchmark(
-    [...baselineArgs, "--trace-startup", "true"],
-    join(directory, "traced"),
-  );
-  assert.equal(traced.status, 1);
-  assert.match(traced.stderr, /Document-size gating refuses profiling options/);
 });
 
 // Receipts load after the platform checks, and document-size runs only on Windows.

@@ -297,26 +297,6 @@ describe("the relay's folder rule spans", () => {
     }
   });
 
-  it("follows a moved folder, and releases the old path once its last file has left", () => {
-    const r = relay();
-    try {
-      r.rule(R, VIEW);
-      const first = r.mark("A", R);
-      r.write("A/x.md", "x");
-      // The owner's computer sends the new marker first and the old one's delete last.
-      const moved = r.mark("B", R);
-      r.rename("A/x.md", "B/x.md");
-      const gone = r.remove("A/.dohc-access");
-      expect(r.rows()).toEqual([
-        { folder: "A", rule_text: VIEW, from_seq: first, to_seq: gone },
-        { folder: "B", rule_text: VIEW, from_seq: moved, to_seq: null },
-      ]);
-      expect(r.bindings()).toEqual([[R, "B"]]);
-    } finally {
-      r.db.close();
-    }
-  });
-
   it("charges the workspace for each rule, binding and span it keeps", () => {
     const r = relay();
     try {

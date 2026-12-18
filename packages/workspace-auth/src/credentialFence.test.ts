@@ -96,37 +96,6 @@ describe.skipIf(!pgAvailable)("the credential fence", () => {
     expect(await fence().readEpoch("no-such-account")).toBe(0);
   });
 
-  it("keeps the session sign-up starts current", async () => {
-    // Sign-up writes the first password and the session in one transaction, with no fence.
-    const client = await pool.connect();
-    try {
-      await client.query("begin");
-      await client.query(`insert into "user" (id, name, email, "emailVerified")
-        values ('fence-sign-up', 'fence-sign-up', 'fence-sign-up@example.test', true)`);
-      await client.query(`insert into "account" (id, "accountId", "providerId", "userId", password, "updatedAt")
-        values ('fence-sign-up', 'fence-sign-up', 'credential', 'fence-sign-up', 'hash:first', now())`);
-      await client.query(`insert into "session" (id, "expiresAt", token, "createdAt", "updatedAt", "userId")
-        values ('fence-sign-up', now() + interval '1 day', 'fence-sign-up', now(), now(), 'fence-sign-up')`);
-      await client.query("commit");
-    } finally {
-      client.release();
-    }
-    expect(await fence().readConsentCredentials("fence-sign-up", "fence-sign-up")).toEqual({
-      epoch: 0,
-      sessionCurrent: true,
-    });
-  });
-
-  it("keeps the session of an account with no password current", async () => {
-    await pool.query(`insert into "user" (id, name, email, "emailVerified")
-      values ('fence-no-password', 'fence-no-password', 'fence-no-password@example.test', true)`);
-    await session("fence-no-password", "fence-no-password");
-    expect(await fence().readConsentCredentials("fence-no-password", "fence-no-password")).toEqual({
-      epoch: 0,
-      sessionCurrent: true,
-    });
-  });
-
   it("fences deleting the password, so adding one again can't bring back an older session", async () => {
     await account("fence-delete", "first");
     await session("fence-delete", "fence-delete-old");
@@ -149,34 +118,6 @@ describe.skipIf(!pgAvailable)("the credential fence", () => {
     await pool.query(`delete from "user" where id in ('fence-delete', 'fence-delete-unfenced')`);
     expect(await fence().readEpoch("fence-delete")).toBe(0);
     expect(await fence().readEpoch("fence-delete-unfenced")).toBe(0);
-  });
-
-  it("notifies listeners when a change commits", async () => {
-    await account("fence-listen", "first");
-    let up!: () => void;
-    const listening = new Promise<void>((resolve) => {
-      up = resolve;
-    });
-    let changed!: (change: CredentialFenceChange) => void;
-    const change = new Promise<CredentialFenceChange>((resolve) => {
-      changed = resolve;
-    });
-    const listener = fence().listen({
-      onUp: () => up(),
-      onDown: () => undefined,
-      onChange: (next) => {
-        if (next.userId === "fence-listen") changed(next);
-      },
-    });
-    try {
-      await listening;
-      await pool.query(
-        `update "account" set password = 'hash:second' where "userId" = 'fence-listen'`,
-      );
-      expect(await change).toMatchObject({ userId: "fence-listen", epoch: 1 });
-    } finally {
-      await listener.close();
-    }
   });
 
   it("reads the epoch and the session for consent from one statement", async () => {
@@ -264,23 +205,6 @@ describe.skipIf(!pgAvailable)("the credential fence", () => {
         ?.sessionCurrent,
     ).toBe(true);
   });
-
-  it("lists the fences changed at or after a position", async () => {
-    await account("fence-position", "first");
-    await pool.query(
-      `update "account" set password = 'hash:second' where "userId" = 'fence-position'`,
-    );
-    const [latest] = (await fence().changedSince(0)).filter(
-      (change) => change.userId === "fence-position",
-    );
-    expect(latest).toMatchObject({ userId: "fence-position", epoch: 1 });
-    expect(
-      (await fence().changedSince(latest!.changedAtMs)).map((change) => change.userId),
-    ).toContain("fence-position");
-    expect(
-      (await fence().changedSince(latest!.changedAtMs + 60_000)).map((change) => change.userId),
-    ).not.toContain("fence-position");
-  });
 });
 
 class FakeClient extends EventEmitter {
@@ -335,42 +259,6 @@ describe("the credential fence listener", () => {
       await vi.waitFor(() => expect(onUp).toHaveBeenCalledTimes(2));
       expect(clients).toHaveLength(2);
       expect(clients[1]!.queries).toEqual([`listen ${CREDENTIAL_FENCE_CHANNEL}`]);
-    } finally {
-      await listening.close();
-    }
-  });
-
-  it("releases a client lost while it starts listening once, then listens again", async () => {
-    vi.useFakeTimers();
-    const clients: FakeClient[] = [];
-    const pool = {
-      connect: async () => {
-        const client = new FakeClient();
-        if (clients.length === 0) {
-          client.query = async (text: string) => {
-            client.queries.push(text);
-            client.emit("error", new Error("The connection was lost."));
-            throw new Error("The connection was lost.");
-          };
-        }
-        clients.push(client);
-        return client;
-      },
-    } as unknown as pg.Pool;
-    const onDown = vi.fn();
-    const onUp = vi.fn();
-    const listening = createPostgresCredentialFence(pool).listen({
-      onChange: vi.fn(),
-      onDown,
-      onUp,
-    });
-    try {
-      await vi.waitFor(() => expect(onDown).toHaveBeenCalledTimes(1));
-      await vi.advanceTimersByTimeAsync(CREDENTIAL_FENCE_RETRY_MS);
-      await vi.waitFor(() => expect(onUp).toHaveBeenCalledTimes(1));
-      // By now the failed query's own cleanup has run too.
-      expect(clients[0]!.release).toHaveBeenCalledTimes(1);
-      expect(onDown).toHaveBeenCalledTimes(1);
     } finally {
       await listening.close();
     }

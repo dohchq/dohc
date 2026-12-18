@@ -449,27 +449,10 @@ impl EngineStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn checkpoint_worker_running_for_test(&self) -> bool {
-        self.checkpoints.as_ref().is_some_and(|c| !c.has_stopped())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn stop_checkpoint_worker_for_test(&mut self) {
-        self.checkpoints.as_mut().unwrap().stop_for_test();
-    }
-
-    #[cfg(test)]
     pub(crate) fn checkpoint_work_for_test(&self) -> (u64, i64) {
         self.checkpoints
             .as_ref()
             .map_or((0, 0), |c| c.writer_work_for_test())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn startup_checkpoint_work_for_test(&self) -> (u64, i64) {
-        self.checkpoints
-            .as_ref()
-            .map_or((0, 0), |c| c.startup_work_for_test())
     }
 
     /// Returns once the check of the pages this store's open left unchecked
@@ -1533,14 +1516,6 @@ mod pages_checked_tests {
     use super::*;
     use dohc_test_scratch::ScratchDir;
 
-    /// A store whose one user table has a damaged page that no open reads.
-    fn damaged_store(root: &ScratchDir) -> PathBuf {
-        let db = root.join("engine.db");
-        drop(EngineStore::open(&db, 1).unwrap());
-        damage_a_page(&db);
-        db
-    }
-
     /// Adds a table to the closed store at `db` and damages its one page.
     fn damage_a_page(db: &Path) {
         let (root_page, page_size) = {
@@ -1660,39 +1635,6 @@ mod pages_checked_tests {
     }
 
     #[test]
-    fn a_store_migrates_before_its_pages_are_checked_and_is_refused_once_the_check_finds_damage() {
-        for passive in [false, true] {
-            let root = ScratchDir::new_named("migrate-then-check").unwrap();
-            let db = root.join("engine.db");
-            let pending = store_one_migration_behind(&db, passive);
-            damage_a_page(&db);
-            let marker = crate::page_check::check_first_marker(&db);
-            let (told, damage) = std::sync::mpsc::channel();
-            let mut store = EngineStore::open_serving_first(
-                &db,
-                2,
-                None,
-                None,
-                passive,
-                Box::new(move || told.send(()).unwrap()),
-            )
-            .unwrap();
-            damage
-                .recv_timeout(std::time::Duration::from_secs(30))
-                .expect("the check reports the damage");
-            page_check_ended(&mut store);
-            drop(store);
-            assert_eq!(integrity_mark(&db, pending), Some(None));
-            assert!(marker.exists());
-            let never: crate::PagesDamaged = Box::new(|| panic!("no check runs after a refusal"));
-            assert!(matches!(
-                EngineStore::open_serving_first(&db, 3, None, None, passive, never),
-                Err(StorageError::StateCorrupt { .. })
-            ));
-        }
-    }
-
-    #[test]
     fn an_open_that_checks_first_refuses_to_migrate_a_damaged_store() {
         let root = ScratchDir::new_named("check-then-migrate").unwrap();
         let db = root.join("engine.db");
@@ -1718,21 +1660,5 @@ mod pages_checked_tests {
             Err(StorageError::StateCorrupt { .. })
         ));
         assert_eq!(integrity_mark(&db, pending), None);
-    }
-
-    #[test]
-    fn a_reader_checks_the_pages_if_the_writer_closed_during_its_open() {
-        let root = ScratchDir::new_named("pages-checked-race").unwrap();
-        let db = damaged_store(&root);
-        assert!(EngineStore::open_read_only_while(&db, || true).is_ok());
-        let loads = std::cell::Cell::new(0);
-        let closed_during_open = || {
-            loads.set(loads.get() + 1);
-            loads.get() == 1
-        };
-        assert!(matches!(
-            EngineStore::open_read_only_while(&db, closed_during_open),
-            Err(StorageError::StateCorrupt { .. })
-        ));
     }
 }

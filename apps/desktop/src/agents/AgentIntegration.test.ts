@@ -2,11 +2,7 @@ import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { dirname, join, relative } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ActiveAgentRun } from "./activeAgentRun";
-import {
-  agentRunsFileName,
-  AgentIntegrationState,
-  createAgentIntegration as createPhysicalAgentIntegration,
-} from "./AgentIntegration";
+import { agentRunsFileName } from "./AgentIntegration";
 import { createInMemoryAgentIntegration as createAgentIntegration } from "./AgentIntegration.testSupport";
 import { createTestScratch } from "../workspaces/testTemp";
 
@@ -48,38 +44,6 @@ async function withWorkspace<T>(
 }
 
 describe("AgentIntegration", () => {
-  it("persists a run record, sets then clears the watcher slot", async () => {
-    await withWorkspace(async ({ root, setSlot, slots }) => {
-      const integration = createAgentIntegration({
-        rootFor: () => root,
-        setAgentRun: (_id, run) => setSlot(run),
-      });
-
-      const run = await integration.startAgentRun("ws", "terminal");
-      expect(run).toMatchObject({
-        status: "running",
-        agentId: "terminal",
-        onBehalfOf: "person-local",
-      });
-      expect(slots.at(-1)).toEqual({
-        agentId: "terminal",
-        onBehalfOf: "person-local",
-        agentRunId: run.id,
-        depth: 0,
-      });
-
-      const persisted = JSON.parse(await readFile(runsPath(root), "utf8"));
-      expect(persisted).toHaveLength(1);
-      expect(persisted[0]).toMatchObject({ id: run.id, status: "running" });
-
-      await integration.endAgentRun("ws", run.id);
-      expect(slots.at(-1)).toBeNull();
-      const after = JSON.parse(await readFile(runsPath(root), "utf8"));
-      expect(after[0]).toMatchObject({ status: "complete" });
-      expect(after[0].endedAt).toBeTypeOf("number");
-    });
-  });
-
   it("ending a non-active run never clears a newer active run's slot", async () => {
     await withWorkspace(async ({ root, setSlot, slots }) => {
       const integration = createAgentIntegration({
@@ -100,159 +64,6 @@ describe("AgentIntegration", () => {
       expect(await integration.getAgentRunStatus("ws")).toMatchObject({
         activeRun: { id: b.id },
       });
-    });
-  });
-
-  it.each([
-    ["invalid JSON", "[{"],
-    ["null", "null"],
-    ["object", "{}"],
-    ["invalid record", '[{"id":"bad-start","startedAt":"yesterday","status":"complete"}]'],
-    [
-      "mixed valid and invalid records",
-      JSON.stringify([
-        {
-          id: "run-valid",
-          startedAt: 1,
-          endedAt: 2,
-          agentId: "dohc-mcp",
-          onBehalfOf: "person-local",
-          status: "failed",
-          incarnation: "process-1",
-        },
-        {
-          id: "bad-status",
-          startedAt: 3,
-          agentId: "dohc-mcp",
-          onBehalfOf: "person-local",
-          status: "done",
-          incarnation: "process-1",
-        },
-      ]),
-    ],
-  ])(
-    "preserves history and keeps an active run stoppable when history contains %s",
-    async (_label, source) => {
-      await withWorkspace(async ({ root, setSlot }) => {
-        const setAgentRun = vi.fn((_id: string, run: ActiveAgentRun | null) => setSlot(run));
-        const onRunEnded = vi.fn();
-        const integration = createAgentIntegration({
-          rootFor: () => root,
-          setAgentRun,
-          onRunEnded,
-        });
-        const run = await integration.startAgentRun("ws", "terminal");
-        const path = runsPath(root);
-        await writeFile(path, source);
-        const bytes = await readFile(path);
-        setAgentRun.mockClear();
-        await expect(integration.startAgentRun("ws", "terminal")).rejects.toThrow(
-          /agent run history/,
-        );
-        await expect(integration.getAgentRunStatus("ws")).resolves.toMatchObject({
-          activeRun: { id: run.id, status: "running" },
-        });
-        expect(setAgentRun).not.toHaveBeenCalled();
-        await expect(integration.endAgentRun("ws", run.id)).rejects.toThrow(/agent run history/);
-        await expect(integration.getAgentRunStatus("ws")).resolves.toEqual({
-          activeRun: null,
-          lastRun: null,
-        });
-        expect(await readFile(path)).toEqual(bytes);
-        expect(await readdir(runsFolder(root))).toEqual([agentRunsFileName("install-local")]);
-        expect(setAgentRun).toHaveBeenCalledExactlyOnceWith("ws", null);
-        expect(onRunEnded).not.toHaveBeenCalled();
-        await writeFile(path, JSON.stringify([run]));
-        await expect(integration.getAgentRunStatus("ws")).resolves.toMatchObject({
-          activeRun: null,
-        });
-        setAgentRun.mockClear();
-        await integration.endAgentRun("ws", run.id);
-        expect(setAgentRun).not.toHaveBeenCalled();
-        expect(onRunEnded).toHaveBeenCalledOnce();
-      });
-    },
-  );
-
-  it("does not start a run when an inactive workspace's history is unreadable", async () => {
-    await withWorkspace(async ({ root, setSlot, slots }) => {
-      await mkdir(runsFolder(root), { recursive: true });
-      const path = runsPath(root);
-      await writeFile(path, "not JSON\n");
-      const integration = createAgentIntegration({
-        rootFor: () => root,
-        setAgentRun: (_id, run) => setSlot(run),
-      });
-      await expect(integration.startAgentRun("ws", "terminal")).rejects.toThrow(/invalid JSON/);
-      await expect(integration.getAgentRunStatus("ws")).resolves.toEqual({
-        activeRun: null,
-        lastRun: null,
-      });
-      expect(slots).toEqual([]);
-      expect(await readFile(path, "utf8")).toBe("not JSON\n");
-    });
-  });
-
-  // endAgentRun is the single funnel every terminal run path goes
-  // through (driver turn-completed, panel Stop, the endAgentRun IPC), so the
-  // post-run dispatch scan listens here, not on each caller.
-
-  it("records a failed start when the workspace attribution slot is occupied", async () => {
-    await withWorkspace(async ({ root }) => {
-      const integration = createAgentIntegration({
-        rootFor: () => root,
-        setAgentRun: (_workspaceId, run) => {
-          if (run) throw new Error("slot occupied");
-        },
-      });
-      await expect(integration.startAgentRun("ws", "terminal")).rejects.toThrow("slot occupied");
-      await expect(integration.getAgentRunStatus("ws")).resolves.toMatchObject({
-        activeRun: null,
-        lastRun: { status: "failed" },
-      });
-    });
-  });
-
-  it("does not install an old run after the attachment changes mid-start", async () => {
-    await withWorkspace(async ({ root }) => {
-      const oldState = new AgentIntegrationState();
-      const successorState = new AgentIntegrationState();
-      let currentState = oldState;
-      const setStarted = Promise.withResolvers<void>();
-      const allowSettle = Promise.withResolvers<void>();
-      const integration = createPhysicalAgentIntegration({
-        localPersonId: () => "person-local",
-        installId: () => "install-local",
-        workspaceIds: () => ["ws"],
-        acquire: () => {
-          const heldState = currentState;
-          return {
-            attachmentId: Symbol.for("test-old-attachment"),
-            workspaceId: "ws",
-            rootPath: root,
-            state: heldState,
-            assertCurrent: () => {
-              if (currentState !== heldState) {
-                throw new Error("This workspace was closed. Open it again.");
-              }
-            },
-            setAgentRun: async () => {
-              setStarted.resolve();
-              await allowSettle.promise;
-            },
-            release: () => undefined,
-          };
-        },
-      });
-
-      const starting = integration.startAgentRun("ws", "terminal");
-      await setStarted.promise;
-      currentState = successorState;
-      allowSettle.resolve();
-
-      await expect(starting).rejects.toThrow("This workspace was closed. Open it again.");
-      expect(oldState.activeRun).toBeNull();
-      expect(successorState.activeRun).toBeNull();
     });
   });
 

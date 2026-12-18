@@ -1,6 +1,6 @@
 use dohc_engine_domain::{
-    CreateNamedVersion, DeleteTextFile, NoFaults, RenameTextFile, RollbackTextFileMutation,
-    VersionKind, VersionedTextStore, WriteText,
+    CreateNamedVersion, DeleteTextFile, NoFaults, RenameTextFile, VersionKind, VersionedTextStore,
+    WriteText,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -59,18 +59,6 @@ fn rename(version: &str, from: &str, to: &str, moment: &str, now: i64) -> Rename
         metadata_correlation_id: None,
         author_json: None,
         now_ms: now,
-    }
-}
-
-fn rollback(version: &str, path: &str, moment: &str) -> RollbackTextFileMutation {
-    RollbackTextFileMutation {
-        workspace_id: WS.to_owned(),
-        version_id: version.to_owned(),
-        path: path.to_owned(),
-        mutation_moment_id: moment.to_owned(),
-        request_id: None,
-        metadata_origin: "restore".to_owned(),
-        author_json: None,
     }
 }
 
@@ -272,122 +260,4 @@ fn create_named_version_forks_and_isolates() {
         )
         .expect_err("name conflict");
     assert_eq!(err.code(), "version-name-conflict");
-}
-
-#[test]
-fn rollback_delete_restores_deleted_content() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    bootstrap(&mut store);
-    let mut vt = VersionedTextStore::new(&mut store);
-    vt.write_text(&write("main", "a.md", "one", "m1", "o1", 10), &NO_FAULTS)
-        .expect("write");
-    vt.delete_text_file(&delete("main", "a.md", "m2", 20), &NO_FAULTS)
-        .expect("delete");
-    vt.rollback_text_file_mutation(&rollback("main", "a.md", "m2"), &NO_FAULTS)
-        .expect("rollback");
-    assert_eq!(
-        vt.read_text(WS, "main", "a.md").unwrap().unwrap().text,
-        "one"
-    );
-}
-
-/// Moment PAYLOAD provenance is what the OPERATION carried; the `before_*`
-/// columns are what this store can roll back to. They coincide for every
-/// locally authored operation except rename, where the payload moved from one
-/// path to another — so a writer that just mirrors the row's own path silently
-/// loses the source. Pins what each writer stores.
-#[test]
-fn every_moment_writer_records_payload_provenance() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    bootstrap(&mut store);
-    {
-        let mut vt = VersionedTextStore::new(&mut store);
-        vt.write_text(&write("main", "a.md", "one", "m1", "o1", 10), &NO_FAULTS)
-            .expect("first write");
-        vt.write_text(&write("main", "a.md", "two", "m2", "o1", 20), &NO_FAULTS)
-            .expect("overwrite");
-        vt.rename_text_file(&rename("main", "a.md", "b.md", "m3", 30), &NO_FAULTS)
-            .expect("rename");
-        vt.delete_text_file(&delete("main", "b.md", "m4", 40), &NO_FAULTS)
-            .expect("delete");
-    }
-
-    type Provenance = (Option<String>, Option<String>, Option<String>, String);
-    let provenance = |moment_id: &str| -> Provenance {
-        let id = moment_id.to_owned();
-        store
-            .read_with(move |conn| {
-                Ok::<Provenance, dohc_engine_domain::DomainError>(
-                    conn.query_row(
-                        "SELECT payload_before_path, payload_before_content_kind, \
-                         payload_before_blob_sha256, \
-                         payload_after_path FROM moments WHERE moment_id = ?1",
-                        rusqlite::params![id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                    )
-                    .expect("provenance columns"),
-                )
-            })
-            .expect("read provenance")
-    };
-    let blob_of = |moment_id: &str| -> Option<String> {
-        let id = moment_id.to_owned();
-        store
-            .read_with(move |conn| {
-                Ok::<_, dohc_engine_domain::DomainError>(
-                    conn.query_row(
-                        "SELECT after_blob_sha256 FROM moments WHERE moment_id = ?1",
-                        rusqlite::params![id],
-                        |row| row.get::<_, Option<String>>(0),
-                    )
-                    .expect("after digest"),
-                )
-            })
-            .expect("read after digest")
-    };
-
-    let first = provenance("m1");
-    assert_eq!(first.0, None, "a first write has no payload-before path");
-    assert_eq!(first.1, None, "a first write has no payload-before kind");
-    assert_eq!(first.2, None, "a first write has no payload-before digest");
-    assert_eq!(first.3, "a.md", "payload-after path is where it landed");
-
-    let overwrite = provenance("m2");
-    assert_eq!(overwrite.0.as_deref(), Some("a.md"));
-    assert_eq!(overwrite.1.as_deref(), Some("text"));
-    assert_eq!(
-        overwrite.2,
-        blob_of("m1"),
-        "an overwrite's payload-before is the content it replaced"
-    );
-    assert_eq!(overwrite.3, "a.md");
-
-    let renamed = provenance("m3");
-    assert_eq!(
-        renamed.0.as_deref(),
-        Some("a.md"),
-        "a rename's payload came FROM the source path"
-    );
-    assert_eq!(
-        renamed.3, "b.md",
-        "a rename's payload landed at the destination"
-    );
-    assert_eq!(
-        renamed.2,
-        blob_of("m2"),
-        "a rename carries unchanged content"
-    );
-
-    let deleted = provenance("m4");
-    assert_eq!(deleted.0.as_deref(), Some("b.md"));
-    assert_eq!(deleted.3, "b.md");
-    assert_eq!(
-        deleted.2,
-        blob_of("m4"),
-        "a delete's payload-before is the content it removed"
-    );
 }

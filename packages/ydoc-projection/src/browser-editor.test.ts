@@ -673,9 +673,8 @@ describe("mountLiveBodyEditor", () => {
     },
   );
 
-  it.each(["moveUp", "toggleDone", "indent", "outdent"] as const)(
-    "keeps the formatting chosen for the next word through %s",
-    (action) => {
+  it("keeps the formatting chosen for the next word through outline actions", () => {
+    for (const action of ["moveUp", "toggleDone", "indent", "outdent"] as const) {
       for (const bold of [true, false]) {
         const ctx = setup(`- [ ] One\n- [ ] ${bold ? "**Two**" : "Two"}\n`, { phone: true });
         try {
@@ -689,8 +688,8 @@ describe("mountLiveBodyEditor", () => {
           ctx.cleanup();
         }
       }
-    },
-  );
+    }
+  });
 
   it("checks only sibling tasks in a backwards selection, then moves the selected family intact", () => {
     const ctx = setup("- [ ] First\n- [x] Middle\n  - [ ] Child\n- [ ] Last\n", { phone: true });
@@ -773,19 +772,21 @@ describe("mountLiveBodyEditor", () => {
     }
   });
 
-  it.each([
-    ["", "- one\n  ~~~\n  two"],
-    ["Existing", "- First\n- Second"],
-    ["- Item", "- First\n- Second"],
-    ["```\ncode\n```", "- First\n- Second"],
-  ])("keeps plain paste for unsupported syntax or context in %j", (initial, text) => {
-    const ctx = setup(initial, { phone: true });
-    try {
-      ctx.editor.focus();
-      ctx.paste(text);
-      expect(ctx.textbox.textContent).toContain(text);
-    } finally {
-      ctx.cleanup();
+  it("keeps plain paste for unsupported syntax or context", () => {
+    for (const [initial, text] of [
+      ["", "- one\n  ~~~\n  two"],
+      ["Existing", "- First\n- Second"],
+      ["- Item", "- First\n- Second"],
+      ["```\ncode\n```", "- First\n- Second"],
+    ] as const) {
+      const ctx = setup(initial, { phone: true });
+      try {
+        ctx.editor.focus();
+        ctx.paste(text);
+        expect(ctx.textbox.textContent).toContain(text);
+      } finally {
+        ctx.cleanup();
+      }
     }
   });
 

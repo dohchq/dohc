@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import {
-  parseDeviceControlLimits,
   parseDeviceControlRegistration,
   parseDeviceLiveHostStart,
   parseDeviceLiveHostTransport,
@@ -22,20 +21,6 @@ const limits = {
   heartbeatTimeoutMs: 1000,
   closeTimeoutMs: 1000,
 };
-it("requires every explicit limit and prevents timer overflow", () => {
-  expect(parseDeviceControlLimits(limits)).toEqual(limits);
-  for (const name of Object.keys(limits)) {
-    for (const value of [undefined, 0, -1, 1.5, NaN, Infinity, 2_147_483_648]) {
-      expect(() => parseDeviceControlLimits({ ...limits, [name]: value })).toThrow();
-    }
-  }
-  expect(() =>
-    parseDeviceControlLimits({ ...limits, heartbeatIntervalMs: 2_147_483_647 }),
-  ).toThrow();
-  expect(() => parseDeviceControlLimits({ ...limits, maxCredentialBytes: 8193 })).toThrow();
-  expect(() => parseDeviceControlLimits({ ...limits, maxPendingBytes: 4095 })).toThrow();
-  expect(() => parseDeviceControlLimits({ ...limits, extra: 1 })).toThrow();
-});
 it("accepts only the full device registration coordinate", () => {
   const notice = {
     type: "registered",

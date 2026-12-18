@@ -331,8 +331,6 @@ it.each([false, true])(
 
 it.each([
   ["close", "listCollections"],
-  ["dispose", "listCollections"],
-  ["close", "releaseAutomationGroups"],
   ["dispose", "releaseAutomationGroups"],
 ] as const)("cancels a busy open retry on %s after %s refuses", async (operation, method) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

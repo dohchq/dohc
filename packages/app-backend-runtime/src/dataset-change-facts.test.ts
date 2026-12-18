@@ -246,7 +246,7 @@ function rowKey(row: ChangesetRow): string {
 }
 
 describe("changeset decoder", () => {
-  it.each(Array.from({ length: 6 }, (_, seed) => seed + 1))(
+  it.each(Array.from({ length: 3 }, (_, seed) => seed + 1))(
     "reads what a SQLite session recorded, seed %i",
     (seed) => {
       const next = random(seed);

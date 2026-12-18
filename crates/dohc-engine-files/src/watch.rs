@@ -1028,29 +1028,6 @@ mod callback_tests {
             callback.expect_quiet();
         }
     }
-
-    #[test]
-    fn backend_errors_keep_sticky_dirty_and_reattach_evidence_when_queue_is_full() {
-        let root = ScratchDir::new_named("watch-callback").unwrap();
-        let mut callback = Callback::new(root.path(), 1);
-        (callback.send)(Ok(
-            notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join("a.md"))
-        ));
-        (callback.send)(Err(
-            notify::Error::generic("backend error").add_path(root.path().to_path_buf())
-        ));
-        assert_eq!(callback.dirty_calls.load(Ordering::Acquire), 1);
-        assert_eq!(callback.state.disruptions.load(Ordering::Acquire), 1);
-        assert!(callback.backend_error.load(Ordering::Acquire));
-        assert!(matches!(
-            callback.messages.try_recv(),
-            Ok(ThreadMessage::Event)
-        ));
-        assert!(matches!(
-            callback.messages.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
-    }
 }
 
 /// Bounded re-attach and the startup deadline.

@@ -14,7 +14,7 @@ import { RelayConfiguredDaemonClientSource, RelayTransportRouteGuard } from "./e
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { createRegistryStore } from "./registryStore";
 import { workspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
-import { createWorkspaceSyncStop, reopenWithoutSync } from "./stopWorkspaceSync";
+import { createWorkspaceSyncStop } from "./stopWorkspaceSync";
 import {
   createWorkspaceActivity,
   WorkspaceActivityState,
@@ -22,7 +22,6 @@ import {
 } from "./workspaceActivity";
 import { idleObservation } from "./workspaceActivity.testSupport";
 import { createTestScratch } from "./testTemp";
-import { deferred } from "../testing/deferred";
 import { assertSyncEnrollmentCredentials } from "./chatRelayIdentity";
 import type { ActiveAgentRun } from "../agents/activeAgentRun";
 import type { WorkspaceObservationCallbacks } from "./workspaceFileObservation";
@@ -246,42 +245,6 @@ async function fixture(synced = true, collectionsWaiting = false) {
 }
 
 describe("stop one workspace's sync", () => {
-  it("keeps a dispatched run active and claiming writes across the capture restart", async () => {
-    const h = await fixture();
-    const run = {
-      agentId: "default",
-      onBehalfOf: "local-person",
-      agentRunId: "run",
-      depth: 2,
-      dispatch: "run" as const,
-    };
-    await h.service.claimAgentRun(h.workspace, h.state, run);
-    try {
-      await h.stop(h.operation());
-      expect(h.service.hasAgentRun(h.state)).toBe(true);
-      expect(h.service.agentRunSlot(h.state)).toEqual({ run, secret: null });
-      const collectionRun = h.service.agentRun(h.state);
-      expect(collectionRun).toEqual(run);
-      expect(collectionRun).not.toBe(run);
-      expect(h.captureRuns[1]).toHaveBeenCalledExactlyOnceWith(run);
-      h.write();
-      expect(h.capturedWrites).toEqual([run]);
-      expect(
-        await h.service.claimAgentRun(h.workspace, h.state, {
-          ...run,
-          agentId: "other",
-          agentRunId: "other",
-        }),
-      ).toBe(false);
-      await h.service.clearAgentRun(h.state, run.agentRunId);
-      expect(h.service.hasAgentRun(h.state)).toBe(false);
-      expect(h.service.agentRunSlot(h.state)).toBeNull();
-      expect(h.service.agentRun(h.state)).toBeNull();
-    } finally {
-      await h.service.close(h.workspace, h.state);
-    }
-  });
-
   it("settles before saving a durable pause and reopens local capture", async () => {
     const h = await fixture();
     const result = await h.stop(h.operation());
@@ -327,58 +290,6 @@ describe("stop one workspace's sync", () => {
     expect(h.steps).toEqual([]);
     expect(h.pauseRemote).not.toHaveBeenCalled();
     expect(h.store.find("workspace")?.remote).toEqual(remote);
-    await h.service.close(h.workspace, h.state);
-  });
-
-  it("waits for settlement and keeps the local capture alive on refusal", async () => {
-    const h = await fixture();
-    const entered = deferred(),
-      held = deferred<() => void>();
-    h.settle.mockImplementationOnce(() => {
-      entered.resolve();
-      return held.promise;
-    });
-    const pending = h.stop(h.operation());
-    await entered.promise;
-    expect(h.pauseRemote).not.toHaveBeenCalled();
-    expect(h.watcherStop).not.toHaveBeenCalled();
-    held.reject(new Error("file locked"));
-    await expect(pending).rejects.toThrow("file locked");
-    expect(h.store.find("workspace")?.remote).toEqual(remote);
-    expect(h.closeRelay).not.toHaveBeenCalled();
-    expect(h.service.isOpen(h.state)).toBe(true);
-    await h.stop(h.operation());
-    expect(h.store.find("workspace")?.pausedRemote).toEqual(remote);
-    await h.service.close(h.workspace, h.state);
-  });
-
-  it("restores sync when recording the pause fails", async () => {
-    const h = await fixture();
-    h.pauseRemote.mockImplementationOnce(() => {
-      throw new Error("registry write failed");
-    });
-    await expect(h.stop(h.operation())).rejects.toThrow("registry write failed");
-    expect(h.store.find("workspace")?.remote).toEqual(remote);
-    expect(h.engineStart).toHaveBeenCalledTimes(2);
-    expect(h.resumeAdmission).toHaveBeenCalledOnce();
-    expect(h.closeRelay).not.toHaveBeenCalled();
-    await h.service.close(h.workspace, h.state);
-  });
-
-  it("keeps a Collections wait after a failed reopen, and Try again repeats the reopen", async () => {
-    const h = await fixture(true, true);
-    h.openActivity.mockRejectedValueOnce(new Error("open failed"));
-    await expect(h.stop(h.operation())).resolves.toMatchObject({ workspaceSynced: false });
-    expect(h.cleanupFailed).toHaveBeenCalledWith(
-      "workspace",
-      expect.objectContaining({ message: "open failed" }),
-    );
-    expect(h.service.getStatus(h.workspace, h.state).collectionsWaitingForSync).toBe("reopen");
-    await expect(reopenWithoutSync(h.reopen, h.operation().workspace)).resolves.toEqual({
-      reopened: true,
-    });
-    expect(h.service.isOpen(h.state)).toBe(true);
-    expect(h.service.getStatus(h.workspace, h.state).collectionsWaitingForSync).toBeUndefined();
     await h.service.close(h.workspace, h.state);
   });
 

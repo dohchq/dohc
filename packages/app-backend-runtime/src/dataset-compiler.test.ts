@@ -48,13 +48,15 @@ describe("shared dataset compiler", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
-  it.each([
-    'import value from "./private";globalThis.operations={read(){return value;}};',
-    'globalThis.operations={read(){return import("https://example.com/source.js");}};',
-    'const load=require;globalThis.operations={read(){return load("fs");}};',
-    'globalThis.operations={read(){return require("node:fs");}};',
-  ])("refuses module loading without resolving any filesystem dependency", async (source) => {
-    await expect(compileDatasetOperations(source, "data/operations.ts")).rejects.toThrow();
+  it("refuses module loading without resolving any filesystem dependency", async () => {
+    for (const source of [
+      'import value from "./private";globalThis.operations={read(){return value;}};',
+      'globalThis.operations={read(){return import("https://example.com/source.js");}};',
+      'const load=require;globalThis.operations={read(){return load("fs");}};',
+      'globalThis.operations={read(){return require("node:fs");}};',
+    ]) {
+      await expect(compileDatasetOperations(source, "data/operations.ts")).rejects.toThrow();
+    }
   });
   it("honors cancellation before spawning", async () => {
     const signal = AbortSignal.abort();

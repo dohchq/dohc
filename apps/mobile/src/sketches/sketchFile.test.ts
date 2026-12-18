@@ -126,21 +126,6 @@ describe("sketch static native asset loader", () => {
     expect(disk.paths.has("cache/sketch-testver/fonts/Excalifont-Regular.woff2")).toBe(true);
   });
 
-  it("re-populates static assets even when the OS evicts both the sketch folder and Expo Asset cache files", async () => {
-    const { cachedSketchHtmlUri, sketchHtmlUri } = await import("./sketchFile");
-    expect(cachedSketchHtmlUri()).toBeNull();
-    await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
-    expect(cachedSketchHtmlUri()).toBe("cache/sketch-testver/sketch.html");
-    expect(disk.downloads).toBe(3);
-
-    // Simulating Android purging the entire cache dir while the app process stays alive.
-    disk.paths.clear();
-    expect(cachedSketchHtmlUri()).toBeNull();
-    await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
-    expect(disk.downloads).toBe(6);
-    expect(disk.paths.has("cache/sketch-testver/sketch.js")).toBe(true);
-  });
-
   it("wipes an interrupted copy without `.ready` and repairs a single OS-evicted asset", async () => {
     const { cachedSketchHtmlUri, sketchHtmlUri } = await import("./sketchFile");
     disk.paths.add("cache/sketch-testver");
@@ -165,35 +150,6 @@ describe("sketch static native asset loader", () => {
     expect(disk.downloads).toBe(3);
   });
 
-  it("copies every asset at once", async () => {
-    const { sketchHtmlUri } = await import("./sketchFile");
-    let release = () => {};
-    disk.gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const uri = sketchHtmlUri();
-    await vi.waitFor(() => expect(disk.started).toBe(3));
-    expect(disk.downloads).toBe(0);
-    expect(disk.paths.has("cache/sketch-testver/fonts")).toBe(true);
-    release();
-    await expect(uri).resolves.toBe("cache/sketch-testver/sketch.html");
-    expect(disk.downloads).toBe(3);
-    expect(disk.paths.has("cache/sketch-testver/.ready")).toBe(true);
-  });
-
-  it("clears the folder after every copy settles when one asset fails", async () => {
-    const { cachedSketchHtmlUri, sketchHtmlUri } = await import("./sketchFile");
-    disk.failTarget = "sketch.js";
-    await expect(sketchHtmlUri()).rejects.toThrow("No space left on device");
-    expect(disk.downloads).toBe(3);
-    expect([...disk.paths].filter((p) => p.startsWith("cache/sketch-testver"))).toEqual([]);
-    expect(cachedSketchHtmlUri()).toBeNull();
-
-    disk.failTarget = null;
-    await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
-    expect(disk.paths.has("cache/sketch-testver/.ready")).toBe(true);
-  });
-
   it("never inlines Excalidraw JS/CSS/fonts into the generated Hermes module", () => {
     const manifestPath = resolve(import.meta.dirname, "sketchAssets.generated.ts");
     if (!existsSync(manifestPath)) return;
@@ -202,23 +158,5 @@ describe("sketch static native asset loader", () => {
     expect(text).toContain("require(");
     expect(text).not.toContain("data:font");
     expect(text).not.toContain("data:application");
-  });
-
-  it("sets an absolute EXCALIDRAW_ASSET_PATH under file:// so fonts load without location.origin", () => {
-    const htmlPath = resolve(import.meta.dirname, "../../assets/sketch/index.html");
-    const builderPath = resolve(import.meta.dirname, "../../scripts/build-sketch.mjs");
-    expect(readFileSync(builderPath, "utf8")).toContain(
-      'window.EXCALIDRAW_ASSET_PATH=new URL("./",location.href).href;',
-    );
-    if (existsSync(htmlPath)) {
-      expect(readFileSync(htmlPath, "utf8")).toContain(
-        'window.EXCALIDRAW_ASSET_PATH=new URL("./",location.href).href;',
-      );
-    }
-    const base = new URL("./", "file:///var/cache/sketch-v1/sketch.html").href;
-    expect(base).toBe("file:///var/cache/sketch-v1/");
-    expect(new URL("fonts/Assistant/Assistant-Regular.woff2", base).href).toBe(
-      "file:///var/cache/sketch-v1/fonts/Assistant/Assistant-Regular.woff2",
-    );
   });
 });

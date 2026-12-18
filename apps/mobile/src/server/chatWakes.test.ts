@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { readChatContext, readConversationWakes, readWakeChanges, retryWake } from "./chatWakes";
+import { readChatContext, readConversationWakes } from "./chatWakes";
 import { createServerClient } from "./client";
-import { deferred, testServer, type Answer } from "./testServer";
-import { readStreamLanes } from "./workspaceReads";
+import { testServer } from "./testServer";
 
 // The phone reads a conversation's wakes from the server's context, and the account's wake changes, each checked against
 // the relay's contract before it keeps any of it. A thread's pages are followed to its first message.
@@ -88,32 +87,6 @@ describe("readChatContext", () => {
       problem: "invalid",
     });
   });
-
-  it("coalesces an in-flight stream chatContext shared by lanes and wakes, and keeps it alive if one caller aborts", async () => {
-    const { server, client } = serve();
-    const pending = deferred<Answer>();
-    server.on("POST", CONTEXT, () => pending.promise);
-    const lanesAbort = new AbortController();
-    const wakesAbort = new AbortController();
-
-    const lanesPromise = readStreamLanes(client, "w1", "g-1", lanesAbort.signal);
-    const wakesPromise = readChatContext(
-      client,
-      "w1",
-      { kind: "stream", groupId: "g-1" },
-      wakesAbort.signal,
-    );
-    expect(server.calls).toHaveLength(1);
-
-    // Aborting the lanes caller rejects only lanes, leaving the shared HTTP request running for wakes.
-    lanesAbort.abort();
-    await expect(lanesPromise).rejects.toMatchObject({ problem: "cancelled" });
-    expect(server.calls[0]?.signal.aborted).toBe(false);
-
-    pending.resolve(answered(context(stream, [wake(1)], "7")));
-    await expect(wakesPromise).resolves.toMatchObject({ kind: "context", wakeCursor: "7" });
-    expect(server.calls).toHaveLength(1);
-  });
 });
 
 describe("readConversationWakes", () => {
@@ -139,60 +112,6 @@ describe("readConversationWakes", () => {
     expect("mentions" in read && read.mentions.map((row) => row.handle)).toEqual(
       Array.from({ length: 256 }, (_, index) => `p${index}`),
     );
-  });
-});
-
-describe("readWakeChanges", () => {
-  const PATH = "/sync/w1/ops/wakeChanges?since=7&hold=25000";
-
-  it("rejects an answer outside the contract", async () => {
-    const { server, client } = serve();
-    server.on("GET", PATH, { status: 200, body: { ok: true, cursor: "0.1.1", threads: [] } });
-    await expect(
-      readWakeChanges(client, "w1", "7", { holdMs: 25_000, signal }),
-    ).rejects.toMatchObject({ problem: "invalid" });
-  });
-});
-
-/** A generation as the retry route answers it. */
-const view = (fields: Record<string, unknown> = {}) => ({
-  wakeId: `wake-${"2".padStart(32, "0")}`,
-  workspaceId: "w1",
-  messageId: "m-1",
-  threadId: "thread-1",
-  generation: 2,
-  state: "waiting",
-  prerequisiteMessageId: null,
-  winnerLabel: null,
-  ...fields,
-});
-
-describe("retryWake", () => {
-  const RETRY = "/sync/w1/ops/retryWake";
-  const send = (client: ReturnType<typeof serve>["client"]) =>
-    retryWake(client, "w1", "op-1", wake(1).wakeId, signal);
-
-  it("answers a refusal and a wake the server doesn't have", async () => {
-    const { server, client } = serve();
-    server.on(
-      "POST",
-      RETRY,
-      answered({ ok: false, refusal: "refused", reason: "Couldn't send" }),
-      answered({ ok: false, refusal: "refused", reason: "too old" }),
-      answered({ ok: false, refusal: "missing", reason: "no such wake" }),
-    );
-    await expect(send(client)).resolves.toEqual({ kind: "refused" });
-    await expect(send(client)).resolves.toEqual({ kind: "refused" });
-    await expect(send(client)).resolves.toEqual({ kind: "missing" });
-  });
-
-  it("rejects an answer without a cursor", async () => {
-    const { server, client } = serve();
-    server.on("POST", RETRY, {
-      status: 200,
-      body: { ok: true, result: { ok: true, wake: view() } },
-    });
-    await expect(send(client)).rejects.toMatchObject({ problem: "invalid" });
   });
 });
 

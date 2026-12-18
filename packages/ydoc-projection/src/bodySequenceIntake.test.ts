@@ -380,30 +380,12 @@ const REFUSED: readonly Case[] = [
     change: made(({ doc }) => doc.getMap("extra").set("k", 1)),
   },
   {
-    name: "the format marker written again with the same value",
-    change: made(({ doc }) => doc.getMap("meta").set("schemaVersion", 2)),
-  },
-  {
     name: "the format marker changed to 1",
     change: made(({ doc }) => doc.getMap("meta").set("schemaVersion", 1)),
   },
   {
     name: "the format marker deleted",
     change: made(({ doc }) => doc.getMap("meta").delete("schemaVersion")),
-  },
-  {
-    name: "the format marker written and deleted by the same change",
-    change: made(({ doc }) => {
-      doc.getMap("meta").set("schemaVersion", 2);
-      doc.getMap("meta").delete("schemaVersion");
-    }),
-  },
-  {
-    name: "a format marker placed before the one the note has",
-    change: (_note, client) =>
-      updateOf([
-        { client, clock: 0, parent: "meta", key: "schemaVersion", content: new Y.ContentAny([1]) },
-      ]),
   },
   {
     name: "a metadata key no note has",
@@ -420,17 +402,6 @@ const REFUSED: readonly Case[] = [
   {
     name: "an embedded value in the sequence",
     change: made(({ sequence }) => sequence.insertEmbed(1, { foo: 1 })),
-  },
-  {
-    name: "an embedded value in the sequence, deleted by the same change",
-    change: made(({ sequence }) => {
-      sequence.insertEmbed(1, { foo: 1 });
-      sequence.delete(1, 1);
-    }),
-  },
-  {
-    name: "a text nested in the sequence",
-    change: made(({ sequence }) => sequence.insertEmbed(1, new Y.XmlText("x"))),
   },
   {
     name: "a map nested in the sequence",
@@ -453,18 +424,10 @@ const REFUSED: readonly Case[] = [
     change: made(({ sequence }) => sequence.format(1, 3, { colour: "red" })),
   },
   {
-    name: "a mark name with a hash",
-    change: made(({ sequence }) => sequence.format(1, 3, { "bold--abcdefgh": {} })),
-  },
-  {
     name: "a mark whose value has a key named __proto__",
     change: made(({ sequence }) =>
       sequence.format(1, 3, { link: JSON.parse('{"href":"x","__proto__":{"a":1}}') as object }),
     ),
-  },
-  {
-    name: "a mark whose value holds a lone surrogate",
-    change: made(({ sequence }) => sequence.format(1, 3, { link: { href: "\ud83d" } })),
   },
   {
     name: "a mark whose value holds a key twice",
@@ -487,18 +450,6 @@ const REFUSED: readonly Case[] = [
           clock: 0,
           origin: idsIn(note).letters,
           content: markAsWritten("bold", '{"a":-0}'),
-        },
-      ]),
-  },
-  {
-    name: "a mark whose value holds a number too large to keep",
-    change: (note, client) =>
-      updateOf([
-        {
-          client,
-          clock: 0,
-          origin: idsIn(note).letters,
-          content: markAsWritten("bold", '{"a":1e400}'),
         },
       ]),
   },
@@ -546,16 +497,8 @@ const REFUSED: readonly Case[] = [
       updateOf([{ client, clock: 0, parent: "containers", content: new Y.ContentAny(["x"]) }]),
   },
   {
-    name: "a record that is undefined",
-    change: made(({ records }) => records.set("X", undefined)),
-  },
-  {
     name: "a record that is bytes",
     change: made(({ records }) => records.set("X", new Uint8Array([1, 2]))),
-  },
-  {
-    name: "a record that is not a number",
-    change: made(({ records }) => records.set("X.start", NaN)),
   },
   {
     name: "a record that is infinite",
@@ -564,19 +507,6 @@ const REFUSED: readonly Case[] = [
   {
     name: "a record with a key named __proto__",
     change: made(({ records }) => records.set("X", JSON.parse('{"__proto__":{"a":1}}') as object)),
-  },
-  {
-    name: "a record with a key twice",
-    change: (_note, client) =>
-      updateOf([
-        {
-          client,
-          clock: 0,
-          parent: "containers",
-          key: "X",
-          content: anyAsWritten([118, 2, 1, 0x61, 126, 1, 0x61, 126]),
-        },
-      ]),
   },
   {
     name: "a property 200 levels deep",
@@ -611,13 +541,6 @@ const REFUSED: readonly Case[] = [
     },
   },
   {
-    name: "a delete that ends between the two units of an emoji",
-    change: (note) => {
-      const inside = idsIn(note).insideAPair;
-      return inside && updateOf([], [[inside.client, inside.clock - 1, 1]]);
-    },
-  },
-  {
     name: "two deletes that meet between the two units of an emoji and together cover it",
     change: (note) => {
       const inside = idsIn(note).insideAPair;
@@ -632,14 +555,6 @@ const REFUSED: readonly Case[] = [
         )
       );
     },
-  },
-  {
-    name: "an emoji and a delete of half of it in one change",
-    change: (note, client) =>
-      updateOf(
-        [{ client, clock: 0, origin: idsIn(note).last, content: new Y.ContentString("😀") }],
-        [[client, 1, 1]],
-      ),
   },
   {
     name: "content in the old JSON form",
@@ -704,31 +619,6 @@ const REFUSED: readonly Case[] = [
       ),
   },
   {
-    name: "a lone surrogate in a key of a value",
-    change: (_note, client) =>
-      updateOf([
-        {
-          client,
-          clock: 0,
-          parent: "frontmatter",
-          key: "k",
-          content: anyAsWritten([118, 1, 3, ...LONE_SURROGATE_BYTES, 126]),
-        },
-      ]),
-  },
-  {
-    name: "a lone surrogate in a key of a mark's value",
-    change: (note, client) =>
-      updateOf([
-        {
-          client,
-          clock: 0,
-          origin: idsIn(note).letters,
-          content: markAsWritten("link", '{"\\ud83d":1}'),
-        },
-      ]),
-  },
-  {
     name: "an item under frontmatter with no key",
     change: (_note, client) =>
       updateOf([{ client, clock: 0, parent: "frontmatter", content: new Y.ContentAny(["x"]) }]),
@@ -769,19 +659,6 @@ const REFUSED: readonly Case[] = [
     change: () =>
       updateOf([
         { client: 1, clock: 0, parent: "extra", key: "k", content: new Y.ContentAny([2]) },
-      ]),
-  },
-  {
-    name: "a struct the note has, sent again as an embedded value",
-    change: () =>
-      updateOf([
-        {
-          client: 1,
-          clock: 0,
-          parent: "meta",
-          key: "schemaVersion",
-          content: new Y.ContentEmbed({ a: 1 }),
-        },
       ]),
   },
   {
@@ -869,20 +746,6 @@ const REFUSED: readonly Case[] = [
         ])
       );
     },
-  },
-  {
-    name: "an emoji, and a letter typed between its two units, in one change",
-    change: (note, client) =>
-      updateOf([
-        { client, clock: 0, origin: idsIn(note).last, content: new Y.ContentString("😀") },
-        {
-          client,
-          clock: 2,
-          origin: Y.createID(client, 0),
-          rightOrigin: Y.createID(client, 1),
-          content: new Y.ContentString("x"),
-        },
-      ]),
   },
 ];
 

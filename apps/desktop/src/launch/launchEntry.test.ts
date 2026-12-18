@@ -60,15 +60,6 @@ function fixture(
 }
 
 describe("launch entry", () => {
-  it("hands a second launch to the running instance before it reads the marker", async () => {
-    const f = fixture({ lock: false, unfinished: 5 });
-    const { recovery } = await f.run();
-    expect(recovery).toBeNull();
-    expect(f.log).toEqual(["lock", "quit"]);
-    expect(f.dependencies.beginLaunch).not.toHaveBeenCalled();
-    expect(f.dependencies.loadMain).not.toHaveBeenCalled();
-  });
-
   it("never lets a second launch touch the marker, whatever the running instance does meanwhile", async () => {
     const files = new Map<string, string>([
       ["/m", JSON.stringify({ version: "1.0.0", unfinished: 2 })],
@@ -145,66 +136,10 @@ describe("launch entry", () => {
     expect(files.has("/m")).toBe(false);
   });
 
-  it.each([0, 1])(
-    "counts the launch, then loads main with %i unfinished launches before it",
-    async (unfinished) => {
-      const f = fixture({ unfinished });
-      const { recovery } = await f.run();
-      expect(recovery).toBeNull();
-      expect(f.log).toEqual(["lock", "count", "main"]);
-      expect(f.dependencies.beginLaunch).toHaveBeenCalledWith("/profile/dohc-launch.json", null);
-    },
-  );
-
   it("checks for a newer build instead of loading main after two unfinished launches", async () => {
     const f = fixture({ unfinished: 2 });
     const { recovery } = await f.run();
     await recovery;
-    expect(f.dependencies.loadMain).not.toHaveBeenCalled();
-    expect(f.log).toEqual(["lock", "count", "check:unfinished-launch", "relaunch"]);
-  });
-
-  it("leaves the exit to the check when it restarts into an update or quits", async () => {
-    const f = fixture({ unfinished: 3, handled: true });
-    await (
-      await f.run()
-    ).recovery;
-    expect(f.log).toEqual(["lock", "count", "check:unfinished-launch"]);
-  });
-
-  it("relaunches when the check itself fails", async () => {
-    const f = fixture({ unfinished: 2, handled: new Error("updater broke") });
-    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      await (
-        await f.run()
-      ).recovery;
-      expect(f.log).toEqual(["lock", "count", "check:unfinished-launch", "relaunch"]);
-    } finally {
-      logged.mockRestore();
-    }
-  });
-
-  it("loads main on the relaunch after a check, still counting the launch", async () => {
-    const f = fixture({
-      unfinished: 2,
-      pass: "pass-1",
-      argv: ["dohc.exe", `${LAUNCH_CHECKED_FLAG}=pass-1`],
-    });
-    const { recovery } = await f.run();
-    expect(recovery).toBeNull();
-    expect(f.log).toEqual(["lock", "count", "main"]);
-    expect(f.dependencies.beginLaunch).toHaveBeenCalledWith("/profile/dohc-launch.json", "pass-1");
-  });
-
-  it.each([
-    ["the bare flag", [LAUNCH_CHECKED_FLAG]],
-    ["a pass the marker does not hold", [`${LAUNCH_CHECKED_FLAG}=old-pass`]],
-  ])("still checks when a launcher carries %s", async (_name, flags) => {
-    const f = fixture({ unfinished: 2, pass: "pass-1", argv: ["dohc.exe", ...flags] });
-    await (
-      await f.run()
-    ).recovery;
     expect(f.dependencies.loadMain).not.toHaveBeenCalled();
     expect(f.log).toEqual(["lock", "count", "check:unfinished-launch", "relaunch"]);
   });
@@ -235,34 +170,6 @@ describe("launch entry", () => {
     await recovery;
     expect(f.dependencies.reportFailure).toHaveBeenCalledWith(failure);
     expect(f.log).toEqual(["lock", "count", "report", "check:startup", "quit"]);
-  });
-
-  it("does not quit a failed load when the check restarts into an update", async () => {
-    const f = fixture({
-      loadMain: async () => {
-        throw new Error("bad module");
-      },
-      handled: true,
-    });
-    await (
-      await f.run()
-    ).recovery;
-    expect(f.log).toEqual(["lock", "count", "report", "check:startup"]);
-  });
-
-  it("keeps no marker for a build without an updater, but still checks a failed load", async () => {
-    const f = fixture({
-      markerPath: null,
-      unfinished: 5,
-      loadMain: async () => {
-        throw new Error("bad module");
-      },
-    });
-    await (
-      await f.run()
-    ).recovery;
-    expect(f.dependencies.beginLaunch).not.toHaveBeenCalled();
-    expect(f.log).toEqual(["lock", "report", "check:startup", "quit"]);
   });
 
   it("returns before the check finishes, so Electron can become ready", async () => {

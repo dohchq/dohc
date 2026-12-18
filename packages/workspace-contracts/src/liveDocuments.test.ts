@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 import { liveDocumentKindForPath } from "./liveDocuments";
 
 describe("liveDocumentKindForPath", () => {
-  it.each(["notes/today.md", "README.MD", "notes/plan.markdown", "notes/PLAN.MarkDown"])(
-    "classifies %s as a rich document",
-    (path) => {
+  it("classifies Markdown paths as rich documents", () => {
+    for (const path of [
+      "notes/today.md",
+      "README.MD",
+      "notes/plan.markdown",
+      "notes/PLAN.MarkDown",
+    ]) {
       expect(liveDocumentKindForPath(path)).toBe("richdoc");
-    },
-  );
+    }
+  });
 
   it.each(["drawings/plan.excalidraw", "drawings/PLAN.EXCALIDRAW"])(
     "classifies %s as a scene",
@@ -16,16 +20,18 @@ describe("liveDocumentKindForPath", () => {
     },
   );
 
-  it.each([
-    "notes/today",
-    "notes/today.mdx",
-    "notes/today.md.bak",
-    "notes/markdown",
-    "drawings/plan.excalidraw.json",
-    "notes/a.constructor",
-    "notes/a.__proto__",
-  ])("leaves %s outside live document sessions", (path) => {
-    expect(liveDocumentKindForPath(path)).toBeNull();
+  it("leaves other paths outside live document sessions", () => {
+    for (const path of [
+      "notes/today",
+      "notes/today.mdx",
+      "notes/today.md.bak",
+      "notes/markdown",
+      "drawings/plan.excalidraw.json",
+      "notes/a.constructor",
+      "notes/a.__proto__",
+    ]) {
+      expect(liveDocumentKindForPath(path)).toBeNull();
+    }
   });
 
   it("ignores extension names inherited from a poisoned object prototype", () => {

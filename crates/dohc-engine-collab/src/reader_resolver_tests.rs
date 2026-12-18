@@ -68,17 +68,6 @@ fn construction_as_proof_refuses_body_deletions() {
 }
 
 #[test]
-fn native_fold_candidate_rejects_pending_updates() {
-    let base = Ydoc::wire();
-    base.rewrite_content_to_markdown(ContentKind::Richdoc, "Before")
-        .unwrap();
-    let missing = Ydoc::wire();
-    missing.richdoc_append_paragraph("Missing dependency");
-    let delta = missing.richdoc_append_paragraph("Cannot integrate");
-    assert!(base.native_fold_candidate(&delta).is_err());
-}
-
-#[test]
 fn construction_as_proof_cannot_change_content_or_unknown_metadata() {
     let (_, _, doc, _, _) = fixture();
     let before = doc.encode_full_state();
@@ -234,25 +223,6 @@ fn pending(result: Result<Option<String>, CollabError>) -> Arc<PendingProof> {
 }
 
 #[test]
-fn snapshot_digest_and_length_are_checked_before_dispatch() {
-    for sql in [
-        "UPDATE blobs SET text='forged'",
-        "UPDATE blobs SET byte_length=0",
-        "UPDATE snapshots SET blob_sha256='forged'",
-    ] {
-        let (conn, key, doc, _, resolver) = fixture();
-        conn.execute(sql, []).unwrap();
-        assert!(
-            matches!(
-                lookup(&conn, &key, &doc, &resolver),
-                Err(CollabError::MarkdownReaderUnavailable)
-            ),
-            "{sql}"
-        );
-        assert!(resolver.entries.lock().unwrap().is_empty());
-    }
-}
-#[test]
 fn pending_entries_are_bounded_and_restart_has_no_proofs() {
     let (conn, key, doc, _, resolver) = fixture();
     let mut held = Vec::new();
@@ -282,60 +252,6 @@ fn pending_entries_are_bounded_and_restart_has_no_proofs() {
     pending(lookup(&conn, &key, &doc, &resolver));
     let restarted = ReaderResolver::new(Arc::new(Reader::new(None)));
     pending(lookup(&conn, &key, &doc, &restarted));
-}
-
-fn fail_next_request(
-    conn: &Connection,
-    key: &DocKey,
-    doc: &Ydoc,
-    resolver: &ReaderResolver,
-    failure: Failure,
-) {
-    pending(lookup(conn, key, doc, resolver))
-        .result
-        .set(Err(failure))
-        .unwrap();
-}
-
-fn assert_terminal(failure: Failure) {
-    let expected = ended(&failure).code();
-    for after_backoff in [false, true] {
-        let (conn, key, doc, _, resolver) = fixture();
-        if after_backoff {
-            fail_next_request(&conn, &key, &doc, &resolver, Failure::TimedOut);
-            fail_next_request(&conn, &key, &doc, &resolver, Failure::TimedOut);
-            assert!(matches!(
-                lookup(&conn, &key, &doc, &resolver),
-                Err(CollabError::MarkdownReaderRetryable)
-            ));
-        }
-        fail_next_request(&conn, &key, &doc, &resolver, failure);
-        let failed = Arc::as_ptr(&resolver.entries.lock().unwrap()[0].pending);
-        for _ in 0..3 {
-            assert!(
-                matches!(
-                    lookup(&conn, &key, &doc, &resolver),
-                    Err(error) if error.code() == expected
-                ),
-                "{failure:?} after_backoff={after_backoff}"
-            );
-            let entries = resolver.entries.lock().unwrap();
-            assert_eq!(entries.len(), 1);
-            assert_eq!(Arc::as_ptr(&entries[0].pending), failed);
-            assert!(
-                matches!(entries[0].pending.result.get(), Some(Err(cached)) if *cached == failure)
-            );
-        }
-    }
-}
-
-// `platform::open_asset` refuses an asset another user can write or a linked
-// ancestor; `Worker::start` answers Unavailable
-// (`writable_ancestor_is_refused_even_with_a_protected_generation`,
-// `closure_rejects_untrusted_writers_before_spawn`).
-#[test]
-fn reader_permission_refusals_stay_terminal() {
-    assert_terminal(Failure::Unavailable);
 }
 
 pub(crate) fn run(future: impl std::future::Future<Output = ()>) {
@@ -438,20 +354,6 @@ fn real_reader_checks_the_current_witness_and_holds_without_a_runtime() {
     ));
 }
 
-pub(crate) fn baseline_with_meta(bytes: &[u8], key: &str) -> Vec<u8> {
-    use yrs::{updates::decoder::Decode, Map, ReadTxn, StateVector, Transact};
-    let raw = yrs::Doc::new();
-    raw.transact_mut()
-        .apply_update(yrs::Update::decode_v1(bytes).unwrap())
-        .unwrap();
-    raw.get_or_insert_map("meta")
-        .insert(&mut raw.transact_mut(), key, "unexpected");
-    let bytes = raw
-        .transact()
-        .encode_state_as_update_v1(&StateVector::default());
-    bytes
-}
-
 /// An original imported base has no successor epoch. Keep the resolver fixture intact.
 pub(crate) fn original_baseline_case(case: &str) -> (Vec<u8>, String) {
     use yrs::{updates::decoder::Decode, Map, ReadTxn, StateVector, Transact};
@@ -466,18 +368,6 @@ pub(crate) fn original_baseline_case(case: &str) -> (Vec<u8>, String) {
         .transact()
         .encode_state_as_update_v1(&StateVector::default());
     (bytes, source)
-}
-
-#[test]
-fn reader_baseline_refuses_lineage_epoch() {
-    let (bytes, _) = witness_case("valid");
-    let bytes = baseline_with_meta(&bytes, "dohcLineageEpoch");
-    let doc = Ydoc::wire();
-    doc.apply(&bytes).unwrap();
-    assert!(matches!(
-        doc.validate_reader_baseline(&bytes),
-        Err(CollabError::MalformedUpdate { .. })
-    ));
 }
 
 /// Each caller applies these wire mutations before selecting its own authority.

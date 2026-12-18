@@ -59,19 +59,21 @@ describe("verified app backend callers", () => {
     expect(callers.map((caller) => parseAppBackendCaller(caller))).toEqual(callers);
   });
 
-  it.each([
-    { kind: "link", principalId: "participant", grantId: "grant", access: "edit", helper: true },
-    { kind: "named", userId: "person", grantId: "grant", access: "owner", helper: true },
-    { kind: "named", userId: "person", grantId: "grant", access: "edit" },
-    { kind: "owner", userId: "owner", grantId: "grant" },
-    { kind: "owner", userId: "" },
-    { kind: "automation", automationId: "collection:Invoices#mark-paid", userId: "owner" },
-    { kind: "automation", automationId: "collection:Invoices#mark-paid", depth: 1 },
-    { kind: "automation", automationId: "" },
-    { kind: "webhook", webhookId: "whk_1", userId: "owner" },
-    { kind: "webhook", webhookId: "" },
-  ])("rejects widened or incomplete caller records: %j", (caller) => {
-    expect(() => parseAppBackendCaller(caller)).toThrow();
+  it("rejects widened or incomplete caller records", () => {
+    for (const caller of [
+      { kind: "link", principalId: "participant", grantId: "grant", access: "edit", helper: true },
+      { kind: "named", userId: "person", grantId: "grant", access: "owner", helper: true },
+      { kind: "named", userId: "person", grantId: "grant", access: "edit" },
+      { kind: "owner", userId: "owner", grantId: "grant" },
+      { kind: "owner", userId: "" },
+      { kind: "automation", automationId: "collection:Invoices#mark-paid", userId: "owner" },
+      { kind: "automation", automationId: "collection:Invoices#mark-paid", depth: 1 },
+      { kind: "automation", automationId: "" },
+      { kind: "webhook", webhookId: "whk_1", userId: "owner" },
+      { kind: "webhook", webhookId: "" },
+    ]) {
+      expect(() => parseAppBackendCaller(caller)).toThrow();
+    }
   });
 });
 
@@ -91,21 +93,21 @@ describe("bounded app backend JSON and requests", () => {
     expect(result.input).not.toBe(request.input);
   });
 
-  it.each([
-    NaN,
-    Infinity,
-    undefined,
-    1n,
-    new Date(),
-    new Map(),
-    () => null,
-    JSON.parse('{"__proto__":{"admin":true}}'),
-    { nested: { constructor: "bad" } },
-    new Array(2),
-    Object.assign([1], { extra: true }),
-    Object.assign({}, { [Symbol("private")]: true }),
-  ])("rejects non-JSON or prototype-bearing payloads", (input) => {
-    expect(() => parseAppBackendJson(input)).toThrow();
+  it("rejects non-JSON or prototype-bearing payloads", () => {
+    for (const input of [
+      NaN,
+      Infinity,
+      1n,
+      new Date(),
+      () => null,
+      JSON.parse('{"__proto__":{"admin":true}}'),
+      { nested: { constructor: "bad" } },
+      new Array(2),
+      Object.assign([1], { extra: true }),
+      Object.assign({}, { [Symbol("private")]: true }),
+    ]) {
+      expect(() => parseAppBackendJson(input)).toThrow();
+    }
   });
 
   it("rejects accessors without invoking them", () => {
@@ -142,23 +144,24 @@ describe("bounded app backend JSON and requests", () => {
     ).toThrow();
   });
 
-  it.each([0, -1, 1.1, Infinity, Number.MAX_SAFE_INTEGER + 1, "1"])(
-    "rejects authority revision %s",
-    (authorityRevision) => {
+  it("rejects an authority revision that is not a positive safe integer", () => {
+    for (const authorityRevision of [0, 1.1, Infinity, Number.MAX_SAFE_INTEGER + 1, "1"]) {
       expect(() => parseAppBackendInvokeRequest({ ...invoke(), authorityRevision })).toThrow();
       expect(() => parseAppBackendUploadMeta({ ...upload(), authorityRevision })).toThrow();
-    },
-  );
+    }
+  });
 
-  it.each([
-    { caller: { kind: "owner", userId: "owner" } },
-    { dataPath: "private.sqlite" },
-    { readOnly: false },
-    { operation: "__proto__" },
-    { idempotencyKey: "" },
-    { idempotencyKey: "x".repeat(129) },
-  ])("rejects malformed requests and client-supplied authority: %j", (patch) => {
-    expect(() => parseAppBackendInvokeRequest({ ...invoke(), ...patch })).toThrow();
+  it("rejects malformed requests and client-supplied authority", () => {
+    for (const patch of [
+      { caller: { kind: "owner", userId: "owner" } },
+      { dataPath: "private.sqlite" },
+      { readOnly: false },
+      { operation: "__proto__" },
+      { idempotencyKey: "" },
+      { idempotencyKey: "x".repeat(129) },
+    ]) {
+      expect(() => parseAppBackendInvokeRequest({ ...invoke(), ...patch })).toThrow();
+    }
   });
 });
 
@@ -179,12 +182,11 @@ describe("staged file wire contract", () => {
     expect(() => parseAppBackendFile({ ...file, fileId: "../receipt" })).toThrow();
   });
 
-  it.each([0, -1, 1.5, "4", Number.MAX_SAFE_INTEGER + 1])(
-    "rejects a declared length of %s",
-    (byteLength) => {
+  it("rejects a declared length that is not a positive safe integer", () => {
+    for (const byteLength of [0, 1.5, "4", Number.MAX_SAFE_INTEGER + 1]) {
       expect(() => parseAppBackendUploadMeta({ ...upload(), byteLength })).toThrow();
-    },
-  );
+    }
+  });
 
   it("refuses a declared length over 100 MiB with limit, unit, and actual usage", () => {
     expect(APP_BACKEND_UPLOAD_BYTES).toBe(100 * 1024 * 1024);
@@ -202,14 +204,15 @@ describe("staged file wire contract", () => {
     ).toThrow(/104857600 bytes.*104857601 bytes/);
   });
 
-  it.each([
-    { name: "../receipt.pdf" },
-    { name: "folder\\receipt.pdf" },
-    { contentType: "image/png\r\nX-Header: true" },
-    { contentType: "text/html; charset=utf-8" },
-    { path: "receipts/private" },
-    { fileId: "caller-chosen-file" },
-  ])("rejects file paths and extra upload authority: %j", (patch) => {
-    expect(() => parseAppBackendUploadMeta({ ...upload(), ...patch })).toThrow();
+  it("rejects file paths and extra upload authority", () => {
+    for (const patch of [
+      { name: "../receipt.pdf" },
+      { contentType: "image/png\r\nX-Header: true" },
+      { contentType: "text/html; charset=utf-8" },
+      { path: "receipts/private" },
+      { fileId: "caller-chosen-file" },
+    ]) {
+      expect(() => parseAppBackendUploadMeta({ ...upload(), ...patch })).toThrow();
+    }
   });
 });

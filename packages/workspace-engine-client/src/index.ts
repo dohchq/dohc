@@ -40,7 +40,6 @@ export {
   YDOC_OPEN_DEADLINE_MS,
   YdocAdapterError,
   YdocOwnerDraftPendingError,
-  YdocLiveAdapter,
   buildRichdocSeed,
   YdocOpenTimedOutError,
   type EngineTransport,

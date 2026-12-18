@@ -8,9 +8,6 @@ import {
 } from "./workspaceFileReferenceScopes";
 import { createEngineFileResolver } from "./resolveEngineFiles";
 import type { ShareMountRecord, ShareViewIdentity } from "./registryStore";
-import { realpathSync } from "node:fs";
-import { canonicalWorkspaceRoot } from "./createWorkspaceFolder";
-import { createTestScratch } from "./testTemp";
 
 const token = "share-object:v1:" + "a".repeat(64);
 const pin = {
@@ -189,27 +186,3 @@ it("rejects a replaced caller attachment before loading credentials", async () =
   expect(await h.scopes({ ...workspace, attachmentId: Symbol("old") })).toEqual([]);
   expect(h.deps.warmCredentials).not.toHaveBeenCalled();
 });
-
-it.each([false, true])(
-  "resolves renamed received files across root spellings and refuses another folder (mount %s)",
-  async (mounted) => {
-    const folder = await createTestScratch("reference-root-spelling-");
-    const registryRoot = canonicalWorkspaceRoot(folder),
-      nativeRoot = realpathSync.native(folder);
-    const h = harness(mounted, registryRoot);
-    for (const rootPath of [registryRoot, nativeRoot]) {
-      expect(await h.scopes({ ...workspace, rootPath })).toHaveLength(1);
-      expect(await h.resolve({ ...workspace, rootPath }, h.refs)).toEqual([
-        {
-          status: "found",
-          objectId: token,
-          path: mounted ? "shared-with-me/alex/docs/renamed.md" : "docs/renamed.md",
-        },
-      ]);
-    }
-    const other = canonicalWorkspaceRoot(await createTestScratch("reference-other-root-"));
-    h.resolveFiles.mockClear();
-    expect(await h.scopes({ ...workspace, rootPath: other })).toEqual([]);
-    expect(h.resolveFiles).not.toHaveBeenCalled();
-  },
-);

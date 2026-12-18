@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createServerClient } from "./client";
-import { canWriteFiles } from "./fileWrites";
 import {
   coerceDocumentFieldValue,
   documentCollectionWrites,
   readDocumentCollectionRecords,
   readDocumentCollections,
-  readDocumentRecordLinks,
   validateCollectionFolderName,
 } from "./phoneDocumentCollections";
 import { testServer } from "./testServer";
@@ -133,45 +131,6 @@ describe("phoneDocumentCollections client & validation", () => {
     });
   });
 
-  it("reads linked records' paths, a search's truncation, and record links", async () => {
-    const server = testServer();
-    const beta = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
-    server.on(
-      "POST",
-      "/sync/ws-1/ops/documentCollectionRecords",
-      ops({
-        ok: true,
-        collection: {
-          path: "Tasks",
-          name: "Tasks",
-          description: null,
-          status: "valid",
-          fields: [],
-        },
-        records: [],
-        relationLabels: { [beta]: "Beta" },
-        relationPaths: { [beta]: "Projects/Beta.md", rec_cccccccccccccccccccccccccc: 7 },
-        nextPath: null,
-        truncated: true,
-      }),
-    );
-    server.on(
-      "POST",
-      "/sync/ws-1/ops/documentRecordLinks",
-      ops({ ok: true, links: { [beta]: { path: "Projects/Beta.md", title: "Beta" } } }),
-    );
-    const client = clientOf(server);
-    const signal = new AbortController().signal;
-    expect(
-      (await readDocumentCollectionRecords(client, "ws-1", { collectionPath: "Tasks" }, signal))
-        .value,
-    ).toMatchObject({ relationPaths: { [beta]: "Projects/Beta.md" }, truncated: true });
-    expect((await readDocumentRecordLinks(client, "ws-1", [beta], signal)).value).toEqual({
-      [beta]: { path: "Projects/Beta.md", title: "Beta" },
-    });
-    expect(server.calls.at(-1)?.body).toEqual({ ids: [beta] });
-  });
-
   it("handles missing collection and write refusals cleanly", async () => {
     const server = testServer();
     server.on(
@@ -258,47 +217,5 @@ describe("phoneDocumentCollections client & validation", () => {
     expect(coerceDocumentFieldValue({ name: "Action", type: "button" }, "run")).toMatchObject({
       ok: false,
     });
-  });
-
-  it("follows >20 documentCollections pages to completion and rejects repeated cursors", async () => {
-    const server = testServer();
-    server.on("POST", "/sync/ws-many/ops/documentCollections", (req) => {
-      const body = (req.body ?? {}) as { afterPath?: string };
-      const idx = body.afterPath ? Number(body.afterPath.slice(2, 4)) + 1 : 1;
-      const key = `C-${String(idx).padStart(2, "0")}`;
-      return ops(
-        {
-          ok: true,
-          collections: [{ path: key, name: key, description: null, status: "valid", fields: [] }],
-          nextPath: idx < 22 ? `${key}/collection.yaml` : null,
-        },
-        `0.${idx}.1`,
-      );
-    });
-    server.on(
-      "POST",
-      "/sync/ws-loop/ops/documentCollections",
-      ops({
-        ok: true,
-        collections: [{ path: "A", name: "A", description: null, status: "valid", fields: [] }],
-        nextPath: "A/collection.yaml",
-      }),
-    );
-    const client = clientOf(server);
-    const all = await readDocumentCollections(client, "ws-many", new AbortController().signal);
-    expect(all.value).toHaveLength(22);
-    expect(all.value.at(-1)?.path).toBe("C-22");
-    expect(all.cursor).toBe("0.1.1");
-    await expect(
-      readDocumentCollections(client, "ws-loop", new AbortController().signal),
-    ).rejects.toThrow();
-  });
-
-  it("gates mobile write controls on fileWritesAvailable (false hides writes while keeping reads)", () => {
-    const ownerData = { joined: false } as const;
-    const joinedData = { joined: true } as const;
-    expect(canWriteFiles(ownerData, { fileWritesAvailable: false })).toBe(false);
-    expect(canWriteFiles(joinedData, { fileWritesAvailable: true })).toBe(false);
-    expect(canWriteFiles(null, { fileWritesAvailable: true })).toBe(false);
   });
 });

@@ -63,9 +63,8 @@ describe("selected source capture", () => {
     expect(requests[1]!.params).toEqual({ workspaceId: "ws", sha256 });
   });
 
-  it.each(["workspace", "version", "paths", "size", "digest"])(
-    "rejects mismatched %s before hydration",
-    async (kind) => {
+  it("rejects a mismatched workspace, version, path, size or digest before hydration", async () => {
+    for (const kind of ["workspace", "version", "paths", "size", "digest"]) {
       const recorded = capture();
       if (kind === "workspace") recorded.workspaceId = "other";
       if (kind === "version") recorded.versionId = "other";
@@ -74,8 +73,8 @@ describe("selected source capture", () => {
       if (kind === "digest") recorded.sourceDigest = "a".repeat(64);
       const client = adapter(async (request) => ({ id: request.id, result: recorded }));
       await expect(client.captureSourceMetadata(selection())).rejects.toThrow();
-    },
-  );
+    }
+  });
 
   it("does not publish a result after cancellation while metadata is pending", async () => {
     const controller = new AbortController();

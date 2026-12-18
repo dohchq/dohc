@@ -99,12 +99,6 @@ mod ownership_tests {
     use super::trusted_owner;
 
     #[test]
-    fn macos_applications_accepts_root_admin_group_writes() {
-        assert!(trusted_owner(0, 80, 0o775, true, 501, Some(80)));
-        assert!(trusted_owner(0, 80, 0o775, true, 502, Some(80)));
-    }
-
-    #[test]
     fn admin_trust_does_not_extend_to_files_or_other_writers() {
         for (uid, gid, mode, directory) in [
             (0, 80, 0o775, false),

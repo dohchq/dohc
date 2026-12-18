@@ -102,10 +102,6 @@ impl AtJobStart {
             seen: Mutex::new(None),
         })
     }
-
-    fn seen(&self) -> Temps {
-        self.seen.lock().unwrap().clone().expect("the job started")
-    }
 }
 
 impl FaultInjector for AtJobStart {
@@ -119,28 +115,6 @@ impl FaultInjector for AtJobStart {
         }
         FaultAction::Continue
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_save_has_its_temp_written_before_its_job_starts() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 1).expect("actor").actor;
-    let state = open_and_type(&actor, "saved text").await;
-    let faults = AtJobStart::new(scratch.path(), None);
-    settle(&actor, scratch.path(), &state, faults.clone())
-        .await
-        .expect("settle");
-    let seen = faults.seen();
-    assert_eq!(seen.len(), 1, "one temp when the job starts: {seen:?}");
-    assert_eq!(seen[0].1, b"saved text");
-    assert_eq!(
-        std::fs::read(scratch.path().join(FILE)).expect("file"),
-        b"saved text"
-    );
-    assert!(temps(scratch.path()).is_empty());
-    supervisor.close(&db).expect("stop actor");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

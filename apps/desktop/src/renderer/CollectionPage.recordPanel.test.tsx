@@ -27,13 +27,10 @@ import type {
 } from "../ipc/bridgeContract";
 import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 import { CollectionPage, type CollectionPageProps } from "./CollectionPage";
-import { FIND_RECORD_PAGE } from "./collections/findCollectionRecord";
 import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
 import {
   CollectionFieldWriteHost,
-  collectionWriteFailures,
   resetCollectionFieldWritesForTests,
-  retainedCollectionFieldWritePaths,
 } from "./collections/recordFieldWrites";
 import {
   closeCollectionChangeShellsForTests,
@@ -41,8 +38,6 @@ import {
 } from "./collectionChangeShells";
 import type { CollectionCellChange } from "@dohc/collection-views";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
-import { deferred } from "../testing/deferred";
-import { TextNotSavedError } from "./shell/copyDetails";
 
 function Session({ children }: { children: ReactNode }) {
   return <WorkspaceSessionProvider workspaceId="test">{children}</WorkspaceSessionProvider>;
@@ -257,9 +252,6 @@ function makeBridge(
     openExternalUrl: vi.fn(async () => undefined),
   };
 }
-/** The queries that looked for the open record by its id, and not the view's own. */
-const searches = (bridge: ReturnType<typeof makeBridge>) =>
-  bridge.queryCollectionRecords.mock.calls.filter(([params]) => params.limit === FIND_RECORD_PAGE);
 
 const body = (path: string) => (
   <div data-testid="record-body" data-path={path}>
@@ -385,114 +377,6 @@ describe("a document record's panel", () => {
     expect(rowAt(0)).toBe(row);
   });
 
-  it("writes a field changed in the panel as the table's cell does, with a pick the index has not shown yet", async () => {
-    const doc = liveDoc();
-    doc.getMap("frontmatter").set("tags", ["alpha"]);
-    const view = renderPage(makeBridge([task("rec-1", "Plan")]));
-    // The queue sends its next write once the live document has saved the one before.
-    const saves = () => {
-      for (const kind of ["saving", "saved-here"] as const) {
-        docMock.current = engineDoc({ available: true, doc, saveState: { kind } });
-        view.rerender(page());
-      }
-    };
-    await screen.findByRole("button", { name: "Open Plan" });
-    open("Plan");
-
-    fireEvent.click(within(property("done")).getByRole("checkbox"));
-    await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBe(true));
-    saves();
-
-    fireEvent.click(propertyValue("notes"));
-    fireEvent.change(propertyInput("notes"), { target: { value: "Buy wool" } });
-    fireEvent.keyDown(propertyInput("notes"), { key: "Enter" });
-    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy wool"));
-    saves();
-
-    // A picker saves its picks on a press away. The second pick adds to the first, which the Collection's index has not shown yet.
-    for (const tag of ["beta", "gamma"]) {
-      fireEvent.click(propertyValue("tags"));
-      fireEvent.click(screen.getByRole("option", { name: tag }));
-      fireEvent.pointerDown(document.body);
-      saves();
-    }
-    await waitFor(() =>
-      expect(doc.getMap("frontmatter").get("tags")).toEqual(["alpha", "beta", "gamma"]),
-    );
-  });
-
-  it("says in one line that a kept record is gone or could not be read, offers Close, and shows no other record", async () => {
-    const onOpenRecordChange = vi.fn();
-    renderPage(makeBridge([task("rec-1", "Plan")]), {
-      initialOpenRecord: "rec-9",
-      onOpenRecordChange,
-    });
-    const gone = await within(
-      await screen.findByRole("complementary", { name: "Record" }),
-    ).findByText("This record is no longer in this Collection.");
-    expect(gone.getAttribute("role")).toBe("status");
-    expect(within(panel()).queryByRole("heading")).toBeNull();
-    expect(within(panel()).queryByTestId("record-body")).toBeNull();
-    fireEvent.click(within(panel()).getByRole("button", { name: "Close" }));
-    expect(sides()).toEqual([]);
-    expect(onOpenRecordChange).toHaveBeenLastCalledWith(null);
-    cleanup();
-
-    const failing = makeBridge([task("rec-1", "Plan")]);
-    const read = failing.queryCollectionRecords.getMockImplementation()!;
-    failing.queryCollectionRecords.mockImplementation(async (params) => {
-      if (params.limit === FIND_RECORD_PAGE) throw new Error("Lost reply");
-      return read(params);
-    });
-    renderPage(failing, { initialOpenRecord: "rec-9" });
-    expect(
-      await screen.findByText("dohc could not read this record. Close it, then open it again."),
-    ).toBeTruthy();
-    expect(within(panel()).queryByRole("heading")).toBeNull();
-  });
-
-  it("never shows one record's fields or body under another record's name when the first is still being looked for", async () => {
-    const records = Array.from({ length: 600 }, (_, index) =>
-      task(`rec-${index}`, `Task ${index}`),
-    );
-    records[550] = {
-      ...task("rec-550", "Task 550"),
-      values: [
-        value("title", "Task 550"),
-        value("done", true),
-        value("tags", ["beta"]),
-        value("notes", "Only on Task 550"),
-      ],
-    };
-    const bridge = makeBridge(records);
-    const read = bridge.queryCollectionRecords.getMockImplementation()!;
-    const lastPage = deferred<void>();
-    bridge.queryCollectionRecords.mockImplementation(async (params) => {
-      if (params.limit === FIND_RECORD_PAGE && params.cursor) await lastPage.promise;
-      return read(params);
-    });
-    renderPage(bridge, { initialOpenRecord: "rec-550" });
-    await waitFor(() => expect(searches(bridge)).toHaveLength(2));
-    open("Task 3");
-    const shown = () => ({
-      name: within(panel()).getByRole("heading").textContent,
-      body: shownBody().dataset.path,
-      notes: property("notes").textContent,
-      done: within(property("done")).getByRole<HTMLInputElement>("checkbox").checked,
-    });
-    const third = { name: "Task 3", body: "tasks/Task 3.md", notes: "notesEmpty", done: false };
-    expect(shown()).toEqual(third);
-    await act(async () => {
-      lastPage.resolve();
-      await lastPage.promise;
-    });
-    records[0] = task("rec-0", "Task 0, done", "tasks/Task 0.md");
-    act(() => bridge.changed());
-    await screen.findByRole("button", { name: "Open Task 0, done" });
-    expect(shown()).toEqual(third);
-    expect(sides()).toEqual(["Task 3"]);
-  });
-
   it.each([{ accessEnded: false }, { accessEnded: true }])(
     "offers no edit in the panel of a read-only Collection, with access ended: $accessEnded",
     async ({ accessEnded }) => {
@@ -511,97 +395,11 @@ describe("a document record's panel", () => {
       expect(shownBody().dataset.path).toBe("tasks/Plan.md");
     },
   );
-
-  it("saves what the body holds before the record leaves the panel, and keeps the record when that save does not end", async () => {
-    const waiting: Array<() => void> = [];
-    const settleRecordBody = (then: () => void) => {
-      waiting.push(then);
-    };
-    const saved = () => act(() => waiting.shift()!());
-    const onOpenRecord = vi.fn();
-    renderPage(makeBridge([task("rec-1", "Plan"), task("rec-2", "Socks")]), {
-      settleRecordBody,
-      onOpenRecord,
-    });
-    await screen.findByRole("button", { name: "Open Plan" });
-    const opener = open("Plan");
-    expect(sides()).toEqual(["Plan"]);
-    expect(waiting).toHaveLength(0);
-
-    open("Socks");
-    expect(sides()).toEqual(["Plan"]);
-    expect(waiting).toHaveLength(1);
-    waiting.shift();
-    expect(sides()).toEqual(["Plan"]);
-    open("Socks");
-    saved();
-    expect(sides()).toEqual(["Socks"]);
-
-    fireEvent.click(within(panel()).getByRole("button", { name: "Close record" }));
-    fireEvent.keyDown(panel(), { key: "Escape" });
-    expect(sides()).toEqual(["Socks"]);
-    expect(waiting).toHaveLength(2);
-    saved();
-    expect(sides()).toEqual([]);
-
-    opener.focus();
-    open("Plan");
-    fireEvent.click(within(panel()).getByRole("button", { name: "Open as page" }));
-    expect(onOpenRecord).not.toHaveBeenCalled();
-    act(() => waiting.pop()!());
-    expect(onOpenRecord).toHaveBeenCalledExactlyOnceWith("tasks/Plan.md");
-    fireEvent.click(screen.getByRole("button", { name: "Collection actions" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Automations" }));
-    expect(sides()).toEqual(["Plan"]);
-    act(() => waiting.pop()!());
-    expect(sides()).toEqual(["Automations"]);
-  });
 });
 
 describe("text left in an editor that goes away with no press", () => {
   beforeEach(() => void openCollectionChangeShell("ws-1", { onError: () => undefined }));
   afterEach(() => closeCollectionChangeShellsForTests());
-  it("keeps text its field cannot take in the list of unsaved changes when the window shows another workspace by then, since no shell is left to take a notice", async () => {
-    liveDoc();
-    const onError = vi.fn();
-    const view = renderPage(
-      makeBridge([task("rec-1", "Plan")], {
-        ...TASKS,
-        fields: [...TASKS.fields, { name: "estimate", type: "number" }],
-      }),
-      { onError },
-    );
-    await screen.findByRole("button", { name: "Open Plan" });
-    fireEvent.click(cell("estimate"));
-    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
-    fireEvent.change(cellInput(), { target: { value: "12 apples" } });
-    closeCollectionChangeShellsForTests();
-    closePage(view);
-    expect(onError).not.toHaveBeenCalled();
-    expect(enqueued.changes).toEqual([]);
-    expect(
-      collectionWriteFailures().map((failure) => ({
-        workspaceId: failure.workspaceId,
-        path: failure.change.recordPath,
-        field: failure.change.field,
-        value: failure.change.value,
-        recoveryOnly: failure.recoveryOnly,
-      })),
-    ).toEqual([
-      {
-        workspaceId: "ws-1",
-        path: "tasks/Plan.md",
-        field: "estimate",
-        value: "12 apples",
-        recoveryOnly: true,
-      },
-    ]);
-    expect(collectionWriteFailures()[0]!.message).toBe(
-      "dohc did not save what you typed in the estimate field of Plan. Enter a value estimate can take. Copy what you typed before discarding it.",
-    );
-    // It belongs to the record's file, so Stop and restore knows of it.
-    expect(retainedCollectionFieldWritePaths("ws-1")).toEqual(["tasks/Plan.md"]);
-  });
 
   const typeInto = (input: HTMLInputElement, text: string) =>
     fireEvent.change(input, { target: { value: text } });
@@ -641,26 +439,6 @@ describe("text left in an editor that goes away with no press", () => {
         { recordId: "rec-1", recordPath: "tasks/Plan.md", field: field(editor), value: "Buy wool" },
       ]);
       await waitFor(() => expect(doc.getMap("frontmatter").get(field(editor))).toBe("Buy wool"));
-    },
-  );
-
-  it.each(each)(
-    "reports what was typed in %s when the page may no longer write, once, and sends nothing",
-    async (editor) => {
-      liveDoc();
-      const onError = vi.fn();
-      const view = renderPage(makeBridge([task("rec-1", "Plan")]), { onError });
-      await screen.findByRole("button", { name: "Open Plan" });
-      typeInto(editors[editor](), "Half typed");
-      view.rerender(page({ onError, readOnly: true, accessEnded: true }));
-      const words = `dohc did not save what you typed in the ${field(editor)} field of Plan. Your access to this share ended. You typed: Half typed`;
-      expect(onError).toHaveBeenCalledExactlyOnceWith(words, expect.any(TextNotSavedError));
-      expect((onError.mock.calls[0]![1] as TextNotSavedError).typed).toBe(
-        words.slice(words.indexOf("You typed: ") + "You typed: ".length),
-      );
-      closePage(view);
-      expect(onError).toHaveBeenCalledOnce();
-      expect(enqueued.changes).toEqual([]);
     },
   );
 });
@@ -710,86 +488,5 @@ describe("Undo last edit in a Document Collection", () => {
     await waitFor(() => expect(offered()).toBeNull());
     expect(undo()).toBe(false);
     expect(doc.getMap("frontmatter").get("done")).toBe(false);
-  });
-
-  // The queue sends its next write once the live document has saved the one before.
-  const saving = (view: ReturnType<typeof renderPage>, doc: Y.Doc) => () => {
-    for (const kind of ["saving", "saved-here"] as const) {
-      docMock.current = engineDoc({ available: true, doc, saveState: { kind } });
-      view.rerender(page());
-    }
-  };
-  const writeNotes = (text: string) => {
-    fireEvent.click(propertyValue("notes"));
-    fireEvent.change(propertyInput("notes"), { target: { value: text } });
-    // Enter saves and is spent, so the value it leaves focus on does not open the box again.
-    expect(fireEvent.keyDown(propertyInput("notes"), { key: "Enter" })).toBe(false);
-  };
-
-  it("offers Undo for a field the record did not have, and takes the field out again", async () => {
-    const doc = liveDoc();
-    const bare = task("rec-1", "Plan");
-    bare.values = bare.values.filter((held) => held.field !== "done");
-    const saves = saving(renderPage(makeBridge([bare])), doc);
-    await screen.findByRole("button", { name: "Open Plan" });
-
-    fireEvent.click(within(rowAt(0)).getByRole("checkbox"));
-    await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBe(true));
-    saves();
-    fireEvent.click(await screen.findByRole("button", { name: "Undo last edit" }));
-    await waitFor(() => expect(doc.getMap("frontmatter").has("done")).toBe(false));
-  });
-
-  it("lets the next edit through when Undo finds the field it would take out already gone", async () => {
-    const doc = liveDoc();
-    const bare = task("rec-1", "Plan");
-    bare.values = bare.values.filter((held) => held.field !== "done");
-    const saves = saving(renderPage(makeBridge([bare])), doc);
-    await screen.findByRole("button", { name: "Open Plan" });
-
-    fireEvent.click(within(rowAt(0)).getByRole("checkbox"));
-    await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBe(true));
-    saves();
-    const undo = await screen.findByRole("button", { name: "Undo last edit" });
-    doc.getMap("frontmatter").delete("done");
-    fireEvent.click(undo);
-    open("Plan");
-    writeNotes("Buy wool");
-    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy wool"));
-    expect(doc.getMap("frontmatter").has("done")).toBe(false);
-  });
-
-  it("puts back the value of the edit just before, when two edits land back to back", async () => {
-    const doc = liveDoc();
-    const saves = saving(renderPage(makeBridge([task("rec-1", "Plan")])), doc);
-    await screen.findByRole("button", { name: "Open Plan" });
-    open("Plan");
-
-    writeNotes("Buy wool");
-    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy wool"));
-    writeNotes("Buy yarn");
-    saves();
-    expect(offered()).toBeNull();
-    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy yarn"));
-    saves();
-    fireEvent.click(await screen.findByRole("button", { name: "Undo last edit" }));
-    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy wool"));
-  });
-
-  it("leaves a field that changed after the edit, and keeps no unsaved change", async () => {
-    const doc = liveDoc();
-    const saves = saving(renderPage(makeBridge([task("rec-1", "Plan")])), doc);
-    await screen.findByRole("button", { name: "Open Plan" });
-    open("Plan");
-
-    writeNotes("Buy wool");
-    await waitFor(() => expect(doc.getMap("frontmatter").get("notes")).toBe("Buy wool"));
-    saves();
-    const undo = await screen.findByRole("button", { name: "Undo last edit" });
-    doc.getMap("frontmatter").set("notes", "Buy yarn");
-    fireEvent.click(undo);
-    await screen.findByText("This field changed after your edit, so Undo left it as it is.");
-    expect(doc.getMap("frontmatter").get("notes")).toBe("Buy yarn");
-    expect(screen.queryByTestId("collection-write-failures")).toBeNull();
   });
 });

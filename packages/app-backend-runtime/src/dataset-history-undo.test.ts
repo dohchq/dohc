@@ -45,12 +45,14 @@ it("does not expose prior values after a rule change or without explicit reversa
     expect(datasetHistoryUndo(changed, "edit", hash, receipt)).toBeUndefined();
   }
 });
-it.each([
-  "null",
-  "{}",
-  JSON.stringify({ id: 1, version: 3 }),
-  JSON.stringify({ id: 1, version: 3, priorValues: { secret: "private" } }),
-  JSON.stringify({ id: 1, version: 3, priorValues: { name: "a".repeat(17000) } }),
-])("omits an unusable edit receipt", (value) => {
-  expect(datasetHistoryUndo(approved, "edit", hash, value)).toBeUndefined();
+it("omits an unusable edit receipt", () => {
+  for (const value of [
+    "null",
+    "{}",
+    JSON.stringify({ id: 1, version: 3 }),
+    JSON.stringify({ id: 1, version: 3, priorValues: { secret: "private" } }),
+    JSON.stringify({ id: 1, version: 3, priorValues: { name: "a".repeat(17000) } }),
+  ]) {
+    expect(datasetHistoryUndo(approved, "edit", hash, value)).toBeUndefined();
+  }
 });

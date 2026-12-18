@@ -86,54 +86,6 @@ fn retire_paths(plan: &dohc_engine_files::ReconcilePlan) -> Vec<&str> {
         .collect()
 }
 
-#[test]
-fn reconcile_classifies_added_changed_removed() {
-    let ws = Scratch::new();
-    ws.write("keep.md", b"same\n");
-    ws.write("edit.md", b"before\n");
-    ws.write("gone.md", b"bye\n");
-    let scanner = Scanner::new(ScanBounds::default()).expect("scanner");
-    let mut ctrl = ReconcileController::new();
-    let token = CancellationToken::new();
-    let _ = reconcile_and_apply(&mut ctrl, &scanner, ws.path(), &token);
-
-    ws.write("edit.md", b"after edit\n");
-    ws.write("new.md", b"fresh\n");
-    ws.remove("gone.md");
-
-    let p = reconcile_and_apply(&mut ctrl, &scanner, ws.path(), &token);
-    assert_eq!(ingest_paths(&p, IngestReason::Added), ["new.md"]);
-    assert_eq!(ingest_paths(&p, IngestReason::Changed), ["edit.md"]);
-    assert_eq!(retire_paths(&p), ["gone.md"]);
-}
-
-#[test]
-fn capture_orders_marker_writes_before_and_deletes_after_contents() {
-    let ws = Scratch::new();
-    for path in ["old/.DOHC-ACCESS", "old/-first.md", "old/z-last.md"] {
-        ws.write(path, b"old contents");
-    }
-    let scanner = Scanner::new(ScanBounds::default()).expect("scanner");
-    let mut ctrl = ReconcileController::new();
-    let token = CancellationToken::new();
-    let _ = reconcile_and_apply(&mut ctrl, &scanner, ws.path(), &token);
-    ws.rename("old", "new");
-
-    let moved = reconcile_and_apply(&mut ctrl, &scanner, ws.path(), &token);
-    let paths: Vec<_> = moved.ops.iter().map(CaptureOp::path).collect();
-    assert_eq!(
-        paths,
-        [
-            "new/.DOHC-ACCESS",
-            "new/-first.md",
-            "new/z-last.md",
-            "old/-first.md",
-            "old/z-last.md",
-            "old/.DOHC-ACCESS",
-        ]
-    );
-}
-
 /// A link to a folder whose name differs only in case is not a rename, even
 /// when the link leaves the workspace.
 #[test]

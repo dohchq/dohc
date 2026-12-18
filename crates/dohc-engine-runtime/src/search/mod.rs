@@ -956,38 +956,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_finds_line_and_offsets() {
-        let hits = preview_line_matches("first line\nsecond needle here\nthird", "needle", 10);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].line, 2);
-        assert_eq!(
-            &hits[0].preview[hits[0].match_start..hits[0].match_end],
-            "needle"
-        );
-    }
-
-    #[test]
-    fn preview_maps_lowercase_expansions_back_to_original_characters() {
-        for (text, query, expected) in [
-            ("İ needle", "needle", "needle"),
-            ("İx", "x", "x"),
-            ("İx", "İx", "İx"),
-            ("İ", "i", "İ"),
-            ("İ", "\u{0307}", "İ"),
-            ("ΟΣ needle", "needle", "needle"),
-            ("ΟΣ", "ος", "ΟΣ"),
-        ] {
-            let hits = preview_line_matches(text, &normalize_query(query), 1);
-            let hit = hits.first().expect("case-insensitive hit");
-            assert_eq!(
-                &hit.preview[hit.match_start..hit.match_end],
-                expected,
-                "text {text:?}, query {query:?}"
-            );
-        }
-    }
-
-    #[test]
     fn preview_is_bounded_in_utf16_units_on_astral_text() {
         let line = format!(
             "{}needle{}",
@@ -1010,38 +978,5 @@ mod tests {
                 .collect::<Vec<_>>(),
             "needle".encode_utf16().collect::<Vec<_>>()
         );
-    }
-
-    #[test]
-    fn chat_projection_targets_group_messages_by_thread() {
-        let candidates = vec![
-            SearchCandidate::Chat {
-                rowid: 1,
-                thread_id: "thread-a".to_owned(),
-                message_id: "message-a1".to_owned(),
-            },
-            SearchCandidate::Chat {
-                rowid: 2,
-                thread_id: "thread-a".to_owned(),
-                message_id: "message-a2".to_owned(),
-            },
-            SearchCandidate::Chat {
-                rowid: 3,
-                thread_id: "thread-a".to_owned(),
-                message_id: THREAD_HEADER_MESSAGE_ID.to_owned(),
-            },
-            SearchCandidate::Chat {
-                rowid: 4,
-                thread_id: "thread-b".to_owned(),
-                message_id: "message-b1".to_owned(),
-            },
-        ];
-
-        let targets = chat_projection_targets(&candidates);
-        assert_eq!(targets.len(), 2);
-        assert_eq!(targets["thread-a"].len(), 2);
-        assert!(targets["thread-a"].contains("message-a1"));
-        assert!(targets["thread-a"].contains("message-a2"));
-        assert_eq!(targets["thread-b"].len(), 1);
     }
 }

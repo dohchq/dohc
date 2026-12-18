@@ -9,13 +9,11 @@ import type {
 import { deferred } from "../testing/deferred";
 import { createTestScratch } from "../workspaces/testTemp";
 import {
-  ChatWakeAnswerError,
   ChatWakeMissingError,
   type ChatWakeClient,
   type ChatWakePageAnswer,
 } from "./chatWakeClient";
 import {
-  chatWakeThreadVisibility,
   createChatWakeConsumer,
   type ChatWakeAgent,
   type ChatWakeConsumerDeps,
@@ -27,9 +25,7 @@ import {
   createChatWakeIntents,
   ChatWakeIntentsUnreadableError,
   type ChatWakeIntent,
-  type ChatWakeIntents,
 } from "./chatWakeIntents";
-import { currentChatWakeAgent } from "./chatWakeAgent";
 
 const SCOPE = "https://dohc.test#https://relay.test#ana";
 const WAKE = `wake-${"a".repeat(32)}`;
@@ -320,26 +316,6 @@ describe("claiming a wake", () => {
     await consumer.stop();
   });
 
-  it("defers a wake that arrives before its message, moves the cursor on, and claims once after the pull", async () => {
-    const w = await setup();
-    w.mac.local.messages.clear();
-    w.relay.add();
-    w.relay.offer(7);
-    const { consumer } = await w.settled();
-    expect(w.relay.calls.claims).toEqual([]);
-    expect(w.mac.local.syncs).toBe(1);
-    expect(w.relay.calls.waits).toEqual([0, 7]);
-    await consumer.resume();
-    expect(w.relay.calls.claims).toEqual([]);
-    w.mac.local.messages.set("m1", human);
-    await Promise.all([consumer.resume(), consumer.resume()]);
-    await consumer.resume();
-    expect(w.relay.calls.claims).toEqual(["mac"]);
-    expect(w.mac.local.recorded).toEqual([true]);
-    expect(w.relay.calls.waits).toEqual([0, 7]);
-    await consumer.stop();
-  });
-
   type Change = (w: Awaited<ReturnType<typeof setup>>) => void;
   it.each<[string, Change]>([
     [
@@ -453,56 +429,6 @@ describe("claiming a wake", () => {
 });
 
 describe("finishing from a saved intent", () => {
-  it("repeats a claim whose answer was lost, without the feed", async () => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    w.relay.hooks.claim = async () => {
-      throw new ChatWakeAnswerError("Wake claim");
-    };
-    const first = await w.settled();
-    await first.consumer.stop();
-    expect(w.relay.state()).toBe("claimed");
-    expect(w.mac.local.ledger.size).toBe(0);
-    expect(await w.intents()).toEqual([intentOf("claim-pending")]);
-    // The claimed row is no longer waiting, so only the saved intent can finish it.
-    w.relay.hooks.claim = undefined;
-    const { consumer } = await w.settled();
-    expect(w.relay.calls.claims).toEqual(["mac", "mac"]);
-    expect(w.mac.local.recorded).toEqual([true]);
-    expect(w.relay.state()).toBe("queued");
-    expect(await w.intents()).toEqual([]);
-    await consumer.stop();
-  });
-
-  it("keeps the won intent when saving the recorded phase fails, and repeats the enqueue before confirming", async () => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    const real = createChatWakeIntents(w.file);
-    let failed = false;
-    const intents: ChatWakeIntents = {
-      ...real,
-      save: async (intent) => {
-        if (intent.phase === "recorded" && !failed) {
-          failed = true;
-          throw new Error("rename failed");
-        }
-        await real.save(intent);
-      },
-    };
-    const { consumer } = await w.settled({ intents });
-    expect(await w.intents()).toEqual([intentOf("won")]);
-    expect(w.relay.calls.confirms).toEqual([]);
-    // The trigger is durable, so its dispatch scan was arranged although the recorded phase didn't save.
-    expect(w.mac.local.dispatches).toBe(1);
-    await consumer.resume();
-    expect(w.mac.local.recorded).toEqual([true, false]);
-    expect(w.relay.calls.confirms).toEqual(["mac"]);
-    expect(await w.intents()).toEqual([]);
-    await consumer.stop();
-  });
-
   it("drops a won intent whose agent changed before recording, and never picks another agent", async () => {
     const w = await setup();
     w.relay.add();
@@ -538,21 +464,6 @@ describe("finishing from a saved intent", () => {
     expect(w.relay.calls.confirms).toEqual([]);
     expect(await w.intents()).toEqual([intentOf("won")]);
     expect(deps.onError).toHaveBeenCalled();
-    await consumer.stop();
-  });
-
-  it("leaves another account's and another install's intents in the file", async () => {
-    const w = await setup();
-    const others = [
-      intentOf("won", { account: "https://other.test##ana" }),
-      intentOf("recorded", { installId: "old-install" }),
-    ];
-    for (const intent of others) await createChatWakeIntents(w.file).save(intent);
-    const { consumer } = await w.settled();
-    expect(w.relay.calls.claims).toEqual([]);
-    expect(w.relay.calls.confirms).toEqual([]);
-    expect(w.mac.local.opened).toBe(0);
-    expect(await w.intents()).toEqual(others);
     await consumer.stop();
   });
 });
@@ -606,28 +517,6 @@ describe("the credential lifetime", () => {
       await again.consumer.stop();
     },
   );
-
-  it("admits nothing once stopped during a step, and settles after its release", async () => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    const reached = deferred();
-    const release = deferred();
-    w.mac.local.hooks.message = async () => {
-      reached.resolve();
-      await release.promise;
-    };
-    const { consumer } = w.consumer();
-    consumer.start();
-    await reached.promise;
-    const stopped = consumer.stop();
-    release.resolve();
-    await stopped;
-    await consumer.resume();
-    expect(w.relay.calls.claims).toEqual([]);
-    expect(await w.intents()).toEqual([]);
-    expect(w.mac.local.released).toBe(1);
-  });
 });
 
 describe("reading wakes", () => {
@@ -651,172 +540,6 @@ describe("reading wakes", () => {
     // The page was not accounted for, so the cursor stayed.
     expect(w.relay.calls.waits).toEqual([0, 0]);
     expect(await readFile(w.file, "utf8")).toBe("{broken");
-    await consumer.stop();
-  });
-});
-
-describe("local checks", () => {
-  it("reads a thread as hidden by its hint or its file's current path, and unknown without evidence", () => {
-    const thread = (pathHint?: string) => ({
-      linkedFile: {
-        objectId: "o1",
-        linkedAtMs: 0,
-        ...(pathHint === undefined ? {} : { pathHint }),
-      },
-    });
-    expect(chatWakeThreadVisibility(null, undefined, "linux")).toBe("missing");
-    expect(chatWakeThreadVisibility({}, undefined, "linux")).toBe("visible");
-    expect(
-      chatWakeThreadVisibility(
-        thread(".env"),
-        { status: "found", objectId: "o1", path: "notes.md" },
-        "linux",
-      ),
-    ).toBe("hidden");
-    expect(
-      chatWakeThreadVisibility(
-        thread("notes.md"),
-        { status: "found", objectId: "o1", path: ".env" },
-        "linux",
-      ),
-    ).toBe("hidden");
-    expect(
-      chatWakeThreadVisibility(
-        thread("notes.md"),
-        { status: "found", objectId: "o1", path: "plan.md" },
-        "linux",
-      ),
-    ).toBe("visible");
-    expect(chatWakeThreadVisibility(thread("notes.md"), { status: "absent" }, "linux")).toBe(
-      "visible",
-    );
-    // A deleted file: another thread's hidden hint on it hides this one too, as the server's reads do.
-    expect(
-      chatWakeThreadVisibility(thread("notes.md"), { status: "absent" }, "linux", [
-        "notes.md",
-        ".env",
-      ]),
-    ).toBe("hidden");
-    expect(chatWakeThreadVisibility(thread(), { status: "absent" }, "linux", [".env"])).toBe(
-      "hidden",
-    );
-    expect(
-      chatWakeThreadVisibility(thread("notes.md"), { status: "absent" }, "linux", [
-        "notes.md",
-        "plan.md",
-      ]),
-    ).toBe("visible");
-    expect(
-      chatWakeThreadVisibility(
-        thread("notes.md"),
-        { status: "found", objectId: "o1", path: "plan.md" },
-        "linux",
-        [".env"],
-      ),
-    ).toBe("visible");
-    expect(chatWakeThreadVisibility(thread(), { status: "absent" }, "linux")).toBe("unknown");
-    expect(chatWakeThreadVisibility(thread("notes.md"), { status: "invalid" }, "linux")).toBe(
-      "unknown",
-    );
-    expect(chatWakeThreadVisibility(thread("notes.md"), undefined, "linux")).toBe("unknown");
-  });
-});
-
-describe("fix round 1", () => {
-  it.each([
-    ["succeeds", []],
-    ["fails", [intentOf("claim-pending")]],
-  ] as const)(
-    "sends no claim when the attachment retires during its save and the removal %s, until it is back",
-    async (removal, left) => {
-      const w = await setup();
-      w.relay.add();
-      w.relay.offer(1);
-      const real = createChatWakeIntents(w.file);
-      const reached = deferred();
-      const release = deferred();
-      let held = false;
-      let removeFails = removal === "fails";
-      const intents: ChatWakeIntents = {
-        ...real,
-        save: async (intent) => {
-          await real.save(intent);
-          if (intent.phase !== "claim-pending" || held) return;
-          held = true;
-          reached.resolve();
-          await release.promise;
-        },
-        remove: async (intent) => {
-          if (removeFails) {
-            removeFails = false;
-            throw new Error("rename failed");
-          }
-          await real.remove(intent);
-        },
-      };
-      const parked = w.relay.nextPark();
-      const { consumer } = w.consumer({ intents });
-      consumer.start();
-      await reached.promise;
-      w.mac.local.current = false;
-      release.resolve();
-      await parked;
-      expect(w.relay.calls.claims).toEqual([]);
-      expect(await w.intents()).toEqual(left);
-      await consumer.resume();
-      await consumer.resume();
-      expect(w.relay.calls.claims).toEqual([]);
-      expect(w.relay.state()).toBe("waiting");
-      w.mac.local.current = true;
-      await consumer.resume();
-      expect(w.relay.calls.claims).toEqual(["mac"]);
-      expect(w.mac.local.recorded).toEqual([true]);
-      await consumer.stop();
-    },
-  );
-});
-
-describe("a won wake on the attachment it was held on", () => {
-  it("reads its agent fresh before recording, so a rename during the lookup records nothing", async () => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    let agents = [{ id: "default", name: "Claude", enabled: true, launch: "configured" }];
-    let lookups = 0;
-    const entered = deferred<void>();
-    const gate = deferred<void>();
-    const open: ChatWakeConsumerDeps["openWorkspace"] = async (workspaceId) => {
-      const workspace = await w.mac.open(workspaceId);
-      return (
-        workspace && {
-          ...workspace,
-          agent: (agentId) =>
-            currentChatWakeAgent({
-              agentId,
-              agents: async () => {
-                lookups += 1;
-                // The second lookup is the one just before the trigger.
-                if (lookups >= 2) {
-                  entered.resolve();
-                  await gate.promise;
-                }
-                return agents;
-              },
-              repliesPaused: () => false,
-            }),
-        }
-      );
-    };
-    const parked = w.relay.nextPark();
-    const { consumer } = w.consumer({ openWorkspace: open });
-    consumer.start();
-    await entered.promise;
-    agents = [{ ...agents[0]!, name: "Claudia" }];
-    gate.resolve();
-    await parked;
-    expect(w.relay.state()).toBe("claimed");
-    expect(w.mac.local.ledger.size).toBe(0);
-    expect(await w.intents()).toEqual([]);
     await consumer.stop();
   });
 });

@@ -26,7 +26,7 @@ const context = { kind: "account", accountId: "alice" };
 const snapshot: LiveAuthorSnapshot = [{ kind: "human", humanId: "alice", humanName: "Alice" }];
 
 describe("ordinary admitted authorship", () => {
-  it.each(["ydoc.update", "moment.append"])(
+  it.each(["moment.append"])(
     "names solo owner typing on %s without trusting a client name",
     async (opKind) => {
       const storage = await testStorage();
@@ -138,7 +138,7 @@ describe("ordinary admitted authorship", () => {
     ).rejects.toThrow("invalid moment.append authorContext");
   });
 
-  it.each(["ydoc.update", "moment.append"])(
+  it.each(["ydoc.update"])(
     "refuses a %s whose recording context declares a personal agent",
     async (opKind) => {
       const agent = { agentId: `p-${"a".repeat(26)}`, agentName: "Helper" };

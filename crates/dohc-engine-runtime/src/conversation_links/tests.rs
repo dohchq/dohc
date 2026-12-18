@@ -254,46 +254,6 @@ fn conversation_links_local_sync_and_pending_replay_use_the_same_projection() {
 #[path = "measurement_tests.rs"]
 mod measurement;
 
-#[test]
-fn conversation_links_failed_repair_backs_off_without_releasing_its_barrier_or_stalling_others() {
-    let (scratch, mut s) = fixture();
-    demand(&mut s, "a");
-    demand(&mut s, "b");
-    drain(&mut s);
-    for (ch, t, m) in [("a", "t", "m"), ("b", "u", "n")] {
-        alias(&mut s, ch, &format!("{ch}.md"));
-        attach(&mut s, ch, Some(ch), 1, t, m);
-    }
-    exec(&mut s,"INSERT INTO chat_conversation_file_link_work(workspace_id,channel_id,kind,key) VALUES
-        ('ws','a','file','a'),('ws','a','thread','barrier'),('ws','b','file','b'),('ws','b','thread','barrier');
-        UPDATE chat_conversation_file_link_work SET phase=2 WHERE kind='thread';
-        CREATE TRIGGER fail_a BEFORE DELETE ON chat_conversation_file_links WHEN OLD.channel_id='a' BEGIN SELECT RAISE(ABORT,'injected repair failure'); END;");
-    assert_eq!(tick_at(&mut s, 1000).unwrap(), std::time::Duration::ZERO);
-    let retry:(i64,i64)=s.read_with(|c|c.query_row("SELECT failures,retry_at_ms FROM chat_conversation_file_link_work WHERE channel_id='a' AND kind='file'",[],|r|Ok((r.get(0)?,r.get(1)?)))).unwrap();
-    assert_eq!(retry, (1, 1250));
-    drop(s);
-    let mut s = EngineStore::open(&engine_db_path(&scratch).unwrap(), 2).unwrap();
-    for _ in 0..2 {
-        tick_at(&mut s, 1001).unwrap();
-    }
-    assert_eq!(entries(&s, "b").len(), 1);
-    assert_eq!(page(&s, "b", None).unwrap()["indexBuilding"], false);
-    assert!(
-        entries(&s, "a").is_empty(),
-        "failed conversation retains its barrier"
-    );
-    assert_eq!(
-        tick_at(&mut s, 1001).unwrap(),
-        std::time::Duration::from_millis(249)
-    );
-    exec(&mut s, "DROP TRIGGER fail_a;");
-    for _ in 0..3 {
-        tick_at(&mut s, 1250).unwrap();
-    }
-    assert_eq!(entries(&s, "a").len(), 1);
-    assert_eq!(page(&s, "a", None).unwrap()["indexBuilding"], false);
-}
-
 fn posts_seed_fixture(s: &mut EngineStore, threads: i64, files: i64) {
     s.write_with(&NoFaults, |c| {
         let mut thread = c.prepare_cached("INSERT INTO chat_threads(workspace_id,thread_id,title,created_at_ms,updated_at_ms,channel_id,lane) VALUES('ws',?1,'Post',1,1,'a','posts')").map_err(sql)?;

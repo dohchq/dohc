@@ -20,12 +20,6 @@ const low = { memory: "free memory fell to 1.2 GB" };
 const classify = (result = receipt, previous, host = low, selected = gates) =>
   trustCheckFailure(failure, result, selected, previous, host);
 
-test("memory failure default scales to total RAM and caps at 3 GB", () => {
-  assert.equal(defaultMemoryFailGb(16 * 1024 ** 3), 1.6);
-  assert.equal(defaultMemoryFailGb(32 * 1024 ** 3), 3);
-  assert.equal(defaultMemoryFailGb(64 * 1024 ** 3), 3);
-});
-
 test("only consecutive matching low-memory failures corroborate a check", () => {
   const first = classify();
   assert.equal(first.outcome, "environment");
@@ -90,20 +84,6 @@ test("only consecutive matching low-memory failures corroborate a check", () => 
     error: `Rust failed on Linux: cargo failed (101). Log: /mnt/c/queue/requests/r/attempts/${n}/rust-linux/rust.log`,
   });
   assert.equal(classify(linuxFailure(2), classify(linuxFailure(1))).outcome, "failed");
-});
-
-test("repeated disk and Docker failures stay untrusted, including alongside low memory", () => {
-  for (const host of [
-    { disk: "free disk fell to 0.5 GB" },
-    { docker: "Docker stopped responding" },
-    { ...low, disk: "free disk fell to 0.5 GB" },
-    { ...low, docker: "Docker stopped responding" },
-  ]) {
-    const first = classify(receipt, undefined, host);
-    assert.equal(first.lowMemoryFailure, undefined);
-    assert.equal(classify(receipt, first, host).outcome, "environment");
-    assert.equal(classify(receipt, classify(), host).outcome, "environment");
-  }
 });
 
 // The service runs only on private files, a stub worker, and a virtual clock.

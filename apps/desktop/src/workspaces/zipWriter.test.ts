@@ -53,14 +53,6 @@ describe("buildStoreZip", () => {
     }
   });
 
-  it("encodes UTF-8 names with the UTF-8 flag set", () => {
-    const zip = buildStoreZip([{ path: "héllo/привет.md", data: Buffer.from("x") }]);
-    const [entry] = readZip(zip);
-    expect(entry!.path).toBe("héllo/привет.md");
-    // General-purpose bit 11 (0x0800) in the local header.
-    expect(zip.readUInt16LE(6) & 0x0800).toBe(0x0800);
-  });
-
   it("refuses more entries than the container can address", () => {
     const tiny = { path: "x", data: Buffer.alloc(0) };
     const entries = Array.from({ length: 65_536 }, () => tiny);

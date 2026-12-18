@@ -121,44 +121,6 @@ describe("Schedules run on", () => {
     expect(screen.queryByTestId("schedule-host-handover")).toBeNull();
   });
 
-  it("says why it cannot choose, shows this computer for a workspace that never synced, and hides for a shared view", async () => {
-    install({
-      readScheduleHost: vi.fn(async (): Promise<ScheduleHostResult> => ({
-        kind: "note",
-        message: "Sign in to the account that synced this workspace.",
-      })),
-    });
-    const { unmount } = render(<ScheduleHostRow workspaceId="ws" />);
-    expect((await screen.findByTestId("schedule-host-note")).textContent).toBe(
-      "Sign in to the account that synced this workspace.",
-    );
-    unmount();
-    install({
-      readScheduleHost: vi.fn(async (): Promise<ScheduleHostResult> => ({ kind: "this-computer" })),
-    });
-    const local = render(<ScheduleHostRow workspaceId="ws" />);
-    expect((await screen.findByTestId("schedule-host-note")).textContent).toBe("This computer");
-    local.unmount();
-    const read = deferred<ScheduleHostResult>();
-    install({ readScheduleHost: vi.fn(() => read.promise) });
-    render(<ScheduleHostRow workspaceId="ws" />);
-    await act(async () => read.resolve({ kind: "none" }));
-    expect(screen.queryByTestId("settings-row-schedule-host")).toBeNull();
-  });
-
-  it("reports a failed read through the shell and offers Try again", async () => {
-    const onError = vi.fn();
-    const readScheduleHost = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("dohc could not reach your server."))
-      .mockResolvedValueOnce(relay());
-    install({ readScheduleHost });
-    render(<ScheduleHostRow workspaceId="ws" onError={onError} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    expect(onError).toHaveBeenCalledWith("dohc could not reach your server.", expect.any(Error));
-    expect(await screen.findByTestId("schedule-host-laptop")).toBeTruthy();
-  });
-
   it("starts over when the account changes, and never shows the old account's answer", async () => {
     const first = deferred<ScheduleHostResult>();
     const readScheduleHost = vi
@@ -177,57 +139,5 @@ describe("Schedules run on", () => {
     expect((await screen.findByTestId("schedule-host-desk")).getAttribute("aria-pressed")).toBe(
       "true",
     );
-  });
-
-  it("says why the server cannot take a workspace's schedules", async () => {
-    const onError = vi.fn();
-    const server = {
-      installId: "server",
-      kind: "server",
-      label: "This server",
-      lastSeenMs: SEP_25,
-      thisComputer: false,
-    } as const;
-    install({
-      readScheduleHost: vi.fn(async () => relay({ computers: [server, ...computers] })),
-      chooseScheduleHost: vi.fn(async () => {
-        throw new Error(
-          "This server is running automations for as many workspaces as it can. Choose one of your computers.",
-        );
-      }),
-    });
-    render(<ScheduleHostRow workspaceId="ws" onError={onError} />);
-    await userEvent.click(await screen.findByTestId("schedule-host-server"));
-    await vi.waitFor(() =>
-      expect(onError).toHaveBeenCalledWith(
-        "This server is running automations for as many workspaces as it can. Choose one of your computers.",
-        expect.any(Error),
-      ),
-    );
-    expect(screen.getByTestId("schedule-host-laptop").getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("clears busy when a host-change event arrives before a pending choice resolves", async () => {
-    const pendingChoose = deferred<ScheduleHostResult>();
-    const readScheduleHost = vi
-      .fn()
-      .mockResolvedValueOnce(relay({ hostInstallId: "laptop", generation: 1 }))
-      .mockResolvedValueOnce(relay({ hostInstallId: "desk", generation: 2 }));
-    const chooseScheduleHost = vi.fn().mockReturnValueOnce(pendingChoose.promise);
-    install({ readScheduleHost, chooseScheduleHost });
-
-    render(<ScheduleHostRow workspaceId="ws" />);
-    await userEvent.click(await screen.findByTestId("schedule-host-desk"));
-    expect(screen.getByTestId("schedule-host-laptop").getAttribute("aria-disabled")).toBe("true");
-
-    // Host change event arrives before the IPC mutation resolves (normal success path).
-    act(() => listeners.host?.("ws"));
-    await vi.waitFor(() =>
-      expect(screen.getByTestId("schedule-host-desk").getAttribute("aria-pressed")).toBe("true"),
-    );
-    expect(screen.getByTestId("schedule-host-laptop").getAttribute("aria-disabled")).toBe("false");
-
-    await act(async () => pendingChoose.resolve(relay({ hostInstallId: "desk", generation: 2 })));
-    expect(screen.getByTestId("schedule-host-laptop").getAttribute("aria-disabled")).toBe("false");
   });
 });

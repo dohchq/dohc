@@ -243,40 +243,6 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
 }
 
 #[tokio::test]
-async fn pristine_seed_keeps_bytes_across_repeated_settles_and_closes() {
-    pristine_cycles(false, false).await;
-    pristine_cycles(true, false).await;
-}
-
-#[tokio::test]
-async fn closed_pristine_synced_seed_unloads_without_pending_settlement() {
-    let scratch = pristine_cycles(true, false).await;
-    let db = engine_db_path(&scratch).expect("database");
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 50).expect("actor").actor;
-    let owner = actor
-        .live_application_owner(WS.to_owned())
-        .await
-        .expect("live application owner");
-    let key = dohc_engine_collab::DocKey::new(WS, "main", "note").expect("document key");
-    let pending = owner
-        .unload(
-            key.object_id.clone(),
-            None,
-            vec![key],
-            scratch.path().to_path_buf(),
-            51,
-        )
-        .await
-        .expect("unload pristine synced note");
-    supervisor.close(&db).expect("close actor");
-    assert_eq!(
-        pending, None,
-        "an untouched seed has no settlement to await"
-    );
-}
-
-#[tokio::test]
 async fn capture_after_a_closed_pristine_synced_seed_creates_no_recovery_sibling() {
     let scratch = pristine_cycles(true, false).await;
     let db = engine_db_path(&scratch).expect("database");

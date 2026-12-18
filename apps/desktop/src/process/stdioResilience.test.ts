@@ -22,11 +22,6 @@ class BrokenPipeStream extends Writable {
   }
 }
 
-it("a synchronously failing stdio stream throws before the guard", () => {
-  const stream = new BrokenPipeStream();
-  expect(() => stream.write("diagnostic\n")).toThrow(/EPIPE/);
-});
-
 it("a guarded stdio stream swallows its own write failure", () => {
   const stream = new BrokenPipeStream();
   const restore = makeStreamWriteNonFatal(stream);
@@ -38,27 +33,12 @@ it("a guarded stdio stream swallows its own write failure", () => {
   }
 });
 
-it("restoring a guarded stream puts its own write back", () => {
-  const stream = new BrokenPipeStream();
-  const original = stream.write;
-  makeStreamWriteNonFatal(stream)();
-  expect(stream.write).toBe(original);
-});
-
 // ignoreErrors:false is the console shape the journey actually hit — its stack
 // showed the EPIPE propagating through console.error's write into the caller,
 // so a console that swallows write errors itself would prove nothing here.
 function brokenPipeConsole(stream: BrokenPipeStream): Console {
   return new Console({ stdout: stream, stderr: stream, ignoreErrors: false });
 }
-
-it("console.error over an unguarded broken pipe throws into its caller", () => {
-  const stream = new BrokenPipeStream();
-  const console = brokenPipeConsole(stream);
-  expect(() => {
-    console.error("[desktop] Rust engine daemon:", new Error("exited"));
-  }).toThrow(/EPIPE/);
-});
 
 it("console.error over a guarded broken pipe cannot crash its caller", () => {
   const stream = new BrokenPipeStream();

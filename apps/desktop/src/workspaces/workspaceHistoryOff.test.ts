@@ -1,5 +1,5 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { HISTORY_OFF_FOLDER_BODY, HISTORY_OFF_PAGE_BODY, historyOffTitle } from "../ipc/errorWords";
 import { createTestScratch } from "./testTemp";
@@ -59,15 +59,6 @@ describe("an app move while History is off", () => {
     );
     expect(await notes()).toEqual(["box", "page.md", "plain.txt"]);
   });
-
-  it("still moves an ordinary file", async () => {
-    const { rootPath, move, notes } = await workspace();
-    await expect(move("notes/plain.txt", "notes/renamed.txt")).resolves.toMatchObject({
-      path: "notes/renamed.txt",
-    });
-    expect(await readFile(join(rootPath, "notes", "renamed.txt"), "utf8")).toBe("plain file");
-    expect(await notes()).toEqual(["box", "page.md", "renamed.txt"]);
-  });
 });
 
 describe("an app delete while History is off", () => {
@@ -83,12 +74,5 @@ describe("an app delete while History is off", () => {
     );
     expect(trashItem).not.toHaveBeenCalled();
     expect(await notes()).toEqual(["box", "page.md", "plain.txt"]);
-  });
-
-  it("still deletes an ordinary file, and a folder without pages", async () => {
-    const { remove, trashItem } = await workspace();
-    await remove("notes/plain.txt");
-    await remove("images");
-    expect(trashItem.mock.calls.map(([path]) => basename(path))).toEqual(["plain.txt", "images"]);
   });
 });

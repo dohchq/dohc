@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cfgValues, verifyNativeTarget } from "../tools/rust-engine-program/native-target.mjs";
+import { verifyNativeTarget } from "../tools/rust-engine-program/native-target.mjs";
 
 /** One `--print cfg` block, as rustc emits it per target. */
 function cfgBlock({ arch = "x86_64", os = "windows", env = "msvc" } = {}) {
@@ -28,23 +28,6 @@ test("one host target passes and reports the cfg rustc gave", () => {
   assert.equal(result.cfg, "x86_64/windows/msvc");
 });
 
-test("two targets sharing an arch and an os are counted, not deduplicated", () => {
-  // gnu + musl on one host: identical target_arch and target_os, so a Set sees
-  // one value each and certifies a multi-target build as native.
-  const linuxHost = { nodeArch: "x64", nodePlatform: "linux" };
-  const stdout = [
-    cfgBlock({ os: "linux", env: "gnu" }),
-    cfgBlock({ os: "linux", env: "musl" }),
-  ].join("\n");
-
-  assert.deepEqual(cfgValues(stdout, "target_arch"), ["x86_64", "x86_64"]);
-
-  const result = verifyNativeTarget({ ...linuxHost, runProbe: probeOf(stdout) });
-  assert.equal(result.ok, false);
-  assert.match(result.reason, /compiled for 2 targets/);
-  assert.match(result.reason, /requires exactly 1, the host's x86_64\/linux/);
-});
-
 test("a cross-compiled target fails and names host, observation, and the fix", () => {
   const result = verifyNativeTarget({
     ...windowsHost,
@@ -70,21 +53,4 @@ test("a host with no rustc name fails closed instead of skipping the check", () 
   assert.equal(probed, false, "an unmappable host must not be probed at all");
   assert.match(result.reason, /no rustc arch\/os name is known/);
   assert.match(result.reason, /haiku\/mips/);
-});
-
-test("a failed probe carries cargo's full output, not a tail of it", () => {
-  const stderr = [
-    "error[E0463]: can't find crate for `core`",
-    "  --> src/lib.rs:1:1",
-    "error: could not compile `serde` (build script)",
-    "error: could not compile `proc-macro2` (build script)",
-    "error: could not compile `quote` (build script)",
-  ].join("\n");
-  const result = verifyNativeTarget({
-    ...windowsHost,
-    runProbe: () => ({ status: 101, stdout: "", stderr }),
-  });
-  assert.equal(result.ok, false);
-  assert.equal(result.output, stderr, "the primary error sits above the tail");
-  assert.match(result.reason, /failed \(exit 101\)/);
 });

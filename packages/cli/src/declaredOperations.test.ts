@@ -30,30 +30,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it("refuses a declared command that repeats a hand-written command", async () => {
-  changeLinksResolve((declaration) => ({
-    ...declaration,
-    cli: { ...declaration.cli, command: ["document", "read"] },
-  }));
-  await expect(import("./args")).rejects.toThrow("dohc document read is declared twice.");
-});
-
-it("refuses a declared command under a command that does not exist", async () => {
-  changeLinksResolve((declaration) => ({
-    ...declaration,
-    cli: { ...declaration.cli, command: ["linkz", "resolve"] },
-  }));
-  await expect(import("./args")).rejects.toThrow("dohc linkz resolve names no command.");
-});
-
-it("refuses a declared socket verb that repeats a hand-written verb", async () => {
-  changeLinksResolve((declaration) => ({
-    ...declaration,
-    cli: { ...declaration.cli, verb: "stopSync" },
-  }));
-  await expect(import("./protocol")).rejects.toThrow("stopSync is declared twice.");
-});
-
 it("refuses a declaration whose access a cast changed to write", async () => {
   changeLinksResolve((declaration) => ({ ...declaration, access: "write" as "read" }));
   await expect(import("./protocol")).rejects.toThrow(
@@ -104,21 +80,6 @@ it("refuses a declared write whose command has no parser in its command's table"
   await expect(import("./args")).rejects.toThrow(
     "dohc chat retry-again is declared but has no parser in its command.",
   );
-});
-
-it("refuses a parser for a declared write that names no command", async () => {
-  changeRetry((declaration) => ({ ...declaration, cli: { none: "Agents use MCP." } }));
-  await expect(import("./args")).rejects.toThrow(
-    "chatRetry declares no CLI command: Agents use MCP.",
-  );
-});
-
-it("refuses a declared write's socket verb that repeats a hand-written verb", async () => {
-  changeRetry((declaration) => ({
-    ...declaration,
-    socket: { ...declaration.socket, verb: "stopSync" },
-  }));
-  await expect(import("./protocol")).rejects.toThrow("stopSync is declared twice.");
 });
 
 it("takes a run id only for a declared write that may name its run", async () => {

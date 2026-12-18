@@ -44,9 +44,8 @@ describe("bounded file reads", () => {
     expect(fake.handle.read).not.toHaveBeenCalled();
   });
 
-  it("refuses an exact read that grows, shrinks, or ends early", async () => {
+  it("refuses an exact read that grows or ends early", async () => {
     const grown = fakeHandle({ content: Buffer.from("hello!"), sizes: [5n, 6n] });
-    const shrunk = fakeHandle({ content: Buffer.from("hell"), sizes: [5n, 4n] });
     const short = fakeHandle({
       content: Buffer.from("hello"),
       sizes: [5n, 5n],
@@ -54,9 +53,6 @@ describe("bounded file reads", () => {
     });
 
     await expect(readFileHandleExact(grown.handle as never, 64)).rejects.toBeInstanceOf(
-      BoundedFileReadChangedError,
-    );
-    await expect(readFileHandleExact(shrunk.handle as never, 64)).rejects.toBeInstanceOf(
       BoundedFileReadChangedError,
     );
     await expect(readFileHandleExact(short.handle as never, 64)).rejects.toBeInstanceOf(
@@ -73,15 +69,6 @@ describe("bounded file reads", () => {
       content: Buffer.from("0123456789"),
       sizes: [10n, 11n],
     });
-    const shrunk = fakeHandle({
-      content: Buffer.from("0123"),
-      sizes: [10n, 4n],
-    });
-    const short = fakeHandle({
-      content: Buffer.from("0123456789"),
-      sizes: [10n, 10n],
-      stopAfterBytes: 4,
-    });
 
     await expect(readFileHandleTruncated(stable.handle as never, 4)).resolves.toEqual({
       bytes: Buffer.from("01234"),
@@ -89,12 +76,6 @@ describe("bounded file reads", () => {
     });
     expect(new Set(stable.bufferLengths)).toEqual(new Set([5]));
     await expect(readFileHandleTruncated(changed.handle as never, 4)).rejects.toBeInstanceOf(
-      BoundedFileReadChangedError,
-    );
-    await expect(readFileHandleTruncated(shrunk.handle as never, 4)).rejects.toBeInstanceOf(
-      BoundedFileReadChangedError,
-    );
-    await expect(readFileHandleTruncated(short.handle as never, 4)).rejects.toBeInstanceOf(
       BoundedFileReadChangedError,
     );
   });

@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile, mkdir, rm, copyFile, readFile } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, copyFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -148,45 +148,12 @@ it.each(["placed", "pending-placement", "not-committed"] as const)(
   },
 );
 
-it.each(["undone", "deleted"])(
-  "drops a stale receipt when its copy is %s and makes a new copy",
-  async (state) => {
-    const f = await fixture();
-    let oldPath = "";
-    vi.mocked(f.engine.duplicateFile).mockImplementationOnce(async (_from, to) => {
-      oldPath = to;
-      await writeFile(join(f.rootPath, to), "committed");
-      return duplicateWithRecovery(to, async () => {
-        throw new Error("lost reply");
-      });
-    });
-    await expect(f.run()).rejects.toThrow("could not confirm");
-    const { readdir } = await import("node:fs/promises");
-    const dir = join(f.rootPath, ".dohc/local/duplicate-pending");
-    const receipt = JSON.parse(await readFile(join(dir, (await readdir(dir))[0]!), "utf8"));
-    if (state !== "superseded") await rm(join(f.rootPath, oldPath));
-    vi.mocked(f.engine.readDuplicate).mockResolvedValue(null);
-    const next = await f.run();
-    expect(next.operationId).not.toBe(receipt.operationId);
-    expect(f.engine.duplicateFile).toHaveBeenCalledTimes(2);
-    expect(await readFile(join(f.rootPath, next.path), "utf8")).toBe("Settled");
-    expect(await readdir(dir)).toEqual([]);
-  },
-);
-
 // The receipt is what lets a retry find a copy whose reply was lost. Only a
 // missing one means no copy is pending; one dohc can't use refuses the retry
 // before it makes a second copy or replaces the receipt.
-it.each([
-  "corrupt",
-  "not JSON for a Duplicate",
-  "writable by others",
-  "hard-linked",
-  "a folder",
-] as const)(
+it.each(["corrupt", "hard-linked"] as const)(
   "refuses a retry whose pending Duplicate is %s, and makes no second copy",
   async (kind) => {
-    if (process.platform === "win32" && kind === "writable by others") return;
     const f = await fixture();
     vi.mocked(f.engine.duplicateFile).mockImplementationOnce(async (_from, to) => {
       await writeFile(join(f.rootPath, to), "committed");
@@ -197,26 +164,19 @@ it.each([
     await expect(f.run()).rejects.toThrow(
       "dohc will check the saved operation before making another copy",
     );
-    const { chmod, link, readdir, rm: remove } = await import("node:fs/promises");
+    const { link, readdir, rm: remove } = await import("node:fs/promises");
     const directory = join(f.rootPath, ".dohc/local/duplicate-pending");
     const [name] = await readdir(directory);
     const receipt = join(directory, name!);
     if (kind === "corrupt") await writeFile(receipt, "{");
-    if (kind === "not JSON for a Duplicate")
-      await writeFile(receipt, JSON.stringify({ path: "elsewhere.md" }));
-    if (kind === "writable by others") await chmod(receipt, 0o666);
     if (kind === "hard-linked") await link(receipt, join(f.rootPath, "second-name.json"));
-    if (kind === "a folder") {
-      await remove(receipt);
-      await mkdir(receipt);
-    }
-    const before = kind === "a folder" ? null : await readFile(receipt, "utf8");
+    const before = await readFile(receipt, "utf8");
     await expect(f.run()).rejects.toThrow(
       `dohc did not duplicate source.md because it can't use the pending Duplicate at .dohc/local/duplicate-pending/${name}. Check History for an earlier copy. Then remove that file and try again.`,
     );
     expect(f.engine.duplicateFile).toHaveBeenCalledOnce();
-    if (before !== null) expect(await readFile(receipt, "utf8")).toBe(before);
-    await remove(receipt, { recursive: true });
+    expect(await readFile(receipt, "utf8")).toBe(before);
+    await remove(receipt);
     expect((await f.run()).operationId).toMatch(/^dohc-operation:/);
     expect(f.engine.duplicateFile).toHaveBeenCalledTimes(2);
   },

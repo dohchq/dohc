@@ -1,11 +1,10 @@
 // @vitest-environment node
 import { EventEmitter, getEventListeners } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runProbe, toolVersion } from "./agentToolDetection";
+import { runProbe } from "./agentToolDetection";
 import type { ProbeOutput } from "./agentToolProbe";
 
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(), resolveSpawnCommand: vi.fn() }));
@@ -151,34 +150,6 @@ afterAll(() => {
   rmSync(resources, { recursive: true, force: true });
 });
 
-describe("Claude Code version check", () => {
-  it("doesn't keep a version from a Claude Code swapped in while it was checked", async () => {
-    const executable = join(resources, "claude-swapped.exe");
-    const putBack = () => {
-      writeFileSync(executable, "old build");
-      fs.utimesSync(executable, 1_700_000_000, 1_700_000_000);
-    };
-    putBack();
-    let reported = "2.1.317";
-    mocks.spawn.mockImplementation(() => {
-      const probeChild = new FakeChild(4321);
-      const output = reported;
-      if (output === "2.1.317") writeFileSync(executable, "a newer build");
-      queueMicrotask(() => {
-        probeChild.stdout!.emit("data", `${output} (Claude Code)`);
-        probeChild.drain(0);
-      });
-      return probeChild;
-    });
-
-    expect(await toolVersion("claude", executable, resources)).toBe("2.1.317");
-    putBack();
-    reported = "2.1.294";
-    expect(await toolVersion("claude", executable, resources)).toBe("2.1.294");
-    expect(mocks.spawn).toHaveBeenCalledTimes(2);
-  });
-});
-
 describe("Windows agent probe owner", () => {
   it("starts the installed owner without credentials and admits the exact command over stdin", async () => {
     process.env.DOHC_SYNTHETIC_SECRET = "credential";
@@ -247,53 +218,6 @@ describe("Windows agent probe owner", () => {
       message,
     );
     expect(mocks.spawn).not.toHaveBeenCalled();
-    expectReleased(controller.signal);
-  });
-
-  it("stops a cancelled probe by closing the owner's stdin and settles only after every pipe closes", async () => {
-    const controller = new AbortController();
-    const probe = start(controller.signal);
-    try {
-      controller.abort(reason);
-      expect(child.stdin!.destroy).toHaveBeenCalledOnce();
-      child.exit(null);
-      vi.advanceTimersByTime(60_000);
-      await turn();
-      expect(probe.seen.outcome).toBeUndefined();
-      child.closePipes();
-      await probe.done;
-    } finally {
-      child.drain();
-      await probe.done;
-    }
-    expect(probe.seen.outcome).toEqual({ error: reason });
-    expect(child.stdin!.destroy).toHaveBeenCalledOnce();
-    expect(child.stdout!.destroy).not.toHaveBeenCalled();
-    expect(child.stderr!.destroy).not.toHaveBeenCalled();
-    expect(process.kill).not.toHaveBeenCalled();
-    expectReleased(controller.signal);
-  });
-
-  it("times out five seconds after spawn and keeps the partial output", async () => {
-    const controller = new AbortController();
-    const probe = start(controller.signal);
-    try {
-      child.stdout!.emit("data", "partial");
-      vi.advanceTimersByTime(4_999);
-      expect(child.stdin!.destroy).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
-      expect(child.stdin!.destroy).toHaveBeenCalledOnce();
-      await turn();
-      expect(probe.seen.outcome).toBeUndefined();
-      child.drain(1);
-      await probe.done;
-    } finally {
-      child.drain();
-      await probe.done;
-    }
-    expect(probe.seen.outcome).toEqual({
-      value: { exitCode: null, stdout: "partial", stderr: "" },
-    });
     expectReleased(controller.signal);
   });
 

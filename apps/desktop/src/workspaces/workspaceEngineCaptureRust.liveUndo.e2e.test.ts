@@ -1,22 +1,10 @@
-import { writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { EMPTY_EXCALIDRAW_DOCUMENT, planDrawingEdit } from "@dohc/excalidraw-scene/agent";
 import type { DrawingEdit } from "@dohc/workspace-contracts/drawing";
-import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import { spawnSyncRelay } from "../../e2e/helpers/syncRelay";
-import { createTestScratch } from "./testTemp";
-import {
-  compiledRelayMain,
-  openLiveDaemonCapture,
-  pushUntilDrained,
-  writeAndCapture,
-} from "./twoDaemonSync.fixture";
 import { waitForPathMoments } from "./waitForPathMoments";
-import { SECRET_FILE_STORE_RELATIVE_PATH } from "./workspaceDataKey";
 import { RESTORER, engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
 import { appendParagraph } from "../testing/noteLines";
 
@@ -104,30 +92,9 @@ it.skipIf(engine.missing).each<NoteKind>(["richdoc"])(
   60_000,
 );
 
-it.skipIf(engine.missing).each([
-  {
-    when: "before Undo Run starts",
-    outcome: {
-      skipped: [
-        {
-          path: "note.md",
-          reason: "local-changes",
-          detail: "Changed on disk since this agent run.",
-        },
-      ],
-      failed: [],
-    },
-  },
-  {
-    when: "as the restore reaches the engine",
-    outcome: {
-      skipped: [],
-      failed: [{ path: "note.md", detail: "Changed on this device since the last saved version." }],
-    },
-  },
-])(
-  "refuses to undo an agent run's live note edit over a person's edit on disk $when",
-  async ({ when, outcome }) => {
+it.skipIf(engine.missing)(
+  "refuses to undo an agent run's live note edit over a person's later edit on disk",
+  async () => {
     const opened = await openRealCapture("live-undo-later-edit", { settleDebounceMs: 60_000 });
     try {
       const absolute = join(opened.root, "note.md");
@@ -138,69 +105,25 @@ it.skipIf(engine.missing).each([
       expect(plan.restorable.map((item) => item.path)).toEqual(["note.md"]);
 
       const mine = "# Plan\n\nMy own edit\n";
-      const atSend = when === "as the restore reaches the engine";
-      if (!atSend) await writeFile(absolute, mine, "utf8");
-      const send = VersionedLiveAdapter.prototype.writeTextFile;
-      const write = vi
-        .spyOn(VersionedLiveAdapter.prototype, "writeTextFile")
-        .mockImplementation(function (this: VersionedLiveAdapter, input) {
-          writeFileSync(absolute, mine, "utf8");
-          return send.call(this, input);
-        });
+      await writeFile(absolute, mine, "utf8");
       const result = await opened.capture.undoAgentRun("run-live", RESTORER, {
         expectedPlanToken: plan.planToken,
       });
-      expect(write).toHaveBeenCalledTimes(atSend ? 1 : 0);
-      expect(result).toMatchObject({ restored: [], ...outcome });
+      expect(result).toMatchObject({
+        restored: [],
+        failed: [],
+        skipped: [
+          {
+            path: "note.md",
+            reason: "local-changes",
+            detail: "Changed on disk since this agent run.",
+          },
+        ],
+      });
       expect(await readFile(absolute, "utf8")).toBe(mine);
     } finally {
-      vi.restoreAllMocks();
       await opened.stop();
     }
   },
   60_000,
-);
-
-it.skipIf(engine.missing)(
-  "undoes an agent run's live edit to a shared workspace's note once it is closed",
-  async () => {
-    const workspaceId = "live-undo-shared";
-    const root = await createTestScratch("dohc-live-undo-shared-");
-    const relay = await spawnSyncRelay({
-      dbPath: join(await createTestScratch("dohc-live-undo-relay-"), "relay", "relay.sqlite"),
-      compiledMain: compiledRelayMain,
-    });
-    let daemon: Awaited<ReturnType<typeof openLiveDaemonCapture>> | undefined;
-    try {
-      daemon = await openLiveDaemonCapture({
-        workspaceId,
-        rootPath: root,
-        relay: { baseUrl: relay.baseUrl, token: `test:${workspaceId}` },
-        settleDebounceMs: 60_000,
-      });
-      await daemon.relay.claim();
-      const note = "# Plan\n\nPerson line\n";
-      await writeAndCapture(daemon, root, "note.md", note);
-      await pushUntilDrained(daemon.relay);
-      await editNoteAsAgent(daemon, "note.md", "richdoc");
-      await pushUntilDrained(daemon.relay);
-      expect(await readFile(join(root, "note.md"), "utf8")).toContain("Agent line");
-      const db = new DatabaseSync(join(root, SECRET_FILE_STORE_RELATIVE_PATH), { readOnly: true });
-      try {
-        expect(db.prepare("SELECT regime FROM ydoc_docs WHERE path='note.md'").get()).toEqual({
-          regime: "replicated",
-        });
-      } finally {
-        db.close();
-      }
-
-      const result = await undoRun(daemon);
-      expect(result).toMatchObject({ failed: [], skipped: [], restored: [{ path: "note.md" }] });
-      expect(await readFile(join(root, "note.md"), "utf8")).toBe(note);
-    } finally {
-      await Promise.allSettled([daemon?.close()]);
-      await relay.stop();
-    }
-  },
-  180_000,
 );

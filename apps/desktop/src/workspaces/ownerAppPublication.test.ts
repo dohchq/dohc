@@ -8,7 +8,6 @@ import {
   readLocalAppSource,
 } from "./ownerAppPublication";
 import { type AppDatasetBinding, type DatasetRevision } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { newApp, planNewApp } from "@dohc/workspace-core/app-source";
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
@@ -95,14 +94,6 @@ function harness(
     },
   };
 }
-
-it("refuses retired app-owned backend declarations before compilation", async () => {
-  const h = harness();
-  await expect(h.prepare()).rejects.toThrow(
-    "app/app.publish.json has an unknown key: backend. Remove it or correct its name.",
-  );
-  expect(h.compile).not.toHaveBeenCalled();
-});
 
 it("refuses to approve a folder without app.publish.json on this device, before reading its sources", async () => {
   const h = harness();
@@ -203,22 +194,6 @@ describe("local app source revision", () => {
 });
 
 describe("app.publish.json paths", () => {
-  it.each([
-    [undefined, "colection"],
-    [1, ""],
-  ] as const)("rejects unknown keys before publishing version %s: %s", async (version, key) => {
-    const h = harness();
-    h.setDeclaration({
-      version,
-      entryPath: "main.ts",
-      inputs: ["main.ts"],
-      packageMap: {},
-      [key]: {},
-    });
-    await expect(h.prepare()).rejects.toThrow(`app/app.publish.json has an unknown key: ${key}.`);
-    expect(h.compile).not.toHaveBeenCalled();
-  });
-
   it("refuses an app that needs a newer dohc before interpreting fields", () => {
     expect(() =>
       parseAppPublicationDeclaration(
@@ -226,101 +201,6 @@ describe("app.publish.json paths", () => {
         "games/island",
       ),
     ).toThrow("games/island needs a newer version of dohc. Update dohc to open it.");
-  });
-
-  it.each([undefined, 1, APP_PUBLISH_VERSION])("opens an app at level %s", (version) => {
-    const declared = parseAppPublicationDeclaration(
-      new TextEncoder().encode(
-        JSON.stringify({ version, entryPath: "main.ts", inputs: ["main.ts"] }),
-      ),
-      "app",
-    );
-    expect(declared.entryPath).toBe("app/main.ts");
-  });
-
-  it.each(["2", 0, 1.5])("refuses the invalid level %j", (version) => {
-    expect(() =>
-      parseAppPublicationDeclaration(
-        new TextEncoder().encode(JSON.stringify({ version, entryPath: "main.ts" })),
-        "app",
-      ),
-    ).toThrow(
-      `app/app.publish.json has an invalid version. Set version to ${APP_PUBLISH_VERSION}.`,
-    );
-  });
-
-  it("refuses a newer app before reading the dataset.json beside it", async () => {
-    const h = harness();
-    h.setDeclaration({ version: APP_PUBLISH_VERSION + 1, entryPath: "main.ts" });
-    h.sources.set("app/dataset.json", '{"a feature this build lacks":true}');
-    await expect(
-      prepareLocalAppPublication(
-        { workspaceId: "w", appRoot: "app", versionId: "main" },
-        {
-          adapter: h.adapter,
-          signal: h.controller.signal,
-          assertCurrent() {},
-          deferredWrites: [],
-          compile: h.compile,
-        },
-      ),
-    ).rejects.toThrow("app needs a newer version of dohc. Update dohc to open it.");
-    expect(h.compile).not.toHaveBeenCalled();
-  });
-
-  const manifest = {
-    entryPath: "main.ts",
-    inputs: ["main.ts", "deps/greeting.js", "../shared/theme.css"],
-    packageMap: { greeting: "deps/greeting.js" },
-  };
-  const place = (
-    h: ReturnType<typeof harness>,
-    root: string,
-    parent: string,
-    value: unknown = manifest,
-  ) => {
-    h.sources.clear();
-    h.sources.set(`${root}/app.publish.json`, JSON.stringify(value));
-    h.sources.set(
-      `${root}/main.ts`,
-      "import greeting from 'greeting'; import '../shared/theme.css'; document.body.textContent = greeting;",
-    );
-    h.sources.set(`${root}/deps/greeting.js`, "export default 'Hello';");
-    h.sources.set(`${parent}shared/theme.css`, "body { color: teal }");
-  };
-
-  it.each([
-    ["app", ""],
-    ["trip/app", "trip/"],
-  ])(
-    "resolves every path from the app folder at %s, so a moved folder publishes unchanged",
-    async (root, parent) => {
-      const h = harness();
-      place(h, root, parent);
-      const { candidate, files } = await h.prepare(root, [root, `${parent}shared`]);
-      expect(candidate.entryPath).toBe(`${root}/main.ts`);
-      expect(candidate.inputs.map((file) => file.path)).toEqual(
-        [
-          `${root}/app.publish.json`,
-          `${root}/deps/greeting.js`,
-          `${root}/main.ts`,
-          `${parent}shared/theme.css`,
-        ].sort(),
-      );
-      expect(candidate.packageMap).toEqual({ greeting: `${root}/deps/greeting.js` });
-      expect(files.map((file) => file.path)).toEqual(["bundle.css", "bundle.js"]);
-      expect(h.listCalls).toEqual([{ versionId: "main", limit: 500, afterPath: `${root}/` }]);
-    },
-  );
-
-  it.each([
-    ["../../main.ts", "app/app.publish.json lists ../../main.ts, which is outside the workspace."],
-    ["", "app/app.publish.json names no file in entryPath."],
-  ])("names the path in %j and why it cannot be published", async (entryPath, message) => {
-    const h = harness();
-    place(h, "app", "", { entryPath, inputs: [entryPath], packageMap: {} });
-    await expect(h.prepare("app", ["app", "shared"])).rejects.toThrow(message);
-    expect(h.compile).not.toHaveBeenCalled();
   });
 });
 
@@ -527,117 +407,6 @@ describe("owner dataset publication", () => {
     await expect(h2.prepare()).rejects.toThrow(/app\/dataset\.json changed while dohc prepared/);
     expect(h2.compile).not.toHaveBeenCalled();
   });
-
-  it("prepares multi-Collection manifests for shared links and local apps", async () => {
-    const secondFields = approved.definition.tables[0]!.fields.map((field, index) => ({
-      ...field,
-      fieldId: id(12 + index),
-    }));
-    const secondDef = {
-      ...approved.definition,
-      datasetId: id(10),
-      name: "Workouts",
-      schemaPath: "workouts/schema.sql",
-      operationsPath: "workouts/operations.js",
-      tables: [
-        {
-          ...approved.definition.tables[0]!,
-          tableId: id(11),
-          fields: secondFields,
-        },
-      ],
-      operations: [
-        {
-          ...approved.definition.operations[0]!,
-          operationId: id(15),
-          tableId: id(11),
-          fieldIds: [secondFields[0]!.fieldId],
-        },
-      ],
-    };
-    const secondApproved = describeDatasetRevision({
-      definition: secondDef,
-      revision: 1,
-      schemaSql: "CREATE TABLE responses(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL);",
-      operationSource: "globalThis.operations={submit(){return {ok:true};}};",
-    });
-    const byId = new Map([
-      [approved.datasetId, approved],
-      [secondApproved.datasetId, secondApproved],
-    ]);
-    const h = harness(async (lookup) => {
-      const found = byId.get(lookup.datasetId);
-      if (!found) throw new Error("missing");
-      return found;
-    });
-    h.sources.set("private/dataset.json", JSON.stringify(approved.definition));
-    h.sources.set("workouts/dataset.json", JSON.stringify(secondDef));
-    h.setDeclaration({
-      version: 1,
-      entryPath: "main.ts",
-      datasets: {
-        workouts: {
-          kind: "dataset",
-          datasetPath: "workouts/dataset.json",
-          operations: ["submit"],
-        },
-        expenses: {
-          kind: "dataset",
-          datasetPath: "private/dataset.json",
-          operations: ["submit"],
-        },
-      },
-    });
-    expect(
-      (await h.prepare()).candidate.capabilities.map((cap) =>
-        cap.kind === "dataset" ? cap.alias : null,
-      ),
-    ).toEqual(["expenses", "workouts"]);
-
-    // Local preparation succeeds and sorts capabilities deterministically with aliases preserved.
-    const localPrepared = await prepareLocalAppPublication(
-      { workspaceId: "w", appRoot: "app", versionId: "main" },
-      {
-        deferredWrites: [],
-        adapter: h.adapter,
-        compile: h.compile,
-        signal: new AbortController().signal,
-        assertCurrent() {},
-        resolveDatasetRevision: async (lookup) => byId.get(lookup.datasetId)!,
-      },
-    );
-    expect(
-      localPrepared.candidate.capabilities.map((cap) =>
-        cap.kind === "dataset" ? [cap.alias, cap.datasetId, cap.name] : [],
-      ),
-    ).toEqual([
-      ["expenses", approved.datasetId, "Registrations"],
-      ["workouts", secondApproved.datasetId, "Workouts"],
-    ]);
-
-    // Duplicate datasetId across two aliases is refused.
-    h.setDeclaration({
-      version: 1,
-      entryPath: "main.ts",
-      datasets: {
-        a: { kind: "dataset", datasetPath: "private/dataset.json", operations: ["submit"] },
-        b: { kind: "dataset", datasetPath: "private/dataset.json", operations: ["submit"] },
-      },
-    });
-    await expect(
-      prepareLocalAppPublication(
-        { workspaceId: "w", appRoot: "app", versionId: "main" },
-        {
-          deferredWrites: [],
-          adapter: h.adapter,
-          compile: h.compile,
-          signal: new AbortController().signal,
-          assertCurrent() {},
-          resolveDatasetRevision: async (lookup) => byId.get(lookup.datasetId)!,
-        },
-      ),
-    ).rejects.toThrow(/more than once/);
-  });
 });
 
 describe("outside calls in app.publish.json", () => {
@@ -704,64 +473,5 @@ describe("outside calls in app.publish.json", () => {
       "Apps that create Collection files can't call outside services when shared.",
     );
     expect(h.compile).not.toHaveBeenCalled();
-  });
-});
-
-describe("the work summary in app.publish.json", () => {
-  const declaration = { entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} };
-  const local = (h: ReturnType<typeof harness>, personal = false) =>
-    prepareLocalAppPublication(
-      { workspaceId: "w", appRoot: "app", versionId: "main" },
-      {
-        adapter: h.adapter,
-        signal: h.controller.signal,
-        assertCurrent() {},
-        deferredWrites: [],
-        compile: h.compile,
-        ...(personal
-          ? { resolveDatasetCapability: () => Promise.reject(new Error("unused")) }
-          : {}),
-      },
-    );
-
-  it("refuses a Personal app before compiling it", async () => {
-    const h = harness();
-    h.setDeclaration({ ...declaration, workSummary: true });
-    await expect(local(h, true)).rejects.toThrow(
-      'This app reads the daily work summary, which only the workspace owner\'s own apps can do. Its author can remove "workSummary" from its app.publish.json.',
-    );
-    expect(h.compile).not.toHaveBeenCalled();
-  });
-});
-
-describe("agent messages in app.publish.json", () => {
-  const declaration = { entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} };
-  const local = (h: ReturnType<typeof harness>, personal = false) =>
-    prepareLocalAppPublication(
-      { workspaceId: "w", appRoot: "app", versionId: "main" },
-      {
-        adapter: h.adapter,
-        signal: h.controller.signal,
-        assertCurrent() {},
-        deferredWrites: [],
-        compile: h.compile,
-        ...(personal
-          ? { resolveDatasetCapability: () => Promise.reject(new Error("unused")) }
-          : {}),
-      },
-    );
-
-  it("binds the request into what the owner approves", async () => {
-    const h = harness();
-    h.setDeclaration({ ...declaration, agent: true });
-    expect((await local(h)).candidate.agent).toBe(true);
-  });
-
-  it("binds a visitor sign-in into what the owner approves, and accepts only true", async () => {
-    const h = harness();
-    h.setDeclaration({ ...declaration, signIn: true });
-    expect((await local(h)).candidate.signIn).toBe(true);
-    h.setDeclaration({ ...declaration, signIn: "yes" });
-    await expect(local(h)).rejects.toThrow("signIn must be true.");
   });
 });

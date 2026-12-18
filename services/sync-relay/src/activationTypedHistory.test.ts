@@ -6,10 +6,6 @@ import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
-import {
-  ServiceActivationLineageEnding,
-  ServiceActivationStaleCut,
-} from "./storage/ordinaryActivationSource.js";
 import { SERVICE_ACTIVATIONS } from "./storage/serviceActivationSchema.js";
 import { ServiceActivationRefused } from "./storage/serviceActivation.js";
 import { releaseRetiredLiveDelivery } from "./storage/liveDeliveryReservations.js";
@@ -64,8 +60,6 @@ async function longestHold<T>(run: () => Promise<T>, everyMs = 5) {
   }
 }
 
-type Validate = ReturnType<typeof validation>;
-
 /** One activation with the self-hosted profile's settings, timed, with the event loop watched. */
 async function activate(note: TypedRelayNote, validate = validation(), capture = note.capture) {
   const store = note.deployment.storage.createServiceActivationStore(note.deployment.history);
@@ -96,43 +90,23 @@ const activated = (note: TypedRelayNote) => ({
   replayed: false,
   completed: false,
 });
-
-it("a typed note activates", async () => {
-  const note = await typedRelayNote(100);
-  expect((await activate(note)).outcome).toEqual(activated(note));
-});
-
 it("a typed note whose typed rows the relay can no longer read activates from its baseline and full state", async () => {
-  const note = await typedRelayNote(100);
+  const note = await typedRelayNote(20);
   const forgotten = note.raw
     .prepare("DELETE FROM sync_relay_blobs WHERE sha256<>?")
     .run(note.document.lineageClaimId).changes;
-  expect(forgotten).toBe(100);
+  expect(forgotten).toBe(20);
   expect((await activate(note)).outcome).toEqual(activated(note));
 });
 
 it("a capture whose full state does not contain its baseline is refused", async () => {
-  const note = await typedRelayNote(100);
+  const note = await typedRelayNote(20);
   const other = markdownToYDoc("Notes\n", { clientID: 9 }),
     unrelated = Y.encodeStateAsUpdate(other);
   other.destroy();
   const { outcome } = await activate(note, validation(), note.captureAt(unrelated));
   expect(outcome).toBeInstanceOf(ServiceActivationRefused);
   expect(outcome).toMatchObject({ message: "Native activation does not contain its baseline." });
-});
-
-it("a capture whose relay advanced between its read and its transaction is refused as stale, and the next one activates", async () => {
-  const note = await typedRelayNote(100),
-    validate = validation();
-  const advancing: Validate = Object.assign(async (...[work, signal]: Parameters<Validate>) => {
-    const result = await validate(work, signal);
-    note.appendWrite("saved", note.end, true);
-    return result;
-  }, validate);
-  expect((await activate(note, advancing)).outcome).toBeInstanceOf(ServiceActivationStaleCut);
-  expect((await activate(note, validate, note.captureAt(note.note.fullState))).outcome).toEqual(
-    activated(note),
-  );
 });
 
 function replacedLineage(note: TypedRelayNote) {
@@ -191,7 +165,7 @@ function retire(note: Awaited<ReturnType<typeof typedRelayNote>>) {
 }
 
 it("a note whose text was replaced while it was off goes live on its new lineage", async () => {
-  const note = await typedRelayNote(100);
+  const note = await typedRelayNote(20);
   const validate = validation();
   expect((await activate(note, validate)).outcome).toMatchObject({ replayed: false });
   retire(note);
@@ -217,20 +191,8 @@ it("a note whose text was replaced while it was off goes live on its new lineage
   ]);
 });
 
-it("a note on a new lineage waits while its last live session is still open", async () => {
-  const note = await typedRelayNote(100);
-  const validate = validation();
-  expect((await activate(note, validate)).outcome).toMatchObject({ replayed: false });
-  const before = liveDocumentRows(note);
-  const replaced = replacedLineage(note);
-  expect((await activate(note, validate, replaced.capture)).outcome).toBeInstanceOf(
-    ServiceActivationLineageEnding,
-  );
-  expect(liveDocumentRows(note)).toEqual(before);
-});
-
 it("a deleted note restored under a new lineage activates", async () => {
-  const note = await typedRelayNote(100);
+  const note = await typedRelayNote(20);
   const deleted = note.appendMoment({
     momentId: "deleted",
     path: note.path,

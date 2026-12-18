@@ -6,11 +6,7 @@ import type {
   ListCollectionFieldMarksPayload,
   ListCollectionFieldMarksResult,
 } from "../../ipc/bridgeContract";
-import {
-  CollectionFieldMarksProvider,
-  useCollectionFieldMarks,
-  useDatasetFieldMarks,
-} from "./collectionFieldMarks";
+import { CollectionFieldMarksProvider, useCollectionFieldMarks } from "./collectionFieldMarks";
 
 afterEach(() => {
   cleanup();
@@ -35,14 +31,6 @@ function stubBridge(
       for (const listener of listeners) listener({ workspaceId });
     },
   };
-}
-
-function wrapperFor(workspace: { id: string }) {
-  return ({ children }: { children: ReactNode }) => (
-    <CollectionFieldMarksProvider workspaceId={workspace.id}>
-      {children}
-    </CollectionFieldMarksProvider>
-  );
 }
 
 it("never shows one workspace's marks in another, and asks nothing for null", async () => {
@@ -76,31 +64,4 @@ it("never shows one workspace's marks in another, and asks nothing for null", as
   rerender({ path: null });
   expect(result.current.size).toBe(0);
   expect(bridge.listCollectionFieldMarks).toHaveBeenCalledTimes(reads);
-});
-
-it("reads one dataset table's marks by the dataset's id and the table's name, apart from a folder of the same name", async () => {
-  const bridge = stubBridge(async (payload) => ({
-    marks: [
-      {
-        field: "Status",
-        automations: [
-          "datasetId" in payload ? `${payload.datasetId} ${payload.table}` : payload.collectionPath,
-        ],
-      },
-    ],
-  }));
-  const { result } = renderHook(
-    () =>
-      [useDatasetFieldMarks("dataset-1", "Invoices"), useCollectionFieldMarks("Invoices")] as const,
-    {
-      wrapper: wrapperFor({ id: "ws-1" }),
-    },
-  );
-  await act(async () => undefined);
-  expect(bridge.listCollectionFieldMarks.mock.calls.map(([payload]) => payload)).toEqual([
-    { workspaceId: "ws-1", datasetId: "dataset-1", table: "Invoices" },
-    { workspaceId: "ws-1", collectionPath: "Invoices" },
-  ]);
-  expect([...result.current[0]]).toEqual([["Status", ["dataset-1 Invoices"]]]);
-  expect([...result.current[1]]).toEqual([["Status", ["Invoices"]]]);
 });

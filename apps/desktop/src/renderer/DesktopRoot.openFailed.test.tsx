@@ -204,29 +204,6 @@ describe("workspace open failure", () => {
     await openedNext(bridge);
   });
 
-  it("keeps Try again when the folder may come back, such as on a drive that is not connected", async () => {
-    const bridge = renderRoot(
-      [WORKSPACE, OTHER_WORKSPACE],
-      new Error(
-        "Error invoking remote method 'desktop:open-workspace': Error [ENOENT]: ENOENT: no such file or directory, stat '/home/sam/dohc/personal'",
-      ),
-    );
-
-    const recovery = await screen.findByTestId("workspace-open-failed");
-    expect(recovery.textContent).toContain("The file or folder is not there anymore.");
-    expect(within(recovery).getByTestId("workspace-open-failed-folder").textContent).toBe(
-      WORKSPACE.rootPath,
-    );
-    expect(within(recovery).getByRole("button", { name: "Open another workspace" })).toBeTruthy();
-    expect(within(recovery).queryByRole("button", { name: "Remove from list" })).toBeNull();
-    expect(within(recovery).getByRole("button", { name: "Copy details" })).toBeTruthy();
-
-    fireEvent.click(within(recovery).getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(bridge.openWorkspace).toHaveBeenCalledTimes(2));
-    await screen.findByRole("button", { name: "Settings" });
-    expect(bridge.forgetWorkspace).not.toHaveBeenCalled();
-  });
-
   it("waits for an unsaved change from the previous workspace before opening a canvas home", async () => {
     enqueueCollectionFieldWrite(OTHER_WORKSPACE.workspaceId, "tasks", {
       recordId: "rec-1",

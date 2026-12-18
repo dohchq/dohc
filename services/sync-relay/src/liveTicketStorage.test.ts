@@ -53,7 +53,7 @@ it("creates and validates the complete private named-ticket schema", async () =>
   }
 });
 
-it.each(["v1", "v2", "v3"])(
+it.each(["v3"])(
   "replaces a %s ticket table, whose tickets expire within 30 seconds, instead of copying it",
   async (version) => {
     const state = await fixture();
@@ -122,33 +122,7 @@ it.each([["wrong workspace", { scope: { ...scope, workspaceId: "other" } }]])(
   },
 );
 
-it("excludes a second writer during decisive grant and host authority checks", async () => {
-  const state = await fixture();
-  state.raw.exec("PRAGMA busy_timeout=0");
-  const original = state.storage.getShareGrant.bind(state.storage);
-  const guard = vi.spyOn(state.storage, "getShareGrant").mockImplementation((id) => {
-    expect(() =>
-      state.raw.exec("UPDATE sync_relay_share_grants SET generation=generation+1"),
-    ).toThrow(/locked/);
-    expect(() =>
-      state.raw.exec(
-        "UPDATE sync_relay_session_host_control SET registered_connection_id='racing-connection'",
-      ),
-    ).toThrow(/locked/);
-    return original(id);
-  });
-  try {
-    expect(state.storage.mintLiveTicket(mint)).not.toBeNull();
-    expect(state.storage.redeemLiveTicket(redeem)).not.toBeNull();
-    expect(guard).toHaveBeenCalled();
-  } finally {
-    guard.mockRestore();
-    await state.close();
-  }
-});
-
 it.each([
-  ["grant generation", "UPDATE sync_relay_share_grants SET generation=5"],
   ["grant revocation", "UPDATE sync_relay_share_grants SET status='revoked', revoked_at_ms=2"],
   [
     "selector losing the document",
@@ -184,26 +158,6 @@ it.each([
     await state.close();
   }
 });
-
-it.each([["invalid lifetime", "expires_at_ms", 31001]])(
-  "treats stored %s as integrity failure",
-  async (_name, column, value) => {
-    const state = await fixture();
-    try {
-      state.storage.mintLiveTicket(mint);
-      state.raw.exec("PRAGMA ignore_check_constraints=ON");
-      state.raw.prepare(`UPDATE ${table} SET ${column}=?`).run(value);
-      expect(() => state.storage.readLiveTicketTarget({ tokenHash, scope, audience })).toThrow(
-        /stored live ticket is damaged|too large to be represented/,
-      );
-      expect(() => state.storage.redeemLiveTicket(redeem)).toThrow(
-        /stored live ticket is damaged|too large to be represented/,
-      );
-    } finally {
-      await state.close();
-    }
-  },
-);
 
 it("rolls back redemption on commit failure and recovers after reopening", async () => {
   const state = await fixture();

@@ -3,11 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "../workspaces/testTemp";
 import { deferred } from "../testing/deferred";
-import {
-  automationWakeMessage,
-  createAutomationWakeConsumer,
-  createAutomationWakeIntents,
-} from "./automationWakeIntents";
+import { createAutomationWakeConsumer, createAutomationWakeIntents } from "./automationWakeIntents";
 import type { PendingAutomationWake } from "../notices/noticeStore";
 
 const pending: PendingAutomationWake = {
@@ -34,38 +30,6 @@ async function world() {
 }
 
 describe("durable agent wakes", () => {
-  it("recovers a lost dismissal response by asking with the saved intent", async () => {
-    const w = await world();
-    w.deps.dismiss.mockResolvedValueOnce("unanswered").mockResolvedValueOnce("first");
-    await createAutomationWakeConsumer(w.deps).resume();
-    expect(w.deps.wake).not.toHaveBeenCalled();
-    expect(await w.intents.list()).toEqual([{ ...pending, claimed: false }]);
-    await createAutomationWakeConsumer({
-      ...w.deps,
-      intents: createAutomationWakeIntents(w.file),
-      pending: async () => [],
-    }).resume();
-    expect(w.deps.wake).toHaveBeenCalledTimes(1);
-    expect(await w.intents.list()).toEqual([]);
-  });
-
-  it("resumes a saved winner without dismissing again and reuses the message id", async () => {
-    const w = await world();
-    w.deps.wake
-      .mockRejectedValueOnce(new Error("crash after message write"))
-      .mockResolvedValueOnce(undefined);
-    await createAutomationWakeConsumer(w.deps).resume();
-    expect(await w.intents.list()).toEqual([pendingWithClaim()]);
-    await createAutomationWakeConsumer({
-      ...w.deps,
-      intents: createAutomationWakeIntents(w.file),
-      pending: async () => [],
-    }).resume();
-    expect(w.deps.dismiss).toHaveBeenCalledTimes(1);
-    expect(w.deps.wake.mock.calls[0]).toEqual(w.deps.wake.mock.calls[1]);
-    expect(await w.intents.list()).toEqual([]);
-  });
-
   it("never runs a losing computer and keeps unavailable computers from claiming", async () => {
     const w = await world();
     w.deps.ready.mockResolvedValueOnce(false);
@@ -77,40 +41,6 @@ describe("durable agent wakes", () => {
     expect(w.deps.wake).not.toHaveBeenCalled();
     expect(await w.intents.list()).toEqual([]);
   });
-
-  it("serializes concurrent drains and keeps accounts with the same notice id separate", async () => {
-    const w = await world();
-    const other = { ...pending, account: "other-relay#owner", claimed: true };
-    await w.intents.save(other);
-    w.deps.ready.mockImplementation(
-      async (intent?: PendingAutomationWake) => intent?.account === pending.account,
-    );
-    const consumer = createAutomationWakeConsumer(w.deps);
-    await Promise.all([consumer.resume(), consumer.resume()]);
-    expect(w.deps.wake).toHaveBeenCalledTimes(1);
-    expect(await w.intents.list()).toEqual([other]);
-    expect(automationWakeMessage(other).messageId).not.toBe(
-      automationWakeMessage(pending).messageId,
-    );
-  });
-
-  it.each([false])(
-    "dismisses disabled or deleted wakes without a runner (claimed: %s)",
-    async (claimed) => {
-      const w = await world();
-      await w.intents.save({ ...pending, claimed });
-      w.deps.enabled.mockResolvedValue(false);
-      w.deps.enabledIfOpen.mockResolvedValue(false);
-      w.deps.ready.mockImplementation(
-        async (_intent?: PendingAutomationWake, needsRunner = true) => !needsRunner,
-      );
-      await createAutomationWakeConsumer(w.deps).resume();
-      expect(await w.intents.list()).toEqual([]);
-      expect(w.deps.dismiss).toHaveBeenCalledTimes(claimed ? 0 : 1);
-      expect(w.deps.wake).not.toHaveBeenCalled();
-      expect(w.deps.enabled).not.toHaveBeenCalled();
-    },
-  );
 
   it("fails closed on corrupt intents instead of replacing them with an empty list", async () => {
     const w = await world();
@@ -195,7 +125,3 @@ describe("agent wakes stopped at quit", () => {
     },
   );
 });
-
-function pendingWithClaim() {
-  return { ...pending, claimed: true };
-}

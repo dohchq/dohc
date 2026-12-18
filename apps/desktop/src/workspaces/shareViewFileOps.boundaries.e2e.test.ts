@@ -9,7 +9,6 @@ import {
   scope,
   applyShareViewPathMove,
   applyShareViewPathDelete,
-  storeFailingAt,
   storePaths,
   exists,
 } from "./shareViewFileOps.fixture";
@@ -81,43 +80,6 @@ describe("share-view file operations through the real store", () => {
       expect(await storePaths(view)).toEqual(["docs/plans/one.md", "docs/plans/two.md"]);
       expect(await exists(join(view.rootPath, "docs", "roadmap"))).toBe(false);
       await expect(readPendingMaterializationPaths(view.rootPath)).resolves.toEqual(new Set());
-    },
-    60_000,
-  );
-
-  it.skipIf(engine.missing)(
-    "keeps putting files back after one put-back fails, and names what is left out of place",
-    async () => {
-      const view = await harness("dohc-share-putback-midfail-", "edit");
-      await seedSharedFiles(view, [
-        { path: "docs/plans/one.md", text: "one\n" },
-        { path: "docs/plans/three.md", text: "three\n" },
-        { path: "docs/plans/two.md", text: "two\n" },
-        { path: "docs/plans/four.md", text: "four\n" },
-      ]);
-      // Paths move in sorted order — four, one, three, two — so calls 1-3 are
-      // the forward renames that land, call 4 is the one that fails, and calls
-      // 5-7 are the put-backs in reverse. Failing call 6 strands the middle
-      // put-back: the two around it must still run.
-      await expect(
-        applyShareViewPathMove({
-          ...scope(view),
-          fromPath: "docs/plans",
-          toPath: "docs/roadmap",
-          shareViewStore: () => storeFailingAt(view.store, "renameTextFile", 4, 6),
-        }),
-        "a put-back that abandons the list at the first failure strands every file after it too",
-      ).rejects.toThrow("docs/roadmap/one.md is not at docs/plans/one.md");
-
-      expect(await storePaths(view)).toEqual([
-        "docs/plans/four.md",
-        "docs/plans/three.md",
-        "docs/plans/two.md",
-        "docs/roadmap/one.md",
-      ]);
-      const pending = await readPendingMaterializationPaths(view.rootPath);
-      expect(pending).toContain("docs/plans/one.md");
-      expect(pending).toContain("docs/roadmap/one.md");
     },
     60_000,
   );

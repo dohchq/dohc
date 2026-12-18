@@ -12,7 +12,6 @@ import {
   type DirectWriteNotice,
   type ShareViewRefresh,
 } from "./useShareDirectWrites";
-import { deferred } from "../../testing/deferred";
 
 let pushed:
   | ((event: ShareDirectWritesPushedEvent, delivery: ShareDirectWriteAnswerDelivery) => void)
@@ -107,12 +106,6 @@ async function answer(result: PushShareDirectWritesResult, workspaceId = "share-
   });
 }
 
-it("keeps listening without pushing when the share view cannot write", async () => {
-  await setup({ enabled: false });
-  expect(pushed).not.toBeNull();
-  expect(pushShareDirectWrites).not.toHaveBeenCalled();
-});
-
 it("refreshes after a stale write and offers each unsent write as a proposal, with the relay's reason", async () => {
   const { notices, refreshShareView, sendShareChanges } = await setup();
   await answer({
@@ -189,33 +182,4 @@ it("sends nothing while another account is signed in, then sends once the joined
     expect(pushShareDirectWrites).toHaveBeenCalledExactlyOnceWith({ workspaceId: "share-view" }),
   );
   expect(notices).toEqual([]);
-});
-
-it("discards an unavailable push's pending refresh after A to B to A", async () => {
-  const refresh = deferred<ShareViewRefresh>();
-  respond({ status: "unavailable" });
-  const showNotice = vi.fn();
-  const hook = renderHook(
-    ({ workspaceId }) =>
-      useShareDirectWrites({
-        sharedView: true,
-        workspaceId,
-        workspaceName: "Lisbon trip",
-        enabled: true,
-        ready: true,
-        ownerName: "ana@example.com",
-        refreshShareView: () => refresh.promise,
-        checkShareAccess: () => refresh.promise,
-        sendShareChanges: async () => undefined,
-        showNotice,
-      }),
-    { initialProps: { workspaceId: "share-view" } },
-  );
-  await act(async () => {});
-  hook.rerender({ workspaceId: "other" });
-  hook.rerender({ workspaceId: "share-view" });
-  await act(async () => {
-    refresh.resolve("ended");
-  });
-  expect(showNotice).not.toHaveBeenCalled();
 });

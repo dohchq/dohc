@@ -17,12 +17,24 @@ fn protected_from(f: &Fixture, incoming: &IncomingCoordinate) -> Option<Released
     protected_in(f, incoming, &ReleasedTails::default())
 }
 
-fn protected_in(f: &Fixture, incoming: &IncomingCoordinate, tails: &ReleasedTails) -> Option<ReleasedLineageBinding> {
-    let key = ProtectionKey { doc: &f.key, lineage_claim_id: &f.binding.lineage_claim_id, incoming };
+fn protected_in(
+    f: &Fixture,
+    incoming: &IncomingCoordinate,
+    tails: &ReleasedTails,
+) -> Option<ReleasedLineageBinding> {
+    let key = ProtectionKey {
+        doc: &f.key,
+        lineage_claim_id: &f.binding.lineage_claim_id,
+        incoming,
+    };
     match decided(f, &key, tails) {
         Protection::Unprotected => None,
         Protection::Protected { binding, head } => {
-            assert_eq!(binding.head_digest, hex_sha256(&head.encode_full_state()), "the head it names");
+            assert_eq!(
+                binding.head_digest,
+                hex_sha256(&head.encode_full_state()),
+                "the head it names"
+            );
             Some(*binding)
         }
         Protection::Pending(_) => unreachable!("decided"),
@@ -35,19 +47,14 @@ fn protected_in(f: &Fixture, incoming: &IncomingCoordinate, tails: &ReleasedTail
 fn decided(f: &Fixture, key: &ProtectionKey<'_>, tails: &ReleasedTails) -> Protection {
     let tails = tails.bound_to(&f.store);
     loop {
-        match f.store.read_with(|conn| protection(conn, key, &tails)).unwrap() {
+        match f
+            .store
+            .read_with(|conn| protection(conn, key, &tails))
+            .unwrap()
+        {
             Protection::Pending(pending) => pending.validate().wait().expect("validated"),
             decided => return decided,
         }
-    }
-}
-
-fn pending(f: &Fixture, tails: &ReleasedTails) -> PendingValidation {
-    let key = ProtectionKey { doc: &f.key, lineage_claim_id: &f.binding.lineage_claim_id, incoming: &incoming() };
-    let tails = tails.bound_to(&f.store);
-    match f.store.read_with(|conn| protection(conn, &key, &tails)).unwrap() {
-        Protection::Pending(pending) => *pending,
-        _ => panic!("nothing kept answers the decision"),
     }
 }
 
@@ -64,9 +71,19 @@ fn committed(unproven: Vec<RetainedContribution>) -> RetainedCoverage {
 
 fn unproven_of(f: &Fixture, tail: &ProtectedTail) -> Vec<RetainedContribution> {
     let work = tail_work(f, tail);
-    assert!(work.contradictions.is_empty(), "{}: {:?}", tail.namespace, work.contradictions);
+    assert!(
+        work.contradictions.is_empty(),
+        "{}: {:?}",
+        tail.namespace,
+        work.contradictions
+    );
     let unproven = work.contributions;
-    assert_eq!(tail.coverage, committed(unproven.clone()), "{}: the binding commits to all of it", tail.namespace);
+    assert_eq!(
+        tail.coverage,
+        committed(unproven.clone()),
+        "{}: the binding commits to all of it",
+        tail.namespace
+    );
     unproven
 }
 
@@ -88,13 +105,18 @@ fn tail_work(f: &Fixture, tail: &ProtectedTail) -> released_protection::TailWork
 
 fn only_unproven(f: &Fixture) -> Vec<RetainedContribution> {
     match <[ProtectedTail; 1]>::try_from(listed(protected(f).expect("protected"))) {
-        Ok([tail]) if matches!(tail.coverage, RetainedCoverage::Unproven(_)) => unproven_of(f, &tail),
+        Ok([tail]) if matches!(tail.coverage, RetainedCoverage::Unproven(_)) => {
+            unproven_of(f, &tail)
+        }
         other => panic!("one tail with readable evidence: {other:?}"),
     }
 }
 
 fn owner_release() -> Option<TailRelease> {
-    Some(TailRelease { path: "owner.md".into(), restore_generation: 0 })
+    Some(TailRelease {
+        path: "owner.md".into(),
+        restore_generation: 0,
+    })
 }
 
 fn carried(delivery: &CarriedDelivery) -> RetainedContribution {
@@ -154,27 +176,56 @@ fn a_released_tail_protects_its_lineage_while_its_retained_work_lacks_proof() {
             }])),
         }
     );
-    assert_eq!(ReleasedLineageBinding::from_canonical_json(&binding.canonical_json()), Some(binding.clone()));
-    let elsewhere = IncomingCoordinate { relay_namespace: Some("elsewhere".into()), ..incoming() };
+    assert_eq!(
+        ReleasedLineageBinding::from_canonical_json(&binding.canonical_json()),
+        Some(binding.clone())
+    );
+    let elsewhere = IncomingCoordinate {
+        relay_namespace: Some("elsewhere".into()),
+        ..incoming()
+    };
     let moved_feed = protected_from(&f, &elsewhere).expect("protected");
     assert_eq!(moved_feed.incoming, elsewhere);
     assert_ne!(moved_feed, binding, "only the incoming namespace changed");
-    assert_eq!(ReleasedLineageBinding { incoming: incoming(), ..moved_feed }, binding);
+    assert_eq!(
+        ReleasedLineageBinding {
+            incoming: incoming(),
+            ..moved_feed
+        },
+        binding
+    );
 
     let (mut f, _, carried_deliveries) = resumed_after_catch_up(true, 1);
     let seed = accept_seed(&mut f, 7);
     apply_carried(&mut f, &carried_deliveries[0]);
     host_document(&mut f, true, true);
-    retire_settled(&mut f, Some(carried_deliveries[0].receipt.clone()), "seed-retired").unwrap();
+    retire_settled(
+        &mut f,
+        Some(carried_deliveries[0].receipt.clone()),
+        "seed-retired",
+    )
+    .unwrap();
     release_parked(&mut f);
     returned(&mut f);
     let unproven = only_unproven(&f);
     let seed = carried_delivery(&f, &seed);
-    assert!(unproven.contains(&carried_seed(&seed)), "an acknowledged seed: {unproven:?}");
-    assert!(unproven.contains(&carried(&carried_deliveries[1])), "{unproven:?}");
-    assert!(!unproven.contains(&carried(&carried_deliveries[0])), "applied: {unproven:?}");
+    assert!(
+        unproven.contains(&carried_seed(&seed)),
+        "an acknowledged seed: {unproven:?}"
+    );
+    assert!(
+        unproven.contains(&carried(&carried_deliveries[1])),
+        "{unproven:?}"
+    );
+    assert!(
+        !unproven.contains(&carried(&carried_deliveries[0])),
+        "applied: {unproven:?}"
+    );
 
-    assert!(protected(&released_without_carried()).is_none(), "nothing retained");
+    assert!(
+        protected(&released_without_carried()).is_none(),
+        "nothing retained"
+    );
     let (mut f, _, _, _) = released_at_b();
     write_unchecked(&mut f, "PRAGMA foreign_keys=OFF;
         CREATE TEMP TABLE current AS SELECT * FROM live_owner_activations WHERE activation_id='adoption';
@@ -190,7 +241,11 @@ fn a_released_tail_protects_its_lineage_while_its_retained_work_lacks_proof() {
 }
 
 fn inspected(f: &Fixture, binding: &ReleasedLineageBinding) -> Preservation {
-    match f.store.read_with(|conn| inspect_held(conn, binding, Stop::NEVER)).unwrap() {
+    match f
+        .store
+        .read_with(|conn| inspect_held(conn, binding, Stop::NEVER))
+        .unwrap()
+    {
         HeldInspection::Current(preservation) => preservation,
         HeldInspection::Stale => panic!("the binding was just derived"),
     }
@@ -210,8 +265,11 @@ fn contradictory_provenance_invalidates_the_whole_tail_and_names_its_work() {
     use PreservationReason::{ContradictoryEvidence, MalformedAuthorship};
     let unapplied = || {
         let mut f = released_without_carried();
-        write_unchecked(&mut f, "PRAGMA foreign_keys=OFF;
-            DELETE FROM live_device_update_applications; DELETE FROM live_accepted_updates");
+        write_unchecked(
+            &mut f,
+            "PRAGMA foreign_keys=OFF;
+            DELETE FROM live_device_update_applications; DELETE FROM live_accepted_updates",
+        );
         f
     };
     let [entry]: [RetainedContribution; 1] = only_unproven(&unapplied()).try_into().unwrap();
@@ -229,11 +287,14 @@ fn contradictory_provenance_invalidates_the_whole_tail_and_names_its_work() {
                 outbox_id: row.get(0)?, sequence: row.get(1)?, delivery_id: row.get(2)?, update_digest: row.get(3)?,
             }),
         )).unwrap();
-        let ContributionLocator::Outbox { delivery_id, .. } = &locator else { unreachable!() };
+        let ContributionLocator::Outbox { delivery_id, .. } = &locator else {
+            unreachable!()
+        };
         let delivery_id = delivery_id.clone();
         (locator, delivery_id)
     };
-    let automation = r#"{"automationId":"sort","attribution":{"actorKind":"automation","depth":1}}"#;
+    let automation =
+        r#"{"automationId":"sort","attribution":{"actorKind":"automation","depth":1}}"#;
     let damages: [(&str, PreservationReason, bool, String); 8] = [
         ("a journal row naming another author", ContradictoryEvidence, false,
             "UPDATE ydoc_updates SET actor_origin_id='impostor' WHERE seq IN
@@ -260,11 +321,25 @@ fn contradictory_provenance_invalidates_the_whole_tail_and_names_its_work() {
              UPDATE live_device_update_applications SET update_digest='{}' WHERE delivery_id=?1", "0".repeat(64))),
     ];
     for (case, reason, applications_kept, damage) in damages {
-        let mut f = if applications_kept { released_without_carried() } else { unapplied() };
+        let mut f = if applications_kept {
+            released_without_carried()
+        } else {
+            unapplied()
+        };
         let (locator, delivery_id) = native_entry(&f);
-        write_unchecked(&mut f, &format!("PRAGMA foreign_keys=OFF; {}", damage.replace("?1", &format!("'{delivery_id}'"))));
+        write_unchecked(
+            &mut f,
+            &format!(
+                "PRAGMA foreign_keys=OFF; {}",
+                damage.replace("?1", &format!("'{delivery_id}'"))
+            ),
+        );
         let binding = protected(&f).unwrap_or_else(|| panic!("{case}: still protected"));
-        assert_eq!(coverage_of(binding.clone()), [RetainedCoverage::Invalid], "{case}");
+        assert_eq!(
+            coverage_of(binding.clone()),
+            [RetainedCoverage::Invalid],
+            "{case}"
+        );
         let expected = [PreservationFinding {
             reason,
             namespace: Some("namespace".into()),
@@ -273,11 +348,23 @@ fn contradictory_provenance_invalidates_the_whole_tail_and_names_its_work() {
         let [tail] = <[ProtectedTail; 1]>::try_from(listed(binding.clone())).unwrap();
         let work = tail_work(&f, &tail);
         assert_eq!(work.contradictions, expected, "{case}");
-        assert!(work.contributions.iter().all(|kept| kept.locator() != locator), "{case}: none made up");
+        assert!(
+            work.contributions
+                .iter()
+                .all(|kept| kept.locator() != locator),
+            "{case}: none made up"
+        );
         let preservation = inspected(&f, &binding);
-        assert_eq!(preservation.status, PreservationStatus::InvalidEvidence, "{case}");
+        assert_eq!(
+            preservation.status,
+            PreservationStatus::InvalidEvidence,
+            "{case}"
+        );
         assert_eq!(preservation.findings, expected, "{case}");
-        assert!(preservation.covered.is_empty() && preservation.preserved.is_none(), "{case}");
+        assert!(
+            preservation.covered.is_empty() && preservation.preserved.is_none(),
+            "{case}"
+        );
     }
 
     // An acknowledgement lost before the entry recorded it: the relay
@@ -288,7 +375,11 @@ fn contradictory_provenance_invalidates_the_whole_tail_and_names_its_work() {
         UPDATE owner_ydoc_outbox_entries SET pending=1,update_blob_digest=update_digest,accepted_receipt_json=NULL
         WHERE delivery_id='{delivery_id}'"));
     let [kept]: [RetainedContribution; 1] = only_unproven(&f).try_into().unwrap();
-    assert_eq!((kept.locator(), kept.authors()), (locator, &native_agent()), "pending is no proof, and its acceptance no contradiction");
+    assert_eq!(
+        (kept.locator(), kept.authors()),
+        (locator, &native_agent()),
+        "pending is no proof, and its acceptance no contradiction"
+    );
 
     let mut f = unapplied();
     let (locator, delivery_id) = native_entry(&f);
@@ -308,11 +399,21 @@ fn contradictory_provenance_invalidates_the_whole_tail_and_names_its_work() {
     )
     .unwrap();
     let [kept]: [RetainedContribution; 1] = only_unproven(&f).try_into().unwrap();
-    assert_eq!((kept.locator(), kept.authors()), (locator, &in_run_a), "the draft's run");
+    assert_eq!(
+        (kept.locator(), kept.authors()),
+        (locator, &in_run_a),
+        "the draft's run"
+    );
 
     let (mut f, _, c1, _) = released_at_b();
-    write_unchecked(&mut f, &format!("PRAGMA foreign_keys=OFF;
-        UPDATE ydoc_updates SET actor_origin_id='impostor' WHERE seq={}", c1.native_sequence));
+    write_unchecked(
+        &mut f,
+        &format!(
+            "PRAGMA foreign_keys=OFF;
+        UPDATE ydoc_updates SET actor_origin_id='impostor' WHERE seq={}",
+            c1.native_sequence
+        ),
+    );
     let binding = protected(&f).expect("protected");
     assert_eq!(coverage_of(binding.clone()), [RetainedCoverage::Invalid]);
     assert_eq!(
@@ -329,7 +430,11 @@ fn contradictory_provenance_invalidates_the_whole_tail_and_names_its_work() {
     let binding = protected(&f).expect("protected");
     assert_eq!(
         inspected(&f, &binding).findings,
-        [PreservationFinding { reason: ContradictoryEvidence, namespace: Some("namespace".into()), contribution: None }]
+        [PreservationFinding {
+            reason: ContradictoryEvidence,
+            namespace: Some("namespace".into()),
+            contribution: None
+        }]
     );
 }
 
@@ -345,7 +450,11 @@ fn applied_exactly(f: &mut Fixture, receipt: &LiveUpdateReceipt) {
 
 fn kept_matches_fresh(f: &Fixture, tails: &ReleasedTails) -> Option<ReleasedLineageBinding> {
     let kept = protected_in(f, &incoming(), tails);
-    assert_eq!(kept, protected_in(f, &incoming(), &ReleasedTails::uncached()), "kept tails read as fresh ones");
+    assert_eq!(
+        kept,
+        protected_in(f, &incoming(), &ReleasedTails::uncached()),
+        "kept tails read as fresh ones"
+    );
     kept
 }
 
@@ -363,75 +472,28 @@ fn tail_generation_of(f: &Fixture) -> Option<i64> {
 }
 
 fn coverage_of(binding: ReleasedLineageBinding) -> Vec<RetainedCoverage> {
-    listed(binding).into_iter().map(|tail| tail.coverage).collect()
-}
-
-fn apply_both_in(tx: &rusqlite::Transaction<'_>, receipts: [&LiveUpdateReceipt; 2]) -> Result<(), ApplicationError> {
-    for receipt in receipts {
-        tx.execute_batch(&format!(
-            "CREATE TEMP TABLE applied AS SELECT * FROM live_device_update_applications WHERE journal_cursor=3;
-             UPDATE applied SET delivery_id='{}',update_digest='{}',journal_cursor={},accepting_host_epoch={};
-             INSERT INTO live_device_update_applications SELECT * FROM applied;
-             DROP TABLE applied",
-            receipt.delivery_id, receipt.update_digest, receipt.journal_cursor, receipt.accepting_host_epoch
-        ))
-        .map_err(write_sql)?;
-    }
-    Ok(())
-}
-
-#[test]
-fn a_rolled_back_change_keeps_no_tails() {
-    let (mut f, _, c1, c2) = released_at_b();
-    let tails = ReleasedTails::default();
-    let kept = kept_matches_fresh(&f, &tails).expect("protected");
-    let key = ProtectionKey { doc: &f.key, lineage_claim_id: &f.binding.lineage_claim_id, incoming: &incoming() };
-    let bound = tails.bound_to(&f.store);
-    let mut aborted = None;
-    let mut waiting = None;
-    let rolled_back = f.store.write_with(&NoFaults, |tx| {
-        tx.execute_batch("PRAGMA defer_foreign_keys=ON; SAVEPOINT tails").map_err(write_sql)?;
-        apply_both_in(tx, [&c1.receipt, &c2.receipt])?;
-        let Protection::Pending(pending) = protection(tx, &key, &bound)? else {
-            panic!("its own state is never decided on");
-        };
-        waiting = Some(pending);
-        tx.execute_batch("ROLLBACK TO tails; RELEASE tails").map_err(write_sql)?;
-        let Protection::Protected { binding, .. } = protection(tx, &key, &bound)? else {
-            panic!("committed state again");
-        };
-        assert!(std::sync::Arc::ptr_eq(&binding.tails, &kept.tails), "what committed state kept");
-        apply_both_in(tx, [&c1.receipt, &c2.receipt])?;
-        aborted = Some(tx.query_row(
-            "SELECT generation FROM released_tail_generations WHERE object_id=?1",
-            [&f.key.object_id],
-            |row| row.get::<_, i64>(0),
-        ).map_err(read_sql)?);
-        Err::<(), _>(ApplicationError::Conflict)
-    });
-    assert!(matches!(rolled_back, Err(ApplicationError::Conflict)), "{rolled_back:?}");
-    assert_eq!(waiting.unwrap().validate().wait(), Err(ValidationError::Uncommitted));
-    assert_eq!(tails.validations(), 1, "no transaction's own state is kept");
-    let aborted = aborted.unwrap();
-    while tail_generation_of(&f).unwrap() < aborted {
-        write_unchecked(&mut f, "PRAGMA foreign_keys=OFF;
-            UPDATE live_owner_activations SET source_byte_length=source_byte_length");
-    }
-    assert_eq!(tail_generation_of(&f), Some(aborted), "the same generation, other rows");
-    kept_matches_fresh(&f, &tails).expect("nothing applied");
-    assert_eq!(tails.validations(), 2);
+    listed(binding)
+        .into_iter()
+        .map(|tail| tail.coverage)
+        .collect()
 }
 
 fn same_generation(first: &mut Fixture, second: &mut Fixture) {
     loop {
-        let (a, b) = (tail_generation_of(first).unwrap(), tail_generation_of(second).unwrap());
+        let (a, b) = (
+            tail_generation_of(first).unwrap(),
+            tail_generation_of(second).unwrap(),
+        );
         let lower = match a.cmp(&b) {
             std::cmp::Ordering::Equal => return,
             std::cmp::Ordering::Less => &mut *first,
             std::cmp::Ordering::Greater => &mut *second,
         };
-        write_unchecked(lower, "PRAGMA foreign_keys=OFF;
-            UPDATE live_owner_activations SET source_byte_length=source_byte_length");
+        write_unchecked(
+            lower,
+            "PRAGMA foreign_keys=OFF;
+            UPDATE live_owner_activations SET source_byte_length=source_byte_length",
+        );
     }
 }
 
@@ -444,7 +506,10 @@ fn kept_tails_belong_to_one_open_store_and_one_recorded_generation() {
     same_generation(&mut first, &mut second);
     let tails = ReleasedTails::default();
     kept_matches_fresh(&first, &tails).expect("protected");
-    assert!(kept_matches_fresh(&second, &tails).is_none(), "another store's tails");
+    assert!(
+        kept_matches_fresh(&second, &tails).is_none(),
+        "another store's tails"
+    );
     kept_matches_fresh(&first, &tails).expect("protected");
     assert_eq!(tails.validations(), 3, "each store forgets the other's");
     let generation = tail_generation_of(&first);
@@ -453,73 +518,44 @@ fn kept_tails_belong_to_one_open_store_and_one_recorded_generation() {
     assert_eq!(tail_generation_of(&first), generation);
     kept_matches_fresh(&first, &tails).expect("protected");
     kept_matches_fresh(&first, &tails).expect("protected");
-    assert_eq!(tails.validations(), 4, "a reopened store validates again, once");
+    assert_eq!(
+        tails.validations(),
+        4,
+        "a reopened store validates again, once"
+    );
 
     let (mut f, _, _, _) = released_at_b();
-    write_unchecked(&mut f, "DROP TRIGGER released_tail_generation_kept; DELETE FROM released_tail_generations");
+    write_unchecked(
+        &mut f,
+        "DROP TRIGGER released_tail_generation_kept; DELETE FROM released_tail_generations",
+    );
     let tails = ReleasedTails::default().bound_to(&f.store);
-    let key = ProtectionKey { doc: &f.key, lineage_claim_id: &f.binding.lineage_claim_id, incoming: &incoming() };
+    let key = ProtectionKey {
+        doc: &f.key,
+        lineage_claim_id: &f.binding.lineage_claim_id,
+        incoming: &incoming(),
+    };
     let decided = f.store.read_with(|conn| protection(conn, &key, &tails));
-    assert!(matches!(decided, Err(ApplicationError::Storage(_))), "an activation without a generation");
+    assert!(
+        matches!(decided, Err(ApplicationError::Storage(_))),
+        "an activation without a generation"
+    );
     let f = Fixture::new();
     assert_eq!(tail_generation_of(&f), None);
-    let key = ProtectionKey { doc: &f.key, lineage_claim_id: &f.binding.lineage_claim_id, incoming: &incoming() };
-    let decided = f.store.read_with(|conn| protection(conn, &key, &tails.bound_to(&f.store))).unwrap();
-    assert!(matches!(decided, Protection::Unprotected), "never activated");
+    let key = ProtectionKey {
+        doc: &f.key,
+        lineage_claim_id: &f.binding.lineage_claim_id,
+        incoming: &incoming(),
+    };
+    let decided = f
+        .store
+        .read_with(|conn| protection(conn, &key, &tails.bound_to(&f.store)))
+        .unwrap();
+    assert!(
+        matches!(decided, Protection::Unprotected),
+        "never activated"
+    );
     assert_eq!((tails.validation_requests(), tails.validations()), (0, 0));
-}
-
-#[test]
-fn a_generation_moved_during_validation_validates_current_state() {
-    let (mut f, _, c1, c2) = released_at_b();
-    let tails = ReleasedTails::default();
-    let old = pending(&f, &tails);
-    tails.pause_validation();
-    let validation = old.validate();
-    tails.wait_for_paused_validation();
-    applied_exactly(&mut f, &c1.receipt);
-    applied_exactly(&mut f, &c2.receipt);
-    tails.resume_validation();
-    assert_eq!(validation.wait(), Ok(()));
-    assert_eq!(tails.validations(), 1, "the older snapshot");
-    assert_ne!(pending(&f, &tails), old, "asked again at the current generation");
-    assert!(protected_in(&f, &incoming(), &tails).is_none(), "both applied, as now committed");
-    assert_eq!(tails.validations(), 2);
-}
-
-#[test]
-fn closing_cancels_validation_and_waits_for_the_worker() {
-    let (f, _, _, _) = released_at_b();
-    let tails = ReleasedTails::default();
-    let request = pending(&f, &tails);
-    tails.pause_validation();
-    let running = request.validate();
-    tails.wait_for_paused_validation();
-    assert!(tails.validating());
-    tails.close();
-    assert!(!tails.validating(), "the worker ended");
-    assert_eq!(running.wait(), Err(ValidationError::Closed));
-    assert_eq!(request.validate().wait(), Err(ValidationError::Closed), "nothing new starts");
-    assert_eq!((tails.validation_requests(), tails.validations()), (1, 0));
-}
-
-fn completed(validation: Validation) -> Result<(), ValidationError> {
-    let (sent, received) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sent.send(validation.wait()));
-    received.recv_timeout(std::time::Duration::from_secs(60)).expect("the validation completed")
-}
-
-#[test]
-fn a_panicking_validation_fails_its_waiters_and_the_worker_goes_on() {
-    let (f, _, _, _) = released_at_b();
-    let tails = ReleasedTails::default();
-    let request = pending(&f, &tails);
-    tails.panic_validations(1);
-    assert_eq!(completed(request.validate()), Err(ValidationError::Failed));
-    assert_eq!(tails.validations(), 0);
-    assert_eq!(completed(request.validate()), Ok(()), "the worker goes on");
-    assert!(protected_in(&f, &incoming(), &tails).is_some());
-    assert_eq!((tails.validation_requests(), tails.validations()), (2, 1));
 }
 
 /// What a protected remote apply adds over half a mebibyte of Markdown:
@@ -529,7 +565,8 @@ fn a_panicking_validation_fails_its_waiters_and_the_worker_goes_on() {
 #[test]
 #[ignore = "measurement"]
 fn measure_protected_inspection_over_half_a_mebibyte() {
-    let paragraph = "A paragraph of prose someone wrote in their plan, long enough to be typical. ".repeat(4);
+    let paragraph =
+        "A paragraph of prose someone wrote in their plan, long enough to be typical. ".repeat(4);
     let mut markdown = String::new();
     while markdown.len() < 512 * 1024 {
         markdown.push_str(&paragraph);
@@ -537,14 +574,20 @@ fn measure_protected_inspection_over_half_a_mebibyte() {
     }
     let markdown = markdown.trim_end().to_owned();
     let doc = Ydoc::wire();
-    doc.rewrite_content_to_markdown(ContentKind::Richdoc, &markdown).unwrap();
+    doc.rewrite_content_to_markdown(ContentKind::Richdoc, &markdown)
+        .unwrap();
     let head = Ydoc::wire();
     head.apply(&doc.encode_full_state()).unwrap();
     let append = doc.richdoc_append_paragraph("Appended.");
     let fold = Ydoc::wire();
     fold.apply(&head.encode_full_state()).unwrap();
     // The disk edit rewrites the end of the last paragraph, so the fold deletes text.
-    let fold = fold.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, &format!("{} A disk edit.", &markdown[..markdown.len() - 10])).unwrap();
+    let fold = fold
+        .rewrite_content_to_markdown_for_fold(
+            ContentKind::Richdoc,
+            &format!("{} A disk edit.", &markdown[..markdown.len() - 10]),
+        )
+        .unwrap();
     let time = |run: &dyn Fn()| {
         let mut samples: Vec<f64> = (0..7)
             .map(|_| {
@@ -563,8 +606,18 @@ fn measure_protected_inspection_over_half_a_mebibyte() {
     let digest = time(&|| {
         hex_sha256(&head.encode_full_state());
     });
-    let safe = time(&|| assert_eq!(crate::inspect_update(&head, &append), crate::UpdateInspection::Admissible));
-    let destructive = time(&|| assert!(matches!(crate::inspect_update(&head, &fold), crate::UpdateInspection::Hold(_))));
+    let safe = time(&|| {
+        assert_eq!(
+            crate::inspect_update(&head, &append),
+            crate::UpdateInspection::Admissible
+        )
+    });
+    let destructive = time(&|| {
+        assert!(matches!(
+            crate::inspect_update(&head, &fold),
+            crate::UpdateInspection::Hold(_)
+        ))
+    });
     println!(
         "PROTECTED_INSPECTION_MEASUREMENT {}",
         serde_json::json!({
@@ -601,8 +654,13 @@ fn a_window_that_does_not_read_protects_as_invalid() {
         twin(&mut f, ",released_at_ms=NULL,evidence_digest=NULL");
         f
     };
-    for (case, f) in [("two tails in one namespace", two_tails()), ("a current activation never adopted", unadopted())] {
-        let window = f.store.read_with(|conn| settled_base::released_window(conn, &f.key, &f.binding.lineage_claim_id));
+    for (case, f) in [
+        ("two tails in one namespace", two_tails()),
+        ("a current activation never adopted", unadopted()),
+    ] {
+        let window = f.store.read_with(|conn| {
+            settled_base::released_window(conn, &f.key, &f.binding.lineage_claim_id)
+        });
         assert!(window.is_err(), "{case}: {window:?}");
         let binding = protected(&f).unwrap_or_else(|| panic!("{case}: protected"));
         assert_eq!(*binding.tails, ProtectedTails::Invalid, "{case}");

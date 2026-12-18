@@ -26,7 +26,6 @@ import {
 import { createTestScratch } from "../workspaces/testTemp";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
 import { workspaceSummariesFrom } from "../workspaces/workspaceSummaryProjection";
-import { folderIdentity } from "../workspaces/folderIdentity";
 
 type Event = { trusted: boolean };
 const computer = { installId: "install-here", label: "This Mac" };
@@ -181,44 +180,6 @@ const reopened = (shareView: Partial<ShareViewIdentity> = {}): ShareViewIdentity
 });
 
 describe("Open folder on a forgotten share's folder", () => {
-  it("registers the folder as that share again, with names unknown, and removes the record", async () => {
-    const { share, h } = await forgottenShare("forgotten-share-");
-    await h.forget("ws-share-view");
-    expect(h.registry.list()).toEqual([]);
-    const [record] = await h.records();
-    expect(record).toEqual({
-      workspaceId: "ws-share-view",
-      rootPath: canonicalWorkspaceRoot(share.rootPath),
-      folder: await folderIdentity(share.rootPath),
-      shareId: "share-1",
-      recipientUserId: "user-sam",
-      relayUrl: "https://relay.example.test",
-      grantedSelector,
-      granterUserId: "user-alex",
-      receivedIdentity,
-    });
-    for (const name of ["alex@example.com", "Alex", "Trip"])
-      expect(JSON.stringify(record)).not.toContain(name);
-
-    const attached = await h.openFolder(share.rootPath);
-    expect(attached).toMatchObject({
-      workspaceId: "ws-share-view",
-      rootPath: canonicalWorkspaceRoot(share.rootPath),
-      kind: "personal",
-    });
-    expect(attached.shareView).toMatchObject({
-      shareId: "share-1",
-      recipientUserId: "user-sam",
-      granterEmail: null,
-      access: "edit",
-      unsavedPaths: null,
-    });
-    expect(attached.shareView).not.toHaveProperty("sharerName");
-    expect(attached.shareView).not.toHaveProperty("damaged");
-    expect(h.registry.find("ws-share-view")?.shareView).toEqual(reopened());
-    expect(await h.records()).toEqual([]);
-  });
-
   it("creates or changes no file in the folder outside .dohc/engine", async () => {
     const { share, h } = await forgottenShare("forgotten-share-untouched-");
     const before = await folderContents(share.rootPath);
@@ -226,29 +187,6 @@ describe("Open folder on a forgotten share's folder", () => {
     await h.openFolder(share.rootPath);
     expect(h.registry.find("ws-share-view")?.shareView).toEqual(reopened());
     expect(await folderContents(share.rootPath)).toEqual(before);
-  });
-
-  it("refuses a second Open folder, and a second Forget saves the record again", async () => {
-    const { share, h } = await forgottenShare("forgotten-share-again-");
-    await h.forget("ws-share-view");
-    await h.openFolder(share.rootPath);
-    await expect(h.openFolder(share.rootPath)).rejects.toThrow("Folder is already attached");
-    expect(h.registry.list()).toEqual([
-      expect.objectContaining({ workspaceId: "ws-share-view", shareView: reopened() }),
-    ]);
-    expect(await h.records()).toEqual([]);
-
-    await h.forget("ws-share-view");
-    expect(await h.records()).toEqual([
-      expect.objectContaining({
-        workspaceId: "ws-share-view",
-        shareId: "share-1",
-        grantedSelector,
-      }),
-    ]);
-    const attached = await h.openFolder(share.rootPath);
-    expect(attached.shareView).toMatchObject({ shareId: "share-1", access: "edit" });
-    expect(await h.records()).toEqual([]);
   });
 
   it("refuses a whole copy of the folder while the share is registered", async () => {

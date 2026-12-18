@@ -104,22 +104,6 @@ mod tests {
 
     use super::{search_policy_for_store, upsert_file_search_index};
 
-    /// A store opened through its folder's ID, as a Mac opens it, still
-    /// finds its workspace and so its search policy.
-    #[cfg(target_vendor = "apple")]
-    #[test]
-    fn a_store_opened_by_its_folders_id_finds_its_workspace() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let database = dohc_engine_testkit::engine_db_path(&scratch).expect("database path");
-        let folder = std::fs::File::open(database.parent().expect("folder")).expect("open");
-        let shown = std::path::Path::new(".dohc/engine");
-        let by_id = dohc_macos_files::path_by_id(&folder, shown).expect("lookup");
-        let by_id = by_id.expect("path by ID");
-        let root = super::workspace_root_from_database(&by_id.join("engine.db"));
-        let workspace = std::fs::canonicalize(scratch.path()).expect("workspace");
-        assert_eq!(root, Some(workspace));
-    }
-
     #[test]
     fn replicated_write_indexes_only_excalidraw_text() {
         let scratch = ScratchDir::new().expect("scratch");

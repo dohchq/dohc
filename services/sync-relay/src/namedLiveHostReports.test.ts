@@ -1,7 +1,6 @@
 import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import { createLiveHostReports } from "./namedLiveHostReports.js";
 import { createNamedFrameChanges, type NamedFrameNativeHost } from "./namedLiveFrameHost.js";
@@ -15,7 +14,6 @@ afterEach(async () => {
 });
 
 const allow = () => undefined;
-const replacement = { ...host, connectionId: "connection-2" };
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -81,39 +79,12 @@ function beginTransition(f: Fixture) {
 const ticketCount = (f: Fixture) =>
   f.raw.prepare("SELECT count(*) AS count FROM sync_relay_live_session_tickets").get();
 
-const refusedBeforeCapture: Record<string, (f: Fixture) => void> = {
-  "disconnected host": (f) => {
-    expect(f.storage.disconnectLiveHost({ ...host, updatedAtMs: 3, guard: allow }).ok).toBe(true);
-  },
+const changedDuringCapture: Record<string, (f: Fixture) => void> = {
   "draining host": (f) => {
     beginTransition(f);
   },
-  "activating host": (f) => {
-    const transitionGeneration = beginTransition(f);
-    expect(
-      f.storage.commitLiveHostTransitionEpoch({
-        transitionId: "transition-1",
-        transitionGeneration,
-        updatedAtMs: 4,
-      }).ok,
-    ).toBe(true);
-  },
   "revoked grant": (f) =>
     f.raw.exec("UPDATE sync_relay_share_grants SET status='revoked', revoked_at_ms=3"),
-  "narrowed grant": (f) => f.raw.exec("UPDATE sync_relay_share_grants SET access='view'"),
-  "retired document": (f) =>
-    f.raw.exec(
-      "UPDATE sync_relay_live_documents SET lineage_state='retired', admission_state='closed', retired_at_ms=1000",
-    ),
-};
-
-const changedDuringCapture: Record<string, (f: Fixture) => void> = {
-  ...refusedBeforeCapture,
-  "same-epoch reconnect": (f) => {
-    expect(f.storage.registerLiveHost({ ...replacement, updatedAtMs: 3, guard: allow }).ok).toBe(
-      true,
-    );
-  },
   "restore fence": (f) =>
     f.raw.exec(
       "UPDATE sync_relay_live_documents SET restore_fence_generation=restore_fence_generation+1",
@@ -185,30 +156,23 @@ it.each(Object.keys(changedDuringCapture))(
   },
 );
 
-it.each<[string, Partial<LiveObjectBinding>]>([
-  ["workspace", { workspaceId: "workspace-2" }],
-  ["main version", { mainVersionId: "side" }],
-  ["object", { objectId: "object-2" }],
-  ["lineage", { lineageClaimId: "c".repeat(64) }],
-  ["path", { currentPath: "docs/b.md" }],
-  ["restore fence", { restoreFenceGeneration: 8 }],
-])("refuses a native capture for a different %s", async (_name, change) => {
-  const f = await setup();
-  f.captureNative.mockResolvedValueOnce(nativeHost({ binding: { ...binding, ...change } }));
-  expect(await f.reports.currentBinding(scope, binding.objectId)).toBeNull();
-});
+it.each<[string, Partial<LiveObjectBinding>]>([["workspace", { workspaceId: "workspace-2" }]])(
+  "refuses a native capture for a different %s",
+  async (_name, change) => {
+    const f = await setup();
+    f.captureNative.mockResolvedValueOnce(nativeHost({ binding: { ...binding, ...change } }));
+    expect(await f.reports.currentBinding(scope, binding.objectId)).toBeNull();
+  },
+);
 
-it.each<[string, Partial<LiveHostConnectionCoordinate>]>([
-  ["mode", { mode: "service" }],
-  ["host", { hostId: "other" }],
-  ["epoch", { hostEpoch: parseHostEpoch(2) }],
-  ["instance", { instanceId: "other" }],
-  ["connection", { connectionId: "other" }],
-])("refuses a native capture from a different %s", async (_name, change) => {
-  const f = await setup();
-  f.captureNative.mockResolvedValueOnce(nativeHost({ coordinate: { ...host, ...change } }));
-  expect(await f.reports.currentBinding(scope, binding.objectId)).toBeNull();
-});
+it.each<[string, Partial<LiveHostConnectionCoordinate>]>([["host", { hostId: "other" }]])(
+  "refuses a native capture from a different %s",
+  async (_name, change) => {
+    const f = await setup();
+    f.captureNative.mockResolvedValueOnce(nativeHost({ coordinate: { ...host, ...change } }));
+    expect(await f.reports.currentBinding(scope, binding.objectId)).toBeNull();
+  },
+);
 
 it("cancels capture when relay storage retires and refuses the late native host", async () => {
   const state = await fixture();

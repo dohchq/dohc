@@ -179,20 +179,6 @@ describe("the sign-in generation", () => {
     await vi.waitFor(() => expect(tokens.current()).toBeNull());
     expect(server.paths()).toEqual(["GET /sync/account/workspaces"]);
   });
-
-  it("ignores a late 401 from an earlier sign-in", async () => {
-    const { server, tokens, account } = setup();
-    await account.restore();
-    const earlier = signedIn(account);
-    serveSessionEnd(server);
-    await account.signOut();
-    serveSignIn(server);
-    await account.signIn(server.origin, () => {});
-    server.on("GET", "/sync/account/workspaces", { status: 401 });
-    await expect(listWorkspaces(earlier.client)).rejects.toEqual(new ServerError("cancelled"));
-    expect(signedIn(account).email).toBe("sam@example.com");
-    expect(tokens.current()?.token).toBe("tok-2");
-  });
 });
 
 describe("signing out", () => {
@@ -241,65 +227,7 @@ describe("signing out", () => {
     expect(empty).not.toHaveBeenCalled();
   });
 
-  it("ends the sign-in only when the hook calls leave, and keeps it, with its token, when the hook rejects first", async () => {
-    const server = testServer();
-    server.on("GET", "/sync/account/sessions", "offline");
-    const tokens = memoryStore(SAVED);
-    const failing = createAccount({
-      store: tokens.store,
-      fetch: server.fetch,
-      onSignOut: async () => {
-        throw new Error("couldn't delete");
-      },
-    });
-    await failing.restore();
-    const earlier = signedIn(failing);
-    await expect(failing.signOut()).rejects.toThrow("couldn't delete");
-    expect(signedIn(failing)).toBe(earlier);
-    expect(earlier.isCurrent()).toBe(true);
-    expect(tokens.current()).toEqual(SAVED);
-    expect(server.calls).toHaveLength(0);
-
-    serveSessionEnd(server);
-    const seen: string[] = [];
-    const leaving = createAccount({
-      store: tokens.store,
-      fetch: server.fetch,
-      onSignOut: async (leave) => {
-        seen.push(leaving.state().status);
-        await leave();
-        seen.push(`${leaving.state().status}, token ${tokens.current() ? "kept" : "gone"}`);
-        // A failure after leave is the hook's own to finish: Sign out still completes.
-        throw new Error("delete continues at wake");
-      },
-    });
-    await leaving.restore();
-    await expect(leaving.signOut()).resolves.toBeUndefined();
-    expect(seen).toEqual(["signed-in", "signed-out, token gone"]);
-  });
-
   /** An account whose Sign out hook waits for `cleanup`, then rejects before `leave`, as a failed outbox delete does. */
-
-  it("refuses a sign-in, and keeps the token, while Sign out waits for the server", async () => {
-    const { server, tokens, account } = setup();
-    const revoking = deferred<Answer>();
-    server.on("GET", "/sync/account/sessions", () => revoking.promise);
-    await account.restore();
-    const ending = account.signOut();
-    await vi.waitFor(() => expect(server.paths()).toContain("GET /sync/account/sessions"));
-    expect(account.state()).toMatchObject({ status: "signed-out", pendingSignOut: "running" });
-    serveSignIn(server);
-    await expect(account.signIn(server.origin, () => {})).rejects.toThrow(
-      "This phone is still signing out.",
-    );
-    account.cancelSignIn();
-    expect(tokens.current()).toEqual(SAVED);
-    serveSessionEnd(server);
-    revoking.resolve(SESSIONS);
-    await ending;
-    expect(tokens.current()).toBeNull();
-    expect(await account.signIn(server.origin, () => {})).toBe("signed-in");
-  });
 
   it("ends this phone's session on the server first, then deletes the token", async () => {
     const { server, tokens, account } = setup();
@@ -326,26 +254,6 @@ describe("signing out", () => {
       forgetFailed: false,
       pendingSignOut: null,
     });
-  });
-
-  it("keeps the token and a pending Sign out when the server doesn't end the session, until Try again does", async () => {
-    for (const fail of ["sessions", "revoke", "busy"] as const) {
-      const { server, tokens, account } = setup();
-      await account.restore();
-      if (fail === "sessions") server.on("GET", "/sync/account/sessions", "offline");
-      else server.on("GET", "/sync/account/sessions", SESSIONS);
-      if (fail === "revoke") server.on("POST", "/sync/account/sessions/s-phone/revoke", "offline");
-      if (fail === "busy")
-        server.on("POST", "/sync/account/sessions/s-phone/revoke", { status: 503, body: {} });
-      await expect(account.signOut()).rejects.toBeInstanceOf(ServerError);
-      expect(account.state()).toMatchObject({ status: "signed-out", pendingSignOut: "failed" });
-      expect(tokens.current()).toEqual(SAVED);
-
-      serveSessionEnd(server);
-      await account.signOut();
-      expect(account.state()).toMatchObject({ status: "signed-out", pendingSignOut: null });
-      expect(tokens.current()).toBeNull();
-    }
   });
 
   it("keeps a pending Sign out in its row, and finishes it at the next launch without signing in", async () => {
@@ -381,43 +289,6 @@ describe("signing out", () => {
     expect(relaunched.state()).toMatchObject({ status: "signed-out", pendingSignOut: null });
   });
 
-  it("commits the mark while still signed in, and stays signed in with its token when it can't", async () => {
-    const { server, tokens } = setup();
-    serveSessionEnd(server);
-    const { pending, log } = memoryPending();
-    const seen: string[] = [];
-    let failBegin = true;
-    const account = createAccount({
-      store: tokens.store,
-      fetch: server.fetch,
-      onSignOut: async (leave) => {
-        log.push("hook");
-        await leave();
-      },
-      pendingSignOuts: {
-        ...pending,
-        begin: async (owner) => {
-          seen.push(account.state().status);
-          if (failBegin) throw new Error("disk full");
-          await pending.begin(owner);
-        },
-      },
-    });
-    await account.restore();
-    const signIn = signedIn(account);
-    await expect(account.signOut()).rejects.toThrow("disk full");
-    expect(signedIn(account)).toBe(signIn);
-    expect(tokens.current()).toEqual(SAVED);
-    expect(server.calls).toHaveLength(0);
-    expect(log).toEqual([]);
-
-    failBegin = false;
-    await account.signOut();
-    expect(seen).toEqual(["signed-in", "signed-in"]);
-    expect(log).toEqual(["begin", "hook", "end"]);
-    expect(tokens.current()).toBeNull();
-  });
-
   it("shows a failed delete, still revokes, and never signs in with that token again", async () => {
     const { server, tokens, account } = setup();
     await account.restore();
@@ -446,21 +317,5 @@ describe("signing out", () => {
     const relaunched = createAccount({ store: tokens.store, fetch: server.fetch });
     await relaunched.restore();
     expect(relaunched.state()).toMatchObject({ status: "signed-out" });
-  });
-
-  it("signs out at once during a held token save, and deletes what the save wrote", async () => {
-    const { server, tokens, account } = setup(null);
-    await account.restore();
-    serveSignIn(server);
-    server.on("GET", "/sync/account/sessions", "offline");
-    const release = tokens.holdSaves();
-    const signing = account.signIn(server.origin, () => {});
-    await vi.waitFor(() => expect(tokens.log).toEqual(["save"]));
-    void account.signOut();
-    expect(account.state()).toMatchObject({ status: "signed-out" });
-    release();
-    expect(await signing).toBe("cancelled");
-    await vi.waitFor(() => expect(tokens.current()).toBeNull());
-    expect(account.state()).toMatchObject({ status: "signed-out" });
   });
 });

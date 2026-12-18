@@ -319,9 +319,8 @@ describe("dataset automation steps", () => {
     ).toMatchObject({ reads: [] });
   });
 
-  it.each(["Acme Inc.", "Aux", "Notes: Q1", "Trailing "])(
-    "allows omitted and exact self destinations in %s",
-    (path) => {
+  it("allows omitted and exact self destinations, including punctuation and trailing spaces", () => {
+    for (const path of ["Acme Inc.", "Aux", "Notes: Q1", "Trailing "]) {
       const rules = {
         ...generated,
         definition: { ...definition, schemaPath: `${path}/schema.sql` },
@@ -337,8 +336,8 @@ describe("dataset automation steps", () => {
         ),
       };
       expect(datasetAutomationProblem(explicit, rules)).toBeNull();
-    },
-  );
+    }
+  });
 
   it.each(["budget", "Budget/"])("rejects a differently spelled self destination %s", (path) => {
     for (const step of [
@@ -387,26 +386,28 @@ describe("dataset automation steps", () => {
     }
   });
 
-  it.each([
-    "record-added: null",
-    "record-changed: null",
-    "record-removed: null",
-    "field-changed: Status",
-    'starts-matching: record.Status == "Done"',
-    "button: Ask",
-    "{schedule: day, timezone: UTC}",
-    "group-message: Team",
-  ])("allows a wake on every supported trigger, including both branches: %s", (when) => {
-    const wake = automation("      - wake-agent: Review this\n        person: user_ana\n").do;
-    const started = automation("      - notify: Done\n        to: [user_ana]\n", when);
-    for (const steps of everywhere(wake, started.do)) {
-      expect(datasetAutomationProblem({ ...started, do: steps }, generated)).toBeNull();
-      if (started.when.kind === "starts-matching") {
-        expect(datasetAutomationProblem({ ...started, do: steps }, authored)).toContain(
-          "cannot read a record to check a condition",
-        );
-      } else {
-        expect(datasetAutomationProblem({ ...started, do: steps }, authored)).toBeNull();
+  it("allows a wake on every supported trigger, including both branches", () => {
+    for (const when of [
+      "record-added: null",
+      "record-changed: null",
+      "record-removed: null",
+      "field-changed: Status",
+      'starts-matching: record.Status == "Done"',
+      "button: Ask",
+      "{schedule: day, timezone: UTC}",
+      "group-message: Team",
+    ]) {
+      const wake = automation("      - wake-agent: Review this\n        person: user_ana\n").do;
+      const started = automation("      - notify: Done\n        to: [user_ana]\n", when);
+      for (const steps of everywhere(wake, started.do)) {
+        expect(datasetAutomationProblem({ ...started, do: steps }, generated)).toBeNull();
+        if (started.when.kind === "starts-matching") {
+          expect(datasetAutomationProblem({ ...started, do: steps }, authored)).toContain(
+            "cannot read a record to check a condition",
+          );
+        } else {
+          expect(datasetAutomationProblem({ ...started, do: steps }, authored)).toBeNull();
+        }
       }
     }
   });

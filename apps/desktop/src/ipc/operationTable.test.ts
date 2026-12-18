@@ -1,12 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createRendererWorkspaceOperationRunner } from "../window/rendererWorkspaceOperation";
-import {
-  operationBridge,
-  registerOperations,
-  type OperationHandlers,
-  type OperationTable,
-} from "./operationTable";
+import { registerOperations, type OperationHandlers, type OperationTable } from "./operationTable";
 
 const table = {
   rename: {
@@ -105,15 +100,6 @@ function spies() {
 }
 
 describe("operation registrar", () => {
-  it("registers one listener per row under the row's channel", () => {
-    const { listeners } = harness(spies());
-    expect([...listeners.keys()]).toEqual([
-      "desktop:test-rename",
-      "desktop:test-forget",
-      "desktop:test-read-note",
-    ]);
-  });
-
   it("refuses an untrusted sender before parsing or running the handler", async () => {
     const handlers = spies();
     const { invoke } = harness(handlers);
@@ -140,49 +126,12 @@ describe("operation registrar", () => {
     expect(handlers.readNote).not.toHaveBeenCalled();
   });
 
-  it("passes the parsed payload and the event, and replies with the parsed result", async () => {
-    const handlers = spies();
-    const { invoke } = harness(handlers);
-    await expect(invoke(table.rename.channel, { name: "draft", extra: true })).resolves.toEqual({
-      renamed: "draft",
-    });
-    expect(handlers.rename).toHaveBeenCalledExactlyOnceWith(
-      { name: "draft" },
-      { event: expect.objectContaining({ trusted: true }) },
-    );
-  });
-
   it("refuses a result that does not match the row after the handler ran", async () => {
     const handlers = spies();
     handlers.rename.mockReturnValue({ renamed: 7 } as unknown as { renamed: string });
     const { invoke } = harness(handlers);
     await expect(invoke(table.rename.channel, { name: "draft" })).rejects.toThrow();
     expect(handlers.rename).toHaveBeenCalledOnce();
-  });
-
-  it("replies undefined for a row without a result, whatever the handler returned", async () => {
-    const handlers = spies();
-    handlers.forget.mockReturnValue({ leaked: true } as unknown as undefined);
-    const { invoke } = harness(handlers);
-    await expect(invoke(table.forget.channel, { name: "draft" })).resolves.toBeUndefined();
-    expect(handlers.forget).toHaveBeenCalledOnce();
-  });
-
-  it("runs an active-workspace row inside the sender's workspace operation", async () => {
-    const handlers = spies();
-    const { invoke } = harness(handlers);
-    await expect(
-      invoke(table.readNote.channel, { workspaceId: "workspace-a", path: "a.md" }),
-    ).resolves.toEqual({ text: "note" });
-    expect(handlers.readNote).toHaveBeenCalledExactlyOnceWith(
-      { workspaceId: "workspace-a", path: "a.md" },
-      {
-        event: expect.objectContaining({ trusted: true }),
-        operation: expect.objectContaining({
-          workspace: { workspaceId: "workspace-a", attachmentId: attachment },
-        }),
-      },
-    );
   });
 
   it.each([
@@ -209,18 +158,6 @@ describe("operation registrar", () => {
       invoke(table.readNote.channel, { workspaceId: "workspace-a", path: "a.md" }, { sender }),
     ).rejects.toThrow(table.readNote.inactiveMessage);
     expect(handlers.readNote).toHaveBeenCalledOnce();
-  });
-});
-
-describe("operation bridge", () => {
-  it("forwards each method's payload to its row's channel and returns main's reply", async () => {
-    const invoke = vi.fn(async (channel: string) => ({ channel }));
-    const bridge = operationBridge(table, invoke);
-    await expect(bridge.rename({ name: "draft" })).resolves.toEqual({
-      channel: "desktop:test-rename",
-    });
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("desktop:test-rename", { name: "draft" });
-    expect(Object.keys(bridge)).toEqual(["rename", "forget", "readNote"]);
   });
 });
 

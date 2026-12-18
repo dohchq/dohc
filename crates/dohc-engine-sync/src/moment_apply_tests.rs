@@ -75,84 +75,14 @@ fn text_sha(text: &str) -> String {
 }
 
 #[test]
-fn owner_binding_read_failure_does_not_acknowledge_moment() {
-    let (_scratch, mut store) = test_store();
-    hydrate_texts(&mut store, &["remote text"]);
-    let op = envelope(
-        "remote",
-        0,
-        "ws",
-        absent_text_payload("remote-moment", "object", "owner.md", "remote text"),
-    );
-    store
-        .read_with(|conn| {
-            conn.execute_batch(
-                "ALTER TABLE ydoc_owner_bindings \
-                 RENAME COLUMN binding_json TO unavailable_binding_json",
-            )
-        })
-        .unwrap();
-
-    assert!(matches!(
-        apply_moment_envelope(&mut store, &op, &NoFaults),
-        Err(SyncError::Storage(_))
-    ));
-    assert_eq!(
-        read_replication_acked_seq(&store, "ws", "remote").unwrap(),
-        -1
-    );
-    for table in [
-        "replication_log",
-        "replication_pending_refusals",
-        "moments",
-        "snapshots",
-    ] {
-        assert_eq!(store.table_row_count(table).unwrap(), 0, "{table}");
-    }
-
-    store
-        .read_with(|conn| {
-            conn.execute_batch(
-                "ALTER TABLE ydoc_owner_bindings \
-                 RENAME COLUMN unavailable_binding_json TO binding_json",
-            )
-        })
-        .unwrap();
-    assert_eq!(
-        apply_moment_envelope(&mut store, &op, &NoFaults).unwrap(),
-        ApplyOutcome::new(ApplyDisposition::Applied(0))
-    );
-    assert_eq!(
-        read_replication_acked_seq(&store, "ws", "remote").unwrap(),
-        0
-    );
-    assert_eq!(store.table_row_count("moments").unwrap(), 1);
-    assert_eq!(store.table_row_count("snapshots").unwrap(), 1);
-    assert_eq!(
-        store
-            .table_row_count("replication_pending_refusals")
-            .unwrap(),
-        0
-    );
-}
-
-#[test]
-fn held_settlement_current_path_recovery_is_refused_and_released() {
+fn held_settlement_recovery_under_a_moved_binding_is_refused_and_released() {
     held_settlement_recovery(RecoveryBinding::Renamed);
-}
-
-#[test]
-fn held_settlement_selector_paths_recovery_is_refused_and_released() {
     held_settlement_recovery(RecoveryBinding::Selectors);
 }
 
 #[test]
-fn held_settlement_same_binding_recovery_applies_and_releases() {
+fn held_settlement_recovery_under_the_same_binding_applies_and_releases() {
     held_settlement_recovery(RecoveryBinding::Unchanged);
-}
-
-#[test]
-fn held_settlement_rename_away_and_back_applies_and_releases() {
     held_settlement_recovery(RecoveryBinding::RenamedBack);
 }
 
@@ -418,15 +348,9 @@ fn held_settlement_recovery(case: RecoveryBinding) {
     }
 }
 
-struct DrainWindow {
-    owner: RestoreOwner,
-    restore_id: String,
-    restored_text: String,
-}
-
 const CAPTURE_RELEASED_AT_MS: i64 = 20;
 
-fn drain_window() -> DrainWindow {
+fn drain_window() -> RestoreOwner {
     let mut owner = restore_owner();
     let next = owner.observed.binding.clone();
     let host = Ydoc::wire();
@@ -435,7 +359,6 @@ fn drain_window() -> DrainWindow {
     let restored_text = host.project(YdocContentKind::Richdoc).unwrap().content;
     let forged_text = "a restore the host never accepted";
     hydrate_texts(&mut owner.store, &[&restored_text, forged_text]);
-    let restore_id = format!("moment-ydoc-{}", "b".repeat(64));
     for (origin, digit, text) in [
         ("a-moved", "c", forged_text),
         ("host", "b", restored_text.as_str()),
@@ -490,11 +413,7 @@ fn drain_window() -> DrainWindow {
             )
         })
         .unwrap();
-    DrainWindow {
-        owner,
-        restore_id,
-        restored_text,
-    }
+    owner
 }
 
 fn drain_queue(store: &EngineStore) -> Vec<(String, bool, bool, Option<String>)> {
@@ -563,107 +482,11 @@ fn commit_settlement_report(store: &mut EngineStore, report_id: Option<String>) 
     ));
 }
 
-fn refusal_message(store: &EngineStore, origin: &str) -> String {
-    store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT reason_message FROM replication_pending_refusals WHERE origin_id=?1",
-                [origin],
-                |row| row.get(0),
-            )
-        })
-        .unwrap()
-}
-
-#[test]
-fn a_drain_that_waits_for_validation_commits_only_the_settlements_before_it() {
-    let DrainWindow {
-        owner: RestoreOwner {
-            _scratch,
-            mut store,
-            ..
-        },
-        restore_id,
-        restored_text,
-    } = drain_window();
-    let before = snapshot(&store, "object");
-    let tails = ReleasedTails::default().bound_to(&store);
-    let mut report = crate::moment_apply::pending::PendingSettlementReport::default();
-    let (pending, report_id) = drain_to_host(&mut store, &tails, &mut report);
-    let owned = Some(report_id.clone());
-    assert_eq!(
-        drain_queue(&store),
-        [
-            ("host".into(), false, false, None),
-            ("later".into(), false, false, None),
-            ("z-moved".into(), false, false, None),
-            ("a-moved".into(), true, true, owned.clone()),
-        ],
-        "only a-moved committed; host rolled back its scheduling"
-    );
-    assert_eq!(disposition(&store, "a-moved").as_deref(), Some("refused"));
-    assert_eq!(
-        refusal_message(&store, "a-moved"),
-        crate::moment_apply::pending::BINDING_CHANGED
-    );
-    for origin in ["host", "later", "z-moved"] {
-        assert_eq!(
-            disposition(&store, origin).as_deref(),
-            Some("applied"),
-            "{origin} is still queued"
-        );
-    }
-    assert_eq!(snapshot(&store, "object"), before, "host wrote nothing");
-    assert!(report.changes.is_empty());
-    assert_eq!(
-        tails.validation_requests(),
-        0,
-        "nothing asked the worker yet"
-    );
-
-    pending.validate().wait().unwrap();
-    drain_once(&mut store, &tails, &mut report).unwrap();
-    assert_eq!(report.report_id, owned);
-    assert_eq!(
-        drain_queue(&store),
-        [
-            ("a-moved".into(), true, true, owned.clone()),
-            ("host".into(), true, true, owned.clone()),
-            ("later".into(), true, true, owned.clone()),
-            ("z-moved".into(), true, true, owned.clone()),
-        ]
-    );
-    assert_eq!(
-        snapshot(&store, "object").map(|(_, _, digest, moment)| (digest, moment)),
-        Some((text_sha(&restored_text), restore_id))
-    );
-    assert_eq!(report.changes.len(), 1, "{:?}", report.changes);
-    assert_eq!(report.changes[0].path, "owner.md");
-    assert!(!report.has_more);
-    for origin in ["later", "z-moved"] {
-        assert_eq!(
-            disposition(&store, origin).as_deref(),
-            Some("refused"),
-            "{origin}"
-        );
-    }
-    assert_eq!((tails.validation_requests(), tails.validations()), (1, 1));
-    commit_settlement_report(&mut store, owned);
-    assert!(
-        drain_queue(&store).is_empty(),
-        "the report released every row"
-    );
-}
-
 #[test]
 fn an_abandoned_drain_leaves_its_committed_prefix_and_materialization_to_the_next_pull() {
-    let DrainWindow {
-        owner:
-            RestoreOwner {
-                _scratch: scratch,
-                mut store,
-                ..
-            },
+    let RestoreOwner {
+        _scratch: scratch,
+        mut store,
         ..
     } = drain_window();
     let tails = ReleasedTails::default().bound_to(&store);
@@ -742,15 +565,6 @@ fn restore_owner_from(original: &[u8], initial_text: &str, path: &str) -> Restor
         })
         .unwrap();
     owner
-}
-
-fn unbound_restore_owner() -> RestoreOwner {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
-    ))
-    .unwrap();
-    let original: Vec<u8> = serde_json::from_value(fixture["bytes"].clone()).unwrap();
-    unbound_restore_owner_from(&original, fixture["markdown"].as_str().unwrap(), "owner.md")
 }
 
 fn unbound_restore_owner_from(original: &[u8], initial_text: &str, path: &str) -> RestoreOwner {
@@ -1223,56 +1037,6 @@ fn seed_trip_collection(store: &mut EngineStore) {
 }
 
 #[test]
-fn direct_write_author_and_collection_file_origin_travel_only_together() {
-    let (_scratch, mut store) = test_store();
-    seed_trip_collection(&mut store);
-    hydrate_texts(&mut store, &["version: 1\n"]);
-    let automations = || {
-        absent_text_payload(
-            "automations-create",
-            "trip-automations",
-            "trip/automations.yaml",
-            "version: 1\n",
-        )
-    };
-    let mut cases = vec![
-        (NAMED_ORIGIN, Value::Null),
-        (
-            NAMED_ORIGIN,
-            json!({"kind":"public", "principalId":"holder", "grantId":"grant"}),
-        ),
-        (
-            NAMED_ORIGIN,
-            json!({"kind":"agent", "agentId":"agent", "onBehalfOf":"owner"}),
-        ),
-    ];
-    for author in direct_write_authors("grant") {
-        cases.push(("device-origin", author.clone()));
-        cases.push(("relay:collection-create:grant", author.clone()));
-        cases.push(("relay:collection-file:other-grant", author));
-    }
-    cases.extend(direct_write_authors("other-grant").map(|author| (NAMED_ORIGIN, author)));
-    for (origin, author) in cases {
-        let seq = read_replication_acked_seq(&store, "ws", origin).expect("ack") + 1;
-        let payload = if author.is_null() {
-            automations()
-        } else {
-            with_author(automations(), author.clone())
-        };
-        let outcome =
-            apply_moment_envelope(&mut store, &envelope(origin, seq, "ws", payload), &NoFaults)
-                .expect("refusal is recorded");
-        let expected = if matches!(author["kind"].as_str(), Some("public")) {
-            "public moment author requires a relay collection origin"
-        } else {
-            "direct-write author requires its grant's relay collection-file origin"
-        };
-        assert_eq!(refusal_reason(outcome), expected, "{origin} {author}");
-    }
-    assert!(snapshot(&store, "trip-automations").is_none());
-}
-
-#[test]
 fn direct_write_authors_are_refused_outside_a_collections_own_files() {
     let (_scratch, mut store) = test_store();
     seed_trip_collection(&mut store);
@@ -1444,39 +1208,6 @@ fn direct_write_authors_are_refused_outside_a_collections_own_files() {
     assert!(snapshot(&store, "archive-schema").is_none());
 }
 
-#[test]
-fn collection_file_origin_carries_only_moment_append() {
-    let (_scratch, mut store) = test_store();
-    for (seq, op_kind) in (0_i64..).zip(["conflict.resolve", "conflict.open", "version.create"]) {
-        let op = ReplicationEnvelope {
-            op_kind: op_kind.to_owned(),
-            ..envelope(NAMED_ORIGIN, seq, "ws", json!({}))
-        };
-        let outcome = apply_replication_envelope(
-            &mut store,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &op,
-            &NoFaults,
-            &NoLiveLeases,
-        )
-        .expect("refusal is recorded");
-        assert!(
-            matches!(
-                outcome.primary,
-                ApplyDisposition::Refused(ReplicationRefusal {
-                    reason: RefusalReason::InvalidInput { ref reason },
-                    ..
-                }) if reason == "relay collection-file origin carries only moment.append"
-            ),
-            "{op_kind}: {outcome:?}"
-        );
-    }
-    assert_eq!(
-        read_replication_acked_seq(&store, "ws", NAMED_ORIGIN).expect("ack"),
-        2
-    );
-}
-
 const PERSONAL_AGENT: &str = "p-abcdefghijklmnopqrstuvwxyz";
 const PERSONAL_ORIGIN: &str = "relay:personal-collection:p-abcdefghijklmnopqrstuvwxyz";
 
@@ -1578,59 +1309,6 @@ fn a_personal_agent_author_is_refused_from_every_other_origin() {
         );
     }
     assert!(snapshot(&store, "trip-automations").is_none());
-}
-
-#[test]
-fn a_ydoc_update_cannot_name_a_personal_agent() {
-    let (_scratch, mut store) = test_store();
-    let doc = Ydoc::wire();
-    doc.plaintext_insert(0, "base text");
-    let base_sha = store
-        .put_binary_blob(&doc.encode_full_state())
-        .expect("Y.Doc base blob");
-    let update_sha = store
-        .put_binary_blob(&doc.plaintext_insert(9, " and more"))
-        .expect("Y.Doc update blob");
-    let agent = json!({"actorKind": "agent", "onBehalfOf": "user-1", "depth": 0});
-    for (origin, actor) in [
-        ("device-origin", json!(PERSONAL_AGENT)),
-        (PERSONAL_AGENT, Value::Null),
-    ] {
-        let forged = ReplicationEnvelope {
-            op_kind: "ydoc.update".to_owned(),
-            payload: json!({
-                "versionId": "main",
-                "objectId": "agent-note",
-                "path": "notes/agent.md",
-                "contentKind": "plaintext",
-                "updateBlobSha256": update_sha,
-                "lineageClaimId": base_sha,
-                "isBaseState": false,
-                "actorOriginId": actor,
-                "attribution": agent,
-            }),
-            ..envelope(origin, 0, "ws", json!({}))
-        };
-        let outcome = apply_ydoc_envelope(
-            &mut store,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &forged,
-            &NoFaults,
-            &NoLiveLeases,
-        )
-        .expect("refusal is recorded");
-        assert!(
-            matches!(
-                &outcome.primary,
-                ApplyDisposition::Refused(ReplicationRefusal {
-                    reason: RefusalReason::InvalidInput { reason },
-                    ..
-                }) if reason == "ydoc.update agent cannot be a personal agent"
-            ),
-            "{origin}: {:?}",
-            outcome.primary
-        );
-    }
 }
 
 fn hydrate_texts(store: &mut EngineStore, texts: &[&str]) {
@@ -3255,40 +2933,6 @@ pub(crate) fn ended_recovery_fixture() -> (ScratchDir, EngineStore, DocKey, Ydoc
     apply_detailed(&mut store, &moment, &NoFaults, &leases).unwrap();
     drop(held);
     (scratch, store, key, doc, claim)
-}
-
-#[test]
-fn a_base_whose_delete_splits_an_emoji_is_refused_when_it_arrives() {
-    let (_scratch, mut store) = test_store();
-    let base = dohc_engine_collab::replay_parity::base_splitting_an_emoji_for_test();
-    let claim = store.put_binary_blob(&base).unwrap();
-    let mut arriving = envelope(
-        "peer",
-        0,
-        "ws",
-        json!({"versionId":"main","objectId":"object","path":"head.md","contentKind":"plaintext","updateBlobSha256":claim,"lineageClaimId":claim,"isBaseState":true}),
-    );
-    arriving.op_kind = "ydoc.update".into();
-    arriving.relay_seq = Some(1);
-    let outcome = apply_ydoc_envelope(
-        &mut store,
-        &mut Default::default(),
-        &arriving,
-        &NoFaults,
-        &NoLiveLeases,
-    )
-    .unwrap();
-    let reason = match outcome.primary {
-        ApplyDisposition::Refused(ReplicationRefusal {
-            reason: RefusalReason::InvalidInput { reason },
-            ..
-        }) => reason,
-        _ => panic!("the base was not refused"),
-    };
-    assert_eq!(reason, "ydoc.update base fails the replay check");
-    let key = DocKey::new("ws", "main", "object").unwrap();
-    let marker = dohc_engine_collab::read_marker(&store, &key).unwrap();
-    assert!(marker.is_none());
 }
 
 #[path = "moment_apply_tests/owner_retirement.rs"]

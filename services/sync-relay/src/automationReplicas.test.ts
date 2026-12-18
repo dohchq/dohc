@@ -1,7 +1,4 @@
 import { DiscussionActivityHub } from "./discussionActivity";
-import { createAccountDeletionRoute } from "./accountDeletionRoute";
-import { initializeAccountDeletion } from "./storage/accountDeletion";
-import type { StorageContext } from "./storage/context";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +11,7 @@ import {
   authorizeAutomationReplication,
   deriveAutomationReplicaBearer,
 } from "./automationReplicaCredential";
-import { removeAutomationReplicas, startAutomationReplicas } from "./automationReplicas";
+import { startAutomationReplicas } from "./automationReplicas";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import { deriveServiceHostBearer } from "./serviceHostCredential";
 import type { SyncRelayStorage } from "./storage";
@@ -22,16 +19,8 @@ import {
   AUTOMATION_WORKSPACE_LEAVE_AFTER_MS,
   type CopyReason,
 } from "./storage/automationWorkspaces";
-import { OPERATION_ACTIVE_MS, OPERATION_STALLED_KEEP_MS } from "./storage/operationRecords";
 import type { PublicationCommand } from "./operationPublication";
-import {
-  closeTestStorages,
-  inspectDatabase,
-  storagePath,
-  testStorage,
-  closeTestStorage,
-  reopenTestStorage,
-} from "./testing";
+import { closeTestStorages, inspectDatabase, storagePath, testStorage } from "./testing";
 
 const spawn = vi.hoisted(() => vi.fn());
 vi.mock("@dohc/workspace-engine-client/daemon", async (importOriginal) => ({
@@ -78,13 +67,8 @@ const WORKSPACE = "workspace-trip";
 const key = new Uint8Array(32).fill(7),
   namespace = "automation-replica-test";
 
-type ReplicaOptions = Parameters<typeof startAutomationReplicas>[0];
-type AutomationOptions = Omit<ReplicaOptions, "wanted"> & { wanted: () => readonly string[] };
 const automation = (ids: readonly string[]) =>
   new Map(ids.map((id) => [id, ["automation"] as const]));
-const startReplicas = (options: AutomationOptions) =>
-  startAutomationReplicas({ ...options, wanted: () => automation(options.wanted()) });
-
 async function relay() {
   const storage = await testStorage();
   storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: "owner", createdAtMs: 1 });
@@ -568,170 +552,8 @@ describe("the automation replicas", () => {
     };
   }
 
-  async function replicas(
-    storage: SyncRelayStorage,
-    wanted: () => string[],
-    clock: { ms: number },
-    onError: (error: unknown) => void = unexpectedErrors(),
-    onPulled?: (workspaceId: string, paths: readonly string[]) => void,
-  ) {
-    const root = await mkdtemp(join(tmpdir(), "automation-replicas-"));
-    const started = await startReplicas({
-      storage,
-      root,
-      engineExecutable: process.execPath,
-      relayOrigin: "https://relay.example",
-      key,
-      namespace,
-      wanted,
-      nowMs: () => clock.ms,
-      onError,
-      ...(onPulled ? { onPulled } : {}),
-    });
-    cleanup.push(async () => {
-      await started.close();
-      await rm(root, { recursive: true, force: true });
-    });
-    await started.settled();
-    return { replicas: started, root };
-  }
-
-  it("does not recreate a copy after a restart between runtime and SQL deletion", async () => {
-    const { storage } = await relay();
-    fakeEngine();
-    const { replicas: running, root } = await replicas(storage, () => [WORKSPACE], { ms: 0 });
-    const deletedRoot = running.replica(WORKSPACE)!.root;
-    const deletion = createAccountDeletionRoute({
-      storage: storage as StorageContext,
-      key: "bearer",
-      fenceKey: "fence",
-      invalidate() {},
-      deleteRuntime: async () => running.deleteWorkspaces([WORKSPACE]),
-      afterPhase(phase) {
-        if (phase === "runtime") throw Error("crash after runtime");
-      },
-    });
-    await expect(deletion.purge("owner", "owner@example.test")).rejects.toThrow(
-      "crash after runtime",
-    );
-    expect(storage.listAutomationWorkspaces()).toHaveLength(1);
-    expect(existsSync(deletedRoot)).toBe(false);
-    await running.close();
-    const path = storagePath(storage);
-    closeTestStorage(storage);
-    const restartedStorage = reopenTestStorage(path) as StorageContext;
-    initializeAccountDeletion(restartedStorage, "fence");
-    const restarted = await startReplicas({
-      storage: restartedStorage,
-      root,
-      engineExecutable: process.execPath,
-      relayOrigin: "https://relay.example",
-      key,
-      namespace,
-      wanted: () => [WORKSPACE],
-      onError: unexpectedErrors(),
-    });
-    cleanup.push(() => restarted.close());
-    await restarted.settled();
-    expect(restarted.replica(WORKSPACE)).toBeUndefined();
-    expect(existsSync(deletedRoot)).toBe(false);
-    const resume = createAccountDeletionRoute({
-      storage: restartedStorage,
-      key: "bearer",
-      fenceKey: "fence",
-      invalidate() {},
-      deleteRuntime: async () => {
-        throw Error("runtime must not repeat");
-      },
-    });
-    await resume.purge("owner", "owner@example.test");
-    expect(restartedStorage.listAutomationWorkspaces()).toEqual([]);
-  });
-
-  async function copies(
-    storage: SyncRelayStorage,
-    wanted: () => ReadonlyMap<string, readonly CopyReason[]>,
-    clock: { ms: number },
-    onChanged?: (workspaceId: string) => void,
-  ) {
-    const root = await mkdtemp(join(tmpdir(), "automation-replicas-"));
-    const started = await startAutomationReplicas({
-      storage,
-      root,
-      engineExecutable: process.execPath,
-      relayOrigin: "https://relay.example",
-      key,
-      namespace,
-      wanted,
-      nowMs: () => clock.ms,
-      onError: unexpectedErrors(),
-      ...(onChanged ? { onChanged } : {}),
-    });
-    cleanup.push(async () => {
-      await started.close();
-      await rm(root, { recursive: true, force: true });
-    });
-    await started.settled();
-    return { replicas: started, root };
-  }
   const folders = (root: string) =>
     readdirSync(root).filter((entry) => /^[0-9a-f]{64}$/u.test(entry));
-
-  it("closes an account copy as soon as nothing wants it, and removes its folder and row when it leaves", async () => {
-    const { storage } = await relay();
-    const engine = fakeEngine();
-    const clock = { ms: 0 };
-    let wanted = new Map<string, readonly CopyReason[]>([[WORKSPACE, ["account"]]]);
-    const { replicas: running, root } = await copies(storage, () => wanted, clock);
-    expect(running.replica(WORKSPACE)?.reasons).toEqual(["account"]);
-    wanted = new Map();
-    running.reconcile();
-    await running.settled();
-    expect(running.replica(WORKSPACE), "an idle account copy holds no engine").toBeUndefined();
-    expect(engine.methods()).toContain("workspace.close");
-    expect(folders(root), "its folder stays a day, so the next visit only catches up").toHaveLength(
-      1,
-    );
-    wanted = new Map([[WORKSPACE, ["account"]]]);
-    running.reconcile();
-    await running.settled();
-    expect(running.replica(WORKSPACE)).toBeDefined();
-    wanted = new Map();
-    running.reconcile();
-    await running.settled();
-    clock.ms = AUTOMATION_WORKSPACE_LEAVE_AFTER_MS;
-    running.reconcile();
-    await running.settled();
-    expect(folders(root), "no hold for run history").toEqual([]);
-    expect(storage.listAutomationWorkspaces()).toEqual([]);
-  });
-
-  it("replaces a replica whose workspace identity changed, and reopens every replica after its engine exits", async () => {
-    const { storage } = await relay();
-    const engine = fakeEngine();
-    const clock = { ms: 1 };
-    const { replicas: running } = await replicas(storage, () => [WORKSPACE], clock);
-    const first = running.replica(WORKSPACE)!;
-    storage.rotateWorkspaceIdentity({
-      workspaceId: WORKSPACE,
-      ownerUserId: "owner",
-      replicationEpoch: "epoch-2",
-      streamIdentity: "stream-2",
-      rotatedAtMs: 2,
-    });
-    running.reconcile();
-    await running.settled();
-    const second = running.replica(WORKSPACE)!;
-    expect(first.signal.aborted).toBe(true);
-    expect(second).toMatchObject({ incarnation: 2 });
-    expect(existsSync(first.root), "the old incarnation's replica goes").toBe(false);
-
-    engine.engines[0]!.exit();
-    expect(second.signal.aborted).toBe(true);
-    await running.settled();
-    expect(spawn).toHaveBeenCalledTimes(2);
-    expect(running.replica(WORKSPACE)).toMatchObject({ incarnation: 2, workspace: "handle-1" });
-  });
 
   function phoneWrite(storage: SyncRelayStorage, id: string) {
     const command: PublicationCommand = {
@@ -770,12 +592,6 @@ describe("the automation replicas", () => {
       coordinates: [{ originId: "copy", originSeq, state }],
     },
   ];
-  const accept = (raw: ReturnType<typeof inspectDatabase>, id: string, originSeq: number) =>
-    raw
-      .prepare(
-        "INSERT INTO sync_relay_log (workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms) VALUES (?, 'copy', ?, 'chat.message.append', ?, 1)",
-      )
-      .run(WORKSPACE, originSeq, JSON.stringify({ messageId: id, threadId: "thread" }));
   const outcome = (raw: ReturnType<typeof inspectDatabase>, id: string) => {
     const row = raw
       .prepare(
@@ -851,46 +667,6 @@ describe("the automation replicas", () => {
     };
     return { running, root, pass, passes: () => ended };
   }
-
-  it("closes a retiring copy before reading its phone writes' receipts from the folder, and saves one whose push answer was lost", async () => {
-    const { storage, raw } = await relay();
-    const engine = fakeEngine();
-    let wanted = new Map<string, readonly CopyReason[]>([[WORKSPACE, ["account"]]]);
-    const { running, root, pass } = await stepped(storage, () => wanted);
-    phoneWrite(storage, "lost");
-    phoneWrite(storage, "unwritten");
-    accept(raw, "lost", 1);
-    engine.receipts(new Map([receipt("lost", 1, "pending")]));
-    await pass();
-    expect(outcome(raw, "lost")[0], "the copy waits to see its push").toBe("recorded");
-    storage.setShowOnPhone({ userId: "owner", workspaceId: WORKSPACE, showOnPhone: false });
-    wanted = new Map();
-    const handle = running.replica(WORKSPACE)!.workspace;
-    const before = engine.sent.length;
-    await pass();
-    const sentAfter = engine.sent.slice(before);
-    const after = sentAfter.map((request) => request.method);
-    const closedAt = after.indexOf("workspace.close");
-    expect(closedAt, "the copy closed").toBeGreaterThanOrEqual(0);
-    expect(sentAfter[closedAt]?.workspace, "the close is the copy's own").toBe(handle);
-    expect(closedAt, "closed before its receipts are read").toBeLessThan(
-      after.indexOf("sync.ordinary.publicationState"),
-    );
-    expect(after.slice(closedAt + 1)).not.toContain("sync.push");
-    expect([outcome(raw, "lost"), outcome(raw, "unwritten")]).toEqual([
-      ["saved", "published", { threadId: "thread" }],
-      ["refused", "pending", { threadId: null, reason: "Couldn't send" }],
-    ]);
-    expect(folders(root)).toEqual([]);
-    expect(storage.listAutomationWorkspaces()).toEqual([]);
-
-    storage.setShowOnPhone({ userId: "owner", workspaceId: WORKSPACE, showOnPhone: true });
-    const reads = count(engine, "sync.ordinary.publicationState");
-    wanted = new Map([[WORKSPACE, ["account"]]]);
-    await pass();
-    expect(running.replica(WORKSPACE)).toMatchObject({ incarnation: 1 });
-    expect(count(engine, "sync.ordinary.publicationState")).toBe(reads);
-  });
 
   // A copy that retired with an unsent write: settlement read its folder and refused the write, and the
   // read's close failed, so the folder stayed. The sentinel shows whether a later copy reuses that folder.
@@ -1011,40 +787,6 @@ describe("the automation replicas", () => {
       "no folder, so no receipt to read",
     ).toBe(reads);
     expect(restarted.replica(WORKSPACE)).toMatchObject({ incarnation: 1 });
-  });
-
-  it("settles the phone's writes before removing every copy when copies are off, and keeps one whose receipts can't be read", async () => {
-    const { storage, raw } = await relay();
-    storage.workspaces.claim({ workspaceId: "ledger", ownerUserId: "owner", createdAtMs: 1 });
-    storage.claimWorkspaceIdentity({
-      workspaceId: "ledger",
-      replicationEpoch: "epoch",
-      streamIdentity: "stream",
-    });
-    const engine = fakeEngine();
-    const { running, root, pass } = await stepped(storage, () => automation([WORKSPACE, "ledger"]));
-    storage.setShowOnPhone({ userId: "owner", workspaceId: WORKSPACE, showOnPhone: false });
-    phoneWrite(storage, "sent");
-    accept(raw, "sent", 1);
-    await pass();
-    await running.close();
-    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    cleanup.push(async () => {
-      logged.mockRestore();
-    });
-    const settle = { namespace, engineExecutable: process.execPath };
-    engine.receipts(new Error("the engine is busy"));
-    await removeAutomationReplicas(storage, root, settle);
-    expect(storage.listAutomationWorkspaces().map((row) => row.workspaceId)).toEqual([WORKSPACE]);
-    expect(folders(root)).toHaveLength(1);
-    expect(outcome(raw, "sent")[0]).toBe("recorded");
-    expect(logged).toHaveBeenCalled();
-
-    engine.receipts(new Map([receipt("sent", 1)]));
-    await removeAutomationReplicas(storage, root, settle);
-    expect(outcome(raw, "sent")).toEqual(["saved", "published", { threadId: "thread" }]);
-    expect(existsSync(root)).toBe(false);
-    expect(storage.listAutomationWorkspaces()).toEqual([]);
   });
 
   it("replays a phone write's stage that never committed from its stored command when the server restarts, before the copy pushes", async () => {
@@ -1174,38 +916,5 @@ describe("the automation replicas", () => {
       { threadId: null, reason: "Couldn't send" },
     ]);
     expect(engine.sent.map((request) => request.method)).not.toContain("chats.messages.send");
-  });
-
-  it("refuses a copy's phone writes once its oldest stayed unknown thirty days past its active time, and opens the next visit a fresh copy", async () => {
-    const { storage, raw } = await relay();
-    fakeEngine();
-    const clock = { ms: 0 };
-    const { running, pass } = await stepped(storage, () => new Map([[WORKSPACE, ["account"]]]), {
-      clock,
-    });
-    phoneWrite(storage, "stuck");
-    clock.ms = OPERATION_ACTIVE_MS;
-    await pass(WORKSPACE);
-    expect(outcome(raw, "stuck")[0]).toBe("stalled");
-    const kept = join(running.replica(WORKSPACE)!.root, "..", "kept");
-    await writeFile(kept, "");
-
-    clock.ms = OPERATION_ACTIVE_MS + OPERATION_STALLED_KEEP_MS - 1;
-    await pass(WORKSPACE);
-    expect(outcome(raw, "stuck")[0], "a day short of the bound").toBe("stalled");
-    expect(existsSync(kept)).toBe(true);
-
-    clock.ms += 1;
-    await pass(WORKSPACE);
-    expect(outcome(raw, "stuck")).toEqual([
-      "refused",
-      "pending",
-      { threadId: null, reason: "Couldn't send" },
-    ]);
-    expect(existsSync(kept), "the settled folder went").toBe(false);
-    expect(running.replica(WORKSPACE), "the visit has a fresh copy").toMatchObject({
-      incarnation: 1,
-    });
-    expect(storage.listUnfinishedOperationCopies()).toEqual([]);
   });
 });

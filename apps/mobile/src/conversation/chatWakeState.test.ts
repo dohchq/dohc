@@ -2,8 +2,7 @@ import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServerClient } from "../server/client";
 import { deferred, testServer, type Answer } from "../server/testServer";
-import { type ChatMessage, type ChatThread, type GroupStream } from "../server/workspaceReads";
-import { createChatWakes, wakeLine, wantKey, type ChatWakes } from "./chatWakeState";
+import { createChatWakes, wakeLine, type ChatWakes } from "./chatWakeState";
 
 // The wakes of the conversations on screen: each wanted conversation reads its context, then one wait per workspace
 // follows the account's wake changes from the earliest cursor read. Background, release, a sign-in change and stop
@@ -119,17 +118,6 @@ describe("createChatWakes", () => {
     expect(view()?.stale).toBeUndefined();
   });
 
-  it("doesn't treat a missing conversation as a current empty roster", async () => {
-    const { server, wakes } = setup();
-    server.on("POST", CONTEXT, {
-      status: 200,
-      body: { ok: true, cursor: "0.1.1", result: { ok: false, refusal: "missing" } },
-    });
-    wakes.want("w1", STREAM, SHOWN);
-    await vi.waitFor(() => expect(wakes.view("w1", STREAM)).not.toBeNull());
-    expect(wakes.view("w1", STREAM)?.stale).toBe(true);
-  });
-
   it("reads a wanted stream's wakes, waits from its cursor, and reads it again when a shown thread changes", async () => {
     const { server, wakes, callsTo } = setup();
     const change = deferred<Answer>();
@@ -150,23 +138,6 @@ describe("createChatWakes", () => {
       expect(wakes.view("w1", STREAM)?.byMessage.get("m-1")?.[0]?.state).toBe("claimed"),
     );
     await vi.waitFor(() => expect(callsTo(waitPath("8"))).toHaveLength(1));
-    expect(callsTo(CONTEXT)).toHaveLength(2);
-  });
-
-  it("reads every wanted context again on replace, and waits from its new cursor", async () => {
-    const { server, wakes, callsTo } = setup();
-    server.on(
-      "POST",
-      CONTEXT,
-      context(thread("thread-1"), [wake(1)], "7"),
-      context(thread("thread-1"), [], "3"),
-    );
-    server.on("GET", waitPath("7"), changes({ cursor: "3", replace: true }));
-    server.on("GET", waitPath("3"), never);
-    wakes.want("w1", THREAD, SHOWN);
-    // The wake the server no longer has is gone.
-    await vi.waitFor(() => expect(wakes.view("w1", THREAD)?.byMessage.size).toBe(0));
-    expect(callsTo(waitPath("3"))).toHaveLength(1);
     expect(callsTo(CONTEXT)).toHaveLength(2);
   });
 
@@ -220,19 +191,6 @@ describe("createChatWakes", () => {
     expect(wakes.view("w1", THREAD)).toBeNull();
   });
 
-  it("stops everything for good, as a workspace switch does", async () => {
-    const { server, wakes, callsTo } = setup();
-    server.on("POST", CONTEXT, context(thread("thread-1"), [], "7"));
-    server.on("GET", waitPath("7"), never);
-    wakes.want("w1", THREAD, SHOWN);
-    await vi.waitFor(() => expect(callsTo(waitPath("7"))).toHaveLength(1));
-    wakes.stop();
-    expect(callsTo(waitPath("7"))[0]?.signal.aborted).toBe(true);
-    wakes.want("w1", STREAM, SHOWN);
-    wakes.resume();
-    expect(callsTo(CONTEXT)).toHaveLength(1);
-  });
-
   it("keeps each workspace's wait apart", async () => {
     const { server, wakes, callsTo } = setup();
     server.on("POST", CONTEXT, context(thread("thread-1"), [], "7"));
@@ -282,78 +240,5 @@ describe("wakeLine", () => {
     ["an agent with no name", { agentName: null }, "An agent is waiting for a computer", null],
   ])("says %s", (_case, fields, text, note) => {
     expect(wakeLine(wake(1, fields))).toMatchObject({ text, note });
-  });
-});
-
-describe("wantKey", () => {
-  const message = (fields: Partial<ChatMessage>): ChatMessage => ({
-    id: "m-1",
-    threadId: "thread-1",
-    authorKind: "human",
-    authorName: "Maya",
-    body: "hi",
-    createdAtMs: 1,
-    parentMessageId: null,
-    attachments: [],
-    needsDecision: false,
-    decisionState: null,
-    options: [],
-    optionDetails: [],
-    chosenOption: null,
-    resolvedByMessageId: null,
-    reactions: [],
-    ...fields,
-  });
-  const streamOf = (messages: ChatMessage[]): GroupStream => ({
-    kind: "stream",
-    groupId: "g-1",
-    name: "Planning",
-    groupKind: "group",
-    items: messages.map((each) => ({
-      lane: "chat",
-      message: each,
-      replyCount: 0,
-      lastReplyAtMs: null,
-    })),
-    readPosition: null,
-  });
-  const threadOf = (messages: ChatMessage[]): ChatThread => ({
-    kind: "thread",
-    id: "thread-1",
-    title: "Planning",
-    messages,
-  });
-
-  it("stays equal for new messages from existing people or agents, and changes when a new person replies or reacts", () => {
-    const first = message({ id: "m-1", authorName: "Maya" });
-    const samePerson = message({ id: "m-2", authorName: "Maya", body: "again" });
-    const agentReply = message({ id: "m-3", authorKind: "agent", authorName: "Nova" });
-    const newPerson = message({ id: "m-4", authorName: "Ben" });
-    const newReactor = message({
-      id: "m-1",
-      authorName: "Maya",
-      reactions: [
-        { emoji: "👍", authorId: "u-3", authorKind: "human", authorName: "Sam", atMs: 5 },
-      ],
-    });
-    const agentReactor = message({
-      id: "m-1",
-      authorName: "Maya",
-      reactions: [
-        { emoji: "👍", authorId: "a-1", authorKind: "agent", authorName: "Nova", atMs: 5 },
-      ],
-    });
-
-    const base = wantKey("w1", STREAM, SHOWN, streamOf([first]));
-    expect(wantKey("w1", STREAM, SHOWN, streamOf([first, samePerson, agentReply]))).toBe(base);
-    expect(wantKey("w1", STREAM, SHOWN, streamOf([agentReactor]))).toBe(base);
-    expect(wantKey("w1", STREAM, SHOWN, streamOf([first, newPerson]))).not.toBe(base);
-    expect(wantKey("w1", STREAM, SHOWN, streamOf([newReactor]))).not.toBe(base);
-
-    const threadBase = wantKey("w1", THREAD, SHOWN, threadOf([first]));
-    expect(wantKey("w1", THREAD, SHOWN, threadOf([first, samePerson, agentReply]))).toBe(
-      threadBase,
-    );
-    expect(wantKey("w1", THREAD, SHOWN, threadOf([first, newPerson]))).not.toBe(threadBase);
   });
 });

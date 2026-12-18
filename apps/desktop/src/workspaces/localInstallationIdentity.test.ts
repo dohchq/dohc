@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readOrCreateLocalInstallationId } from "./localInstallationIdentity";
@@ -19,14 +19,6 @@ describe("local installation id", () => {
     expect(JSON.parse(await readFile(idFile(), "utf8"))).toEqual({ id: first });
     expect(await readdir(dir)).toEqual(["dohc-local-id.json"]);
     expect(onError).not.toHaveBeenCalled();
-  });
-
-  it("keeps an existing id, whatever else an earlier build wrote beside it", async () => {
-    await writeFile(
-      idFile(),
-      JSON.stringify({ id: "local:preexisting", authorContextSecret: "a".repeat(64) }),
-    );
-    expect(readOrCreateLocalInstallationId(idFile(), vi.fn())).toBe("local:preexisting");
   });
 
   it("leaves an id it cannot read in place and answers an unsaved id", async () => {

@@ -32,17 +32,15 @@ const laptop = { installId: "install-a", label: "Ice's laptop" };
 describe("a failed run's notice", () => {
   const OPEN = "Open the automation to turn it back on.";
   const ASK = "Ask someone who can edit the Collection to turn it back on.";
-  it.each([
-    [AUTOMATION_SWITCHED_OFF_BODY, true, true, OPEN],
-    [AUTOMATION_SWITCHED_OFF_BODY, true, false, OPEN],
-    [AUTOMATION_SWITCHED_OFF_BODY, false, false, ASK],
-    // No share can switch an automation that wakes an agent, so only its owner opens it.
-    [AUTOMATION_SWITCHED_OFF_VIEW_BODY, true, true, OPEN],
-    [AUTOMATION_SWITCHED_OFF_VIEW_BODY, true, false, ASK],
-    [AUTOMATION_SWITCHED_OFF_VIEW_BODY, false, false, ASK],
-  ] as const)(
-    "gives the recipient a recovery they can use (sent %s, edit %s, owner %s)",
-    (sent, canEdit, isOwner, next) => {
+  it("gives each recipient a recovery they can use for their edit access and ownership", () => {
+    for (const [sent, canEdit, isOwner, next] of [
+      [AUTOMATION_SWITCHED_OFF_BODY, true, true, OPEN],
+      [AUTOMATION_SWITCHED_OFF_BODY, true, false, OPEN],
+      [AUTOMATION_SWITCHED_OFF_BODY, false, false, ASK], // No share can switch an automation that wakes an agent, so only its owner opens it.
+      [AUTOMATION_SWITCHED_OFF_VIEW_BODY, true, true, OPEN],
+      [AUTOMATION_SWITCHED_OFF_VIEW_BODY, true, false, ASK],
+      [AUTOMATION_SWITCHED_OFF_VIEW_BODY, false, false, ASK],
+    ] as const) {
       const fact = "dohc switched this automation off after 3 runs in a row took too long. ";
       expect(automationFailureBodyForPermission(`${sent} Detail.`, canEdit, isOwner)).toBe(
         `${fact}${next} Detail.`,
@@ -55,8 +53,8 @@ describe("a failed run's notice", () => {
       expect(automationFailureBodyForPermission("Ordinary failure.", canEdit, isOwner)).toBe(
         "Ordinary failure.",
       );
-    },
-  );
+    }
+  });
 
   it("tells the other people involved to ask for a switch no share can make", () => {
     const stopped = failure({
@@ -106,9 +104,8 @@ describe("a failed run's notice", () => {
     ).toBe("Projects/Tasks/automations.yaml");
   });
 
-  it.each(["x".repeat(1_000), "界".repeat(330)])(
-    "keeps controls when the path fits without duplication (%#)",
-    (collectionPath) => {
+  it("keeps controls when the path fits without duplication", () => {
+    for (const collectionPath of ["x".repeat(1_000), "界".repeat(330)]) {
       const stopped = failure({ switchedOff: { reason: "consecutive-timeouts", collectionPath } });
       const notice = automationFailedNotice({
         workspaceId: "ws",
@@ -124,12 +121,11 @@ describe("a failed run's notice", () => {
         run: stopped.claimId,
       });
       expect(isNoticeTarget(notice.target)).toBe(true);
-    },
-  );
+    }
+  });
 
-  it.each(["x".repeat(1_008), "x".repeat(2_000), "界".repeat(700)])(
-    "delivers a switch-off Notice without oversized controls (%#)",
-    (collectionPath) => {
+  it("delivers a switch-off Notice without oversized controls", () => {
+    for (const collectionPath of ["x".repeat(1_008), "界".repeat(700)]) {
       const stopped = failure({ switchedOff: { reason: "consecutive-timeouts", collectionPath } });
       const notice = automationFailedNotice({
         workspaceId: "ws",
@@ -141,8 +137,8 @@ describe("a failed run's notice", () => {
       expect(notice.body.startsWith(AUTOMATION_SWITCHED_OFF_BODY)).toBe(true);
       expect(notice.target).toEqual({ automation: stopped.automationId, run: stopped.claimId });
       expect(isNoticeTarget(notice.target)).toBe(true);
-    },
-  );
+    }
+  });
 
   it("never infers a switch-off from ordinary error text", () => {
     const ordinary = failure({

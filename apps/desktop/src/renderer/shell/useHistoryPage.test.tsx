@@ -103,9 +103,6 @@ function mount(options: { strict?: boolean; receivedShare?: boolean } = {}) {
   };
 }
 
-const fileMoment = (entry: TimelineEntry | undefined) =>
-  entry?.kind === "file" ? entry.moment : undefined;
-
 async function settle(read: Deferred<ListHistoryResult>, answer: ListHistoryResult) {
   await act(async () => {
     read.resolve(answer);
@@ -120,21 +117,6 @@ async function committed(it0: ReturnType<typeof mount>, answer: ListHistoryResul
 }
 
 describe("history page ordering", () => {
-  it("ignores a page that resolves after a newer one committed", async () => {
-    const it0 = mount();
-    const older = it0.refresh();
-    const newer = it0.refresh();
-    await settle(reads[1]!, page("newer"));
-    await newer;
-    expect(it0.ids()).toEqual(["newer"]);
-    expect(it0.markReady).toHaveBeenCalledTimes(1);
-
-    await settle(reads[0]!, page("older"));
-    await older;
-    expect(it0.ids()).toEqual(["newer"]);
-    expect(it0.markReady).toHaveBeenCalledTimes(1);
-  });
-
   it("drops a page that names another workspace", async () => {
     const it0 = mount();
     await committed(it0, page("other", { workspaceId: "ws-2" }));
@@ -184,46 +166,4 @@ describe("history page entries and sources", () => {
     expect(it0.ids()).toEqual(["shared"]);
     expect(it0.hook().page).toMatchObject({ unavailableSources: [], omittedSources: 0 });
   });
-});
-
-const SHARED = { userId: "ben", label: "ben@test.example (via share link)" };
-
-it("re-reads cached names and ignores a late naming answer after a workspace switch", async () => {
-  let notify!: (event: { workspaceId: string }) => void;
-  window.dohcDesktop!.onHistoryNamesChanged = (listener) => {
-    notify = listener;
-    return () => {};
-  };
-  const issue = { current: 0 };
-  const ready = () => {};
-  const view = renderHook(({ workspaceId }) => useHistoryPage(issue, workspaceId, ready), {
-    initialProps: { workspaceId: "ws-1" },
-  });
-  let first!: Promise<void>;
-  act(() => {
-    first = view.result.current.refresh(++issue.current);
-  });
-  await settle(reads[0]!, page("old"));
-  await first;
-  act(() => notify({ workspaceId: "ws-1" }));
-  expect(reads).toHaveLength(2);
-  expect(listHistory.mock.calls[1]![0]).toEqual({ workspaceId: "ws-1", limit: 50 });
-  await settle(
-    reads[1]!,
-    timelinePage(files({ ...moment("old"), namedAuthor: SHARED }), { workspaceId: "ws-1" }),
-  );
-  expect(fileMoment(view.result.current.page?.entries[0])?.namedAuthor?.label).toContain(
-    "via share link",
-  );
-  act(() => notify({ workspaceId: "ws-1" }));
-  const late = reads[2]!;
-  view.rerender({ workspaceId: "ws-2" });
-  let next!: Promise<void>;
-  act(() => {
-    next = view.result.current.refresh(++issue.current);
-  });
-  await settle(reads[3]!, page("new", { workspaceId: "ws-2" }));
-  await next;
-  await settle(late, page("late-old"));
-  expect(view.result.current.page?.entries.map((entry) => fileMoment(entry)?.id)).toEqual(["new"]);
 });

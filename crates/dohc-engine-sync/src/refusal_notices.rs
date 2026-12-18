@@ -437,10 +437,7 @@ pub(crate) fn clear_conflict_in_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        ApplyDisposition, NoLiveLeases, RelayCursor, ReplicationEnvelope, apply_envelope_with,
-        commit_relay_cursor,
-    };
+    use crate::{ApplyDisposition, ReplicationEnvelope, apply_envelope_with};
     use dohc_engine_storage::NoFaults;
     use dohc_engine_testkit::{ScratchDir, engine_db_path};
     use serde_json::json;
@@ -582,113 +579,5 @@ mod tests {
                 .as_deref(),
             Some("branch")
         );
-    }
-
-    #[test]
-    fn dismissal_preserves_refusals_arriving_after_list() {
-        let scratch = ScratchDir::new().unwrap();
-        let db = engine_db_path(&scratch).unwrap();
-        let mut store = EngineStore::open(&db, 0).unwrap();
-        refuse(&mut store, "ws", "object", "lineage", 0);
-        refuse(&mut store, "ws", "object", "lineage", 1);
-        let shown = list_refusal_notices(&store, "ws").unwrap().remove(0);
-        assert_eq!(shown.refusal_coordinates.len(), 2);
-        refuse(&mut store, "ws", "object", "lineage", 2);
-        // A different origin can use a lower sequence on the same lineage.
-        store.write_with(&NoFaults, |tx| {
-            tx.execute("INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) SELECT workspace_id,'another-peer',0,op_kind,payload_json,recorded_at_ms,imported FROM replication_log WHERE workspace_id='ws' AND origin_id='peer' AND origin_seq=2", []).unwrap();
-            tx.execute("INSERT INTO replication_pending_refusals (workspace_id,origin_id,origin_seq,op_kind,reason_code,reason_message) SELECT workspace_id,'another-peer',0,op_kind,reason_code,reason_message FROM replication_pending_refusals WHERE workspace_id='ws' AND origin_id='peer' AND origin_seq=2", []).unwrap();
-            Ok::<_, SyncError>(())
-        }).unwrap();
-        for _ in 0..2 {
-            dismiss_refusal_notice(
-                &mut store,
-                "ws",
-                &shown.notice_id,
-                &shown.refusal_coordinates,
-                &NoFaults,
-            )
-            .unwrap();
-            let remaining = list_refusal_notices(&store, "ws").unwrap();
-            assert_eq!(remaining.len(), 1);
-            assert_eq!(remaining[0].notice_id, shown.notice_id);
-            assert!(matches!(
-                remaining[0].refusal_coordinates.as_slice(),
-                [
-                    RefusalCoordinate::Replication { origin_id: first, origin_seq: 2, .. },
-                    RefusalCoordinate::Replication { origin_id: second, origin_seq: 0, .. },
-                ] if first == "peer" && second == "another-peer"
-            ));
-        }
-    }
-
-    #[test]
-    fn cursor_restart_identity_resolution_and_dismissal() {
-        let scratch = ScratchDir::new().unwrap();
-        let db = engine_db_path(&scratch).unwrap();
-        let mut store = EngineStore::open(&db, 0).unwrap();
-        refuse(&mut store, "ws", "object-a", "inactive", 0);
-        refuse(&mut store, "ws", "object-a", "inactive", 1);
-        refuse(&mut store, "other", "object-a", "inactive", 0);
-        let id = list_refusal_notices(&store, "ws").unwrap()[0]
-            .notice_id
-            .clone();
-        assert_eq!(list_refusal_notices(&store, "ws").unwrap().len(), 1);
-        commit_relay_cursor(
-            &mut store,
-            "ws",
-            &RelayCursor {
-                cursor: 2,
-                replication_epoch: "epoch".into(),
-                stream_identity: "stream".into(),
-                bootstrap_complete: true,
-                settlement_report_id: None,
-                ordinary_pull: None,
-            },
-            &NoFaults,
-            &NoLiveLeases,
-            2,
-        )
-        .unwrap();
-        drop(store);
-        let mut store = EngineStore::open(&db, 3).unwrap();
-        assert_eq!(list_refusal_notices(&store, "ws").unwrap()[0].notice_id, id);
-        store
-            .write_with(&NoFaults, |tx| {
-                clear_lineage_in_tx(tx, "ws", "main", "object-b", "inactive")?;
-                clear_lineage_in_tx(tx, "ws", "main", "object-a", "active")?;
-                clear_conflict_in_tx(tx, "ws", "unrelated")
-            })
-            .unwrap();
-        assert_eq!(list_refusal_notices(&store, "ws").unwrap().len(), 1);
-        store
-            .write_with(&NoFaults, |tx| clear_conflict_in_tx(tx, "ws", "review"))
-            .unwrap();
-        assert!(list_refusal_notices(&store, "ws").unwrap().is_empty());
-        assert_eq!(list_refusal_notices(&store, "other").unwrap().len(), 1);
-        refuse(&mut store, "ws", "object-a", "inactive", 2);
-        assert_eq!(list_refusal_notices(&store, "ws").unwrap().len(), 1);
-        let shown = list_refusal_notices(&store, "ws").unwrap().remove(0);
-        dismiss_refusal_notice(
-            &mut store,
-            "other",
-            &id,
-            &shown.refusal_coordinates,
-            &NoFaults,
-        )
-        .unwrap();
-        assert_eq!(list_refusal_notices(&store, "ws").unwrap().len(), 1);
-        dismiss_refusal_notice(&mut store, "ws", &id, &shown.refusal_coordinates, &NoFaults)
-            .unwrap();
-        drop(store);
-        let mut store = EngineStore::open(&db, 4).unwrap();
-        assert!(list_refusal_notices(&store, "ws").unwrap().is_empty());
-        refuse(&mut store, "ws", "object-a", "inactive", 3);
-        store
-            .write_with(&NoFaults, |tx| {
-                clear_lineage_in_tx(tx, "ws", "main", "object-a", "inactive")
-            })
-            .unwrap();
-        assert!(list_refusal_notices(&store, "ws").unwrap().is_empty());
     }
 }

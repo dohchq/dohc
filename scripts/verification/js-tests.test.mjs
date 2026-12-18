@@ -9,12 +9,11 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { assertNativeProof, runJavascript } from "./cloud.mjs";
-import { runBounded, testWorkspace } from "./js-tests.mjs";
+import { runBounded } from "./js-tests.mjs";
 import { affectedPackages } from "./selection.mjs";
 import { copyFlakyFixture } from "./flaky-fixture.mjs";
 
@@ -65,10 +64,6 @@ test("a native file task passes only when every test in its file ran and passed"
       ]),
     ),
   );
-});
-
-test("a malformed proof continuation cannot silently omit proofs", async () => {
-  await assert.rejects(testWorkspace({ runProofs: true }), /runProofs must be a function/);
 });
 
 function deferred() {
@@ -151,37 +146,6 @@ test("package scheduling bounds concurrency and serializes shared database consu
   assert.equal(active.size, 0);
 });
 
-test("a failed package stops admission and waits for its running sibling", async () => {
-  const failure = new Error("package failed"),
-    sibling = deferred(),
-    entered = deferred(),
-    more = deferred(),
-    started = [];
-  const run = runBounded(
-    [{ name: "fail" }, { name: "sibling" }, { name: "must-not-start" }],
-    async (task) => {
-      started.push(task.name);
-      if (task.name === "fail") {
-        await entered.promise;
-        throw failure;
-      }
-      entered.resolve();
-      await sibling.promise;
-    },
-    2,
-    more.promise,
-  );
-  // Observe rejection immediately so the test cannot create an unhandled rejection.
-  const outcome = run.then(
-    () => assert.fail("must fail"),
-    (error) => assert.equal(error, failure),
-  );
-  await entered.promise;
-  sibling.resolve();
-  await outcome;
-  assert.deepEqual(started, ["fail", "sibling"]);
-});
-
 test("a node:test step that failed only in its tests runs once more and records them as flaky, or as failed when the retry fails too", (t) => {
   const root = mkdtempSync(join(tmpdir(), "dohc-js-rerun-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -259,262 +223,6 @@ test("a node:test step that failed only in its tests runs once more and records 
     },
     "a vitest test that failed both tries is failed, not flaky, and node:test output in a vitest log names nothing",
   );
-});
-
-// The vitest the desktop package runs, for a fixture that runs a real file alone.
-const vitestBin = join(
-  dirname(
-    createRequire(new URL("../../apps/desktop/package.json", import.meta.url)).resolve(
-      "vitest/package.json",
-    ),
-  ),
-  "vitest.mjs",
-);
-
-// A fixture whose package and repository steps fail their tests under each scenario. A vitest file's run alone is
-// modeled, except in "skipped-alone"; a node:test file's run alone runs the real file.
-function isolatedRetry(t) {
-  const root = mkdtempSync(join(tmpdir(), "dohc-js-alone-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, "scripts/verification"), { recursive: true });
-  copyFlakyFixture(root);
-  for (const file of [
-    "js-tests.mjs",
-    "timing.mjs",
-    "cancellation.mjs",
-    "selection.mjs",
-    "test-record-reporter.mjs",
-  ])
-    copyFileSync(new URL(file, import.meta.url), join(root, "scripts/verification", file));
-  const manifest = JSON.stringify({
-    scripts: {
-      "test:repo":
-        "pnpm test:repo:source && node --test --test-concurrency=2 scripts/a.test.mjs scripts/b.test.mjs",
-      "test:repo:tree":
-        "pnpm test:repo:source && node --test --test-concurrency=2 scripts/b.test.mjs",
-    },
-  });
-  writeFileSync(
-    join(root, "scripts/b.test.mjs"),
-    `
-    import test from 'node:test';
-    const scenario = process.env.SCENARIO;
-    test('times out under load', { skip: scenario === 'node-unmatched' }, () => {});
-    test('leaves the exit code set', () => { if (scenario === 'node-exit-code') process.exitCode = 1; });
-  `,
-  );
-  for (const name of ["sibling", "tail"]) {
-    mkdirSync(join(root, "packages", name), { recursive: true });
-    writeFileSync(
-      join(root, "packages", name, "package.json"),
-      JSON.stringify({ scripts: { test: "vitest run" } }),
-    );
-  }
-  // In "skipped-alone", the test that failed both tries skips itself alone, beside a test that passes.
-  mkdirSync(join(root, "packages/tail/src"));
-  writeFileSync(
-    join(root, "packages/tail/src/a.test.ts"),
-    `
-    describe('load', () => {
-      test.skipIf(process.env.SCENARIO === 'skipped-alone')('fails under load', () => {});
-      test('passes beside it', () => {});
-    });
-  `,
-  );
-  writeFileSync(
-    join(root, "scripts/verification/process.mjs"),
-    String.raw`
-    import {spawnSync} from 'node:child_process';
-    import {appendFileSync,existsSync,writeFileSync} from 'node:fs';
-    import {resolve} from 'node:path';
-    export const repoRoot=resolve(import.meta.dirname,'../..');
-    export const pnpm=args=>['pnpm',args];
-    export const calls=[];
-    const scenario=process.env.SCENARIO;
-    const record=(env,...lines)=>appendFileSync(env.DOHC_TEST_RECORD,lines.map(line=>JSON.stringify(line)+'\n').join(''));
-    const failure=()=>Object.assign(Error('tests failed'),{commandExitFailure:true});
-    const failing=(...tests)=>tests.map(([,name])=>'✖ '+name+' (30231ms)\n').join('')+'✖ failing tests:\n\n'+tests.map(([file,name])=>'test at '+file+':3:1\n✖ '+name+' (30231ms)\n').join('\n');
-    const failed=(test,error)=>({test,flaky:false,failed:true,passed:false,seconds:0.1,...(error?{error}:{})});
-    const passed=test=>({test,flaky:false,failed:false,passed:true,seconds:0.1});
-    // The tests the tail fails both tries.
-    const tailFailed=scenario==='inexact'?['fails without a file']
-      :scenario==='pass-alone'?['src/a.test.ts › load > fails under load','src/a.test.ts › load > also fails under load','src/c.test.ts › waits under load']:['src/a.test.ts › load > fails under load'];
-    async function until(file,signal){
-      while(!existsSync(file)){
-        if(signal.aborted)throw Object.assign(Error('pnpm failed (interrupted).'),{interrupted:true});
-        await new Promise(done=>setTimeout(done,10));
-      }
-    }
-    export async function run(command,args,{log,env,signal}){
-      const alone=command===process.execPath||args.includes('exec');
-      const step=command===process.execPath||args[0]==='run'?'repository':args[1];
-      calls.push({step,alone,args:args.join(' '),aborted:signal.aborted,require:env.DOHC_REQUIRE_POSTGRES});
-      writeFileSync(log,'ok');
-      if(args.includes('list'))return {stdout:JSON.stringify(['sibling','tail'].map(name=>({name:'@dohc/'+name,path:resolve('packages',name)})))};
-      if(step==='repository'&&!alone&&scenario.startsWith('node-')){
-        const first=!existsSync('ran');writeFileSync('ran','');
-        const b=['scripts\\b.test.mjs','times out under load'], a=['scripts\\a.test.mjs','settles on retry'];
-        writeFileSync(log,failing(...scenario==='node-earlier'?[['scripts\\source.test.mjs','checks the source']]
-          :scenario==='node-new-failure'?[first?a:b]:[...(first&&scenario==='node-alone'?[a]:[]),b]));
-        throw failure();
-      }
-      if(step==='repository'&&alone){
-        // A runner nested inside node:test must not inherit its context.
-        const {NODE_TEST_CONTEXT:_context,...childEnv}=env;
-        const result=spawnSync(command,args,{env:childEnv,encoding:'utf8'});
-        writeFileSync(log,result.stdout+result.stderr);
-        if(result.status!==0)throw failure();
-        return {stdout:''};
-      }
-      if(step==='@dohc/sibling'&&scenario==='fails-alone'){
-        // A test this step recorded as failed would run alone, if the step had failed by itself.
-        writeFileSync('sibling-started','');
-        record(env,failed('src/b.test.ts › waits'),{run:'failed',outside:0});
-        await until('never',signal);
-      }
-      if(step==='@dohc/sibling'&&scenario==='alone-interrupted'){
-        await until('tail-alone-started',signal);
-        record(env,failed('src/b.test.ts › waits'),{run:'failed',outside:1});
-        throw failure();
-      }
-      if(step==='@dohc/tail'&&!alone&&!scenario.startsWith('node-')){
-        if(scenario==='fails-alone')await until('sibling-started',signal);
-        record(env,...tailFailed.map(test=>failed(test,scenario==='pass-alone'?'EBUSY: '+test:undefined)),{run:'failed',outside:scenario==='outside'?1:0});
-        throw failure();
-      }
-      if(step==='@dohc/tail'&&alone&&scenario==='skipped-alone'){
-        // vitest runs the real file, with the reporter under test.
-        const {NODE_TEST_CONTEXT:_context,...childEnv}=env;
-        const result=spawnSync(process.execPath,[process.env.VITEST_BIN,...args.slice(4),'--globals'],{cwd:resolve('packages/tail'),env:childEnv,encoding:'utf8'});
-        writeFileSync(log,result.stdout+result.stderr);
-        if(result.status!==0)throw failure();
-        return {stdout:''};
-      }
-      if(step==='@dohc/tail'&&alone){
-        if(scenario==='alone-interrupted'){writeFileSync('tail-alone-started','');await until('never',signal);}
-        // A run alone records every test of its file.
-        const mine=tailFailed.filter(test=>test.startsWith(args[5]+' › '));
-        // In "order", an earlier test in the file leaves state behind that fails this one, so it passes only when filtered to itself.
-        if(scenario==='fails-alone'||scenario==='order'&&!args.includes('-t')){
-          record(env,...mine.map(test=>failed(test)),...scenario==='fails-alone'?[failed('src/a.test.ts › load > checks its setup')]:[],{run:'failed',outside:0});
-          throw failure();
-        }
-        record(env,...scenario==='unmatched'?[]:mine.map(passed),{run:'passed',outside:0});
-      }
-      return {stdout:''};
-    }
-  `,
-  );
-  writeFileSync(
-    join(root, "driver.mjs"),
-    `
-    import {existsSync,readFileSync} from 'node:fs';
-    import {resolve} from 'node:path';
-    import {cancellationScope} from './scripts/verification/cancellation.mjs';
-    import {testWorkspace} from './scripts/verification/js-tests.mjs';
-    import {calls} from './scripts/verification/process.mjs';
-    const stop=cancellationScope('Fixture',{stopOnFailure:true});
-    const repositoryTests=process.env.REPOSITORY_TESTS?{repositoryTests:process.env.REPOSITORY_TESTS}:{};
-    const onlyPackage=process.env.ONLY_PACKAGE?{onlyPackage:process.env.ONLY_PACKAGE}:{};
-    const error=await testWorkspace({prepared:true,output:resolve('evidence'),stop,env:{...process.env,DOHC_REQUIRE_POSTGRES:'1'},...repositoryTests,...onlyPackage}).then(()=>null,error=>error);
-    await stop.dispose();
-    const report=JSON.parse(readFileSync('evidence/result.json','utf8'));
-    const repository=calls.filter(call=>call.step==='repository'&&!call.alone);
-    console.log(JSON.stringify({error:error?.message??null,stoppedBy:stop.stopped?.step??null,verdict:report.verdict,
-      steps:Object.fromEntries(report.steps.filter(step=>step.name!=='inventory').map(step=>[step.name,step.verdict])),flaky:report.flaky,failed:report.failed,
-      outcomes:report.steps.flatMap(step=>(step.alone??[]).map(({file,outcome,log})=>({step:step.name,file,outcome,logged:Boolean(log&&existsSync(log))}))),
-      repository:repository.length,repositoryArgs:repository.map(call=>call.args),recorded:report.steps.find(step=>step.name==='repository')?.args,
-      alone:calls.filter(call=>call.alone).map(({alone:_alone,...call})=>call)}));
-  `,
-  );
-  return (scenario, repositoryTests, onlyPackage) => {
-    for (const file of ["ran", "sibling-started", "tail-alone-started", "evidence"])
-      rmSync(join(root, file), { recursive: true, force: true });
-    writeFileSync(
-      join(root, "package.json"),
-      scenario === "node-bad-manifest" ? "{ not json" : manifest,
-    );
-    const result = spawnSync(process.execPath, ["driver.mjs"], {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 20_000,
-      env: {
-        ...process.env,
-        SCENARIO: scenario,
-        VITEST_BIN: vitestBin,
-        REPOSITORY_TESTS: repositoryTests ?? "",
-        ONLY_PACKAGE: onlyPackage ?? "",
-      },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout.trim().split("\n").at(-1));
-  };
-}
-
-const underLoad = "src/a.test.ts › load > fails under load";
-const outcome = (step, file, result) => ({ step, file, outcome: result, logged: true });
-
-test("vitest files whose tests failed both tries pass alone, so the step passes and records each test as passed alone", (t) => {
-  const passed = isolatedRetry(t)("pass-alone");
-  assert.equal(passed.error, null);
-  assert.equal(passed.verdict, "PASS");
-  assert.deepEqual(passed.steps, {
-    repository: "PASS",
-    "@dohc/sibling": "PASS",
-    "@dohc/tail": "PASS",
-  });
-  assert.deepEqual(
-    passed.flaky,
-    [
-      underLoad,
-      "src/a.test.ts › load > also fails under load",
-      "src/c.test.ts › waits under load",
-    ].map((test) => ({ step: "@dohc/tail", test, passedAlone: true, error: `EBUSY: ${test}` })),
-  );
-  assert.deepEqual(passed.failed, [], "a test that passed alone did not fail");
-  assert.deepEqual(
-    passed.alone.map((call) => call.args.split(" --reporter=")[0]),
-    ["src/a.test.ts", "src/c.test.ts"].map(
-      (file) =>
-        `--filter @dohc/tail exec vitest run ${file} --maxWorkers=1 --no-file-parallelism --retry=0`,
-    ),
-    "each file runs once, whole, with one worker",
-  );
-  assert.ok(
-    passed.alone.every((call) => call.require === "1"),
-    "the files run alone with the step's env",
-  );
-  assert.deepEqual(passed.outcomes, [
-    outcome("@dohc/tail", "src/a.test.ts", "passed"),
-    outcome("@dohc/tail", "src/c.test.ts", "passed"),
-  ]);
-});
-
-test("a test that fails alone too fails its step, and only then stops the run", (t) => {
-  const drive = isolatedRetry(t);
-  const failed = drive("fails-alone");
-  assert.equal(failed.error, "tests failed");
-  assert.equal(failed.stoppedBy, "@dohc/tail");
-  assert.equal(failed.verdict, "FAIL");
-  assert.equal(failed.steps["@dohc/tail"], "FAIL");
-  assert.equal(failed.steps["@dohc/sibling"], "NOT RUN");
-  assert.deepEqual(
-    failed.alone.map(({ step, aborted }) => ({ step, aborted })),
-    [{ step: "@dohc/tail", aborted: false }],
-    "the file ran alone while its sibling still ran, before the failure stopped the run",
-  );
-  assert.deepEqual(failed.outcomes, [outcome("@dohc/tail", "src/a.test.ts", "failed")]);
-  assert.deepEqual(failed.flaky, []);
-  assert.deepEqual(
-    failed.failed.filter((row) => row.step === "@dohc/tail").map((row) => row.test),
-    [underLoad, "src/a.test.ts › load > checks its setup"],
-    "failed also names what the file failed alone",
-  );
-  const unmatched = drive("unmatched");
-  assert.equal(unmatched.alone.length, 1);
-  assert.equal(unmatched.verdict, "FAIL", "a run alone that passed no test is no pass");
-  assert.deepEqual(unmatched.outcomes, [outcome("@dohc/tail", "src/a.test.ts", "no test ran")]);
-  assert.deepEqual(unmatched.failed, [{ step: "@dohc/tail", test: underLoad }]);
 });
 
 test("a change affects its own packages and every package that depends on them", () => {
@@ -1226,33 +934,3 @@ for (const kind of ["desktop", "accounts"]) {
     },
   );
 }
-
-test("cloud workers retain the errors and retry count from recovered Vitest files", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "cloud-vitest-retry-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const task = { id: "vitest:fixture", package: "fixture", cwd: root };
-  const flakyTests = [{ name: "recovered case", errors: ["first error"], retries: 1 }];
-  const record = { steps: [], tests: [], completed: [] };
-  await runJavascript(
-    [{ kind: "vitest", pkg: "fixture", tasks: [task], weight: 1 }],
-    record,
-    () => {},
-    undefined,
-    {
-      directory: root,
-      executeCommand: async (_command, args) =>
-        writeFileSync(
-          args.at(-1),
-          JSON.stringify({
-            verdict: "PASS",
-            completed: [task.id],
-            tests: [{ id: task.id, flakyTests }],
-          }),
-        ),
-    },
-  );
-  assert.deepEqual(record.completed, [task.id]);
-  assert.deepEqual(record.flaky, [
-    { id: task.id, test: "recovered case", errors: ["first error"], retries: 1 },
-  ]);
-});

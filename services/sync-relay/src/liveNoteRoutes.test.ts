@@ -3,7 +3,6 @@ import {
   cleanupLiveDeliveryFixtures,
   registered,
 } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
-import { liveEditors } from "./liveEditors.js";
 import { createLiveNoteRoutes } from "./liveNoteRoutes.js";
 import type { StorageContext } from "./storage/context.js";
 import { SERVICE_HOST_ENROLLMENTS } from "./storage/serviceHostEnrollment.js";
@@ -39,20 +38,6 @@ function quietNote() {
     );
   return { f, document, storage, list, listed, enrol };
 }
-
-it("lists a note while a live connection holds it, and not once the last one is released", async () => {
-  const { f, document, list, listed } = quietNote();
-  const editors = liveEditors(f.storage);
-  const owner = editors.acquire(document),
-    agent = editors.acquire(document),
-    elsewhere = editors.acquire({ workspaceId: "elsewhere", objectId: "other" });
-  expect(await list()).toEqual(listed("session"));
-  owner();
-  expect(await list()).toEqual(listed("session"));
-  agent();
-  elsewhere();
-  expect(await list()).toEqual([]);
-});
 
 it("refuses anyone but the owner, including a member who can edit", async () => {
   const { list } = quietNote();

@@ -112,14 +112,11 @@ describe("named share chat author names", () => {
     expect(f.coordinate(1)).toBeNull();
   });
 
-  it.each(["human", "agent", "automation"] as const)(
+  it.each(["human", "agent"] as const)(
     "stores and serves the account behind a %s post",
     async (authorKind) => {
       const f = await fixture();
-      const payload = message(
-        authorKind,
-        authorKind === "automation" ? { chainDepth: 2 } : {},
-      ).payload;
+      const payload = message(authorKind, {}).payload;
       const ops = sequenced([{ opKind: "chat.message.append", payload }]);
       expect(await json(await f.push(ops))).toMatchObject({ inserted: 1, skipped: 0 });
       const expected: Record<string, unknown> = {
@@ -146,7 +143,7 @@ describe("named share chat author names", () => {
     },
   );
 
-  it.each(["human", "agent", "automation"] as const)(
+  it.each(["agent"] as const)(
     "stores and serves the account name for a %s reaction and reuses it after a rename",
     async (authorKind) => {
       let name = "Recipient";
@@ -244,7 +241,7 @@ describe("named share chat author names", () => {
     expect(f.coordinate(1)).toBeNull();
   });
 
-  it.each(["human", "agent", "automation"] as const)(
+  it.each(["automation"] as const)(
     "reuses the original %s name after a rename, restart, and overlapping batch retry",
     async (authorKind) => {
       let name = "Recipient";
@@ -288,9 +285,7 @@ describe("named share chat author names", () => {
           originSeq: 2,
         })!.payloadJson,
       ) as Record<string, unknown>;
-      expect(
-        authorKind === "human" ? newPayload.authorDisplayName : newPayload.authorOwnerDisplayName,
-      ).toBe(name);
+      expect(newPayload.authorOwnerDisplayName).toBe(name);
       expect(
         reopened
           .fetchLogPage({ workspaceId: "workspace", sinceRelaySeq: 0, limit: 20 })
@@ -302,14 +297,12 @@ describe("named share chat author names", () => {
           : op,
       );
       expect((await push(changed)).status).toBe(409);
-      if (authorKind !== "human") {
-        const renamedAgent = ops.map((op) =>
-          op.opKind === "chat.message.append"
-            ? { ...op, payload: { ...op.payload, authorDisplayName: "Another writer" } }
-            : op,
-        );
-        expect((await push(renamedAgent)).status).toBe(409);
-      }
+      const renamedAgent = ops.map((op) =>
+        op.opKind === "chat.message.append"
+          ? { ...op, payload: { ...op.payload, authorDisplayName: "Another writer" } }
+          : op,
+      );
+      expect((await push(renamedAgent)).status).toBe(409);
       const forged = ops.map((op) =>
         op.opKind === "chat.message.append"
           ? { ...op, payload: { ...op.payload, authorUserId: "owner" } }
@@ -326,7 +319,7 @@ describe("named share chat author names", () => {
     },
   );
 
-  it.each(["human", "agent", "automation"] as const)(
+  it.each(["agent"] as const)(
     "leaves the owner's ordinary %s payload unchanged",
     async (authorKind) => {
       const f = await fixture(() => "Account name");

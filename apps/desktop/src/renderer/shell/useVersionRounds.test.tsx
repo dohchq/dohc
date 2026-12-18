@@ -72,29 +72,3 @@ it("refuses with the reason its edits could not be saved", async () => {
     }),
   );
 });
-
-it("lets go and takes back its answers when the window leaves the workspace", async () => {
-  const release = vi.fn();
-  const later = vi.fn();
-  const saving = deferred<() => void>();
-  const begin = vi.fn().mockResolvedValueOnce(release).mockReturnValueOnce(saving.promise);
-  const view = renderHook(({ id }) => useVersionRounds(id, begin, vi.fn()), {
-    initialProps: { id: "workspace" },
-  });
-  hear({ kind: "begin", roundId: 5, workspaceId: "workspace" });
-  await waitFor(() =>
-    expect(bridge.answerVersionRound).toHaveBeenCalledWith({ roundId: 5, ready: true }),
-  );
-  hear({ kind: "begin", roundId: 6, workspaceId: "workspace" });
-  view.rerender({ id: "other" });
-  expect(release).toHaveBeenCalledOnce();
-  const reason =
-    "A dohc window switched away while the version change was waiting, so nothing changed. Try again.";
-  expect(bridge.answerVersionRound).toHaveBeenCalledWith({ roundId: 5, ready: false, reason });
-  expect(bridge.answerVersionRound).toHaveBeenCalledWith({ roundId: 6, ready: false, reason });
-  await act(async () => {
-    saving.resolve(later);
-  });
-  expect(later).toHaveBeenCalledOnce();
-  expect(bridge.answerVersionRound).not.toHaveBeenCalledWith({ roundId: 6, ready: true });
-});

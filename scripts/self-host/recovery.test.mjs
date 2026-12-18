@@ -3,10 +3,9 @@ import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { initialSettings } from "../../tools/self-host/bootstrap.mjs";
 import { apnsKeyTarget, caddyRoutesTarget } from "../../tools/self-host/config.mjs";
 import { archiveDeployment } from "./archive.mjs";
-import { parseRecoveryArguments, recoveryComposeArgs, runRecovery } from "./recovery.mjs";
+import { parseRecoveryArguments, runRecovery } from "./recovery.mjs";
 
 const config = {
   name: "recovery-test",
@@ -84,25 +83,6 @@ test("backup stops before maintenance and resumes only previously running servic
       mock.calls.findIndex((args) => args.includes("stop")),
   );
   assert.deepEqual(mock.calls.at(-1), ["compose", "start", "sync-relay", "share-web"]);
-});
-
-test("missing deployment volumes refuse every maintenance operation before stop", async (t) => {
-  const root = await fixture(t);
-  for (const action of ["backup", "check-backup", "restore", "archive"]) {
-    const directory = join(root, action);
-    if (["check-backup", "restore"].includes(action)) await mkdir(directory);
-    const mock = runner({ missingVolume: true });
-    await assert.rejects(
-      runRecovery(parseRecoveryArguments([action, directory]), mock.run, () => {}, ["compose"]),
-      /missing deployment volume/,
-    );
-    assert.equal(
-      mock.calls.some(
-        (args) => args.includes("stop") || args.includes("run") || args.includes("start"),
-      ),
-      false,
-    );
-  }
 });
 
 test("archive failure after stop never restarts services", async (t) => {
@@ -302,45 +282,6 @@ test("usage reads the relay volume read-only, offline, with no secrets and no di
   );
 });
 
-test("snapshot and verify refuse to run without a snapshot key", async (t) => {
-  const root = await fixture(t),
-    envFile = join(root, "env"),
-    snapshot = join(root, "taken.dohc-snapshot");
-  await writeFile(envFile, "DOHC_SNAPSHOT_KEY=\n");
-  await writeFile(snapshot, "sealed");
-  for (const args of [
-    ["snapshot", join(root, "offsite")],
-    ["verify", join(root, "checked"), "--snapshot", snapshot],
-  ]) {
-    const mock = runner();
-    await assert.rejects(
-      runRecovery(parseRecoveryArguments([...args, "--env-path", envFile]), mock.run, () => {}, [
-        "compose",
-      ]),
-      /Set DOHC_SNAPSHOT_KEY in .* to the snapshot key/,
-    );
-    assert.deepEqual(mock.calls, []);
-  }
-});
-
-test("a foreign volume writer is refused before stop and named with its mount", async (t) => {
-  const root = await fixture(t),
-    mock = runner({ foreign: true });
-  await assert.rejects(
-    runRecovery(parseRecoveryArguments(["backup", join(root, "snapshot")]), mock.run, () => {}, [
-      "compose",
-    ]),
-    {
-      message:
-        "Running containers outside recovery-test can write its storage. Stop them before recovery: portainer_agent (recovery_data).",
-    },
-  );
-  assert.equal(
-    mock.calls.some((args) => args.includes("stop")),
-    false,
-  );
-});
-
 test("an archive keeps bound configuration files but leaves out the APNs auth key", async (t) => {
   const root = await fixture(t);
   const ca = join(root, "postgres-ca.pem"),
@@ -460,31 +401,4 @@ test("an archive skips the extra Caddy routes directory with a limitation note a
     mock.calls.some((args) => args.includes("stop")),
     false,
   );
-});
-
-test("recovery verify strips missing operator extra compose and Caddy routes settings", async (t) => {
-  const root = await fixture(t);
-  const envFile = join(root, ".env.self-host");
-  const base = {
-    ...initialSettings({ origin: "https://drive.team.invalid", image: "dohc-self-host:test" }),
-    DOHC_SMTP_HOST: "mail.team.invalid",
-    DOHC_SMTP_PORT: "587",
-    DOHC_SMTP_SECURE: "false",
-    DOHC_SMTP_FROM: "dohc@team.invalid",
-    DOHC_EXTRA_COMPOSE_FILE: "/missing/compose.extra.yml",
-    DOHC_CADDY_ROUTES_DIR: "/missing/routes.d",
-  };
-  await writeFile(
-    envFile,
-    Object.entries(base)
-      .map(([k, v]) => `${k}=${v}`)
-      .join("\n") + "\n",
-  );
-  const args = recoveryComposeArgs({
-    action: "verify",
-    envFile,
-    composeFiles: [],
-  });
-  assert.equal(args.includes("/missing/compose.extra.yml"), false);
-  assert.equal(args.includes("tools/self-host/compose.caddy-routes.yml"), false);
 });

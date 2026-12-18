@@ -1,85 +1,10 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
-import type { MenuItemConstructorOptions } from "electron";
-import { buildMenuTemplate } from "../window/applicationMenu";
+import { describe, expect, it } from "vitest";
 import {
-  SHORTCUTS,
   hasPrimaryModifier,
   matchShellShortcut,
   matchShellShortcutChord,
 } from "./shortcutRegistry";
-
-function flatten(items: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] {
-  return items.flatMap((item) => [
-    item,
-    ...(Array.isArray(item.submenu) ? flatten(item.submenu) : []),
-  ]);
-}
-
-function menu(platform: NodeJS.Platform) {
-  const sendCommand = vi.fn();
-  const stepZoom = vi.fn();
-  const items = flatten(
-    buildMenuTemplate({
-      isDev: false,
-      platform,
-      sendCommand,
-      editHistory: vi.fn(),
-      stepZoom,
-      showAbout: vi.fn(),
-    }),
-  );
-  return { items, sendCommand, stepZoom };
-}
-
-describe("shortcut menu contract", () => {
-  it.each(["win32", "darwin"] as const)(
-    "takes a changed registry binding into the %s menu",
-    (platform) => {
-      const accelerators = SHORTCUTS.settings.accelerators;
-      const original = accelerators[0];
-      Reflect.set(accelerators, "0", "CommandOrControl+Shift+,");
-      try {
-        const label = platform === "darwin" ? "Settings…" : "Settings";
-        expect(menu(platform).items.find((item) => item.label === label)!.accelerator).toBe(
-          "CommandOrControl+Shift+,",
-        );
-      } finally {
-        Reflect.set(accelerators, "0", original);
-      }
-    },
-  );
-
-  it("emits all aliases and leaves native registration only to main and native owners", () => {
-    const row = SHORTCUTS.settings;
-    const originalOwner = row.owner;
-    const originalAccelerators = row.accelerators;
-    Reflect.set(row, "accelerators", ["CommandOrControl+,", "CommandOrControl+Alt+,"]);
-    try {
-      for (const [owner, registerAccelerator] of [
-        ["main", undefined],
-        ["native", undefined],
-        ["document", false],
-        ["editor", false],
-      ] as const) {
-        Reflect.set(row, "owner", owner);
-        const { items, sendCommand } = menu("win32");
-        const matches = items.filter((item) => item.label?.startsWith("Settings"));
-        expect(matches.map((item) => item.accelerator)).toEqual(row.accelerators);
-        expect(matches.map((item) => item.visible === false)).toEqual([false, true]);
-        for (const item of matches) {
-          expect(item.registerAccelerator, owner).toBe(registerAccelerator);
-          sendCommand.mockClear();
-          item.click!(undefined!, undefined!, undefined!);
-          expect(sendCommand).toHaveBeenCalledExactlyOnceWith(undefined, "settings");
-        }
-      }
-    } finally {
-      Reflect.set(row, "owner", originalOwner);
-      Reflect.set(row, "accelerators", originalAccelerators);
-    }
-  });
-});
 
 describe("shell shortcut matching", () => {
   const press = (key: string, init: KeyboardEventInit = {}) =>

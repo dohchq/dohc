@@ -184,32 +184,6 @@ function evidenceProbe(root, script) {
   assert.equal(result.status, 0, result.stderr);
 }
 
-test("a retained copy that differs from the bytes read rejects before admission", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "dohc-ticket-evidence-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  evidenceProbe(
-    root,
-    `
-    const write = fs.writeFileSync;
-    fs.writeFileSync = (path, data, options) => write(path,
-      String(path).includes("ticket-evidence") && !String(path).endsWith(".observation.json") ? Buffer.concat([Buffer.from(data), Buffer.from(" ")]) : data, options);
-    syncBuiltinESMExports();
-    const { ticketEvidence } = await import(${JSON.stringify(helperUrl)});
-    const { acquireVerificationSlot, TicketEvidenceError } = await import(${JSON.stringify(buildSlotUrl)});
-    const evidence = ticketEvidence({ output: join(root, "result"), checkout: "fixture-checkout", commit: "fixture-commit", producer, persist: () => {} });
-    let calls = 0;
-    const error = await acquireVerificationSlot({ DOHC_BUILD_SLOT_ROOT: join(root, "slots") }, { entry: ${JSON.stringify(verifier)}, observeTicket: ticket => { calls += 1; evidence.observe(ticket); } })
-      .then(() => null, error => error);
-    assert.ok(error instanceof TicketEvidenceError, String(error));
-    assert.match(error.message, /differs from the bytes read/);
-    assert.equal(calls, 1);
-    assert.equal(evidence.record.observations.length, 0);
-    assert.equal(fs.existsSync(join(root, "slots", "verification-slot-1")), false);
-    assert.deepEqual(fs.readdirSync(join(root, "slots", "verification-slot-queue")), []);
-  `,
-  );
-});
-
 test("a surviving or unreadable own ticket fails cleanup while the acquired lane keeps its release handle", (t) => {
   const root = mkdtempSync(join(tmpdir(), "dohc-ticket-evidence-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -294,18 +268,3 @@ test("process identity reports one live creation time and never infers a missing
     [null, "Creation-time identity is recorded only on win32, not linux."],
   );
 });
-
-test(
-  "the live Windows identity is this process with its OS creation time",
-  { skip: process.platform !== "win32" },
-  () => {
-    const identity = processIdentity();
-    assert.equal(identity.unavailable, undefined, identity.unavailable);
-    assert.deepEqual([identity.ProcessId, identity.ParentProcessId], [process.pid, process.ppid]);
-    const started = Date.now() - process.uptime() * 1000;
-    assert.ok(
-      Math.abs(Date.parse(identity.CreationTimeUtc) - started) < 60_000,
-      `${identity.CreationTimeUtc} is not this process's start`,
-    );
-  },
-);

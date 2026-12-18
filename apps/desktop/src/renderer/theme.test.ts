@@ -5,10 +5,9 @@ import {
   type DesktopUserSettings,
   type DesktopUserSettingsResult,
 } from "../settings/userSettings";
-import { testAgent } from "../testing/agentSettings";
 import { deferred } from "../testing/deferred";
 import { readableAccent } from "./accentColor";
-import { applyLookSettings, differsOnlyInLook, initTheme } from "./theme";
+import { applyLookSettings, initTheme } from "./theme";
 import { chosenHue } from "./workbench/chosenColors";
 
 function settings(change: {
@@ -27,39 +26,6 @@ function settings(change: {
 const property = (name: string) => document.documentElement.style.getPropertyValue(name);
 
 afterEach(() => applyLookSettings(DEFAULT_USER_SETTINGS));
-
-describe("applying the settings file's look", () => {
-  it("tells a look-only change from one the shell must render", () => {
-    const read = (value: DesktopUserSettings) => ({ settings: value, source: "stored" as const });
-    const base = read(DEFAULT_USER_SETTINGS);
-    expect(
-      differsOnlyInLook(base, read(settings({ appearance: { accentColor: "#224488" } }))),
-    ).toBe(true);
-    expect(
-      differsOnlyInLook(base, read(settings({ editor: { fontSize: 20, fontFamily: "mono" } }))),
-    ).toBe(true);
-    expect(differsOnlyInLook(base, read(settings({ editor: { lineWrap: false } })))).toBe(false);
-    expect(differsOnlyInLook(base, read(settings({ editor: { spellcheck: false } })))).toBe(false);
-    expect(differsOnlyInLook(base, read(settings({ profile: { preferredName: "Ada" } })))).toBe(
-      false,
-    );
-    expect(
-      differsOnlyInLook(base, {
-        ...read(DEFAULT_USER_SETTINGS),
-        ignored: [{ key: "editor.fontSize", reason: "invalid" }],
-      }),
-    ).toBe(false);
-    // dohc uses the agents in the order the file lists them.
-    const claude = testAgent({ name: "Claude Code" }),
-      codex = testAgent({ name: "Codex" });
-    expect(
-      differsOnlyInLook(
-        read({ ...DEFAULT_USER_SETTINGS, agents: { default: claude, codex } }),
-        read({ ...DEFAULT_USER_SETTINGS, agents: { codex, default: claude } }),
-      ),
-    ).toBe(false);
-  });
-});
 
 describe("the startup read of the settings file", () => {
   const read = (value: DesktopUserSettings): DesktopUserSettingsResult => ({

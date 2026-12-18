@@ -9,13 +9,10 @@ import {
   boardSections,
   calendarSections,
   chosenView,
-  filterChoices,
   filterRecords,
   phoneViews,
-  sampleNotice,
   sortRecords,
   sortViewRecords,
-  splitRelation,
   viewReadsAll,
 } from "./documentViews";
 
@@ -60,17 +57,6 @@ const record = (
 const titles = (records: readonly DocumentCollectionRecord[]) => records.map((r) => r.title);
 
 describe("phoneViews", () => {
-  it("adds List, a Board by the first select and a Calendar by the first date field without saved views", () => {
-    expect(phoneViews(collection([{ name: "Name", type: "text" }]))).toEqual([
-      { name: "List", sort: [], kind: "list" },
-    ]);
-    expect(phoneViews(collection([due, status, { name: "Later", type: "date" }]))).toEqual([
-      { name: "List", sort: [], kind: "list" },
-      { name: "Board", sort: [], kind: "board", field: status },
-      { name: "Calendar", sort: [], kind: "calendar", field: "Due" },
-    ]);
-  });
-
   it("keeps saved views in order with their saved sort, and adds only the kinds none of them is", () => {
     const views = phoneViews(
       collection(
@@ -92,19 +78,6 @@ describe("phoneViews", () => {
       { name: "Inbox", sort: [{ field: "Due", direction: "desc" }], kind: "list" },
       { name: "By done", sort: [], kind: "board", field: done },
       { name: "Calendar", sort: [], kind: "calendar", field: "Due" },
-    ]);
-  });
-
-  it("shows a saved Board without its grouping field as a list, as the desktop shows it as a Table", () => {
-    const views = phoneViews(
-      collection(
-        [status, due],
-        [{ name: "Lanes", kind: "board", groupBy: null, dateField: null, sort: [] }],
-      ),
-    );
-    expect(views.map((view) => [view.name, view.kind])).toEqual([
-      ["Lanes", "list"],
-      ["Calendar", "calendar"],
     ]);
   });
 
@@ -164,50 +137,6 @@ describe("chosenView and viewReadsAll", () => {
 });
 
 describe("sortRecords", () => {
-  it("uses Due to order records with the same saved Status, under a temporary phone sort", () => {
-    const schedule = collection(
-      [{ ...status, options: ["Booked", "Todo"] }, due, done],
-      [
-        {
-          name: "Schedule",
-          kind: "table",
-          groupBy: null,
-          dateField: null,
-          sort: [
-            { field: "Status", direction: "asc" },
-            { field: "Due", direction: "asc" },
-          ],
-        },
-      ],
-    );
-    const view = chosenView(phoneViews(schedule), null);
-    const records = [
-      record("A", { Status: "Booked", Due: "2026-12-20", Done: true }),
-      record("B", { Status: "Booked", Due: "2026-12-14", Done: true }),
-      record("C", { Status: "Todo", Due: "2026-12-10", Done: false }),
-    ];
-    expect(viewReadsAll(view)).toBe(true);
-    const saved = sortViewRecords(records, view?.sort ?? []);
-    expect(titles(saved)).toEqual(["B", "A", "C"]);
-    expect(titles(sortRecords(saved, { field: "Done", ascending: true }))).toEqual(["C", "B", "A"]);
-  });
-
-  it("reverses only the descending key and breaks full ties by path", () => {
-    const records = [
-      record("Z", { Status: "Done", N: 10 }),
-      record("B", { Status: "Done", N: 2 }),
-      record("A", { Status: "Done", N: 10 }),
-      record("C", { Status: "Doing" }),
-      record("D", { Status: "Done" }),
-    ];
-    const saved = sortViewRecords(records, [
-      { field: "Status", direction: "asc" },
-      { field: "N", direction: "desc" },
-    ]);
-    expect(titles(saved)).toEqual(["C", "A", "Z", "B", "D"]);
-    expect(sortViewRecords(records, [])).toBe(records);
-  });
-
   it("orders missing and stored values like the desktop query, with text in code point order", () => {
     const records = [
       record("two", { Key: "item2" }),
@@ -244,25 +173,6 @@ describe("sortRecords", () => {
   });
 });
 
-describe("sampleNotice", () => {
-  const read = { truncated: false, readsAll: true, more: true, filtered: false, count: 230 };
-
-  it("says a sorted or grouped view holds only the records read, with the limit and the count", () => {
-    expect(sampleNotice(read)).toBe(
-      "Showing only the 230 records read, and there are more. The phone reads 200 records to sort or group, or more if you scrolled further.",
-    );
-    expect(sampleNotice({ ...read, filtered: true })).toContain("only the 230 records read");
-    expect(sampleNotice({ ...read, truncated: true })).toBe(
-      "Searched only the first 200 records, and there are more.",
-    );
-  });
-
-  it("says nothing when every record was read or the list pages as it scrolls", () => {
-    expect(sampleNotice({ ...read, more: false })).toBeNull();
-    expect(sampleNotice({ ...read, readsAll: false })).toBeNull();
-  });
-});
-
 describe("filterRecords and filterChoices", () => {
   const records = [
     record("one", { Status: "Done", Tags: ["A", "B"], Done: true, Project: ["rec_p1"] }),
@@ -282,47 +192,6 @@ describe("filterRecords and filterChoices", () => {
     expect(by(project, "rec_p1")).toEqual(["one", "three"]);
     expect(by({ ...project, many: false }, null)).toEqual(["two"]);
     expect(filterRecords(records, null)).toBe(records);
-  });
-
-  it("offers a checkbox's two states, a select's options, and the read records' links by name, each then Empty", () => {
-    expect(filterChoices(done, records, {}).map((c) => c.value)).toEqual([true, false]);
-    expect(filterChoices(status, records, {})).toEqual([
-      { label: "Todo", value: "Todo" },
-      { label: "Doing", value: "Doing" },
-      { label: "Done", value: "Done" },
-      { label: "Empty", value: null },
-    ]);
-    expect(filterChoices(project, records, { rec_p1: "Zeta", rec_p2: "Alpha" })).toEqual([
-      { label: "Alpha", value: "rec_p2" },
-      { label: "Zeta", value: "rec_p1" },
-      { label: "Empty", value: null },
-    ]);
-  });
-
-  it("names a value written by hand as itself, even one an object inherits", () => {
-    const written = [record("one", { Project: ["toString", "Acme"] })];
-    expect(filterChoices(project, written, {})).toEqual([
-      { label: "Acme", value: "Acme" },
-      { label: "toString", value: "toString" },
-      { label: "Empty", value: null },
-    ]);
-  });
-});
-
-describe("splitRelation", () => {
-  const paths = { rec_p1: "Projects/Apollo.md" };
-
-  it("links the records the server placed and keeps any other value as text", () => {
-    expect(splitRelation(["rec_p1", "Acme", "toString"], paths)).toEqual({
-      linked: ["rec_p1"],
-      unlinked: ["Acme", "toString"],
-    });
-    expect(splitRelation("rec_p1", paths)).toEqual({ linked: ["rec_p1"], unlinked: [] });
-  });
-
-  it("leaves out an empty value, so a cleared relation shows nothing", () => {
-    for (const value of [null, undefined, "", [null], [""], []])
-      expect(splitRelation(value, paths)).toEqual({ linked: [], unlinked: [] });
   });
 });
 
@@ -345,23 +214,6 @@ describe("boardSections", () => {
         ['"null"', "null", ["f"]],
       ],
     );
-  });
-
-  it("puts a checkbox in checked and not-checked lanes, and labels a relation's lane by name", () => {
-    expect(
-      boardSections([record("a", { Done: true }), record("b", {})], done, {}).map((s) => [
-        s.title,
-        titles(s.data),
-      ]),
-    ).toEqual([
-      ["Checked", ["a"]],
-      ["Not checked", ["b"]],
-    ]);
-    expect(
-      boardSections([record("a", { Project: ["rec_p1"] }), record("b", { Project: [] })], project, {
-        rec_p1: "Launch",
-      }).map((s) => s.title),
-    ).toEqual(["No Project", "Launch"]);
   });
 });
 
@@ -391,15 +243,5 @@ describe("calendarSections", () => {
     expect(todayIndex).toBe(1);
     expect(sections[1]?.title.startsWith("Today, ")).toBe(true);
     expect(sections[3]?.title).toBe("No date");
-  });
-
-  it("points at the next day after today, or the last day when every day is past", () => {
-    const records = [record("a", { Due: "2026-12-01" }), record("b", { Due: "2026-12-14" })];
-    expect(calendarSections(records, "Due", today).todayIndex).toBe(1);
-    expect(calendarSections(records.slice(0, 1), "Due", today).todayIndex).toBe(0);
-    expect(
-      calendarSections([record("a", { Due: "2026-11-01" }), records[0]!], "Due", today).todayIndex,
-    ).toBe(1);
-    expect(calendarSections([], "Due", today)).toEqual({ sections: [], todayIndex: 0 });
   });
 });

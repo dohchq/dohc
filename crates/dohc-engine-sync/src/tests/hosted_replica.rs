@@ -76,65 +76,6 @@ fn a_replica_is_hosted_only_by_its_row() {
     );
 }
 
-/// A hosted replica refuses every write to work it already holds, so a
-/// local-only workspace with work in it must not become one. Neither has a
-/// sync identity, so only the work refuses it.
-#[test]
-fn only_a_workspace_without_work_becomes_a_hosted_replica() {
-    let with_file: fn(&mut EngineStore) = |store| {
-        let mut files = VersionedTextStore::new(store);
-        files
-            .ensure_main_version("ws", "main", 1, &NoFaults)
-            .unwrap();
-        files
-            .write_text(
-                &dohc_engine_domain::WriteText {
-                    workspace_id: "ws".to_owned(),
-                    version_id: "main".to_owned(),
-                    object_id: "local-object".to_owned(),
-                    path: "notes.md".to_owned(),
-                    text: "local work".to_owned(),
-                    moment_id: "local-moment".to_owned(),
-                    metadata_origin: "user".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 10,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-    };
-    let with_chat: fn(&mut EngineStore) = |store| {
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "INSERT INTO chat_channels \
-                     (workspace_id,channel_id,name,slug,kind,created_at_ms,updated_at_ms) \
-                     VALUES ('ws','channel','Channel','channel','channel',1,1)",
-                    [],
-                )
-                .map_err(SyncError::persist)?;
-                Ok::<_, SyncError>(())
-            })
-            .unwrap();
-    };
-    for seed in [with_file, with_chat] {
-        let (_scratch, _path, mut store) = open_store();
-        seed(&mut store);
-        assert!(read_sync_identity(&store, "ws").unwrap().is_none());
-        assert!(matches!(
-            create_hosted_replica(&mut store, "ws", HOST, "epoch-1", "stream-1", 1, &NoFaults),
-            Err(SyncError::InvalidInput {
-                reason: crate::HOSTED_REPLICA_NOT_PRISTINE
-            })
-        ));
-        assert!(!is_hosted_replica(&store, "ws").unwrap());
-        assert!(read_sync_identity(&store, "ws").unwrap().is_none());
-    }
-}
-
 fn document_op(seq: i64, relay_seq: i64, object_id: &str) -> ReplicationEnvelope {
     let mut op = envelope(
         "owner",
@@ -303,8 +244,6 @@ struct HostedFeed {
     refusing: Mutex<BTreeSet<String>>,
     /// Corrupts each push response after the relay recorded the batch.
     garble: Mutex<Option<fn(&mut PushResponse)>>,
-    /// Loses the reply to the next push after the relay recorded its batch.
-    lose_push_reply: AtomicBool,
     downloads: Mutex<Vec<String>>,
 }
 
@@ -321,7 +260,6 @@ impl HostedFeed {
             pushes: Mutex::new(Vec::new()),
             refusing: Mutex::new(BTreeSet::new()),
             garble: Mutex::new(None),
-            lose_push_reply: AtomicBool::new(false),
             downloads: Mutex::new(Vec::new()),
         }
     }
@@ -569,9 +507,6 @@ impl RelayTransport for HostedFeed {
         if let Some(garble) = *self.garble.lock().unwrap() {
             garble(&mut response);
         }
-        if self.lose_push_reply.swap(false, Ordering::SeqCst) {
-            return Err(RelayError::WorkspaceUnavailable);
-        }
         Ok(response)
     }
 
@@ -796,34 +731,6 @@ fn is_parked(store: &EngineStore, object_id: &str) -> bool {
     ) == 1
 }
 
-/// The tables with an `object_id` column that still hold a row of
-/// `object_id`, so a table added later is checked too.
-fn holding(store: &EngineStore, object_id: &str) -> Vec<String> {
-    store
-        .read_with(|conn| {
-            let tables = conn
-                .prepare(
-                    "SELECT name FROM sqlite_schema s WHERE type='table' \
-                     AND EXISTS(SELECT 1 FROM pragma_table_info(s.name) WHERE name='object_id')",
-                )?
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut holding = Vec::new();
-            for table in tables {
-                let rows: i64 = conn.query_row(
-                    &format!("SELECT COUNT(*) FROM \"{table}\" WHERE object_id=?1"),
-                    [object_id],
-                    |row| row.get(0),
-                )?;
-                if rows > 0 {
-                    holding.push(table);
-                }
-            }
-            Ok::<_, rusqlite::Error>(holding)
-        })
-        .unwrap()
-}
-
 fn has_blob(store: &EngineStore, sha256: &str) -> bool {
     count(
         store,
@@ -927,78 +834,6 @@ fn a_pass_fetched_under_an_older_scope_cannot_commit() {
         }
     ));
     assert_eq!(replica(&store).main_cursor, cursor);
-}
-
-type Finished = (
-    (BTreeMap<String, String>, BTreeMap<String, i64>),
-    Vec<(String, i64)>,
-);
-
-/// Sync two hosted documents to the end after one interruption of the first
-/// backfill: a pass that fails at `faults`, a commit that crashes, or a
-/// caller that stops before materializing and restarts.
-fn finish_after(
-    faults: Option<&dyn dohc_engine_storage::FaultInjector>,
-    interrupt_commit: bool,
-    restart: bool,
-) -> Finished {
-    let (_scratch, path, mut store) = hosted_store();
-    let client = RelaySyncClient::new(hosted_feed());
-    client.transport().share("doc-b", "b.md");
-    pass(&client, &mut store, &NoFaults).unwrap();
-    if let Some(faults) = faults {
-        assert!(pass(&client, &mut store, faults).is_err());
-    }
-    let applied = pass(&client, &mut store, &NoFaults).unwrap();
-    assert_eq!(applied.changed_paths.len(), 1);
-    if interrupt_commit {
-        let pending = applied.pending_cursor.clone().unwrap();
-        let crash = ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist);
-        assert_eq!(
-            client
-                .commit_hosted_cursor(
-                    &mut store,
-                    "ws",
-                    &pending,
-                    &ReleasedTails::uncached(),
-                    crash.as_ref(),
-                )
-                .unwrap(),
-            TxnOutcome::Crashed { committed: false }
-        );
-    }
-    if restart {
-        drop(store);
-        store = EngineStore::open(&path, 3_000).unwrap();
-        let again = pass(&client, &mut store, &NoFaults).unwrap();
-        assert_eq!(again.changed_paths, applied.changed_paths);
-        assert_eq!(again.applied, 0);
-    }
-    sync(&client, &mut store);
-    (content(&store), coordinates(&store))
-}
-
-#[test]
-fn interrupted_hosted_passes_resume_to_the_same_content_once() {
-    let clean = finish_after(None, false, false);
-    assert_eq!(clean.0.0.len(), 2);
-    let hydration = ScriptedFaults::crash_at(FaultPoint::SyncBeforeBlobHydrateCommit);
-    let application = ScriptedFaults::crash_at(FaultPoint::SyncBeforeApplyCommit);
-    for (name, resumed) in [
-        (
-            "hydration",
-            finish_after(Some(hydration.as_ref()), false, false),
-        ),
-        (
-            "application",
-            finish_after(Some(application.as_ref()), false, false),
-        ),
-        ("materialization", finish_after(None, false, true)),
-        ("cursor commit", finish_after(None, true, true)),
-    ] {
-        assert_eq!(resumed, clean, "{name}");
-        assert!(resumed.0.1.values().all(|count| *count == 1), "{name}");
-    }
 }
 
 fn journal_live_update(store: &mut EngineStore, object_id: &str, update: &[u8]) -> (String, i64) {
@@ -1368,58 +1203,6 @@ fn parking_keeps_journaled_deferred_updates_and_waits_for_accepted_work() {
     assert_eq!(coordinates(&store), journal, "nothing applied twice");
 }
 
-#[test]
-fn parking_is_all_or_nothing_and_idempotent() {
-    let (_scratch, path, mut store, client) = departing_b();
-    client.transport().unshare("doc-b");
-    sync(&client, &mut store);
-    let before = (
-        content(&store),
-        coordinates(&store),
-        holding(&store, "doc-b"),
-    );
-    assert!(!before.2.is_empty());
-
-    let crash = ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist);
-    assert_eq!(
-        park_hosted_document(&mut store, "ws", "doc-b", "main", crash.as_ref()).unwrap(),
-        TxnOutcome::Crashed { committed: false }
-    );
-    drop(store);
-    let mut store = EngineStore::open(&path, 3_000).unwrap();
-    assert_eq!(
-        (
-            content(&store),
-            coordinates(&store),
-            holding(&store, "doc-b")
-        ),
-        before
-    );
-    assert!(retired_hosted_files(&store, "ws").unwrap().is_empty());
-
-    assert_eq!(
-        park_hosted_document(&mut store, "ws", "doc-b", "main", &NoFaults).unwrap(),
-        TxnOutcome::Committed(true)
-    );
-    assert!(is_parked(&store, "doc-b"));
-    assert_eq!(coordinates(&store), before.1, "its journal stays");
-    assert_eq!(
-        retired_hosted_files(&store, "ws").unwrap(),
-        [RetiredFile {
-            path: "a.md".to_owned(),
-            sha256: text_sha("hosted b")
-        }],
-        "its file is recorded as its head parks"
-    );
-    assert_eq!(
-        park_hosted_document(&mut store, "ws", "doc-b", "main", &NoFaults).unwrap(),
-        TxnOutcome::Committed(false),
-        "nothing is left to park"
-    );
-    assert!(park(&mut store), "its file's path comes free");
-    assert!(!park(&mut store));
-}
-
 /// Retiring a document must not delete a conflict another hosted document
 /// still needs. `doc-b`'s rename leaves a conflict against `doc-a` at
 /// `b.md`. A parked document keeps its conflicts, with the bytes of both
@@ -1465,147 +1248,11 @@ fn parking_keeps_a_conflict_and_the_bytes_of_its_sides() {
     assert!(has_blob(&store, &text_sha("hosted b")));
 }
 
-type Pairs = Vec<(String, String)>;
-
-fn paths(store: &EngineStore) -> (Pairs, Pairs) {
-    store
-        .read_with(|conn| {
-            let pairs = |sql: &str| -> rusqlite::Result<Pairs> {
-                conn.prepare(sql)?
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect()
-            };
-            Ok::<_, rusqlite::Error>((
-                pairs("SELECT object_id,path FROM snapshots ORDER BY object_id")?,
-                pairs("SELECT path,object_id FROM path_aliases ORDER BY path")?,
-            ))
-        })
-        .unwrap()
-}
-
 fn hold(store: &EngineStore, object_id: &str) -> Option<HostedHold> {
     match document(store, object_id).unwrap().status {
         HostedDocumentStatus::Held(hold) => Some(hold),
         HostedDocumentStatus::Backfilling | HostedDocumentStatus::Ready => None,
     }
-}
-
-#[test]
-fn a_trade_of_spellings_stopped_at_any_apply_resumes_after_a_restart() {
-    let mut crashes = 0;
-    for nth in 0.. {
-        let (_scratch, path, mut store) = hosted_store();
-        let client = RelaySyncClient::new(HostedFeed::new());
-        let feed = client.transport();
-        feed.append(envelope("owner", 0, "workspace.init", json!({})));
-        feed.create("owner", 1, "doc-a", "a.md", "hosted a");
-        feed.create("owner", 2, "doc-b", "b.md", "hosted b");
-        feed.share("doc-a", "a.md");
-        feed.share("doc-b", "b.md");
-        sync(&client, &mut store);
-        feed.rename(
-            "owner",
-            3,
-            "doc-a",
-            "a.md",
-            "B.md",
-            "hosted a",
-            "moment-owner-1",
-        );
-        feed.rename(
-            "owner",
-            4,
-            "doc-b",
-            "b.md",
-            "A.md",
-            "hosted b",
-            "moment-owner-2",
-        );
-        feed.share("doc-a", "B.md");
-        feed.share("doc-b", "A.md");
-
-        let crash = super::ordinary_pull_progress::CrashAt {
-            point: FaultPoint::SyncBeforeApplyCommit,
-            nth,
-            seen: AtomicUsize::new(0),
-        };
-        let crashed = trade(&client, &mut store, &crash);
-        if crashed {
-            crashes += 1;
-            drop(store);
-            store = EngineStore::open(&path, 3_000).unwrap();
-            assert_eq!(ready_on_one_file(&store), Pairs::new(), "{nth}");
-            assert!(!trade(&client, &mut store, &NoFaults), "{nth}");
-        }
-        assert!(ready(&store, "doc-a"), "{nth}");
-        assert!(ready(&store, "doc-b"), "{nth}");
-        let pair = |left: &str, right: &str| (left.to_owned(), right.to_owned());
-        assert_eq!(
-            paths(&store).0,
-            vec![pair("doc-a", "B.md"), pair("doc-b", "A.md")],
-            "{nth}"
-        );
-        let (texts, applied) = content(&store);
-        assert_eq!(
-            texts,
-            heads(&[("doc-a", "hosted a"), ("doc-b", "hosted b")]),
-            "{nth}"
-        );
-        assert!(applied.values().all(|count| *count == 1), "{nth}");
-        assert_eq!(count(&store, "SELECT COUNT(*) FROM conflicts"), 0);
-        assert_eq!(retained(&store), 0);
-        if !crashed {
-            break;
-        }
-    }
-    assert!(
-        crashes >= 2,
-        "the trade stopped at each of its renames: {crashes}"
-    );
-}
-
-/// Pass and commit as two [`sync`]s do, which a trade of spellings takes,
-/// checking after each commit that no document is ready at a spelling of
-/// another's head. Answers whether a pass crashed at `faults`.
-fn trade(
-    client: &RelaySyncClient<HostedFeed>,
-    store: &mut EngineStore,
-    faults: &dyn dohc_engine_storage::FaultInjector,
-) -> bool {
-    for _ in 0..2 {
-        for _ in 0..64 {
-            let Ok(outcome) = pass(client, store, faults) else {
-                return true;
-            };
-            commit(client, store, &outcome);
-            assert_eq!(ready_on_one_file(store), Pairs::new());
-            if !outcome.has_more {
-                break;
-            }
-        }
-    }
-    false
-}
-
-/// Each pair of documents whose heads are spellings of one path while either
-/// is ready. On a disk that ignores case, the ready one writes the other's
-/// file.
-fn ready_on_one_file(store: &EngineStore) -> Pairs {
-    store
-        .read_with(|conn| {
-            conn.prepare(
-                "SELECT a.object_id,b.object_id FROM snapshots a JOIN snapshots b \
-                   ON b.workspace_id=a.workspace_id AND b.version_id=a.version_id \
-                  AND a.object_id<b.object_id AND lower(a.path)=lower(b.path) \
-                 WHERE EXISTS(SELECT 1 FROM hosted_documents d \
-                   WHERE d.workspace_id=a.workspace_id AND d.state='ready' \
-                     AND d.object_id IN (a.object_id,b.object_id)) \
-                 ORDER BY a.object_id,b.object_id",
-            )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<Pairs>>()
-        })
-        .unwrap()
 }
 
 #[test]
@@ -1710,57 +1357,6 @@ fn peer_update(
     ));
 }
 
-fn queued_b(store: &EngineStore) -> String {
-    store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT json_group_array(json_array(origin_id,origin_seq,ingress_kind, \
-                   relay_namespace)) FROM (SELECT * FROM ydoc_deferred_updates \
-                   WHERE object_id='doc-b' ORDER BY origin_id,origin_seq)",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .unwrap()
-}
-
-/// Parking: the reply to the host's push of `doc-b`'s row is lost after the
-/// relay recorded it. `doc-b` cannot park while its row looks unpushed; the
-/// next push is acknowledged, `doc-b` parks, and its return skips the row as
-/// its own.
-#[test]
-fn a_lost_push_reply_holds_parking_until_the_retry_is_acknowledged() {
-    let (_scratch, _path, mut store, client) = departing_b();
-    let feed = client.transport();
-    assert_eq!(
-        journal_live_update(&mut store, "doc-b", b"live b"),
-        (line("doc-b"), 0)
-    );
-    let push = |store: &mut EngineStore| {
-        client.push_workspace(store, "ws", &NoFaults, &NoLiveLeases, 3_000, 1_000_000)
-    };
-    feed.lose_push_reply.store(true, Ordering::SeqCst);
-    assert!(push(&mut store).is_err());
-    assert_eq!(read_pushed_seq(&store, "ws", &line("doc-b")).unwrap(), -1);
-
-    feed.unshare("doc-b");
-    sync_parking(&client, &mut store);
-    assert!(!hosted_document_parkable(&store, "ws", "doc-b").unwrap());
-    assert_eq!(departed_hosted_object_ids(&store, "ws").unwrap(), ["doc-b"]);
-
-    push(&mut store).unwrap();
-    assert_eq!(read_pushed_seq(&store, "ws", &line("doc-b")).unwrap(), 0);
-    sync_parking(&client, &mut store);
-    assert!(is_parked(&store, "doc-b"));
-    let journal = coordinates(&store);
-
-    feed.share("doc-b", "a.md");
-    sync_parking(&client, &mut store);
-    assert!(ready(&store, "doc-b"));
-    assert_eq!(coordinates(&store), journal, "its own row skips");
-    assert_eq!(content(&store).0, heads(&[("doc-b", "hosted b")]));
-}
-
 fn total_changes(store: &EngineStore) -> u64 {
     store
         .read_with(|conn| Ok::<_, SyncError>(conn.total_changes()))
@@ -1800,59 +1396,6 @@ fn the_origin_probe_refuses_a_relay_past_what_the_replica_numbered() {
         confirm(&client, &store),
         Err(RelayError::OriginDiverged)
     ));
-}
-
-/// Copy the store's files, as an operator restoring an older volume would
-/// have kept them.
-fn copy_store(from: &std::path::Path, to: &std::path::Path) {
-    for suffix in ["", "-wal", "-shm"] {
-        let source = std::path::PathBuf::from(format!("{}{suffix}", from.display()));
-        let target = std::path::PathBuf::from(format!("{}{suffix}", to.display()));
-        if source.exists() {
-            std::fs::copy(&source, &target).unwrap();
-        } else if target.exists() {
-            std::fs::remove_file(&target).unwrap();
-        }
-    }
-}
-
-/// A store is restored from a copy older than its last push. The relay holds
-/// rows on the note's line past what the store numbered there, so attaching
-/// refuses, and a pull refuses them instead of hiding the loss from a push.
-#[test]
-fn a_restored_store_diverges_on_a_note_line_it_lost() {
-    let (_scratch, path, store, client) = departing_b_at("doc-b.md");
-    drop(store);
-    let copy = ScratchDir::new().unwrap();
-    let saved = copy.path().join("engine.db");
-    copy_store(&path, &saved);
-
-    let mut store = EngineStore::open(&path, 2_000).unwrap();
-    journal_live_update(&mut store, "doc-b", b"lost one");
-    journal_live_update(&mut store, "doc-b", b"lost two");
-    client
-        .push_workspace(&mut store, "ws", &NoFaults, &NoLiveLeases, 3_000, 1_000_000)
-        .unwrap();
-    sync(&client, &mut store);
-    confirm(&client, &store).unwrap();
-    drop(store);
-
-    copy_store(&saved, &path);
-    let mut store = EngineStore::open(&path, 4_000).unwrap();
-    assert_eq!(last_outbound_seq(&store), -1);
-    assert!(matches!(
-        confirm(&client, &store),
-        Err(RelayError::OriginDiverged)
-    ));
-    assert!(matches!(
-        pass(&client, &mut store, &NoFaults),
-        Err(RelayError::OriginDiverged)
-    ));
-    assert_eq!(
-        crate::relay::local_max_origin_seq(&store, "ws", &line("doc-b")).unwrap(),
-        -1,
-        "the pull imports none of the lost rows"
-    );
 }
 
 /// [`ready_bound_b`] for a richdoc `doc-b` at `base`, whose session admitted

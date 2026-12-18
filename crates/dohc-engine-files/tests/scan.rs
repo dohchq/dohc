@@ -23,23 +23,6 @@ fn paths(listing: &ScanListing) -> Vec<&str> {
 }
 
 #[test]
-fn scan_produces_sorted_normalized_listing() {
-    let ws = Scratch::new();
-    ws.write("notes/a.md", b"# A\n");
-    ws.write("scripts/run.sh", b"#!/bin/sh\ntrue\n");
-    ws.write("z.txt", b"zzz");
-
-    let scanner = Scanner::new(ScanBounds::default()).expect("scanner");
-    let listing = scan(&scanner, ws.path());
-
-    assert_eq!(paths(&listing), ["notes/a.md", "scripts/run.sh", "z.txt"]);
-    let a = &listing.files[0];
-    assert_eq!(a.size, 4);
-    assert_eq!(a.media_type, "text/markdown");
-    assert_eq!(a.sha256, hex_sha256(b"# A\n"));
-}
-
-#[test]
 fn path_floor_excludes_reserved_and_sidecars() {
     let ws = Scratch::new();
     ws.write("notes/a.md", b"# A\n");

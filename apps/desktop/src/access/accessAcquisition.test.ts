@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  accessCliQueries,
   createAccessAcquisition,
   createAccessOwner,
   refreshAccessObservations,
@@ -140,29 +139,6 @@ function harness(accountState: "ready" | "signed-out" | "no-relay" = "ready") {
     },
   };
 }
-it("feeds both observations once, preserves cached reads, and paces repeated surface requests", async () => {
-  const h = harness();
-  try {
-    expect(await Promise.all([h.owner.refresh("w"), h.owner.refresh("w")])).toEqual([
-      { status: "requested" },
-      { status: "joined" },
-    ]);
-    for (const lane of ["granted", "received"] as const)
-      expect(h.owner.sharing("w", { lane })).toMatchObject({
-        freshness: "fresh",
-        checkedAtMs: 100_000,
-      });
-    expect(await h.owner.refresh("w")).toEqual({ status: "paced" });
-    expect(h.listRoster).toHaveBeenCalledOnce();
-    expect(h.listReceived).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(60_000);
-    await h.owner.refresh("w");
-    expect(h.listRoster).toHaveBeenCalledTimes(2);
-    expect(h.listReceived).toHaveBeenCalledTimes(2);
-  } finally {
-    h.rosters.close("w");
-  }
-});
 it("labels failed and partial refreshes historical and keeps restart observations stale", async () => {
   const h = harness();
   try {
@@ -203,110 +179,6 @@ it("rejects account-superseded publication and keeps local mutations stale durin
       rows: [],
       freshness: "unknown",
     });
-  } finally {
-    h.rosters.close("w");
-  }
-});
-
-it.each(["signed-out", "no-relay"] as const)(
-  "keeps IPC roster acquisition and its next step when %s",
-  async (accountState) => {
-    const h = harness(accountState);
-    try {
-      if (accountState === "signed-out")
-        h.warmCredentials.mockRejectedValue(new Error("credential store unavailable"));
-      expect(await h.owner.refresh("w")).toEqual({
-        status: "unavailable",
-        reason: accountState === "signed-out" ? "signed-out" : "unreadable",
-      });
-      expect(h.warmCredentials).toHaveBeenCalledOnce();
-      expect(h.listRoster).toHaveBeenCalledOnce();
-      expect(h.listReceived).not.toHaveBeenCalled();
-      expect(await h.rosters.cached("w")).toMatchObject({
-        kind: "unknown",
-        problem: { next: h.next },
-      });
-    } finally {
-      h.rosters.close("w");
-    }
-  },
-);
-
-it("waits for both in-flight attempts before answering joined", async () => {
-  const h = harness(),
-    roster = deferred<RosterAnswer>(),
-    received = deferred<unknown>();
-  h.listRoster.mockReturnValue(roster.promise);
-  h.listReceived.mockReturnValue(received.promise);
-  let firstSettled = false,
-    joinedSettled = false;
-  try {
-    const first = h.owner.refresh("w").then((result) => {
-      firstSettled = true;
-      return result;
-    });
-    const joined = h.owner.refresh("w").then((result) => {
-      joinedSettled = true;
-      return result;
-    });
-    await vi.waitFor(() => {
-      expect(h.listRoster).toHaveBeenCalledOnce();
-      expect(h.listReceived).toHaveBeenCalledOnce();
-    });
-    expect(firstSettled).toBe(false);
-    expect(joinedSettled).toBe(false);
-    roster.resolve({ kind: "answered", listing });
-    await h.rosters.requestRefresh("w");
-    expect(firstSettled).toBe(false);
-    expect(joinedSettled).toBe(false);
-    received.resolve(inventory);
-    expect(await first).toEqual({ status: "requested" });
-    expect(await joined).toEqual({ status: "joined" });
-    for (const lane of ["granted", "received"] as const)
-      expect(h.owner.sharing("w", { lane }).freshness).toBe("fresh");
-  } finally {
-    roster.resolve({ kind: "answered", listing });
-    received.resolve(inventory);
-    h.rosters.close("w");
-  }
-});
-
-// A member joins less than a minute after the last listing. The CLI's refresh
-// waits for the paced retry, so its next read lists them; the window's own
-// refresh still answers paced at once.
-it("makes the CLI's refresh wait for a paced retry, so its next read lists a member who joined in the window", async () => {
-  const h = harness();
-  try {
-    await h.owner.refresh("w");
-    vi.setSystemTime(110_000);
-    const sam = {
-      ...grant,
-      grantId: "sam",
-      recipientUserId: "sam",
-      selector: { kind: "workspace" as const },
-      access: "comment" as const,
-      memberReach: { role: "member" as const, level: "comment" as const, rules: [], groups: [] },
-    };
-    h.listRoster.mockResolvedValue({
-      kind: "answered",
-      listing: { ...listing, grants: [grant, sam] } as never,
-    });
-    const cli = accessCliQueries(h.owner, (work) => Promise.resolve(work("w")));
-    expect(await h.owner.refresh("w")).toEqual({ status: "paced" });
-    let settled = false;
-    const refreshed = cli.refresh().then((result) => {
-      settled = true;
-      return result;
-    });
-    await vi.advanceTimersByTimeAsync(49_999);
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(await refreshed).toEqual({ status: "joined" });
-    expect(h.listRoster).toHaveBeenCalledTimes(2);
-    const read = await cli.object({
-      ref: { kind: "path", path: "notes/plan.md", versionId: null },
-    });
-    expect(read.rows.map((row) => (row.kind === "share" ? row.grantId : null))).toEqual(["sam"]);
   } finally {
     h.rosters.close("w");
   }

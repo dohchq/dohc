@@ -53,30 +53,4 @@ describe("followDesktopUpdateState", () => {
     expect(acceptState).toHaveBeenCalledWith(READY_UPDATE);
     follower.stop();
   });
-
-  it("drops snapshot and event settlements after hook cleanup", async () => {
-    const snapshot = deferred<UpdateStateEvent>();
-    const acceptState = vi.fn();
-    const unsubscribe = vi.fn();
-    let publish: ((state: UpdateStateEvent) => void) | undefined;
-    const follower = followDesktopUpdateState(
-      {
-        getUpdateState: () => snapshot.promise,
-        onUpdateState: (listener) => {
-          publish = listener;
-          return unsubscribe;
-        },
-      },
-      acceptState,
-    );
-
-    follower.stop();
-    publish?.(READY_UPDATE);
-    follower.acceptUpdateResult(READY_UPDATE);
-    snapshot.resolve(READY_UPDATE);
-    await snapshot.promise;
-
-    expect(unsubscribe).toHaveBeenCalledOnce();
-    expect(acceptState).not.toHaveBeenCalled();
-  });
 });

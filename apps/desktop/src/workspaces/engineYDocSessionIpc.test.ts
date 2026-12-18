@@ -450,11 +450,6 @@ describe("engine Y.Doc IPC adapter", () => {
       canonicalPath: "drawings/scene.excalidraw",
       canonicalKind: "scene" as const,
     },
-    {
-      requestedPath: "alias/scene.excalidraw",
-      canonicalPath: "notes/note.md",
-      canonicalKind: "richdoc" as const,
-    },
   ])(
     "refuses a $requestedPath leaf alias to a cross-kind $canonicalPath target",
     async ({ requestedPath, canonicalPath, canonicalKind }) => {

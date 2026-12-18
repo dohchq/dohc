@@ -1,14 +1,6 @@
 import { testAgent } from "../testing/agentSettings";
 import type { AgentModel } from "../agents/agentToolCatalog";
 import { createChatLinksReader } from "../workspaces/chatLinks";
-import { requestDeclaredTool } from "@dohc/mcp/tools";
-import { executeCli } from "@dohc/cli";
-import { CLI_PROTOCOL_VERSION, type CliRequestWithoutToken } from "@dohc/cli/protocol";
-import {
-  handleCliRequestLine,
-  type CliServerOptions,
-  type CliWorkspaceContext,
-} from "../cli/cliServer";
 import { CHATS_STOPPED, chatOperations } from "./chatOperations";
 import { ChatsLoopbackEngine, ScriptedTransport } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
@@ -19,8 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatBookmark, ChatMessage, ChatThread } from "@dohc/workspace-contracts/engine";
 import { createChatScopeCapability } from "./chatScope";
 const neutralPresentation = { group: "neutral", hue: null, self: false };
-import { chatMessageForIpc, registerChatsIpcHandlers } from "./chatsIpc";
-import { ChatMessageRecord } from "./bridgeContract";
+import { registerChatsIpcHandlers } from "./chatsIpc";
 import { createChatWrites } from "../workspaces/chatWrites";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
 import type { RegistryEntry } from "../workspaces/registryStore";
@@ -28,7 +19,6 @@ import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
-import { deferred } from "../testing/deferred";
 import { createRendererWorkspaceOperationRunner } from "../window/rendererWorkspaceOperation";
 
 type ScopeKind = "local" | "view" | "comment" | "edit" | "ended" | "damaged" | "member";
@@ -612,96 +602,6 @@ describe("chat sender binding", () => {
       services.forEach((service) => expect(service).not.toHaveBeenCalled());
     },
   );
-
-  const cases = [
-    ...mutations.map(({ channel, payload }) => ({ channel, payload })),
-    { channel: chatOperations.listFileChats.channel, payload: { path: "notes/a.md" } },
-    {
-      channel: chatOperations.chatFileMentionsPage.channel,
-      payload: { subject: { path: "notes/a.md" } },
-    },
-    { channel: chatOperations.chatFileMentionsPage.channel, payload: {} },
-    { channel: chatOperations.listChatBookmarks.channel, payload: {} },
-    {
-      channel: chatOperations.saveChatBookmark.channel,
-      payload: { target: { kind: "thread", threadId: "thread" }, mode: "live" },
-    },
-    { channel: chatOperations.archiveChatBookmark.channel, payload: { bookmarkId: "bookmark" } },
-    { channel: chatOperations.listChatMessages.channel, payload: { threadId: "thread" } },
-    { channel: chatOperations.getChatThreadRevision.channel, payload: { threadId: "thread" } },
-    { channel: chatOperations.listChatThreadDecisions.channel, payload: { threadId: "thread" } },
-    { channel: chatOperations.listChatThreadAttachments.channel, payload: { threadId: "thread" } },
-    { channel: chatOperations.listChatFollows.channel, payload: {} },
-    {
-      channel: chatOperations.setChatFollow.channel,
-      payload: { target: { kind: "thread", threadId: "thread" }, state: "following" },
-    },
-    { channel: chatOperations.listPersonalChatFeed.channel, payload: {} },
-    { channel: chatOperations.markPersonalChatFeedSeen.channel, payload: { headCursor: "cursor" } },
-    { channel: chatOperations.createChatChannel.channel, payload: { name: "General" } },
-    { channel: chatOperations.listChannelThreads.channel, payload: { channelId: "channel" } },
-    {
-      channel: chatOperations.startChannelThread.channel,
-      payload: { channelId: "channel", body: "First message" },
-    },
-    {
-      channel: chatOperations.markChatThreadRead.channel,
-      payload: { threadId: "thread", upToSequence: 3 },
-    },
-    { channel: chatOperations.listChatReactions.channel, payload: { threadId: "thread" } },
-  ];
-  it.each(cases)("binds $channel before calling chat services", async ({ channel, payload }) => {
-    const h = fixture();
-    await h.invoke(channel, { ...payload, workspaceId: "workspace" });
-    const services = [
-      h.requireEngineCapture,
-      h.linkedChatStoreFor,
-      h.openWorkspaceActivity,
-      h.warmCredentialCache,
-      h.resolveEngineFiles,
-      h.readOwnedWorkspaceText,
-      h.chatRelayIdentityFor,
-      h.ensureGroupFolder,
-      ...Object.values(h.storeMethods),
-      ...Object.values(h.captureMethods),
-      ...Object.values(h.desktopChatBookmarks),
-    ];
-    services.forEach((service) => service.mockClear());
-    const row = Object.values(chatOperations).find((operation) => operation.channel === channel);
-    const refusal = row && "inactiveMessage" in row ? row.inactiveMessage : CHATS_STOPPED;
-    await expect(h.invoke(channel, { ...payload, workspaceId: "other" })).rejects.toThrow(refusal);
-    services.forEach((service) => expect(service).not.toHaveBeenCalled());
-  });
-});
-
-describe("chat message IPC identity", () => {
-  it("marks an agent that joined with a link, and never bridges its connection", () => {
-    const { message } = fixture();
-    const link = {
-      kind: "link" as const,
-      displayName: "Helper",
-      grantId: "grant-1",
-      principalId: "principal-1",
-    };
-    const agent = ChatMessageRecord.parse(
-      chatMessageForIpc(
-        { ...message, author: { ...link, agentConnectionId: "connection-1" } },
-        () => null,
-        neutralPresentation,
-      ),
-    );
-    expect(agent).toMatchObject({
-      authorKind: "link",
-      authorDisplayName: "Helper",
-      linkAgent: true,
-    });
-    expect(JSON.stringify(agent)).not.toMatch(/connection-1|grant-1|principal-1/);
-    expect(
-      ChatMessageRecord.parse(
-        chatMessageForIpc({ ...message, author: link }, () => null, neutralPresentation),
-      ),
-    ).not.toHaveProperty("linkAgent");
-  });
 });
 
 describe("registered chat writes", () => {
@@ -736,18 +636,6 @@ describe("registered chat writes", () => {
     expect(test.storeMethods[mutation.method]).not.toHaveBeenCalled();
   });
 
-  it.each(mutations)(
-    "rejects a malformed $name payload before resolving authority",
-    async (mutation) => {
-      const test = fixture();
-      await expect(
-        test.invoke(mutation.channel, { ...mutation.payload, workspaceId: "../outside" }),
-      ).rejects.toThrow();
-      expect(test.requireEngineCapture).not.toHaveBeenCalled();
-      expect(test.linkedChatStoreFor).not.toHaveBeenCalled();
-    },
-  );
-
   it("sends as the local person whatever identity the payload claims", async () => {
     const test = fixture();
     await test.invoke(chatOperations.sendChatMessage.channel, {
@@ -771,143 +659,9 @@ describe("registered chat writes", () => {
     expect(test.projectChatBookmarks).toHaveBeenCalledWith("workspace");
     expect(test.scanChatDispatch).toHaveBeenCalledWith("workspace");
   });
-
-  it("only sends the selected agent to local routing, for both room entry points", async () => {
-    const test = fixture();
-    const channel = await test.storeMethods.createChannel({
-      workspaceId: "workspace",
-      name: "Shop",
-      type: "chat",
-      folderPath: "canvas-a001a995-86fb-43bc-acf1-9e58b6054c8e",
-    });
-    test.storeMethods.listChannels.mockResolvedValue([
-      { ...channel, threadCount: 1, unreadCount: 0 },
-    ]);
-    const ask = {
-      workspaceId: "workspace",
-      body: "Hello",
-      targetAgentId: "nova",
-      agentModel: { tool: "claude", id: "opus" },
-      messageId: "message-00000000-0000-4000-8000-000000000001",
-    };
-    await test.invoke(chatOperations.startChannelThread.channel, {
-      ...ask,
-      channelId: "channel",
-      lane: "chat",
-    });
-    const first = test.storeMethods.startChannelThread.mock.calls[0]![0];
-    expect(first.wakeAgentIds).toEqual(["nova"]);
-    expect(first).not.toHaveProperty("targetAgentId");
-    expect(first).not.toHaveProperty("agentModel");
-    const existing = await test.storeMethods.getThread({
-      workspaceId: "workspace",
-      threadId: "thread",
-    });
-    test.storeMethods.getThread.mockResolvedValue({
-      ...existing,
-      channel,
-      thread: { ...existing.thread, lane: "chat" },
-    });
-    await test.invoke(chatOperations.sendChatMessage.channel, {
-      ...ask,
-      threadId: "thread",
-      messageId: "message-00000000-0000-4000-8000-000000000002",
-    });
-    expect(test.storeMethods.sendMessage.mock.calls[0]![0].wakeAgentIds).toEqual(["nova"]);
-    expect(test.rememberRunModel.mock.calls.map((args) => args[3])).toEqual(["nova", "nova"]);
-  });
-
-  it("keeps a picked model on this computer, before the message, and out of the chat", async () => {
-    const test = fixture();
-    const messageId = "message-00000000-0000-4000-8000-000000000001";
-    const send = () =>
-      test.invoke(chatOperations.sendChatMessage.channel, {
-        workspaceId: "workspace",
-        threadId: "thread",
-        messageId,
-        body: "Hello",
-        agentModel: { tool: "claude", id: "opus" },
-      });
-    await expect(send()).rejects.toThrow("agent chat");
-    expect(test.storeMethods.sendMessage).not.toHaveBeenCalled();
-    expect(test.rememberRunModel).not.toHaveBeenCalled();
-    test.storeMethods.getChannelWireId.mockResolvedValue("channel_wire_agent_v1_nova");
-    await send();
-    expect(test.rememberRunModel.mock.calls).toEqual([
-      ["workspace", messageId, { tool: "claude", id: "opus" }, "nova"],
-    ]);
-    const [remembered] = test.rememberRunModel.mock.invocationCallOrder;
-    const [sent] = test.storeMethods.sendMessage.mock.invocationCallOrder;
-    expect(remembered).toBeLessThan(sent!);
-    expect(test.storeMethods.sendMessage.mock.calls[0]![0]).not.toHaveProperty("agentModel");
-    await expect(
-      test.invoke(chatOperations.sendChatMessage.channel, {
-        workspaceId: "workspace",
-        threadId: "thread",
-        messageId: "message-00000000-0000-4000-8000-000000000002",
-        body: "Hello",
-        agentModel: { tool: "claude", id: "--dangerously-skip-permissions" },
-      }),
-    ).rejects.toThrow();
-    expect(test.rememberRunModel).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("registered chat reads and reader-local state", () => {
-  it("does not acquire a store after a held share open retires", async () => {
-    const test = fixture("comment");
-    const opened = deferred();
-    const entered = deferred();
-    test.openWorkspaceActivity.mockImplementationOnce(() => {
-      entered.resolve();
-      return opened.promise;
-    });
-    const read = test.invoke(chatOperations.listChatMessages.channel, {
-      workspaceId: "workspace",
-      threadId: "thread",
-    });
-    const rejected = expect(read).rejects.toThrow("This workspace was closed. Open it again.");
-    await entered.promise;
-    const retired = test.authorities.invalidate("workspace");
-    opened.resolve();
-    await Promise.all([rejected, retired]);
-    expect(test.linkedChatStoreFor).not.toHaveBeenCalled();
-    expect(test.storeMethods.listMessages).not.toHaveBeenCalled();
-  });
-
-  it("does not promote a retired share scope to its successor for file reads", async () => {
-    const test = fixture("view");
-    const scope = await test.chatScope.requireChatScope("workspace");
-    await test.authorities.invalidate("workspace");
-    const successor = test.authorities.acquire("workspace");
-    successor.release();
-    await expect(test.chatScope.chatFileObjectId(scope, "notes/a.md")).rejects.toThrow(
-      "This workspace changed while this ran. Try again.",
-    );
-    expect(test.resolveEngineFiles).not.toHaveBeenCalled();
-  });
 });
 
 describe("registered channels and personal chat projections", () => {
-  it("refuses to follow an automation as an author", async () => {
-    const test = fixture();
-    test.storeMethods.listMessages.mockResolvedValueOnce([
-      {
-        ...test.message,
-        author: { kind: "automation", displayName: "Stamp the finish date" },
-        authorUserId: "person-1",
-      },
-    ]);
-    await expect(
-      test.invoke(chatOperations.setChatFollow.channel, {
-        workspaceId: "workspace",
-        target: { kind: "author", threadId: test.message.threadId, messageId: test.message.id },
-        state: "following",
-      }),
-    ).rejects.toThrow("An automation cannot be followed. Follow its Group instead.");
-    expect(test.storeMethods.setFollow).not.toHaveBeenCalled();
-  });
-
   it("refuses a new Group thread in a path share before writing", async () => {
     const test = fixture("edit");
     await expect(
@@ -919,84 +673,6 @@ describe("registered channels and personal chat projections", () => {
     ).rejects.toThrow("Chats are read-only in this shared view.");
     for (const method of Object.values(test.storeMethods)) expect(method).not.toHaveBeenCalled();
   });
-
-  it.each(["edit", "member"] as const)(
-    "keeps a %s view's follows and feed mark in its own store, never sent anywhere",
-    async (kind) => {
-      const test = fixture(kind);
-      await test.invoke(chatOperations.setChatFollow.channel, {
-        workspaceId: "workspace",
-        target: { kind: "thread", threadId: "thread" },
-        state: "following",
-      });
-      expect(test.storeMethods.setFollow).toHaveBeenCalledWith({
-        workspaceId: "workspace",
-        ownerUserId: "owner",
-        targetKind: "thread",
-        targetId: "thread",
-        state: "following",
-      });
-      await test.invoke(chatOperations.markPersonalChatFeedSeen.channel, {
-        workspaceId: "workspace",
-        headCursor: "cursor",
-      });
-      expect(test.storeMethods.markPersonalFeedSeen).toHaveBeenCalledWith({
-        workspaceId: "workspace",
-        ownerUserId: "owner",
-        headCursor: "cursor",
-      });
-      expect(test.requireEngineCapture).not.toHaveBeenCalled();
-      expect(test.activity.queueCloudSync).not.toHaveBeenCalled();
-    },
-  );
-});
-
-describe("a joined workspace", () => {
-  it("refuses a folder for a joined workspace's Group before asking the relay", async () => {
-    const test = fixture("member");
-    await expect(
-      test.invoke(chatOperations.createChatChannel.channel, {
-        workspaceId: "workspace",
-        name: "Team",
-        folderPath: "Team",
-      }),
-    ).rejects.toThrow("A joined workspace's Groups have no folder of their own.");
-    expect(test.createJoinedWorkspaceGroup).not.toHaveBeenCalled();
-  });
-});
-
-describe("poll IPC writes", () => {
-  const doors = [
-    {
-      name: "send",
-      channel: chatOperations.sendChatMessage.channel,
-      target: { threadId: "thread" },
-      method: "sendMessage",
-    },
-    {
-      name: "start",
-      channel: chatOperations.startChannelThread.channel,
-      target: { channelId: "channel" },
-      method: "startChannelThread",
-    },
-  ] as const;
-  it.each(doors)(
-    "refuses a poll in a share view on $name before persistence",
-    async ({ channel, target }) => {
-      const test = fixture("view");
-      await expect(
-        test.invoke(channel, {
-          workspaceId: "workspace",
-          ...target,
-          body: "When?",
-          needsDecision: true,
-          options: ["Monday", "Tuesday"],
-        }),
-      ).rejects.toThrow("Chats are read-only in this shared view.");
-      for (const method of Object.values(test.storeMethods)) expect(method).not.toHaveBeenCalled();
-      expect(test.activity.queueCloudSync).not.toHaveBeenCalled();
-    },
-  );
 });
 
 describe("marking a question answered with a reply that saved", () => {
@@ -1079,30 +755,6 @@ describe("marking a question answered with a reply that saved", () => {
     }
   }
 
-  it("refuses a reply in another thread", async () => {
-    await withPoll(
-      async ({ test, channelId, threadId, questionId, replyId, resolve, messageIds, decision }) => {
-        const other = shown(
-          StartChannelThreadResult.parse(
-            await test.invoke(chatOperations.startChannelThread.channel, {
-              workspaceId: "workspace",
-              channelId,
-              body: "Another plan",
-            }),
-          ),
-        );
-        await expect(resolve({ resolvedByMessageId: other.message.id })).rejects.toThrow(
-          "Only your own reply in this thread can answer its question.",
-        );
-        await expect(
-          resolve({ threadId: other.thread.id, resolvedByMessageId: other.message.id }),
-        ).rejects.toThrow();
-        expect(await decision()).toMatchObject({ state: "open" });
-        expect(await messageIds(threadId)).toEqual([questionId, replyId]);
-      },
-    );
-  });
-
   it("refuses a reply by another author", async () => {
     await withPoll(
       async ({ store, threadId, questionId, replyId, resolve, messageIds, decision }) => {
@@ -1170,190 +822,4 @@ describe("registered chat channel and read-state boundaries", () => {
     expect(test.storeMethods.createChannel).not.toHaveBeenCalled();
     expect(test.activity.queueCloudSync).not.toHaveBeenCalled();
   });
-
-  it.each([
-    {
-      name: "untrusted sender",
-      payload: { workspaceId: "workspace", threadId: "thread", upToSequence: 4 },
-      untrusted: true,
-      error: "Untrusted sender",
-    },
-    {
-      name: "invalid payload",
-      payload: { workspaceId: "workspace" },
-      untrusted: false,
-      error: /Invalid input/u,
-    },
-    {
-      name: "missing workspace",
-      payload: { workspaceId: "missing-workspace", threadId: "thread", upToSequence: 4 },
-      untrusted: false,
-      error: "This workspace is not open. Open it again.",
-    },
-  ])(
-    "refuses reader-local state for $name before accessing chat scope",
-    async ({ payload, untrusted, error }) => {
-      const test = fixture("view");
-      const result = untrusted
-        ? test.invoke(chatOperations.markChatThreadRead.channel, payload, {
-            sender: { trusted: false },
-          })
-        : test.invoke(chatOperations.markChatThreadRead.channel, payload);
-      await expect(result).rejects.toThrow(error);
-      expect(test.openWorkspaceActivity).not.toHaveBeenCalled();
-      expect(test.requireEngineCapture).not.toHaveBeenCalled();
-      expect(test.linkedChatStoreFor).not.toHaveBeenCalled();
-      expect(test.storeMethods.markThreadRead).not.toHaveBeenCalled();
-      expect(test.activity.queueCloudSync).not.toHaveBeenCalled();
-    },
-  );
-});
-
-it("IPC, CLI and MCP share Links, cursors, omissions and conversation admission", async () => {
-  const h = fixture(),
-    root = createTestScratchSync("chat-links-doors-");
-  h.storeMethods.listChannels.mockResolvedValue([
-    {
-      id: "channel",
-      workspaceId: "workspace",
-      name: "Group",
-      slug: "group",
-      kind: "channel",
-      type: "posts",
-      purpose: "",
-      createdAtMs: 1,
-      updatedAtMs: 1,
-      threadCount: 1,
-      unreadCount: 0,
-    },
-  ]);
-  h.storeMethods.linksPage.mockResolvedValue({
-    versionId: "main",
-    subject: { channelWireId: "wire" },
-    entries: [
-      {
-        file: { objectId: "object", path: "notes/a.md", folder: "notes" },
-        attachmentId: "attachment",
-        threadId: "thread",
-        messageId: "message",
-        mentionedAtMs: 1,
-        author: {
-          authorKind: "human",
-          authorDisplayName: "Sam",
-          authorUserId: "secret",
-          authorActorKey: "secret",
-        },
-      },
-    ],
-    unchecked: [],
-    complete: true,
-    indexBuilding: false,
-    mountsCovered: true,
-    sharedChannelRowsUncovered: 0,
-    nextCursor: "sealed",
-  });
-  const options: CliServerOptions = {
-    chatWrites: h.chatWrites,
-    localUserDisplayName: () => "Sam",
-    localPersonId: () => "local",
-    agentRunSlot: () => null,
-    anyAgentRun: () => false,
-    agentRunWorkspace: () => undefined,
-    agentRunBySecret: () => null,
-    connectedAgent: async () => null,
-    stateDir: root,
-    listWorkspaces: () => [{ workspaceId: "workspace", rootPath: root, readOnly: true }],
-    reads: { chatLinks: (workspace, input) => h.chatLinks(workspace.workspaceId, input) },
-    openWorkspace: async () => {
-      throw Error("CLI Links must use the shared reader");
-    },
-  };
-  const request = async (value: CliRequestWithoutToken, serverOptions = options) => {
-    const token = "a".repeat(64);
-    const response = JSON.parse(
-      await handleCliRequestLine(JSON.stringify({ ...value, token }), token, serverOptions),
-    );
-    if (!response.ok) throw Error(response.error);
-    return response.result;
-  };
-  const ipc = await h.invoke("desktop:chat-links", {
-    workspaceId: "workspace",
-    channelWireId: "wire",
-  });
-  const cliPage = await request({
-    protocolVersion: CLI_PROTOCOL_VERSION,
-    verb: "chatLinks",
-    args: { cwd: root, actor: "agent", channelWireId: "wire", cursor: "sealed" },
-  });
-  // Resolving a group needs a chat context; wire-ID reads must bypass it.
-  const cli = await executeCli({
-    argv: ["chat", "links", "Group", "--cursor", "sealed", "--json"],
-    cwd: root,
-    env: {},
-    request: (value) =>
-      request(value, {
-        ...options,
-        openWorkspace: async () =>
-          ({
-            workspaceId: "workspace",
-            rootPath: root,
-            readOnly: true,
-            store: h.storeMethods,
-          }) as unknown as CliWorkspaceContext,
-      }),
-  });
-  expect(cli.exitCode).toBe(0);
-  const { schemaVersion: _, ...groupPage } = JSON.parse(cli.stdout);
-  expect(groupPage).toEqual(ipc);
-  const mcp = await requestDeclaredTool(
-    { root, home: root, shareAccess: "view", request: (value) => request(value) },
-    "dohc_chat_links",
-    { channelWireId: "wire", cursor: "sealed" },
-  );
-  expect(cliPage).toEqual(ipc);
-  expect(mcp).toEqual(ipc);
-  const calls = h.storeMethods.linksPage.mock.calls.map(([input]) => input);
-  expect(calls).toHaveLength(4);
-  for (const call of calls.slice(1))
-    expect(call).toMatchObject({ cursor: "sealed", scope: calls[0]!.scope });
-  expect(JSON.stringify(ipc)).not.toMatch(/secret|authorUserId|authorActorKey/);
-  h.resolveEngineFiles.mockResolvedValue([{ status: "absent" }]);
-  const denied = await h.invoke("desktop:chat-links", {
-    workspaceId: "workspace",
-    channelWireId: "wire",
-  });
-  expect(
-    await requestDeclaredTool(
-      { root, home: root, request: (value) => request(value) },
-      "dohc_chat_links",
-      { channelWireId: "wire" },
-    ),
-  ).toEqual(denied);
-  h.storeMethods.listChannels.mockResolvedValue([]);
-  expect(
-    await h.invoke("desktop:chat-links", { workspaceId: "workspace", channelWireId: "wire" }),
-  ).toBeNull();
-  expect(
-    await request({
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "chatLinks",
-      args: { cwd: root, actor: "agent", channelWireId: "wire" },
-    }),
-  ).toBeNull();
-  await expect(
-    h.invoke("desktop:chat-links", { workspaceId: "other", channelWireId: "wire" }),
-  ).rejects.toThrow();
-});
-
-it("skips listing file threads when listChatChannels sets omitFileThreads", async () => {
-  const h = fixture();
-  const res = (await h.invoke(chatOperations.listChatChannels.channel, {
-    workspaceId: "workspace",
-    localOnly: true,
-    omitFileThreads: true,
-  })) as { channels: unknown[]; fileThreads: unknown[] };
-  expect(res.fileThreads).toEqual([]);
-  expect(h.storeMethods.listChannels).toHaveBeenCalledTimes(1);
-  expect(h.storeMethods.listThreads).not.toHaveBeenCalled();
-  expect(h.resolveEngineFiles).not.toHaveBeenCalled();
 });

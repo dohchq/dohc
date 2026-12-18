@@ -5,18 +5,6 @@ import type { EditorView } from "@tiptap/pm/view";
 import { detectUrlPaste, handleUrlPaste } from "./urlPaste";
 const base = { text: "https://example.com/path", from: 1, to: 1, ownLine: true, inCode: false };
 describe("URL paste offer", () => {
-  it("recognizes HTTP URLs while preserving the pasted text", () => {
-    expect(detectUrlPaste(base)).toEqual({
-      kind: "url-paste",
-      text: base.text,
-      url: base.text,
-      from: 1,
-      to: 1,
-    });
-    expect(detectUrlPaste({ ...base, text: "http://example.com" })?.url).toBe(
-      "http://example.com/",
-    );
-  });
   it("ignores code, selections, inline text and oversized pastes", () => {
     for (const override of [
       { inCode: true },

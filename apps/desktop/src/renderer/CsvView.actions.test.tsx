@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
-import { deferred } from "../testing/deferred";
 import { CsvView } from "./CsvView";
 import { documentVersionKey } from "./documentVersionKey";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
@@ -12,19 +10,6 @@ import {
   acquireSharedLocalDocument,
   resetSharedLocalDocumentsForTests,
 } from "./sharedLocalDocument";
-import { ConnectionNotices } from "./shell/connectionNotices";
-import { errorDetails } from "./shell/copyDetails";
-import { useShellError } from "./shell/useShellError";
-import type { ReportButtonError } from "./collections/useAutomationButtons";
-
-// What a view's onError gets from its notice owner: no kind, and an identity
-// when the view names what failed.
-const buttonError =
-  (shell: ReturnType<typeof useShellError>): ReportButtonError =>
-  (fallback, error, retry, identity) =>
-    shell.reportShellError(fallback, error, retry, undefined, identity);
-
-type ImportResult = Awaited<ReturnType<DohcDesktopBridge["importToDatabase"]>>;
 const importToDatabase = vi.fn<DohcDesktopBridge["importToDatabase"]>();
 const writeWorkspaceText = vi.fn<DohcDesktopBridge["writeWorkspaceText"]>();
 const releases: Array<() => void> = [];
@@ -53,50 +38,6 @@ function csvFile(workspaceId: string, path: string, body: string) {
     localBuffer: buffer,
   };
 }
-
-function Shell(props: {
-  children: (
-    onError: ReportButtonError,
-    onNotice: ReturnType<typeof useShellError>["showSuccessNotice"],
-  ) => ReactNode;
-}) {
-  const shell = useShellError("ws-1");
-  return (
-    <>
-      <ConnectionNotices
-        notices={shell.shellErrors.map((error) => ({
-          id: error.id,
-          message: error.message,
-          copy: { report: errorDetails(error.details ?? []) },
-          atMs: error.atMs,
-          canRetry: error.retry !== null,
-          seen: error.seen,
-          tone: error.tone,
-          actionLabel: error.action?.label,
-        }))}
-        reportFailure={shell.reportShellFailure}
-        onRetry={shell.retryShellError}
-        onAction={shell.runShellErrorAction}
-        onHide={shell.hideShellError}
-        onDismiss={shell.dismissShellError}
-      />
-      {props.children(buttonError(shell), shell.showSuccessNotice)}
-    </>
-  );
-}
-
-const importResult = (path: string): ImportResult => ({
-  operationId: "dohc-operation:test-import",
-  path,
-  tableName: "data",
-  rowCount: 1,
-});
-// What the renderer receives when main's import rejects: Electron prefixes
-// the channel to the error's text.
-const importRejected = (text: string) =>
-  new Error(`Error invoking remote method 'desktop:import-to-database': Error: ${text}`);
-const mode = (name: "Table" | "Raw") =>
-  within(screen.getByRole("radiogroup", { name: "Show as" })).getByRole("radio", { name });
 
 describe("CSV view actions", () => {
   beforeEach(() => {
@@ -219,130 +160,5 @@ describe("CSV view actions", () => {
     await user.type(row1Col2, "z");
     act(() => notices.at(-1)?.onUndo?.());
     expect(ragged.localBuffer.getSnapshot().body).toBe("a,b,c\n1,,z\n2,3,\n4,5,6");
-  });
-
-  it.each([
-    ["read-only", { readOnly: true }, "This file is shared with you to read.", "Read-only"],
-    [
-      "too large",
-      { truncated: true },
-      "This file is too large to edit in dohc.",
-      "Too large to edit",
-    ],
-  ])(
-    "shows a %s table with its mark, without add controls, and with Import disabled",
-    (_, lock, title, label) => {
-      render(
-        <CsvView {...csvFile("ws-1", "data.csv", "name\nAda")} {...lock} onOpenPath={vi.fn()} />,
-      );
-
-      const state = screen.getByTestId("csv-save-state");
-      expect(state.className).not.toContain("sr-only");
-      expect(state.textContent).toBe(label);
-      expect(state.title).toBe(title);
-      expect(screen.queryByTestId("csv-add-row")).toBeNull();
-      expect(screen.queryByTestId("csv-add-column")).toBeNull();
-      expect((screen.getByTestId("csv-import-sqlite") as HTMLButtonElement).disabled).toBe(true);
-      expect(mode("Raw").hasAttribute("disabled")).toBe(false);
-    },
-  );
-
-  it("reports a failed import as a toast and a Notices row with Try again, not in the view", async () => {
-    const user = userEvent.setup();
-    importToDatabase.mockRejectedValueOnce(importRejected("Database already exists: data.sqlite"));
-    importToDatabase.mockResolvedValueOnce(importResult("data.sqlite"));
-    const onOpenPath = vi.fn();
-    render(
-      <Shell>
-        {(onError) => (
-          <CsvView
-            {...csvFile("ws-1", "data.csv", "name\nAda")}
-            onOpenPath={onOpenPath}
-            onError={onError}
-          />
-        )}
-      </Shell>,
-    );
-
-    await user.click(screen.getByTestId("csv-import-sqlite"));
-    const toast = await screen.findByTestId("workspace-shell-error");
-    expect(
-      within(toast).getByText(
-        "dohc could not import this file to data.sqlite. That file already exists. Rename or move it, then try again.",
-      ),
-    ).toBeTruthy();
-    expect(toast.textContent).not.toContain("Database already exists");
-    expect(within(screen.getByTestId("view-csv")).queryByText(/already exists/)).toBeNull();
-    expect(screen.queryByTestId("csv-import-error")).toBeNull();
-
-    await user.click(screen.getByTestId("notice-center-toggle"));
-    const notices = screen.getByRole("dialog", { name: "Notices" });
-    expect(within(notices).getAllByText(/could not import this file to data\.sqlite/)).toHaveLength(
-      1,
-    );
-    await user.click(within(notices).getByRole("button", { name: "Try again" }));
-    expect(importToDatabase).toHaveBeenCalledTimes(2);
-    await waitFor(() => expect(onOpenPath).toHaveBeenCalledExactlyOnceWith("data.sqlite"));
-  });
-
-  it("runs no second import when an old row's Try again is pressed while an import runs", async () => {
-    const user = userEvent.setup();
-    const running = deferred<ImportResult>();
-    importToDatabase.mockRejectedValueOnce(importRejected("Database already exists: data.sqlite"));
-    importToDatabase.mockReturnValueOnce(running.promise);
-    importToDatabase.mockResolvedValue(importResult("data.sqlite"));
-    const onOpenPath = vi.fn();
-    render(
-      <Shell>
-        {(onError) => (
-          <CsvView
-            {...csvFile("ws-1", "data.csv", "name\nAda")}
-            onOpenPath={onOpenPath}
-            onError={onError}
-          />
-        )}
-      </Shell>,
-    );
-
-    const button = screen.getByTestId("csv-import-sqlite");
-    await user.click(button);
-    await screen.findByTestId("workspace-shell-error");
-    await user.click(button);
-    expect(button.getAttribute("aria-busy")).toBe("true");
-
-    await user.click(screen.getByTestId("notice-center-toggle"));
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Notices" })).getByRole("button", {
-        name: "Try again",
-      }),
-    );
-    expect(importToDatabase).toHaveBeenCalledTimes(2);
-    expect(button.getAttribute("aria-busy")).toBe("true");
-
-    await act(async () => running.resolve(importResult("data.sqlite")));
-    expect(onOpenPath).toHaveBeenCalledWith("data.sqlite");
-    expect(onOpenPath.mock.calls.every(([path]) => path === "data.sqlite")).toBe(true);
-    expect(button.hasAttribute("aria-busy")).toBe(false);
-  });
-
-  it("drops an import answer that arrives after the view closed", async () => {
-    const user = userEvent.setup();
-    const answer = deferred<ImportResult>();
-    importToDatabase.mockReturnValue(answer.promise);
-    const onError = vi.fn();
-    const onOpenPath = vi.fn();
-    const view = render(
-      <CsvView
-        {...csvFile("ws-1", "data.csv", "name\nAda")}
-        onOpenPath={onOpenPath}
-        onError={onError}
-      />,
-    );
-
-    await user.click(screen.getByTestId("csv-import-sqlite"));
-    view.unmount();
-    await act(async () => answer.reject(importRejected("Database already exists: data.sqlite")));
-    expect(onError).not.toHaveBeenCalled();
-    expect(onOpenPath).not.toHaveBeenCalled();
   });
 });

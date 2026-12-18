@@ -2,18 +2,14 @@ import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { canonicalWorkspaceRoot, FOLDER_CHANGED } from "./createWorkspaceFolder";
-import { mergeShareSkippedOps, type RegistryEntry } from "./registryStore";
-import { updateShareMountRecords } from "./shareMounts";
+import { type RegistryEntry } from "./registryStore";
 import { readSyncHistory, recordNeverSynced } from "./syncHistory";
 import { createTestScratch } from "./testTemp";
 import {
-  acknowledgeWorkspaceShareSkips,
   findWorkspace,
-  reconcileWorkspaceRecipientShares,
   registerWorkspace,
   setWorkspaceRemote,
   setWorkspaceShareView,
-  updateWorkspaceShareMounts,
 } from "./WorkspaceRegistry";
 
 const userData = vi.hoisted(() => ({ path: "" }));
@@ -27,14 +23,6 @@ const shareView = {
   genericChatWritable: false,
   grantedSelector: selector,
 };
-const mount = (shareId: string) => ({
-  shareId,
-  label: shareId,
-  granterEmail: "ana@dohc.test",
-  relayUrl: "https://relay.dohc.test",
-  grantedSelector: selector,
-});
-const ended = <Row>(row: Row) => ({ ...row, ended: true });
 
 beforeAll(async () => {
   userData.path = await createTestScratch("dohc-registry-");
@@ -55,11 +43,6 @@ async function workspace(
   registerWorkspace({ workspaceId, rootPath, kind: "personal", mode: "local-first", ...received });
   return { workspaceId, rootPath };
 }
-
-const endMount = (workspaceId: string, shareId: string) =>
-  updateWorkspaceShareMounts(workspaceId, (mounts) =>
-    updateShareMountRecords(mounts, shareId, ended),
-  );
 
 describe("the registry and the folder's sync record", () => {
   it("records a sync or opened share in the folder along with the registry", async () => {
@@ -82,48 +65,6 @@ describe("the registry and the folder's sync record", () => {
     const opened = await workspace("unwritable-folder");
     await expect(setWorkspaceShareView(opened.workspaceId, shareView)).rejects.toThrow();
     expect(findWorkspace(opened.workspaceId)?.shareView).toBeUndefined();
-  });
-});
-
-describe("changes that wait on the folder record", () => {
-  it("keeps both of two mounts ended together", async () => {
-    const received = await workspace("never-synced", { shareMounts: [mount("a"), mount("b")] });
-    await Promise.all([endMount(received.workspaceId, "a"), endMount(received.workspaceId, "b")]);
-    expect(findWorkspace(received.workspaceId)?.shareMounts).toEqual([
-      ended(mount("a")),
-      ended(mount("b")),
-    ]);
-  });
-
-  it("keeps an acknowledgement and a reconcile made meanwhile", async () => {
-    const skippedOps = mergeShareSkippedOps(undefined, [
-      {
-        originId: "origin-granter",
-        originSeq: 1,
-        opKind: "moment.append",
-        code: "share-boundary-violation",
-        detail: "refused 1",
-        atMs: 1000,
-      },
-    ]);
-    const received = await workspace("never-synced", {
-      shareMounts: [{ ...mount("a"), skippedOps }, mount("b")],
-    });
-    const ending = endMount(received.workspaceId, "a");
-    acknowledgeWorkspaceShareSkips(received.workspaceId, "a", skippedOps.generation);
-    reconcileWorkspaceRecipientShares(received.workspaceId, (entry) => ({
-      ...entry,
-      shareMounts: entry.shareMounts!.map((row) => (row.shareId === "b" ? ended(row) : row)),
-    }));
-    await ending;
-    expect(findWorkspace(received.workspaceId)?.shareMounts).toEqual([
-      {
-        ...mount("a"),
-        ended: true,
-        skippedOps: { ...skippedOps, acknowledgedGeneration: skippedOps.generation },
-      },
-      ended(mount("b")),
-    ]);
   });
 });
 

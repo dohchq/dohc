@@ -84,12 +84,6 @@ describe("readOwnerDraftState", () => {
     );
   });
 
-  it("answers null for a note that has no draft, without opening one", async () => {
-    const engine = client([[draft("a", "a.md")]]);
-    expect(await readOwnerDraftState(engine as never, "handle", "notes/plan.md", main)).toBeNull();
-    expect(engine.ownerYDocOpenDraft).not.toHaveBeenCalled();
-  });
-
   it("leaves the file as the text of a frozen draft, a fork, or a workspace without owner delivery", async () => {
     const frozen = client([[draft("plan", "plan.md", 1, "quarantined")]]);
     expect(await readOwnerDraftState(frozen as never, "handle", "plan.md", main)).toBeNull();

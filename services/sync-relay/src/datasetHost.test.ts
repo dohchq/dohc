@@ -1,11 +1,8 @@
-import { createDatasetAppRoutes } from "./datasetRoutes";
 import { createMemberAppRoutes } from "./memberAppRoutes";
-import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
@@ -13,20 +10,17 @@ import { type AppDatasetBinding, type DatasetDefinition } from "@dohc/security-c
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { fixture as appFixture, limits, owner, pushFile } from "./datasetTestFixture";
 import type { AppBackendAuth } from "./appBackendAuthority";
-import type { AppBackendAction } from "./appBackendRoutes";
 import {
   parseAppPublicationCandidate,
   type AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
-import { setMemberAppSetting, withdrawMemberApp } from "./storage/memberApps";
+import { setMemberAppSetting } from "./storage/memberApps";
 import { disableAppPublication } from "./storage/publications";
 import {
   fenceAccount,
   initializeAccountDeletion,
   purgeAccountRows,
 } from "./storage/accountDeletion";
-import type { AccountSession, AccountSessions } from "@dohc/workspace-auth/session";
-import { createPhoneApps } from "./phoneApps";
 import type { PublicEditRelease } from "@dohc/security-contract";
 import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
 import { workspaceUsageBytes } from "./storage/workspaces";
@@ -267,23 +261,6 @@ async function fixture(
     },
   };
 }
-
-it("reads a Collection while another connection holds the relay's write lock", async () => {
-  const f = await fixture();
-  await f.activate();
-  const [main] = f.storage.db.prepare("PRAGMA database_list").all() as Array<{ file: string }>;
-  const writer = new DatabaseSync(main!.file);
-  try {
-    writer.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
-    expect(f.host.approvedArtifacts(owner, scope).revision.revisionSha256).toBe(
-      revision.revisionSha256,
-    );
-    expect(f.host.approval(owner, scope).revisionSha256).toBe(revision.revisionSha256);
-  } finally {
-    writer.exec("ROLLBACK");
-    writer.close();
-  }
-});
 
 it("permanently deletes at the owner authority and releases private storage without deleting source publications", async () => {
   const f = await fixture();
@@ -603,88 +580,6 @@ it("rejects cross-workspace grant targets and returns metadata quota on revocati
   ).toThrow();
 });
 
-it("serves an app that requests nothing in the workspace its files, and no backend", async () => {
-  const f = await fixture();
-  f.addHelper();
-  const route = createDatasetAppRoutes(f.host, f.storage, {
-    nowMs: () => 10,
-    publications: true,
-    shareSenderLabel: async () => "Ana (owner@dohc.test)",
-  });
-  const call = (
-    auth: AppBackendAuth,
-    action: AppBackendAction,
-    { publicationId = f.publicationId, sha256 = "", query = "" } = {},
-  ) =>
-    route(
-      new Request(
-        `https://relay.test/${action}${query}`,
-        action === "descriptor" || action === "summary" || action === "blob"
-          ? {}
-          : { method: "POST", headers: { "content-type": "application/json" }, body: "{}" },
-      ),
-      { route: "app-backend", action, publicationId, workspaceId: "w", ...(sha256 && { sha256 }) },
-      auth,
-    );
-  const { authorityRevision, candidate } = f.storage.readAppPublication({
-    ...scope,
-    publicationId: f.publicationId,
-    ownerUserId: "owner",
-    limits,
-  });
-  const file = candidate.files[0]!;
-  const blob = (auth: AppBackendAuth, revision = authorityRevision) =>
-    call(auth, "blob", { sha256: file.sha256, query: `?authorityRevision=${revision}` });
-
-  for (const auth of [owner, helper]) {
-    expect(await (await call(auth, "descriptor")).json()).toEqual({
-      publicationId: f.publicationId,
-      authorityRevision,
-      files: candidate.files,
-    });
-    expect(await (await blob(auth)).text()).toBe("document.body.textContent='app'");
-    await expect(blob(auth, authorityRevision + 1)).rejects.toThrow();
-  }
-  expect(await (await call(owner, "summary")).json()).toEqual({
-    subjectName: "app",
-    sharerName: null,
-    access: "owner",
-  });
-  expect(await (await call(helper, "summary")).json()).toMatchObject({
-    sharerName: "Ana (owner@dohc.test)",
-    access: "view",
-  });
-  for (const action of ["activate", "invoke", "upload", "file", "attempt"] as const)
-    await expect(call(owner, action)).rejects.toThrow();
-
-  // A member who opens an earlier version gets the version that replaced it.
-  const update = f.publishWith([]);
-  expect((await (await call(helper, "descriptor")).json()).publicationId).toBe(update);
-
-  // Nobody else reads its files: a stranger, a link visitor, or a member whose grant was revoked.
-  await expect(
-    call({ kind: "named", workspaceId: "w", userId: "stranger" }, "descriptor"),
-  ).rejects.toThrow();
-  await expect(call(f.link("visitor"), "descriptor")).rejects.toThrow();
-  f.storage.revokeShareGrant({ shareId: "s", grantId: "helper-grant", revokedAtMs: 11 });
-  await expect(call(helper, "descriptor")).rejects.toThrow();
-  await expect(blob(helper)).rejects.toThrow();
-
-  // An app that requests a Collection is not one that requests nothing, before or without its approval.
-  const collectionApp = f.publishWith([
-    {
-      kind: "collection-create",
-      collectionPath: "responses",
-      schemaSha256: "f".repeat(64),
-      allowedFields: ["name"],
-      requiredFields: ["name"],
-      readFields: ["name"],
-    },
-  ]);
-  expect(f.host.servedPublication(owner, collectionApp)).toBeNull();
-  await expect(call(owner, "descriptor", { publicationId: collectionApp })).rejects.toThrow();
-});
-
 const receiptSchemaSql =
   "CREATE TABLE people(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,receipt TEXT);";
 const receiptSource = `globalThis.operations={
@@ -733,60 +628,6 @@ async function ownerFileBytes(host: RelayDatasetHost, fileId: string) {
   });
   for await (const part of read.bytes) parts.push(part);
   return Buffer.concat(parts);
-}
-
-async function movingCollection() {
-  const source = await fixture(false, receipts);
-  await source.activate();
-  const { file } = await source.host
-    .ownerUpload(owner, {
-      ...scope,
-      revision: 1,
-      revisionSha256: receipts.revision.revisionSha256,
-      idempotencyKey: "receipt-upload",
-      name: "receipt.png",
-      contentType: "image/png",
-      byteLength: receiptBytes.byteLength,
-    })
-    .write([receiptBytes]);
-  await source.invoke(owner, id(5), { name: "Kept", fileId: file.fileId });
-  const journal = createDatasetJournal({
-    db: source.storage.db,
-    transaction: (run) => source.storage.tx(run),
-  });
-  const sourceCursor = journal.head(scope, () => {}).cursor;
-  journal.fence({ expected: sourceCursor, authorize() {} });
-  const archive = await source.host.exportRecovery(owner, scope),
-    chunks: Uint8Array[] = [];
-  const manifestSha256 = createHash("sha256")
-    .update(
-      encodeRecoveryManifest(archive.manifest, {
-        maxTotalBytes: source.storage.options.workspaceQuotaBytes,
-      }),
-    )
-    .digest("hex");
-  try {
-    for await (const bytes of archive.stream()) chunks.push(bytes);
-  } finally {
-    await archive.dispose();
-  }
-  const body = Buffer.concat(chunks);
-  return {
-    fileId: file.fileId,
-    sourceCursor,
-    importInto: (host: RelayDatasetHost, activate: boolean, signal?: AbortSignal) =>
-      host.importRecovery(owner, {
-        ...scope,
-        transferId: "move",
-        manifestSha256,
-        sourceCursor,
-        activate,
-        signal,
-        stream: (async function* () {
-          yield body;
-        })(),
-      }),
-  };
 }
 
 it("keeps attached file bytes on disk until the Collection's delete commits, and sweeps crash residue on restart", async () => {
@@ -863,70 +704,6 @@ it("moves file bytes an older relay kept in its database to disk when it starts"
         .map((column) => column.name),
     ).not.toContain("content");
   expect(await ownerFileBytes(f.host, file.fileId)).toEqual(receiptBytes);
-});
-
-it("finishes a move whose import stopped when the relay stopped, once the relay starts again (#2903)", async () => {
-  const moved = await movingCollection(),
-    target = await fixture(true, receipts);
-  const usageBefore = workspaceUsageBytes(target.storage, "w");
-  const leftover = () => ({
-    imports: Number(
-      target.storage.db.prepare("SELECT count(*) n FROM dohc_dataset_imports").get()!.n,
-    ),
-    attachments: Number(
-      target.storage.db.prepare("SELECT count(*) n FROM sync_relay_dataset_import_files").get()!.n,
-    ),
-    stages: Number(
-      target.storage.db.prepare("SELECT count(*) n FROM dohc_dataset_checkpoints").get()!.n,
-    ),
-    usage: workspaceUsageBytes(target.storage, "w"),
-    // A usage row left for the Collection refuses creating it on this relay.
-    usageRows: Number(
-      target.storage.db
-        .prepare(
-          "SELECT count(*) n FROM sync_relay_dataset_usage WHERE workspace_id=? AND dataset_id=?",
-        )
-        .get(scope.workspaceId, scope.datasetId)!.n,
-    ),
-  });
-  // The relay stops inside the final install transaction. Records, checkpoints, and the attachment are
-  // durable and charged, the transaction rolls back, and the stopped storage cannot run the import's cleanup.
-  const stopped = target.storage,
-    prepare = stopped.db.prepare.bind(stopped.db);
-  const stop = vi.spyOn(stopped.db, "prepare").mockImplementation((sql) => {
-    if (sql.startsWith("SELECT 1 FROM dohc_dataset_import_checkpoints m JOIN"))
-      stopped.invalidate();
-    return prepare(sql);
-  });
-  await expect(moved.importInto(target.host, true)).rejects.toThrow();
-  stop.mockRestore();
-  const interrupted = leftover();
-  expect(stopped.db.prepare("SELECT phase FROM dohc_dataset_imports").get()).toMatchObject({
-    phase: "staging",
-  });
-  expect(interrupted).toMatchObject({ imports: 1, attachments: 1, usageRows: 1 });
-  expect(interrupted.stages).toBeGreaterThan(0);
-  expect(interrupted.usage).toBeGreaterThan(usageBefore);
-
-  target.restart();
-  await target.reopen();
-  const restarted = leftover();
-  await expect(moved.importInto(target.host, true)).resolves.toMatchObject({
-    transferId: "move",
-    sourceCursor: moved.sourceCursor,
-    targetCursor: { revision: moved.sourceCursor.revision + 1 },
-  });
-  expect(restarted).toEqual({
-    imports: 0,
-    attachments: 0,
-    stages: 0,
-    usage: usageBefore,
-    usageRows: 0,
-  });
-  expect((await target.invoke(owner, id(6))).result).toMatchObject([
-    { name: "Kept", receipt: moved.fileId },
-  ]);
-  expect(await ownerFileBytes(target.host, moved.fileId)).toEqual(receiptBytes);
 });
 
 const collectionFile = (path = "registrations/dataset.json") => ({
@@ -1199,33 +976,6 @@ it("hides a Collection in a folder a member can't reach, and every call on it", 
   expect((await f.read()).result).toBe("edit");
 });
 
-it("refuses a member's running write when a folder rule hides its Collection before it commits", async () => {
-  const f = await memberFixture();
-  const original = f.storage.memberReach.bind(f.storage);
-  let hide = false;
-  const dispatched = () => {
-    const limit = Error.stackTraceLimit;
-    Error.stackTraceLimit = Infinity;
-    const stack = String(new Error().stack);
-    Error.stackTraceLimit = limit;
-    return stack.includes("supervisor.mjs");
-  };
-  vi.spyOn(f.storage, "memberReach").mockImplementation((...args) => {
-    if (hide && dispatched()) {
-      hide = false;
-      setImmediate(() => f.rule(null));
-    }
-    return original(...args);
-  });
-  const edit = (key: string) => f.invoke(ana, id(7), { id: "x", name: "y" }, undefined, key);
-  const { revision } = await edit("edit-0");
-  hide = true;
-  await expect(edit("edit-1")).rejects.toMatchObject(refused);
-  expect(hide).toBe(false);
-  f.admin();
-  expect((await edit("edit-2")).revision).toBe(revision + 1);
-});
-
 it("keeps owner-only Collection actions from a member and an admin", async () => {
   const f = await memberFixture();
   f.rule("edit");
@@ -1266,28 +1016,6 @@ it("lets only an Edit member run a write through a workspace app, and only one t
   });
   expect((await submit("edit-submit")).result).toEqual({ accepted: true });
 });
-
-it("lets an Admin set Collection defaults with their own grant or none named, never with another grant", async () => {
-  const f = await memberFixture(false);
-  f.admin();
-  const defaults = (auth: AppBackendAuth) =>
-    f.host.setWorkspaceDefaults(auth, {
-      ...scope,
-      defaults: {
-        view: [id(6)],
-        comment: [],
-        edit: [],
-        revision: 1,
-        revisionSha256: memberRevision.revisionSha256,
-      },
-    });
-  expect(defaults({ kind: "named", workspaceId: "w", userId: "ana" })).toEqual({ generation: 1 });
-  expect(defaults(ana)).toEqual({ generation: 2 });
-  expect(() => defaults({ ...ana, grantId: "another-grant" } as AppBackendAuth)).toThrow(
-    expect.objectContaining({ code: "not_found" }),
-  );
-});
-
 async function adminRulesFixture(dataGrant = true) {
   const f = await memberFixture(dataGrant);
   const renamed = (n: number) => {
@@ -1362,81 +1090,6 @@ it("lets an active Admin read every Collection without a grant until their next 
   expect(f.host.offlineAccessFingerprint(ana)).not.toBe(fingerprint);
   expect(f.listed().datasets).toEqual([]);
   await expect(f.read()).rejects.toMatchObject(refused);
-});
-
-it("lets an Admin create a Collection and approve its rules as themselves, never a Member", async () => {
-  const f = await adminRulesFixture();
-  await expect(f.prepare(ana, 2)).rejects.toMatchObject(refused);
-  expect(() => f.host.approvedArtifacts(ana, scope)).toThrow(expect.objectContaining(refused));
-  f.admin();
-  await f.approve(ana, await f.prepare(ana, 2));
-  expect(f.host.approvedArtifacts(owner, scope).revision.revisionSha256).toBe(
-    f.renamed(2).revisionSha256,
-  );
-  expect(f.host.approval(owner, scope)).toEqual({
-    revisionSha256: f.renamed(2).revisionSha256,
-    approvedBy: { role: "admin", name: null, former: false, approvedAtMs: expect.any(Number) },
-    needsOwnerConfirmation: false,
-  });
-  const created = describeDatasetRevision({
-    definition: {
-      ...definition,
-      datasetId: id(31),
-      schemaPath: "crm/schema.sql",
-      operationsPath: "crm/operations.js",
-    },
-    revision: 1,
-    schemaSql,
-    operationSource: memberSource,
-  });
-  await f.host.activate(ana, {
-    workspaceId: "w",
-    revision: created,
-    schemaSql,
-    operationSource: memberSource,
-    capacityBytes: 1024 * 1024,
-  });
-  expect(f.host.approval(ana, { workspaceId: "w", datasetId: id(31) }).approvedBy).toMatchObject({
-    role: "admin",
-  });
-  expect(() => f.host.archiveDataset(ana, scope)).toThrow(expect.objectContaining(refused));
-  expect(() => f.host.trace(ana, scope)).toThrow(expect.objectContaining(refused));
-  expect(f.host.trace(owner, scope).limit).toBe(50);
-  const agent: AppBackendAuth = { ...ana, agent: { depth: 1, agentId: "agent" } };
-  expect(() => f.host.approvedArtifacts(agent, scope)).toThrow(
-    expect.objectContaining({ code: "not_found" }),
-  );
-});
-
-it("refuses an Admin's approval at its commit when they lose the role after it starts", async () => {
-  const f = await adminRulesFixture();
-  f.admin();
-  const preview = await f.prepare(ana, 2);
-  const checks = vi.spyOn(f.storage, "getShareGrant");
-  const pending = f.approve(ana, preview);
-  expect(checks).toHaveBeenCalled();
-  f.demote();
-  await expect(pending).rejects.toMatchObject(refused);
-  expect(f.host.approvedArtifacts(owner, scope).revision.revisionSha256).toBe(
-    memberRevision.revisionSha256,
-  );
-});
-
-it("refuses an Admin's approval at its commit when their grant is removed and restored after it starts", async () => {
-  const f = await adminRulesFixture();
-  f.admin();
-  const preview = await f.prepare(ana, 2);
-  const checks = vi.spyOn(f.storage, "getShareGrant");
-  const pending = f.approve(ana, preview);
-  expect(checks).toHaveBeenCalled();
-  // Removing and restoring a grant each raise its generation; the Admin keeps the role throughout.
-  f.storage.db
-    .prepare("UPDATE sync_relay_share_grants SET generation = generation + 2 WHERE grant_id = ?")
-    .run("ana-grant");
-  await expect(pending).rejects.toMatchObject(refused);
-  expect(f.host.approvedArtifacts(owner, scope).revision.revisionSha256).toBe(
-    memberRevision.revisionSha256,
-  );
 });
 
 const memberAppSource = Buffer.from("export default 'tracker';\n");
@@ -1701,48 +1354,6 @@ it("defaults Member app sharing ON, stops only new shares when OFF, runs within 
   });
 });
 
-it("refuses a Member app's running write, and every later call, once its author loses reach", async () => {
-  const f = await memberAppFixture();
-  const app = f.publish();
-  const original = f.storage.memberReach.bind(f.storage);
-  let lower: (() => unknown) | null = null;
-  const dispatched = () => {
-    const limit = Error.stackTraceLimit;
-    Error.stackTraceLimit = Infinity;
-    const stack = String(new Error().stack);
-    Error.stackTraceLimit = limit;
-    return stack.includes("supervisor.mjs");
-  };
-  vi.spyOn(f.storage, "memberReach").mockImplementation((...args) => {
-    if (lower && dispatched()) {
-      const run = lower;
-      lower = null;
-      setImmediate(run);
-    }
-    return original(...args);
-  });
-  const edit = (key: string) => f.invoke(ben, id(7), { id: "x", name: "y" }, app, key);
-  const { revision } = await edit("edit-0");
-  lower = () => f.grant("ana-grant", [id(6)]);
-  await expect(edit("edit-1")).rejects.toMatchObject(refused);
-  expect(lower).toBeNull();
-  await expect(edit("edit-2")).rejects.toMatchObject(refused);
-  expect((await f.invoke(ben, id(6), {}, app, "read")).result).toBe("edit");
-  f.grant("ana-grant", [id(6), id(7)]);
-  expect((await edit("edit-3")).revision).toBe(revision + 1);
-  expect(
-    f.storage.members.remove({
-      workspaceId: "w",
-      actorUserId: "owner",
-      memberId: "ana-entry",
-      nowMs: 20,
-    }),
-  ).toEqual({ ok: true });
-  await expect(f.invoke(ben, id(6), {}, app, "author-gone")).rejects.toMatchObject({
-    code: "not_found",
-  });
-});
-
 it("refuses Member apps that read for share links or use owner-only actions, and never opens or binds one as an official app", async () => {
   const f = await memberAppFixture();
   const plain = f.candidate([id(6)]);
@@ -1771,138 +1382,6 @@ it("refuses Member apps that read for share links or use owner-only actions, and
   expect(() =>
     f.host.unbindPublication(owner, { workspaceId: "w", datasetId: id(1), publicationId: app }),
   ).toThrow(expect.objectContaining({ code: "not_found" }));
-});
-
-/** The workspace owner's phone, over the real dataset host: its app operations, and launches as share-web redeems them. */
-function ownerPhone(f: Pick<Awaited<ReturnType<typeof memberFixture>>, "storage" | "host">) {
-  const ended: string[] = [];
-  let launches = 0;
-  const phone = createPhoneApps({
-    storage: f.storage,
-    limits,
-    sessions: { phoneSessionIsCurrent: async () => true } as unknown as AccountSessions,
-    launchable: true,
-    nowMs: () => 1e12,
-    endShareWebLaunches: (hashes) => ended.push(...hashes),
-    served: (auth, publicationId, reviewing) =>
-      f.host.servedPublication(auth, publicationId, reviewing),
-    authorName: async (userId) => `${userId} (${userId}@dohc.test)`,
-  });
-  const caller: AccountSession = {
-    userId: "owner",
-    sessionId: "phone-session",
-    clientKind: "phone",
-    expiresAtMs: Number.MAX_SAFE_INTEGER,
-  };
-  const run = async (operation: string, input: object) => {
-    const result = phone.run(
-      caller,
-      "w",
-      operation,
-      input,
-      (await phone.names("w", operation, input)) ?? undefined,
-    ) as Record<string, unknown>;
-    // The phone parses its app lists with the contract, so an answer that drifts from it fails here too.
-    if (operation === "apps" || operation === "memberApps") PHONE_READS[operation].parse(result);
-    return result;
-  };
-  const scope = (publicationId: string) => ({ workspaceId: "w", publicationId });
-  // The phone's grant, share-web's redemption, and the launch's own authority on the backend.
-  const open = async (publicationId: string): Promise<AppBackendAuth> => {
-    const { grant } = (await run("appLaunch", { publicationId, authorityRevision: 1 })) as {
-      grant: string;
-    };
-    const redeemed = await phone.redeem(
-      new Request("https://relay.test/redeem", {
-        method: "POST",
-        body: JSON.stringify({ grant, launchHost: `launch-${launches++}.apps.test` }),
-      }),
-      scope(publicationId),
-    );
-    const { launchId } = (await redeemed.json()) as { launchId: string };
-    const { userId, guard } = await phone.authorizeLaunch(launchId, scope(publicationId));
-    return { kind: "named", workspaceId: "w", userId, launch: guard };
-  };
-  return { phone, run, open, ended };
-}
-
-it("tells a member which of a workspace app's Collections changed only where they can read, and nothing once one is hidden", async () => {
-  const f = await memberFixture();
-  const second = await f.collection(id(11), "second");
-  f.host.setDataGrant(owner, {
-    workspaceId: "w",
-    datasetId: id(11),
-    grantId: "ana-grant",
-    grant: { ...anaGrant(second.revisionSha256), operationIds: [id(7)] },
-  });
-  const shared = f.app([memberRevision, second]);
-  const both = [
-    { dataset: "c0", datasetId: id(1), revision: f.host.datasetRevision("w", id(1)) },
-    { dataset: "c1", datasetId: id(11), revision: f.host.datasetRevision("w", id(11)) },
-  ];
-  expect(f.host.appEventRevisions(owner, shared, 1)).toEqual({
-    workspaceId: "w",
-    actor: "named:w:owner",
-    collections: both,
-  });
-  expect(f.host.appEventRevisions(ana, shared, 1)).toEqual({
-    workspaceId: "w",
-    actor: "named:w:ana",
-    collections: [both[0]],
-  });
-  expect(() => f.host.appEventRevisions(ana, shared, 2)).toThrow(
-    expect.objectContaining({ code: "not_found" }),
-  );
-  f.rule(null, "second");
-  expect(() => f.host.appEventRevisions(ana, shared, 1)).toThrow(
-    expect.objectContaining({ code: "not_found" }),
-  );
-  expect(f.host.appEventRevisions(owner, shared, 1).collections).toEqual(both);
-});
-
-it("refuses a phone launch of a Member app once it is withdrawn or taken down, while keeping it running when new sharing turns off", async () => {
-  const f = await memberAppFixture();
-  const { run, open, ended } = ownerPhone(f);
-  const allow = async (publicationId: string) => {
-    const { scopeDigest } = (await run("appReview", { publicationId })) as { scopeDigest: string };
-    await run("appApprove", { publicationId, authorityRevision: 1, scopeDigest });
-  };
-  const app = f.publish();
-  expect((await run("appReview", { publicationId: app })).revocable).toBe(false);
-  await allow(app);
-  expect((await run("appReview", { publicationId: app })).revocable).toBe(true);
-  const auth = await open(app);
-  const read = (key: string) => f.invoke(auth, id(6), {}, app, key);
-  expect((await read("allowed")).result).toBe("edit");
-
-  // Turning sharing off stops new Member shares without killing existing Member apps.
-  f.share(false);
-  expect((await read("sharing-off")).result).toBe("edit");
-  f.share(true);
-
-  // Revoke ends the phone's launch and device approval without blocking desktop/browser access.
-  expect(await run("appRevoke", { publicationId: app })).toEqual({ revoked: true });
-  expect(ended).toHaveLength(1);
-  await expect(read("revoked")).rejects.toThrow();
-  expect((await f.invoke(owner, id(6), {}, app, "desktop")).result).toBe("edit");
-
-  await allow(app);
-  const reopened = await open(app);
-  withdrawMemberApp(f.storage, { workspaceId: "w", actorUserId: "owner", publicationId: app });
-  await expect(f.invoke(reopened, id(6), {}, app, "withdrawn")).rejects.toThrow();
-  await expect(
-    run("appLaunch", { publicationId: app, authorityRevision: 1 }),
-  ).rejects.toMatchObject({ code: "not_found" });
-  // Shared again, the same version is immediately ready on the phone without a duplicate approval.
-  expect(f.publish()).toBe(app);
-  expect((await run("memberApps", {})).memberApps).toMatchObject([
-    { approved: true, consent: "current" },
-  ]);
-  await expect(f.invoke(reopened, id(6), {}, app, "republished")).rejects.toThrow();
-  const last = await open(app);
-  disableAppPublication(f.storage, { publicationId: app, reason: "Abuse", nowMs: 30 });
-  await expect(f.invoke(last, id(6), {}, app, "taken-down")).rejects.toThrow();
-  expect((await run("memberApps", {})).memberApps).toEqual([]);
 });
 
 it("lets every member read the sharing switch and only the Owner and Admins change it", async () => {

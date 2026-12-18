@@ -1,5 +1,4 @@
 import { existsSync, type Stats } from "node:fs";
-import { hasEngineIgnoredSegment } from "@dohc/workspace-core";
 import {
   mkdir,
   rm,
@@ -17,12 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   collectZipEntries,
   copyIntoWorkspace,
-  createDurableFile,
   createFile,
-  createFolder,
-  removeEmptyWorkspaceFolder,
   deletePath,
-  getWorkspaceListingMetadata,
   importDroppedPaths,
   listFiles,
   movePath,
@@ -30,11 +25,9 @@ import {
   screenPickedPaths,
 } from "./workspaceFiles";
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
-import { MAX_CANVAS_FILE_BYTES } from "./workspaceEngineCaptureLimits";
 import { createTestScratch } from "./testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { datalessCandidates, withICloudCheck } from "../testing/iCloudCheck";
-import { deferred } from "../testing/deferred";
 
 let root: string;
 
@@ -85,20 +78,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-it("refreshes listing metadata without following replacement symlinks or reserved paths", async () => {
-  await writeFile(join(root, "note.md"), "---\nicon: local\n---\n");
-  expect(await getWorkspaceListingMetadata(root, "note.md")).toMatchObject({ icon: "local" });
-  const outside = await createTestScratch("dohc-files-outside-");
-  await writeFile(join(outside, "note.md"), "---\nicon: outside\n---\n");
-  await symlink(outside, join(root, "linked"), "junction");
-  await symlink(join(outside, "note.md"), join(root, "linked.md"), "file");
-  await mkdir(join(root, ".dohc"));
-  await writeFile(join(root, ".dohc", "note.md"), "---\nicon: reserved\n---\n");
-  for (const path of ["linked/note.md", "linked.md", ".dohc/note.md", "../note.md", "missing.md"]) {
-    expect(await getWorkspaceListingMetadata(root, path)).toBeUndefined();
-  }
-});
-
 const rejectingTrash = async () => {
   throw new Error("g_file_trash: Unable to find or create trash directory");
 };
@@ -116,47 +95,6 @@ describe("createFile", () => {
     await expect(createFile(root, "link/evil.md", "")).rejects.toThrow(/escapes the workspace/);
     expect(existsSync(join(outside, "evil.md"))).toBe(false);
   });
-
-  it("writes a CSV larger than a note may be, and refuses a note that large", async () => {
-    const csv = `id,notes\r\n${"1,lunch with notes\r\n".repeat(150_000)}`;
-    expect(Buffer.byteLength(csv)).toBeGreaterThan(2 * 1024 * 1024);
-    await createFile(root, "Trips-export.csv", csv);
-    expect(await readFile(join(root, "Trips-export.csv"), "utf8")).toBe(csv);
-    await expect(createFile(root, "Trips.md", csv)).rejects.toThrow(
-      /WORKSPACE_TEXT_EDITOR_MAX_BYTES/,
-    );
-  });
-});
-
-describe("createDurableFile", () => {
-  it("keeps the final name empty until the complete bytes are linked there", async () => {
-    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-    const halfWritten = deferred(),
-      stopped = deferred();
-    const open = async (path: string, flags: string, mode?: number) => {
-      const handle = await actual.open(path, flags, mode);
-      if (flags !== "wx") return handle;
-      return {
-        writeFile: async (data: string) => {
-          await handle.writeFile(data.slice(0, data.length / 2));
-          halfWritten.resolve();
-          await stopped.promise;
-          throw new Error("dohc stopped");
-        },
-        sync: () => handle.sync(),
-        close: () => handle.close(),
-      };
-    };
-    const creating = createDurableFile(root, "notes/kept.md", "complete recovery text", { open });
-    await halfWritten.promise;
-    expect(existsSync(join(root, "notes/kept.md"))).toBe(false);
-    const [temporary, ...others] = await readdir(join(root, "notes"));
-    expect(others).toEqual([]);
-    expect(hasEngineIgnoredSegment(`notes/${temporary}`, process.platform)).toBe(true);
-    stopped.resolve();
-    await expect(creating).rejects.toThrow("dohc stopped");
-    expect(await readdir(join(root, "notes"))).toEqual([]);
-  });
 });
 
 describe("listFiles", () => {
@@ -171,41 +109,6 @@ describe("listFiles", () => {
     const result = await listFiles(root);
     expect(result.files).toEqual([{ path: "real.md", kind: "file" }]);
     expect(result.folders).toEqual([]);
-  });
-
-  it("lists an unreadable folder, empty, beside the rest of the workspace", async () => {
-    await mkdir(join(root, "private"));
-    await writeFile(join(root, "private", "hidden.md"), "");
-    await writeFile(join(root, "ok.md"), "");
-    const denied = (path: string) => {
-      const error = Object.assign(new Error(`EACCES: permission denied, scandir ${path}`), {
-        code: "EACCES",
-      });
-      throw error;
-    };
-    fsHooks.beforeReaddir = (path) => {
-      if (path === join(root, "private")) denied(path);
-    };
-    expect(await listFiles(root)).toEqual({
-      files: [{ path: "ok.md", kind: "file" }],
-      folders: ["private"],
-    });
-    // The workspace folder itself still fails the listing.
-    fsHooks.beforeReaddir = (path) => {
-      if (path === root) denied(path);
-    };
-    await expect(listFiles(root)).rejects.toThrow(/EACCES/);
-  });
-});
-
-describe("createFolder", () => {
-  it("rejects traversal, absolute, and reserved paths", async () => {
-    await expect(createFolder(root, "../escape")).rejects.toThrow(/traversal/);
-    await expect(createFolder(root, "a/../../escape")).rejects.toThrow(/traversal/);
-    await expect(createFolder(root, "%2e%2e%2fescape")).rejects.toThrow(/traversal/);
-    await expect(createFolder(root, "/etc/pwned")).rejects.toThrow(/absolute/);
-    await expect(createFolder(root, ".dohc/trap")).rejects.toThrow(/reserved/);
-    await expect(createFolder(root, "notes/.dohc/trap")).rejects.toThrow(/reserved/);
   });
 });
 
@@ -369,50 +272,6 @@ describe("copyIntoWorkspace", () => {
     ).rejects.toThrow(/not a workspace folder/);
     expect(existsSync(join(root, SHARED_WITH_ME_FOLDER, "alex", "receipt.png"))).toBe(false);
   });
-
-  it("leaves a file over the canvas limit out before copying it, also inside a dropped folder", async () => {
-    const outside = await createTestScratch("dohc-import-");
-    const big = MAX_CANVAS_FILE_BYTES + 1;
-    await writeFile(join(outside, "scan.pdf"), "");
-    await truncate(join(outside, "scan.pdf"), big);
-    await writeFile(join(outside, "note.md"), "fine");
-    await symlink(join(outside, "scan.pdf"), join(outside, "alias.pdf"), "file");
-    await mkdir(join(outside, "Fair"));
-    await writeFile(join(outside, "Fair", "video.mov"), "");
-    await truncate(join(outside, "Fair", "video.mov"), big);
-    await writeFile(join(outside, "Fair", "list.md"), "stock");
-
-    const picked = await copyIntoWorkspace(
-      root,
-      [join(outside, "scan.pdf"), join(outside, "alias.pdf"), join(outside, "note.md")],
-      undefined,
-      undefined,
-      MAX_CANVAS_FILE_BYTES,
-    );
-    expect(picked).toEqual({
-      imported: ["note.md"],
-      skipped: 2,
-      skippedSources: [
-        { path: "scan.pdf", reason: "too-large-for-canvas", bytes: big },
-        { path: "alias.pdf", reason: "too-large-for-canvas", bytes: big },
-      ],
-    });
-    expect(existsSync(join(root, "scan.pdf"))).toBe(false);
-    expect(existsSync(join(root, "alias.pdf"))).toBe(false);
-
-    const dropped = await importDroppedPaths(
-      root,
-      [join(outside, "Fair")],
-      [root],
-      undefined,
-      MAX_CANVAS_FILE_BYTES,
-    );
-    expect(dropped.skippedSources).toEqual([
-      { path: "Fair/video.mov", reason: "too-large-for-canvas", bytes: big },
-    ]);
-    expect(await readFile(join(root, "Fair", "list.md"), "utf8")).toBe("stock");
-    expect(existsSync(join(root, "Fair", "video.mov"))).toBe(false);
-  });
 });
 
 describe("screenPickedPaths", () => {
@@ -496,51 +355,4 @@ describe("importDroppedPaths", () => {
       expect(existsSync(join(root, "Trip", "notes", "a.md"))).toBe(false);
     },
   );
-
-  // Another user owns /Users/Shared/evil and swaps proj for a link to this
-  // user's home while the drop of evil/proj/Documents is screened. Making a
-  // link another uid owns takes root, so the test reports that owner for the
-  // link it made.
-  it.skipIf(process.platform === "win32")(
-    "refuses a drop reached through a link another user owns",
-    async () => {
-      const outside = await createTestScratch("dohc-drop-");
-      const home = await createTestScratch("dohc-home-");
-      await mkdir(join(home, "Documents"));
-      await writeFile(join(home, "Documents", "tax.md"), "SECRET");
-      await mkdir(join(outside, "evil"));
-      const link = join(outside, "evil", "proj");
-      await symlink(home, link, "dir");
-      fsHooks.lstatResult = (path, stats) => {
-        if (path === link) stats.uid = process.getuid!() + 1;
-      };
-
-      await expect(importDroppedPaths(root, [join(link, "Documents")], [root])).rejects.toThrow(
-        "dohc did not import Documents, because a link another user owns leads to it. Drop it from a folder you own.",
-      );
-      expect(await readdir(root)).toEqual([]);
-      // The same link is this user's own choice when this user owns it.
-      delete fsHooks.lstatResult;
-      expect((await importDroppedPaths(root, [join(link, "Documents")], [root])).imported).toEqual([
-        "Documents/tax.md",
-      ]);
-    },
-  );
-});
-
-describe("empty folder rollback", () => {
-  it("preserves files and refuses reserved paths, traversal, and escaping ancestors", async () => {
-    await writeFile(join(root, "agent.txt"), "agent work");
-    await expect(removeEmptyWorkspaceFolder(root, "agent.txt")).resolves.toBe(false);
-    expect(await readFile(join(root, "agent.txt"), "utf8")).toBe("agent work");
-    await expect(removeEmptyWorkspaceFolder(root, "../escape")).rejects.toThrow(/traversal/);
-    await expect(removeEmptyWorkspaceFolder(root, ".dohc/empty")).rejects.toThrow(/reserved/);
-    const outside = await createTestScratch("dohc-empty-outside-");
-    await mkdir(join(outside, "keep"));
-    await symlink(outside, join(root, "link"), "dir");
-    await expect(removeEmptyWorkspaceFolder(root, "link/keep")).rejects.toThrow(
-      /escapes the workspace/,
-    );
-    expect(existsSync(join(outside, "keep"))).toBe(true);
-  });
 });

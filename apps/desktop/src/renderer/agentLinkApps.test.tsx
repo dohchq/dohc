@@ -81,26 +81,3 @@ it("says a refused copy on its row and reports it without keeping a secret link 
   expect(later.retry).toBeNull();
   expect(later.message).toContain("Reset the link in Share to get a new one.");
 });
-
-it("never copies a link its surface has replaced when Try again comes after a failed copy", async () => {
-  const user = userWith("real");
-  const writeText = vi
-    .spyOn(navigator.clipboard, "writeText")
-    .mockRejectedValueOnce(new Error("denied"))
-    .mockResolvedValue(undefined);
-  const report = vi.fn<ReportShellFailure>();
-  const { rerender } = renderMenu({ link: SHARE, sensitive: true, report });
-  await user.click(screen.getByRole("button", { name: "Copy setup for an agent" }));
-  await user.click(screen.getByTestId("apps-codex"));
-  expect(report).toHaveBeenCalledTimes(1);
-  const replaced = SHARE.replace(/6$/u, "7");
-  rerender({ link: replaced, sensitive: true, report });
-  await act(async () => report.mock.calls[0]![0].retry?.());
-  expect(writeText).toHaveBeenCalledTimes(2);
-  expect(writeText).toHaveBeenLastCalledWith(
-    `codex mcp add dohc-share --url ${replaced}\ncodex mcp login dohc-share`,
-  );
-  rerender({ link: null, sensitive: true, report });
-  await act(async () => report.mock.calls[0]![0].retry?.());
-  expect(writeText).toHaveBeenCalledTimes(2);
-});

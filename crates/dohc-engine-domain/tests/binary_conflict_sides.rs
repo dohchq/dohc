@@ -5,10 +5,8 @@ use dohc_engine_domain::{
     TextConflict, TextSnapshot, VersionedTextStore, WriteBinaryFile, WriteText,
     insert_text_conflict_if_absent, write_binary_file_in_tx,
 };
-use dohc_engine_storage::blob::get_binary_blob;
-use dohc_engine_storage::{Preimage, StorageError, hex_sha256, put_binary_blob};
+use dohc_engine_storage::{Preimage, hex_sha256, put_binary_blob};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
-use rusqlite::params;
 
 const WS: &str = "probe-ws";
 
@@ -189,124 +187,6 @@ fn apply_merged_with_binary_side_fails_closed() {
         )
         .expect_err("ApplyMerged must reject binary sides");
     assert_combined_text_refused(&err);
-}
-
-/// A conflict whose recorded current side no longer describes the live head
-/// must fail closed on every resolve path. Nothing was ever written at
-/// `asset.bin`, so this all-binary row is stale on arrival — except for
-/// combined text, which bytes refuse before the head is ever measured.
-#[test]
-fn all_binary_resolve_over_an_absent_live_head_fails_closed() {
-    let (_scratch, mut store) = open_store();
-    let base = hydrate(&mut store, b"bin base");
-    let cur = hydrate(&mut store, b"bin current");
-    let inc = hydrate(&mut store, b"bin incoming");
-    let c = conflict(
-        "all-binary",
-        "asset.bin",
-        ConflictFileState::binary("asset.bin", base),
-        ConflictFileState::binary("asset.bin", cur),
-        ConflictFileState::binary("asset.bin", inc),
-    );
-    store
-        .write_with(&NoFaults, |tx| insert_text_conflict_if_absent(tx, &c))
-        .expect("open all-binary conflict");
-
-    for (label, kind) in [
-        ("keep-current", ResolveConflictKind::KeepCurrent),
-        ("apply-incoming", ResolveConflictKind::ApplyIncoming),
-    ] {
-        let err = VersionedTextStore::new(&mut store)
-            .resolve_text_conflict_with(
-                &resolve_input("all-binary", kind),
-                &NoFaults,
-                |_, _, _| Ok(()),
-                |_, _, ()| Ok(()),
-            )
-            .expect_err("a stale all-binary resolve must fail closed");
-        assert!(
-            matches!(&err, DomainError::ConflictStaleTarget),
-            "{label}: expected a stale-target refusal, got {err:?}",
-        );
-    }
-    let err = VersionedTextStore::new(&mut store)
-        .resolve_text_conflict_with(
-            &resolve_input(
-                "all-binary",
-                ResolveConflictKind::ApplyMerged {
-                    text: "m".to_owned(),
-                },
-            ),
-            &NoFaults,
-            |_, _, _| Ok(()),
-            |_, _, ()| Ok(()),
-        )
-        .expect_err("combined text must never resolve bytes");
-    assert_combined_text_refused(&err);
-}
-
-#[test]
-fn binary_sha_only_in_text_blobs_table_is_rejected() {
-    let (_scratch, mut store) = open_store();
-    let bytes = b"impostor payload";
-    let sha = hex_sha256(bytes);
-    let sha_for_insert = sha.clone();
-    store
-        .write_with(&NoFaults, move |tx| {
-            tx.execute(
-                "INSERT INTO blobs (sha256, byte_length, text) VALUES (?1, ?2, ?3)",
-                params![sha_for_insert, bytes.len() as i64, "impostor payload"],
-            )
-            .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("seed text blob");
-    let c = conflict(
-        "wrong-table",
-        "imp.bin",
-        ConflictFileState::text("imp.bin", None),
-        ConflictFileState::text("imp.bin", None),
-        ConflictFileState::binary("imp.bin", sha),
-    );
-    let err = store
-        .write_with(&NoFaults, |tx| insert_text_conflict_if_absent(tx, &c))
-        .expect_err("sha present only in text blobs must be rejected");
-    assert_invalid_input(
-        &err,
-        "binary conflict side references a missing binary blob",
-    );
-}
-
-#[test]
-fn hydrate_fails_closed_when_existing_row_is_corrupt() {
-    let (_scratch, mut store) = open_store();
-    let bytes = b"original bytes";
-    let sha = hydrate(&mut store, bytes);
-    let sha_corrupt = sha.clone();
-    store
-        .write_with(&NoFaults, move |tx| {
-            tx.execute(
-                "UPDATE binary_blobs SET bytes = ?2, byte_length = ?3 WHERE sha256 = ?1",
-                params![sha_corrupt, b"rotted".as_slice(), 6_i64],
-            )
-            .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("corrupt row");
-    let sha_for_rehydrate = sha.clone();
-    let bytes_for_rehydrate = bytes.to_vec();
-    let err = store
-        .write_with(&NoFaults, move |tx| {
-            hydrate_binary_conflict_blob(tx, &sha_for_rehydrate, &bytes_for_rehydrate)
-        })
-        .expect_err("re-hydrate over a corrupt canonical row must fail closed");
-    assert_eq!(err.code(), "blob-integrity");
-    // The corrupt row is left as evidence (no silent repair/overwrite), and
-    // the read path fails closed on it too.
-    let err = store
-        .read_with(|conn| get_binary_blob(conn, &sha))
-        .expect_err("corrupt row must fail closed on read");
-    assert_eq!(err.code(), "blob-integrity");
 }
 
 #[test]

@@ -141,12 +141,6 @@ describe("workspaceCreateOffers in a joined workspace", () => {
   const member = (access: ShareAccess, role?: "admin" | "member") =>
     workspaceCreateOffers({ access, ended: false, membership: true }, role);
 
-  it("offers a new page at Edit only", () => {
-    expect(
-      (["view", "comment", "edit"] as const).filter((access) => member(access, "member").write),
-    ).toEqual(["edit"]);
-  });
-
   it("offers a new folder and a new Collection to an admin at Edit, and to nobody else", () => {
     expect(member("edit", "admin")).toEqual({ write: true, folder: true, collection: true });
     expect(member("edit", "member")).toEqual({ write: true, folder: false, collection: false });

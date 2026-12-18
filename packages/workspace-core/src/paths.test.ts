@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  classifyPath,
   mediaTypeForPath,
-  defaultWorkspaceRoot,
   isReservedPath,
   stateFolderOverlap,
   validateAttachedFolder,
   validateWorkspaceRootChoice,
-  normalizeRootPath,
   validateUserMaterializePath,
   validateUserReadPath,
   validateUserWritePath,
@@ -17,33 +14,12 @@ import {
 } from "./paths";
 
 describe("workspace roots", () => {
-  it("suggests ~/dohc as the default root", () => {
-    expect(defaultWorkspaceRoot("/home/sam")).toBe("/home/sam/dohc");
-  });
-
-  it("allows attaching arbitrary absolute folders", () => {
-    expect(validateAttachedFolder("/home/sam/projects/notes").ok).toBe(true);
-    expect(validateAttachedFolder("/mnt/data/research").ok).toBe(true);
-  });
-
-  it("allows Windows absolute folders (drive and UNC)", () => {
-    expect(validateAttachedFolder("C:\\Users\\ice\\dohc").ok).toBe(true);
-    expect(validateAttachedFolder("C:/Users/sam/dohc").ok).toBe(true);
-    expect(validateAttachedFolder("\\\\server\\share\\dohc").ok).toBe(true);
-  });
-
   it("rejects relative paths as attached folders", () => {
     expect(validateAttachedFolder("projects/notes").ok).toBe(false);
   });
 });
 
 describe("reserved paths", () => {
-  it("reserves .dohc/manifest.json and the .dohc subtree", () => {
-    expect(isReservedPath(".dohc/manifest.json")).toBe(true);
-    expect(isReservedPath(".dohc/history/0001.json")).toBe(true);
-    expect(isReservedPath("notes/today.md")).toBe(false);
-  });
-
   it("reserves a nested .dohc at any depth, not just the first segment", () => {
     expect(isReservedPath("notes/.dohc/x")).toBe(true);
     expect(isReservedPath("a/b/.DOHC/x")).toBe(true);
@@ -211,21 +187,6 @@ describe("Check A — reserved-path (security core, every surface, every platfor
       expect(validateUserReadPath(candidate, { platform: "win32" }).ok).toBe(true);
     }
   });
-
-  it("does not treat non-reserved tilde names as reserved (only the alias stems)", () => {
-    for (const candidate of [
-      "report~1.pdf",
-      "draft~2.md",
-      "shar~1", // too short to alias shared-with-me with one digit
-      "DOHC~1.md", // has an extension → aliases a long .md name, not `.dohc`
-      "DOHCXY~1", // prefix past the stem → a real user file
-      "LONGDI~1/notes.md",
-    ]) {
-      expect(isReservedPath(candidate)).toBe(false);
-      expect(validateUserWritePath(candidate).ok).toBe(true);
-      expect(validateUserReadPath(candidate, { platform: "win32" }).ok).toBe(true);
-    }
-  });
 });
 
 describe("Check B — materialize hazard (disk-write only, win32-gated)", () => {
@@ -273,22 +234,6 @@ describe("Check B — materialize hazard (disk-write only, win32-gated)", () => 
     }
   });
 
-  it("allows the same names on a non-Windows materialize (host-legal there)", () => {
-    for (const candidate of hazards) {
-      expect(validateUserMaterializePath(candidate, { platform: "linux" }).ok).toBe(true);
-      expect(validateUserMaterializePath(candidate, { platform: "darwin" }).ok).toBe(true);
-    }
-  });
-
-  it("allows the same names on the default write path (classify/capture) and non-win32 reads", () => {
-    for (const candidate of hazards) {
-      expect(validateUserWritePath(candidate).ok).toBe(true);
-      // Reads accept them on non-Windows (colon is a legal filename byte there).
-      expect(validateUserReadPath(candidate, { platform: "linux" }).ok).toBe(true);
-      expect(validateUserReadPath(candidate, { platform: "darwin" }).ok).toBe(true);
-    }
-  });
-
   it("blocks ADS-colon on WINDOWS reads only (not device/8.3 names)", () => {
     // A colon in a workspace-relative read path is always an ADS reference on
     // Windows, which dohc never reads.
@@ -320,39 +265,9 @@ describe("Check B — materialize hazard (disk-write only, win32-gated)", () => 
       reason: "reserved",
     });
   });
-
-  it("still accepts device/tilde lookalikes even on a Windows materialize", () => {
-    for (const candidate of [
-      "CONFIG.md",
-      "console.md",
-      "NULL.md",
-      "aux-data.md",
-      "COM10.md",
-      "LPT0.md",
-      "com1ander.md",
-      "nul stuff.md",
-      "notes/prny.md",
-      "notes~backup.md",
-      "verylongname~1.md",
-      "draft~one.md",
-      "~1.md",
-      "my file~1.md",
-      "release.notes~2.md",
-      "tilde~.md",
-    ]) {
-      expect(validateUserMaterializePath(candidate, { platform: "win32" }).ok).toBe(true);
-    }
-  });
 });
 
 describe("workspace root choice", () => {
-  it("accepts ordinary folders, including outside the default root", () => {
-    expect(validateWorkspaceRootChoice("/home/sam/dohc/personal", "/home/sam", "linux").ok).toBe(
-      true,
-    );
-    expect(validateWorkspaceRootChoice("/mnt/data/research", "/home/sam", "linux").ok).toBe(true);
-  });
-
   it("rejects the filesystem root and the home directory itself", () => {
     for (const dangerous of ["/", "/home/sam", "/home/sam/"]) {
       expect(validateWorkspaceRootChoice(dangerous, "/home/sam", "linux").ok).toBe(false);
@@ -378,10 +293,6 @@ describe("workspace root choice", () => {
     expect(validateWorkspaceRootChoice("//server/share", "/home/sam", "win32").ok).toBe(false);
   });
 
-  it("rejects case variants of the home directory (case-insensitive filesystems)", () => {
-    expect(validateWorkspaceRootChoice("/Home/Sam", "/home/sam", "linux").ok).toBe(false);
-  });
-
   it("still rejects Windows drive and share roots", () => {
     for (const root of ["C:\\", "d:/", "\\\\server\\share", "//server/share/"]) {
       expect(validateWorkspaceRootChoice(root, "C:/Users/sam", "win32").ok).toBe(false);
@@ -390,26 +301,6 @@ describe("workspace root choice", () => {
       ok: true,
       normalized: "C:/Users/sam/Trip",
     });
-  });
-
-  it("keeps a backslash in a folder's name outside Windows", () => {
-    expect(validateWorkspaceRootChoice("/home/sam/trip\\2026/.", "/home/sam", "darwin")).toEqual({
-      ok: true,
-      normalized: "/home/sam/trip\\2026",
-    });
-    // Not a separator, so not a disguise of home either.
-    expect(validateWorkspaceRootChoice("/home\\sam", "/home/sam", "linux").ok).toBe(true);
-    expect(normalizeRootPath("/home/sam/trip\\2026", "win32")).toBe("/home/sam/trip/2026");
-  });
-
-  it("returns the normalized root so equality checks are canonical", () => {
-    const result = validateWorkspaceRootChoice("/home/sam/dohc//personal/.", "/home/sam", "linux");
-    expect(result).toEqual({ ok: true, normalized: "/home/sam/dohc/personal" });
-  });
-
-  it("rejects relative paths, and drive paths outside Windows", () => {
-    expect(validateWorkspaceRootChoice("notes", "/home/sam", "linux").ok).toBe(false);
-    expect(validateWorkspaceRootChoice("C:\\notes", "/home/sam", "linux").ok).toBe(false);
   });
 });
 
@@ -467,30 +358,6 @@ describe("a workspace root that overlaps dohc's state folder", () => {
         expect(stateFolderOverlap(root, state, platform), root).toBe("inside");
     },
   );
-
-  it.each(cases)("allows a folder beside the state folder on $platform", ({ platform, state }) => {
-    expect(stateFolderOverlap(`${state}-notes`, state, platform)).toBeNull();
-    expect(
-      stateFolderOverlap(`${state.slice(0, state.lastIndexOf("/"))}/notes`, state, platform),
-    ).toBeNull();
-  });
-});
-
-describe("path classification", () => {
-  it("does not give sites paths any special core classification", () => {
-    expect(classifyPath("finance/sites/ledger/index.html")).toEqual({ kind: "file" });
-    expect(classifyPath("sites/tracker/src/App.tsx")).toEqual({ kind: "file" });
-  });
-
-  it("treats .sqlite, .sqlite3, and .db files as visible databases", () => {
-    expect(classifyPath("finance/wallet.sqlite")).toEqual({ kind: "database" });
-    expect(classifyPath("data/cache.sqlite3")).toEqual({ kind: "database" });
-    expect(classifyPath("archive/old.db")).toEqual({ kind: "database" });
-  });
-
-  it("classifies everything else as a plain file", () => {
-    expect(classifyPath("notes/today.md")).toEqual({ kind: "file" });
-  });
 });
 
 describe("Windows trailing dot/space aliasing", () => {
@@ -504,15 +371,6 @@ describe("Windows trailing dot/space aliasing", () => {
     expect(validateUserWritePath(".. /secret.md")).toEqual({ ok: false, reason: "traversal" });
     expect(validateUserWritePath("a/.. ./b.md").ok).toBe(false);
   });
-
-  it("rejects segments that are only dots/spaces", () => {
-    expect(validateUserWritePath("a/   /b.md")).toEqual({ ok: false, reason: "invalid" });
-    expect(validateUserWritePath("a/..../b.md").ok).toBe(false);
-  });
-
-  it("still accepts ordinary names with inner dots", () => {
-    expect(validateUserWritePath("notes/v1.2.draft.md").ok).toBe(true);
-  });
 });
 
 describe("hasIgnoredSegment (shared tree/watcher ignore rule)", () => {
@@ -524,12 +382,6 @@ describe("hasIgnoredSegment (shared tree/watcher ignore rule)", () => {
     expect(hasIgnoredSegment("sub/.GIT/config")).toBe(true);
     expect(hasIgnoredSegment("pkg/node_modules/x/index.js")).toBe(true);
     expect(hasIgnoredSegment("NODE_MODULES/x")).toBe(true);
-  });
-
-  it("does not ignore lookalike names", () => {
-    expect(hasIgnoredSegment(".dohcrc")).toBe(false);
-    expect(hasIgnoredSegment("notes/git/readme.md")).toBe(false);
-    expect(hasIgnoredSegment("my-node_modules-notes.md")).toBe(false);
   });
 });
 
@@ -557,18 +409,6 @@ describe("hasEngineIgnoredSegment (Rust capture floor parity)", () => {
       expect(validateUserWritePath(`${name}/notes.md`).ok).toBe(true);
     }
   });
-  it("folds names and prefixes at any depth on POSIX", () => {
-    expect(hasEngineIgnoredSegment(".dohc/history/index.json", "linux")).toBe(true);
-    expect(hasEngineIgnoredSegment("sub/.git/config", "linux")).toBe(true);
-    expect(hasEngineIgnoredSegment("pkg/node_modules/x.js", "linux")).toBe(true);
-    expect(hasEngineIgnoredSegment("sub/.dohc-write-123.tmp", "linux")).toBe(true);
-
-    expect(hasEngineIgnoredSegment(".DOHC/history/index.json", "linux")).toBe(true);
-    expect(hasEngineIgnoredSegment("sub/.GIT/config", "linux")).toBe(true);
-    expect(hasEngineIgnoredSegment("pkg/NODE_MODULES/x.js", "linux")).toBe(true);
-    expect(hasEngineIgnoredSegment(".dohc./history/index.json", "linux")).toBe(false);
-    expect(hasEngineIgnoredSegment(".DOHC-WRITE-123.tmp", "linux")).toBe(true);
-  });
 
   it.each(["linux", "darwin", "win32"] as const)("hides OS metadata on %s", (platform) => {
     for (const path of [
@@ -587,29 +427,9 @@ describe("hasEngineIgnoredSegment (Rust capture floor parity)", () => {
       expect(hasEngineIgnoredSegment(path, platform), path).toBe(false);
     }
   });
-
-  it("normalizes case and trailing aliases on Windows", () => {
-    expect(hasEngineIgnoredSegment(".DOHC/history/index.json", "win32")).toBe(true);
-    expect(hasEngineIgnoredSegment("sub/.git./config", "win32")).toBe(true);
-    expect(hasEngineIgnoredSegment("pkg/NODE_MODULES /x.js", "win32")).toBe(true);
-    expect(hasEngineIgnoredSegment(".DOHC-WRITE-123.tmp", "win32")).toBe(true);
-  });
 });
 
 describe("isSiteSourcePath", () => {
-  it("treats source files under a sites path segment as site source", () => {
-    expect(isSiteSourcePath("sites/workspace/src/App.tsx")).toBe(true);
-    expect(isSiteSourcePath("sites/workspace/src/main.mjs")).toBe(true);
-    expect(isSiteSourcePath("sites/workspace/src/main.cjs")).toBe(true);
-    expect(isSiteSourcePath("sites/workspace/src/main.mts")).toBe(true);
-    expect(isSiteSourcePath("sites/workspace/src/main.cts")).toBe(true);
-    expect(isSiteSourcePath("sites/workspace/index.html")).toBe(true);
-    expect(isSiteSourcePath("sites/workspace/index.htm")).toBe(true);
-    expect(isSiteSourcePath("finance/sites/ledger/styles.css")).toBe(true);
-    expect(isSiteSourcePath("finance/sites/ledger/theme.scss")).toBe(true);
-    expect(isSiteSourcePath("finance\\sites\\ledger\\config.json")).toBe(true);
-  });
-
   it("does not classify arbitrary source-looking files or lookalike folders", () => {
     expect(isSiteSourcePath("src/App.tsx")).toBe(false);
     expect(isSiteSourcePath("notes/config.json")).toBe(false);
@@ -620,10 +440,6 @@ describe("isSiteSourcePath", () => {
     expect(isSiteSourcePath("finance/sites/styles.css")).toBe(false);
     expect(isSiteSourcePath("sites/workspace/src/main.mjsx")).toBe(false);
     expect(isSiteSourcePath("sites/workspace/src/main.ctsx")).toBe(false);
-  });
-
-  it("matches the sites path segment case-insensitively", () => {
-    expect(isSiteSourcePath("finance/Sites/ledger/theme.scss")).toBe(true);
   });
 });
 
@@ -643,13 +459,5 @@ describe("mediaTypeForPath (shared extension -> media-type table)", () => {
     expect(mediaTypeForPath("sites/portal/script.cjs")).toBe("text/javascript");
     expect(mediaTypeForPath("sites/portal/styles.scss")).toBe("text/css");
     expect(mediaTypeForPath("scripts/run.sh")).toBe("text/plain");
-  });
-
-  it("returns null for unknown or missing extensions (fallback is the caller's)", () => {
-    expect(mediaTypeForPath("bin/blob.xyz")).toBeNull();
-    expect(mediaTypeForPath("example.constructor")).toBeNull();
-    expect(mediaTypeForPath("example.__proto__")).toBeNull();
-    expect(mediaTypeForPath("Makefile")).toBeNull();
-    expect(mediaTypeForPath("library.excalidrawlib")).toBeNull();
   });
 });

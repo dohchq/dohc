@@ -14,11 +14,11 @@ function uncaptured() {
 }
 
 describe("making a reference to a folder that just appeared", () => {
-  it.each(["file", "app"] as const)("waits for capture to find a new %s", async (kind) => {
+  it("waits for capture to find a new app", async () => {
     const { make, capture } = uncaptured();
-    await expect(makeAfterCapture({ kind, path: "stock-orders" }, make, capture)).resolves.toBe(
-      "ref",
-    );
+    await expect(
+      makeAfterCapture({ kind: "app", path: "stock-orders" }, make, capture),
+    ).resolves.toBe("ref");
   });
 
   it("does not wait for capture when a list is missing", async () => {

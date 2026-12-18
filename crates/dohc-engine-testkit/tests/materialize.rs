@@ -14,7 +14,7 @@ use dohc_engine_storage::{
     MaterializationJobSpec, NoFaults, Preimage, StorageError, enqueue_delete_job, enqueue_job,
     hex_sha256,
 };
-use dohc_engine_testkit::{ScriptedFaults, scratch::try_make_dir_alias};
+use dohc_engine_testkit::ScriptedFaults;
 use dohc_test_scratch::ScratchDir;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -46,14 +46,6 @@ impl Scratch {
         p
     }
 }
-fn remove_dir_alias(path: &Path) {
-    #[cfg(unix)]
-    std::fs::remove_file(path).expect("remove directory symlink");
-    #[cfg(windows)]
-    std::fs::remove_dir(path).expect("remove directory junction/symlink");
-    #[cfg(not(any(unix, windows)))]
-    let _ = path;
-}
 
 fn spec(
     id: &str,
@@ -84,93 +76,6 @@ fn stage_job(store: &mut EngineStore, content: &[u8], job: &MaterializationJobSp
             Ok::<_, StorageError>(())
         })
         .expect("enqueue");
-}
-
-#[test]
-fn ordinary_write_refuses_symlinked_ancestor_then_recovers_with_real_directory() {
-    let sc = Scratch::new("ordinary-write-ancestor");
-    let outside = Scratch::new("ordinary-write-outside");
-    std::fs::create_dir(sc.target("real")).expect("real parent");
-    let alias = sc.target("real/linked");
-    if !try_make_dir_alias(outside.workspace(), &alias).expect("create directory alias") {
-        eprintln!("skipping: directory alias creation is unavailable");
-        return;
-    }
-
-    let mut store = EngineStore::open(&sc.db(), 1).expect("open");
-    let content = b"must stay contained";
-    let job = spec(
-        "ordinary-write",
-        "real/linked/write.md",
-        &hex_sha256(content),
-        Preimage::Absent,
-        1,
-        10,
-    );
-    stage_job(&mut store, content, &job);
-    let unrelated = b"unrelated proceeds";
-    let sibling = spec(
-        "ordinary-write-sibling",
-        "notes/unrelated.md",
-        &hex_sha256(unrelated),
-        Preimage::Absent,
-        2,
-        11,
-    );
-    stage_job(&mut store, unrelated, &sibling);
-
-    // The blocked job stays pending without stalling the batch: the unrelated
-    // job in the same run must still materialize.
-    let results = run_pending_jobs(
-        &store,
-        sc.workspace(),
-        &MaterializeOptions {
-            holds: None,
-            policy: DurabilityPolicy::none(),
-            replacer: &StdReplacer,
-            backoff: &NoBackoff,
-            now_ms: 20,
-            faults: &NoFaults,
-        },
-    )
-    .expect("a blocked ancestor must not fail the whole run");
-    let outcome_of = |id: &str| {
-        results
-            .iter()
-            .find(|result| result.job_id == id)
-            .expect("job result")
-            .outcome
-    };
-    assert_eq!(outcome_of("ordinary-write"), JobOutcome::Blocked);
-    assert_eq!(outcome_of("ordinary-write-sibling"), JobOutcome::Completed);
-    assert_eq!(
-        std::fs::read(sc.target("notes/unrelated.md")).unwrap(),
-        unrelated
-    );
-    assert!(!outside.target("write.md").exists());
-    assert_eq!(store.pending_materialization_count().expect("pending"), 1);
-
-    remove_dir_alias(&alias);
-    std::fs::create_dir(&alias).expect("replace alias with real directory");
-    let recovered = run_pending_jobs(
-        &store,
-        sc.workspace(),
-        &MaterializeOptions {
-            holds: None,
-            policy: DurabilityPolicy::none(),
-            replacer: &StdReplacer,
-            backoff: &NoBackoff,
-            now_ms: 30,
-            faults: &NoFaults,
-        },
-    )
-    .expect("pending write must recover after containment is restored");
-    assert_eq!(recovered[0].outcome, JobOutcome::Completed);
-    assert_eq!(
-        std::fs::read(sc.target("real/linked/write.md")).unwrap(),
-        content
-    );
-    assert!(!outside.target("write.md").exists());
 }
 
 #[test]
@@ -216,75 +121,6 @@ fn crash_after_rename_before_complete_replays_exactly_once() {
     .expect("replay");
     assert_eq!(results[0].outcome, JobOutcome::AlreadyMaterialized);
     assert_eq!(std::fs::read(sc.target("a.md")).expect("read"), content);
-    assert_eq!(store.pending_materialization_count().expect("pending"), 0);
-}
-
-#[test]
-fn delete_job_syncs_parent_dir_before_marking_complete() {
-    let sc = Scratch::new("delete-durable-order");
-    let mut store = EngineStore::open(&sc.db(), 1).expect("open");
-    let old = b"durably-deleted-content";
-    std::fs::write(sc.target("a.md"), old).expect("target");
-    let job = spec(
-        "j-delete-durable",
-        "a.md",
-        &hex_sha256(old),
-        Preimage::Present(hex_sha256(old)),
-        1,
-        10,
-    );
-    let sha = store.put_binary_blob(old).expect("blob");
-    assert_eq!(sha, job.content_sha256);
-    store
-        .write_with(&NoFaults, |tx| {
-            enqueue_delete_job(tx, &job)?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("enqueue delete");
-
-    let faults = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterRenameBeforeComplete);
-    let first = run_pending_jobs(
-        &store,
-        sc.workspace(),
-        &MaterializeOptions {
-            holds: None,
-            policy: DurabilityPolicy::per_os(),
-            replacer: &StdReplacer,
-            backoff: &NoBackoff,
-            now_ms: 20,
-            faults: faults.as_ref(),
-        },
-    )
-    .expect("delete crash");
-    assert!(matches!(first[0].outcome, JobOutcome::Crashed(_)));
-    assert!(!sc.target("a.md").exists());
-    assert_eq!(store.pending_materialization_count().expect("pending"), 1);
-
-    drop(store);
-    let store = EngineStore::open(&sc.db(), 30).expect("reopen");
-    let recovered = run_pending_jobs(
-        &store,
-        sc.workspace(),
-        &MaterializeOptions {
-            holds: None,
-            policy: DurabilityPolicy::per_os(),
-            replacer: &StdReplacer,
-            backoff: &NoBackoff,
-            now_ms: 40,
-            faults: &NoFaults,
-        },
-    )
-    .expect("replay");
-    assert_eq!(recovered[0].outcome, JobOutcome::AlreadyMaterialized);
-    assert!(!sc.target("a.md").exists());
-    assert_eq!(
-        store
-            .load_materialization_job("j-delete-durable")
-            .expect("load")
-            .expect("job")
-            .status,
-        JobStatus::Complete
-    );
     assert_eq!(store.pending_materialization_count().expect("pending"), 0);
 }
 

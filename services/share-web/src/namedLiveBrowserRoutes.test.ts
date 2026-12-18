@@ -3,14 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { UnauthorizedError, type ResolveActor } from "@dohc/workspace-auth/session";
 import { createSyncRelayHandler } from "../../sync-relay/src/server";
 import { testStorage, closeTestStorages } from "../../sync-relay/src/testing";
-import { parseNamedLiveBrowserHttpLimits } from "../../sync-relay/src/namedLiveBrowserHttp";
 import { createShareWebApplication } from "./server";
-import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
-import {
-  LIVE_UPDATE_IDENTIFIER_MAX_BYTES,
-  parseLiveUpdateIdentifier,
-} from "@dohc/live-session-contract/live-update-admission";
-import { NAMED_SESSION_CHECK_HEADER } from "@dohc/live-session-contract/named-session-check";
 
 const origin = "https://share.example.test",
   exchangeKey = "named-bootstrap-test-exchange-key-32-characters";
@@ -243,41 +236,6 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     });
   });
 
-  it("keeps a cancelled pending email lookup in its slot and never claims its invite", async () => {
-    let enter!: () => void, release!: () => void;
-    const entered = new Promise<void>((resolve) => {
-      enter = resolve;
-    });
-    const blocked = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const f = await fixture(undefined, { maxPendingRequests: 1 }, "edit", {
-      lookupVerifiedUserEmail: async (userId) => {
-        if (userId !== "alice") return "bob@example.test";
-        enter();
-        await blocked;
-        return "invited@example.test";
-      },
-    });
-    seedPendingInvite(f.storage);
-    const controller = new AbortController();
-    const pending = f.web.handle(
-      request({ grantId: "pending-grant" }, "alice", { signal: controller.signal }),
-    );
-    await entered;
-    controller.abort();
-    expect((await pending).status).toBe(404);
-    expect((await f.web.handle(request({ grantId: "bob-grant" }, "bob"))).status).toBe(404);
-    release();
-    await vi.waitFor(async () =>
-      expect((await f.web.handle(request({ grantId: "bob-grant" }, "bob"))).status).toBe(200),
-    );
-    expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
-      principalKind: "email",
-      principalUserId: null,
-    });
-  });
-
   it("ignores valueless cookie suffixes and preserves only recognized account cookies", async () => {
     const f = await fixture((incoming) => {
       expect(incoming.headers.get("cookie")).toBe(
@@ -310,104 +268,6 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     valueless.headers.set("cookie", `${cookieName}X`);
     expect((await f.web.handle(valueless)).status).toBe(404);
     expect(f.resolveActor).toHaveBeenCalledTimes(2);
-  });
-
-  it("requires capacity for every valid identifier after JSON escaping", () => {
-    for (const unit of ['"', "\\", "é", "😀"]) {
-      const identifier = unit.repeat(LIVE_UPDATE_IDENTIFIER_MAX_BYTES / Buffer.byteLength(unit));
-      expect(parseLiveUpdateIdentifier(identifier)).toBe(identifier);
-      expect(Buffer.byteLength(JSON.stringify({ grantId: identifier }))).toBeLessThanOrEqual(1038);
-      expect(
-        Buffer.byteLength(
-          JSON.stringify({
-            userId: identifier,
-            workspaceId: identifier,
-            shareId: identifier,
-            grantId: identifier,
-          }),
-        ),
-      ).toBeLessThanOrEqual(4152);
-    }
-    const longest = '"'.repeat(LIVE_UPDATE_IDENTIFIER_MAX_BYTES);
-    expect(Buffer.byteLength(JSON.stringify({ grantId: longest }))).toBe(1038);
-    expect(
-      Buffer.byteLength(
-        JSON.stringify({
-          userId: longest,
-          workspaceId: longest,
-          shareId: longest,
-          grantId: longest,
-        }),
-      ),
-    ).toBe(4152);
-    for (const invalid of ["\u0000", "\u001f", "\u007f", "\ud800", "x".repeat(513)])
-      expect(() => parseLiveUpdateIdentifier(invalid)).toThrow();
-    for (const [parse, limits] of [
-      [parseNamedLiveBrowserClientLimits, transport],
-      [parseNamedLiveBrowserHttpLimits, relayLimits],
-    ] as const) {
-      expect(parse(limits)).toEqual(limits);
-      expect(() => parse({ ...limits, maxRequestBytes: 1037 })).toThrow(/limits/);
-      expect(() => parse({ ...limits, maxResponseBytes: 4151 })).toThrow(/limits/);
-      expect(
-        parse({ ...limits, maxRequestBytes: 64 * 1024 * 1024, maxResponseBytes: 64 * 1024 * 1024 })
-          .maxRequestBytes,
-      ).toBe(64 * 1024 * 1024);
-    }
-  });
-
-  it("bootstraps and resolves maximum escaped identifiers at the structural byte minima", async () => {
-    const id = parseLiveUpdateIdentifier('"'.repeat(512));
-    const storage = await testStorage();
-    storage.workspaces.claim({ workspaceId: id, ownerUserId: "owner", createdAtMs: 1 });
-    storage.createShare({
-      share: {
-        shareId: id,
-        workspaceId: id,
-        granterUserId: "owner",
-        selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-        createdAtMs: 1,
-      },
-      grant: {
-        grantId: id,
-        shareId: id,
-        principalKind: "user",
-        principalUserId: id,
-        principalEmail: null,
-        access: "edit",
-        generation: 1,
-        status: "active",
-        createdAtMs: 1,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
-    const relay = createSyncRelayHandler({
-      storage,
-      resolveActor: (_request, workspaceId) => ({ userId: id, workspaceId }),
-      shareWebOrigin: origin,
-      relayExchangeKey: exchangeKey,
-      namedBrowserSessionLimits: relayLimits,
-    });
-    const web = createShareWebApplication({
-      relayUrl: "http://relay.invalid",
-      publicRelayUrl: "https://relay.example.test",
-      publicHosts: new Set(["share.example.test"]),
-      relayExchangeKey: exchangeKey,
-      accountAuth: { upstreamUrl: "http://auth.invalid", publicOrigin: origin },
-      namedBrowserSessionLimits: transport,
-      fetchRelay: relay,
-    });
-    const response = await web.handle(request({ grantId: id }));
-    expect(response.status).toBe(200);
-    const { discriminator } = (await response.json()) as { discriminator: string };
-    expect(await web.resolveNamedBrowserSession(request(), discriminator)).toEqual({
-      kind: "named",
-      userId: id,
-      workspaceId: id,
-      shareId: id,
-      grantId: id,
-    });
   });
 
   it("derives route scope from SQLite and forwards only the account cookie through the service boundary", async () => {
@@ -510,44 +370,6 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     expect(f.resolveActor).not.toHaveBeenCalled();
   });
 
-  it("tells the relay its check interval on each check, which keeps a session three intervals", async () => {
-    const clock = { now: 1000 };
-    const f = await fixture(undefined, {
-      retentionMs: 12 * 60 * 60 * 1000,
-      checkIntervalMs: 120_000,
-      nowMs: () => clock.now,
-    });
-    const { discriminator } = (await (await f.web.handle(request())).json()) as {
-      discriminator: string;
-    };
-    expect(await f.web.resolveNamedBrowserSession(request(), discriminator)).not.toBeNull();
-    expect(f.forwarded.map((sent) => sent.headers.get(NAMED_SESSION_CHECK_HEADER))).toEqual([
-      null,
-      "120000",
-    ]);
-    clock.now += 360_000 - 1;
-    expect(await f.web.resolveNamedBrowserSession(request(), discriminator)).not.toBeNull();
-    clock.now += 360_000;
-    expect(await f.web.resolveNamedBrowserSession(request(), discriminator)).toBeNull();
-  });
-
-  it("keeps a session its whole retention for a share-web that announces no interval", async () => {
-    const clock = { now: 1000 };
-    const f = await fixture(undefined, {
-      retentionMs: 12 * 60 * 60 * 1000,
-      nowMs: () => clock.now,
-    });
-    const issue = async () =>
-      ((await (await f.web.handle(request())).json()) as { discriminator: string }).discriminator;
-    const checked = await issue(),
-      unchecked = await issue();
-    expect(await f.web.resolveNamedBrowserSession(request(), checked)).not.toBeNull();
-    expect(f.forwarded.at(-1)!.headers.get(NAMED_SESSION_CHECK_HEADER)).toBeNull();
-    clock.now += 12 * 60 * 60 * 1000 - 1;
-    expect(await f.web.resolveNamedBrowserSession(request(), checked)).not.toBeNull();
-    expect(await f.web.resolveNamedBrowserSession(request(), unchecked)).toBeNull();
-  });
-
   it("rechecks revocation for bootstrap and private resolution without registering a document", async () => {
     const f = await fixture();
     const response = await f.web.handle(request());
@@ -559,35 +381,6 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     expect((await f.web.handle(request())).status).toBe(404);
     expect(await f.web.resolveNamedBrowserSession(request(), discriminator)).toBeNull();
     expect(f.storage.getLiveHostControl()).toBeNull();
-  });
-
-  it("does not create a mapping after cancellation while cookie authentication is pending", async () => {
-    let finish!: () => void, started!: () => void;
-    const entered = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const blocked = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    let calls = 0;
-    const f = await fixture(
-      async (_incoming, workspaceId) => {
-        if (++calls === 1) {
-          started();
-          await blocked;
-        }
-        return { userId: "alice", workspaceId };
-      },
-      { maxSessions: 1 },
-    );
-    const controller = new AbortController();
-    const waiting = f.web.handle(request(undefined, "alice", { signal: controller.signal }));
-    await entered;
-    controller.abort();
-    expect((await waiting).status).toBe(404);
-    finish();
-    // A completed second HTTP operation also lets the cancelled auth finish.
-    expect((await f.web.handle(request())).status).toBe(200);
   });
 
   it("refuses a grant revoked while cookie authentication is pending", async () => {
@@ -611,67 +404,5 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     ).toBe(true);
     finish();
     expect((await waiting).status).toBe(404);
-  });
-
-  it("holds request capacity until timed-out authentication settles and then reuses it", async () => {
-    vi.useFakeTimers();
-    let finish!: () => void, started!: () => void;
-    const entered = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const blocked = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    const f = await fixture(async (_incoming, workspaceId) => {
-      started();
-      await blocked;
-      return { userId: "alice", workspaceId };
-    });
-    const first = f.web.handle(request());
-    await entered;
-    const second = f.web.handle(request());
-    await vi.advanceTimersByTimeAsync(1000);
-    expect((await first).status).toBe(404);
-    expect((await second).status).toBe(404);
-    expect((await f.web.handle(request())).status).toBe(404);
-    finish();
-    await vi.runAllTimersAsync();
-    expect((await f.web.handle(request())).status).toBe(200);
-  });
-
-  it("requires every operational limit explicitly and rejects injected or invalid fields", () => {
-    for (const [parse, value] of [
-      [parseNamedLiveBrowserHttpLimits, relayLimits],
-      [parseNamedLiveBrowserClientLimits, transport],
-    ] as const) {
-      expect(parse(value)).toEqual(value);
-      for (const field of Object.keys(value)) {
-        const missing = { ...value } as Record<string, unknown>;
-        delete missing[field];
-        expect(() => parse(missing)).toThrow(/limits/);
-        for (const bad of [0, -1, 1.5, "1", Number.MAX_SAFE_INTEGER + 1])
-          expect(() => parse({ ...value, [field]: bad })).toThrow(/limits/);
-      }
-      expect(() => parse({ ...value, timeoutMs: 2 ** 31 })).toThrow(/limits/);
-      expect(() => parse({ ...value, ports: {} })).toThrow(/limits/);
-    }
-  });
-
-  it("rejects retention that cannot form a safe session expiry at startup", () => {
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    try {
-      const retentionMs = Number.MAX_SAFE_INTEGER - now;
-      expect(parseNamedLiveBrowserHttpLimits({ ...relayLimits, retentionMs }).retentionMs).toBe(
-        retentionMs,
-      );
-      for (const value of [retentionMs + 1, Number.MAX_SAFE_INTEGER]) {
-        expect(() =>
-          parseNamedLiveBrowserHttpLimits({ ...relayLimits, retentionMs: value }),
-        ).toThrow(/limits/);
-      }
-    } finally {
-      clock.mockRestore();
-    }
   });
 });

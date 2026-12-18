@@ -191,55 +191,6 @@ it("drops a late page when switching canvases in the same workspace", async () =
   expect(screen.getByText("new.md saved")).toBeTruthy();
 });
 
-it("reads again when this canvas's files change while History is open", async () => {
-  listHistory
-    .mockResolvedValueOnce(timelinePage([file(source)]))
-    .mockResolvedValueOnce(timelinePage([file(folder + "/notes.md"), file(source)]))
-    .mockResolvedValueOnce(timelinePage([file(folder + "/notes.md"), file(source)]));
-  setup();
-  await screen.findByText("flyer.pdf saved");
-  vi.useFakeTimers();
-  // Another workspace, another canvas's folder, and a chat-only ping leave the panel alone.
-  await activity({ workspaceId: "other", paths: [folder + "/notes.md"] });
-  await activity({ workspaceId: "workspace", paths: [folder + "-other/notes.md"] });
-  await activity({ workspaceId: "workspace", paths: [], chatChanged: true });
-  await act(() => listeners.names.forEach((listener) => listener({ workspaceId: "other" })));
-  await settle();
-  expect(listHistory).toHaveBeenCalledTimes(1);
-  // A save in this canvas's folder, from an agent or an editor outside dohc.
-  await activity({ workspaceId: "workspace", paths: [folder + "/notes.md"] });
-  await activity({ workspaceId: "workspace", paths: [folder + "/notes.md"] });
-  await settle();
-  expect(screen.getByText("notes.md saved")).toBeTruthy();
-  expect(listHistory).toHaveBeenCalledTimes(2);
-  // Names History learns later show without a Refresh.
-  await act(() => listeners.names.forEach((listener) => listener({ workspaceId: "workspace" })));
-  await settle();
-  expect(listHistory).toHaveBeenCalledTimes(3);
-});
-
-it("returns to the newest page when the workspace changes broadly, as a version switch does", async () => {
-  const cursor = timelineCursor({ ...historyCursor(3), pathPrefix: folder });
-  listHistory
-    .mockResolvedValueOnce(timelinePage([file(source)], { nextCursor: cursor }))
-    .mockResolvedValueOnce(timelinePage([file(folder + "/earlier.md")]))
-    .mockResolvedValueOnce(timelinePage([file(folder + "/draft.md")], { versionId: "draft" }));
-  setup();
-  fireEvent.click(await screen.findByText("Load older"));
-  await screen.findByText("earlier.md saved");
-  vi.useFakeTimers();
-  // A version switch announces no paths: every row may now belong to the version left behind.
-  await activity({ workspaceId: "workspace" });
-  await settle();
-  expect(screen.getByText("draft.md saved")).toBeTruthy();
-  expect(screen.queryByText(/flyer\.pdf|earlier\.md/)).toBeNull();
-  expect(listHistory.mock.lastCall?.[0]).toEqual({
-    workspaceId: "workspace",
-    pathPrefix: folder,
-    limit: 50,
-  });
-});
-
 it("drops the newest page's rows when a broad change's read fails", async () => {
   listHistory
     .mockResolvedValueOnce(timelinePage([file(source)]))

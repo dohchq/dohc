@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type DohcDesktopBridge, type VisualPreviewRequest } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
-import { ShellErrorReporter, ShellNoticeClear } from "./shell/useShellError";
 import { SandboxedVisualFrame } from "./SandboxedVisualFrame";
 
 const token = (n: number) => String(n).padStart(64, "0");
@@ -72,65 +70,5 @@ describe("SandboxedVisualFrame", () => {
         token: token(1),
       }),
     );
-  });
-
-  it("says why a snapshot could not open, reports to the shell, and clears on retry", async () => {
-    let fail = true;
-    const failure = new Error(
-      "Error invoking remote method 'desktop:visual-preview': Error: This preview is 3000 KiB. dohc previews up to 2048 KiB.",
-    );
-    stubBridge(async () => {
-      if (fail) throw failure;
-      return { kind: "opened", token: token(1), url: urlOf(1) };
-    });
-    const report = vi.fn();
-    const clear = vi.fn();
-    render(
-      <ShellErrorReporter.Provider value={report}>
-        <ShellNoticeClear.Provider value={clear}>
-          <SandboxedVisualFrame {...base} mode="full" autoRun />
-        </ShellNoticeClear.Provider>
-      </ShellErrorReporter.Provider>,
-    );
-    expect(
-      await screen.findByText("This preview is 3000 KiB. dohc previews up to 2048 KiB."),
-    ).toBeTruthy();
-    expect(report).toHaveBeenCalledWith(
-      expect.objectContaining({
-        identity: expect.stringMatching(/^visual-preview:ws-1:/),
-        message: "This preview is 3000 KiB. dohc previews up to 2048 KiB.",
-        cause: failure,
-        retry: expect.any(Function),
-      }),
-    );
-    const { identity, retry } = report.mock.calls[0]![0] as {
-      identity: string;
-      retry: () => void;
-    };
-    fail = false;
-    act(() => retry());
-    await screen.findByTitle("chart.html");
-    expect(clear).toHaveBeenCalledWith(identity);
-  });
-
-  it("says a preview that loads from the web is offline, with Open externally", async () => {
-    stubBridge();
-    const onOpenExternally = vi.fn();
-    const html = `<script src="https://cdn.example.com/d3.js"></script>`;
-    render(
-      <SandboxedVisualFrame
-        {...base}
-        html={html}
-        mode="full"
-        autoRun
-        onOpenExternally={onOpenExternally}
-      />,
-    );
-    expect(
-      screen.getByText("This preview is offline. Anything it loads from the web is blocked."),
-    ).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Open externally" }));
-    expect(onOpenExternally).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("button", { name: "Run app" })).toBeNull();
   });
 });

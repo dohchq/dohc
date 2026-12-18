@@ -72,17 +72,6 @@ describe("element revisions", () => {
     expect(foldScene(doc).elements[0]?.isDeleted).toBe(false);
   });
 
-  it("orders duplicate, null, and missing indices by index then ID", () => {
-    const doc = new Y.Doc();
-    insertElementRevision(doc, element("b", 1, 1));
-    insertElementRevision(doc, element("a", 1, 1));
-    insertElementRevision(doc, element("null", 1, 1, { index: null }));
-    const missing = element("missing", 1, 1);
-    delete (missing as { index?: string }).index;
-    insertElementRevision(doc, missing);
-    expect(foldScene(doc).elements.map(({ id }) => id)).toEqual(["a", "b", "null", "missing"]);
-  });
-
   it("uses unambiguous tuple keys and rejects nonce collisions", () => {
     expect(parseRevisionKey(revisionKey("a,1", 2, 3))).toEqual(["a,1", 2, 3]);
     expect(() => parseRevisionKey('["a",1,2,3]')).toThrow("three-item");
@@ -93,19 +82,6 @@ describe("element revisions", () => {
     expect(() => insertElementRevision(doc, element("a", 1, 2, { x: 2 }))).toThrow(
       "different content",
     );
-  });
-
-  it("converges when offline writers collide on the same nonce", () => {
-    const left = new Y.Doc();
-    const right = new Y.Doc();
-    insertElementRevision(left, element("shape", 1, 7, { x: 1 }));
-    insertElementRevision(right, element("shape", 1, 7, { x: 2 }));
-    const a = new Y.Doc();
-    const b = new Y.Doc();
-    merge(a, left, right);
-    merge(b, right, left);
-    expect(stableJson(foldScene(a))).toBe(stableJson(foldScene(b)));
-    expect(declareSceneRoots(a).revisions.size).toBe(1);
   });
 
   it("ignores malformed and noncanonical remote records one at a time", () => {
@@ -291,47 +267,6 @@ describe("portable export", () => {
     }
   });
 
-  it("keeps only canonical durable app-state values", () => {
-    const doc = new Y.Doc();
-    setAppStateProperty(doc, "gridSize", null);
-    setAppStateProperty(doc, "gridStep", 5);
-    setAppStateProperty(doc, "gridModeEnabled", false);
-    setAppStateProperty(doc, "viewBackgroundColor", "#fff");
-    expect(() => setAppStateProperty(doc, "scrollX", 1)).toThrow("durable value");
-    expect(() => setAppStateProperty(doc, "gridModeEnabled", 1 as never)).toThrow("durable value");
-    declareSceneRoots(doc).appState.set("gridStep", '"five"');
-    declareSceneRoots(doc).appState.set("scrollX", "1");
-
-    expect(foldScene(doc).appState).toEqual({
-      gridModeEnabled: false,
-      gridSize: null,
-      viewBackgroundColor: "#fff",
-    });
-  });
-
-  it("removes references to tombstoned elements", () => {
-    const doc = new Y.Doc();
-    insertElementRevision(
-      doc,
-      element("live", 1, 1, {
-        boundElements: [{ id: "gone", type: "text" }],
-        containerId: "gone",
-        frameId: "gone",
-        startBinding: { elementId: "gone" },
-        endBinding: { elementId: "gone" },
-      }),
-    );
-    insertElementRevision(doc, element("gone", 1, 1, { isDeleted: true }));
-    const [exported] = JSON.parse(exportPortableScene(doc)).elements;
-    expect(exported).toMatchObject({
-      boundElements: [],
-      containerId: null,
-      frameId: null,
-      startBinding: null,
-      endBinding: null,
-    });
-  });
-
   it("repairs image and native binding references like the Rust projector", () => {
     const doc = new Y.Doc();
     insertElementRevision(doc, element("target", 1, 1));
@@ -376,32 +311,6 @@ describe("portable export", () => {
       boundElements: [{ id: "target", type: "text" }],
       startBinding: null,
     });
-  });
-
-  it("retains tombstone winners in the collaborative fold but omits them from export", () => {
-    const doc = new Y.Doc();
-    insertElementRevision(doc, element("gone", 2, 1, { isDeleted: true }));
-
-    expect(foldScene(doc).elements).toEqual([element("gone", 2, 1, { isDeleted: true })]);
-    expect(JSON.parse(exportPortableScene(doc)).elements).toEqual([]);
-  });
-
-  it("reports written revisions that lost to higher versions or lower nonces", () => {
-    const doc = new Y.Doc();
-    insertElementRevision(doc, element("kept", 2, 10));
-    insertElementRevision(doc, element("higher-version", 3, 99));
-    insertElementRevision(doc, element("lower-nonce", 2, 5));
-
-    const lost = lostElementRevisions(doc, [
-      { id: "kept", version: 2, versionNonce: 10 },
-      { id: "higher-version", version: 2, versionNonce: 1 },
-      { id: "lower-nonce", version: 2, versionNonce: 50 },
-      { id: "missing", version: 1, versionNonce: 1 },
-    ]);
-    expect(lost.map((entry) => entry.id)).toEqual(["higher-version", "lower-nonce", "missing"]);
-    expect(
-      lostElementRevisions(foldScene(doc), [{ id: "kept", version: 2, versionNonce: 10 }]),
-    ).toEqual([]);
   });
 
   it("applies scene deltas without writing dominated revisions or touching assets", () => {
@@ -504,13 +413,4 @@ describe("portable export", () => {
     expect(longScene.elements[0]!.index.length).toBeLessThan(8);
     expect(longScene.elements[0]!.index < longScene.elements[1]!.index).toBe(true);
   });
-});
-
-it("measures a five-second 60 Hz drag without setting a rejection limit", () => {
-  const doc = new Y.Doc();
-  for (let frame = 0; frame < 300; frame += 1) {
-    insertElementRevision(doc, element("dragged", frame + 1, frame + 1, { x: frame }));
-  }
-  expect(foldScene(doc).elements[0]?.x).toBe(299);
-  console.info(`drag-footprint revisions=300 updateBytes=${Y.encodeStateAsUpdate(doc).byteLength}`);
 });

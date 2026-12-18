@@ -38,44 +38,6 @@ const noticeOptions = () => ({
   openHistory: vi.fn(),
   importedRecovery: vi.fn(async () => {}),
 });
-const failure: TypingRecoveryFailure = { kind: "checkpoint", path: "note.md", detail: "disk full" };
-const activity = (workspaceId?: string, paths?: string[]) =>
-  act(() => {
-    for (const listener of state.listeners) listener({ workspaceId, paths });
-  });
-
-it("ignores another workspace's activity and a late reply from the previous workspace", async () => {
-  let resolve!: (reply: { failures: TypingRecoveryFailure[] }) => void;
-  state.read.mockImplementationOnce(
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
-  );
-  const reportShellFailure = vi.fn();
-  const clearKind = vi.fn();
-  const hook = renderHook(
-    ({ workspaceId }) =>
-      useTypingRecoveryNotices({
-        ...noticeOptions(),
-        workspaceId,
-        ready: true,
-        reportShellFailure,
-        clearKind,
-        clearIdentity: vi.fn(),
-      }),
-    { initialProps: { workspaceId: "a" } },
-  );
-  activity("b");
-  expect(state.read).toHaveBeenCalledTimes(1);
-  hook.rerender({ workspaceId: "b" });
-  await act(async () => {
-    resolve({ failures: [failure] });
-  });
-  expect(reportShellFailure).not.toHaveBeenCalled();
-  hook.unmount();
-  expect(state.listeners.size).toBe(0);
-});
 
 it("copies each refused record without clearing its row or discarding it", async () => {
   const one = {

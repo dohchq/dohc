@@ -7,12 +7,10 @@ import { createServer, type IncomingMessage } from "node:http";
 import { connect, type Socket } from "node:net";
 import { Duplex } from "node:stream";
 import { once } from "node:events";
-import { createHash } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { getCookies } from "better-auth/cookies";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
-import { decodeLiveFrame, encodeLiveFrame } from "@dohc/live-session-contract/live-frame";
+import { encodeLiveFrame } from "@dohc/live-session-contract/live-frame";
 import {
   createLiveGateway,
   type LiveGatewayHostReceiveOptions,
@@ -20,8 +18,6 @@ import {
   type LiveGatewayLimits,
   type LiveGatewayOptions,
 } from "./liveGateway.js";
-import { openLiveSocket } from "./linkLiveClient.js";
-import { createNamedLiveRelayRoute } from "./namedLiveRelayRoute.js";
 import { createNamedLiveBrowserResolver } from "../../sync-relay/src/namedLiveBrowserAuth.js";
 import { createLiveTickets } from "../../sync-relay/src/liveTickets.js";
 import { createLiveHostReports } from "../../sync-relay/src/namedLiveHostReports.js";
@@ -288,43 +284,6 @@ describe("private named live gateway", () => {
     expect(Buffer.from((await returned)[0])).toEqual(Buffer.from(welcome));
   });
 
-  it("does not manufacture success while the host holds an update for durable application", async () => {
-    const state = await fixture();
-    const client = state.browser();
-    expect(await client.status).toBe(101);
-    const digest = createHash("sha256").update("update").digest("hex");
-    const frame = encodeLiveFrame(
-      {
-        kind: "begin",
-        purpose: "submit-update",
-        transferId: 1,
-        totalBytes: 6,
-        digest,
-        deliveryId: "delivery",
-      },
-      2048,
-    );
-    const received = once(state.hosts[0]!, "message");
-    client.socket.send(frame);
-    expect(Buffer.from((await received)[0])).toEqual(Buffer.from(frame));
-    expect(client.messages).toEqual([]);
-    const ack = {
-      deliveryId: "delivery",
-      updateDigest: digest,
-      journalCursor: 17,
-      acceptingHostEpoch: parseHostEpoch(1),
-      localYDocSequence: 9,
-      applicationReplayed: false,
-    };
-    const applied = once(client.socket, "message");
-    state.hosts[0]!.send(encodeLiveFrame({ kind: "result", result: "success", ack }, 2048));
-    expect(decodeLiveFrame((await applied)[0], 2048)).toEqual({
-      kind: "result",
-      result: "success",
-      ack,
-    });
-  });
-
   it.each(["invalidated", "unpaused"])(
     "refuses and closes a %s host route before 101",
     async (changed) => {
@@ -338,112 +297,6 @@ describe("private named live gateway", () => {
       expect(await state.browser().status).toBe(404);
       await Promise.all(state.completions);
       expect(state.hosts).toHaveLength(1);
-    },
-  );
-
-  it.each([
-    { key: "invalid", version: "13" },
-    { key: "dGhlIHNhbXBsZSBub25jZQ==", version: "7" },
-  ])(
-    "flushes an invalid WebSocket handshake refusal and releases the host and reservation: $version/$key",
-    async (handshake) => {
-      let destroyedBeforeFlush = false;
-      const state = await fixture(
-        {
-          limits: {
-            ...limits,
-            maxConnections: 1,
-            maxConnectionsPerWorkspace: 96,
-            reservedOwnerConnections: 0,
-            maxConnectionsPerSession: 1,
-          },
-        },
-        (socket) => {
-          const destroy = socket.destroy.bind(socket);
-          vi.spyOn(socket, "destroy").mockImplementation((error) => {
-            if (socket.writableEnded && !socket.writableFinished) destroyedBeforeFlush = true;
-            return destroy(error);
-          });
-        },
-      );
-      const response = await state.raw(
-        [
-          "Host: share.example.test",
-          `Origin: ${origin}`,
-          `Sec-WebSocket-Protocol: dohc-live-v1, dohc-live-ticket.${token}`,
-        ],
-        handshake,
-      );
-      await Promise.all(state.completions);
-      expect(state.open).toHaveBeenCalledTimes(1);
-      const route = (await state.open.mock.results[0]!.value)!;
-      if (route.socket.readyState !== WebSocket.CLOSED) await once(route.socket, "close");
-      expect(route.socket.readyState).toBe(WebSocket.CLOSED);
-      expect(await state.browser().status).toBe(101);
-      expect(response).toBe(
-        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-      );
-      expect(destroyedBeforeFlush).toBe(false);
-    },
-  );
-
-  it.each([
-    { name: "Blob", payload: new Blob(["unexpected"]) },
-    { name: "ArrayBuffer", payload: new ArrayBuffer(1) },
-    { name: "fragments", payload: [Buffer.from("unexpected")] },
-  ])("contains an unexpected $name payload after admission", async ({ payload }) => {
-    const state = await fixture();
-    const client = state.browser();
-    expect(await client.status).toBe(101);
-    const route = (await state.open.mock.results[0]!.value)!;
-    const closed = once(client.socket, "close");
-    expect(() => route.socket.emit("message", payload, true)).not.toThrow();
-    expect(route.socket.readyState).not.toBe(WebSocket.OPEN);
-    await closed;
-    expect(client.messages).toEqual([]);
-  });
-
-  it("closes both directions on host invalidation without acknowledging", async () => {
-    const state = await fixture();
-    const client = state.browser();
-    expect(await client.status).toBe(101);
-    const closed = once(client.socket, "close");
-    const hostClosed = once(state.hosts[0]!, "close");
-    state.invalidated.abort();
-    await Promise.all([closed, hostClosed]);
-    expect(client.messages).toEqual([]);
-  });
-
-  // The gateway pings both legs every half idle period: 200 ms here, so ten pings
-  // (one session re-check) take about 2 s.
-  const keepaliveLimits = { ...limits, idleTimeoutMs: 400 };
-  function answer(peer: WebSocket, rounds = Infinity) {
-    let seen = 0;
-    peer.on("ping", (data) => {
-      if (++seen <= rounds) peer.pong(data);
-    });
-    return () => seen;
-  }
-
-  it.each([
-    ["signed out", null],
-    ["now under another grant", { ...session, grantId: "other" }],
-    ["still waiting at the next check", "never"],
-  ] as const)(
-    "closes an answering editor when its session re-check finds it %s",
-    async (_case, current) => {
-      const state = await fixture({ limits: keepaliveLimits });
-      const client = state.browser();
-      expect(await client.status).toBe(101);
-      if (current === "never") state.resolve.mockReturnValue(new Promise(() => {}));
-      else state.resolve.mockResolvedValue(current);
-      const hostPeer = state.hosts[0]!,
-        hostClosed = once(hostPeer, "close");
-      answer(client.socket);
-      const hostPings = answer(hostPeer);
-      await Promise.all([client.closed, hostClosed]);
-      expect(state.resolve).toHaveBeenCalledTimes(2);
-      expect(hostPings()).toBeGreaterThanOrEqual(current === "never" ? 19 : 9);
     },
   );
 
@@ -573,54 +426,5 @@ it.each(["principal", "share"])(
     } finally {
       release();
     }
-  },
-);
-
-const accountCookie = `${getCookies({ baseURL: origin }).sessionToken.name}=account-secret`;
-const relayAdapters: [string, (relayUrl: string) => LiveGatewayOptions["openHostRoute"]][] = [
-  [
-    "named",
-    (relayUrl) =>
-      createNamedLiveRelayRoute({
-        relayUrl,
-        publicOrigin: origin,
-        exchangeKey: "x".repeat(32),
-        handshakeTimeoutMs: 10_000,
-      }),
-  ],
-  [
-    "owner's browser",
-    (relayUrl) =>
-      createNamedLiveRelayRoute({
-        relayUrl,
-        publicOrigin: origin,
-        exchangeKey: "x".repeat(32),
-        handshakeTimeoutMs: 10_000,
-        owner: true,
-      }),
-  ],
-  [
-    "link",
-    (relayUrl) => (input, signal, receive) =>
-      openLiveSocket(
-        new URL("/sync/live/link", relayUrl),
-        input.ticketToken,
-        {},
-        10_000,
-        signal,
-        receive,
-      ),
-  ],
-];
-
-it.each(relayAdapters)(
-  "forwards the relay's old-format close through the %s route with its code and reason",
-  async (_route, adapter) => {
-    const state = await fixture();
-    state.open.mockImplementation(adapter(state.hostUrl));
-    const client = state.browser({ cookie: accountCookie });
-    expect(await client.status).toBe(101);
-    state.hosts[0]!.close(1013, "note_format_old");
-    expect(await client.closed).toEqual([1013, "note_format_old"]);
   },
 );

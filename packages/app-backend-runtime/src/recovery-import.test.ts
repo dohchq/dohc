@@ -89,7 +89,8 @@ async function fixture(large = false, mutable = false) {
   if (large) {
     seed.exec("BEGIN");
     const value = "x".repeat(1024 * 1024);
-    for (let index = 0; index < 101; index++)
+    // Past the 16 MiB a recovery event or an ordinary transfer may hold, so only chunks carry it.
+    for (let index = 0; index < 20; index++)
       seed.prepare("INSERT INTO items(value) VALUES(?)").run(value);
     seed.exec("COMMIT");
   }
@@ -631,13 +632,13 @@ it("retries a fenced recovery import after the target store reopens mid-install 
   }
 });
 
-it("restores a 100 MiB checkpoint in bounded durable chunks", async () => {
+it("restores a checkpoint past the 16 MiB transfer limit in bounded durable chunks", async () => {
   const f = await fixture(true);
   f.journal.fence({ expected: f.head(), authorize: f.authorize });
   const valid = await validateDatasetRecovery({ staged: await f.stage(), authorize: f.authorize }),
     t = target(f);
   try {
-    expect(valid.headCheckpoint.byteLength).toBeGreaterThan(100 * 1024 * 1024);
+    expect(valid.headCheckpoint.byteLength).toBeGreaterThan(limits.maxTotalBytes);
     const manifestSha256 = recoveryManifestSha256(valid.manifest, {
       maxTotalBytes: 512 * 1024 * 1024,
     });
@@ -685,36 +686,40 @@ function changeHistory(bytes: Buffer, change: (record: any) => void) {
   return Buffer.concat(result);
 }
 
-it.each([
-  {
-    name: "an account ID",
-    kind: "event",
-    author: { role: "named", userId: "some-other-account" },
-    error: "unexpected record fields",
-  },
-  {
-    name: "an invalid automation depth",
-    kind: "event",
-    author: { automationId: "collection:items#add", depth: 5 },
-    error: "invalid number",
-  },
-  {
-    name: "a checkpoint author",
-    kind: "checkpoint",
-    author: { role: "owner" },
-    error: "unexpected record fields",
-  },
-])("refuses recovery attribution with $name", async ({ kind, author, error }) => {
-  const f = await fixture();
-  f.add("first");
-  await f.migrate();
-  const staged = await f.stage();
-  await alter(staged, "history", (bytes) =>
-    changeHistory(bytes, (record) => {
-      if (record.kind === kind) record.author = author;
-    }),
-  );
-  await expect(validateDatasetRecovery({ staged, authorize: f.authorize })).rejects.toThrow(error);
+it("refuses recovery attribution it cannot carry over", async () => {
+  for (const { kind, author, error } of [
+    {
+      name: "an account ID",
+      kind: "event",
+      author: { role: "named", userId: "some-other-account" },
+      error: "unexpected record fields",
+    },
+    {
+      name: "an invalid automation depth",
+      kind: "event",
+      author: { automationId: "collection:items#add", depth: 5 },
+      error: "invalid number",
+    },
+    {
+      name: "a checkpoint author",
+      kind: "checkpoint",
+      author: { role: "owner" },
+      error: "unexpected record fields",
+    },
+  ]) {
+    const f = await fixture();
+    f.add("first");
+    await f.migrate();
+    const staged = await f.stage();
+    await alter(staged, "history", (bytes) =>
+      changeHistory(bytes, (record) => {
+        if (record.kind === kind) record.author = author;
+      }),
+    );
+    await expect(validateDatasetRecovery({ staged, authorize: f.authorize })).rejects.toThrow(
+      error,
+    );
+  }
 });
 
 it("streams only live validated blob references and refuses forged or disposed references", async () => {

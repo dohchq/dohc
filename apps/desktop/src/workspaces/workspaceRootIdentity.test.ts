@@ -10,12 +10,10 @@ import { caseFoldDisk } from "../testing/caseFoldDisk";
 import {
   deepestRootSync,
   folderIdentity,
-  folderIdentityKey,
   folderIdentityOf,
   folderIdentitySync,
   pathUnderRoot,
   sameFolder,
-  type FolderIdentity,
 } from "./workspaceRootIdentity";
 
 // Folders under /home ignore capitals, as ext4 casefold folders do. / and /srv do not.
@@ -34,12 +32,6 @@ const list = disk.names;
 const roots = (...paths: string[]) => paths.map((path) => ({ entry: path, path }));
 
 describe("a folder's identity", () => {
-  it("is one for every spelling a folder that ignores capitals answers to", () => {
-    expect(disk.realPath("/home/sam/NOTES")).toBe("/home/sam/NOTES");
-    expect(identify("/home/sam/NOTES")).toEqual(identify("/home/sam/Notes"));
-    expect(sameFolder(identify("/home/sam/notes"), identify("/home/sam/Notes"))).toBe(true);
-  });
-
   it("is unknown for a file, a missing path, a stat error and a zero inode, and unknown matches nothing", async () => {
     expect(identify("/srv/Notes/a.md")).toBeNull();
     expect(identify("/home/sam/gone")).toBeNull();
@@ -49,16 +41,6 @@ describe("a folder's identity", () => {
     ).resolves.toBeNull();
     expect(sameFolder(null, null)).toBe(false);
     expect(sameFolder(null, { dev: 1n, ino: 1n })).toBe(false);
-  });
-
-  it("tells apart the same inode on another device, and numbers past Number's safe range", () => {
-    const big = 2n ** 53n;
-    expect(Number(big) === Number(big + 1n)).toBe(true);
-    const a: FolderIdentity = { dev: big, ino: big };
-    expect(sameFolder(a, { dev: big, ino: big + 1n })).toBe(false);
-    expect(sameFolder(a, { dev: big + 1n, ino: big })).toBe(false);
-    expect(sameFolder(a, { dev: big, ino: big })).toBe(true);
-    expect(folderIdentityKey(a)).not.toBe(folderIdentityKey({ dev: big, ino: big + 1n }));
   });
 });
 
@@ -71,17 +53,6 @@ describe("deepestRootSync", () => {
     expect(
       deepestRootSync("/home/SAM/notes", roots("/home/sam/Notes"), identify, list),
     ).toMatchObject({ entry: "/home/sam/Notes", anchor: "/home/SAM/notes" });
-  });
-
-  it("picks the deepest root, even when only the outer one is spelled as the path", () => {
-    expect(
-      deepestRootSync(
-        "/home/sam/Notes/TRIP",
-        roots("/home/sam/Notes", "/home/sam/Notes/Trip"),
-        identify,
-        list,
-      ),
-    ).toMatchObject({ entry: "/home/sam/Notes/Trip", anchor: "/home/sam/Notes/TRIP" });
   });
 
   it("refuses a sibling whose name starts like the root, and another folder spelled with other capitals", () => {

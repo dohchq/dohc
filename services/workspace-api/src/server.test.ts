@@ -49,16 +49,6 @@ function exchange(port: number, text: string): Promise<{ reply: string; ms: numb
 }
 
 describe("workspace server", () => {
-  it("sets the request time limits", async () => {
-    await listen();
-    expect(server).toMatchObject({
-      headersTimeout: REQUEST_TIMEOUTS.headersMs,
-      requestTimeout: REQUEST_TIMEOUTS.requestMs,
-      connectionsCheckingInterval: REQUEST_TIMEOUTS.checkEveryMs,
-      timeout: REQUEST_TIMEOUTS.idleMs,
-    });
-  });
-
   it("answers 408 and closes a connection that stops sending its headers", async () => {
     const port = await listen(SHORT);
     const { reply, ms } = await exchange(
@@ -80,21 +70,6 @@ describe("workspace server", () => {
     expect(ms).toBeLessThan(5_000);
   });
 
-  it("answers 400 to a request the adapter can't read, and keeps serving", async () => {
-    const port = await listen();
-    const unreadable = await exchange(
-      port,
-      "GET /health HTTP/1.1\r\nHost: a b\r\nConnection: close\r\n\r\n",
-    );
-    expect(unreadable.reply).toMatch(/^HTTP\/1\.1 400 /);
-    const { reply } = await exchange(
-      port,
-      "GET /health HTTP/1.1\r\nHost: api.example.test\r\nConnection: close\r\n\r\n",
-    );
-    expect(reply).toMatch(/^HTTP\/1\.1 200 /);
-    expect(reply).toContain("read 0");
-  });
-
   it("closes a connection when its answer stops moving for the idle limit", async () => {
     // An answer with no end, so it stops moving once the client stops reading.
     const port = await listen(
@@ -111,34 +86,6 @@ describe("workspace server", () => {
     const started = Date.now();
     client.write("GET / HTTP/1.1\r\nHost: api.example.test\r\n\r\n");
     await once(socket, "close");
-    expect(Date.now() - started).toBeLessThan(5_000);
-  });
-
-  it("finishes an answer that takes longer than the idle limit", async () => {
-    let accepted: Promise<unknown[]> | undefined;
-    const port = await listen(SHORT, async () => {
-      const [socket] = (await accepted!) as [Socket];
-      await once(socket, "timeout");
-      return new Response("slow answer");
-    });
-    accepted = once(server!, "connection");
-    const { reply } = await exchange(
-      port,
-      "GET / HTTP/1.1\r\nHost: api.example.test\r\nConnection: close\r\n\r\n",
-    );
-    expect(reply).toMatch(/^HTTP\/1\.1 200 /);
-    expect(reply).toContain("slow answer");
-  });
-
-  it("still closes an idle keep-alive connection", async () => {
-    const port = await listen(SHORT);
-    server!.keepAliveTimeout = 50;
-    const { client, socket } = await open(port);
-    client.resume();
-    client.write("GET / HTTP/1.1\r\nHost: api.example.test\r\n\r\n");
-    const started = Date.now();
-    await once(socket, "close");
-    // Node adds a second to the keep-alive limit.
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 });

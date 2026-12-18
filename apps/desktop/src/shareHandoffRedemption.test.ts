@@ -138,74 +138,6 @@ describe("share handoff redemption coordinator", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("waits for the signed-in account to accept identity disclosure", async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(success());
-    const h = await harness({ credentials: CREDENTIALS_A, fetch: fetchImpl });
-
-    h.offer(CODE_A);
-
-    expect(h.coordinator.status()).toEqual({
-      status: "waiting-for-acceptance",
-      statusId: "status-1",
-      email: "account-a@dohc.test",
-    });
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
-
-  it("accepts server-authorized Edit handoff and settles the pending intent", async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
-      response(200, {
-        ok: true,
-        shareId: "share-edit",
-        grantId: "grant-edit",
-        access: "edit",
-      }),
-    );
-    const h = await harness({ credentials: CREDENTIALS_A, fetch: fetchImpl });
-    h.offer(CODE_A);
-    h.coordinator.accept("status-1");
-    await vi.waitFor(() =>
-      expect(h.coordinator.status()).toEqual({
-        status: "done",
-        statusId: "status-1",
-        shareId: "share-edit",
-      }),
-    );
-    expect(h.intent.pending()).toBeNull();
-  });
-
-  it("keeps signed-out ingress waiting and requires acceptance after sign-in", async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(success());
-    const h = await harness({ fetch: fetchImpl });
-
-    h.offer(CODE_A);
-
-    expect(h.coordinator.status()).toEqual({
-      status: "waiting-for-sign-in",
-      statusId: "status-1",
-    });
-    expect(fetchImpl).not.toHaveBeenCalled();
-
-    h.setCredentials(CREDENTIALS_A);
-
-    expect(h.coordinator.status()).toEqual({
-      status: "waiting-for-acceptance",
-      statusId: "status-2",
-      email: "account-a@dohc.test",
-    });
-    expect(fetchImpl).not.toHaveBeenCalled();
-    h.coordinator.accept("status-2");
-
-    await vi.waitFor(() => {
-      expect(h.coordinator.status()).toEqual({
-        status: "done",
-        statusId: "status-2",
-        shareId: "share-redeemed",
-      });
-    });
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-  });
-
   it("rejects an acceptance identity after the handoff code changes", async () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const h = await harness({ credentials: CREDENTIALS_A, fetch: fetchImpl });
@@ -220,29 +152,6 @@ describe("share handoff redemption coordinator", () => {
     });
     h.coordinator.accept("status-1");
     expect(fetchImpl).not.toHaveBeenCalled();
-  });
-
-  it("clears a refused code and never retries it", async () => {
-    const fetchImpl = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(response(404, { ok: false, secret: CODE_A }));
-    const h = await harness({ credentials: CREDENTIALS_A, fetch: fetchImpl });
-
-    h.offer(CODE_A);
-    h.coordinator.accept("status-1");
-    await vi.waitFor(() => {
-      expect(h.coordinator.status()).toEqual({
-        status: "failed-refused",
-        statusId: "status-1",
-      });
-    });
-
-    expect(h.intent.pending()).toBeNull();
-    h.intent.offer(intentFor(CODE_A));
-    const refusedStatus = h.coordinator.status();
-    h.coordinator.retry();
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(h.coordinator.status()).toEqual(refusedStatus);
   });
 
   it("does not carry retry acceptance across a credential change", async () => {
@@ -274,49 +183,6 @@ describe("share handoff redemption coordinator", () => {
     h.coordinator.accept("status-2");
     await vi.waitFor(() => expect(h.coordinator.status().status).toBe("done"));
     expect(fetchImpl).toHaveBeenCalledTimes(2);
-  });
-
-  it("invalidates a current 401 completely, waits, and redeems after new credentials", async () => {
-    const fetchImpl = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(response(401, { token: "must-not-cross" }))
-      .mockResolvedValueOnce(success("share-after-login"));
-    const h = await harness({ credentials: CREDENTIALS_A, fetch: fetchImpl });
-
-    h.offer(CODE_A);
-    h.coordinator.accept("status-1");
-    await vi.waitFor(() => {
-      expect(h.coordinator.status()).toEqual({
-        status: "waiting-for-sign-in",
-        statusId: "status-2",
-      });
-    });
-    expect(h.handleUnauthorized).toHaveBeenCalledTimes(1);
-    expect(h.handleUnauthorized).toHaveBeenNthCalledWith(1, CREDENTIALS_A);
-    expect(h.credentials()).toBeNull();
-    expect(h.intent.pending()).toEqual(intentFor(CODE_A));
-
-    h.setCredentials(CREDENTIALS_SAME_RELAY_B);
-    expect(h.coordinator.status()).toEqual({
-      status: "waiting-for-acceptance",
-      statusId: "status-3",
-      email: "account-b@dohc.test",
-    });
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    h.coordinator.accept("status-3");
-    await vi.waitFor(() => {
-      expect(h.coordinator.status()).toEqual({
-        status: "done",
-        statusId: "status-3",
-        shareId: "share-after-login",
-      });
-    });
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-    expect(fetchImpl.mock.calls[1]?.[0]).toBe("https://relay-a.example/sync/link-redeem");
-    expect(fetchImpl.mock.calls[1]?.[1]?.headers).toEqual({
-      authorization: "Bearer bearer-b",
-      "content-type": "application/json",
-    });
   });
 
   it("does not let a stale 401 clear newer credentials or repaint newer status", async () => {

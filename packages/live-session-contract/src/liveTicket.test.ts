@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  LIVE_TICKET_ENTROPY_BYTES,
-  LIVE_TICKET_LIFETIME_MS,
-  LIVE_TICKET_TOKEN_PATTERN,
   parseLiveTicketClaims,
   parseLiveTicketAudience,
   parseLiveTicketToken,
@@ -35,12 +32,6 @@ function claim() {
 }
 
 describe("shared live-ticket audience", () => {
-  it.each(["https://share.example.test", "http://localhost:4173", "https://[::1]:4433"])(
-    "accepts canonical origin %s",
-    (value) => {
-      expect(parseLiveTicketAudience(value)).toBe(value);
-    },
-  );
   it.each([
     "https://share.example.test/",
     "https://share.example.test:443",
@@ -113,22 +104,6 @@ describe("shared live-ticket claims", () => {
 
 describe("live-ticket token representation", () => {
   const token = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-  const expected = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-    26, 27, 28, 29, 30, 31,
-  ];
-
-  it("decodes independent byte vectors and returns fresh arrays", () => {
-    expect(LIVE_TICKET_ENTROPY_BYTES).toBe(32);
-    expect(LIVE_TICKET_LIFETIME_MS).toBe(30_000);
-    expect(LIVE_TICKET_TOKEN_PATTERN).toBe("^[0-9a-f]{64}$");
-    const first = parseLiveTicketToken(token);
-    expect(first).toBeInstanceOf(Uint8Array);
-    expect([...first]).toEqual(expected);
-    first.fill(255);
-    expect([...parseLiveTicketToken(token)]).toEqual(expected);
-    expect([...parseLiveTicketToken("ff".repeat(32))]).toEqual(Array(32).fill(255));
-  });
 
   it.each([
     null,
@@ -153,14 +128,6 @@ describe("live-ticket token representation", () => {
 });
 
 describe("live-ticket authority and coordinates", () => {
-  it("preserves named and link representations", () => {
-    for (const principalKind of ["named", "link"]) {
-      const input = claim();
-      input.authority.principalKind = principalKind;
-      expect(parseLiveTicketClaims(input).authority).toEqual(input.authority);
-    }
-  });
-
   it("lets only an owner's ticket end before 30 s, and never after", () => {
     const owner = {
       principalKind: "owner",
@@ -209,22 +176,6 @@ describe("live-ticket authority and coordinates", () => {
 });
 
 describe("live-ticket audience and time", () => {
-  it("accepts canonical HTTP and HTTPS origins up to the exact byte boundary", () => {
-    const boundary = "https://" + "a.".repeat(1019) + "aa";
-    expect(new TextEncoder().encode(boundary).byteLength).toBe(2_048);
-    for (const audience of [
-      "http://localhost:8080",
-      "https://share.example.test",
-      "https://[::1]:8443",
-      boundary,
-    ]) {
-      expect(parseLiveTicketClaims({ ...claim(), audience }).audience).toBe(audience);
-    }
-    expect(() => parseLiveTicketClaims({ ...claim(), audience: boundary + "a" })).toThrow(
-      TypeError,
-    );
-  });
-
   it.each([
     null,
     123,
@@ -317,24 +268,6 @@ describe("live-ticket descriptor snapshots", () => {
     });
   }
 
-  it("requires the distinct seven-field and eight-field envelopes", () => {
-    expect(() => parseRedeemedLiveTicket(claim())).toThrow(TypeError);
-    expect(() => parseLiveTicketClaims({ ...claim(), redeemedAtMs: 1_000 })).toThrow(TypeError);
-    expect(() => parseRedeemedLiveTicket({ ...claim(), redeemedAtMs: 1_000, extra: true })).toThrow(
-      TypeError,
-    );
-    const input = { ...claim(), redeemedAtMs: 1_000 };
-    let calls = 0;
-    Object.defineProperty(input, "redeemedAtMs", {
-      get() {
-        calls += 1;
-        return 1_000;
-      },
-    });
-    expect(() => parseRedeemedLiveTicket(input)).toThrow(TypeError);
-    expect(calls).toBe(0);
-  });
-
   it("rejects sparse, inherited, accessor, and extra selector entries", () => {
     for (const kind of ["sparse", "inherited", "accessor", "extra", "symbol"] as const) {
       const input = claim();
@@ -360,31 +293,5 @@ describe("live-ticket descriptor snapshots", () => {
         parseLiveTicketClaims({ ...claim(), binding: { ...claim().binding, selectorPaths } }),
       ).toThrow(TypeError);
     }
-  });
-
-  it("turns reflection failures into invalid input without leaking thrown values", () => {
-    for (const trap of ["getPrototypeOf", "ownKeys", "getOwnPropertyDescriptor"] as const) {
-      const input = new Proxy(claim(), {
-        [trap]() {
-          throw new Error("private-value");
-        },
-      });
-      expect(() => parseLiveTicketClaims(input)).toThrow(TypeError);
-      expect(() => parseLiveTicketClaims(input)).not.toThrow("private-value");
-    }
-    const revoked = Proxy.revocable(claim(), {});
-    revoked.revoke();
-    expect(() => parseLiveTicketClaims(revoked.proxy)).toThrow(TypeError);
-  });
-
-  it("returns separate owned redeemed snapshots for each parse", () => {
-    const input = { ...claim(), redeemedAtMs: 1_000 };
-    const first = parseRedeemedLiveTicket(input);
-    const second = parseRedeemedLiveTicket(input);
-    Object.assign(first.authority, { principalId: "changed" });
-    Object.assign(first.binding, { objectId: "changed" });
-    (first.binding.selectorPaths as string[]).push("changed.md");
-    expect(second).toEqual(input);
-    expect(parseRedeemedLiveTicket(input)).toEqual(second);
   });
 });

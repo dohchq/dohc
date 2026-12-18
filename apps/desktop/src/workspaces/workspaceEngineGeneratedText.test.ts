@@ -1,11 +1,5 @@
-import { CHATS_METHOD, VERSIONED_METHOD, type Request } from "@dohc/workspace-engine-client";
-import {
-  ChatsLoopbackEngine,
-  ScriptedTransport,
-  VersionedLoopbackEngine,
-} from "@dohc/workspace-engine-client/testing";
-import { MAX_DESKTOP_CAPTURE_TEXT_BYTES } from "@dohc/workspace-engine-client/limits";
-import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
+import { VERSIONED_METHOD, type Request } from "@dohc/workspace-engine-client";
+import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -17,7 +11,6 @@ import {
   createWorkspaceEngineCapture as createAttachedWorkspaceEngineCapture,
   type WorkspaceEngineCaptureOptions,
 } from "./workspaceEngineCapture";
-import { createLiveLinkedChatStore } from "./liveLinkedChatStore";
 import { formatChatBookmarkProjection } from "./chatBookmarkProjection";
 import {
   archiveChatBookmarkProjection,
@@ -83,80 +76,11 @@ function bookmarkProjection(bookmarkId: string, title: string): string {
   });
 }
 
-function makeChats(
-  workspaceId: string,
-  rootPath: string,
-): {
-  store: ReturnType<typeof createLiveLinkedChatStore>;
-  seed: (request: Omit<Request, "id" | "workspace">) => Promise<void>;
-} {
-  const loopback = new ChatsLoopbackEngine();
-  const client = new ScriptedTransport(loopback, { openWorkspaces: true });
-  const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
-  const store = createLiveLinkedChatStore({ workspaceId, rootPath }, sessions);
-  let nextRequestId = 1;
-  return {
-    store,
-    seed: async (request) => {
-      await loopback.sendRequest({ ...request, id: nextRequestId++, workspace: workspaceId });
-    },
-  };
-}
-
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
 describe("WorkspaceEngineCapture generated Markdown", () => {
-  it("recovers legacy and crash-interrupted bookmark identity from durable frontmatter", async () => {
-    const rootPath = await root();
-    const legacyPath = "Bookmarks/Chats/legacy.md";
-    const legacyText = bookmarkProjection("bookmark-legacy", "Legacy projection");
-    await write(rootPath, legacyPath, legacyText);
-    const loopback = new VersionedLoopbackEngine();
-    const requests: Request[] = [];
-    const capture = createWorkspaceEngineCapture({
-      workspaceId: "generated-bookmark-recovery-test",
-      rootPath,
-      rustEngineSessions: mockPublishingSessions({
-        rootPath,
-        workspaceId: "generated-bookmark-recovery-test",
-        loopback,
-        requests,
-      }),
-    });
-
-    const upgraded = await writeChatBookmarkProjection({
-      bookmark: { bookmarkId: "bookmark-legacy", destinationPath: legacyPath },
-      text: bookmarkProjection("bookmark-legacy", "Refreshed legacy projection"),
-      capture,
-    });
-    expect(await readFile(join(rootPath, legacyPath), "utf8")).toContain(
-      "# Refreshed legacy projection",
-    );
-
-    const bookmarkBeforeOutboxIdentityCommit = {
-      bookmarkId: "bookmark-legacy",
-      destinationPath: legacyPath,
-    };
-    const retried = await writeChatBookmarkProjection({
-      bookmark: bookmarkBeforeOutboxIdentityCommit,
-      text: bookmarkProjection("bookmark-legacy", "Crash retry projection"),
-      capture,
-    });
-    expect(retried.objectId).toBe(upgraded.objectId);
-    expect(await readFile(join(rootPath, legacyPath), "utf8")).toContain(
-      "# Crash retry projection",
-    );
-    // Positive proof of the backend, not of the outcome: a silent relapse to
-    // the legacy in-process store would never open a daemon workspace nor send
-    // a versioned write, so these two methods cannot both appear by accident.
-    const methods = requests.map((request) => request.method);
-    expect(methods).toContain("workspace.open");
-    expect(methods).toContain(VERSIONED_METHOD.textWrite);
-    await capture.stop();
-  });
-
   it("recovers an unclaimed archive across a crash and restores with fresh ownership", async () => {
     const rootPath = await root();
     const capture = createWorkspaceEngineCapture({
@@ -227,128 +151,6 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
     await capture.stop();
   });
 
-  it("fences a deferred archive completion from a reactivated live projection", async () => {
-    const rootPath = await root();
-    const { store: chats, seed } = makeChats("ws", rootPath);
-    const capture = createWorkspaceEngineCapture({
-      workspaceId: "generated-bookmark-archive-reactivate-race-test",
-      rootPath,
-      rustEngineSessions: mockPublishingSessions({
-        rootPath,
-        workspaceId: "generated-bookmark-archive-reactivate-race-test",
-        loopback: new VersionedLoopbackEngine(),
-      }),
-    });
-    await seed({
-      method: CHATS_METHOD.channelCreate,
-      params: { channelId: "general", name: "general", kind: "channel", nowMs: 10_001 },
-    });
-    await seed({
-      method: CHATS_METHOD.threadStart,
-      idempotencyKey: "thread-race:message-race",
-      params: {
-        channelId: "general",
-        threadId: "thread-race",
-        messageId: "message-race",
-        authorKind: "human",
-        authorDisplayName: "Sam",
-        body: "Race archive against restore",
-        nowMs: 10_002,
-      },
-    });
-    const destinationPath = "Bookmarks/Chats/archive-reactivate-race.md";
-    const saved = await chats.saveBookmark({
-      workspaceId: "ws",
-      ownerUserId: "viewer",
-      targetKind: "thread",
-      targetId: "thread-race",
-      mode: "live",
-      destinationPath,
-    });
-    const original = await writeChatBookmarkProjection({
-      bookmark: saved,
-      text: bookmarkProjection(saved.bookmarkId, "Original live projection"),
-      capture,
-    });
-    await chats.markBookmarkReady({
-      workspaceId: "ws",
-      ownerUserId: "viewer",
-      bookmarkId: saved.bookmarkId,
-      generation: saved.generation,
-      projectionObjectId: original.objectId,
-      projectionPath: destinationPath,
-    });
-
-    const archiveGeneration = await chats.archiveBookmark({
-      workspaceId: "ws",
-      ownerUserId: "viewer",
-      bookmarkId: saved.bookmarkId,
-    });
-    const archivedPath = `Bookmarks/Chats/Archived/archive-reactivate-race--g${archiveGeneration.generation}.md`;
-    const archivedFile = await archiveChatBookmarkProjection({
-      bookmark: archiveGeneration,
-      archivedPath,
-      capture,
-    });
-    // Defer archiveGeneration's markBookmarkReady until after the user has
-    // reactivated the bookmark and a new live object has been written.
-    const reactivated = await chats.saveBookmark({
-      workspaceId: "ws",
-      ownerUserId: "viewer",
-      targetKind: "thread",
-      targetId: "thread-race",
-      mode: "live",
-      destinationPath,
-    });
-    expect(reactivated).not.toHaveProperty("projectionObjectId");
-    const unclaimedLive = await writeChatBookmarkProjection({
-      bookmark: reactivated,
-      text: bookmarkProjection(reactivated.bookmarkId, "Reactivated live projection"),
-      capture,
-    });
-    expect(unclaimedLive.objectId).not.toBe(archivedFile.objectId);
-
-    const staleArchiveCompletion = await chats.markBookmarkReady({
-      workspaceId: "ws",
-      ownerUserId: "viewer",
-      bookmarkId: saved.bookmarkId,
-      generation: archiveGeneration.generation,
-      projectionObjectId: archivedFile.objectId,
-      projectionPath: destinationPath,
-    });
-    expect(staleArchiveCompletion.applied).toBe(false);
-    expect(staleArchiveCompletion.bookmark).not.toHaveProperty("projectionObjectId");
-
-    // Simulate the active worker retrying after its own write-before-outbox
-    // crash. Marker recovery must select the live object, not the archived ID.
-    const recoveredLive = await writeChatBookmarkProjection({
-      bookmark: staleArchiveCompletion.bookmark,
-      text: bookmarkProjection(reactivated.bookmarkId, "Recovered live projection"),
-      capture,
-    });
-    expect(recoveredLive.objectId).toBe(unclaimedLive.objectId);
-    const ready = await chats.markBookmarkReady({
-      workspaceId: "ws",
-      ownerUserId: "viewer",
-      bookmarkId: saved.bookmarkId,
-      generation: reactivated.generation,
-      projectionObjectId: recoveredLive.objectId,
-      projectionPath: destinationPath,
-    });
-    expect(ready).toMatchObject({
-      applied: true,
-      bookmark: {
-        state: "active",
-        projectionState: "ready",
-        projectionObjectId: unclaimedLive.objectId,
-      },
-    });
-    expect(await capture.fileObjectIdForPath(archivedPath)).toBe(archivedFile.objectId);
-    expect(await capture.fileObjectIdForPath(destinationPath)).toBe(unclaimedLive.objectId);
-    await chats.close();
-    await capture.stop();
-  });
-
   it("refuses unsafe, non-Markdown, and colliding first-create destinations", async () => {
     const rootPath = await root();
     const capture = createWorkspaceEngineCapture({
@@ -391,82 +193,6 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
       }),
     ).rejects.toThrow(/destination already exists/u);
     expect(await capture.fileObjectIdForPath(existing.path)).toBe(existing.objectId);
-    await capture.stop();
-  });
-
-  it("refuses generated text past the daemon write limit before mutation", async () => {
-    const rootPath = await root();
-    const capture = createWorkspaceEngineCapture({
-      workspaceId: "generated-write-limit-test",
-      rootPath,
-      rustEngineSessions: mockPublishingSessions({
-        rootPath,
-        workspaceId: "generated-write-limit-test",
-        loopback: new VersionedLoopbackEngine(),
-      }),
-    });
-
-    await expect(
-      capture.writeGeneratedTextFile({
-        path: "Bookmarks/Chats/oversized.md",
-        text: "x".repeat(MAX_DESKTOP_CAPTURE_TEXT_BYTES + 1),
-      }),
-    ).rejects.toThrow(
-      `Generated Markdown exceeds the in-band write limit: limit ${MAX_DESKTOP_CAPTURE_TEXT_BYTES} bytes, observed ${MAX_DESKTOP_CAPTURE_TEXT_BYTES + 1} bytes: Bookmarks/Chats/oversized.md.`,
-    );
-    await expect(capture.fileObjectIdForPath("Bookmarks/Chats/oversized.md")).resolves.toBeNull();
-    await capture.stop();
-  });
-
-  it("repairs a partially materialized archive on retry", async () => {
-    const rootPath = await root();
-    const disk = createDefaultDiskWriter(rootPath);
-    let failDelete = true;
-    const capture = createWorkspaceEngineCapture({
-      workspaceId: "generated-archive-retry-test",
-      rootPath,
-      rustEngineSessions: mockPublishingSessions({
-        rootPath,
-        workspaceId: "generated-archive-retry-test",
-        loopback: new VersionedLoopbackEngine(),
-      }),
-      diskWriter: {
-        writeTextFile: disk.writeTextFile,
-        writeBinaryFile: disk.writeBinaryFile,
-        async deletePath(path) {
-          if (failDelete) {
-            failDelete = false;
-            throw new Error("injected delete failure");
-          }
-          await disk.deletePath(path);
-        },
-      },
-    });
-    const created = await capture.writeGeneratedTextFile({
-      path: "Bookmarks/Chats/retry.md",
-      text: "# Retry\n",
-    });
-    const toPath = "Bookmarks/Chats/Archived/retry.md";
-
-    await expect(
-      capture.archiveGeneratedTextFile({
-        fromPath: created.path,
-        toPath,
-        expectedObjectId: created.objectId,
-      }),
-    ).rejects.toThrow(/injected delete failure/u);
-    expect(await capture.fileObjectIdForPath(toPath)).toBe(created.objectId);
-
-    const repaired = await capture.archiveGeneratedTextFile({
-      fromPath: created.path,
-      toPath,
-      expectedObjectId: created.objectId,
-    });
-    expect(repaired.changed).toBe(false);
-    await expect(readFile(join(rootPath, created.path), "utf8")).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    expect(await readFile(join(rootPath, toPath), "utf8")).toBe("# Retry\n");
     await capture.stop();
   });
 

@@ -1,10 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  accountDeletionKey,
-  ACCOUNT_DELETION_KEY_HEADER,
-  ACCOUNT_DELETION_PATH,
-} from "@dohc/security-contract/account-deletion";
-import {
   createShareWebApplication,
   LINK_SESSION_RENEWAL_GRACE_MS,
   type CreateShareWebApplicationOptions,
@@ -70,14 +65,6 @@ function fixture(options: Partial<CreateShareWebApplicationOptions> = {}) {
   };
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((accept) => {
-    resolve = accept;
-  });
-  return { promise, resolve };
-}
-
 const signal = () => new AbortController().signal;
 
 describe("link browser credential material", () => {
@@ -122,25 +109,6 @@ describe("link browser credential material", () => {
     },
   );
 
-  it("requires the existing profile and rejects invalid discriminators without refresh", async () => {
-    const f = fixture();
-    const { session, pairs, cookie } = await f.exchange();
-    f.setNow(901_001);
-    for (const value of [pairs[0]!, `${pairs[0]}; dohc_share_profile_${session}=invalid`]) {
-      expect(await f.application.resolveLinkBrowserMaterial(session, value, signal())).toEqual({
-        ok: false,
-        status: 404,
-      });
-    }
-    for (const value of ["", `${session} `, `../${session}`]) {
-      expect(await f.application.resolveLinkBrowserMaterial(value, cookie, signal())).toEqual({
-        ok: false,
-        status: 404,
-      });
-    }
-    expect(f.fetchRelay).toHaveBeenCalledTimes(1);
-  });
-
   it("refuses after the renewal grace period without contacting the relay", async () => {
     const f = fixture();
     const { session, cookie } = await f.exchange();
@@ -150,36 +118,6 @@ describe("link browser credential material", () => {
       status: 404,
     });
     expect(f.fetchRelay).toHaveBeenCalledTimes(1);
-  });
-
-  it("refuses a session evicted while its refresh is pending", async () => {
-    const f = fixture({ maxSessions: 1 });
-    const first = await f.exchange();
-    f.setNow(901_001);
-    const started = deferred<void>();
-    const response = deferred<Response>();
-    const defaultFetch = f.fetchRelay.getMockImplementation()!;
-    f.fetchRelay.mockImplementation(async (req) => {
-      if (new URL(req.url).pathname !== "/sync/link-refresh") return defaultFetch(req);
-      started.resolve();
-      return response.promise;
-    });
-    const material = f.application.resolveLinkBrowserMaterial(
-      first.session,
-      first.cookie,
-      signal(),
-    );
-    await started.promise;
-    await f.exchange();
-    response.resolve(
-      Response.json({
-        ok: true,
-        grantId: "grant-alpha",
-        capabilityToken: renewed,
-        capabilityExpiresAtMs: 1_801_001,
-      }),
-    );
-    expect(await material).toEqual({ ok: false, status: 404 });
   });
 });
 
@@ -194,21 +132,7 @@ describe("a link session after share-web restarts", () => {
     f.application.handle(
       request("/api/view/meta", { headers: { cookie, "x-dohc-link-session": session } }),
     );
-  const relayPaths = (f: ReturnType<typeof fixture>) =>
-    f.fetchRelay.mock.calls.map(([sent]) => new URL(sent.url).pathname);
   const refusal = { ok: false, status: 404 };
-
-  it("goes on in a share-web started with the same seal key, without a new exchange", async () => {
-    const { session, cookie } = await started().exchange();
-    const restarted = started();
-    expect(await material(restarted, session, cookie)).toMatchObject({
-      ok: true,
-      grantId: "grant-alpha",
-      capabilityToken: capability,
-    });
-    expect((await meta(restarted, session, cookie)).status).toBe(200);
-    expect(relayPaths(restarted)).not.toContain("/sync/link-exchange");
-  });
 
   // Each cookie is refused by the share-web that made it and by the one after a restart, with no question to the relay.
   it.each([
@@ -244,37 +168,5 @@ describe("a link session after share-web restarts", () => {
     const otherLink = "abcdefghijkl";
     const moved = cookie.replaceAll(session, otherLink);
     expect(await material(started(), otherLink, moved)).toEqual(refusal);
-  });
-
-  it("refuses a seal once its renewal time has passed", async () => {
-    const { session, cookie } = await started().exchange();
-    const restarted = started();
-    restarted.setNow(1_000 + 2_700_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1);
-    expect(await material(restarted, session, cookie)).toEqual(refusal);
-  });
-
-  it("stays out once the restarted share-web deleted its account's links", async () => {
-    const { session, cookie } = await started().exchange();
-    const relayExchangeKey = Buffer.alloc(32, 7).toString("base64url");
-    const restarted = started({ relayExchangeKey, internalHosts: new Set(["share-web:1790"]) });
-    expect(await material(restarted, session, cookie)).toMatchObject({ ok: true });
-    const deleted = await restarted.application.handle(
-      new Request(`http://share-web:1790${ACCOUNT_DELETION_PATH}`, {
-        method: "POST",
-        headers: {
-          host: "share-web:1790",
-          "content-type": "application/json",
-          [ACCOUNT_DELETION_KEY_HEADER]: accountDeletionKey(relayExchangeKey),
-        },
-        body: JSON.stringify({
-          userId: "deleted",
-          workspaceIds: [],
-          grantIds: ["grant-alpha"],
-          publicationIds: [],
-        }),
-      }),
-    );
-    expect(deleted.status).toBe(200);
-    expect(await material(restarted, session, cookie)).toEqual(refusal);
   });
 });

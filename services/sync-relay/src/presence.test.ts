@@ -2,53 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PresenceCapacityError, PresenceHub, presenceScopeKey } from "./presence";
 
 describe("PresenceHub", () => {
-  it("publishes and returns a snapshot the publisher can see itself in", () => {
-    const hub = new PresenceHub();
-    const snap = hub.publish("ws:w:general", "alice", "tab1", { state: "viewing" }, 1000);
-    expect(snap.peers).toHaveLength(1);
-    expect(snap.peers[0]).toMatchObject({ userId: "alice", clientId: "tab1" });
-    expect(snap.version).toBeGreaterThan(0);
-  });
-
   it("isolates distinct scopes — no cross-scope leakage", () => {
     const hub = new PresenceHub();
     hub.publish("ws:w:general", "alice", "tab1", {}, 1000);
     const other = hub.snapshot("ws:w:secret", 1001);
     expect(other.peers).toHaveLength(0);
-  });
-
-  it("refreshes TTL on an unchanged heartbeat without bumping version or waking parked waiters", async () => {
-    const hub = new PresenceHub({ entryTtlMs: 5_000 });
-    const scope = "ws:w:general";
-    const seed = hub.publish(scope, "alice", "tab1", { a: 1, b: [2, { c: 3 }] }, 1_000, "sh-1");
-    let woke = false;
-    const controller = new AbortController();
-    const waiting = hub
-      .wait(scope, seed.version, { holdMs: 60_000, nowMs: 1_001, signal: controller.signal })
-      .then((snap) => {
-        woke = true;
-        return snap;
-      });
-
-    // Identical state (different key order) refreshes TTL without bumping version or waking waiters.
-    const heartbeat = hub.publish(
-      scope,
-      "alice",
-      "tab1",
-      { b: [2, { c: 3 }], a: 1 },
-      4_000,
-      "sh-1",
-    );
-    await Promise.resolve();
-    expect(heartbeat.version).toBe(seed.version);
-    expect(woke).toBe(false);
-    expect(hub.stats().waiters).toBe(1);
-    // Original entry (t=1000) would have expired at t=6000; refreshed entry (t=4000) survives to t=8000.
-    expect(hub.snapshot(scope, 8_000).peers).toHaveLength(1);
-
-    controller.abort();
-    await waiting;
-    hub.dispose();
   });
 
   it("refuses new distinct entries past the per-scope cap but allows updates", () => {

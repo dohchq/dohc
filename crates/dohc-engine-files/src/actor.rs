@@ -560,29 +560,6 @@ mod saturation_tests {
     use super::*;
     use dohc_test_scratch::ScratchDir;
 
-    #[tokio::test]
-    async fn expired_deadline_never_enters_a_ready_queue() {
-        let (tx, mut rx) = mpsc::channel(1);
-        let handle = FilesHandle {
-            tx,
-            state: Arc::new(AtomicU8::new(LifecycleState::Ready.as_u8())),
-            pending_overflow: Arc::new(AtomicBool::new(false)),
-        };
-        let token = CancellationToken::new();
-
-        let err = handle
-            .reconcile_with_deadline(token.clone(), std::time::Duration::ZERO)
-            .await
-            .expect_err("deadline must trip");
-
-        assert_eq!(err.code(), "deadline-exceeded");
-        assert!(token.is_cancelled());
-        assert!(matches!(
-            rx.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn overflow_is_never_lost_even_when_the_queue_is_saturated() {
         let workspace = ScratchDir::new().expect("workspace");

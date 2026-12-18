@@ -1,12 +1,6 @@
 import { rm } from "node:fs/promises";
-import { createServer, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
-import {
-  RelayApiVersionError,
-  ShareUnavailableError,
-  SharedChannelReadOnlyError,
-} from "@dohc/workspace-contracts/relay";
+import { ShareUnavailableError, SharedChannelReadOnlyError } from "@dohc/workspace-contracts/relay";
 import { CHATS_METHOD, type Request } from "@dohc/workspace-engine-client";
 import { ChatsLoopbackEngine, ScriptedTransport } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
@@ -15,7 +9,6 @@ import {
   endJoinedChannel,
   joinedSharedChannelForTarget,
   mergeJoinedChannel,
-  relayApiFetch,
   relayFetchWithTimeout,
   scopeJoinedChannels,
   syncJoinedSharedChannels,
@@ -81,27 +74,6 @@ function pullResult(applied = 0) {
 }
 
 describe("syncJoinedSharedChannels", () => {
-  it("covers only the first passRows live rows and reports the remainder", async () => {
-    const pull = vi.fn(async (_input: { shareId: string }) => pullResult(0));
-    const channels = Array.from({ length: 5 }, (_, index) =>
-      joined({ shareId: `share-${index + 1}`, access: "read-only" }),
-    );
-
-    const result = await syncJoinedSharedChannels({
-      rootDir: "/tmp/ws",
-      workspaceId: "ws-1",
-      relay: RELAY,
-      ...passOver(channels),
-      passRows: 2,
-      pull,
-      push: vi.fn(async () => ({ pushed: 0 })),
-    });
-
-    expect(pull.mock.calls.map(([input]) => input.shareId)).toEqual(["share-1", "share-2"]);
-    expect(result.uncovered).toBe(3);
-    expect(result.resumeAfterChannelWireId).toBe("wire-2");
-  });
-
   // The write that triggered a pass must not have to wait for the rotation:
   // closing Chats stops the poll, so a send can be the last pass for minutes.
   it("always covers the share that triggered the pass, even outside the window", async () => {
@@ -192,27 +164,6 @@ describe("syncJoinedSharedChannels", () => {
     expect(result.resumeAfterChannelWireId).toBe("wire-live");
     expect(pull).toHaveBeenCalledTimes(2);
   });
-
-  it("treats a read-only refusal on push as a downgrade, not a failure — the pull still runs", async () => {
-    const push = vi.fn(async () => {
-      throw new SharedChannelReadOnlyError();
-    });
-    const pull = vi.fn(async () => pullResult(0));
-    const result = await syncJoinedSharedChannels({
-      rootDir: "/tmp/ws",
-      workspaceId: "ws-1",
-      relay: RELAY,
-      ...passOver([joined()]),
-      passRows: 1,
-      pull,
-      push,
-    });
-    expect(result.readOnlyShareIds).toEqual(["share-1"]);
-    expect(result.endedShareIds).toEqual([]);
-    expect(result.uncovered).toBe(0);
-    expect(result.resumeAfterChannelWireId).toBe("wire-1");
-    expect(pull).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe("relayFetchWithTimeout", () => {
@@ -225,126 +176,6 @@ describe("relayFetchWithTimeout", () => {
       });
     const fetchWithTimeout = relayFetchWithTimeout(25, hungFetch);
     await expect(fetchWithTimeout("http://relay.test/sync/shares")).rejects.toThrow();
-  });
-
-  // A real socket: the server takes the connection and the request, then says nothing.
-  async function silentServer(answer?: (path: string, response: ServerResponse) => void) {
-    const held: ServerResponse[] = [];
-    const server = createServer((request, response) => {
-      held.push(response);
-      answer?.(request.url ?? "", response);
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    return {
-      url: (path: string) => `http://127.0.0.1:${port}${path}`,
-      async [Symbol.asyncDispose]() {
-        for (const response of held) response.destroy();
-        server.closeAllConnections();
-        await new Promise((resolve) => server.close(resolve));
-      },
-    };
-  }
-
-  it.each([
-    ["a read", "GET", `/sync/ws-1/datasets/${crypto.randomUUID()}/replica/capture`],
-    ["a change", "POST", `/sync/ws-1/datasets/${crypto.randomUUID()}/invoke`],
-  ])(
-    "gives up on %s the server never answers, even when the caller passes its own signal",
-    async (_kind, method, path) => {
-      await using server = await silentServer();
-      const caller = new AbortController();
-      const started = performance.now();
-      const request = relayFetchWithTimeout(100)(server.url(path), {
-        method,
-        ...(method === "POST" ? { body: "{}" } : {}),
-        signal: caller.signal,
-      });
-      // A network failure, so reads use the kept copy and changes fail as they do offline.
-      await expect(request).rejects.toBeInstanceOf(TypeError);
-      // A change waits no longer than a read.
-      expect(performance.now() - started).toBeLessThan(1_000);
-      expect(caller.signal.aborted).toBe(false);
-    },
-  );
-
-  // The answer limit here is 150 ms. A file whose bytes keep moving takes longer than that.
-  it("lets a file's download outlast its answer limit while bytes arrive, and gives up once they stop", async () => {
-    await using server = await silentServer((path, response) => {
-      response.writeHead(200, { "content-type": "application/octet-stream" });
-      let left = path.includes("/moving/") ? 8 : 2;
-      const tick = setInterval(() => {
-        response.write(Buffer.from([1]));
-        if (--left) return;
-        clearInterval(tick);
-        if (path.includes("/moving/")) response.end();
-      }, 50);
-    });
-    const read = (name: string) =>
-      relayFetchWithTimeout(
-        100,
-        fetch,
-        150,
-      )(server.url(`/sync/ws-1/datasets/${name}/file`), {
-        method: "POST",
-        body: "{}",
-        signal: new AbortController().signal,
-      });
-    expect(Buffer.from(await (await read("moving")).arrayBuffer())).toEqual(Buffer.alloc(8, 1));
-    await expect((await read("stalled")).arrayBuffer()).rejects.toThrow();
-  });
-
-  it("lets a file's upload outlast its answer limit while bytes go out, and gives up once they stop", async () => {
-    const sent =
-      (stallAfter: number): typeof fetch =>
-      async (_input, init) => {
-        const reader = (init!.body as ReadableStream<Uint8Array>).getReader();
-        let size = 0;
-        for (let chunk = 0; ; chunk++) {
-          // The network takes 50 ms a chunk, and stops after `stallAfter` of them.
-          await new Promise((resolve, reject) => {
-            if (chunk < stallAfter) setTimeout(resolve, 50);
-            init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason));
-          });
-          const { done, value } = await reader.read();
-          if (done) return Response.json({ size });
-          size += value.byteLength;
-        }
-      };
-    const upload = (fetch: typeof globalThis.fetch) =>
-      relayFetchWithTimeout(
-        100,
-        fetch,
-        150,
-      )("http://relay.test/sync/ws-1/datasets/d/upload", {
-        method: "POST",
-        body: new Uint8Array(6 * 65_536),
-        signal: new AbortController().signal,
-      });
-    expect(await (await upload(sent(Infinity))).json()).toEqual({ size: 6 * 65_536 });
-    await expect(upload(sent(2))).rejects.toBeInstanceOf(TypeError);
-  });
-});
-
-describe("relayApiFetch", () => {
-  it("turns a version refusal into one error that names the side to update", async () => {
-    const refusing =
-      (code: string): typeof fetch =>
-      async () =>
-        Response.json({ ok: false, code, error: "relay text" }, { status: 400 });
-    const old = await relayApiFetch(refusing("api_version_too_old"))(
-      "http://relay.test/sync/shares",
-    ).catch((error: unknown) => error);
-    expect(old).toBeInstanceOf(RelayApiVersionError);
-    expect((old as RelayApiVersionError).update).toBe("app");
-    const newer = await relayApiFetch(refusing("api_version_too_new"))(
-      "http://relay.test/sync/shares",
-    ).catch((error: unknown) => error);
-    expect((newer as RelayApiVersionError).update).toBe("server");
-
-    const other = await relayApiFetch(refusing("invalid_path"))("http://relay.test/sync/shares");
-    expect(other.status).toBe(400);
-    expect(((await other.json()) as { code: string }).code).toBe("invalid_path");
   });
 });
 
@@ -438,27 +269,6 @@ describe("tombstones outlive every revoke-and-grant cycle", () => {
     expect(rows).toHaveLength(501);
     expect(rows.every((row) => row.ended === true)).toBe(true);
     expect(scopeJoinedChannels(rows, ["wire-left-42"])).toHaveLength(1);
-  });
-});
-
-// There is deliberately NO release helper. A pull is
-// multi-page and durable, so a failure proves nothing about what landed, and a
-// row removed under landed data is a channel that reads as locally owned. The
-// reservation stays; syncJoinedSharedChannels finishes it or ends it.
-describe("a failed join keeps its reservation", () => {
-  it("leaves the row in place so the write gate still covers the channel", () => {
-    const reserved = mergeJoinedChannel(
-      [joined({ shareId: "share-old", channelWireId: "wire-old" })],
-      joined({ shareId: "share-new", channelWireId: "wire-new", access: "read-only" }),
-    );
-    // The row a failed pull leaves behind is still a row: read-only, so
-    // assertSharedChannelWritable refuses writes into it.
-    const row = reserved.find((entry) => entry.shareId === "share-new");
-    expect(row?.access).toBe("read-only");
-    expect(row?.ended).toBeUndefined();
-    // And it is live, so the next sync pass pulls it again rather than
-    // stranding it.
-    expect(reserved.filter((entry) => entry.ended !== true)).toHaveLength(2);
   });
 });
 

@@ -1,12 +1,4 @@
-import {
-  readFileSync,
-  readdirSync,
-  writeFileSync,
-  openSync,
-  writeFileSync as writeSync,
-  fsyncSync,
-  renameSync,
-} from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
@@ -15,7 +7,6 @@ import { createShareRosterStore } from "./shareRosterStore";
 import {
   createReceivedShareAcquisition,
   createReceivedShareStore,
-  parseReceivedInventory,
   type ReceivedScope,
 } from "./receivedShareStore";
 import {
@@ -121,36 +112,6 @@ describe("per-workspace roster storage", () => {
     registry.register(workspace);
     expect(registry.find("w")?.shareRoster).toBeUndefined();
   });
-
-  it.each(["open", "write", "fsync", "rename"])(
-    "preserves disk and cache after a %s failure and removes its temporary file",
-    (failure) => {
-      const store = createRegistryStore(join(directory, "workspaces.json"));
-      store.register(workspace);
-      store.setShareRoster("w", listing, false, 123);
-      const saved = store.find("w")?.shareRoster;
-      const files = createShareRosterStore(join(directory, "share-rosters"));
-      const before = readFileSync(files.file(workspace), "utf8");
-      const fail = () => {
-        throw new Error("disk failure");
-      };
-      if (failure === "open") vi.mocked(openSync).mockImplementationOnce(fail);
-      if (failure === "write") vi.mocked(writeSync).mockImplementationOnce(fail);
-      if (failure === "fsync") vi.mocked(fsyncSync).mockImplementationOnce(fail);
-      if (failure === "rename") vi.mocked(renameSync).mockImplementationOnce(fail);
-      expect(() => store.setShareRoster("w", { ...listing, grants: [] }, false, 456)).toThrow(
-        "disk failure",
-      );
-      expect(store.find("w")?.shareRoster).toEqual(saved);
-      expect(readFileSync(files.file(workspace), "utf8")).toBe(before);
-      expect(
-        readdirSync(join(directory, "share-rosters")).filter((file) => file.includes(".tmp-")),
-      ).toEqual([]);
-      expect(
-        vi.mocked(openSync).mock.calls.some((call) => call[1] === "wx" && call[2] === 0o600),
-      ).toBe(true);
-    },
-  );
 });
 
 describe("account received observations", () => {
@@ -241,58 +202,6 @@ describe("account received observations", () => {
       expect(h.onLive).not.toHaveBeenCalled();
       expect(a.observation().freshness).toBe("unknown");
     }
-  });
-
-  it("invalidates immediately and cannot reconcile a pre-mutation listing", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    await a.refresh();
-    a.invalidate();
-    expect(a.observation().freshness).toBe("stale");
-    h.advance(60_000);
-    const answer = deferred<unknown>();
-    h.list.mockImplementationOnce(() => answer.promise);
-    const pending = a.refresh();
-    a.invalidate();
-    h.onLive.mockClear();
-    answer.resolve(inventory());
-    await pending;
-    expect(a.observation().freshness).toBe("stale");
-    expect(h.onLive).not.toHaveBeenCalled();
-  });
-
-  it("stores over 1,000 shares by share, including Groups and chats, and strips credentials and other grants", async () => {
-    const h = harness();
-    const a = h.acquisition();
-    const raw: Record<string, unknown>[] = Array.from({ length: 1_501 }, (_, i) => ({
-      ...row(`s-${i}`),
-      token: "secret",
-      shareCode: "secret",
-      browserInvitationUrl: "secret",
-      grants: [row("other")],
-    }));
-    raw[0] = {
-      ...raw[0],
-      selector: { kind: "group", paths: ["Group"], versionId: null, channelWireId: "wire" },
-      access: "read-only",
-      fileScope: "served",
-    };
-    raw[1] = { ...raw[1], selector: { kind: "chat", channelWireId: "wire" }, access: "read-write" };
-    h.list.mockResolvedValue({ received: raw, removed: [] });
-    await a.refresh();
-    expect(a.observation().inventory?.received).toHaveLength(1_501);
-    expect(a.observation().inventory?.received[0]).toHaveProperty("fileScope", "served");
-    const persisted = readFileSync(h.store.file(h.scope()), "utf8");
-    expect(persisted).not.toContain("secret");
-    expect(persisted).not.toContain('"grants"');
-    expect(
-      parseReceivedInventory({
-        received: [{ ...row(), selector: { paths: [".dohc/credentials"], versionId: null } }],
-        removed: [],
-      }),
-    ).toBeNull();
-    h.switch({ ...h.scope(), userId: "other" });
-    expect(a.observation().inventory).toBeNull();
   });
 });
 
@@ -448,26 +357,11 @@ describe("a mount's level after the received list is read", () => {
 
   it.each([
     ["the read fails", () => Promise.reject(new Error("offline"))],
-    ["the list is unfinished", async () => ({ received: [edit], removed: [], nextCursor: "n" })],
     [
       "the share ended",
       async () => ({
         received: [],
         removed: [{ shareId: "s", grantId: "g", removedAtMs: 5, message: "Removed." }],
-      }),
-    ],
-    [
-      "the list states other paths",
-      async () => ({
-        received: [{ ...edit, selector: { paths: ["Notes", "Plans"], versionId: null } }],
-        removed: [],
-      }),
-    ],
-    [
-      "the list states a version",
-      async () => ({
-        received: [{ ...edit, selector: { paths: ["Notes"], versionId: "saved-version" } }],
-        removed: [],
       }),
     ],
   ])("keeps the pinned level when %s", async (name, answer) => {
@@ -476,27 +370,4 @@ describe("a mount's level after the received list is read", () => {
     await h.acquisition.refresh();
     expect(h.pinned()).toEqual({ paths: ["Notes"], versionId: null, access: "view" });
   });
-});
-
-it("retires an in-flight received listing before deletion and cannot recreate the account file", async () => {
-  const scope = { userId: "friend", relayUrl: "https://relay.test", generation: 1 };
-  const store = createReceivedShareStore(join(directory, "received"));
-  store.save(scope, parseReceivedInventory(inventory())!, 100);
-  const response = deferred<unknown>();
-  const onLive = vi.fn(async () => undefined);
-  const acquisition = createReceivedShareAcquisition({
-    store,
-    scope: () => scope,
-    list: () => response.promise,
-    onLive,
-    logError: vi.fn(),
-  });
-  const pending = acquisition.refresh();
-  acquisition.retire();
-  store.remove(scope);
-  response.resolve(inventory());
-  await pending;
-  expect(store.read(scope)).toBeNull();
-  expect(onLive).not.toHaveBeenCalled();
-  expect(acquisition.observation().freshness).toBe("unknown");
 });

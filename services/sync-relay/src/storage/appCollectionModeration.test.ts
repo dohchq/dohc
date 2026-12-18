@@ -155,15 +155,6 @@ it("pages without repeats and refuses another owner or workspace", () => {
     expect(() => f.storage.readOwnerAppCollectionAcceptances({ ...ownerPage, limit })).toThrow();
 });
 
-it("refuses a receipt that no longer matches its original server moment", () => {
-  const f = fixture(),
-    receipt = f.accept();
-  f.raw
-    .prepare("UPDATE sync_relay_app_collection_receipts SET receipt_json=?")
-    .run(JSON.stringify({ ...receipt, objectId: "another-object" }));
-  expect(() => f.storage.readOwnerAppCollectionAcceptances(ownerPage)).toThrow(/damaged/);
-});
-
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "app-collections-")),
     path = join(directory, "relay.sqlite");

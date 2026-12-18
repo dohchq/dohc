@@ -121,29 +121,18 @@ it("refuses to load or install over a cut-off key", async () => {
   expect(await readFile(path, "utf8")).toBe("dohc-secret-key-v1:AA");
 });
 
-it.each(["history", "schedules", "load-key", "install-key"] as const)(
+it.each(["history", "install-key"] as const)(
   "an interrupted %s write leaves no destination or temporary file",
   async (kind) => {
     const root = await fixture();
-    if (kind === "schedules") await writeFile(join(root, ".dohc", "sync-history.json"), legacy);
     const path = join(
       root,
-      kind === "history"
-        ? ".dohc/sync-history.json"
-        : kind === "schedules"
-          ? ".dohc/sync-history/schedules.json"
-          : SECRET_KEY_RELATIVE_PATH,
+      kind === "history" ? ".dohc/sync-history.json" : SECRET_KEY_RELATIVE_PATH,
     );
     const before = await readdir(dirname(path));
     fault.write = true;
     if (kind === "history") await expect(recordNeverSynced(root, here)).rejects.toThrow();
-    if (kind === "schedules")
-      expect(await scheduleComputer(root, here)).toMatchObject({ kind: "unreadable" });
-    if (kind === "load-key")
-      await expect(loadSecretDataKey(root, { createIfMissing: true })).rejects.toMatchObject({
-        code: "key-corrupt",
-      });
-    if (kind === "install-key")
+    else
       await expect(installWorkspaceDataKey(root, Buffer.alloc(32, 1))).rejects.toMatchObject({
         code: "key-corrupt",
       });

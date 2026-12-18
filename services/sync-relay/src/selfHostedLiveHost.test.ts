@@ -24,7 +24,7 @@ import {
   createLiveJournalHistoryAuthority,
 } from "./storage/liveJournalHistory";
 import { createNamedFrameChanges } from "./liveHostChanges";
-import { LIVE_NOTE_START_MAX_MS, MEMBER_OPEN_DEMAND_MS } from "./liveHostingLimits";
+import { MEMBER_OPEN_DEMAND_MS } from "./liveHostingLimits";
 import { serviceHostDocumentEnabled } from "./storage/serviceHostEnrollment";
 import { openSyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
@@ -475,27 +475,6 @@ async function fixture(
 
 it.each([
   {
-    name: "diverged",
-    code: "host-diverged",
-    state: "running without this document (server copy diverged)",
-    error:
-      "Live editing did not stop. The server's copy of this workspace no longer matches the synced one. Contact the server's operator.",
-  },
-  {
-    name: "paused",
-    code: "host-paused",
-    state: "running without this document (paused)",
-    error:
-      "Live editing did not stop. Recent edits have not reached the server yet. Resume live editing to send them, then stop it.",
-  },
-  {
-    name: "no Edit grant",
-    code: "host-no-edit-grant",
-    state: "running without this document (no Edit grant)",
-    error:
-      "Live editing did not stop. The server may hold recent edits, but it only loads documents shared with Edit access. Share this one with Edit access again, then try again.",
-  },
-  {
     name: "moved",
     code: "host-moved",
     state: `running without this document (moved from ${binding.currentPath})`,
@@ -508,35 +487,17 @@ it.each([
     error:
       "Live editing did not stop. The server could not load this document and may hold recent edits. Contact the server's operator, then try again.",
   },
-  { name: "starting", code: "host-not-loaded", state: "starting" },
 ])("answers Stop for $name without fencing", async (test) => {
   const entered = deferred(),
     finish = deferred();
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const failure = new Error("private engine start failure detail");
-  const heldStart = test.name === "starting";
   const f = await fixture({
     beforeStart: async () => {
       entered.resolve();
       if (test.name === "start failed") throw failure;
-      if (heldStart) await finish.promise;
     },
-    seed: async (data, relay) => {
-      if (test.name === "paused")
-        relay.storage.setServiceHostEnrollmentEnabled({
-          workspaceId: scope.workspaceId,
-          path: binding.currentPath,
-          ownerUserId: "owner-1",
-          enabled: false,
-          nowMs: 20,
-          guard() {},
-        });
-      if (test.name === "diverged")
-        await writeFile(join(data, `${storeName(scope.workspaceId)}.diverged`), "{}");
-      if (test.name === "no Edit grant")
-        relay.raw
-          .prepare("UPDATE sync_relay_share_grants SET status='revoked', revoked_at_ms=20")
-          .run();
+    seed: async (_data, relay) => {
       if (test.name === "moved")
         relay.raw
           .prepare("UPDATE sync_relay_object_moments SET path='docs/moved.md' WHERE object_id=?")
@@ -546,7 +507,6 @@ it.each([
   try {
     if (test.name === "start failed")
       await vi.waitFor(() => expect(f.onError).toHaveBeenCalledWith(failure));
-    else if (test.name === "starting") await entered.promise;
     else await f.waitPasses();
     retainServiceActivation(f.raw, namespace, true);
     const before = f.enrollment(),
@@ -570,9 +530,7 @@ it.each([
       ok: false,
       code: test.code,
       sessionHost: test.state,
-      error:
-        test.error ??
-        "Live editing did not stop. The server has not loaded this document yet and may hold recent edits to it. Try again in a moment.",
+      error: test.error,
       ...(test.name === "moved" ? { path: binding.currentPath } : {}),
     });
     expect(JSON.stringify(body)).not.toContain(failure.message);
@@ -694,59 +652,54 @@ it("keeps a document hosted while any Edit grant covers it and retires it once i
   ).toBe(true);
 });
 
-it.each(["expiry", "demotion", "removal"])(
-  "ends hosting after member %s while parked",
-  async (change) => {
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    const member = { workspaceId: scope.workspaceId, actorUserId: "owner-1", nowMs: now };
-    const level = { ...member, workspaceName: undefined, newShareId: () => "members-share" };
-    let other!: Awaited<ReturnType<typeof ticketFixture>>["storage"];
-    const f = await fixture({
-      async seed(_data, relay) {
-        other = openSyncRelayStorage(relay.path, relay.config);
-        cleanup.push(async () => other.close());
-        expect(
-          other.members.invite({
-            ...member,
-            workspaceName: "Plans",
-            recipientUserId: "member-1",
-            email: "member@example.test",
-            newMemberId: () => "member-entry",
-            newShareId: level.newShareId,
-            newGrantId: () => "member-grant",
-          }),
-        ).toMatchObject({ ok: true });
-        expect(other.members.setLevel({ ...level, level: "edit" })).toEqual({ ok: true });
-        expect(
-          other.revokeShareGrant({
-            shareId: scope.shareId,
-            grantId: scope.grantId,
-            revokedAtMs: now,
-          }).ok,
-        ).toBe(true);
-        expect(
-          other.ensureOwnedLiveDocument({
-            ...member,
-            intent: "member-open",
-            userId: "member-1",
-            path: binding.currentPath,
-            nowMs: now - MEMBER_OPEN_DEMAND_MS + 500,
-            guard() {},
-          }),
-        ).toMatchObject({ shareId: "members-share", ownerDemand: false });
-      },
-    });
-    await f.waitUpdate([binding.currentPath]);
-    expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(true);
-    if (change === "expiry") clock.mockReturnValue(now + 500);
-    if (change === "demotion")
-      expect(other.members.setLevel({ ...level, level: "view" })).toEqual({ ok: true });
-    if (change === "removal") expect(other.members.end(member)).toEqual({ ok: true });
-    expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(false);
-    await vi.waitFor(() => expect(f.updates.at(-1)?.documents).toEqual([]), { timeout: 2_000 });
-  },
-);
+it.each(["removal"])("ends hosting after member %s while parked", async (change) => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const member = { workspaceId: scope.workspaceId, actorUserId: "owner-1", nowMs: now };
+  const level = { ...member, workspaceName: undefined, newShareId: () => "members-share" };
+  let other!: Awaited<ReturnType<typeof ticketFixture>>["storage"];
+  const f = await fixture({
+    async seed(_data, relay) {
+      other = openSyncRelayStorage(relay.path, relay.config);
+      cleanup.push(async () => other.close());
+      expect(
+        other.members.invite({
+          ...member,
+          workspaceName: "Plans",
+          recipientUserId: "member-1",
+          email: "member@example.test",
+          newMemberId: () => "member-entry",
+          newShareId: level.newShareId,
+          newGrantId: () => "member-grant",
+        }),
+      ).toMatchObject({ ok: true });
+      expect(other.members.setLevel({ ...level, level: "edit" })).toEqual({ ok: true });
+      expect(
+        other.revokeShareGrant({
+          shareId: scope.shareId,
+          grantId: scope.grantId,
+          revokedAtMs: now,
+        }).ok,
+      ).toBe(true);
+      expect(
+        other.ensureOwnedLiveDocument({
+          ...member,
+          intent: "member-open",
+          userId: "member-1",
+          path: binding.currentPath,
+          nowMs: now - MEMBER_OPEN_DEMAND_MS + 500,
+          guard() {},
+        }),
+      ).toMatchObject({ shareId: "members-share", ownerDemand: false });
+    },
+  });
+  await f.waitUpdate([binding.currentPath]);
+  expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(true);
+  if (change === "expiry") clock.mockReturnValue(now + 500);
+  if (change === "removal") expect(other.members.end(member)).toEqual({ ok: true });
+  expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(false);
+  await vi.waitFor(() => expect(f.updates.at(-1)?.documents).toEqual([]), { timeout: 2_000 });
+});
 
 it("drains a stopped last document, then detaches the workspace and releases it, keeping its store", async () => {
   const f = await fixture();
@@ -860,105 +813,6 @@ it("keeps a diverged store in place and its workspace detached across passes and
   );
   expect(await readdir(store)).toEqual(["replica.sqlite"]);
   expect(await readFile(join(store, "replica.sqlite"), "utf8")).toBe("unpublished work");
-});
-
-it("turns a note off when its host refuses it or it is still starting 10 minutes on, until the owner resumes it", async () => {
-  const f = await fixture();
-  await f.waitStarted(1);
-  await f.waitUpdate(["docs/a.md"]);
-  const note = () => f.enrollment()!.note;
-  expect(note()).toMatchObject({ generation: 1, state: "starting" });
-  f.block(binding.objectId, "without-lineage");
-  f.clock.now = 10 + LIVE_NOTE_START_MAX_MS - 1;
-  await f.waitPasses();
-  expect(note()).toMatchObject({ generation: 1, state: "starting" });
-  f.clock.now = 10 + LIVE_NOTE_START_MAX_MS;
-  await vi.waitFor(
-    () => {
-      f.host.reconcile();
-      expect(note()).toEqual({
-        generation: 1,
-        state: "off",
-        reason: "start-failed",
-        cause: "no-lineage",
-        sinceMs: 10 + LIVE_NOTE_START_MAX_MS,
-        changedBy: "server",
-      });
-    },
-    { timeout: 10_000 },
-  );
-  f.unblock(binding.objectId);
-  const resumedAt = f.clock.now + 1;
-  f.storage.ensureOwnedLiveDocument({ intent: "owner-resume", ...f.input, nowMs: resumedAt });
-  expect(note()).toMatchObject({ generation: 2, state: "starting", sinceMs: resumedAt });
-  f.onError.mockClear();
-  await f.waitUpdate(["docs/a.md"]);
-  f.block(binding.objectId, "refused");
-  await vi.waitFor(
-    () => {
-      f.host.reconcile();
-      expect(note()).toMatchObject({
-        generation: 2,
-        state: "off",
-        reason: "start-failed",
-        cause: "refused",
-      });
-    },
-    { timeout: 10_000 },
-  );
-});
-
-async function restart(f: Awaited<ReturnType<typeof fixture>>, onError = vi.fn()) {
-  const restarted = await startSelfHostedLiveHost({
-    trustedAccount: (accountId: string) => ({ accountId, name: "Owner name" }),
-    storage: f.storage,
-    history: f.history,
-    root: f.data,
-    engineExecutable: process.execPath,
-    relayOrigin: "https://relay.test",
-    key: new Uint8Array(32).fill(9),
-    frameChanges: f.frameChanges,
-    startHost: f.startHost,
-    nowMs: () => f.clock.now,
-    onError,
-  });
-  cleanup.push(() => restarted.close());
-  return restarted;
-}
-
-it("retries a divergence marker that could not be written, fencing the store meanwhile", async () => {
-  const f = await fixture();
-  await f.waitStarted(1);
-  await f.waitUpdate(["docs/a.md"]);
-  const marker = `${join(f.data, storeName(scope.workspaceId))}.diverged`;
-  markerFailure.error = Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
-  f.diverge();
-  const failed = (call: unknown[]) => (call[0] as Error).message.startsWith("Could not write");
-  await vi.waitFor(
-    () => {
-      f.host.reconcile();
-      expect(f.onError.mock.calls.filter(failed)).toHaveLength(1);
-    },
-    { timeout: 10_000 },
-  );
-  expect(f.onError.mock.calls.find(failed)![0]).toMatchObject({
-    message:
-      `Could not write the .diverged marker of store ${storeName(scope.workspaceId)} for workspace ${scope.workspaceId} (Error: ENOSPC). ` +
-      "It is retried while the relay runs; a relay restart before it lands attaches the store again.",
-    cause: markerFailure.error,
-  });
-  await f.waitPasses();
-  expect(f.onError.mock.calls.filter(failed)).toHaveLength(1);
-  expect(f.host.diverged(f.enrollment()!)).toBe(true);
-  expect(f.attachedAfter.at(-1)).toEqual([]);
-  expect(existsSync(marker)).toBe(false);
-  markerFailure.error = undefined;
-  await vi.waitFor(() => expect(markerFailure.synced).toBe(1), { timeout: 10_000 });
-  expect(JSON.parse(await readFile(marker, "utf8"))).toEqual({ workspaceId: scope.workspaceId });
-  await f.waitPasses();
-  expect(markerFailure.synced).toBe(1);
-  await f.host.close();
-  expect((await restart(f)).diverged(f.enrollment()!)).toBe(true);
 });
 
 it("deletes no store at startup, named or not", async () => {

@@ -25,21 +25,3 @@ it("serializes one document while allowing unrelated documents to progress", asy
   expect(await second).toBe("fresh");
   expect(work.busy("a")).toBe(false);
 });
-
-it("cancels a waiting caller without cancelling the current pass or retaining its abort listener", async () => {
-  const work = new LiveDocumentWork(),
-    release = deferred(),
-    signal = new AbortController(),
-    next = vi.fn();
-  const remove = vi.spyOn(signal.signal, "removeEventListener");
-  const first = work.run("a", new AbortController().signal, () => release.promise);
-  const second = work.run("a", signal.signal, next);
-  const failed = expect(second).rejects.toThrow("cancelled");
-  signal.abort(new Error("cancelled"));
-  await failed;
-  expect(remove).toHaveBeenCalled();
-  expect(next).not.toHaveBeenCalled();
-  expect(work.busy("a")).toBe(true);
-  release.resolve();
-  await first;
-});

@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { useCollectionTableViews, type CollectionTableViewsState } from "./useCollectionTableViews";
-import { deferred } from "../testing/deferred";
 const backend = vi.hoisted(() => ({
   readWorkspaceText: vi.fn(),
   listWorkspaceFiles: vi.fn(),
@@ -164,33 +163,6 @@ it("creates, reloads, renames, deletes and restores a source-backed filtered vie
   expect(props.onError).not.toHaveBeenCalled();
   expect(hashes).toHaveLength(3);
 });
-it("ignores a source response after leaving the workspace", async () => {
-  const pending = deferred<{ text: string; contentHash: string; truncated: false }>();
-  backend.readWorkspaceText.mockReturnValueOnce(pending.promise);
-  const onError = vi.fn(),
-    mounted = render(
-      <Views workspaceId="old" dataset={dataset} tableId={id(2)} onError={onError} />,
-    );
-  const before = latest;
-  mounted.unmount();
-  await act(async () =>
-    pending.resolve({
-      text: JSON.stringify({
-        formatVersion: 1,
-        datasetId: id(1),
-        tableId: id(2),
-        views: [
-          { viewId: id(7), name: "Late", kind: "table", search: "", filters: [], sort: null },
-        ],
-      }),
-      contentHash: "a".repeat(64),
-      truncated: false,
-    }),
-  );
-  expect(latest).toBe(before);
-  expect(latest?.list).toEqual([]);
-  expect(onError).not.toHaveBeenCalled();
-});
 
 it("answers in words when the file changed elsewhere, and never writes over it", async () => {
   const file = viewsFile(),
@@ -229,62 +201,4 @@ it("answers in words when the file changed elsewhere, and never writes over it",
   expect(answer).toBeNull();
   expect(file.views().map((view) => view.name)).toEqual(["Renamed", "Second"]);
   expect(onError).not.toHaveBeenCalled();
-});
-it("deletes a view with an Undo in its notice, which puts the view back after the page has closed", async () => {
-  const file = viewsFile(),
-    onError = vi.fn(),
-    onNotice = vi.fn();
-  const page = render(
-    <Views
-      workspaceId="w"
-      dataset={dataset}
-      tableId={id(2)}
-      onError={onError}
-      onNotice={onNotice}
-    />,
-  );
-  await ready();
-  await act(async () => {
-    await latest!.create({ name: "Keep", kind: "table" });
-  });
-  await act(async () => {
-    await latest!.create({ name: "Unpaid", kind: "table" });
-  });
-  const unpaid = file.views()[1]!;
-  await act(async () => {
-    latest!.remove(unpaid.viewId as string);
-  });
-  await waitFor(() =>
-    expect(onNotice).toHaveBeenCalledExactlyOnceWith(
-      "Deleted the view Unpaid",
-      expect.any(Function),
-    ),
-  );
-  expect(file.views().map((view) => view.name)).toEqual(["Keep"]);
-  expect(openView()).toBe("");
-  expect(savedNames()).toEqual(["Keep"]);
-  page.unmount();
-  const read = file.hash();
-  await act(async () => {
-    (onNotice.mock.calls[0]![1] as () => void)();
-  });
-  await waitFor(() =>
-    expect(file.views()).toEqual([expect.objectContaining({ name: "Keep" }), unpaid]),
-  );
-  expect(backend.writeWorkspaceText).toHaveBeenLastCalledWith(
-    expect.objectContaining({ expectedContentHash: read }),
-  );
-  expect(onError).not.toHaveBeenCalled();
-});
-it("gives nothing and reads no file for someone who cannot save views, or before the Collection is read", async () => {
-  viewsFile();
-  const reader = render(
-    <Views enabled={false} workspaceId="w" dataset={dataset} tableId={id(2)} onError={vi.fn()} />,
-  );
-  expect(screen.getByText("No saved views")).toBeTruthy();
-  expect(latest).toBeNull();
-  reader.unmount();
-  render(<Views workspaceId="w" dataset={null} tableId={id(2)} onError={vi.fn()} />);
-  expect(latest).toBeNull();
-  expect(backend.readWorkspaceText).not.toHaveBeenCalled();
 });

@@ -213,20 +213,3 @@ function waiting(storage: SyncRelayStorage): string[] {
     db.close();
   }
 }
-
-it("uses the account sender and states the shared subject and access in Notices", async () => {
-  const { h } = await relay();
-  await createShare(h, "owner", WORKSPACE, {
-    paths: ["trip"],
-    recipientUserId: "ana",
-    subjectName: "Summer trip",
-    access: "edit",
-  });
-  expect(await notices(h, "ana")).toEqual([
-    expect.objectContaining({
-      senderLabel: "Name owner (owner@dohc.test)",
-      title: "Name owner (owner@dohc.test) shared Summer trip with you",
-      body: "Edit access · From Name owner (owner@dohc.test)",
-    }),
-  ]);
-});

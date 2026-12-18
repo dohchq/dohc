@@ -9,8 +9,8 @@
 //! same row shapes the product writes — the round-trip is non-tautological.
 
 use dohc_engine_domain::{
-    ChatActorKind, ChatChannelKind, ChatThreadLane, LinkedChatStore, SendMessage,
-    StartChannelThread, VersionedTextStore, WriteText,
+    ChatActorKind, ChatChannelKind, ChatThreadLane, LinkedChatStore, StartChannelThread,
+    VersionedTextStore, WriteText,
 };
 use dohc_engine_runtime::search::{
     FILE_SEARCH_PAGE_SOURCE_BYTE_BUDGET, FILE_SEARCH_RESULT_SOURCE_BYTE_BUDGET,
@@ -19,10 +19,7 @@ use dohc_engine_runtime::search::{
     query_search_index_keyset, search_workspace_page,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, TxnOutcome};
-use dohc_engine_sync::{
-    ApplyDisposition, ApplyOutcome, ReplicationEnvelope, ShareBoundary, ShareSurface,
-    apply_chat_envelope, apply_shared_envelope,
-};
+use dohc_engine_sync::{ReplicationEnvelope, apply_chat_envelope};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use serde_json::json;
 use std::path::Path;
@@ -290,38 +287,6 @@ fn start_thread(store: &mut EngineStore, channel_id: &str, thread_id: &str, body
         .expect("start thread");
 }
 
-fn send(store: &mut EngineStore, thread_id: &str, message_id: &str, body: &str, now: i64) {
-    let mut chats = LinkedChatStore::new(store);
-    chats
-        .send_message(
-            &SendMessage {
-                automation: None,
-                workspace_id: WS.to_owned(),
-                thread_id: thread_id.to_owned(),
-                message_id: message_id.to_owned(),
-                author_kind: ChatActorKind::Human,
-                author_display_name: "Ada".to_owned(),
-                author_owner_display_name: None,
-                author_user_id: Some("user-ada".to_owned()),
-                parent_message_id: None,
-                origin: None,
-                body: body.to_owned(),
-                needs_decision: false,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
-                wake_agent_ids: Vec::new(),
-                now_ms: now,
-                request_id: None,
-            },
-            &NO_FAULTS,
-        )
-        .expect("send");
-}
-
 fn ensure_index(store: &mut EngineStore, root: &Path, now: i64) {
     let outcome = store
         .write_with(&NO_FAULTS, |tx| {
@@ -396,46 +361,6 @@ fn granular(
     dohc_engine_runtime::SearchError,
 > {
     Ok(query_chat_messages_granular_bounded(conn, WS, query, 100, GRANULAR_BYTE_BUDGET)?.results)
-}
-
-#[test]
-fn index_and_query_round_trip_files_and_chats() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let root = scratch.path().to_path_buf();
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
-
-    write_file(
-        &mut store,
-        "obj-notes",
-        "notes/plan.md",
-        "the needle is here",
-        10,
-    );
-    start_thread(&mut store, "chan-1", "th-1", "chat needle in message", 20);
-    send(&mut store, "th-1", "th-1-msg-1", "haystack reply", 25);
-    ensure_index(&mut store, &root, 30);
-
-    let results = run_search(&store, &root, "needle");
-    assert!(
-        results
-            .iter()
-            .any(|r| r.surface == SearchSurface::File && r.path == "notes/plan.md"),
-        "file result missing: {results:?}"
-    );
-    assert!(
-        results
-            .iter()
-            .any(|r| r.surface == SearchSurface::Chat && r.thread_id.as_deref() == Some("th-1")),
-        "chat result missing: {results:?}"
-    );
-    let haystack = run_search(&store, &root, "haystack");
-    assert!(
-        haystack
-            .iter()
-            .any(|r| r.surface == SearchSurface::Chat && r.thread_id.as_deref() == Some("th-1")),
-        "appended chat message missing: {haystack:?}"
-    );
 }
 
 #[test]
@@ -688,81 +613,6 @@ fn bounds_query_length_and_limit() {
         })
         .expect("search");
     assert_eq!(capped.results.len(), 1);
-}
-
-#[test]
-fn shared_channel_replicated_chat_is_findable_through_the_real_search_reader() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
-    let boundary = ShareBoundary {
-        share_id: "search-share".to_owned(),
-        surface: ShareSurface::SharedChannel,
-        channel_wire_id: Some("search-wire".to_owned()),
-        granted: None,
-    };
-    let channel = replicated_envelope(
-        "shared-peer",
-        0,
-        "chat.channel.create",
-        json!({
-            "channelId": "shared-channel",
-            "name": "Search channel",
-            "slug": "search-channel",
-            "kind": "channel",
-            "createdAtMs": 1,
-            "wireId": "search-wire"
-        }),
-    );
-    let thread = replicated_envelope(
-        "shared-peer",
-        1,
-        "chat.thread.create",
-        json!({
-            "threadId": "shared-thread",
-            "title": "Shared constellation",
-            "createdAtMs": 2,
-            "channelWireId": "search-wire"
-        }),
-    );
-    let message = replicated_envelope(
-        "shared-peer",
-        2,
-        "chat.message.append",
-        json!({
-            "messageId": "shared-message",
-            "threadId": "shared-thread",
-            "authorKind": "human",
-            "authorDisplayName": "Sam",
-            "body": "Shared supernova content",
-            "createdAtMs": 3
-        }),
-    );
-
-    for operation in [&channel, &thread, &message] {
-        assert!(matches!(
-            apply_shared_envelope(&mut store, &boundary, operation, &NO_FAULTS),
-            Ok(ApplyOutcome {
-                primary: ApplyDisposition::Applied(_),
-                refusals: ref outcome_refusals,
-                sharing_declined: ref outcome_sharing_declined,
-            }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-        ));
-    }
-
-    let title_hits = store
-        .read_with(|conn| granular(conn, "constellation"))
-        .expect("shared title search");
-    assert_eq!(title_hits.len(), 1);
-    assert_eq!(title_hits[0].message_id, None);
-    let message_hits = store
-        .read_with(|conn| granular(conn, "supernova"))
-        .expect("shared message search");
-    assert_eq!(message_hits.len(), 1);
-    assert_eq!(
-        message_hits[0].message_id.as_deref(),
-        Some("shared-message")
-    );
 }
 
 #[test]

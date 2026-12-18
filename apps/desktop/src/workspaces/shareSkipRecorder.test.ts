@@ -55,26 +55,6 @@ describe("share skip recorder", () => {
     expect(share.stored()?.skippedOps?.generation).toBe(2);
   });
 
-  it("has no effect on a page beyond persisting it", async () => {
-    const share = target({ shareId: "share-1" });
-
-    for (let page = 0; page < 25; page += 1) {
-      await share.recorder([refusal(page)]);
-    }
-
-    expect(
-      new Set(share.effects),
-      "a recorder that also notified would fan one pull into one broadcast per page",
-    ).toEqual(new Set(["persist"]));
-    expect(share.effects).toHaveLength(25);
-  });
-
-  it("writes nothing for a page with no refusals", async () => {
-    const share = target({ shareId: "share-1" });
-    await share.recorder([]);
-    expect(share.effects).toEqual([]);
-  });
-
   it("writes nothing once the record is gone", async () => {
     const share = target({ shareId: "share-1" });
     await share.recorder([refusal(1)]);

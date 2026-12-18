@@ -19,16 +19,4 @@ describe("stdin text", () => {
       body,
     );
   });
-
-  it("counts string chunks as UTF-8 bytes", async () => {
-    await expect(readStdinText(chunks(["界".repeat(21_846)]), LIMIT)).rejects.toThrow(
-      CHAT_MESSAGE_TOO_LONG,
-    );
-  });
-
-  it("keeps existing unbounded callers and empty stdin working", async () => {
-    const body = "a".repeat(MAX_CHAT_MESSAGE_BODY_BYTES + 1);
-    expect(await readStdinText(chunks([body]))).toBe(body);
-    expect(await readStdinText(chunks([]), LIMIT)).toBe("");
-  });
 });

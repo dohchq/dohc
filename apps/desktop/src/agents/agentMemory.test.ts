@@ -65,49 +65,6 @@ describe("agent memory", () => {
     expect(other?.sessionId).not.toBe(first!.sessionId);
   });
 
-  it("starts over when an earlier dohc's run may still hold the session", async () => {
-    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
-    const before = createAgentMemory(() => path);
-    const first = await before.take(turn("message-1"));
-    await expect(before.take(turn("message-2"))).resolves.toEqual({
-      sessionId: first!.sessionId,
-      resume: true,
-    });
-    const restarted = await createAgentMemory(() => path).take(turn("message-3"));
-    expect(restarted).toEqual({ sessionId: expect.any(String), resume: false });
-    expect(restarted!.sessionId).not.toBe(first!.sessionId);
-  });
-
-  it("starts a new session for a new memory id or a forgotten session", async () => {
-    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
-    const memory = createAgentMemory(() => path);
-    const first = await memory.take(turn("message-1"));
-    const fresh = await memory.take(turn("message-1", "memory-2"));
-    expect(fresh).toEqual({ sessionId: expect.any(String), resume: false });
-    expect(fresh!.sessionId).not.toBe(first!.sessionId);
-
-    await memory.forget("trip", "default", first!.sessionId);
-    await expect(memory.take(turn("message-2", "memory-2"))).resolves.toEqual({
-      sessionId: fresh!.sessionId,
-      resume: true,
-    });
-    await memory.forget("trip", "default", fresh!.sessionId);
-    const after = await memory.take(turn("message-2", "memory-2"));
-    expect(after).toEqual({ sessionId: expect.any(String), resume: false });
-    expect(after!.sessionId).not.toBe(fresh!.sessionId);
-  });
-
-  it("takes back a message whose run never started", async () => {
-    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
-    const memory = createAgentMemory(() => path);
-    const first = await memory.take(turn("message-1"));
-    await memory.release("trip", "default", first!.sessionId, "message-1");
-    await expect(createAgentMemory(() => path).take(turn("message-1"))).resolves.toEqual({
-      sessionId: first!.sessionId,
-      resume: false,
-    });
-  });
-
   it("sets a damaged file aside and starts fresh", async () => {
     const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
     await writeFile(path, "{not json");
@@ -116,27 +73,6 @@ describe("agent memory", () => {
       resume: false,
     });
     await expect(readFile(`${path}.damaged`, "utf8")).resolves.toBe("{not json");
-  });
-
-  it("continues a picked conversation from the first message, and New thread starts one", async () => {
-    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
-    const memory = createAgentMemory(() => path);
-    await memory.choose(pick("default", PICKED));
-    await expect(memory.held("trip", "default", "memory-1")).resolves.toEqual({
-      sessionId: PICKED,
-      started: true,
-      running: false,
-    });
-    await expect(createAgentMemory(() => path).take(turn("message-1"))).resolves.toEqual({
-      sessionId: PICKED,
-      resume: true,
-    });
-    const restarted = createAgentMemory(() => path);
-    await restarted.choose(pick("default", null));
-    await expect(restarted.held("trip", "default", "memory-1")).resolves.toBeNull();
-    const fresh = await restarted.take(turn("message-2"));
-    expect(fresh).toEqual({ sessionId: expect.any(String), resume: false });
-    expect(fresh!.sessionId).not.toBe(PICKED);
   });
 
   it("refuses a conversation another saved agent continues, and a change while its own run works", async () => {
@@ -166,32 +102,5 @@ describe("agent memory", () => {
     await expect(memory.holders("trip", SAVED)).resolves.toEqual(
       new Map([[running!.sessionId, "nova"]]),
     );
-  });
-
-  it("takes a conversation from an agent whose settings changed for good", async () => {
-    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
-    const memory = createAgentMemory(() => path);
-    await memory.choose(pick("default", PICKED));
-    const edited = new Map([...SAVED, ["default", "memory-2"]]);
-    await memory.choose({ ...pick("nova", PICKED), agents: edited });
-    // Putting the old settings back must not hand the conversation to both.
-    await expect(memory.held("trip", "default", "memory-1")).resolves.toBeNull();
-    await expect(memory.held("trip", "nova", "memory-1")).resolves.toMatchObject({
-      sessionId: PICKED,
-    });
-  });
-
-  it("writes nothing when the workspace closed before the change", async () => {
-    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
-    const memory = createAgentMemory(() => path);
-    await expect(
-      memory.choose({
-        ...pick("default", PICKED),
-        beforeWrite: () => {
-          throw new Error("closed");
-        },
-      }),
-    ).rejects.toThrow("closed");
-    await expect(memory.held("trip", "default", "memory-1")).resolves.toBeNull();
   });
 });

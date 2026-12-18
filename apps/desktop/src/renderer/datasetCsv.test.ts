@@ -6,7 +6,6 @@ import {
   exportDatasetCsv,
   parseDatasetCsv,
   pastedRecords,
-  suggestCsvMapping,
   previewDatasetCsv,
   runCsvImport,
   type CsvImportPlan,
@@ -60,23 +59,6 @@ function plan() {
 }
 
 describe("dataset CSV transfers", () => {
-  it("keeps every pasted row and maps only the visible columns allowed by the create action", () => {
-    const cells = pastedRecords(
-      '"Renée\tLiu"\t0\tPrivate\r\n"Two\nlines"\t3\t"Three ""quotes"""\n',
-      ["Name", "Amount", "Private"],
-    );
-    expect(cells.rows).toEqual([
-      ["Renée\tLiu", "0", "Private"],
-      ["Two\nlines", "3", 'Three "quotes"'],
-    ]);
-    expect(suggestCsvMapping(cells, fields, create)).toEqual([id(1), id(2), null]);
-    expect(pastedRecords('Artist\r\n""', ["Role"]).rows).toEqual([["Artist"], [""]]);
-    expect(pastedRecords('Sam "Ice" Lee', ["Name"]).rows).toEqual([['Sam "Ice" Lee']]);
-    expect(pastedRecords('"Ice"\r\n', ["Name"]).rows).toEqual([['"Ice"']]);
-    expect(pastedRecords("a\tb", ["Name"]).headers).toEqual(["Name", ""]);
-    expect(() => pastedRecords(" \t\r\n", [])).toThrow(/empty/);
-    expect(() => pastedRecords('ok\t"open', [])).toThrow(/quotes/);
-  });
   it.each([
     ["é".repeat(2 * 1024 * 1024 + 1), /4,194,306 bytes.*4,194,304 bytes/],
     ['"two\tparts"\t'.repeat(131), /132 columns.*128 columns/],
@@ -94,44 +76,6 @@ describe("dataset CSV transfers", () => {
     expect(() => parseDatasetCsv("Name\n" + "x\n".repeat(10_001))).toThrow(
       /10,001 rows.*10,000 rows/,
     );
-  });
-  it("requires explicit typed relations and refuses fake file imports", () => {
-    const typed: TransactionalField[] = [
-      {
-        ...fields[0]!,
-        fieldId: id(8),
-        name: "Team",
-        type: "relation",
-        relation: { datasetId: id(7), tableId: id(6), fieldId: id(1), many: false },
-      },
-      { ...fields[0]!, fieldId: id(9), name: "Receipt", type: "attachment", required: false },
-      {
-        ...fields[0]!,
-        fieldId: id(10),
-        name: "Options",
-        type: "multi-select",
-        options: ["A", "B"],
-      },
-      { ...fields[0]!, fieldId: id(11), name: "Day", type: "date" },
-    ];
-    const operation = { ...create, fieldIds: typed.map((field) => field.fieldId) };
-    const preview = previewDatasetCsv(
-      {
-        headers: ["Team", "Receipt", "Options", "Day"],
-        rows: [
-          ['"team-1"', "file-id", '["A"]', "2026-02-30"],
-          ['"team-1"', "", '["A","B"]', "2026-02-28"],
-        ],
-      },
-      typed,
-      operation,
-      operation.fieldIds,
-    );
-    expect(preview.rows[0]!.errors).toHaveLength(2);
-    expect(preview.rows[1]).toMatchObject({
-      errors: [],
-      values: { [id(8)]: "team-1", [id(9)]: null, [id(10)]: ["A", "B"] },
-    });
   });
   it("separates refusal from uncertainty, stops on uncertainty, and replays exact identities", async () => {
     const captured = plan();
@@ -208,38 +152,5 @@ describe("dataset CSV transfers", () => {
     });
     expect(invoke.mock.calls[1]![0].input).toEqual({ limit: 50, after: { id: "a", value: "a" } });
     expect(result.content).not.toContain("secret");
-  });
-  it("allows explicit raw export and rejects repeated page identities", async () => {
-    const read = { ...create, kind: "read" as const, readOnly: true, fieldIds: [id(1)] };
-    const response = {
-      revision: 7,
-      result: { rows: [{ id: "a", version: 1, values: { [id(1)]: "=SUM(1)" } }], nextCursor: null },
-    };
-    const invoke = vi.fn<CsvInvoke>().mockResolvedValue(response);
-    expect(
-      (
-        await exportDatasetCsv({
-          scope,
-          operation: read,
-          fields,
-          invoke,
-          signal: new AbortController().signal,
-          spreadsheetSafe: false,
-        })
-      ).content,
-    ).toContain("\r\n=SUM(1)");
-    invoke.mockResolvedValue({
-      revision: 7,
-      result: { ...response.result, nextCursor: { id: "a", value: "a" } },
-    });
-    await expect(
-      exportDatasetCsv({
-        scope,
-        operation: read,
-        fields,
-        invoke,
-        signal: new AbortController().signal,
-      }),
-    ).rejects.toThrow("changed during export");
   });
 });

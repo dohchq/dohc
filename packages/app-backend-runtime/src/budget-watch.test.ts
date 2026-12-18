@@ -30,15 +30,17 @@ it("round-trips the memory budget marker produced by the writer", () => {
   });
 });
 
-it.each([
-  "cpu-budget-exceeded",
-  "cpu-budget-exceeded-other-1000",
-  "cpu-budget-exceeded-appx",
-  "cpu-budget-exceeded-app",
-  "memory-budget-exceeded",
-  "memory-budget-exceeded-268435456",
-])("ignores an unsupported marker name: %s", (name) => {
-  expect(parseBudgetMarkerName(name)).toBeUndefined();
+it("ignores an unsupported marker name", () => {
+  for (const name of [
+    "cpu-budget-exceeded",
+    "cpu-budget-exceeded-other-1000",
+    "cpu-budget-exceeded-appx",
+    "cpu-budget-exceeded-app",
+    "memory-budget-exceeded",
+    "memory-budget-exceeded-268435456",
+  ]) {
+    expect(parseBudgetMarkerName(name)).toBeUndefined();
+  }
 });
 
 it("detects whether SQLite compile options enforce hard_heap_limit", () => {

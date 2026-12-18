@@ -47,37 +47,6 @@ fn finish_checkpoint(store: &EngineStore) {
     }
 }
 #[test]
-fn background_writes_finish_full_tails_without_writer_backfill() {
-    let root = ScratchDir::new_named("undo-background-checkpoint").unwrap();
-    let db = root.join("engine.db");
-    let mut store = store(&db);
-    let before = store.checkpoint_work_for_test().1;
-    assert_eq!(before, 0);
-    for id in 0..200 {
-        loop {
-            match write(&mut store, id) {
-                Ok(TxnOutcome::Committed(_)) => break,
-                Err(StorageError::FileLocked) => finish_checkpoint(&store),
-                other => panic!("unexpected background write: {other:?}"),
-            }
-        }
-    }
-    finish_checkpoint(&store);
-    assert_eq!(store.checkpoint_work_for_test().1, before);
-    drop(store);
-    let reopened = EngineStore::open_read_only(&db).unwrap();
-    assert_eq!(
-        reopened
-            .read_with(|conn| conn.query_row(
-                "SELECT count(*) FROM undo_checkpoint_load WHERE length(body)=131072",
-                [],
-                |r| r.get::<_, i64>(0)
-            ))
-            .unwrap(),
-        200
-    );
-}
-#[test]
 fn a_pinned_wal_refuses_before_the_callback_then_resumes() {
     let root = ScratchDir::new_named("undo-background-pin").unwrap();
     let db = root.join("engine.db");

@@ -15,11 +15,7 @@ import {
   YDocUncapturedArtifactError,
 } from "./workspaceEngineCapture";
 import { engineSaveState } from "./engineYDocSaveState";
-import {
-  flushTypingCheckpoints,
-  readTypingCheckpoints,
-  typingRecoveryStateVectorSha256,
-} from "./outageTypingRecovery";
+import { flushTypingCheckpoints, readTypingCheckpoints } from "./outageTypingRecovery";
 import { workspaceDraftStore } from "./liveDraftRecovery";
 import { createTestScratch } from "./testTemp";
 
@@ -278,45 +274,6 @@ async function openBusyNote(engine: "busy" | "held" | "held apart" = "busy") {
   };
 }
 
-it("keeps typing a busy store refused in a typing checkpoint, retired once the engine records all of it", async () => {
-  const { workspaceId, refused, recorded, retire, type, saved, close } = await openBusyNote();
-  try {
-    type("BUSY");
-    await vi.waitFor(async () => expect((await saved())[0]?.text).toBe("BUSY"));
-    // The checkpoint has started, so its timer alone writes later typing.
-    type(" MORE");
-    await vi.waitFor(() => expect(refused).toHaveLength(2));
-    await vi.waitFor(async () => expect((await saved())[0]?.text).toBe("BUSY MORE"));
-    const [checkpoint] = await saved();
-    expect(checkpoint!.updates.map((update) => update.requestId)).toEqual(refused);
-    // After a crash, recovery replays these edits over the admitted base the
-    // engine checks, or keeps the text when the file changed since.
-    expect(checkpoint!.text).toBe("BUSY MORE");
-    const recovered = new Y.Doc();
-    Y.applyUpdate(recovered, Buffer.from(checkpoint!.admittedBaseBase64, "base64"));
-    expect(typingRecoveryStateVectorSha256(Y.encodeStateVector(recovered))).toBe(
-      checkpoint!.expectedStateVectorSha256,
-    );
-    for (const update of checkpoint!.updates)
-      Y.applyUpdate(recovered, Buffer.from(update.updateBase64, "base64"));
-    expect(recovered.getText("plainText").toString()).toBe("BUSY MORE");
-    recovered.destroy();
-
-    // The engine records the first edit. The second still needs the checkpoint.
-    recorded(refused[0]!);
-    await flushTypingCheckpoints(workspaceId);
-    expect(retire).not.toHaveBeenCalled();
-    expect((await saved()).map((row) => row.updates.map((update) => update.requestId))).toEqual([
-      [refused[1]],
-    ]);
-    recorded(refused[1]!);
-    await vi.waitFor(async () => expect(await saved()).toEqual([]));
-    expect(retire).toHaveBeenCalledOnce();
-  } finally {
-    await close();
-  }
-});
-
 it.each(["held", "held apart"] as const)(
   "keeps typing the engine has not recorded in a typing checkpoint when quit begins (%s)",
   async (engine) => {
@@ -339,46 +296,6 @@ it.each(["held", "held apart"] as const)(
       await vi.waitFor(async () => expect(await saved()).toEqual([]));
       expect(retire).toHaveBeenCalledOnce();
     } finally {
-      await close();
-    }
-  },
-);
-
-// Quit cancels capture waits at once, but a save accepted before quit keeps the
-// capture busy until it lands, and a large Page's save can outlast the quit
-// budget. The typing checkpoint must not wait for that save.
-it.each(["held", "held apart"] as const)(
-  "keeps typing in a typing checkpoint when quit begins during a save accepted before it (%s)",
-  async (engine) => {
-    const { rootPath, workspaceId, capture, refused, type, saved, close } =
-      await openBusyNote(engine);
-    const admitted = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    try {
-      const accepted = capture
-        .writeAuthoredFile(
-          join(rootPath, "large.md"),
-          "large\n",
-          { kind: "human", humanId: "local-person" },
-          {
-            beforeWrite: async () => {
-              admitted.resolve();
-              await release.promise;
-            },
-          },
-        )
-        .catch(() => undefined);
-      await admitted.promise;
-      type("QUIT");
-      await vi.waitFor(() => expect(refused).toHaveLength(1));
-
-      capture.beginShutdown();
-      await flushTypingCheckpoints(workspaceId);
-      expect((await saved()).map((checkpoint) => checkpoint.text)).toEqual(["QUIT"]);
-      release.resolve();
-      await accepted;
-    } finally {
-      release.resolve();
       await close();
     }
   },

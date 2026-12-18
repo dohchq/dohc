@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeEmail, presentsSignUpInviteKey, signUpInviteKey } from "./signUp";
+import { presentsSignUpInviteKey, signUpInviteKey } from "./signUp";
 
 const SECRET = "test-secret-0123456789abcdef0123456789abcdef";
 
@@ -17,11 +17,5 @@ describe("sign-up invite key", () => {
     for (const presented of [null, "", `${key}x`, key.slice(1), signUpInviteKey(`${SECRET}x`)]) {
       expect(presentsSignUpInviteKey(presented, key)).toBe(false);
     }
-  });
-});
-
-describe("normalizeEmail", () => {
-  it("ignores case and surrounding whitespace", () => {
-    expect(normalizeEmail("  Ada@Example.COM\n")).toBe("ada@example.com");
   });
 });

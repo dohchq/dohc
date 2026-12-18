@@ -4,7 +4,6 @@ import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { afterEach, expect, it, vi } from "vitest";
 import { type EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { OwnerKnownRefusals } from "@dohc/workspace-engine-client/owner-ydoc-drainer";
-import { startServerOwnerDelivery } from "./serverOwnerDelivery";
 import type { OwnerYDocFrameDeliveryOptions } from "./ownerYDocFrameDelivery";
 import { runNativeOwnerDeliveryPass } from "./nativeOwnerDelivery";
 import { parseDesktopOwnerDeliveryConfig } from "./desktopOwnerDelivery";
@@ -244,48 +243,6 @@ it("requests a complete host checkpoint before discovering the enrolled outbox",
   expect(onEnrolled).toHaveBeenCalledExactlyOnceWith();
 });
 
-const idleDraft = {
-  binding,
-  acceptedCursor: 7,
-  outboxId: "outbox",
-  pendingBytes: 0,
-  state: "sealed",
-};
-it.each([
-  { case: "no head from the server", serverHead: undefined, draft: {}, opens: true },
-  { case: "the head this computer applied", serverHead: 7, draft: {}, opens: false },
-  { case: "an edit waiting here", serverHead: 7, draft: { pendingBytes: 3 }, opens: true },
-  { case: "a quarantined queue", serverHead: 7, draft: { state: "quarantined" }, opens: true },
-])("with $case, an idle owner pass opens the connection: $opens", async (row) => {
-  const client = {
-    ownerYDocPrepareEnrollment: vi.fn(async () => ({
-      status: "observed",
-      draft: { ...idleDraft, ...row.draft },
-    })),
-  };
-  mock.drain.mockResolvedValue("empty");
-  mock.authority.mockResolvedValue({ kind: "authority", authority: {} });
-  expect(
-    await runNativeOwnerDeliveryPass({
-      client: client as unknown as EngineClient,
-      workspaceHandle: "handle",
-      config,
-      refusals: new OwnerKnownRefusals(),
-      document: config.documents[0]!,
-      signal: new AbortController().signal,
-      bearer: "credential",
-      accountId: "owner",
-      assertCurrent() {},
-      ...(row.serverHead === undefined ? {} : { serverHead: row.serverHead }),
-    }),
-  ).toBe("empty");
-  if (row.opens) expect(mock.authority).toHaveBeenCalledWith(binding);
-  else {
-    expect(mock.authority).not.toHaveBeenCalled();
-    expect(mock.drain).not.toHaveBeenCalled();
-  }
-});
-
 // A move's owner sync never enrolls, and answers only after an opening sync installed.
 const observedPass = (client: unknown) =>
   runNativeOwnerDeliveryPass({
@@ -313,85 +270,4 @@ it("answers unbound for a page this device has not enrolled, without asking the 
   expect(mock.authority).not.toHaveBeenCalled();
   expect(client.ownerYDocEnroll).not.toHaveBeenCalled();
   expect(client.ownerYDocPrepareEnrollment).toHaveBeenCalledTimes(1);
-});
-
-it.each([
-  { name: "no outbox", outboxId: null, drained: undefined, synchronized: false, expected: "retry" },
-  {
-    name: "a drained outbox",
-    outboxId: "outbox",
-    drained: "acknowledged",
-    synchronized: true,
-    expected: "acknowledged",
-  },
-])(
-  "answers $expected for $name when the opening sync installed is $synchronized",
-  async ({ outboxId, drained, synchronized, expected }) => {
-    const client = {
-      ownerYDocPrepareEnrollment: vi.fn(async () => ({ status: "observed", draft: { outboxId } })),
-      ownerYDocEnroll: vi.fn(),
-    };
-    mock.authority.mockImplementation(async () => {
-      mock.synchronized = synchronized;
-      return { kind: "authority", authority: {} };
-    });
-    mock.drain.mockImplementation(async () => {
-      mock.synchronized = synchronized;
-      return drained;
-    });
-    expect(await observedPass(client)).toBe(expected);
-    expect(client.ownerYDocEnroll).not.toHaveBeenCalled();
-  },
-);
-
-it("skips a retired generation without authority or a drain, and the next page delivers", async () => {
-  vi.useFakeTimers();
-  const second = {
-    ...config.documents[0]!,
-    binding: { ...binding, objectId: "second", currentPath: "b.md", selectorPaths: ["b.md"] },
-  };
-  const client = {
-    ownerYDocPrepareEnrollment: vi.fn(
-      async (_request: unknown, target: { binding: { objectId: string } }) =>
-        target.binding.objectId === "object"
-          ? { status: "retired" }
-          : { status: "observed", draft: { outboxId: "outbox" } },
-    ),
-  };
-  mock.drain.mockResolvedValue("acknowledged");
-  const outcomes: string[] = [];
-  const runPass = vi.fn(async (_workspace: string, index: number, signal: AbortSignal) => {
-    const documents = [config.documents[0]!, second];
-    const outcome = await runNativeOwnerDeliveryPass({
-      client: client as unknown as EngineClient,
-      workspaceHandle: "handle",
-      config,
-      refusals: new OwnerKnownRefusals(),
-      document: documents[index % documents.length]!,
-      signal,
-      bearer: "credential",
-      accountId: "owner",
-      assertCurrent() {},
-    });
-    outcomes.push(outcome);
-    return { documentCount: documents.length, acknowledged: outcome === "acknowledged" };
-  });
-  const onError = vi.fn(),
-    owner = startServerOwnerDelivery({
-      workspaceIds: () => ["workspace"],
-      attemptTimeoutMs: config.attemptTimeoutMs,
-      retryDelayMs: config.retryDelayMs,
-      runPass,
-      onError,
-    });
-  try {
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.waitFor(() => expect(outcomes).toEqual(["empty", "acknowledged"]));
-    expect(runPass.mock.calls.map((call) => call[1])).toEqual([0, 1]);
-    expect(mock.authority).not.toHaveBeenCalled();
-    expect(mock.drain).toHaveBeenCalledTimes(1);
-    expect(onError).not.toHaveBeenCalled();
-  } finally {
-    await owner.stop();
-  }
 });

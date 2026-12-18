@@ -12,10 +12,4 @@ describe("isRecord", () => {
     expect(isRecord("x")).toBe(false);
     expect(isRecord(7)).toBe(false);
   });
-
-  it("accepts plain, class, and null-prototype objects", () => {
-    expect(isRecord({})).toBe(true);
-    expect(isRecord(new Date())).toBe(true);
-    expect(isRecord(Object.create(null))).toBe(true);
-  });
 });

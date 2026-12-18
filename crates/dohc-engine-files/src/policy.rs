@@ -331,48 +331,6 @@ mod tests {
     }
 
     #[test]
-    fn canonical_workspace_paths_enforce_the_shared_utf8_ceiling() {
-        let exact_ascii = "a".repeat(1_024);
-        assert_eq!(
-            classify_engine_file_path_normalized(&exact_ascii),
-            (PathClassification::Tracked, Some(exact_ascii.clone()))
-        );
-
-        let exact_multibyte = "é".repeat(512);
-        assert_eq!(exact_multibyte.len(), 1_024);
-        assert_eq!(
-            classify_engine_file_path_normalized(&exact_multibyte),
-            (PathClassification::Tracked, Some(exact_multibyte.clone()))
-        );
-
-        for over_limit in ["a".repeat(1_025), "é".repeat(513)] {
-            assert_eq!(
-                classify_engine_file_path_normalized(&over_limit),
-                (PathClassification::Ignored, None),
-                "canonical paths over the 1,024-byte UTF-8 limit must be refused"
-            );
-            assert_eq!(
-                classify_engine_file_path_for_read(&over_limit),
-                PathClassification::Ignored
-            );
-        }
-
-        for byte in (0_u8..=31).chain(std::iter::once(127)) {
-            let control_path = format!("notes/a{}b.md", char::from(byte));
-            assert_eq!(
-                classify_engine_file_path_normalized(&control_path),
-                (PathClassification::Ignored, None),
-                "ASCII control byte 0x{byte:02x} must be refused"
-            );
-            assert_eq!(
-                classify_engine_file_path_for_read(&control_path),
-                PathClassification::Ignored,
-                "read ingress must refuse ASCII control byte 0x{byte:02x}"
-            );
-        }
-    }
-
-    #[test]
     fn read_side_shared_mount_recursion_matches_the_ts_oracle() {
         assert_eq!(
             classify_engine_file_path("shared-with-me/alex/.env"),

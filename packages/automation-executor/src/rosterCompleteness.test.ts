@@ -63,21 +63,23 @@ it("takes link and dependent owner facts only from the granted-page context, eve
   expect(answer.listing.grants[0]).toMatchObject({ granterUserId, granterEmail });
 });
 
-it.each([
-  { granted: [] },
-  { granterUserId: "", granterEmail: null, granted: [] },
-  { granterUserId, granterEmail: 123, granted: [] },
-])("rejects a missing or damaged granted-page owner context: %j", async (body) => {
-  const get = vi.fn(async (path: string) => ({
-    status: 200,
-    body: path.startsWith("/sync/shares?") ? body : { links: [link("edit")] },
-  }));
-  const answer = await listRosterGrants("workspace", get);
-  expect(answer).toMatchObject({
-    kind: "answered",
-    listing: { grants: null, problem: { kind: "unusable-listing" } },
-  });
-  expect(get).toHaveBeenCalledTimes(1);
+it("rejects a missing or damaged granted-page owner context", async () => {
+  for (const body of [
+    { granted: [] },
+    { granterUserId: "", granterEmail: null, granted: [] },
+    { granterUserId, granterEmail: 123, granted: [] },
+  ]) {
+    const get = vi.fn(async (path: string) => ({
+      status: 200,
+      body: path.startsWith("/sync/shares?") ? body : { links: [link("edit")] },
+    }));
+    const answer = await listRosterGrants("workspace", get);
+    expect(answer).toMatchObject({
+      kind: "answered",
+      listing: { grants: null, problem: { kind: "unusable-listing" } },
+    });
+    expect(get).toHaveBeenCalledTimes(1);
+  }
 });
 
 it.each(["view", "comment"])(

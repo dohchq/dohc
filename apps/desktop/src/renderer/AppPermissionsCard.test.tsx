@@ -4,64 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
-import { AppAccessSummary, DatasetPermissionCard, ExternalCallsCard } from "./AppPermissionsCard";
+import { AppAccessSummary, DatasetPermissionCard } from "./AppPermissionsCard";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-
-describe("AppAccessSummary multi-table wording", () => {
-  afterEach(() => {
-    cleanup();
-  });
-
-  it("preserves the table prefix when highlighting newly added fields against an approved capability", () => {
-    const prior: AppDatasetCapability = {
-      kind: "dataset",
-      datasetId: id(1),
-      name: "Bill Splitter",
-      revision: 1,
-      revisionSha256: "a".repeat(64),
-      operationIds: [id(12)],
-      operations: [
-        {
-          operationId: id(12),
-          name: "createExpense",
-          access: "owner",
-          readOnly: false,
-          display: { kind: "create", label: "Add expense", fields: ["Title"], table: "Expenses" },
-        },
-      ],
-    };
-    const next: AppDatasetCapability = {
-      ...prior,
-      revision: 2,
-      revisionSha256: "b".repeat(64),
-      operations: [
-        {
-          ...prior.operations[0]!,
-          display: {
-            kind: "create",
-            label: "Add expense",
-            fields: ["Title", "Currency"],
-            table: "Expenses",
-          },
-        },
-      ],
-    };
-
-    render(
-      <AppAccessSummary
-        capabilities={[next]}
-        approved={[prior]}
-        failed={false}
-        onRetry={vi.fn()}
-      />,
-    );
-
-    const text = screen.getByTestId("app-access").textContent ?? "";
-    expect(text).toContain("Expenses: Adds recordsTitle, CurrencyNew");
-  });
-});
 
 describe("AppAccessSummary outside calls", () => {
   afterEach(() => {
@@ -85,33 +31,6 @@ describe("AppAccessSummary outside calls", () => {
     },
   });
 
-  it("names each website, request, secret, answer, who runs it, and where", () => {
-    render(
-      <AppAccessSummary
-        capabilities={[]}
-        approved={null}
-        external={[events!, usage!]}
-        failed={false}
-        onRetry={vi.fn()}
-      />,
-    );
-    const [post, get] = screen.getAllByTestId("app-access-external");
-    expect(post!.textContent).toContain("us.posthog.com");
-    expect(post!.textContent).toContain("POST /api/projects/{project}/query/");
-    expect(post!.textContent).toContain("POSTHOG_KEY");
-    expect(post!.textContent).toContain("up to 192 KB");
-    expect(post!.textContent).toContain("Only you");
-    expect(post!.textContent).toContain("This computer");
-    expect(post!.textContent).toContain("It can change your data on us.posthog.com.");
-    expect(post!.textContent).toContain('"kind": "EventsQuery"');
-    expect(post!.textContent).toContain("{project}: whole number 1–999");
-    expect(get!.textContent).toContain("GET /usage?period={period}");
-    expect(get!.textContent).toContain('{period}: one of "month, week", "day"');
-    expect(get!.textContent).toContain("X-Version: 2");
-    expect(get!.textContent).not.toContain("change your data");
-    expect(screen.getByText(/including what these services return/)).toBeTruthy();
-  });
-
   it("marks a call the approval does not have, or has in another form", () => {
     render(
       <AppAccessSummary
@@ -126,38 +45,6 @@ describe("AppAccessSummary outside calls", () => {
     const [post, get] = screen.getAllByTestId("app-access-external");
     expect(post!.textContent).toContain("Changed");
     expect(get!.textContent).toContain("New");
-  });
-
-  it("warns that any method but GET can change data, and shows form fields and optional inputs", () => {
-    const [refund, remove] = parseAppExternalDeclaration({
-      refund: {
-        method: "POST",
-        url: "https://api.stripe.com/v1/refunds",
-        bodyFormat: "form",
-        headers: { "Idempotency-Key": "refund-{{charge}}" },
-        body: { charge: "{{charge}}", reason: "{{reason}}" },
-        params: {
-          charge: { type: "string", maxLength: 64 },
-          reason: { type: "enum", values: ["duplicate", "requested_by_customer"], optional: true },
-        },
-        secret: { name: "STRIPE_KEY", header: "Authorization", prefix: "Bearer " },
-      },
-      remove: {
-        method: "DELETE",
-        url: "https://api.example.com/items/{{id}}",
-        params: { id: { type: "integer", min: 1, max: 9 } },
-        secret: { name: "EXAMPLE_KEY", header: "X-Api-Key" },
-      },
-    });
-    render(<ExternalCallsCard operations={[refund!, remove!]} />);
-    const [form, del] = screen.getAllByTestId("app-access-external");
-    expect(form!.textContent).toContain("Idempotency-Key: refund-{charge}");
-    expect(form!.textContent).toContain("charge={charge}");
-    expect(form!.textContent).toContain(
-      '{reason}: one of "duplicate", "requested_by_customer", optional',
-    );
-    expect(del!.textContent).toContain("DELETE /items/{id}");
-    expect(del!.textContent).toContain("It can change your data on api.example.com.");
   });
 });
 

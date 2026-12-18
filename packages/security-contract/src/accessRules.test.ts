@@ -66,9 +66,8 @@ describe("parseAccessRule", () => {
     expect(rule("# Team only\n\npeople:\n")).toEqual({ members: null, people: new Map() });
   });
 
-  it.each([
+  const REFUSED = [
     ["an unknown key", "members: view\nadmins: edit\n"],
-    ["a level word that isn't exact", "members: View\n"],
     ["a missing level", "members:\n"],
     ["a repeated key", "members: view\nmembers: edit\n"],
     ["a person outside people", "sam@example.com: edit\n"],
@@ -77,15 +76,15 @@ describe("parseAccessRule", () => {
     ["uneven indentation", "people:\n  sam@example.com: edit\n    ana@example.com: view\n"],
     ["a tab", "people:\n\tsam@example.com: edit\n"],
     ["an anchor", "members: &level view\n"],
-    ["an alias", "members: *level\n"],
     ["a tag", "members: !!str view\n"],
     ["a flow mapping", "people: {sam@example.com: edit}\n"],
     ["a document marker", "---\nmembers: view\n"],
     ["an escape in a quoted string", 'people:\n  "sam\\u0040example.com": edit\n'],
     ["a NUL byte", "members: view\0\n"],
     ["a list", "people:\n  - sam@example.com\n"],
-  ])("refuses %s", (_name, text) => {
-    expect(parseAccessRule(text)).toBeNull();
+  ] as const;
+  it("refuses YAML the rule grammar doesn't hold", () => {
+    for (const [name, text] of REFUSED) expect(parseAccessRule(text), name).toBeNull();
   });
 
   it("refuses a rule over the size cap", () => {

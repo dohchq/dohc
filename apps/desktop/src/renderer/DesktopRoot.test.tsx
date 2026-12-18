@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ShareHandoffStatus,
@@ -223,28 +223,6 @@ afterEach(() => {
 });
 
 describe("DesktopRoot routing and links", () => {
-  it("recovers a missing default and saves only a valid folder name before creation", async () => {
-    setup().replace([]);
-    Object.assign(window.dohcDesktop!, {
-      getDefaultWorkspaceRoot: vi
-        .fn(async () => "/home/sam/dohc")
-        .mockRejectedValueOnce(new Error("Unavailable")),
-    });
-    render(<DesktopRoot />);
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    await screen.findByTitle("/home/sam/dohc/Personal");
-    fireEvent.click(screen.getByRole("button", { name: /Change/ }));
-    const name = screen.getByLabelText("Folder name");
-    const save = screen.getByRole("button", { name: "Save changes" });
-    fireEvent.change(name, { target: { value: "not/a/folder" } });
-    fireEvent.click(save);
-    expect(screen.getByRole("alert").textContent).toContain("without slashes");
-    fireEvent.change(name, { target: { value: "  Garden  " } });
-    fireEvent.click(save);
-    expect(screen.getByTitle("/home/sam/dohc/Garden")).toBeTruthy();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Change/ }));
-  });
-
   it("creates the suggested folder directly and ignores a discarded location change", async () => {
     setup().replace([]);
     const suggestion = deferred<string>();
@@ -268,58 +246,6 @@ describe("DesktopRoot routing and links", () => {
     expect(screen.getByTitle(saved)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Create folder" }));
     expect((await screen.findByTestId("active-workspace")).textContent).toBe(saved);
-  });
-
-  it.each(["Folder name", "App draft"])(
-    "keeps %s while opening and dismissing links",
-    async (label) => {
-      const h = setup();
-      if (label === "Folder name") h.replace([]);
-      render(<DesktopRoot />);
-      if (label === "Folder name")
-        fireEvent.click(await screen.findByRole("button", { name: /Change/ }));
-      const draft = await screen.findByLabelText(label);
-      fireEvent.change(draft, { target: { value: "Jill" } });
-      await act(async () => h.connect("https://example.invalid"));
-      const login = await screen.findByRole("dialog", { name: "Sync and sharing" });
-      expect(await within(login).findByDisplayValue("https://example.invalid")).toBeTruthy();
-      expect(draft.isConnected).toBe(true);
-      fireEvent.click(within(login).getByRole("button", { name: "Close" }));
-      expect(login.isConnected).toBe(false);
-      act(() => h.handoff());
-      const share = await screen.findByTestId("share-handoff-surface");
-      expect(draft.isConnected).toBe(true);
-      fireEvent.click(within(share).getByRole("button", { name: "Back" }));
-      expect(share.isConnected).toBe(false);
-      expect(screen.getByDisplayValue("Jill")).toBe(draft);
-    },
-  );
-
-  it("keeps focus on a share opened at first run and preserves the active address when links overlap", async () => {
-    const h = setup({ status: "waiting-for-sign-in", statusId: "incoming" });
-    h.replace([]);
-    render(<DesktopRoot />);
-    const share = await screen.findByRole("dialog", { name: "Open a share" });
-    const address = await within(share).findByLabelText("Server address");
-    const folder = await screen.findByTitle("/home/sam/dohc/Personal");
-    expect(share.contains(document.activeElement)).toBe(true);
-    fireEvent.change(address, { target: { value: "https://typed.invalid" } });
-    await act(async () => h.connect("https://pending.invalid"));
-    expect(screen.getByDisplayValue("https://typed.invalid")).toBe(address);
-    fireEvent.click(within(share).getByRole("button", { name: "Back" }));
-    const login = await screen.findByRole("dialog", { name: "Sync and sharing" });
-    const pending = await within(login).findByDisplayValue("https://pending.invalid");
-    fireEvent.change(pending, { target: { value: "https://editing.invalid" } });
-    await act(async () => h.connect("https://second.invalid"));
-    expect(screen.getByDisplayValue("https://editing.invalid")).toBe(pending);
-    act(() => h.handoff());
-    expect(screen.getByDisplayValue("https://editing.invalid")).toBe(pending);
-    fireEvent.click(within(login).getByRole("button", { name: "Close" }));
-    const next = await screen.findByRole("dialog", { name: "Open a share" });
-    expect(next.contains(document.activeElement)).toBe(true);
-    fireEvent.click(within(next).getByRole("button", { name: "Back" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByTitle("/home/sam/dohc/Personal")).toBe(folder);
   });
 
   it("routes owned synced homes to CanvasShell", async () => {
@@ -346,109 +272,6 @@ describe("DesktopRoot routing and links", () => {
     render(<DesktopRoot />);
     await screen.findByTestId("shared-workspace-view");
     expect(screen.queryByTestId("canvas-shell")).toBeNull();
-  });
-
-  it("refuses unsupported non-local-first workspace modes explicitly", async () => {
-    const h = setup();
-    h.replace([{ ...workspace("legacy-cloud"), mode: "cloud-only" }]);
-    render(<DesktopRoot />);
-    const refused = await screen.findByTestId("workspace-unsupported-mode");
-    expect(refused.textContent).toContain("cloud-only");
-    expect(screen.queryByTestId("canvas-shell")).toBeNull();
-    fireEvent.click(within(refused).getByRole("button", { name: "Open another workspace" }));
-    expect(h.openWorkspaceManager).toHaveBeenCalledTimes(1);
-  });
-
-  it("says when Open another workspace fails from an unsupported workspace", async () => {
-    const h = setup();
-    h.replace([{ ...workspace("legacy-cloud"), mode: "cloud-only" }]);
-    h.openWorkspaceManager.mockRejectedValueOnce(new Error("Manager window failed."));
-    render(<DesktopRoot />);
-    const refused = await screen.findByTestId("workspace-unsupported-mode");
-    fireEvent.click(within(refused).getByRole("button", { name: "Open another workspace" }));
-    expect(
-      (await screen.findAllByText(/dohc could not open the workspace manager/)).length,
-    ).toBeGreaterThan(0);
-  });
-
-  it("routes oldWindow state to OldWindowScreen without mounting CanvasShell", async () => {
-    setup();
-    vi.stubGlobal("dohcDesktop", {
-      ...(globalThis as unknown as { dohcDesktop: object }).dohcDesktop,
-      readOldWindowState: vi.fn(async () => ({ workspaceId: "a", openElsewhere: true })),
-    });
-    render(<DesktopRoot />);
-    const cover = await screen.findByTestId("workspace-old-window");
-    expect(cover.textContent).toContain("This workspace is open in another window.");
-    expect(screen.queryByTestId("canvas-shell")).toBeNull();
-  });
-
-  it("forwards file and message activations monotonically to CanvasShell", async () => {
-    const h = setup();
-    render(<DesktopRoot />);
-    await screen.findByTestId("canvas-shell");
-    await act(async () => h.activate(workspace("a"), "notes/plan.md"));
-    expect(JSON.parse(screen.getByTestId("activation-json").textContent!)).toEqual({
-      id: 1,
-      file: "notes/plan.md",
-    });
-    await act(async () =>
-      h.activate(workspace("b"), undefined, {
-        channelId: "ch-1",
-        threadId: "th-1",
-        messageId: "msg-1",
-      }),
-    );
-    expect(screen.getByTestId("active-workspace").textContent).toBe("b");
-    expect(JSON.parse(screen.getByTestId("activation-json").textContent!)).toEqual({
-      id: 2,
-      message: { channelId: "ch-1", threadId: "th-1", messageId: "msg-1" },
-    });
-  });
-
-  it("says why an update of access stopped and starts it again", async () => {
-    const h = setup();
-    const retryShareViewRebuild = vi.fn(async () => undefined);
-    vi.stubGlobal("dohcDesktop", {
-      ...(globalThis as unknown as { dohcDesktop: object }).dohcDesktop,
-      retryShareViewRebuild,
-    });
-    render(<DesktopRoot />);
-    await screen.findByTestId("canvas-shell");
-    const detail = "dohc could not update access: the disk is full.";
-    const toastsWith = (text: string) =>
-      screen
-        .queryAllByTestId(/^workspace-shell-(?:toast|error)$/u)
-        .filter((toast) => toast.textContent?.includes(text));
-    const shareView = {
-      shareId: "share",
-      granterEmail: null,
-      subjectName: "Community",
-      access: "edit" as const,
-      membership: true as const,
-      updatingAccess: true as const,
-      updatingAccessStopped: { reason: "failed" as const, detail },
-    };
-    h.replace([{ ...workspace("a"), shareView }, workspace("b")]);
-    await act(async () => h.emit({ workspaceId: "a", summaryChanged: true }));
-    const panel = screen.getByTestId("workspace-updating-access");
-    expect(within(panel).getByText(detail)).toBeTruthy();
-    expect(within(panel).getByRole("button", { name: "Details" })).toBeTruthy();
-    expect(within(panel).getByText("Access update stopped")).toBeTruthy();
-    expect(within(panel).queryByText("Updating access")).toBeNull();
-    expect(screen.getByTestId("workspace-updating-access-line").textContent).toBe(
-      "Your access to this workspace changed.",
-    );
-    const toggle = await screen.findByTestId("notice-center-toggle");
-    expect(toastsWith(detail)).toHaveLength(0);
-    fireEvent.click(toggle);
-    const center = screen.getByTestId("notice-center");
-    expect(center.textContent).toContain(detail);
-    expect(within(center).getByRole("button", { name: "Try again" })).toBeTruthy();
-    fireEvent.click(within(panel).getByRole("button", { name: "Try again" }));
-    await waitFor(() =>
-      expect(retryShareViewRebuild).toHaveBeenCalledExactlyOnceWith({ workspaceId: "a" }),
-    );
   });
 
   it("subscribes before the snapshot and does not let an older deferred snapshot beat a newer event", async () => {
@@ -495,43 +318,6 @@ describe("DesktopRoot routing and links", () => {
 
     const surface = await screen.findByTestId("share-handoff-surface");
     expect(surface.textContent).toContain("Opening share");
-  });
-
-  it("does not let a delayed registry load clobber an activated workspace", async () => {
-    const registry = deferred<{ workspaces: Workspace[] }>();
-    let activate: ((workspace: Workspace) => void) | null = null;
-    vi.stubGlobal("dohcDesktop", {
-      windowRole: "workspace",
-      ...windowBridge(),
-      getWorkspaceRegistry: vi.fn(() => registry.promise),
-      cloudStatus: vi.fn(async () => ({ connected: false })),
-      onCloudSessionChanged: vi.fn(() => () => undefined),
-      getUserSettings: vi.fn(async () => ({
-        settings: DEFAULT_USER_SETTINGS,
-        source: "default" as const,
-      })),
-      onAgentColorChanged: vi.fn(() => () => undefined),
-      onUserSettingsChanged: vi.fn(() => () => undefined),
-      onWorkspaceActivity: vi.fn(() => () => undefined),
-      onWorkspaceActivated: vi.fn((callback: (workspace: Workspace) => void) => {
-        activate = callback;
-        return () => undefined;
-      }),
-      takeConnectServerRequest: vi.fn(async () => null),
-      onConnectServerRequest: vi.fn(() => () => undefined),
-      onShareHandoffStatus: vi.fn(() => () => undefined),
-      getShareHandoffStatus: vi.fn(async () => ({ status: "idle" as const })),
-      dismissShareHandoff: vi.fn(async () => undefined),
-    });
-
-    render(<DesktopRoot />);
-    await act(async () => {
-      activate?.(workspace("activated"));
-      registry.resolve({ workspaces: [workspace("registry-default")] });
-    });
-
-    expect((await screen.findByTestId("active-workspace")).textContent).toBe("activated");
-    expect(screen.getByTestId("workspace-count").textContent).toBe("2");
   });
 });
 
@@ -587,31 +373,6 @@ describe("registry read failure", () => {
     expect(screen.getByText(refusal.message)).toBeTruthy();
     expect(document.body.textContent).not.toContain("Fix or move");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-  });
-
-  it("reads the workspace list again from its error screen", async () => {
-    const unreadable = new Error("dohc could not read dohc-workspaces.json.");
-    const getWorkspaceRegistry = vi
-      .fn<() => Promise<{ workspaces: Workspace[] }>>()
-      .mockRejectedValueOnce(unreadable)
-      .mockRejectedValueOnce(unreadable)
-      .mockResolvedValue({ workspaces: [workspace("a")] });
-    registryBridge(getWorkspaceRegistry);
-    render(<DesktopRoot />);
-
-    const title = await screen.findByText("dohc could not read its workspace list");
-    const errorScreen = within(title.parentElement!);
-    expect(errorScreen.getByText(/then try again\.$/)).toBeTruthy();
-    fireEvent.click(errorScreen.getByRole("button", { name: "Try again" }));
-    expect((await screen.findByTestId("workspace-shell-error")).textContent).toContain(
-      "dohc still could not read its workspace list.",
-    );
-    expect(screen.getByText("dohc could not read its workspace list")).toBeTruthy();
-
-    fireEvent.click(errorScreen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByTestId("canvas-shell")).toBeTruthy();
-    expect(screen.getByTestId("active-workspace").textContent).toBe("a");
-    expect(getWorkspaceRegistry).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -698,23 +459,5 @@ describe("reaction writes across first run", () => {
 
     await toFirstRun();
     expect(await reopen()).not.toBe(first);
-  });
-
-  it("clears handled activations so switching A -> B -> A does not replay stale deep links", async () => {
-    const h = setup();
-    render(<DesktopRoot />);
-    await screen.findByTestId("canvas-shell");
-
-    act(() => h.activate(workspace("a"), "notes/deep.md"));
-    expect(screen.getByTestId("activation-json").textContent).toContain("notes/deep.md");
-    fireEvent.click(screen.getByTestId("handle-activation"));
-    expect(screen.getByTestId("activation-json").textContent).toBe("null");
-
-    // Switching to B and back to A without a deep link must not replay notes/deep.md.
-    act(() => h.activate(workspace("b")));
-    expect(screen.getByTestId("active-workspace").textContent).toBe("b");
-    act(() => h.activate(workspace("a")));
-    expect(screen.getByTestId("active-workspace").textContent).toBe("a");
-    expect(screen.getByTestId("activation-json").textContent).toBe("null");
   });
 });

@@ -682,23 +682,25 @@ describe("Y.Doc markdown import/export", () => {
     }
   });
 
-  it.each([
-    "&root {a: 1, b: .nan}",
-    "!!map {a: 1, b: .nan}",
-    "!<tag:yaml.org,2002:map> &root {a: 1, b: .nan}",
-    "&root !custom\n{a: 1, b: .nan}",
-    "{\n a: 1,\n b: .nan\n}",
-    ": note\na: 1\nb: .nan",
-    "&root {}",
-  ])("refuses edits to unsplittable frontmatter: %s", (yaml) => {
-    const markdown = `---\n${yaml}\n---\n\nBody\n`;
-    const doc = markdownToYDoc(markdown);
-    try {
-      expect(markdownFrontmatterEditsRefused(markdown)).toBe(true);
-      expect(frontmatterEditsRefused(doc)).toBe(true);
-      expect(yDocToMarkdown(doc)).toBe(markdown);
-    } finally {
-      doc.destroy();
+  it("refuses edits to unsplittable frontmatter", () => {
+    for (const yaml of [
+      "&root {a: 1, b: .nan}",
+      "!!map {a: 1, b: .nan}",
+      "!<tag:yaml.org,2002:map> &root {a: 1, b: .nan}",
+      "&root !custom\n{a: 1, b: .nan}",
+      "{\n a: 1,\n b: .nan\n}",
+      ": note\na: 1\nb: .nan",
+      "&root {}",
+    ]) {
+      const markdown = `---\n${yaml}\n---\n\nBody\n`;
+      const doc = markdownToYDoc(markdown);
+      try {
+        expect(markdownFrontmatterEditsRefused(markdown)).toBe(true);
+        expect(frontmatterEditsRefused(doc)).toBe(true);
+        expect(yDocToMarkdown(doc)).toBe(markdown);
+      } finally {
+        doc.destroy();
+      }
     }
   });
 
@@ -1444,9 +1446,8 @@ describe("Y.Doc markdown import/export", () => {
     );
   });
 
-  it.each(["lang`tick", "`leading", "```leading", "~lang`tick"])(
-    "round-trips code blocks whose language is %s",
-    (language) => {
+  it("round-trips code blocks whose language holds backticks or tildes", () => {
+    for (const language of ["lang`tick", "`leading", "```leading", "~lang`tick"]) {
       for (const content of ["", "code", "before\n~~~\n```\nafter"]) {
         for (const quoted of [false, true]) {
           const block = {
@@ -1465,8 +1466,8 @@ describe("Y.Doc markdown import/export", () => {
           expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
         }
       }
-    },
-  );
+    }
+  });
 
   it.each(["js", "lang`tick"])(
     "keeps an empty %s code block indented inside a list",
@@ -1671,16 +1672,21 @@ describe("indented code fences", () => {
 });
 
 for (const reading of ["source", "projection"] as const) {
-  it.each(["a > b", "x -> y", "- step 1 -> step 2", "| cell |\n| --- |\n| x>y |", "x => y\n\n> q"])(
-    `restores literal angles in ${reading}: %s`,
-    (source) => {
+  it(`restores literal angles in ${reading}`, () => {
+    for (const source of [
+      "a > b",
+      "x -> y",
+      "- step 1 -> step 2",
+      "| cell |\n| --- |\n| x>y |",
+      "x => y\n\n> q",
+    ]) {
       const document = parseRichdocMarkdown(source, reading);
       expect(JSON.stringify(document)).not.toContain("DOHC_PARSE_");
       const saved = serializeRichdocBody(document);
       expect(saved).toContain("&gt;");
       expect(parseRichdocMarkdown(saved, reading)).toEqual(document);
-    },
-  );
+    }
+  });
 }
 
 it.each(["Total\n1.\n\n  x", "Total\n*\n\tfoo"])(

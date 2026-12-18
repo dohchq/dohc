@@ -1096,9 +1096,8 @@ describe("outage typing recovery import", () => {
       },
     ],
   };
-  it.each(["replayed", "covered", "imported"])(
-    "preserves original requests and authors for a committed %s reply",
-    async (outcome) => {
+  it("preserves original requests and authors for each committed reply", async () => {
+    for (const outcome of ["replayed", "covered", "imported"]) {
       const reply = {
         committed: true,
         outcome,
@@ -1118,6 +1117,6 @@ describe("outage typing recovery import", () => {
         { workspaceId: WORKSPACE },
       );
       expect(await adapter.importRecovery(checkpoint)).toEqual(reply);
-    },
-  );
+    }
+  });
 });

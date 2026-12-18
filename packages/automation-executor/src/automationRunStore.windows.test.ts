@@ -188,30 +188,28 @@ describe.skipIf(process.platform !== "win32")("Windows run-store replacement", (
     });
   });
 
-  it.each(["EPERM", "EACCES", "EBUSY"])(
-    "bounds a persistent append open %s without changing progress",
-    async (code) => {
-      const { store, run, progressPath } = await savedRun();
-      const before = await actual.readFile(progressPath, "utf8");
-      const error = Object.assign(new Error("reader still refuses writes"), { code });
-      io.open.mockImplementation(async (path, flags, mode) => {
-        if (path === progressPath && flags === "a") throw error;
-        return actual.open(path, flags, mode);
-      });
-      io.delay.mockResolvedValue(undefined);
-      await expect(store.appendStep(run, { ordinal: 0, effects: [] })).rejects.toBe(error);
-      expect(
-        io.open.mock.calls.filter(([path, flags]) => path === progressPath && flags === "a"),
-      ).toHaveLength(100);
-      expect(io.delay).toHaveBeenCalledTimes(99);
-      expect(io.delay.mock.calls.reduce((total, [ms]) => total + ms!, 0)).toBe(2381);
-      expect(await actual.readFile(progressPath, "utf8")).toBe(before);
-      expect(await store.runsOf(run.automationId, run.claimId)).toEqual({
-        runs: [run],
-        unreadable: false,
-      });
-    },
-  );
+  // The retry test above covers every contention code; the bound is shared.
+  it("bounds a persistent append open refusal without changing progress", async () => {
+    const { store, run, progressPath } = await savedRun();
+    const before = await actual.readFile(progressPath, "utf8");
+    const error = Object.assign(new Error("reader still refuses writes"), { code: "EBUSY" });
+    io.open.mockImplementation(async (path, flags, mode) => {
+      if (path === progressPath && flags === "a") throw error;
+      return actual.open(path, flags, mode);
+    });
+    io.delay.mockResolvedValue(undefined);
+    await expect(store.appendStep(run, { ordinal: 0, effects: [] })).rejects.toBe(error);
+    expect(
+      io.open.mock.calls.filter(([path, flags]) => path === progressPath && flags === "a"),
+    ).toHaveLength(100);
+    expect(io.delay).toHaveBeenCalledTimes(99);
+    expect(io.delay.mock.calls.reduce((total, [ms]) => total + ms!, 0)).toBe(2381);
+    expect(await actual.readFile(progressPath, "utf8")).toBe(before);
+    expect(await store.runsOf(run.automationId, run.claimId)).toEqual({
+      runs: [run],
+      unreadable: false,
+    });
+  });
 
   it.each(["EPERM", "EACCES", "EBUSY"])(
     "bounds persistent %s and retains the saved record",

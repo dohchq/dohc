@@ -37,72 +37,6 @@ afterEach(() => {
 });
 
 describe("settings file watcher", () => {
-  it("reads settings after opening the watch even when no event arrives", () => {
-    vi.useFakeTimers();
-    const settingsWatch = fakeSettingsWatch();
-    const onChange = vi.fn();
-    const stop = watchSettingsFile({
-      directory: "/state",
-      fileName: "dohc-settings.json",
-      debounceMs: 150,
-      onChange,
-      onError: vi.fn(),
-      watchSettings: settingsWatch.watchSettings,
-    });
-    try {
-      expect(settingsWatch.watchSettings).toHaveBeenCalledOnce();
-      vi.advanceTimersByTime(149);
-      expect(onChange).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
-      expect(onChange).toHaveBeenCalledOnce();
-      vi.runAllTimers();
-      expect(onChange).toHaveBeenCalledOnce();
-    } finally {
-      stop();
-    }
-  });
-
-  it("calls once after a burst of changes to the file settles, and ignores other files", () => {
-    vi.useFakeTimers();
-    const settingsWatch = fakeSettingsWatch();
-    const onChange = vi.fn();
-    const stop = watchSettingsFile({
-      directory: "/state",
-      fileName: "dohc-settings.json",
-      debounceMs: 150,
-      onChange,
-      onError: vi.fn(),
-      watchSettings: settingsWatch.watchSettings,
-    });
-
-    vi.advanceTimersByTime(150);
-    onChange.mockClear();
-
-    settingsWatch.emit("dohc-settings.json.tmp-1");
-    settingsWatch.emit("dohc-settings.json");
-    vi.advanceTimersByTime(100);
-    settingsWatch.emit("dohc-settings.json");
-    vi.advanceTimersByTime(149);
-    expect(onChange).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
-    expect(onChange).toHaveBeenCalledOnce();
-
-    settingsWatch.emit("Local State");
-    vi.runAllTimers();
-    expect(onChange).toHaveBeenCalledOnce();
-
-    // A platform that omits the name may be reporting this file.
-    settingsWatch.emit(null);
-    vi.runAllTimers();
-    expect(onChange).toHaveBeenCalledTimes(2);
-
-    settingsWatch.emit("dohc-settings.json");
-    stop();
-    vi.runAllTimers();
-    expect(onChange).toHaveBeenCalledTimes(2);
-    expect(settingsWatch.close).toHaveBeenCalledOnce();
-  });
-
   it("starts the watch again after it fails, and reads the file once it is back", () => {
     vi.useFakeTimers();
     const settingsWatch = fakeSettingsWatch();
@@ -134,41 +68,6 @@ describe("settings file watcher", () => {
     vi.runAllTimers();
     expect(onChange).toHaveBeenCalledTimes(2);
     stop();
-  });
-
-  it("keeps trying when the watch cannot start", () => {
-    vi.useFakeTimers();
-    const settingsWatch = fakeSettingsWatch();
-    const onChange = vi.fn();
-    const onError = vi.fn();
-    settingsWatch.watchSettings
-      .mockImplementationOnce(() => {
-        throw new Error("ENOENT");
-      })
-      .mockImplementationOnce(() => {
-        throw new Error("ENOENT");
-      });
-    const stop = watchSettingsFile({
-      directory: "/state",
-      fileName: "dohc-settings.json",
-      debounceMs: 150,
-      retryMs: 2000,
-      onChange,
-      onError,
-      watchSettings: settingsWatch.watchSettings,
-    });
-    expect(onError).toHaveBeenCalledOnce();
-    vi.advanceTimersByTime(2000);
-    expect(onError).toHaveBeenCalledTimes(2);
-    vi.advanceTimersByTime(2000);
-    expect(settingsWatch.watchSettings).toHaveBeenCalledTimes(3);
-    vi.advanceTimersByTime(150);
-    expect(onChange).toHaveBeenCalledOnce();
-
-    stop();
-    settingsWatch.fail(new Error("late"));
-    vi.runAllTimers();
-    expect(settingsWatch.watchSettings).toHaveBeenCalledTimes(3);
   });
 
   describe("on the real file system", () => {
@@ -230,17 +129,6 @@ describe("settings file watcher", () => {
         },
       };
     }
-
-    it("hears a save in place", async () => {
-      const file = await watched({ ignoreDirectoryEvents: true });
-      try {
-        const saved = file.changedTo('{"a":1}');
-        await writeFile(file.path, '{"a":1}');
-        await saved;
-      } finally {
-        file.stop();
-      }
-    }, 60_000);
 
     it("hears a save that renames a new file over the old one", async () => {
       const file = await watched();

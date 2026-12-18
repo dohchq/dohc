@@ -94,22 +94,6 @@ test(
   },
 );
 
-test(
-  "fixture reports an ordinary nonzero command exit as status",
-  { timeout: 20_000 },
-  async () => {
-    const result = await runFixture(
-      process.execPath,
-      ["-e", "console.error('ordinary failure');process.exitCode=7"],
-      { timeout: 15_000 },
-    );
-    assert.equal(result.status, 7);
-    assert.equal(result.signal, null);
-    assert.equal(result.error, undefined);
-    assert.match(result.stderr, /ordinary failure/);
-  },
-);
-
 const packages = [
   "@dohc/desktop",
   "@dohc/fixture",

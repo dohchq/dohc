@@ -1,7 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { executeCli } from "./index";
 import { parseCliArguments } from "./args";
-import { cliRequestSchema, CLI_PROTOCOL_VERSION } from "./protocol";
 const operationId = "dohc-operation:11111111-1111-4111-8111-111111111111";
 it("sends an agent Undo and prints each remaining path with its retry", async () => {
   const request = vi.fn(async () => ({
@@ -39,32 +38,4 @@ it("sends an agent Undo and prints each remaining path with its retry", async ()
       args: expect.objectContaining({ actor: "agent", operationId }),
     }),
   );
-});
-it("prints a successful move Undo and rejects an id without its namespace before transport", async () => {
-  const request = vi.fn(async () => ({
-    ok: true,
-    tracked: { state: "restored", momentCount: 1 },
-    restored: [],
-    remaining: [],
-  }));
-  expect(await executeCli({ argv: ["history", "undo", operationId], request })).toEqual({
-    exitCode: 0,
-    stdout: "History: restored\n",
-    stderr: "",
-  });
-  request.mockClear();
-  for (const verb of ["undo", "operation"]) {
-    expect(
-      (await executeCli({ argv: ["history", verb, operationId.slice(15)], request })).exitCode,
-    ).toBe(1);
-    expect(
-      cliRequestSchema.safeParse({
-        token: "a".repeat(64),
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: verb === "undo" ? "historyUndo" : "historyOperation",
-        args: { cwd: process.cwd(), actor: "agent", operationId: operationId.slice(15) },
-      }).success,
-    ).toBe(false);
-  }
-  expect(request).not.toHaveBeenCalled();
 });

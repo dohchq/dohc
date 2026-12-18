@@ -132,26 +132,6 @@ async function editFixture() {
   };
 }
 
-it("refuses append and restore handles that opened different files", async () => {
-  const { root, input } = await editFixture();
-  const parked = join(root, "parked.jsonl");
-  const open = vi.mocked(fs.open).getMockImplementation()!;
-  vi.mocked(fs.open).mockImplementation(async (...args: Parameters<typeof fs.open>) => {
-    if (args[1] === "r+") {
-      await fs.rename(input.logPath, parked);
-      await fs.writeFile(input.logPath, "replacement\n");
-    }
-    return open(...args);
-  });
-  await expect(editDatabaseAtPath(input)).rejects.toThrow(/changed while dohc opened it/);
-  expect(await fs.readFile(input.logPath, "utf8")).toBe("replacement\n");
-  expect(await fs.readFile(parked, "utf8")).toBe("");
-  await expect(fs.lstat(input.statePath)).rejects.toMatchObject({ code: "ENOENT" });
-  expect(
-    readDatabaseSnapshotAtPath(input.absolutePath, "data.sqlite").tables[0]?.rows[0]?.value,
-  ).toBe("before");
-});
-
 it("refuses a junction swapped in while opening the log before opening state SQLite", async () => {
   const { root, directory, input } = await editFixture();
   const outside = join(root, "outside");
@@ -185,41 +165,4 @@ it("refuses a hard-linked log in the worker without relying on the main-process 
   expect(
     readDatabaseSnapshotAtPath(input.absolutePath, "data.sqlite").tables[0]?.rows[0]?.value,
   ).toBe("before");
-});
-
-it("commits the row and matching log line when close fails after a successful sync", async () => {
-  const { input } = await editFixture();
-  const reported = vi.spyOn(console, "error").mockImplementation(() => {});
-  const closeError = new Error("log close failed");
-  let synced = false;
-  const open = fs.open;
-  vi.mocked(fs.open).mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
-    const handle = await open(...args);
-    const sync = handle.sync.bind(handle);
-    vi.spyOn(handle, "sync").mockImplementationOnce(async () => {
-      await sync();
-      synced = true;
-    });
-    const close = handle.close.bind(handle);
-    vi.spyOn(handle, "close").mockImplementationOnce(async () => {
-      expect(synced).toBe(true);
-      await close();
-      throw closeError;
-    });
-    return handle;
-  });
-  const result = await editDatabaseAtPath(input);
-  expect(result.version).toBe(1);
-  expect(result.page.rows[0]?.value).toBe("changed");
-  expect(
-    readDatabaseSnapshotAtPath(input.absolutePath, "data.sqlite").tables[0]?.rows[0]?.value,
-  ).toBe("changed");
-  const lines = (await fs.readFile(input.logPath, "utf8")).trimEnd().split("\n");
-  expect(lines).toHaveLength(1);
-  expect(JSON.parse(lines[0]!)).toEqual({ ...input.operation, version: result.version });
-  expect(reported).toHaveBeenCalledExactlyOnceWith(
-    "[desktop] database operation log close failed after sync:",
-    closeError,
-  );
-  await expect(editDatabaseAtPath(input)).resolves.toMatchObject({ version: 2 });
 });

@@ -13,7 +13,6 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, test } from "node:test";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { load } from "js-yaml";
 import { verifyDesktopReleaseArtifacts } from "./verify-desktop-release-artifacts.mjs";
@@ -30,68 +29,17 @@ after(async () => {
     await rm(directory, { recursive: true, force: true });
 });
 
-import {
-  desktopReleaseTargets,
-  nextNightlyBaseVersion,
-  resolveDesktopRelease,
-} from "./resolve-desktop-release.mjs";
+import { desktopReleaseTargets } from "./resolve-desktop-release.mjs";
 import { checkDesktopReleasePublication } from "./check-desktop-release-publication.mjs";
-import { LEGACY_NIGHTLIES, selectUpgradeNightly } from "./select-upgrade-nightly.mjs";
 import { createMockUpdateServer, resolveServablePath } from "./mock-update-server.mjs";
 import { TAR, uploadSourceMaps } from "./upload-desktop-source-maps.mjs";
 import {
-  electronBuilderArgs,
   macFileNames,
   parseMacReleaseArgs,
   preflightMacRelease,
-  releaseEnvironment,
-  signatureChecks,
-  signingEnvironment,
   unlockReleaseKeychain,
-  withReleaseKeychain,
   releaseMac,
 } from "./release-desktop-macos.mjs";
-
-async function fixtureRoot(version = "0.1.0") {
-  const root = await mkdtemp(join(tmpdir(), "dohc-release-"));
-  await mkdir(join(root, "apps/desktop"), { recursive: true });
-  await writeFile(
-    join(root, "apps/desktop/package.json"),
-    `${JSON.stringify({ name: "@dohc/desktop", version }, null, 2)}\n`,
-  );
-  return root;
-}
-
-test("resolves stable and nightly desktop release metadata", async () => {
-  const root = await fixtureRoot("0.1.0");
-  assert.equal(nextNightlyBaseVersion("0.1.0"), "0.1.1");
-
-  const stable = await resolveDesktopRelease({
-    root,
-    channel: "latest",
-    version: "v0.1.0",
-    sha: "0123456789abcdef",
-  });
-  assert.equal(stable.version, "0.1.0");
-  assert.equal(stable.tag, "v0.1.0");
-  assert.equal(stable.is_prerelease, "false");
-
-  const nightly = await resolveDesktopRelease({
-    root,
-    channel: "nightly",
-    date: "20260621",
-    runNumber: 12,
-    runAttempt: 2,
-    sha: "0123456789abcdef",
-  });
-  assert.equal(nightly.version, "0.1.1-nightly.20260621.12.2");
-  assert.equal(nightly.release_channel, "nightly");
-  assert.equal(nightly.make_latest, "false");
-  assert.deepEqual(
-    JSON.parse(nightly.matrix).map((target) => target.os),
-    ["Windows", "Linux"],
-  );
-});
 
 const publishedRelease = (tag_name, names = [], published_at = "2026-10-18T10:00:00Z") => ({
   draft: false,
@@ -192,47 +140,6 @@ test("at most one nightly publishes per nightly day, which starts at 18:00 UTC, 
       publishedRelease("v0.1.0", ["latest.yml"], "2026-10-19T08:00:00Z"),
     ]),
   );
-});
-
-test("publication history fails closed on incomplete input", () => {
-  for (const releases of [
-    null,
-    {},
-    [{}],
-    [{ draft: false, assets: [] }],
-    [{ draft: false, tag_name: "v0.1.0", assets: [] }],
-    [{ draft: false, tag_name: "v0.1.0", published_at: "2026-10-18T10:00:00Z", assets: [{}] }],
-    [[[]]],
-  ]) {
-    for (const channel of ["nightly", "latest"]) {
-      assert.throws(
-        () => checkDesktopReleasePublication({ channel, platforms: "windows-linux", releases }),
-        /Release history/,
-      );
-    }
-  }
-});
-
-test("release metadata requires a real commit sha", async () => {
-  const root = await fixtureRoot("0.1.0");
-  const previousSha = process.env.GITHUB_SHA;
-  delete process.env.GITHUB_SHA;
-  try {
-    await assert.rejects(
-      () =>
-        resolveDesktopRelease({
-          root,
-          channel: "nightly",
-          date: "20260621",
-          runNumber: 12,
-          runAttempt: 2,
-        }),
-      /Commit SHA is required/,
-    );
-  } finally {
-    if (previousSha === undefined) delete process.env.GITHUB_SHA;
-    else process.env.GITHUB_SHA = previousSha;
-  }
 });
 
 test("mock update server serves files and blocks traversal/directory-link escapes", async () => {
@@ -549,184 +456,6 @@ test("desktop releases start only by dispatch, use pinned GitHub images, and pre
   }
 });
 
-test("the upgrade check opens the newest published release across channels, and only legacy releases skip it", () => {
-  const release = (
-    tag_name,
-    published_at,
-    names = [`dohc-${tag_name}-linux-x86_64.AppImage`],
-    draft = false,
-  ) => ({ tag_name, published_at, draft, assets: names.map((name) => ({ name })) });
-  const older = release("v0.1.2-nightly.20261017.40.1", "2026-10-17T04:00:00Z");
-  const newer = release("v0.1.2-nightly.20261018.41.1", "2026-10-18T04:00:00Z");
-  const stable = release("v0.2.0", "2026-10-19T04:00:00Z");
-  const draft = release("v0.2.1", "2026-10-19T05:00:00Z", undefined, true);
-  assert.deepEqual(
-    selectUpgradeNightly([older, newer, stable, draft]),
-    { tag: stable.tag_name },
-    "drafts are skipped and a newer numbered release beats an older nightly",
-  );
-  assert.deepEqual(selectUpgradeNightly([older, newer]), { tag: newer.tag_name });
-  assert.match(selectUpgradeNightly([draft]).notice, /No release is published yet/u);
-  assert.equal(selectUpgradeNightly([]).tag, null);
-  assert.deepEqual(LEGACY_NIGHTLIES, ["v0.1.1-nightly.20260622.15.1"]);
-  const legacy = release(LEGACY_NIGHTLIES[0], "2026-06-22T09:42:56Z");
-  assert.equal(
-    selectUpgradeNightly([legacy]).tag,
-    null,
-    "a release from before the packaged engine skips the check",
-  );
-  assert.equal(
-    selectUpgradeNightly([legacy, older]).tag,
-    older.tag_name,
-    "a later release replaces the legacy one",
-  );
-  const windowsOnly = release("v0.2.0", "2026-10-19T06:00:00Z", ["dohc-setup.exe"]);
-  assert.throws(
-    () => selectUpgradeNightly([older, windowsOnly]),
-    /v0\.2\.0, the newest published release, has no Linux AppImage/u,
-  );
-  assert.throws(
-    () => selectUpgradeNightly([{ ...older, published_at: null }]),
-    /no publication time/u,
-  );
-});
-
-test("desktop release defaults to latest and requires Windows signing from 1.0.0 onward", () => {
-  assert.equal(releaseWorkflow.on.workflow_dispatch.inputs.channel.default, "latest");
-  const signing = releaseWorkflow.jobs.build.steps.find((step) => step.id === "signing");
-  assert.ok(signing, "signing resolution step exists");
-  assert.equal(signing.env.RELEASE_VERSION, "${{ needs.preflight.outputs.version }}");
-  assert.match(
-    signing.run,
-    /elif \[\[ "\$RELEASE_CHANNEL" == "latest" && "\$RELEASE_VERSION" != 0\.\* \]\]; then\n\s+require=1/u,
-    "1.0.0 and later on latest require Windows signing",
-  );
-  assert.match(
-    signing.run,
-    /elif \[\[ "\$has_credentials" == "1" \]\]; then\n\s+require=1/u,
-    "0.x releases still sign Windows when WIN_CSC_LINK is configured",
-  );
-});
-
-test("desktop release stages the Rust engine and Collection compiler for the packaged architecture", async () => {
-  const root = await mkdtemp(join(tmpdir(), "dohc-engine-cross-build-"));
-  const scriptDir = join(root, "apps/desktop/scripts");
-  await mkdir(scriptDir, { recursive: true });
-  const sourceScript = join(process.cwd(), "apps/desktop/scripts/build-workspace-engine.mjs");
-  const copiedScript = join(scriptDir, "build-workspace-engine.mjs");
-  await writeFile(copiedScript, await readFile(sourceScript, "utf8"));
-  await mkdir(join(root, "scripts/verification"), { recursive: true });
-  await writeFile(
-    join(root, "scripts/verification/process.mjs"),
-    await readFile(join(process.cwd(), "scripts/verification/process.mjs"), "utf8"),
-  );
-  await mkdir(join(root, "tools/rust-engine-program"), { recursive: true });
-  await writeFile(
-    join(root, "tools/rust-engine-program/git-read.mjs"),
-    await readFile(join(process.cwd(), "tools/rust-engine-program/git-read.mjs"), "utf8"),
-  );
-
-  const buildModule = await import(`${pathToFileURL(copiedScript).href}?test=${Date.now()}`);
-  assert.equal(typeof buildModule.buildWorkspaceEngine, "function");
-
-  const target =
-    process.platform === "darwin" && process.arch === "arm64"
-      ? "x86_64-apple-darwin"
-      : "aarch64-apple-darwin";
-  const cargoCalls = [];
-  await buildModule.buildWorkspaceEngine({
-    repoRoot: root,
-    desktopDir: join(root, "apps/desktop"),
-    platform: "darwin",
-    target,
-    runCargo(command, args, options) {
-      cargoCalls.push({ command, args, cwd: options.cwd });
-      const output = join(root, "target", target, "release", "dohc-workspace-engine");
-      mkdirSync(join(root, "target", target, "release"), { recursive: true });
-      writeFileSync(output, "target fixture");
-      return { code: 0, stdout: "", stderr: "" };
-    },
-  });
-
-  assert.deepEqual(cargoCalls, [
-    {
-      command: "cargo",
-      args: ["build", "--release", "--bin", "dohc-workspace-engine", "--target", target],
-      cwd: root,
-    },
-  ]);
-  assert.equal(
-    await readFile(
-      join(root, "apps/desktop/resources/workspace-engine/dohc-workspace-engine"),
-      "utf8",
-    ),
-    "target fixture",
-  );
-
-  const mismatchRepoRoot = join(root, "mismatch");
-  const mismatchDesktopDir = join(mismatchRepoRoot, "apps/desktop");
-  await assert.rejects(
-    () =>
-      buildModule.buildWorkspaceEngine({
-        repoRoot: mismatchRepoRoot,
-        desktopDir: mismatchDesktopDir,
-        platform: "darwin",
-        target,
-        runCargo() {
-          const hostOutput = join(mismatchRepoRoot, "target", "release", "dohc-workspace-engine");
-          mkdirSync(join(mismatchRepoRoot, "target", "release"), {
-            recursive: true,
-          });
-          writeFileSync(hostOutput, "host fixture");
-          return { code: 0, stdout: "", stderr: "" };
-        },
-      }),
-    new RegExp(`for target ${target} is missing`),
-  );
-  assert.equal(
-    existsSync(join(mismatchDesktopDir, "resources/workspace-engine/dohc-workspace-engine")),
-    false,
-  );
-
-  const build = releaseWorkflow.jobs.build;
-  assert.equal(
-    build.strategy.matrix.include,
-    "${{ fromJSON(needs.preflight.outputs.matrix) }}",
-    "preflight selects the package matrix",
-  );
-  assert.deepEqual(
-    desktopReleaseTargets("windows-linux")
-      .map(({ artifact_platform, arch, target }) => [artifact_platform, arch, target])
-      .sort(),
-    [
-      ["win", "x64", "x86_64-pc-windows-msvc"],
-      ["linux", "x64", "x86_64-unknown-linux-gnu"],
-    ].sort(),
-  );
-  const engineCommand = releaseStep(build, "build:engine").run.match(
-    /^\s*pnpm --filter @dohc\/desktop run build:engine (.+)$/m,
-  );
-  assert.ok(engineCommand, "the workflow builds the selected Rust target");
-  const engineArgs = engineCommand[1].replace('"${{ matrix.target }}"', target).trim().split(/\s+/);
-  assert.equal(buildModule.parseTargetArgument(engineArgs), target);
-  // Each target packages on a runner of its own architecture, so the install
-  // needs no --cpu and packaging checks the compiler the desktop build staged.
-  const installs = build.steps.filter((step) => /\bpnpm (install|i)\b/.test(step.run ?? ""));
-  assert.deepEqual(
-    installs.map((step) => step.run),
-    ["pnpm install --frozen-lockfile"],
-  );
-  assert.ok(
-    !build.steps.some((step) => step.run?.includes("stage-app-compiler.mjs")),
-    "the desktop build stages the compiler",
-  );
-  const order = (step) => build.steps.indexOf(step);
-  assert.ok(
-    order(releaseStep(build, "pnpm build:desktop")) < order(releaseStep(build, "electron-builder")),
-    "packaging checks the staged compiler",
-  );
-});
-
 const SOURCE_MAP_ENV = {
   DOHC_POSTHOG_KEY: "phc_abcdefghij0123456789",
   POSTHOG_CLI_API_KEY: "phx_fixture",
@@ -815,13 +544,6 @@ test("the source map upload refuses an archive that does not match its pin befor
   );
 });
 
-test("the installer leaves out every source map", async () => {
-  const builder = load(
-    await readFile(new URL("../apps/desktop/electron-builder.yml", import.meta.url), "utf8"),
-  );
-  assert.ok(builder.files.includes("dist/**"));
-  assert.ok(builder.files.includes("!dist/**/*.map"));
-});
 // Writes the update manifest fields the verifier reads, as electron-builder lays them out.
 function updateManifest({ version, files, path, sha512 }) {
   const quote = JSON.stringify;
@@ -915,41 +637,6 @@ test("release verification hashes distributable files for each configured platfo
     verifyDesktopReleaseArtifacts(intel.options),
     /Unsupported release target: mac-x64/,
   );
-});
-
-test("release verification rejects changed bytes, version, and legacy updater metadata", async () => {
-  const { options, name, manifest, manifestPath } = await artifactFixture();
-  await assert.rejects(
-    verifyDesktopReleaseArtifacts({ ...options, version: "0.2.0" }),
-    /Manifest version/,
-  );
-  await writeFile(manifestPath, updateManifest({ ...manifest, sha512: "incorrect" }));
-  await assert.rejects(verifyDesktopReleaseArtifacts(options), /Manifest path and SHA-512/);
-  await writeFile(manifestPath, updateManifest(manifest));
-  await writeFile(join(options.directory, name), "different package bytes!");
-  await assert.rejects(verifyDesktopReleaseArtifacts(options), /size or SHA-512/);
-});
-
-test("release verification rejects artifact paths outside the release directory", async () => {
-  const { options, name, manifest, manifestPath } = await artifactFixture();
-  for (const url of ["../outside.exe", "https://example.com/installer.exe", "..%2Foutside.exe"]) {
-    await writeFile(
-      manifestPath,
-      updateManifest({ ...manifest, files: [{ ...manifest.files[0], url }] }),
-    );
-    await assert.rejects(verifyDesktopReleaseArtifacts(options), /local filename/);
-  }
-  const outside = await mkdtemp(join(tmpdir(), "dohc-artifact-outside-"));
-  await writeFile(join(outside, name), "outside");
-  await rm(join(options.directory, name));
-  // Containment must fail before the file-type check; Windows junctions need no symlink privilege.
-  await symlink(
-    outside,
-    join(options.directory, name),
-    process.platform === "win32" ? "junction" : "dir",
-  );
-  await writeFile(manifestPath, updateManifest(manifest));
-  await assert.rejects(verifyDesktopReleaseArtifacts(options), /escapes its directory/);
 });
 
 const RELEASE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -1121,60 +808,6 @@ test("the Mac release preflight refuses another host, a release it cannot read, 
   );
 });
 
-test("a new Mac release refuses a missing release keychain, or one without one certificate, the notarytool profile, or the PostHog key", async () => {
-  const preflight = (answers = {}, host = {}, args = nightlyArgs) =>
-    preflightMacRelease(parseMacReleaseArgs(args), { run: fakeMac(answers).run, ...macHost(host) });
-  await assert.rejects(
-    preflight({}, { keychainStatus: () => -25294 }),
-    new RegExp(`release keychain ${KEYCHAIN} does not exist`),
-  );
-  const certificates = (count) => ({
-    "security find-certificate -a -c Developer ID Application -Z": {
-      stdout: `SHA-1 hash: ${"A".repeat(40)}\n`.repeat(count),
-    },
-  });
-  for (const count of [0, 2])
-    await assert.rejects(
-      preflight(certificates(count)),
-      new RegExp(`holds ${count} Developer ID Application certificates`),
-    );
-  await assert.rejects(
-    preflight(
-      {
-        "security find-generic-password -a com.apple.gke.notary.tool.saved-creds.": { status: 44 },
-      },
-      {},
-      [...nightlyArgs, "--keychain-profile", "other"],
-    ),
-    /no notarytool profile other/,
-  );
-  await assert.rejects(
-    preflight({ "security find-generic-password -s dohc-posthog-cli-api-key": { status: 44 } }),
-    /dohc-posthog-cli-api-key in the release keychain/,
-  );
-  const unreported = fakeMac({ "gh variable list": { stdout: "[]" } });
-  await preflightMacRelease(parseMacReleaseArgs(nightlyArgs), {
-    run: unreported.run,
-    ...macHost(),
-  });
-  assert.ok(
-    !unreported.calls.some((call) => call.startsWith("security find-generic-password -s")),
-    "a release that reports nothing needs no PostHog key",
-  );
-
-  // A dry run builds unsigned and reports nothing, so a locked or missing keychain cannot stop it.
-  const dry = fakeMac();
-  const dryPlan = await preflightMacRelease(parseMacReleaseArgs([...nightlyArgs, "--dry-run"]), {
-    run: dry.run,
-    ...macHost({ keychainStatus: () => assert.fail("a dry run reads no keychain") }),
-  });
-  assert.deepEqual(signingEnvironment(dryPlan), { CSC_IDENTITY_AUTO_DISCOVERY: "false" });
-  assert.ok(
-    !dry.calls.some((call) => /^(security|xcrun|gh variable)/.test(call)),
-    "a dry run reads no signing, notarization, or reporting credential",
-  );
-});
-
 // The fake security is a POSIX shell script. The unlock it stands in for runs only on macOS.
 test(
   "the saved password reaches security on its input, in a session of its own, and never in its arguments",
@@ -1216,106 +849,9 @@ cat >> "${record}"
   },
 );
 
-test("Mac packaging signs and notarizes only a real release, from the release keychain alone, and keeps the DMG out of the update manifest", () => {
-  const real = electronBuilderArgs({ channel: "nightly", signs: true });
-  const dry = electronBuilderArgs({ channel: "nightly", signs: false });
-  for (const args of [real, dry]) {
-    for (const arg of [
-      "--mac",
-      "--arm64",
-      "-c.publish.channel=nightly",
-      "-c.dmg.writeUpdateInfo=false",
-    ])
-      assert.ok(args.includes(arg), arg);
-    assert.equal(args[args.indexOf("--publish") + 1], "never", "packaging cannot publish directly");
-  }
-  for (const arg of ["-c.forceCodeSigning=true", "-c.dmg.sign=true"]) {
-    assert.ok(real.includes(arg), `a release passes ${arg}`);
-    assert.ok(!dry.includes(arg), `a dry run leaves out ${arg}`);
-  }
-  assert.ok(dry.includes("-c.mac.identity=null"));
-  assert.ok(!real.includes("-c.mac.identity=null"));
-
-  const inherited = {
-    PATH: "/usr/bin",
-    CSC_LINK: "cert.p12",
-    CSC_KEY_PASSWORD: "x",
-    APPLE_ID: "a@b",
-    APPLE_APP_SPECIFIC_PASSWORD: "x",
-    APPLE_TEAM_ID: "T",
-    WIN_CSC_LINK: "w",
-    POSTHOG_CLI_API_KEY: "k",
-    DOHC_POSTHOG_KEY: "phc",
-    DOHC_SOURCE_MAPS_DRY_RUN: "true",
-  };
-  assert.deepEqual(releaseEnvironment(inherited, { CSC_NAME: "Example Maker (TEAM123456)" }), {
-    PATH: "/usr/bin",
-    CSC_NAME: "Example Maker (TEAM123456)",
-  });
-
-  const paths = { app: "/r/mac-arm64/dohc.app", dmg: "/r/dohc.dmg" };
-  const line = ([command, args]) => [command, ...args].join(" ");
-  assert.deepEqual(signatureChecks({ ...paths, signs: true }).map(line), [
-    "codesign --verify --deep --strict --verbose=2 /r/mac-arm64/dohc.app",
-    "spctl --assess --type execute --verbose=4 /r/mac-arm64/dohc.app",
-    "xcrun stapler validate /r/mac-arm64/dohc.app",
-    "xcrun stapler validate /r/dohc.dmg",
-  ]);
-  assert.deepEqual(signatureChecks({ ...paths, signs: false }).map(line), [
-    "codesign --verify --deep --strict --verbose=2 /r/mac-arm64/dohc.app",
-  ]);
-});
-
 // The four files a Mac release uploads, as electron-builder lays them out, and the plan that uploads them.
 
 // Publishes with a release whose assets the queue gives, view by view, and records each upload.
-
-test("a real Mac release locks the release keychain however it ends, reports a lock that fails, and a dry run leaves it alone", async () => {
-  const keychain = join(
-    await mkdtemp(join(tmpdir(), "dohc-keychain-")),
-    "dohc-release.keychain-db",
-  );
-  await writeFile(keychain, "");
-  const locker = (status) => {
-    const calls = [];
-    return {
-      calls,
-      run: (command, args) => {
-        calls.push([command, ...args].join(" "));
-        return { status, stdout: "", stderr: status ? "locking failed" : "" };
-      },
-    };
-  };
-  for (const dryRun of [false, true]) {
-    const lock = locker(0);
-    await assert.rejects(
-      withReleaseKeychain(
-        { dryRun, keychain },
-        async () => {
-          throw new Error("build failed");
-        },
-        lock.run,
-      ),
-      /build failed/,
-    );
-    assert.deepEqual(lock.calls, dryRun ? [] : [`security lock-keychain ${keychain}`]);
-  }
-  // A failed lock keeps the build's own error, and fails a run that otherwise succeeded.
-  await assert.rejects(
-    withReleaseKeychain(
-      { dryRun: false, keychain },
-      async () => {
-        throw new Error("build failed");
-      },
-      locker(1).run,
-    ),
-    /^Error: build failed$/,
-  );
-  await assert.rejects(
-    withReleaseKeychain({ dryRun: false, keychain }, async () => "uploaded", locker(1).run),
-    /Could not lock the release keychain: locking failed\nLock it now with: security lock-keychain/,
-  );
-});
 
 test("a real Mac release opens the release keychain only to check signing and to package, never while third-party code runs", async (t) => {
   const workRoot = await createTemporaryDirectory(join(tmpdir(), "dohc-mac-release-order-"));

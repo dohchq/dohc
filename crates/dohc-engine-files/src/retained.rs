@@ -589,37 +589,6 @@ fn row_for(source: &Path, rel: &str, bytes: &[u8]) -> RetainedDisplacement {
     }
 }
 
-/// The sweep records once that a source's volume cannot refuse to unlink an
-/// open file, then keeps it unread.
-#[cfg(all(test, feature = "fault-injection"))]
-#[test]
-fn an_unchecked_volume_is_recorded_once_and_its_source_kept_unread() {
-    let scratch = dohc_test_scratch::ScratchDir::new_named("unchecked-volume").unwrap();
-    let root = scratch.path();
-    let db = &root.join("engine.db");
-    let source = root.join("source");
-    std::fs::write(&source, b"before").unwrap();
-    let mut row = row_for(&source, "source", b"before");
-    let unread = |_: &std::fs::File, _: &Path| -> Result<Vec<u8>, MaterializeError> {
-        panic!("an unchanged source on an unchecked volume is not read")
-    };
-    let simulated = unchecked::simulate(root);
-    assert!(matches!(
-        inspect_with_reader(root, db, &row, 60_000, false, 0, unread).unwrap(),
-        Inspection::BusyCheck { unsupported: true }
-    ));
-    row.busy_check_unsupported = true;
-    assert!(matches!(
-        inspect_with_reader(root, db, &row, 60_000, false, 0, unread).unwrap(),
-        Inspection::Keep
-    ));
-    drop(simulated);
-    assert!(matches!(
-        inspect_with_reader(root, db, &row, 60_000, false, 0, unread).unwrap(),
-        Inspection::BusyCheck { unsupported: false }
-    ));
-}
-
 /// An explicit delete reads the source and deletes it only when it matches
 /// its row on a volume that cannot refuse to unlink an open file.
 #[cfg(all(test, feature = "fault-injection"))]

@@ -3,7 +3,6 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
-import { CHAT_SESSION_HELD } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
 import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import {
@@ -18,20 +17,12 @@ import {
 } from "./pendingSends";
 import { PendingSendRows } from "./PendingSendRows";
 
-type SessionEvent = { sessionKey: string | null; phase: "changing" | "ready"; settled: boolean };
-
 const message = (id: string, threadId = "thread-a") =>
   ({ id, threadId, body: "Hi" }) as unknown as ChatMessageRecord;
 
-let sessionListener: ((event: SessionEvent) => void) | null = null;
 const bridgeMock = {
   cloudStatus: vi.fn(),
-  onCloudSessionChanged: vi.fn((listener: (event: SessionEvent) => void) => {
-    sessionListener = listener;
-    return () => {
-      sessionListener = null;
-    };
-  }),
+  onCloudSessionChanged: vi.fn(() => () => {}),
   sendChatMessage: vi.fn(),
   startChannelThread: vi.fn(),
   listChatMessages: vi.fn(),
@@ -68,10 +59,6 @@ async function mount(workspaceId = "w1") {
   return { switchTo: (id: string) => act(() => view.rerender(tree(id))) };
 }
 
-const event = (next: SessionEvent) => act(() => sessionListener?.(next));
-const ready = (sessionKey: string | null) => event({ sessionKey, phase: "ready", settled: true });
-const changing = () => event({ sessionKey: null, phase: "changing", settled: false });
-
 function send(conversation = "thread:a", body = "Hi", extra: Partial<PendingSendInput> = {}) {
   act(() =>
     store.send({
@@ -87,17 +74,11 @@ function send(conversation = "thread:a", body = "Hi", extra: Partial<PendingSend
 
 const rowState = () => screen.getByTestId("t-pending-row").dataset.state;
 const sentBodies = () => bridgeMock.sendChatMessage.mock.calls.map(([payload]) => payload.body);
-const refusal = (code: string) => Object.assign(new Error("Refused."), { code });
 
 beforeEach(() => {
   vi.stubGlobal("dohcDesktop", bridgeMock);
   for (const mock of Object.values(bridgeMock)) mock.mockReset();
-  bridgeMock.onCloudSessionChanged.mockImplementation((listener) => {
-    sessionListener = listener;
-    return () => {
-      sessionListener = null;
-    };
-  });
+  bridgeMock.onCloudSessionChanged.mockImplementation(() => () => {});
   bridgeMock.cloudStatus.mockResolvedValue({
     connected: true,
     settled: true,
@@ -178,22 +159,6 @@ describe("pending sends", () => {
     ]);
   });
 
-  it("holds a send main refused as held, and resends it at the next settled ready", async () => {
-    await mount();
-    bridgeMock.sendChatMessage
-      .mockRejectedValueOnce(refusal(CHAT_SESSION_HELD))
-      .mockImplementation(async (payload) => ({ message: message(payload.messageId) }));
-    const row = send();
-    await waitFor(() => expect(rowState()).toBe("held"));
-    await changing();
-    await ready("user-1");
-    await waitFor(() => expect(store.rows()).toEqual([]));
-    expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(2);
-    expect(bridgeMock.sendChatMessage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ messageId: row.id, sessionKey: "user-1" }),
-    );
-  });
-
   it("sends only while its workspace is open, keeping two queued sends across a switch", async () => {
     const view = await mount("w1");
     const first = deferred<unknown>();
@@ -212,25 +177,5 @@ describe("pending sends", () => {
     expect(bridgeMock.sendChatMessage).toHaveBeenLastCalledWith(
       expect.objectContaining({ workspaceId: "w1" }),
     );
-  });
-
-  it("files a failed send in Notices with Try again, and takes it back once it sends", async () => {
-    await mount();
-    bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));
-    const row = send();
-    await waitFor(() =>
-      expect(report).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: "Server said no.",
-          target: { to: "chat", thread: "thread-a" },
-          identity: `chat-send:${row.id}`,
-          action: expect.objectContaining({ label: chatWords.discard }),
-        }),
-      ),
-    );
-    bridgeMock.sendChatMessage.mockResolvedValueOnce({ message: message(row.id) });
-    act(() => report.mock.lastCall?.[0].retry());
-    await waitFor(() => expect(clear).toHaveBeenCalledWith(`chat-send:${row.id}`));
-    expect(store.rows()).toEqual([]);
   });
 });

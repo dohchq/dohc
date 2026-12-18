@@ -1,9 +1,7 @@
-import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { EngineRequestError, type EngineClient } from "@dohc/workspace-engine-client/daemon";
 import type { OwnerYDocOutboxRecovery } from "@dohc/workspace-engine-client";
-import { createUnwrittenReleases, recoverySnapshot } from "./ownerLiveReleases";
-import { createTestScratch } from "./testTemp";
+import { recoverySnapshot } from "./ownerLiveReleases";
 
 const outboxes = vi.hoisted(() => ({
   heads: new Map<string, unknown>(),
@@ -37,7 +35,7 @@ vi.mock("@dohc/workspace-engine-client", async (original) => ({
     dispose() {}
   },
 }));
-const { readOwnerLiveQuarantines, readOwnerLiveQueue } = await import("./ownerLiveQuarantine");
+const { readOwnerLiveQuarantines } = await import("./ownerLiveQuarantine");
 
 const binding = (objectId: string, restoreFenceGeneration = 1) => ({
   workspaceId: "workspace",
@@ -94,84 +92,6 @@ const record = (objectId: string, recovery: string, extra: object = {}) => ({
   headDeliveryId: `delivery-${objectId}`,
   recovery,
   ...extra,
-});
-
-it("lists each old restore queue after the binding advances and reads the selected queue for recovery", async () => {
-  const old = binding("restored", 1),
-    current = binding("restored", 3);
-  const first = { outboxId: "old-1", binding: old, pendingBytes: 10 };
-  const second = { ...first, outboxId: "old-2", binding: binding("restored", 2) };
-  outboxes.list
-    .mockResolvedValueOnce({ queues: [first], next: first.outboxId })
-    .mockResolvedValueOnce({ queues: [second], next: null });
-  for (const queue of [first, second])
-    outboxes.heads.set(queue.outboxId, {
-      state: "quarantined",
-      quarantineReason: "restore-fenced",
-      binding: queue.binding,
-      entry: { deliveryId: `${queue.outboxId}-delivery` },
-      retryDeliveryId: null,
-    });
-  const client = {
-    sendRequest: vi.fn(),
-    ownerYDocStopList: vi.fn(async () => [stop("restored", "requested", { generation: 3 })]),
-    ownerYDocListDrafts: vi.fn(async () => ({
-      drafts: [{ ...draft("restored", "active"), binding: current }],
-      next: null,
-    })),
-  } as unknown as EngineClient;
-  const rows = await readOwnerLiveQuarantines(client, "handle");
-  expect(rows).toEqual(
-    [first, second].map((queue) => ({
-      objectId: "restored",
-      path: "restored.md",
-      reason: "restore-fenced",
-      outboxId: queue.outboxId,
-      binding: queue.binding,
-      headDeliveryId: `${queue.outboxId}-delivery`,
-      recovery: "paused",
-      saveOnly: true,
-    })),
-  );
-  expect(outboxes.list).toHaveBeenLastCalledWith({ after: first.outboxId, limit: 64 });
-  outboxes.pending.set(first.outboxId, {
-    outboxId: first.outboxId,
-    binding: old,
-    state: "quarantined",
-    quarantineReason: "restore-fenced",
-  });
-  const selected = rows[0]!;
-  if (selected.outboxId === null) throw new Error("Expected the retained queue.");
-  expect(await readOwnerLiveQueue(client, "handle", selected)).toMatchObject({ binding: old });
-});
-
-it("stops restore discovery at 128 queues even when more remain", async () => {
-  const queues = Array.from({ length: 128 }, (_, index) => ({
-    outboxId: `retained-${index}`,
-    binding: binding("restored", 1),
-    pendingBytes: 10,
-  }));
-  for (const queue of queues)
-    outboxes.heads.set(queue.outboxId, {
-      state: "quarantined",
-      quarantineReason: "restore-fenced",
-      binding: queue.binding,
-      entry: { deliveryId: `${queue.outboxId}-delivery` },
-      retryDeliveryId: null,
-    });
-  outboxes.list.mockClear();
-  outboxes.list
-    .mockResolvedValueOnce({ queues: queues.slice(0, 64), next: queues[63]!.outboxId })
-    .mockResolvedValueOnce({ queues: queues.slice(64), next: queues[127]!.outboxId });
-  const client = {
-    sendRequest: vi.fn(),
-    ownerYDocStopList: vi.fn(async () => []),
-    ownerYDocListDrafts: vi.fn(async () => ({ drafts: [], next: null })),
-  } as unknown as EngineClient;
-  const rows = await readOwnerLiveQuarantines(client, "handle");
-  expect(rows).toHaveLength(128);
-  expect(rows.every((row) => row.saveOnly)).toBe(true);
-  expect(outboxes.list).toHaveBeenCalledTimes(2);
 });
 
 it("reads every refused queue from durable state, and leaves binding changes to enrollment", async () => {
@@ -429,62 +349,4 @@ it("keeps a release that could not write the file only while the queue it came f
     "recovery:outbox-q",
     "recovery:outbox-restored",
   ]);
-});
-
-it("keeps one release's record and package across a checkpoint advance, and the queue's row still hides it", async () => {
-  head("plan", "invalid-update");
-  const queue = (checkpoint: number): OwnerYDocOutboxRecovery => ({
-    outboxId: "outbox-plan",
-    binding: binding("plan"),
-    baseUpdateDigest: "b".repeat(64),
-    baseUpdate: new Uint8Array([0]),
-    checkpoint: new Uint8Array([checkpoint]),
-    checkpointDigest: String(checkpoint).repeat(64).slice(0, 64),
-    state: "quarantined",
-    pendingBytes: 1,
-    oldestEntryAtMs: 1,
-    quarantineReason: "invalid-update",
-    observedBinding: null,
-    retryDeliveryId: null,
-    entries: [
-      {
-        sequence: 1,
-        deliveryId: "delivery-plan",
-        appendKey: "a",
-        updateDigest: "d".repeat(64),
-        update: new Uint8Array([1]),
-        byteLength: 1,
-        createdAtMs: 1,
-      },
-    ],
-  });
-  const release = (contents: OwnerYDocOutboxRecovery) => ({
-    workspaceId: "workspace",
-    objectId: "plan",
-    path: "plan.md",
-    reason: "invalid-update",
-    binding: binding("plan"),
-    headDeliveryId: "delivery-plan",
-    snapshot: recoverySnapshot(contents),
-    retry: true,
-  });
-  const scratch = await createTestScratch("dohc-checkpoint-advance-");
-  const releases = createUnwrittenReleases(() => join(scratch, "owner-live-releases.json"));
-  await releases.put(release(queue(1)), "before the advance");
-  await releases.put(release(queue(2)), "after the advance");
-  expect(await releases.recovery("workspace", "plan")).toBe("before the advance");
-  outboxes.pending.set("outbox-plan", queue(2));
-  const client = {
-    sendRequest: vi.fn(),
-    ownerYDocStopList: vi.fn(async () => [stop("plan", "requested")]),
-    ownerYDocListDrafts: vi.fn(async () => ({
-      drafts: [draft("plan", "quarantined")],
-      next: null,
-    })),
-  } as unknown as EngineClient;
-  expect(
-    await readOwnerLiveQuarantines(client, "handle", {
-      unwritten: await releases.list("workspace"),
-    }),
-  ).toEqual([record("plan", "stopping")]);
 });

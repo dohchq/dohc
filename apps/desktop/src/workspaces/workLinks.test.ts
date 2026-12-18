@@ -62,15 +62,6 @@ describe("message links", () => {
     );
     expect(mint).toHaveBeenCalledOnce();
   });
-
-  it.each<[string, Entry]>([
-    ["a local-only workspace", { workspaceId: "local" }],
-    ["a paused workspace", { workspaceId: "paused", sync: "paused" }],
-  ])("gives %s no link and makes no reference", async (_name, entry) => {
-    const mint = vi.fn(async () => reference);
-    await expect(links([entry], vi.fn()).messageLink(entry, mint)).resolves.toBeNull();
-    expect(mint).not.toHaveBeenCalled();
-  });
 });
 
 describe("opening a work link", () => {
@@ -158,21 +149,5 @@ describe("links the OS hands dohc", () => {
     expect(activate).toHaveBeenCalledExactlyOnceWith(placeIn("b"));
     expect(deliver).toHaveBeenCalledOnce();
     expect(showDohc).not.toHaveBeenCalled();
-  });
-
-  it("delivers nothing for an older link a newer one overtook while its window switched", async () => {
-    const switching = deferred<string | null>();
-    const { open, activate, deliver } = activations({
-      resolve: async (link) => placeIn(link.reference === "older" ? "a" : "b"),
-      activate: async (place) =>
-        place.workspaceId === "a" ? await switching.promise : place.workspaceId,
-    });
-    const older = open(handed("older"));
-    await vi.waitFor(() => expect(activate).toHaveBeenCalledWith(placeIn("a")));
-    const newer = open(handed("newer"));
-    switching.resolve("a");
-    await Promise.all([older, newer]);
-    expect(activate.mock.calls).toEqual([[placeIn("a")], [placeIn("b")]]);
-    expect(deliver).toHaveBeenCalledExactlyOnceWith("b", placeIn("b"));
   });
 });

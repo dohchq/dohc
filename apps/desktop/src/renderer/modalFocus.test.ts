@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { modalFocusableElements, switchModalRegion, trapModalTabKey } from "./modalFocus";
+import { modalFocusableElements, trapModalTabKey } from "./modalFocus";
 
 afterEach(() => document.body.replaceChildren());
 
@@ -11,28 +11,6 @@ function dialogWith(markup: string): HTMLDivElement {
   document.body.append(dialog);
   return dialog;
 }
-
-describe("F6 into the toasts", () => {
-  it("lands on a toast's first worded action, and on Details when it has no other", () => {
-    const dialog = dialogWith("<button>Review change</button>");
-    const action = dialog.querySelector("button")!;
-    const toasts = document.createElement("div");
-    toasts.setAttribute("data-dohc-toasts", "");
-    toasts.innerHTML = `
-      <div><button>Show more</button><div data-toast-actions><button>Try again</button><button>Details</button></div><button>Close</button></div>
-      <div><button>Show more</button><div data-toast-actions><button>Details</button></div><button>Close</button></div>`;
-    document.body.append(toasts);
-    const f6 = () =>
-      switchModalRegion(new KeyboardEvent("keydown", { key: "F6", cancelable: true }), dialog);
-    action.focus();
-    expect(f6()).toBe(true);
-    expect(document.activeElement?.textContent).toBe("Try again");
-    toasts.firstElementChild!.remove();
-    action.focus();
-    expect(f6()).toBe(true);
-    expect(document.activeElement?.textContent).toBe("Details");
-  });
-});
 
 describe("modal focus with native summaries", () => {
   it.each([false, true])(

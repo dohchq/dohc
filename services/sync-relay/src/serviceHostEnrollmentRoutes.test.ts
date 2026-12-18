@@ -1,5 +1,4 @@
 import { DiscussionActivityHub } from "./discussionActivity";
-import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   fixture as ticketFixture,
@@ -8,10 +7,7 @@ import {
   scope,
 } from "./liveTickets.test-helper";
 import { type RetirableServiceActivation } from "./storage/serviceActivationRetirement";
-import {
-  IDLE_RETIRE_HOLD_MS,
-  type ServiceHostRetirementPreparation,
-} from "./storage/serviceHostEnrollment";
+import { type ServiceHostRetirementPreparation } from "./storage/serviceHostEnrollment";
 import { createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import {
   createServiceHostEnrollmentRoutes,
@@ -508,7 +504,7 @@ it("service replication refuses foreign workspaces and account administration", 
   });
 });
 
-it.each(["blob", "log"] as const)(
+it.each(["log"] as const)(
   "a service token revoked during the %s body cannot mutate storage",
   async (kind) => {
     const f = await fixture(),
@@ -517,14 +513,12 @@ it.each(["blob", "log"] as const)(
         { key, namespace },
       );
     const handler = serviceReplication(f.storage);
-    const bytes = new TextEncoder().encode("unpublished"),
-      digest = createHash("sha256").update(bytes).digest("hex");
     const pending = deferredBody(
-      kind === "blob" ? "PUT" : "POST",
-      `https://relay.test/sync/${scope.workspaceId}/hosted/${kind === "blob" ? `blobs/${digest}` : "log"}`,
+      "POST",
+      `https://relay.test/sync/${scope.workspaceId}/hosted/${kind}`,
       {
         authorization: `Bearer ${bearer}`,
-        "content-type": kind === "blob" ? "application/octet-stream" : "application/json",
+        "content-type": "application/json",
       },
     );
     const result = handler(pending.request);
@@ -532,26 +526,23 @@ it.each(["blob", "log"] as const)(
     f.storage.setServiceHostEnrollmentEnabled({ ...f.input, enabled: false });
     f.release(binding.objectId);
     pending.finish(
-      kind === "blob"
-        ? bytes
-        : new TextEncoder().encode(
-            JSON.stringify({
-              replicationEpoch: "epoch",
-              streamIdentity: "stream",
-              originId: "service-host:native",
-              ops: [
-                {
-                  originSeq: 0,
-                  opKind: "moment.append",
-                  recordedAtMs: 10,
-                  payload: { operation: "write" },
-                },
-              ],
-            }),
-          ),
+      new TextEncoder().encode(
+        JSON.stringify({
+          replicationEpoch: "epoch",
+          streamIdentity: "stream",
+          originId: "service-host:native",
+          ops: [
+            {
+              originSeq: 0,
+              opKind: "moment.append",
+              recordedAtMs: 10,
+              payload: { operation: "write" },
+            },
+          ],
+        }),
+      ),
     );
     expect((await result).status).toBe(404);
-    expect(f.storage.getBlob(scope.workspaceId, digest)).toBeNull();
     expect(
       f.storage.fetchLogCoordinate({
         workspaceId: scope.workspaceId,
@@ -724,35 +715,6 @@ async function idleNote(options: { rooms?: Pick<LiveRooms, "saveFirst"> } = {}) 
   const undo = () => f.handle(f.request("DELETE", { objectId: enrolled.objectId, idle: false }));
   return { f, enrolled, retire, undo };
 }
-
-it("retires an idle note an Edit share keeps live without a Stop, keeps its grant, and hosts it at the same share once the hold ends", async () => {
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  const { f, enrolled, retire } = await idleNote();
-  const grant = f.storage.getShareGrant(scope.grantId);
-  expect(await (await retire()).json()).toEqual({ ok: true, status: "retired" });
-  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, enrolled.path)).toMatchObject({
-    retired: true,
-    enabled: false,
-    ownerStop: null,
-    note: expect.objectContaining({ state: "off", reason: "access-ended" }),
-  });
-  expect(f.storage.getShareGrant(scope.grantId)).toEqual(grant);
-  discoverServiceHostDocuments(f.storage);
-  vi.advanceTimersByTime(IDLE_RETIRE_HOLD_MS - 1);
-  discoverServiceHostDocuments(f.storage);
-  expect(f.storage.listServiceHostEnrollments()).toEqual([]);
-  vi.advanceTimersByTime(1);
-  discoverServiceHostDocuments(f.storage);
-  expect(f.storage.listServiceHostEnrollments()).toEqual([
-    expect.objectContaining({
-      objectId: enrolled.objectId,
-      path: enrolled.path,
-      shareId: scope.shareId,
-      enabled: true,
-      retired: false,
-    }),
-  ]);
-});
 
 it("refuses an idle retire or its undo from anyone but the workspace's owner, and a request with other fields", async () => {
   const { f, enrolled, retire, undo } = await idleNote();

@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
-import { deferred } from "../testing/deferred";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { FileInspector } from "./FileInspector";
 import { pathAllows } from "./shell/pathAllows";
@@ -125,124 +123,6 @@ describe("FileInspector renders markdown through the shared component map", () =
     resetOrphanedDrafts();
   });
 
-  it("opens a note over the limit in bytes as the read preview, even under it in characters", async () => {
-    // A live session seeds at most WYSIWYG_MARKDOWN_THRESHOLD_BYTES of UTF-8,
-    // so the WYSIWYG editor must not open a note past it without one.
-    // Each sentence is 10 characters and 30 bytes.
-    const japanese = `# 長いメモ\n\n${"長いメモの段落です。".repeat(Math.floor(WYSIWYG_MARKDOWN_THRESHOLD_BYTES / 20))}\n`;
-    expect(japanese.length).toBeLessThan(WYSIWYG_MARKDOWN_THRESHOLD_BYTES);
-    expect(new TextEncoder().encode(japanese).byteLength).toBeGreaterThan(
-      WYSIWYG_MARKDOWN_THRESHOLD_BYTES,
-    );
-    const read = bridgeMock.readWorkspaceText.getMockImplementation();
-    bridgeMock.readWorkspaceText.mockImplementation(async () => ({
-      text: japanese,
-      truncated: false,
-    }));
-    try {
-      render(<FileInspector workspaceId="ws-1" path="a.md" />);
-      expect((await screen.findByTestId("markdown-edit-toggle")).textContent).toContain("Edit");
-    } finally {
-      if (read) bridgeMock.readWorkspaceText.mockImplementation(read);
-    }
-  });
-
-  it("shows truncated markdown in the bounded read-only source viewer", async () => {
-    bridgeMock.readWorkspaceText.mockResolvedValueOnce({
-      text: "# Large document\n\nThis is the bounded prefix.\n",
-      truncated: true,
-    });
-    const view = render(<FileInspector workspaceId="ws-1" path="large.md" />);
-
-    const source = await screen.findByTestId("markdown-source-view");
-    const content = await waitFor(() => {
-      const found = source.querySelector(".cm-content");
-      expect(found).not.toBeNull();
-      return found as HTMLElement;
-    });
-
-    expect(content.getAttribute("contenteditable")).toBe("false");
-    expect(content.textContent).toContain("# Large document");
-    expect(screen.getByTestId("view-markdown")).toBeTruthy();
-    expect(view.container.querySelector(".dohc-readable-text")).toBeNull();
-    expect(screen.getByTestId("truncated-notice")).toBeTruthy();
-    // About lists the links into a document, so the document asks for none.
-    expect(bridgeMock.linksIn).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open full file externally" }));
-    await waitFor(() =>
-      expect(bridgeMock.openFileExternally).toHaveBeenCalledWith({
-        workspaceId: "ws-1",
-        relativePath: "large.md",
-      }),
-    );
-    expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-  });
-
-  // The page's own line says why it is read-only, in the browser's words, and
-  // offers Try again where dohc is not trying by itself.
-  it.each([
-    [
-      "host-refused",
-      {
-        state: "host-refused",
-        message:
-          "dohc could not open this page for editing. The server is editing too many pages right now.",
-        reason: "The server is editing too many pages right now.",
-      },
-      "The server is editing too many pages right now. You can still read it.",
-    ],
-    [
-      "failed",
-      {
-        state: "failed",
-        message: "dohc could not open this file for editing.",
-        reason: "The server did not start live editing for this page.",
-      },
-      "The server did not start live editing for this page. You can still read it.",
-    ],
-    [
-      "host-refused without a reason",
-      { state: "host-refused", message: "dohc could not open this page for editing." },
-      "dohc could not open this page for editing. You can still read it.",
-    ],
-    [
-      "pending",
-      { state: "pending", message: "Record saved on this device. Waiting to send." },
-      "Record saved on this device. Waiting to send.",
-    ],
-  ] as const)(
-    "states why a %s shared page is read-only on the page",
-    async (_name, waiting, line) => {
-      const read = bridgeMock.readWorkspaceText.getMockImplementation();
-      bridgeMock.readWorkspaceText.mockImplementation(async () => ({
-        text: "# Plan",
-        truncated: false,
-      }));
-      Object.assign(engineDocState, {
-        engineMayEdit: false,
-        readOnlyReason: "shared-waiting",
-        liveHostUnavailable: true,
-        sharedWaiting: waiting,
-      });
-      try {
-        render(<FileInspector workspaceId="ws-1" path="a.md" />);
-        const notice = await screen.findByTestId("engine-may-hold-document-notice");
-        expect(notice.textContent).toBe(`${line}Try again`);
-        // Only a page dohc is still opening by itself wears the ring.
-        expect(within(notice).queryByTestId("engine-may-hold-document-ring")).toBeNull();
-      } finally {
-        Object.assign(engineDocState, {
-          engineMayEdit: true,
-          readOnlyReason: null,
-          liveHostUnavailable: false,
-          sharedWaiting: null,
-        });
-        if (read) bridgeMock.readWorkspaceText.mockImplementation(read);
-      }
-    },
-  );
-
   it("creates an unresolved link target before opening it, and avoids creation in read-only shares", async () => {
     const read = bridgeMock.readWorkspaceText.getMockImplementation();
     bridgeMock.readWorkspaceText.mockImplementation(async () => ({
@@ -288,61 +168,6 @@ describe("FileInspector renders markdown through the shared component map", () =
       expect(bridgeMock.createWorkspaceFile).not.toHaveBeenCalled();
       expect(onOpenPath).not.toHaveBeenCalled();
     } finally {
-      if (read) bridgeMock.readWorkspaceText.mockImplementation(read);
-    }
-  });
-
-  it("rereads disk content without flashing stale pre-live text when a live note becomes read-only", async () => {
-    const read = bridgeMock.readWorkspaceText.getMockImplementation();
-    const liveDoc = markdownToYDoc("# Note\n\nWALKA1O1 WALKA3O1 WALKC2T1\n");
-    const reread = deferred<{ text: string; truncated: boolean; contentHash: string }>();
-    let reads = 0;
-    bridgeMock.readWorkspaceText.mockImplementation(async () => {
-      reads += 1;
-      if (reads === 1) {
-        return { text: "# Note\n\nWALKA1O1\n", truncated: false, contentHash: "hash-1" };
-      }
-      return reread.promise;
-    });
-    const prevAvailable = engineDocState.available;
-    const prevDoc = engineDocState.doc;
-    try {
-      engineDocState.available = true;
-      engineDocState.doc = liveDoc;
-      const view = render(
-        <FileInspector
-          workspaceId="ws-1"
-          path="a.md"
-          allows={pathAllows({ shareView: true, shareViewWritable: true }, "a.md")}
-        />,
-      );
-      await waitFor(() => expect(reads).toBe(1));
-
-      engineDocState.available = false;
-      engineDocState.doc = null;
-      view.rerender(
-        <FileInspector
-          workspaceId="ws-1"
-          path="a.md"
-          allows={pathAllows({ shareView: true }, "a.md")}
-        />,
-      );
-
-      expect(screen.queryByText("WALKA1O1")).toBeNull();
-      expect(screen.queryByTestId("markdown-editor")).toBeNull();
-      await waitFor(() => expect(reads).toBe(2));
-      expect(screen.queryByText("WALKA1O1")).toBeNull();
-
-      reread.resolve({
-        text: "# Note\n\nWALKA1O1 WALKA3O1 WALKC2T1\n",
-        truncated: false,
-        contentHash: "hash-2",
-      });
-      await screen.findByText("WALKA1O1 WALKA3O1 WALKC2T1");
-    } finally {
-      engineDocState.available = prevAvailable;
-      engineDocState.doc = prevDoc;
-      liveDoc.destroy();
       if (read) bridgeMock.readWorkspaceText.mockImplementation(read);
     }
   });

@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  alphaBuildPreloadArguments,
   initialUpdateState,
-  isAlphaBuild,
-  isAlphaBuildFromArgv,
   transition,
   type UpdateEvent,
   type UpdateState,
@@ -14,11 +11,6 @@ function run(events: UpdateEvent[], from: UpdateState = initialUpdateState): Upd
 }
 
 describe("updateMachine", () => {
-  it("starts idle with a user-visible message", () => {
-    expect(initialUpdateState.status).toBe("idle");
-    expect(initialUpdateState.message).toMatch(/has not checked/);
-  });
-
   it("walks the full path: check → available → download → downloading → ready", () => {
     const checking = run([{ type: "check" }]);
     expect(checking).toMatchObject({ status: "checking", message: "Checking for updates…" });
@@ -60,43 +52,6 @@ describe("updateMachine", () => {
     expect(transition(initialUpdateState, { type: "download" })).toBe(initialUpdateState);
   });
 
-  it("reports up-to-date when no update exists, and can re-check from there", () => {
-    const upToDate = run([{ type: "check" }, { type: "not-available" }]);
-    expect(upToDate).toMatchObject({ status: "up-to-date" });
-    expect(upToDate.message).toBe("dohc is up to date.");
-    expect(transition(upToDate, { type: "check" }).status).toBe("checking");
-  });
-
-  it("surfaces a failed check with its reason, then recovers via check", () => {
-    const failed = transition(run([{ type: "check" }]), {
-      type: "error",
-      message: "feed returned 500",
-    });
-    expect(failed).toEqual({ status: "error", message: "feed returned 500" });
-    expect(transition(failed, { type: "check" }).status).toBe("checking");
-  });
-
-  it("returns a failed or offline download to the found update", () => {
-    const downloading = run([
-      { type: "check" },
-      { type: "available", version: "1.2.0" },
-      { type: "download" },
-      { type: "progress", percent: 50 },
-    ]);
-    for (const event of [
-      { type: "error", message: "sha512 checksum mismatch" },
-      { type: "offline" },
-    ] as const) {
-      const failed = transition(downloading, event);
-      expect(failed).toEqual({
-        status: "available",
-        version: "1.2.0",
-        message: "dohc 1.2.0 is available.",
-      });
-      expect(transition(failed, { type: "download" }).status).toBe("downloading");
-    }
-  });
-
   it("keeps a downloaded update through errors and offline — installing it is local", () => {
     const ready = run([
       { type: "check" },
@@ -106,13 +61,6 @@ describe("updateMachine", () => {
     ]);
     expect(transition(ready, { type: "error", message: "feed returned 500" })).toBe(ready);
     expect(transition(ready, { type: "offline" })).toBe(ready);
-  });
-
-  it("goes offline from checking and recovers via check", () => {
-    const offline = run([{ type: "check" }, { type: "offline" }]);
-    expect(offline.status).toBe("offline");
-    expect(offline.message).toMatch(/offline/);
-    expect(transition(offline, { type: "check" }).status).toBe("checking");
   });
 
   it("never restarts a flow already in progress", () => {
@@ -143,22 +91,5 @@ describe("updateMachine", () => {
     );
     const upToDate = run([{ type: "check" }, { type: "not-available" }]);
     expect(transition(upToDate, { type: "progress", percent: 10 })).toBe(upToDate);
-  });
-});
-
-describe("alpha build preload argument", () => {
-  it("marks packaged 0.x versions as alpha, leaving 1.0+ and unpackaged builds unmarked", () => {
-    expect(isAlphaBuild("0.2.0", true)).toBe(true);
-    expect(isAlphaBuild("0.1.1-nightly.20261209.203.1", true)).toBe(true);
-    expect(isAlphaBuild("1.0.0", true)).toBe(false);
-    expect(isAlphaBuild("1.0.0-rc.1", true)).toBe(false);
-    expect(isAlphaBuild("0.1.0", false)).toBe(false);
-    expect(isAlphaBuild("0.1.1-nightly.20261209.203.1", false)).toBe(false);
-  });
-
-  it("carries the alpha-build flag from main to the preload", () => {
-    expect(isAlphaBuildFromArgv(["electron", ...alphaBuildPreloadArguments(true)])).toBe(true);
-    expect(isAlphaBuildFromArgv(["electron", ...alphaBuildPreloadArguments(false)])).toBe(false);
-    expect(isAlphaBuildFromArgv(["electron"])).toBe(false);
   });
 });

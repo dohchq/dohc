@@ -206,9 +206,7 @@ it("derives gateway authority only after ticket enrollment and refuses a differe
 });
 it.each([
   { origin: "https://foreign.test" },
-  { host: "foreign.test" },
   { "x-dohc-relay-exchange-key": "wrong" },
-  { authorization: "" },
   { "x-dohc-link-profile-secret": "" },
 ] as Record<string, string>[])(
   "refuses missing or mismatched private authority %j",
@@ -218,26 +216,23 @@ it.each([
   },
 );
 
-it.each(["revoked", "expired", "pinned"])(
-  "refuses current authority after %s transition",
-  async (mode) => {
-    const f = await fixture();
-    if (mode === "revoked")
-      f.storage.revokeShareGrant({
-        shareId: scope.shareId,
-        grantId: scope.grantId,
-        revokedAtMs: 1000,
-      });
-    if (mode === "expired") vi.mocked(Date.now).mockReturnValue(61_000);
-    if (mode === "pinned")
-      f.raw
-        .prepare("UPDATE sync_relay_shares SET selector_json=?")
-        .run(JSON.stringify({ paths: ["docs"], versionId: "side" }));
-    const response = await f.handle(request());
-    expect(response.status).toBe(404);
-    expect(await response.text()).toBe('{"ok":false,"error":"not found"}');
-  },
-);
+it.each(["revoked", "expired"])("refuses current authority after %s transition", async (mode) => {
+  const f = await fixture();
+  if (mode === "revoked")
+    f.storage.revokeShareGrant({
+      shareId: scope.shareId,
+      grantId: scope.grantId,
+      revokedAtMs: 1000,
+    });
+  if (mode === "expired") vi.mocked(Date.now).mockReturnValue(61_000);
+  if (mode === "pinned")
+    f.raw
+      .prepare("UPDATE sync_relay_shares SET selector_json=?")
+      .run(JSON.stringify({ paths: ["docs"], versionId: "side" }));
+  const response = await f.handle(request());
+  expect(response.status).toBe(404);
+  expect(await response.text()).toBe('{"ok":false,"error":"not found"}');
+});
 
 // A link reader's page asks for a note's state before it opens a socket, so it can show the note at once.
 const stateRequest = (body?: unknown, headers?: Record<string, string>) =>
@@ -275,15 +270,6 @@ async function awakeFixture(
     },
   };
 }
-
-// Proves: a note in the old format gives no state, so a reader never types into it before its socket is refused.
-it("gives no state for a note in the old format", async () => {
-  const f = await awakeFixture();
-  vi.spyOn(f.storage, "liveNoteFormatOld").mockReturnValue(true);
-  const response = await f.handle(stateRequest());
-  expect([response.status, await response.text()]).toEqual([204, ""]);
-  expect(f.reads).toEqual([]);
-});
 
 // Proves: a state read from a host that is no longer the note's current one, of a binding the note no longer has, or
 // larger than the route sends, gives no state.

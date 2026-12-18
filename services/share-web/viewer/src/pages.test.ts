@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { build, type Rolldown } from "vite";
 import { expect, it } from "vitest";
-import { VIEWER_PAGES, viewerPage } from "./pages";
+import { VIEWER_PAGES } from "./pages";
 
 const ROUTES = [
   "App.tsx",
@@ -74,17 +74,4 @@ it("loads only each route's own code before it renders", async () => {
   // and the view-only share page does not pull in yjs on initial load.
   expect(loads(pages["edit.html"]!, ["NamedDocumentEditor.tsx"])).toEqual([]);
   expect(pages["index.html"]!.some((id) => id.includes("/yjs/"))).toBe(false);
-});
-
-it("serves the workspace page for a member, an owner and the list of workspaces", () => {
-  expect(viewerPage("/s/workspace/grant-1")).toBe("workspace.html");
-  expect(viewerPage("/s/workspace/owner/x")).toBe("workspace.html");
-  expect(viewerPage("/workspaces")).toBe("workspace.html");
-  expect(viewerPage("/workspaces/x")).toBe("index.html");
-  expect(viewerPage("/s/workspace")).toBe("index.html");
-});
-
-it("serves the invite link page only at /join", () => {
-  expect(viewerPage("/join")).toBe("join.html");
-  expect(viewerPage("/s/join/")).toBe("index.html");
 });

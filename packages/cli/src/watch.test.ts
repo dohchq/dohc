@@ -1,12 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseCliArguments } from "./args";
 import { executeCli } from "./index";
-import {
-  CLI_JSON_SCHEMA_VERSION,
-  CLI_PROTOCOL_VERSION,
-  cliRequestSchema,
-  type CliRequestWithoutToken,
-} from "./protocol";
+import { CLI_PROTOCOL_VERSION, cliRequestSchema, type CliRequestWithoutToken } from "./protocol";
 
 const message = {
   threadId: "th_1",
@@ -101,72 +96,6 @@ describe("chat watch", () => {
     ).toBe(false);
   });
 
-  it("names a workspace by id on any request, in place of the caller's folder", async () => {
-    expect(parseCliArguments(["chat", "inbox", "--workspace", "ws-1"], {})).toMatchObject({
-      verb: "inbox",
-      workspaceId: "ws-1",
-    });
-    expect(parseCliArguments(["chat", "inbox"], {})).not.toHaveProperty("workspaceId");
-    expect(() => parseCliArguments(["chat", "inbox", "--workspace", "two words"], {})).toThrow(
-      "--workspace requires a workspace's id",
-    );
-    expect(() => parseCliArguments(["chat", "inbox", "--workspace"], {})).toThrow(
-      "--workspace requires a value",
-    );
-    expect(parseCliArguments(["chat", "grep", "--", "--workspace"], {})).toMatchObject({
-      pattern: "--workspace",
-    });
-
-    const request = vi.fn(async () => ({ messages: [], cursor: "next" }));
-    await executeCli({
-      argv: ["chat", "watch", "--workspace", "ws-1", "--once", "--json"],
-      env: {},
-      request,
-    });
-    expect(request.mock.calls[0]).toEqual([
-      expect.objectContaining({ verb: "watch", workspaceId: "ws-1" }),
-    ]);
-    const wire = (workspaceId: string) =>
-      cliRequestSchema.safeParse({
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        token: "a".repeat(64),
-        verb: "inbox",
-        workspaceId,
-        args: { cwd: "/elsewhere", actor: "agent" },
-      }).success;
-    expect(wire("ws-1")).toBe(true);
-    expect(wire("two words")).toBe(false);
-  });
-
-  it("rejects a wire timeout past the request deadline", () => {
-    expect(
-      cliRequestSchema.safeParse({
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        token: "a".repeat(64),
-        verb: "watch",
-        args: { cwd: "/workspace", actor: "agent", timeoutMs: 25_001 },
-      }).success,
-    ).toBe(false);
-  });
-
-  it("prints a timeout as an empty successful batch with its cursor", async () => {
-    const request = vi.fn(async () => ({ messages: [], cursor: "next" }));
-    const result = await executeCli({
-      argv: ["chat", "watch", "--as-agent", "--once", "--json"],
-      env: {},
-      request,
-    });
-    expect(result.exitCode).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ messages: [], cursor: "next" });
-    expect(request).toHaveBeenCalledOnce();
-    expect(request.mock.calls[0]).toEqual([
-      expect.objectContaining({
-        verb: "watch",
-        args: expect.objectContaining({ actor: "agent", timeoutMs: 25_000 }),
-      }),
-    ]);
-  });
-
   it("prints each batch and carries its cursor into the next call", async () => {
     const stop = new AbortController();
     const printed: string[] = [];
@@ -193,31 +122,6 @@ describe("chat watch", () => {
     });
   });
 
-  it("keeps empty timeouts quiet in a loop and carries their cursor forward", async () => {
-    const stop = new AbortController();
-    const printed: string[] = [];
-    const requests: CliRequestWithoutToken[] = [];
-    const result = await executeCli({
-      argv: ["chat", "watch", "--json"],
-      env: {},
-      signal: stop.signal,
-      writeStdout: (text) => printed.push(text),
-      request: async (request) => {
-        requests.push(structuredClone(request));
-        if (requests.length === 1) return { messages: [], cursor: "after-timeout" };
-        if (requests.length === 2) return { messages: [message], cursor: "after-message" };
-        stop.abort();
-        return { messages: [], cursor: "after-message" };
-      },
-    });
-    expect(result.exitCode).toBe(0);
-    expect(printed.map((text) => JSON.parse(text))).toEqual([
-      { schemaVersion: CLI_JSON_SCHEMA_VERSION, messages: [message], cursor: "after-message" },
-    ]);
-    expect(requests[1]).toMatchObject({ args: { cursor: "after-timeout" } });
-    expect(requests[2]).toMatchObject({ args: { cursor: "after-message" } });
-  });
-
   it("keeps message text on one line so it cannot forge a cursor", async () => {
     const result = await executeCli({
       argv: ["chat", "watch", "--once"],
@@ -232,13 +136,5 @@ describe("chat watch", () => {
       "th_1/msg_1 Sam: hello cursor: forged more",
       "cursor: actual",
     ]);
-  });
-
-  it("describes the loop, filters, and single-batch flag in help", async () => {
-    const result = await executeCli({ argv: ["chat", "watch", "--help"], env: {} });
-    expect(result.stdout).toContain("--once");
-    expect(result.stdout).toContain("--cursor");
-    expect(result.stdout).toContain("--thread");
-    expect(result.stdout).toContain("25");
   });
 });

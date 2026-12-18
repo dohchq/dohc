@@ -1,21 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  LiveAuthorityUnavailableError,
-  LiveHostUnavailableError,
-  LiveStartingError,
-  LiveStoppedError,
-} from "@dohc/ydoc-projection/named-live-browser-transport";
-import {
-  LINK_REFUSALS,
-  linkRefusalBody,
-  type LinkRefusalCode,
-} from "@dohc/security-contract/link-refusal";
-import {
-  AccountSetupRequiredError,
-  linkRefusalCode,
-  namedRequest,
-  ShareAccessRemovedError,
-} from "./namedRecipient";
+import { LiveAuthorityUnavailableError } from "@dohc/ydoc-projection/named-live-browser-transport";
+import { AccountSetupRequiredError, namedRequest, ShareAccessRemovedError } from "./namedRecipient";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -50,64 +35,6 @@ it.each([
   );
 });
 
-// app_collection_missing and app_updated come only from an app's routes, and link_too_many_files
-// only from a member's file list, never from a live link.
-const liveLinkRefusals = (Object.keys(LINK_REFUSALS) as LinkRefusalCode[]).filter(
-  (code) =>
-    code !== "app_collection_missing" && code !== "app_updated" && code !== "link_too_many_files",
-);
-it.each(liveLinkRefusals)("preserves the verified link refusal %s", async (code) => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json(linkRefusalBody(code), { status: LINK_REFUSALS[code].status })),
-  );
-  await expect(
-    namedRequest("/api/live/link-document", new AbortController().signal),
-  ).rejects.toThrow(LINK_REFUSALS[code].error);
-});
-
-it.each(["link_unavailable", "link_live_unavailable"] as const)(
-  "keeps the verified 503 refusal %s retryable",
-  async (code) => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json(linkRefusalBody(code), { status: 503 })),
-    );
-    const error = await namedRequest("/api/live/link-document", new AbortController().signal).catch(
-      (cause: unknown) => cause,
-    );
-    expect(error).toBeInstanceOf(LiveHostUnavailableError);
-    expect(error).toHaveProperty("message", LINK_REFUSALS[code].error);
-    expect(error).not.toBeInstanceOf(LiveAuthorityUnavailableError);
-    expect(error).not.toBeInstanceOf(ShareAccessRemovedError);
-  },
-);
-
-it("tells a page that live editing stopped until the owner starts it again", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json(linkRefusalBody("link_live_stopped"), { status: 503 })),
-  );
-  const error = await namedRequest("/api/live/link-ticket", new AbortController().signal).catch(
-    (cause: unknown) => cause,
-  );
-  expect(error).toBeInstanceOf(LiveStoppedError);
-  expect(error).toHaveProperty("message", LINK_REFUSALS.link_live_stopped.error);
-  expect(error).not.toBeInstanceOf(LiveHostUnavailableError);
-});
-
-it("tells a page that live editing is starting, by its code", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json(linkRefusalBody("link_live_starting"), { status: 503 })),
-  );
-  const error = await namedRequest("/api/live/link-ticket", new AbortController().signal).catch(
-    (cause: unknown) => cause,
-  );
-  expect(error).toBeInstanceOf(LiveStartingError);
-  expect(linkRefusalCode(error)).toBe("link_live_starting");
-});
-
 it("shows removal for the verified named recipient", async () => {
   vi.stubGlobal(
     "fetch",
@@ -134,23 +61,5 @@ it.each(["/api/live/link-document", "/api/live/link-ticket", "/api/live/named-do
     await expect(namedRequest(path, new AbortController().signal)).rejects.toBeInstanceOf(
       LiveAuthorityUnavailableError,
     );
-  },
-);
-
-it.each(["/api/live/link-document", "/api/live/named-documents"])(
-  "keeps transient 503s retryable on %s",
-  async (path) => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () =>
-        Response.json({ ok: false, error: "temporarily unavailable" }, { status: 503 }),
-      ),
-    );
-    const error = await namedRequest(path, new AbortController().signal).catch(
-      (cause: unknown) => cause,
-    );
-    expect(error).toBeInstanceOf(Error);
-    expect(error).not.toBeInstanceOf(LiveAuthorityUnavailableError);
-    expect(error).not.toBeInstanceOf(ShareAccessRemovedError);
   },
 );

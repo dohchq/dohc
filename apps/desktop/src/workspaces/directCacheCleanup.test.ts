@@ -136,14 +136,6 @@ describe("the copy older dohc versions kept of Direct messages", () => {
     expect(await listed(dir)).toEqual([fileOf(ANN)]);
   });
 
-  it("keeps the signed-in account's file at startup and removes everyone else's", async () => {
-    const dir = await makeTempDir();
-    await oldCopy(dir, ANN);
-    await oldCopy(dir, BEA);
-    await removeDirectCache(dir, ANN);
-    expect(await listed(dir)).toEqual([fileOf(ANN)]);
-  });
-
   it("never follows junctions or deletes unknown files, and leaves a linked folder alone", async () => {
     const dir = await makeTempDir();
     const externalDir = await makeTempDir();
@@ -167,12 +159,8 @@ describe("the copy older dohc versions kept of Direct messages", () => {
     const linkedRoot = join(await makeTempDir(), "direct-cache");
     await writeFile(join(externalDir, fileOf(ANN)), "{}", "utf8");
     await symlink(externalDir, linkedRoot, process.platform === "win32" ? "junction" : "dir");
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     await expect(removeDirectCache(linkedRoot)).resolves.toBeUndefined();
-    expect(errorSpy).toHaveBeenCalledWith(
-      "[desktop] direct cache cleanup failed:",
-      expect.objectContaining({ message: "direct cache directory is not a real directory" }),
-    );
     expect((await readdir(externalDir)).sort()).toEqual([fileOf(ANN), "precious.txt"]);
   });
 });

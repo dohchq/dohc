@@ -1,5 +1,5 @@
 use super::*;
-use crate::StructuralHold::{ExistingParentKey, ExistingTextFormat, LiveDeletion};
+use crate::StructuralHold::{ExistingParentKey, LiveDeletion};
 use crate::UpdateInspection::{Admissible, Hold};
 use crate::{inspect_update, UpdateInspection};
 use yrs::{TextRef, TransactionMut, XmlElementRef};
@@ -248,43 +248,4 @@ fn a_released_format_two_note_holds_what_it_cannot_read_again() {
     };
     assert_eq!(edited(&pictured, image("src")), Hold(LiveDeletion));
     assert_eq!(edited(&pictured, image("title")), Hold(ExistingParentKey));
-}
-
-#[test]
-fn a_note_that_does_not_read_as_format_two_keeps_todays_rule() {
-    let record = |txn: &mut TransactionMut, _: &TextRef, containers: &MapRef| {
-        containers.insert(txn, "c", Any::from("callout"));
-    };
-    let one = Ydoc::with_client_id(SEED);
-    one.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, "ab\n")
-        .expect("format 1");
-    assert_eq!(one.note_schema_version(), 1);
-    assert_eq!(edited(&one, record), Hold(ExistingParentKey));
-    let peer = copy(&one, LATE);
-    let body = peer.doc.get_or_insert_xml_fragment(ROOT_BODY);
-    let before = peer.doc.transact().state_vector();
-    {
-        let mut txn = peer.doc.transact_mut();
-        let Some(XmlOut::Element(paragraph)) = body.get(&txn, 0) else {
-            panic!("a paragraph");
-        };
-        let Some(XmlOut::Text(text)) = paragraph.get(&txn, 0) else {
-            panic!("its text");
-        };
-        text.format(&mut txn, 0, 2, bold());
-    }
-    let bolded = peer.doc.transact().encode_state_as_update_v1(&before);
-    assert_eq!(
-        inspect_update(&head(&[&one]), &bolded),
-        Hold(ExistingTextFormat)
-    );
-
-    let meta = one.doc.get_or_insert_map(ROOT_META);
-    meta.insert(
-        &mut one.doc.transact_mut(),
-        "schemaVersion",
-        Any::Number(2.0),
-    );
-    assert_eq!(one.note_schema_version(), 2);
-    assert_eq!(edited(&one, record), Hold(ExistingParentKey));
 }

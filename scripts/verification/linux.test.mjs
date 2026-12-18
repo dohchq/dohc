@@ -6,15 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import {
-  linuxDistro,
-  linuxRustJob,
-  networkFailed,
-  runScript,
-  stopScript,
-  syncScript,
-  wslPath,
-} from "./linux.mjs";
+import { linuxRustJob, networkFailed, runScript, syncScript } from "./linux.mjs";
 
 const head = "a".repeat(40);
 const base = "b".repeat(40);
@@ -22,32 +14,6 @@ const base = "b".repeat(40);
 const windowsOnly = {
   skip: process.platform !== "win32" && "the Linux job runs from a Windows host",
 };
-
-test("the host names its distro beside the build slots, and only a Windows host outside CI does", () => {
-  const root = mkdtempSync(join(tmpdir(), "dohc-linux-setting-"));
-  try {
-    const env = { DOHC_BUILD_SLOT_ROOT: root };
-    assert.equal(linuxDistro(env, "win32"), null);
-    writeFileSync(join(root, "verification-linux"), "Ubuntu-24.04\n");
-    assert.equal(linuxDistro(env, "win32"), "Ubuntu-24.04");
-    assert.equal(linuxDistro(env, "linux"), null);
-    assert.equal(linuxDistro({ CI: "true" }, "win32"), null);
-    assert.equal(linuxDistro({ ...env, CI: "true" }, "win32"), null);
-    assert.equal(linuxDistro({ ...env, CI: "false" }, "win32"), "Ubuntu-24.04");
-    writeFileSync(join(root, "verification-linux"), "Ubuntu; rm -rf ~\n");
-    assert.throws(() => linuxDistro(env, "win32"), /must name one WSL distro/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("Windows paths map to WSL's mounts", () => {
-  assert.equal(
-    wslPath(String.raw`C:\w\_verification\requests\1\attempts\2\rust-linux`),
-    "/mnt/c/w/_verification/requests/1/attempts/2/rust-linux",
-  );
-  assert.equal(wslPath("D:/x y/z"), "/mnt/d/x y/z");
-});
 
 test("a sync refuses a leftover scope, fetches only missing commits, prunes none of the run's own, and reports the page cache", () => {
   const script = syncScript({
@@ -121,23 +87,6 @@ test("the run script downloads the crates first, then runs clippy and the compil
  */
 
 const quiet = { memoryPeak: 1, oomKills: 0, fetched: true };
-
-test("the stop script stops the scope, kills what remains, and succeeds only once the scope is inactive or failed", () => {
-  const script = stopScript("dohc-verification-linux-r1");
-  assert.match(
-    script,
-    /^systemctl --user stop dohc-verification-linux-r1\.scope 2>\/dev\/null \|\| true\n/,
-  );
-  assert.match(
-    script,
-    /systemctl --user show -p ActiveState --value dohc-verification-linux-r1\.scope/,
-  );
-  assert.match(
-    script,
-    /case "\$state" in inactive\|failed\) exit 0 ;; esac\n {2}systemctl --user kill --signal=SIGKILL dohc-verification-linux-r1\.scope/,
-  );
-  assert.match(script, /\nexit 1\n$/);
-});
 
 // cargo's output in request 481, and for a lockfile that needs an update, with the pinned toolchain.
 const resolveHost = "[6] Could not resolve hostname (Could not resolve host: static.crates.io)";

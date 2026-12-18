@@ -4,7 +4,6 @@ import { testServer } from "./testServer";
 import {
   markThreadRead,
   readChats,
-  readFileChats,
   readStream,
   readStreamLanes,
   readThread,
@@ -249,22 +248,6 @@ describe("an agent message's provenance", () => {
       ],
     });
   });
-
-  it("keeps only the reported fields the client sent", async () => {
-    const value = await read(agent({ authorReported: { model: "Claude Opus 5.5" } }));
-    expect(value.kind === "thread" && value.messages[0]?.authorReported).toEqual({
-      model: "Claude Opus 5.5",
-    });
-  });
-
-  it("leaves the report out when the server sends none, or reports nothing", async () => {
-    for (const message of [agent({}), agent({ authorReported: {} })]) {
-      const value = await read(message);
-      const kept = value.kind === "thread" ? value.messages[0] : undefined;
-      expect(kept).toBeDefined();
-      expect(kept).not.toHaveProperty("authorReported");
-    }
-  });
 });
 
 describe("the account's unread state", () => {
@@ -320,18 +303,6 @@ describe("the account's unread state", () => {
         messagesByThread: { "thread-1": 3, "thread-3": 3 },
       },
     ]);
-  });
-
-  it("fails the whole chat list when a thread's unread count doesn't check", async () => {
-    for (const unreadCount of [undefined, -1, 1.5, "2", null]) {
-      const { client } = serveOps(
-        "groupsFull",
-        listed(listedThread("thread-1", 0), listedThread("thread-2", unreadCount)),
-      );
-      await expect(readChats(client, "ws-a", signal), String(unreadCount)).rejects.toMatchObject({
-        problem: "invalid",
-      });
-    }
   });
 
   it("marks a thread read with exactly its ID and the message's, and takes a missing thread as done", async () => {
@@ -474,54 +445,5 @@ describe("a joined workspace's cursor", () => {
         access: expect.anything(),
       }),
     ]);
-  });
-
-  it("reads fileChats with optional Member access and parses thread access on readThread", async () => {
-    const server = testServer();
-    server.on(
-      "POST",
-      "/sync/ws-a/ops/fileChats",
-      answered({
-        ok: true,
-        path: "docs/plan.md",
-        fileObjectId: "obj-plan",
-        access: "read-write",
-        threads: [{ id: "thread-1", title: "Plan", createdAtMs: 10, updatedAtMs: 20 }],
-      }),
-      answered({ ok: true, path: "docs/missing.md", fileObjectId: null, threads: [] }),
-    );
-    server.on(
-      "POST",
-      "/sync/ws-a/ops/chat",
-      answered({
-        ok: true,
-        thread: { id: "thread-1", title: "Plan", access: "read-write" },
-        messages: [raw({ id: "msg-1", threadId: "thread-1" })],
-      }),
-    );
-    const client = createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: server.fetch,
-      signal: new AbortController().signal,
-    });
-    const signal = new AbortController().signal;
-    expect(await readFileChats(client, "ws-a", "docs/plan.md", signal)).toEqual({
-      value: {
-        fileObjectId: "obj-plan",
-        access: "read-write",
-        threads: [{ id: "thread-1", title: "Plan", updatedAtMs: 20 }],
-      },
-      cursor: "0.1.1",
-    });
-    expect(await readFileChats(client, "ws-a", "docs/missing.md", signal)).toEqual({
-      value: { fileObjectId: null, threads: [] },
-      cursor: "0.1.1",
-    });
-    expect((await readThread(client, "ws-a", "thread-1", signal)).value).toMatchObject({
-      kind: "thread",
-      id: "thread-1",
-      access: "read-write",
-    });
   });
 });

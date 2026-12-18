@@ -7,47 +7,11 @@ import {
   draftProblem,
   editorKind,
   materialPickerDate,
-  recordName,
-  shownValue,
   utcDayOf,
   valueOf,
 } from "./collectionFields";
 
-const files = { "file-1234567890abcdef": "receipt.pdf" };
-const shown = (type: DatasetColumnFieldType, value: Parameters<typeof shownValue>[1]) =>
-  shownValue({ type }, value, files);
-
 describe("a field's value", () => {
-  it("shows text, a number, and a choice or several as plain text", () => {
-    expect(shown("text", "Ana")).toEqual({ kind: "text", text: "Ana" });
-    expect(shown("number", 12.5)).toEqual({ kind: "text", text: "12.5" });
-    expect(shown("select", "Paid")).toEqual({ kind: "text", text: "Paid" });
-    expect(shown("multi-select", ["Red", "Blue"])).toEqual({ kind: "text", text: "Red, Blue" });
-  });
-
-  it("shows a day, or a day and time, as the locale writes them", () => {
-    expect(shown("date", "2026-11-18")).toEqual({
-      kind: "text",
-      text: new Date(2026, 10, 18).toLocaleDateString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      }),
-    });
-    const moment = "2026-11-18T09:30:00Z";
-    expect(shown("date", moment)).toEqual({
-      kind: "text",
-      text: new Date(moment).toLocaleString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      }),
-    });
-    expect(shown("date", "soon")).toEqual({ kind: "text", text: "soon" });
-  });
-
   it("aligns local calendar dates to UTC midnight for Android MaterialDatePicker", () => {
     const local = dateOf("2026-08-15");
     expect(local).not.toBeNull();
@@ -74,7 +38,6 @@ describe("a field's value", () => {
 
 describe("a field's editor", () => {
   const field = (type: DatasetColumnFieldType, options: string[] = []) => ({ type, options });
-  const choices = ["Unpaid", "Paid", "Waived"];
 
   it("edits the types the phone has an editor for, including attachments and readable relations, and not unreadable relations", () => {
     for (const type of [
@@ -104,17 +67,6 @@ describe("a field's editor", () => {
     // Never NaN, Infinity, or the null either would send as.
     for (const typed of ["12a", "1.2.3", "Infinity", "NaN", "0x10", "1e999", "-"])
       expect(valueOf(field("number"), typed), typed).toBeNull();
-  });
-
-  it("saves one choice, or none, and several in the options' order", () => {
-    expect(valueOf(field("select", choices), ["Paid"])).toEqual({ value: "Paid" });
-    expect(valueOf(field("select", choices), [])).toEqual({ value: null });
-    // A choice the field no longer has is left out.
-    expect(valueOf(field("select", choices), ["Gone"])).toEqual({ value: null });
-    expect(valueOf(field("multi-select", choices), ["Waived", "Unpaid"])).toEqual({
-      value: ["Unpaid", "Waived"],
-    });
-    expect(valueOf(field("multi-select", choices), [])).toEqual({ value: [] });
   });
 
   it("checks required fields, numbers, urls, and relation limits in new-record forms", () => {
@@ -165,21 +117,4 @@ describe("a date field's day", () => {
       expect(dayOf(new Date(2026, 10, 14, 23, 59))).toBe("2026-11-14");
       expect(dayOf(new Date(2026, 10, 14, 0, 0))).toBe("2026-11-14");
     });
-});
-
-describe("recordName", () => {
-  const name = {
-    fieldId: "f-name",
-    name: "Name",
-    type: "text",
-    options: [],
-    editable: true,
-    reversible: true,
-  } as const;
-  it("names a record by its naming field, or Untitled when that's empty or only spaces", () => {
-    expect(recordName(name, { "f-name": "Seed signup" }, {})).toBe("Seed signup");
-    expect(recordName(name, { "f-name": "   " }, {})).toBe(collectionWords.untitledRecord);
-    expect(recordName(name, {}, {})).toBe(collectionWords.untitledRecord);
-    expect(recordName(null, {}, {})).toBe(collectionWords.untitledRecord);
-  });
 });

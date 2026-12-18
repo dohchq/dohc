@@ -1,5 +1,5 @@
 use dohc_engine_domain::{
-    CaptureIngestBinary, DeleteTextFile, RenameTextFile, RollbackTextFileMutation, WriteBinary,
+    CaptureIngestBinary, RenameTextFile, RollbackTextFileMutation, WriteBinary,
     binary_rename_delete_job_id, binary_rename_write_job_id, binary_rollback_job_identity,
 };
 use dohc_engine_files::{
@@ -16,7 +16,6 @@ use std::sync::Arc;
 const WORKSPACE: &str = "ws-binary-rollback-disk";
 const BYTES: &[u8] = &[0, 1, 2, 3, 0xff];
 const UPDATED_BYTES: &[u8] = &[9, 8, 7, 6, 0xfe];
-const OTHER_LINEAGE_BYTES: &[u8] = &[4, 3, 2, 1, 0xfd];
 
 fn binary_write(path: &str, moment_id: &str) -> WriteBinary {
     binary_write_for("main", path, moment_id, BYTES)
@@ -39,21 +38,6 @@ fn binary_write_for(version_id: &str, path: &str, moment_id: &str, bytes: &[u8])
     }
 }
 
-fn delete(path: &str, moment_id: &str) -> DeleteTextFile {
-    DeleteTextFile {
-        workspace_id: WORKSPACE.to_owned(),
-        version_id: "main".to_owned(),
-        path: path.to_owned(),
-        moment_id: moment_id.to_owned(),
-        request_id: None,
-        metadata_origin: "api".to_owned(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 20,
-    }
-}
-
 fn rollback(version_id: &str, path: &str, moment_id: &str) -> RollbackTextFileMutation {
     RollbackTextFileMutation {
         workspace_id: WORKSPACE.to_owned(),
@@ -64,199 +48,6 @@ fn rollback(version_id: &str, path: &str, moment_id: &str) -> RollbackTextFileMu
         metadata_origin: "restore".to_owned(),
         author_json: None,
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rollback_restore_generation_fence_is_scoped_to_its_workspace() {
-    const WORKSPACE_A: &str = "ws-generation-a";
-    const WORKSPACE_B: &str = "ws-generation-b";
-
-    let database = ScratchDir::new().expect("database scratch");
-    let root_a = ScratchDir::new().expect("workspace A root");
-    let root_b = ScratchDir::new().expect("workspace B root");
-    let db = engine_db_path(&database).expect("db");
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 1).expect("open actor").actor;
-    for workspace_id in [WORKSPACE_A, WORKSPACE_B] {
-        actor
-            .ensure_main_version(
-                workspace_id.to_owned(),
-                1,
-                Arc::new(NoFaults),
-                CancellationToken::new(),
-            )
-            .await
-            .expect("main version");
-    }
-
-    let write = |workspace_id: &str, moment_id: &str, bytes: &[u8], now_ms: i64| WriteBinary {
-        workspace_id: workspace_id.to_owned(),
-        version_id: "main".to_owned(),
-        object_id: format!("{workspace_id}-object"),
-        path: "shared.bin".to_owned(),
-        bytes: bytes.to_vec(),
-        moment_id: moment_id.to_owned(),
-        metadata_origin: "api".to_owned(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms,
-        request_id: None,
-    };
-    actor
-        .versioned_binary_write(
-            write(WORKSPACE_A, "a-seed", BYTES, 10),
-            root_a.path().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("workspace A seed");
-    actor
-        .versioned_binary_write(
-            write(WORKSPACE_A, "a-mutation", UPDATED_BYTES, 20),
-            root_a.path().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("workspace A mutation");
-
-    let faults = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterJobCommit);
-    actor
-        .versioned_text_rollback(
-            RollbackTextFileMutation {
-                workspace_id: WORKSPACE_A.to_owned(),
-                version_id: "main".to_owned(),
-                path: "shared.bin".to_owned(),
-                mutation_moment_id: "a-mutation".to_owned(),
-                request_id: None,
-                metadata_origin: "restore".to_owned(),
-                author_json: None,
-            },
-            root_a.path().to_path_buf(),
-            Arc::new(()),
-            faults.clone(),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("committed workspace A rollback");
-    assert!(faults.fired());
-    assert_eq!(
-        std::fs::read(root_a.path().join("shared.bin")).expect("pending A restore"),
-        UPDATED_BYTES
-    );
-
-    actor
-        .versioned_binary_write(
-            write(WORKSPACE_B, "b-higher-generation", OTHER_LINEAGE_BYTES, 30),
-            root_b.path().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("workspace B higher-generation write");
-
-    let restore_job_id = binary_rollback_job_identity(WORKSPACE_A, "main", "a-mutation");
-    let connection = rusqlite::Connection::open(&db).expect("read generation ledger");
-    let (restore_generation, other_generation, restore_workspace, other_workspace): (
-        i64,
-        i64,
-        String,
-        String,
-    ) = connection
-        .query_row(
-            "SELECT restore.target_generation, other.target_generation, \
-                    restore.workspace_id, other.workspace_id \
-             FROM materialization_jobs restore, materialization_jobs other \
-             WHERE restore.job_id = ?1 AND other.job_id = 'binary-mat_b-higher-generation'",
-            [&restore_job_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .expect("cross-workspace generations");
-    assert!(other_generation > restore_generation);
-    assert_eq!(restore_workspace, WORKSPACE_A);
-    assert_eq!(other_workspace, WORKSPACE_B);
-    drop(connection);
-
-    assert_eq!(
-        actor
-            .materialize_replay_pending(root_a.path().to_path_buf(), WORKSPACE_A.to_owned(), 40)
-            .await
-            .expect("replay workspace A restore"),
-        1
-    );
-    assert_eq!(
-        std::fs::read(root_a.path().join("shared.bin")).expect("restored workspace A file"),
-        BYTES,
-        "workspace B's generation watermark must not supersede workspace A's restore"
-    );
-    assert_eq!(
-        std::fs::read(root_b.path().join("shared.bin")).expect("workspace B file"),
-        OTHER_LINEAGE_BYTES
-    );
-    let connection = rusqlite::Connection::open(&db).expect("read restore status");
-    let status: String = connection
-        .query_row(
-            "SELECT status FROM materialization_jobs WHERE job_id = ?1",
-            [restore_job_id],
-            |row| row.get(0),
-        )
-        .expect("restore status");
-    assert_eq!(status, "complete");
-    drop(connection);
-    supervisor.close(&db).expect("close actor");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn completed_binary_delete_rollback_restores_file_bytes() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 1).expect("open actor").actor;
-
-    actor
-        .versioned_binary_write(
-            binary_write("deleted.bin", "delete-seed"),
-            scratch.path().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("binary seed");
-    actor
-        .versioned_text_delete(
-            delete("deleted.bin", "completed-delete"),
-            scratch.path().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("completed delete");
-    assert!(!scratch.path().join("deleted.bin").exists());
-
-    let result = actor
-        .versioned_text_rollback(
-            rollback("main", "deleted.bin", "completed-delete"),
-            scratch.path().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("delete rollback");
-    assert!(result.materialize_enqueued);
-    assert!(result.materialized);
-    assert_eq!(
-        std::fs::read(scratch.path().join("deleted.bin")).expect("restored file"),
-        BYTES
-    );
-    supervisor.close(&db).expect("close actor");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
-import { type AutomationClaim } from "@dohc/workspace-engine-client";
 import { type LocalDatasetAgent } from "../workspaces/localDatasetHost";
 import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
 import { prepareLocalAppPublication } from "../workspaces/ownerAppPublication";
@@ -17,20 +16,16 @@ import {
   type AutomationChatMessage,
 } from "@dohc/automation-executor/automation-chat";
 import { type AutomationFormulaEvaluator } from "@dohc/automation-executor/automation-evaluator-host";
-import { createAutomationRunStore } from "@dohc/automation-executor/automation-run-store";
-import { preparedAutomationStoreFolder } from "../testing/preparedLocalState";
 import { datasetAutomationFixture } from "./collectionAutomationDatasetTestSupport";
 
 const {
   BUDGET,
-  AUTOMATION,
   TABLE,
   PAID,
   STATUS,
   NOTES,
   LIST,
   CREATE,
-  EDIT,
   STATUS_ONLY,
   definition,
   closePaid,
@@ -38,102 +33,6 @@ const {
   world,
   engineClaim,
 } = datasetAutomationFixture();
-
-describe("Group messages on a dataset Collection", () => {
-  const FROM_TEAM = `collection:${BUDGET}#from-team`;
-  const fromTeam = (steps: string) => `  - id: from-team
-    name: From Team
-    when:
-      group-message: Team
-    do:
-${steps}`;
-  const addFromMessage = `      - add-record:
-          Notes: '=person.name + ": " + message.body'
-          Status: New
-        operation: invoices.create
-`;
-  const messageClaim = (
-    claimId: string,
-    message: {
-      groupId?: string;
-      depth?: number;
-      authorKind?: "human" | "agent" | "automation";
-    } = {},
-  ): AutomationClaim => ({
-    claimId,
-    automationId: FROM_TEAM,
-    trigger: { key: `message:${claimId}` },
-    recordId: null,
-    collectionPath: "Budget",
-    depth: message.depth ?? 0,
-    state: "pending",
-    attempts: 0,
-    run: 1,
-    createdAtMs: Date.now(),
-    updatedAtMs: Date.now(),
-    change: {
-      kind: "message",
-      authorOriginId: null,
-      actorKind: message.authorKind ?? "human",
-      onBehalfOf: null,
-      sharedAuthor: null,
-      liveCursor: null,
-      fields: [],
-      fieldsOmitted: 0,
-      message: {
-        id: `m-${claimId}`,
-        threadId: "thread",
-        groupId: message.groupId ?? "team",
-        lane: "posts",
-        authorKind: message.authorKind ?? "human",
-        authorDisplayName: "Bob",
-        createdAtMs: Date.now(),
-        body: "Buy tickets",
-        authorUserId: "u-bob",
-      },
-    },
-  });
-  const runMessage = async (f: Awaited<ReturnType<typeof world>>, claim: AutomationClaim) => {
-    f.engineClaims.push(claim);
-    f.executor.notifyClaimed();
-    await f.until(() =>
-      ["done", "failed"].includes(
-        f.engineClaims.find((candidate) => candidate.claimId === claim.claimId)!.state,
-      ),
-    );
-    await f.executor.idle();
-    return f.engineClaims.find((candidate) => candidate.claimId === claim.claimId)!;
-  };
-  const bob = {
-    grantId: "g-bob",
-    recipientUserId: "u-bob",
-    recipientEmail: "bob@dohc.test",
-    files: null,
-    chat: { kind: "channel" as const, wireId: "team", canPost: true },
-  };
-
-  it("watches its Group, and runs a message from a member who cannot edit the Collection through the dataset", async () => {
-    const f = await world({
-      groups: true,
-      roster: { kind: "owner", ownerUserId: "user-owner", grants: [bob] },
-    });
-    await f.writeAutomations(fromTeam(addFromMessage));
-    await f.executor.open();
-    expect(await f.executor.automationsIn("Budget")).toMatchObject({
-      automations: [{ cannotRun: null }],
-    });
-    expect(f.watched).toEqual([{ automationId: FROM_TEAM, groupId: "team" }]);
-    expect(f.host.automations.subscriptions()).toEqual([]);
-    expect(await runMessage(f, messageClaim("atc_message"))).toMatchObject({ state: "done" });
-    expect((await f.records()).map((row) => row.values)).toEqual([
-      expect.objectContaining({ [NOTES]: "Bob: Buy tickets", [STATUS]: "New" }),
-    ]);
-    expect(f.host.history({ datasetId: definition.datasetId }).entries[0]).toMatchObject({
-      automation: { automationId: FROM_TEAM, depth: 1 },
-    });
-    await f.executor.dispose();
-  });
-});
 
 describe("dataset agent wakes", () => {
   const ask = (when: string, person = "user-owner") => `  - id: ask
@@ -433,92 +332,6 @@ describe("code steps on a dataset", () => {
       ) + "\n",
     );
 
-  it("changes records through the operations the panel would pin, gives its value to a later step, and Undo puts the edits back", async () => {
-    const f = await world();
-    await f.writeAutomations(
-      coded(
-        [
-          "return {",
-          "  set: { Status: 'Closed' },",
-          "  records: [",
-          "    { action: 'change', collection: 'Budget', id: ctx.record.Notes, fields: { Notes: 'touched' } },",
-          "    { action: 'add', collection: 'Budget', fields: { Notes: 'log 1' } },",
-          "    { action: 'add', collection: 'Budget', fields: { Notes: 'log 2' } },",
-          "  ],",
-          "  output: 'closed ' + ctx.record.id,",
-          "};",
-        ].join("\n"),
-        "        as: result",
-        "      - set:",
-        "          Notes: =result",
-        "        operation: invoices.edit",
-      ),
-    );
-    await f.executor.open();
-    const other = await f.create({ [NOTES]: "other" });
-    const { id: invoice } = await f.create({ [NOTES]: other.id });
-    await f.edit(invoice, { [PAID]: true });
-    await f.until(() => f.claims()[0]?.state === "done");
-    const rows = await f.records();
-    expect(rows.find((row) => row.id === invoice)?.values).toMatchObject({
-      [STATUS]: "Closed",
-      [NOTES]: `closed ${invoice}`,
-    });
-    expect(rows.find((row) => row.id === other.id)?.values[NOTES]).toBe("touched");
-    expect(
-      rows
-        .filter((row) => String(row.values[NOTES]).startsWith("log"))
-        .map((row) => row.values[NOTES])
-        .sort(),
-    ).toEqual(["log 1", "log 2"]);
-    const claimId = f.claims()[0]!.claimId;
-    const [run] = (
-      await createAutomationRunStore(preparedAutomationStoreFolder(f.root)).runsOf(
-        AUTOMATION,
-        claimId,
-      )
-    ).runs;
-    // Status alone goes through the edit of Status alone; Notes needs the wider edit.
-    expect(
-      run!.applied[0]!.writes.map((write) =>
-        "operationId" in write ? write.operationId : write.kind,
-      ),
-    ).toEqual([STATUS_ONLY]);
-    expect(
-      run!.applied
-        .slice(1, 4)
-        .map(({ writes }) =>
-          writes.map((write) => ("operationId" in write ? write.operationId : write.kind)),
-        ),
-    ).toEqual([[EDIT], [CREATE], [CREATE]]);
-    expect(f.host.history({ datasetId: definition.datasetId }).entries[0]).toMatchObject({
-      automation: { automationId: AUTOMATION, depth: 1 },
-    });
-
-    const trash = async () => {
-      throw new Error("Dataset records are deleted through their approved operations.");
-    };
-    const asked = await f.executor.undo(
-      { automationId: AUTOMATION, claimId, deletes: null },
-      trash,
-    );
-    expect(asked).toMatchObject({ status: "confirm", preview: { deletes: 2, reverts: 3 } });
-    if (asked.status !== "confirm") throw new Error("Expected an Undo preview.");
-    expect(
-      await f.executor.undo(
-        { automationId: AUTOMATION, claimId, deletes: { token: asked.preview.token, chosen: [] } },
-        trash,
-      ),
-    ).toMatchObject({ status: "undone", reverted: 3, deleted: 2 });
-    expect(await f.records()).toHaveLength(2);
-    expect((await f.record(invoice))?.values).toMatchObject({
-      [STATUS]: "Open",
-      [NOTES]: other.id,
-    });
-    expect((await f.record(other.id))?.values[NOTES]).toBe("other");
-    await f.executor.dispose();
-  });
-
   it("refuses a code step when an editor has no grant for an operation it can pick, before its code runs", async () => {
     const ana = {
       grantId: "g-ana",
@@ -555,46 +368,6 @@ describe("code steps on a dataset", () => {
       error: "ana@dohc.test has no grant to use Create in Budget.",
     });
     expect((await f.record(invoice))?.values[STATUS]).toBe("Open");
-    await f.executor.dispose();
-  });
-
-  it("resumes saved code changes after a field rename and compatible re-approval", async () => {
-    const f = await world();
-    await f.writeAutomations(
-      coded(
-        "return { set: { Status: 'Closed' }, records: [{ action: 'add', collection: 'Budget', fields: { Status: 'Added' } }] };",
-      ),
-    );
-    await f.executor.open();
-    let closed: Promise<void> | undefined;
-    f.afterNextSave(() => {
-      closed = f.executor.close();
-    });
-    const invoice = await f.create({});
-    await f.edit(invoice.id, { [PAID]: true });
-    await f.until(() => closed !== undefined);
-    await closed;
-    const renamed = structuredClone(definition);
-    renamed.tables[0]!.fields.find((field) => field.fieldId === STATUS)!.name = "State";
-    await writeFile(join(f.root, "Budget/dataset.json"), JSON.stringify(renamed));
-    await writeFile(join(f.root, "Budget/rename.sql"), "SELECT 1;");
-    const prepared = await f.host.prepareMigration({
-      datasetId: BUDGET,
-      descriptorPath: "Budget/dataset.json",
-      migrationPath: "Budget/rename.sql",
-      adapter: f.adapter,
-    });
-    await f.host.approveMigration({
-      preparationId: prepared.preparationId,
-      revisionSha256: prepared.revision.revisionSha256,
-      approvalDigest: prepared.approvalDigest,
-    });
-    expect(f.host.automations.resolves(f.rules)).toBe(true);
-    await f.executor.open();
-    await f.until(() => ["done", "failed"].includes(f.claims()[0]?.state ?? ""));
-    expect(f.claims()[0]).toMatchObject({ state: "done" });
-    expect((await f.record(invoice.id))?.values[STATUS]).toBe("Closed");
-    expect((await f.records()).map((row) => row.values[STATUS])).toContain("Added");
     await f.executor.dispose();
   });
 

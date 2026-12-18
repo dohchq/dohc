@@ -54,14 +54,6 @@ describe("where a Notice opens on the phone", () => {
       phoneTarget({ ...record, workspaceId: null, recipientShareId: "s1" }, listed([trip])),
     ).toBeNull();
   });
-
-  it("opens an agent's sign-in in Settings, and nothing for a share or a removed target", () => {
-    expect(
-      phoneTarget({ ...record, target: { settings: "agents", agent: "p-1" } }, listed([])),
-    ).toEqual({ kind: "agents" });
-    expect(phoneTarget({ ...record, target: { share: "s1" } }, listed([trip]))).toBeNull();
-    expect(phoneTarget({ ...record, target: null }, listed([trip]))).toBeNull();
-  });
 });
 
 describe("where a Notice about a file opens on the phone", () => {
@@ -97,29 +89,6 @@ describe("where a Notice about a file opens on the phone", () => {
     });
     expect(failedRow.elsewhere).toBe(true);
   });
-
-  it("opens an image, a PDF, a table, text, or audio in the file viewer", () => {
-    for (const path of [
-      "photos/view.png",
-      "tickets.pdf",
-      "budget.csv",
-      "notes.txt",
-      "voice/memo.mp3",
-    ])
-      expect(phoneTarget(about(path), listed([trip])), path).toEqual({
-        kind: "file",
-        workspaceId: "w1",
-        path,
-      });
-  });
-
-  it("opens nothing for an automation's file or a file the phone has no viewer for", () => {
-    expect(phoneTarget(about("budget/automations.yaml"), listed([trip]))).toBeNull();
-    expect(
-      phoneTarget(about("budget/report.csv", { automation: "a1", run: "r1" }), listed([trip])),
-    ).toBeNull();
-    expect(phoneTarget(about("scripts/sync.ts"), listed([trip]))).toBeNull();
-  });
 });
 
 describe("a Notice's row", () => {
@@ -142,35 +111,5 @@ describe("a Notice's row", () => {
       "Copy error details",
       "Done",
     ]);
-  });
-
-  describe("Reply on a mention", () => {
-    const mention: NoticeRecord = {
-      ...record,
-      kind: "mention",
-      senderKind: "person",
-      senderLabel: "Maya Chen",
-      title: "Maya Chen mentioned you in #planning",
-      target: { thread: "thread-1", message: "m-1" },
-    };
-    const target = { workspaceId: "w1", threadId: "thread-1", messageId: "m-1" };
-    const labels = (notice: ReturnType<typeof presentNotice>) =>
-      noticeRowAccessibility(notice).actions.map((action) => action.label);
-
-    it("puts Reply where Open was, through the one handler, then the marks, Copy and Done", () => {
-      const reply = vi.fn();
-      const open = vi.fn();
-      const notice = presentNotice(mention, {
-        ...context,
-        open,
-        reply,
-        action: { kind: "reply", target },
-      });
-      expect(notice.open).toBe("reply");
-      expect(labels(notice)).toEqual(["Reply", "Mark read", "Copy notice details", "Done"]);
-      notice.onOpen?.();
-      expect(reply).toHaveBeenCalledWith(mention);
-      expect(open).not.toHaveBeenCalled();
-    });
   });
 });

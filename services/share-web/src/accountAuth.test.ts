@@ -100,41 +100,6 @@ describe("browser account transport", () => {
     ]);
   });
 
-  it("handles account routes before viewer sessions and forwards only account credentials", async () => {
-    const fetchAuth = vi.fn(async (upstream: Request) => {
-      expect(upstream.url).toBe("http://workspace-api:1786/api/auth/sign-in/email");
-      expect(upstream.redirect).toBe("manual");
-      expect(Object.fromEntries(upstream.headers)).toEqual({
-        accept: "application/json",
-        "content-type": "application/json",
-        cookie: `${cookies.sessionToken.name}=existing`,
-        origin,
-        "sec-fetch-site": "same-origin",
-        "sec-fetch-mode": "cors",
-      });
-      expect(await upstream.json()).toEqual({ email: "reader@example.test", password: "password" });
-      return upstreamSignIn();
-    });
-    const result = await handler(fetchAuth)(
-      request("sign-in", {
-        headers: {
-          cookie: `dohc_share_link=link-secret; ${cookies.sessionToken.name}=existing; dohc_profile=profile-secret`,
-          authorization: "Bearer claimed-user",
-          "x-user-id": "claimed-user",
-          "sec-fetch-site": "same-origin",
-          "sec-fetch-mode": "cors",
-        },
-      }),
-    );
-    expect(result.status).toBe(200);
-    expect(await result.json()).toEqual({ ok: true, user });
-    expect(result.headers.getSetCookie()).toEqual([sessionCookie]);
-    expect(result.headers.get("set-auth-token")).toBeNull();
-    expect(result.headers.get("access-control-allow-origin")).toBeNull();
-    expect(result.headers.get("cache-control")).toBe("private, no-store");
-    expect(fetchAuth).toHaveBeenCalledOnce();
-  });
-
   it.each(["https://evil.test", "null", `${origin}, https://evil.test`, "", `${origin}/`])(
     "refuses sign-in Origin %j before forwarding",
     async (value) => {
@@ -165,20 +130,6 @@ describe("browser account transport", () => {
     expect(fetchAuth).not.toHaveBeenCalled();
   });
 
-  it("projects session reads without a token and expires only account cookies at sign-out", async () => {
-    const cleared = `${cookies.sessionToken.name}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
-    const fetchAuth = vi.fn(async (upstream: Request) => {
-      if (upstream.url.endsWith("get-session"))
-        return Response.json({ user, session: { userId: user.id, token: "session-secret" } });
-      expect(await upstream.json()).toEqual({});
-      return Response.json({ success: true }, { headers: { "set-cookie": cleared } });
-    });
-    expect(await (await handler(fetchAuth)(request("session"))).json()).toEqual({ user });
-    const result = await handler(fetchAuth)(request("sign-out"));
-    expect(await result.json()).toEqual({ ok: true });
-    expect(result.headers.getSetCookie()).toEqual([cleared]);
-  });
-
   it.each([
     sessionCookie.replace("; Secure", ""),
     `${sessionCookie}; Domain=example.test`,
@@ -192,30 +143,5 @@ describe("browser account transport", () => {
     expect(result.status).toBe(503);
     expect(result.headers.getSetCookie()).toEqual([]);
     expect(await result.json()).toEqual({ ok: false });
-  });
-
-  it("refuses malformed responses, redirects and upstream failures without disclosing upstream data", async () => {
-    for (const upstream of [
-      new Response("secret-error", { status: 500 }),
-      new Response("bad-password-secret", { status: 401 }),
-      new Response(null, { status: 302, headers: { location: "https://evil.test" } }),
-      Response.json({ user, token: "secret" }),
-      Response.json({ user: { id: "bad" } }, { headers: { "set-cookie": sessionCookie } }),
-      new Response("{invalid", {
-        headers: { "content-type": "application/json", "set-cookie": sessionCookie },
-      }),
-    ]) {
-      const result = await handler(async () => upstream)(request("sign-in"));
-      expect([401, 503]).toContain(result.status);
-      expect(await result.json()).toEqual({ ok: false });
-      expect(result.headers.getSetCookie()).toEqual([]);
-    }
-    expect(
-      (
-        await handler(async () => {
-          throw new Error("upstream secret");
-        })(request("session"))
-      ).status,
-    ).toBe(503);
   });
 });

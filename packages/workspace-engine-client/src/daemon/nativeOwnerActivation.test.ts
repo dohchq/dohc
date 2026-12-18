@@ -59,15 +59,14 @@ describe("native imported owner activation", () => {
     );
   });
 
-  it.each([false, 0, 1, "true", null])(
-    "rejects a noncanonical reader requirement: %s",
-    (readerSource) => {
+  it("rejects a noncanonical reader requirement", () => {
+    for (const readerSource of [false, 0, 1, "true", null]) {
       const { row } = fixture();
       expect(() =>
         parseNativeOwnerActivationSource({ ...row.source, readerSource }, "notes.md", 1000),
       ).toThrow();
-    },
-  );
+    }
+  });
 
   it("keeps original lineage separate from full current state and uses the real session", () => {
     const { row, bytes } = fixture();
@@ -80,35 +79,37 @@ describe("native imported owner activation", () => {
     expect(captured.source.committedCursor).toBe(10);
   });
 
-  it.each([
-    (row: ReturnType<typeof fixture>["row"]) => {
-      row.source.baseRelaySeq = 11;
-    },
-    (row: ReturnType<typeof fixture>["row"]) => {
-      row.source.fullStateByteLength = 2;
-    },
-    (row: ReturnType<typeof fixture>["row"]) => {
-      row.source.lineageClaimId = "b".repeat(64);
-    },
-    (row: ReturnType<typeof fixture>["row"]) => {
-      row.source.currentPath = "other.md";
-    },
-    (row: ReturnType<typeof fixture>["row"]) => {
-      row.source.sourceByteLength = 2_097_153;
-    },
-    (row: ReturnType<typeof fixture>["row"]) => {
-      row.source.nativeHeadSequence = -1;
-    },
-    (row: ReturnType<typeof fixture>["row"]) => {
-      row.baselineByteLength = 4;
-    },
-    (row: ReturnType<typeof fixture>["row"]) => {
-      row.sessionId = "";
-    },
-  ])("rejects contradictory capture evidence", (change) => {
-    const { row, bytes } = fixture();
-    change(row);
-    expect(() => parseNativeOwnerActivation(row, bytes, "notes.md", 1000)).toThrow();
+  it("rejects contradictory capture evidence", () => {
+    for (const change of [
+      (row: ReturnType<typeof fixture>["row"]) => {
+        row.source.baseRelaySeq = 11;
+      },
+      (row: ReturnType<typeof fixture>["row"]) => {
+        row.source.fullStateByteLength = 2;
+      },
+      (row: ReturnType<typeof fixture>["row"]) => {
+        row.source.lineageClaimId = "b".repeat(64);
+      },
+      (row: ReturnType<typeof fixture>["row"]) => {
+        row.source.currentPath = "other.md";
+      },
+      (row: ReturnType<typeof fixture>["row"]) => {
+        row.source.sourceByteLength = 2_097_153;
+      },
+      (row: ReturnType<typeof fixture>["row"]) => {
+        row.source.nativeHeadSequence = -1;
+      },
+      (row: ReturnType<typeof fixture>["row"]) => {
+        row.baselineByteLength = 4;
+      },
+      (row: ReturnType<typeof fixture>["row"]) => {
+        row.sessionId = "";
+      },
+    ]) {
+      const { row, bytes } = fixture();
+      change(row);
+      expect(() => parseNativeOwnerActivation(row, bytes, "notes.md", 1000)).toThrow();
+    }
   });
 
   it("keeps a null base position, which native writes for a lineage a resolve began", () => {

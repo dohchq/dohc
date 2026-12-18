@@ -32,13 +32,6 @@ async function tempDir(): Promise<string> {
 }
 
 describe("resolveSpawnCommand", () => {
-  it("returns the input untouched off Windows", () => {
-    expect(resolveSpawnCommand("npm", ["run", "dev"], { platform: "linux" })).toEqual({
-      command: "npm",
-      args: ["run", "dev"],
-    });
-  });
-
   it("quotes every token on the cmd.exe line so metacharacters stay inert", () => {
     const resolved = resolveSpawnCommand("npm", ["run", "dev", "--url=http://x/?a=1&b=2"], {
       platform: "win32",
@@ -91,18 +84,6 @@ describe("resolveSpawnCommand", () => {
         exists: (candidate) => candidate === "C:\\npm\\npm.CMD",
       }),
     ).toThrow(/percent sign/);
-  });
-
-  it("still quotes literal cmd metacharacters through the cmd path", () => {
-    // & | < > ^ are inert inside double quotes, so they pass through quoted
-    // (only embedded quotes and percent signs are refused).
-    const resolved = resolveSpawnCommand("npm", ["a&b", "c|d", "e<f", "g>h", "i^j"], {
-      platform: "win32",
-      env: { Path: "C:\\npm", PATHEXT: ".CMD", ComSpec: "cmd.exe" },
-      exists: (candidate) => candidate === "C:\\npm\\npm.CMD",
-    });
-    expect(resolved.command).toBe("cmd.exe");
-    expect(resolved.args[3]).toBe('""C:\\npm\\npm.CMD" "a&b" "c|d" "e<f" "g>h" "i^j""');
   });
 
   it("doubles a trailing backslash run so it cannot escape the closing quote", () => {

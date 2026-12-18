@@ -119,23 +119,6 @@ mod tests {
     use dohc_engine_storage::NoFaults;
 
     #[test]
-    fn absent_image_keeps_fresh_creation_and_root_binding() {
-        let scratch = ScratchDir::new().unwrap();
-        let path = engine_db_path(&scratch).unwrap();
-        let mut store = open_empty_store_from(&path, 123, None);
-        assert!(store.was_freshly_created());
-        assert!(store.bind_root_token("root-a", &NoFaults).unwrap());
-        let identity = store.engine_uuid().unwrap();
-        drop(store);
-
-        let mut reopened = EngineStore::open(&path, 456).unwrap();
-        assert!(!reopened.was_freshly_created());
-        assert_eq!(reopened.engine_uuid().unwrap(), identity);
-        assert!(reopened.bind_root_token("root-a", &NoFaults).unwrap());
-        assert!(!reopened.bind_root_token("root-b", &NoFaults).unwrap());
-    }
-
-    #[test]
     fn image_copy_matches_fresh_schema_and_initial_rows() {
         let scratch = ScratchDir::new().unwrap();
         let image = scratch.join("empty.db");

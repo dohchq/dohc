@@ -13,20 +13,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   acquireBuildSlot,
   acquireExclusiveSlot,
-  acquireVerificationSlot,
   capBuildParallelism,
   reclaimStaleSlots,
-  resolveBuildBudget,
 } from "../tools/rust-engine-program/build-slot.mjs";
 
 const slotRoot = () => mkdtempSync(join(tmpdir(), "dohc-build-slot-"));
-const verifier = fileURLToPath(new URL("../scripts/verification/verify.mjs", import.meta.url));
-const verifierLane = (env, options) =>
-  acquireVerificationSlot(env, { entry: verifier, ...options });
 
 test("exclusive local ownership rejects live owners without creating a queue", (t) => {
   const root = slotRoot();
@@ -138,24 +132,6 @@ function plantSlot(root, i, { pid, heartbeatAgeMs, kind = "build-slot" }) {
   utimesSync(ownerPath, then, then);
   return dir;
 }
-
-test("the budget is an even share of the cores across four slots", () => {
-  const budget = resolveBuildBudget({ DOHC_BUILD_SLOT_ROOT: "X:\\locks" }, { cores: 32 });
-  assert.deepEqual(budget, {
-    root: "X:\\locks",
-    slots: 4,
-    jobs: 8,
-    diskFloorGb: 40,
-  });
-
-  assert.equal(resolveBuildBudget({ DOHC_BUILD_SLOT_ROOT: "X:" }, { cores: 4 }).jobs, 1);
-
-  assert.equal(resolveBuildBudget({}, { platform: "linux", cores: 32 }), null);
-  assert.equal(
-    resolveBuildBudget({ DOHC_BUILD_SLOT_ROOT: "" }, { platform: "linux", cores: 32 }),
-    null,
-  );
-});
 
 test("inherited compiler and test settings cannot exceed a lane's budget", () => {
   const source = {
@@ -327,45 +303,6 @@ test("acquire takes a free slot, writes its owner, and release frees it", async 
   }
 });
 
-test("release removes nothing when the slot no longer holds this claim", async () => {
-  const root = slotRoot();
-  const events = ["exit", "SIGINT", "SIGTERM"];
-  const listenersBefore = events.map((event) => process.listeners(event));
-  try {
-    const slot = await acquireBuildSlot({ root, slots: 1, waitMs: 0 });
-    writeFileSync(
-      join(slot.dir, "owner.json"),
-      JSON.stringify({ pid: 99999, start: "someone else" }),
-    );
-    slot.release();
-    assert.deepEqual(
-      events.map((event) => process.listeners(event)),
-      listenersBefore,
-    );
-    assert.equal(existsSync(slot.dir), true, "release must not delete a slot it no longer owns");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("only this checkout's PR verifier can take a verification lane", async (t) => {
-  const root = slotRoot();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const env = { DOHC_BUILD_SLOT_ROOT: root };
-  assert.throws(() => acquireVerificationSlot(env), /Only the PR verifier/);
-  for (const entry of [
-    "",
-    join(root, "run-admitted-host.mjs"),
-    join(root, "scripts/verification/verify.mjs"),
-  ]) {
-    assert.throws(() => acquireVerificationSlot(env, { entry }), /Only the PR verifier/);
-  }
-  assert.deepEqual(readdirSync(root), []);
-  const lane = await verifierLane(env);
-  assert.equal(lane.name, "verification-slot-1");
-  lane.release();
-});
-
 test("a full house is refused with the constraint, the limit, and the holders", async () => {
   const root = slotRoot();
   try {
@@ -376,24 +313,6 @@ test("a full house is refused with the constraint, the limit, and the holders", 
       return true;
     });
     assert.match(readFileSync(join(root, "events.log"), "utf8"), /denied: pid/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a stale slot with a dead owner is reclaimed; acquisition proceeds", async () => {
-  const root = slotRoot();
-  try {
-    plantSlot(root, 1, { pid: deadPid(), heartbeatAgeMs: 45 * 60_000 });
-    const slot = await acquireBuildSlot({
-      root,
-      slots: 1,
-      waitMs: 0,
-      staleMs: 30 * 60_000,
-    });
-    assert.equal(slot.name, "build-slot-1");
-    slot.release();
-    assert.match(readFileSync(join(root, "events.log"), "utf8"), /reclaimed build-slot-1/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

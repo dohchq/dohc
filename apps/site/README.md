@@ -63,7 +63,7 @@ workflow pins.
 ## Design
 
 The site uses local Inter and IBM Plex Mono fonts.
-The site's accent follows the desktop palette, checked in `apps/desktop/src/renderer/tokens.test.ts`.
+The site's accent follows the desktop palette.
 
 The valley uses one pixel illustration per theme and a separate composition for narrow screens.
 The car links to the workbench. Lifting the covers reveals Trip planner's Collection

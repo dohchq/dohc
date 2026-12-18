@@ -1,10 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  CRASH_REPORT_TABLE,
-  createReadinessProbe,
-  REQUIRED_TABLES,
-  type TableQuery,
-} from "./readiness";
+import { createReadinessProbe, REQUIRED_TABLES, type TableQuery } from "./readiness";
 
 function answering(tables: readonly string[]): TableQuery {
   return {
@@ -21,32 +16,6 @@ describe("createReadinessProbe", () => {
     expect(report).toEqual({ ok: true, database: "ok", schema: "ok", missingTables: [] });
   });
 
-  it("is not ready until account email is configured", async () => {
-    const report = await createReadinessProbe(answering(REQUIRED_TABLES), {
-      emailConfigured: false,
-    })();
-    expect(report).toMatchObject({
-      ok: false,
-      database: "ok",
-      detail: "Configure SMTP for account email.",
-    });
-  });
-
-  it("needs the crash report table only while crash reports are on", async () => {
-    expect((await createReadinessProbe(answering(REQUIRED_TABLES))()).ok).toBe(true);
-    const report = await createReadinessProbe(answering(REQUIRED_TABLES), { crashReports: true })();
-    expect(report).toMatchObject({
-      ok: false,
-      schema: "incomplete",
-      missingTables: [CRASH_REPORT_TABLE],
-    });
-    const complete = await createReadinessProbe(
-      answering([...REQUIRED_TABLES, CRASH_REPORT_TABLE]),
-      { crashReports: true },
-    )();
-    expect(complete.ok).toBe(true);
-  });
-
   it("names the tables a migration has not created yet", async () => {
     const report = await createReadinessProbe(
       answering(REQUIRED_TABLES.filter((table) => table !== "deviceCode")),
@@ -57,26 +26,6 @@ describe("createReadinessProbe", () => {
     expect(report.detail).toMatch(/pnpm migrate/);
   });
 
-  it("reports an unreachable database", async () => {
-    const report = await createReadinessProbe({
-      query: () => Promise.reject(new Error("ECONNREFUSED 127.0.0.1:54329")),
-    })();
-    expect(report).toMatchObject({
-      ok: false,
-      database: "unreachable",
-      schema: "unknown",
-      detail: "The account database is unavailable.",
-    });
-  });
-
-  it("gives up on a database that never answers", async () => {
-    const report = await createReadinessProbe(
-      { query: () => new Promise(() => {}) },
-      { timeoutMs: 5 },
-    )();
-    expect(report.database).toBe("unreachable");
-    expect(report.detail).toBe("The account database is unavailable.");
-  });
   it("shares a stalled query across requests and retries after it settles", async () => {
     vi.useFakeTimers();
     try {

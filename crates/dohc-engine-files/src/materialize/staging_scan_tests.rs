@@ -2,31 +2,6 @@ use super::*;
 use dohc_test_scratch::ScratchDir;
 
 #[test]
-fn listing_selects_only_this_jobs_staged_names() {
-    for job_id in [String::new(), "job".to_owned(), "long-job".repeat(20)] {
-        let root = ScratchDir::new_named("staging-filter").unwrap();
-        let target = root.join("target.md");
-        let first = staged_name(&job_id, 0);
-        let last = staged_name(&job_id, MAX_DISPLACED_NAMES - 1);
-        let taken = staged_name(&job_id, 3);
-        for name in [
-            first.clone(),
-            last.clone(),
-            taken.clone(),
-            staged_name("another-job", 0),
-            format!("{}.64", staged_key(&job_id)),
-            format!("{}.01", staged_key(&job_id)),
-            format!("{first}.unrelated"),
-        ] {
-            std::fs::write(root.join(name), b"staged").unwrap();
-        }
-        let mut names = job_staged_names(root.path(), &job_id, &target, &[taken]).unwrap();
-        names.sort();
-        assert_eq!(names, vec![first, last]);
-    }
-}
-
-#[test]
 fn listing_errors_are_not_an_empty_folder() {
     let root = ScratchDir::new_named("staging-not-directory").unwrap();
     let file = root.join("file");

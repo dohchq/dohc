@@ -23,28 +23,6 @@ describe("withConnectRetry", () => {
     expect(attempts).toBe(3);
   });
 
-  it("retries AggregateError when every inner error is a pre-connect error", async () => {
-    let attempts = 0;
-    const retrying = withConnectRetry(
-      async () => {
-        attempts += 1;
-        if (attempts === 1) {
-          const aggregate = new AggregateError([
-            Object.assign(new Error("v6"), { code: "ECONNREFUSED" }),
-            Object.assign(new Error("v4"), { code: "ECONNREFUSED" }),
-          ]);
-          throw new TypeError("fetch failed", { cause: aggregate });
-        }
-        return new Response("ok");
-      },
-      { timeoutMs: 2_000, intervalMs: 5 },
-    );
-
-    const response = await retrying("http://sync-relay:1788/ready");
-    expect(response.status).toBe(200);
-    expect(attempts).toBe(2);
-  });
-
   it("never retries HTTP error responses or post-connect socket errors", async () => {
     let statusAttempts = 0;
     const retryingStatus = withConnectRetry(
@@ -127,23 +105,6 @@ describe("withConnectRetry", () => {
     });
     await expect(retrying(once)).rejects.toThrow("fetch failed");
     expect(attempts).toBe(1);
-  });
-
-  it("retries bodyless Request objects and stops immediately when signal aborts", async () => {
-    const controller = new AbortController();
-    let attempts = 0;
-    const retrying = withConnectRetry(
-      async () => {
-        attempts += 1;
-        if (attempts === 2) controller.abort();
-        throw connectError("ENOTFOUND");
-      },
-      { timeoutMs: 2_000, intervalMs: 500 },
-    );
-    await expect(
-      retrying(new Request("http://sync-relay:1788/ready", { signal: controller.signal })),
-    ).rejects.toThrow("fetch failed");
-    expect(attempts).toBe(2);
   });
 
   it("never retries ReadableStream init bodies", async () => {

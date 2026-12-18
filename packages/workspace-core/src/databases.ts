@@ -18,18 +18,6 @@ export function isDatabaseSidecar(path: string): boolean {
   return SIDECAR.test(path);
 }
 
-// True for the database file itself (never its sidecars). The single source
-// of the extension set — the watcher's sidecar-collapse logic uses these
-// helpers so the two layers can't drift (.sqlite3 was once missed that way).
-export function isDatabaseFile(path: string): boolean {
-  return DB_EXT.test(path);
-}
-
-export function sidecarBasePath(path: string): string | null {
-  const match = SIDECAR.exec(path);
-  return match ? match[1] : null;
-}
-
 function inDohc(path: string): boolean {
   return isDohcMetadataPath(path);
 }

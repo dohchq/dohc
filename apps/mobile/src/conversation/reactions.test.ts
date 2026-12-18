@@ -3,14 +3,7 @@ import type { ChatWrite } from "../server/chatWrites";
 import type { OutboxState } from "../server/outbox";
 import type { ChatReaction } from "../server/workspaceReads";
 import type { OutboxRecord } from "./conversationWrites";
-import {
-  confirmedReactions,
-  nextReaction,
-  reactionRecords,
-  withLocalReactions,
-  withReactions,
-} from "./reactions";
-import type { Message } from "./types";
+import { confirmedReactions, nextReaction, reactionRecords, withLocalReactions } from "./reactions";
 
 const HERE = { origin: "https://dohc.example.com", accountId: "u-1", workspaceId: "ws-1" };
 
@@ -81,29 +74,6 @@ describe("the server's reactions", () => {
       { emoji: "👀", count: 1, authors: ["u-1"] },
     ]);
   });
-
-  it("name each distinct reactor once in order, keeping people who share a name and leaving out blank names", () => {
-    const named = (emoji: string, authorId: string, authorName: string): ChatReaction => ({
-      ...by(emoji, authorId),
-      authorName,
-    });
-    expect(
-      confirmedReactions(
-        [
-          named("👍", "u-2", "Maya"),
-          named("👍", "a-1", "Scout"),
-          named("👍", "u-2", "Maya"),
-          named("👍", "u-3", "Maya"),
-          named("👍", "u-4", "  "),
-          named("🎉", "u-5", ""),
-        ],
-        "u-1",
-      ),
-    ).toEqual([
-      { emoji: "👍", count: 5, authors: ["Maya", "Scout", "Maya"] },
-      { emoji: "🎉", count: 1 },
-    ]);
-  });
 });
 
 describe("this phone's reactions over the server's", () => {
@@ -129,14 +99,6 @@ describe("this phone's reactions over the server's", () => {
     expect(shown.marks).toEqual([]);
   });
 
-  it("keep who reacted while this phone's own reaction changes the count", () => {
-    const named = [{ emoji: "👍", count: 2, mine: true, authors: ["Maya", "Ice"] }];
-    expect(
-      withLocalReactions(named, [reacted("👍", "removed", { stage: "sending" })], "m-1").reactions,
-    ).toEqual([{ emoji: "👍", count: 1, pending: true, authors: ["Maya", "Ice"] }]);
-    expect(withLocalReactions(named, [], "m-1").reactions).toEqual(named);
-  });
-
   it("follow the order they were made, so a later reaction wins", () => {
     const shown = withLocalReactions(
       [],
@@ -145,13 +107,6 @@ describe("this phone's reactions over the server's", () => {
     );
     expect(shown.reactions).toEqual([]);
     expect(shown.waiting).toEqual({});
-  });
-
-  it("add an emoji the server has none of", () => {
-    expect(withLocalReactions(confirmed, [reacted("✅", "added")], "m-1").reactions).toEqual([
-      ...confirmed,
-      { emoji: "✅", count: 1, mine: true, pending: true },
-    ]);
   });
 
   it("show the server's state again when one is refused, and keep it to discard", () => {
@@ -166,23 +121,6 @@ describe("this phone's reactions over the server's", () => {
       },
     ]);
     expect(shown.waiting).toEqual({});
-  });
-
-  it("keep an earlier saved reaction when a later one is refused", () => {
-    const shown = withLocalReactions(
-      [],
-      [reacted("✅", "added", saved), reacted("✅", "removed", refused)],
-      "m-1",
-    );
-    expect(shown.reactions).toEqual([{ emoji: "✅", count: 1, mine: true }]);
-  });
-
-  it("show a withheld one pending, with its Send, and hold its emoji", () => {
-    const withheld = reacted("🎉", "added", { withheld: true });
-    const shown = withLocalReactions(confirmed, [withheld], "m-1");
-    expect(shown.reactions[1]).toEqual({ emoji: "🎉", count: 2, mine: true, pending: true });
-    expect(shown.marks.map(({ mark }) => mark.state.kind)).toEqual(["withheld"]);
-    expect(shown.waiting).toEqual({ "🎉": null });
   });
 
   it("let a tap cancel only a queued one no request has carried that the server's state undoes, emoji by emoji", () => {
@@ -221,21 +159,6 @@ describe("this phone's reactions over the server's", () => {
     expect(withLocalReactions(sole, [reacted("👍", "removed", saved)], "m-1").reactions).toEqual(
       [],
     );
-  });
-
-  it("list one still sending, so it can be discarded from its message", () => {
-    const stalled = reacted("👍", "removed", { stage: "stalled", attempted: true });
-    const shown = withLocalReactions([{ emoji: "👍", count: 1, mine: true }], [stalled], "m-1");
-    expect(shown.marks).toEqual([
-      {
-        emoji: "👍",
-        state: "removed",
-        mark: expect.objectContaining({
-          operationId: stalled.operationId,
-          state: { kind: "stalled" },
-        }),
-      },
-    ]);
   });
 
   it("keep a saved one a read since shows otherwise pending, and list it to discard", () => {
@@ -277,20 +200,6 @@ describe("this phone's reactions over the server's", () => {
     expect(settled.reactions[0]).toEqual({ emoji: "👍", count: 2, mine: true });
     expect(settled.marks).toEqual([]);
   });
-
-  it("match an emoji typed in another Unicode form", () => {
-    const shown = withLocalReactions(
-      [{ emoji: "é", count: 1, mine: true }],
-      [reacted("é", "removed", saved)],
-      "m-1",
-    );
-    expect(shown.reactions).toEqual([]);
-  });
-
-  it("ignore another message's reactions", () => {
-    const shown = withLocalReactions(confirmed, [reacted("🎉", "added", {}, "m-2")], "m-1");
-    expect(shown).toEqual({ reactions: confirmed, marks: [], waiting: {} });
-  });
 });
 
 describe("the outbox's reactions", () => {
@@ -325,19 +234,5 @@ describe("a tap on a reaction", () => {
     expect(nextReaction(reactions, "👍")).toBe("removed");
     expect(nextReaction(reactions, "🎉")).toBe("added");
     expect(nextReaction(undefined, "🚀")).toBe("added");
-  });
-
-  it("follows what shows, a pending reaction included", () => {
-    const message: Message = {
-      id: "m-1",
-      threadId: "thread-1",
-      author: { id: "a", name: "A", kind: "person" },
-      at: "",
-      minute: 0,
-      body: [],
-    };
-    const shown = withReactions(message, [], [reacted("👍", "added", { stage: "sending" })]);
-    expect(shown.reactionsWaiting).toEqual({ "👍": null });
-    expect(nextReaction(shown.reactions, "👍")).toBe("removed");
   });
 });

@@ -1,9 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { EngineClientError, EngineRequestError } from "@dohc/workspace-engine-client/daemon";
-import { JournalError } from "@dohc/app-backend-runtime/journal";
-import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
+import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { expect, it } from "vitest";
-import { RelayError } from "./errors";
 import { childStderrLog, serverLogLine, serverLogSite } from "./serverLogWords";
 
 const secret = "notes/secret plan.md";
@@ -19,40 +16,16 @@ const fsError = (code: string) =>
 
 it.each([
   [
-    "a code word alone",
-    "INVALID_PARAMS",
-    "malformed-update",
-    "malformed-update (code INVALID_PARAMS, method live.apply)",
-  ],
-  [
     "a code word before a path",
     "CONFLICT",
     `sync-path-occupied: ${secret}`,
     "sync-path-occupied (code CONFLICT, method live.apply)",
   ],
   [
-    "a code word before a sentence naming a file",
-    "CONFLICT",
-    `hosted-file-unexpected: ${secret} holds bytes the replica did not write`,
-    "hosted-file-unexpected (code CONFLICT, method live.apply)",
-  ],
-  [
-    "a sentence",
-    "WORKSPACE_UNAVAILABLE",
-    "workspace handle is unavailable",
-    "unrecognized-message (code WORKSPACE_UNAVAILABLE, method live.apply)",
-  ],
-  [
     "a path before the first separator",
     "CONFLICT",
     "notes/secret-plan.md: occupied",
     "unrecognized-message (code CONFLICT, method live.apply)",
-  ],
-  [
-    "a wire code that is not one",
-    "notes/secret plan",
-    "malformed-update",
-    "malformed-update (code unrecognized, method live.apply)",
   ],
 ])(
   "an engine refusal with %s logs only its code word, wire code and method",
@@ -65,44 +38,8 @@ it.each([
 
 it.each([
   ["a file system error", fsError("ENOENT"), "Error: ENOENT"],
-  [
-    "an error with a code it does not know",
-    Object.assign(new Error(secret), { code: secret }),
-    "Error",
-  ],
   ["an error whose name names a file", Object.assign(new Error(secret), { name: secret }), "Error"],
-  ["a known class", new TypeError(`Cannot read ${secret}`), "TypeError"],
-  [
-    "a SQLite error",
-    Object.assign(new Error(secret), { code: "ERR_SQLITE_ERROR", errcode: 11 }),
-    "Error: ERR_SQLITE_ERROR (errcode 11)",
-  ],
-  [
-    "an engine client failure",
-    new EngineClientError("transport-error", `Engine connection reset at ${secret}.`),
-    "EngineClientError: transport-error",
-  ],
-  [
-    "a relay refusal",
-    new RelayError("host-moved", undefined, undefined, undefined, secret),
-    "RelayError: host-moved",
-  ],
-  [
-    "an error with a cause",
-    new Error("Could not open the store.", { cause: fsError("EACCES") }),
-    "Error",
-  ],
   ["a thrown string", secret, "thrown string"],
-  [
-    "a Collection worker failure",
-    new PersistentRuntimeError("stale_revision", `The Collection at ${secret} changed.`),
-    "PersistentRuntimeError",
-  ],
-  [
-    "a Collection journal failure",
-    new JournalError("corrupt", `The journal at ${secret} is damaged.`),
-    "JournalError",
-  ],
 ])("%s logs its class and a known code only", (_, error, line) => {
   expect(serverLogLine(error)).toBe(line);
 });

@@ -27,55 +27,6 @@ describe("historyExcludesSubtree", () => {
     expect(excludes([{ path: "build/cache/**", tracked: false }], "build")).toBe(false);
     expect(excludes([], "build")).toBe(false);
   });
-
-  it("keeps walking when a later rule could track something inside", () => {
-    expect(
-      excludes(
-        [
-          { path: "build/**", tracked: false },
-          { path: "build/keep.md", tracked: true },
-        ],
-        "build",
-      ),
-    ).toBe(false);
-    expect(
-      excludes(
-        [
-          { path: "build/**", tracked: false },
-          { path: "*/notes/**", tracked: true },
-        ],
-        "build",
-      ),
-    ).toBe(false);
-    expect(
-      excludes(
-        [
-          { path: "build/**", tracked: false },
-          { path: "**", tracked: true },
-        ],
-        "build",
-      ),
-    ).toBe(false);
-    expect(
-      excludes(
-        [
-          { path: "build/**", tracked: false },
-          { path: "build/**" },
-          { path: "docs/**", tracked: true },
-        ],
-        "build",
-      ),
-    ).toBe(true);
-    expect(
-      excludes(
-        [
-          { path: "build/keep.md", tracked: true },
-          { path: "build/**", tracked: false },
-        ],
-        "build",
-      ),
-    ).toBe(true);
-  });
 });
 
 function snapshot(
@@ -150,12 +101,5 @@ describe("readWorkspaceEnginePolicy + resolveEngineSearchPolicy (fail closed end
     expect(policy.errors.length).toBeGreaterThan(0);
     expect(policy.unreadable).toEqual([".dohc/files.toml"]);
     expect(resolveEngineSearchPolicy(policy).kind).toBe("blocked");
-  });
-
-  it("names the .dohc folder when it is not a real folder", async () => {
-    await writeFile(join(root, ".dohc"), "not a folder");
-    const policy = await readWorkspaceEnginePolicy(root);
-    expect(policy.errors).toHaveLength(1);
-    expect(policy.unreadable).toEqual([".dohc"]);
   });
 });

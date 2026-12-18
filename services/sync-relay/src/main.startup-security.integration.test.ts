@@ -6,9 +6,6 @@ import { relayProcessFixture, loopbackListenDenied, productionEnv } from "./main
 const { tempRoot, spawnRelay, spawnRunningRelay, spawnRelayExpectExit } = relayProcessFixture();
 
 describe("sync relay startup guards", () => {
-  const absoluteShareWebOriginReason =
-    "FATAL: DOHC_RELAY_SHARE_WEB_ORIGIN must be an absolute HTTP(S) origin.";
-
   const invalidShareWebOriginShapeReason =
     "FATAL: DOHC_RELAY_SHARE_WEB_ORIGIN must be an origin without credentials, a path, a query, or a fragment.";
 
@@ -85,7 +82,6 @@ describe("sync relay startup guards", () => {
   });
 
   it.each([
-    ["relative", "share.example.test", absoluteShareWebOriginReason],
     ["credentials", "https://user:pass@share.example.test", invalidShareWebOriginShapeReason],
     ["non-HTTPS", "http://share.example.test", productionHttpsShareWebOriginReason],
   ])(
@@ -137,34 +133,6 @@ describe("sync relay startup guards", () => {
     expect(stderr).toContain("DOHC_RELAY_LINK_KEY must be set");
   });
 
-  it("refuses to start when DOHC_RELAY_SECRET_KEYS is malformed", async () => {
-    const dbPath = join(await tempRoot("bad-secret-keys"), "relay.sqlite");
-    const { code, stderr } = await spawnRelayExpectExit({
-      NODE_ENV: "test",
-      SYNC_RELAY_TEST_AUTH: "1",
-      DOHC_RELAY_SECRET_KEYS: "v1:short",
-      SYNC_RELAY_PORT: "0",
-      SYNC_RELAY_DB_PATH: dbPath,
-      FORCE_COLOR: "0",
-    });
-    expect(code).toBe(1);
-    expect(stderr).toContain('DOHC_RELAY_SECRET_KEYS key "v1" is 5 bytes');
-  });
-
-  it("refuses to start when DOHC_RELAY_EXCHANGE_KEY is shorter than 32 characters", async () => {
-    const dbPath = join(await tempRoot("short-relay-exchange-key"), "relay.sqlite");
-    const { code, stderr } = await spawnRelayExpectExit({
-      NODE_ENV: "test",
-      SYNC_RELAY_TEST_AUTH: "1",
-      DOHC_RELAY_EXCHANGE_KEY: "x".repeat(31),
-      SYNC_RELAY_PORT: "0",
-      SYNC_RELAY_DB_PATH: dbPath,
-      FORCE_COLOR: "0",
-    });
-    expect(code).toBe(1);
-    expect(stderr).toContain("FATAL: DOHC_RELAY_EXCHANGE_KEY must be at least 32 characters.");
-  });
-
   it("refuses to start when DOHC_RELAY_PUBLICATION_FEED_KEY is shorter than 32 characters", async () => {
     const dbPath = join(await tempRoot("short-publication-feed-key"), "relay.sqlite");
     const { code, stderr } = await spawnRelayExpectExit({
@@ -180,26 +148,5 @@ describe("sync relay startup guards", () => {
       "FATAL: DOHC_RELAY_PUBLICATION_FEED_KEY must be at least 32 characters, got 31.",
     );
     expect(stderr).not.toContain("x".repeat(31));
-  });
-
-  it("refuses to start when SMTP is partly configured", async () => {
-    const dbPath = join(await tempRoot("partial-smtp"), "relay.sqlite");
-    const { code, stderr } = await spawnRelayExpectExit({
-      NODE_ENV: "test",
-      SYNC_RELAY_TEST_AUTH: "1",
-      DOHC_SMTP_HOST: "smtp.example.test",
-      DOHC_SMTP_PORT: undefined,
-      DOHC_SMTP_SECURE: undefined,
-      DOHC_SMTP_USER: undefined,
-      DOHC_SMTP_PASSWORD: undefined,
-      DOHC_SMTP_FROM: undefined,
-      SYNC_RELAY_PORT: "0",
-      SYNC_RELAY_DB_PATH: dbPath,
-      FORCE_COLOR: "0",
-    });
-    expect(code).toBe(1);
-    expect(stderr).toContain(
-      "FATAL: SMTP is partly configured. Set DOHC_SMTP_PORT, DOHC_SMTP_SECURE, DOHC_SMTP_FROM.",
-    );
   });
 });

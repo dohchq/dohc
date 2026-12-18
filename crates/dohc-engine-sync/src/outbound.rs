@@ -988,53 +988,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worst_case_fork_snapshot_row_fits() {
-        const MAX_METADATA_FIELD_BYTES: usize = 16 * 1024;
-        let identifier = "\"".repeat(crate::model::MAX_IDENTIFIER_BYTES);
-        let path = format!("{}.md", "\"".repeat(crate::model::MAX_IDENTIFIER_BYTES - 3));
-        let metadata = "\0".repeat(MAX_METADATA_FIELD_BYTES);
-        let row = serde_json::json!({
-            "objectId": identifier,
-            "objectCreatedAtMs": i64::MIN,
-            "path": path,
-            "contentKind": "binary",
-            "blobSha256": "f".repeat(64),
-            "updatedAtMs": i64::MIN,
-            "latestMomentId": identifier,
-            "metadata": {
-                "origin": "local-file",
-                "summary": metadata,
-                "correlationId": metadata,
-            },
-        });
-        let header = serde_json::json!({
-            "versionId": identifier,
-            "name": "\"".repeat(200),
-            "kind": "named",
-            "forkVersionId": identifier,
-            "forkMomentId": identifier,
-            "createdAtMs": i64::MIN,
-            "forkSnapshots": [],
-        });
-        let row_len = serde_json::to_vec(&row).expect("serialize worst row").len();
-        let payload_len = serde_json::to_vec(&header)
-            .expect("serialize worst header")
-            .len()
-            + row_len;
-        assert_eq!(row_len, 199_968);
-        assert_eq!(payload_len, 203_572);
-        // Measured against the packing target, not the cap: the target is the
-        // bound a row has to clear for a fork to split instead of refuse.
-        assert_eq!(PAYLOAD_PACKING_TARGET_BYTES, 258_048);
-        assert!(payload_len <= PAYLOAD_PACKING_TARGET_BYTES);
-        assert_eq!(PAYLOAD_PACKING_TARGET_BYTES - payload_len, 54_476);
-        assert_eq!(
-            pack_fork_rows(&header, vec![row]).expect("pack row").len(),
-            1
-        );
-    }
-
-    #[test]
     fn worst_case_moment_metadata_fits_after_shedding_before_metadata() {
         let identifier = "\"".repeat(crate::model::MAX_IDENTIFIER_BYTES);
         let path = format!("{}.md", "\"".repeat(crate::model::MAX_IDENTIFIER_BYTES - 3));

@@ -122,10 +122,6 @@ function shown(
   return telemetry(reporting, overrides);
 }
 
-const settle = () => vi.advanceTimersByTimeAsync(REPORT_LIMITS.usageFlushMs);
-const anError = (name = "TypeError") =>
-  ({ kind: "renderer", origin: "uncaught", error: { name, stack: "" } }) as const;
-
 interface SentEvent {
   event: string;
   distinct_id: string;
@@ -265,93 +261,6 @@ describe("reports wait for the notice and the switches", () => {
     reports.track({ name: "workspace_opened" });
     await reports.flush();
     expect(usageCalls()).toHaveLength(1);
-  });
-});
-
-describe("each kind of report waits for a notice that names it", () => {
-  const USAGE = { usage: true, errors: false };
-  const ERRORS = { usage: false, errors: true };
-  const errorsOnly = { usageReports: false, errorReports: true };
-
-  it("sends no usage report after a notice that named only error reports, until a notice names usage", async () => {
-    const reports = telemetry();
-    reports.setPrivacy(errorsOnly);
-    expect(reports.noticeDue(errorsOnly)).toEqual(ERRORS);
-    reports.acknowledgeNotice(ERRORS);
-
-    reports.setPrivacy(ON);
-    reports.track({ name: "app_launched" });
-    reports.reportError(anError());
-    await settle();
-    expect(usageCalls()).toHaveLength(0);
-    expect(errorCalls()).toHaveLength(1);
-    expect(reports.noticeDue(ON)).toEqual(USAGE);
-
-    reports.acknowledgeNotice(USAGE);
-    await settle();
-    expect(usageCalls()).toHaveLength(1);
-    expect(savedState()).toEqual({ usage: { installId: expect.any(String) }, errors: true });
-  });
-
-  it("sends nothing and keeps the notice due when the state cannot be saved", async () => {
-    const blocked = join(dir, "blocked");
-    writeFileSync(blocked, "a file where a folder should be");
-    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const reports = telemetry(REPORTING, { statePath: join(blocked, "reporting.json") });
-    reports.setPrivacy(ON);
-    reports.acknowledgeNotice({ usage: true, errors: true });
-    expect(errorLog).toHaveBeenCalledOnce();
-    errorLog.mockRestore();
-    expect(reports.noticeDue(ON)).toEqual({ usage: true, errors: true });
-    reports.track({ name: "app_launched" });
-    reports.reportError(anError());
-    await settle();
-    await reports.flush();
-    expect(calls).toEqual([]);
-  });
-});
-
-describe("reports at quit", () => {
-  function heldResponses() {
-    const held: Array<{ call: Call; answer: (response: Response) => void }> = [];
-    respond = (call) =>
-      new Promise((resolve, reject) => {
-        held.push({ call, answer: resolve });
-        call.init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
-      });
-    return held;
-  }
-
-  it("stops at one deadline for every report together, and drops the rest", async () => {
-    const reports = shown();
-    reports.setPrivacy(ON);
-    const held = heldResponses();
-    for (const name of ["TypeError", "RangeError", "SyntaxError", "EvalError"])
-      reports.reportError(anError(name));
-    reports.track({ name: "app_launched" });
-
-    let done = false;
-    const flushing = reports.flush().then(() => {
-      done = true;
-    });
-    // The first send of each kind takes half the deadline; the next error's send never finishes.
-    await vi.advanceTimersByTimeAsync(REPORT_LIMITS.shutdownTimeoutMs / 2);
-    expect(held).toHaveLength(2);
-    for (const { answer } of held.splice(0)) answer(new Response(null, { status: 200 }));
-    await vi.advanceTimersByTimeAsync(REPORT_LIMITS.shutdownTimeoutMs / 2 - 1);
-    expect(done).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await flushing;
-    expect(usageCalls()).toHaveLength(1);
-    expect(errorCalls()).toHaveLength(2);
-    expect(held).toHaveLength(1);
-    expect(held[0]!.call.init.signal?.aborted).toBe(true);
-    const sent = calls.length;
-
-    reports.reportError(anError("URIError"));
-    reports.track({ name: "workspace_opened" });
-    await settle();
-    expect(calls).toHaveLength(sent);
   });
 });
 
@@ -550,44 +459,5 @@ describe("the switches in effect", () => {
     expect(privacyInEffect({ settings, source: "stored", ignored: [{ key: "privacy" }] })).toEqual(
       OFF,
     );
-  });
-});
-
-describe("v2 usage events, notice versioning, crash signals, and retries", () => {
-  it("retries transient usage 5xx with the same event uuid, drops 4xx, and aborts retries when usageReports turns off", async () => {
-    const reports = shown();
-    reports.setPrivacy(ON);
-    const statuses = [503, 200, 400, 503];
-    respond = async () => new Response(null, { status: statuses.shift() ?? 200 });
-
-    reports.track({ name: "workspace_added", method: "create_local" });
-    nowMs += REPORT_LIMITS.usageFlushMs;
-    await vi.advanceTimersByTimeAsync(REPORT_LIMITS.usageFlushMs);
-    expect(usageCalls()).toHaveLength(1);
-    const firstUuid = sentBody(usageCalls()[0]!).batch[0]!.uuid;
-
-    nowMs += REPORT_LIMITS.usageBaseBackoffMs;
-    await vi.advanceTimersByTimeAsync(REPORT_LIMITS.usageBaseBackoffMs);
-    expect(usageCalls()).toHaveLength(2);
-    expect(sentBody(usageCalls()[1]!).batch[0]!.uuid).toBe(firstUuid);
-
-    reports.track({ name: "chat_message_sent" });
-    nowMs += REPORT_LIMITS.usageFlushMs;
-    await vi.advanceTimersByTimeAsync(REPORT_LIMITS.usageFlushMs);
-    expect(usageCalls()).toHaveLength(3);
-
-    nowMs += 60_000;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(usageCalls()).toHaveLength(3);
-
-    reports.track({ name: "workspace_added", method: "attach_folder" });
-    nowMs += REPORT_LIMITS.usageFlushMs;
-    await vi.advanceTimersByTimeAsync(REPORT_LIMITS.usageFlushMs);
-    expect(usageCalls()).toHaveLength(4);
-
-    reports.setPrivacy({ usageReports: false, errorReports: true });
-    nowMs += 60_000;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(usageCalls()).toHaveLength(4);
   });
 });

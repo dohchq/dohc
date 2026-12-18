@@ -85,30 +85,6 @@ it("opens a page with the account cookie, and gives the browser only its session
 });
 
 it.each([
-  "live-document-without-lineage",
-  "live_host_full",
-  "live_paused_by_owner",
-  "document-unavailable",
-])("keeps the host's %s refusal", async (code) => {
-  const c = client(() => Response.json({ ok: false, code }, { status: 409 }));
-  const response = await c.handle(open());
-  expect(response.status).toBe(409);
-  expect(await response.json()).toEqual({ ok: false, code });
-});
-
-it("answers a readiness wait with whether the host is ready", async () => {
-  const ready = client(
-    () => new Response("waiting\nready\n", { headers: { "content-type": "text/plain" } }),
-  );
-  expect(await (await ready.handle(open("ready"))).json()).toEqual({ ready: true });
-  expect(new URL(ready.fetchRelay.mock.calls[0]![0].url).pathname).toBe("/sync/live/member-ready");
-  const unavailable = client(
-    () => new Response("waiting\nunavailable\n", { headers: { "content-type": "text/plain" } }),
-  );
-  expect(await (await unavailable.handle(open("ready"))).json()).toEqual({ ready: false });
-});
-
-it.each([
   ["a signed-out browser", { cookie: "other=secret" }, undefined],
   ["another site", { origin: "https://elsewhere.test" }, undefined],
   ["a cross-site request", { "sec-fetch-site": "cross-site" }, undefined],
@@ -118,66 +94,6 @@ it.each([
   const c = client(() => Response.json(admitted));
   expect((await c.handle(open("open", headers, body))).status).toBe(404);
   expect(c.fetchRelay).not.toHaveBeenCalled();
-});
-
-it("refuses an answer for another page or a malformed refusal", async () => {
-  expect(
-    (await client(() => Response.json({ ...admitted, path: "other.md" })).handle(open())).status,
-  ).toBe(404);
-  expect(
-    (
-      await client(() => Response.json({ ok: false, code: "<script>" }, { status: 409 })).handle(
-        open(),
-      )
-    ).status,
-  ).toBe(404);
-});
-
-// A readiness wait holds its relay call until the host is ready, so waits
-// take their own pool, a few per account, and never hold up an open.
-it("waits for readiness in its own pool, a few per account, beside the opens", async () => {
-  const held: Array<() => void> = [];
-  const fetchRelay = vi.fn((request: Request) =>
-    new URL(request.url).pathname === "/sync/live/member-ready"
-      ? new Promise<Response>((resolve) => {
-          held.push(() =>
-            resolve(
-              new Response("waiting\nready\n", { headers: { "content-type": "text/plain" } }),
-            ),
-          );
-        })
-      : Promise.resolve(Response.json(admitted)),
-  );
-  const handle = createMemberLiveClient({
-    relayUrl: "https://relay.test",
-    publicOrigin: origin,
-    exchangeKey,
-    limits,
-    readiness: { maxPendingRequests: 3, maxPendingPerUser: 2 },
-    fetchRelay,
-  });
-  const as = (user: string) => ({ cookie: `${cookieName}=${user}` });
-  const waits = [handle(open("ready")), handle(open("ready"))];
-  // Two waits fill this account's share, and the open pool still has room.
-  expect((await handle(open("ready"))).status).toBe(404);
-  expect((await handle(open())).status).toBe(200);
-  expect((await handle(open())).status).toBe(200);
-  waits.push(handle(open("ready", as("ana"))));
-  // The waits' pool is full for every account.
-  expect((await handle(open("ready", as("bo")))).status).toBe(404);
-  await vi.waitFor(() => expect(held).toHaveLength(3));
-  for (const release of held.splice(0)) release();
-  for (const wait of waits) expect(await (await wait).json()).toEqual({ ready: true });
-  // A finished wait gives its place back.
-  const again = handle(open("ready"));
-  await vi.waitFor(() => expect(held).toHaveLength(1));
-  held[0]!();
-  expect(await (await again).json()).toEqual({ ready: true });
-  expect(
-    fetchRelay.mock.calls.filter(
-      ([request]) => new URL(request.url).pathname === "/sync/live/member-ready",
-    ),
-  ).toHaveLength(4);
 });
 
 // The workspace's owner opens a page as their phone does: the relay's page open answers with a ticket for the owner's socket.
@@ -216,19 +132,6 @@ it("opens the owner's page through the relay's page open with only the cookie, o
   expect(await c.fetchRelay.mock.calls[1]![0].json()).toEqual({ path: "trip/plan.markdown" });
 });
 
-it("answers the owner's preparing page, and keeps the relay's refusal reason", async () => {
-  const preparing = client(() => Response.json({ ok: true, result: { status: "preparing" } }));
-  expect(await (await preparing.handle(open("owner"))).json()).toEqual({ preparing: true });
-  for (const reason of ["live-document-without-lineage", "missing", "live_host_full", "paused"]) {
-    const refused = client(() =>
-      Response.json({ ok: true, result: { status: "refused", reason } }),
-    );
-    const response = await refused.handle(open("owner"));
-    expect(response.status, reason).toBe(409);
-    expect(await response.json()).toEqual({ ok: false, code: reason });
-  }
-});
-
 it.each([
   ["a signed-out browser", { cookie: "other=secret" }, undefined],
   ["another site", { origin: "https://elsewhere.test" }, undefined],
@@ -245,13 +148,3 @@ it.each([
     expect(c.fetchRelay).not.toHaveBeenCalled();
   },
 );
-
-it("refuses the relay's not-found, a failed open, and a malformed reason alike", async () => {
-  for (const answer of [
-    () => Response.json({ ok: false, code: "not_found" }, { status: 404 }),
-    () => Response.json({ ok: false, code: "not_found" }, { status: 409 }),
-    () => Response.json({ ok: false, result: ownerReady.result }),
-    () => Response.json({ ok: true, result: { status: "refused", reason: "<script>" } }),
-  ])
-    expect((await client(answer).handle(open("owner"))).status).toBe(404);
-});

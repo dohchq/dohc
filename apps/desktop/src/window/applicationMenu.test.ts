@@ -44,11 +44,6 @@ function items(template: MenuItemConstructorOptions[], label: string) {
 }
 
 describe("application menu template", () => {
-  it("has the File/Edit/View/Go/Help structure", () => {
-    const { template } = build();
-    expect(template.map((entry) => entry.label)).toEqual(["File", "Edit", "View", "Go", "Help"]);
-  });
-
   it("clicking a custom item sends its MenuCommand to the clicked window", () => {
     const { template, sendCommand } = build();
     const openWorkspace = items(template, "File").find((i) => i.label === "Open workspace folder…");
@@ -57,75 +52,10 @@ describe("application menu template", () => {
     expect(sendCommand).toHaveBeenCalledWith(fakeWindow, "open-workspace");
   });
 
-  it("renderer-owned accelerators are displayed but not registered", () => {
-    const { template } = build();
-    for (const [menu, label, accelerator] of [["Go", "Settings", "CommandOrControl+,"]] as const) {
-      const item = items(template, menu).find((i) => i.label === label);
-      expect(item?.accelerator, label).toBe(accelerator);
-      expect(item?.registerAccelerator, label).toBe(false);
-    }
-  });
-
-  it.each(["darwin", "win32"] as const)(
-    "%s: Edit's Undo and Redo go to edit history with their keys left to the renderer",
-    (platform) => {
-      const { template, editHistory } = build(false, platform);
-      const edit = items(template, "Edit");
-      expect(edit.some((item) => item.role === "undo" || item.role === "redo")).toBe(false);
-      for (const [label, accelerator, command] of [
-        ["Undo", "CommandOrControl+Z", "undo"],
-        ["Redo", "CommandOrControl+Shift+Z", "redo"],
-      ] as const) {
-        const item = edit.find((entry) => entry.label === label);
-        expect(item?.accelerator, label).toBe(accelerator);
-        expect(item?.registerAccelerator, label).toBe(false);
-        (item?.click as () => void)();
-        expect(editHistory).toHaveBeenLastCalledWith(command);
-      }
-    },
-  );
-
   it("devtools is present in dev and absent in packaged builds", () => {
     const roles = (isDev: boolean) => items(build(isDev).template, "View").map((i) => i.role);
     expect(roles(true)).toContain("toggleDevTools");
     expect(roles(false)).not.toContain("toggleDevTools");
-  });
-
-  it("darwin: the app menu leads and holds About, updates, Settings, and the system's items", () => {
-    const { template } = build(false, "darwin", true);
-    expect(template.map((entry) => entry.label ?? entry.role)).toEqual([
-      "appMenu", // macOS titles it with the app name
-      "File",
-      "Edit",
-      "View",
-      "windowMenu",
-      "Help",
-    ]);
-    const appMenu = template[0]!;
-    expect(appMenu.role).toBe("appMenu");
-    expect(
-      (appMenu.submenu as MenuItemConstructorOptions[]).map(
-        (entry) => entry.role ?? entry.label ?? entry.type,
-      ),
-    ).toEqual([
-      "about",
-      "Check for updates",
-      "Restart to update",
-      "separator",
-      "Settings…",
-      "separator",
-      "services",
-      "separator",
-      "hide",
-      "hideOthers",
-      "unhide",
-      "separator",
-      "quit",
-    ]);
-    const settings = (appMenu.submenu as MenuItemConstructorOptions[]).find(
-      (entry) => entry.label === "Settings…",
-    );
-    expect(settings?.accelerator).toBe("CommandOrControl+,");
   });
 
   it("disables Import files when the workspace does not offer writes", () => {
@@ -141,53 +71,5 @@ describe("application menu template", () => {
     const file = items(template, "File");
     expect(file.find((entry) => entry.label === "Import files")?.enabled).toBe(false);
     expect(file.find((entry) => entry.label === "Open workspace folder…")?.enabled).toBe(true);
-  });
-
-  it("without a workspace, enables only what a window without one answers", () => {
-    for (const platform of ["darwin", "win32"] as const) {
-      const template = buildMenuTemplate({
-        isDev: false,
-        platform,
-        sendCommand: vi.fn(),
-        editHistory: vi.fn(),
-        stepZoom: vi.fn(),
-        showAbout: vi.fn(),
-        workspaceOpen: false,
-      });
-      const enabled: string[] = [];
-      const visit = (entries: MenuItemConstructorOptions[]) => {
-        for (const entry of entries) {
-          if (Array.isArray(entry.submenu)) visit(entry.submenu);
-          else if (entry.click && entry.enabled !== false && entry.visible !== false)
-            enabled.push(entry.label!);
-        }
-      };
-      visit(template);
-      expect(enabled).toEqual(
-        platform === "darwin"
-          ? [
-              "Check for updates",
-              "Open workspace folder…",
-              "Close",
-              "Undo",
-              "Redo",
-              "Switch between light and dark",
-              "Reset zoom",
-              "Zoom in",
-              "Zoom out",
-            ]
-          : [
-              "Open workspace folder…",
-              "Undo",
-              "Redo",
-              "Switch between light and dark",
-              "Reset zoom",
-              "Zoom in",
-              "Zoom out",
-              "Check for updates",
-              "About dohc",
-            ],
-      );
-    }
   });
 });

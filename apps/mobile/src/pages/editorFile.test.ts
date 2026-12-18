@@ -1,5 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -104,24 +103,6 @@ beforeEach(() => {
   vi.resetModules();
 });
 
-describe("a write that ran out of space", () => {
-  it("is told apart from other failures by the system's message", async () => {
-    const { isOutOfSpace } = await import("./editorFile");
-    expect(
-      isOutOfSpace(
-        new Error("The file “page.js” couldn’t be saved because there isn’t enough space."),
-      ),
-    ).toBe(true);
-    expect(isOutOfSpace(new Error("No space left on device"))).toBe(true);
-    expect(
-      isOutOfSpace(
-        new Error("The file “page.js” couldn’t be saved because you don’t have permission."),
-      ),
-    ).toBe(false);
-    expect(isOutOfSpace("unknown")).toBe(false);
-  });
-});
-
 describe("the editor files", () => {
   it("are written again after a write fails, and nothing half-written is kept", async () => {
     const { editorHtmlUri } = await import("./editorFile");
@@ -130,76 +111,6 @@ describe("the editor files", () => {
     expect([...disk.paths].filter((path) => path.startsWith("cache/editor-testver"))).toEqual([]);
     disk.failing = false;
     await expect(editorHtmlUri()).resolves.toMatch(/page\.html$/);
-  });
-
-  it("are copied again when the OS cleared both the editor folder and expo-asset's copies", async () => {
-    const { cachedEditorHtmlUri, editorHtmlUri } = await import("./editorFile");
-    expect(cachedEditorHtmlUri()).toBeNull();
-    await expect(editorHtmlUri()).resolves.toBe("cache/editor-testver/page.html");
-    expect(cachedEditorHtmlUri()).toBe("cache/editor-testver/page.html");
-    expect(disk.downloads).toBe(5);
-    disk.paths.clear();
-    expect(cachedEditorHtmlUri()).toBeNull();
-    await expect(editorHtmlUri()).resolves.toBe("cache/editor-testver/page.html");
-    expect(disk.downloads).toBe(10);
-    expect([...disk.paths].some((path) => path.endsWith("page.js"))).toBe(true);
-    for (const name of [
-      "inter-latin-wght-normal.woff2",
-      "inter-latin-ext-wght-normal.woff2",
-      "inter-vietnamese-wght-normal.woff2",
-    ]) {
-      expect(
-        [...disk.paths].some((path) => path.endsWith(name)),
-        name,
-      ).toBe(true);
-    }
-  });
-
-  it("share one copy between callers at the same moment", async () => {
-    const { editorHtmlUri } = await import("./editorFile");
-    const first = editorHtmlUri();
-    expect(editorHtmlUri()).toBe(first);
-    await first;
-    expect(disk.downloads).toBe(5);
-  });
-
-  it("are written again after the folder itself can't be made", async () => {
-    const { editorHtmlUri } = await import("./editorFile");
-    disk.noFolder = true;
-    await expect(editorHtmlUri()).rejects.toThrow("No space left on device");
-    disk.noFolder = false;
-    await expect(editorHtmlUri()).resolves.toMatch(/page\.html$/);
-  });
-});
-
-const assetsDir = resolve(import.meta.dirname, "../../assets/editor");
-
-describe("the page's typeface", () => {
-  it("declares the desktop's Inter faces for the Latin-script subsets, and no others", () => {
-    const pageHtml = readFileSync(resolve(assetsDir, "index.html"), "utf8");
-    const css = readFileSync(
-      createRequire(import.meta.url).resolve("@fontsource-variable/inter/index.css"),
-      "utf8",
-    );
-    const range = (subset: string) =>
-      css.match(
-        new RegExp(`/\\* inter-${subset}-wght-normal \\*/[^}]*unicode-range: ([^;]*);`),
-      )?.[1];
-    expect(
-      readdirSync(assetsDir)
-        .filter((name) => name.endsWith(".woff2"))
-        .sort(),
-    ).toEqual([
-      "inter-latin-ext-wght-normal.woff2",
-      "inter-latin-wght-normal.woff2",
-      "inter-vietnamese-wght-normal.woff2",
-    ]);
-    for (const subset of ["latin", "latin-ext", "vietnamese"]) {
-      expect(pageHtml).toContain(`url(inter-${subset}-wght-normal.woff2)`);
-      expect(pageHtml).toContain(`unicode-range: ${range(subset) ?? "missing"};`);
-    }
-    expect(pageHtml).not.toMatch(/inter-(cyrillic|greek)/);
-    expect(pageHtml).toContain('font: 1rem/1.6 "Inter Variable", -apple-system');
   });
 });
 

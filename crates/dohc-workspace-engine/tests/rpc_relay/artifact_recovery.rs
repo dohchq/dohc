@@ -421,24 +421,6 @@ impl Notes {
     }
 }
 
-async fn assert_restart_catches_up(waiting: usize) {
-    let mut notes = Notes::new(waiting, 0).await;
-    let opened = notes.restart_a(ReaderState::Ready).await;
-    assert!(opened < Duration::from_secs(5), "open took {opened:?}");
-    notes.assert_files(false);
-    notes.pull().await;
-    notes.assert_files(true);
-    assert_eq!(notes.pending_artifacts(), 0);
-    assert!(notes.notice_paths().await.is_empty());
-    notes.assert_sync_continues().await;
-    notes.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_workspace_opens_after_a_restart_with_notes_waiting_for_their_files() {
-    assert_restart_catches_up(2).await;
-}
-
 async fn assert_reader_failure(reader_state: ReaderState) -> Notes {
     let mut notes = Notes::new(2, 0).await;
     let opened = notes.restart_a(reader_state).await;

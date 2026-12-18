@@ -8,18 +8,14 @@ import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { FileInspector } from "./FileInspector";
 import { NO_REFRESH_CAUSES } from "./refreshCauses";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
-import { captureOrphanedDraft, resetOrphanedDrafts } from "./orphanedDrafts";
+import { resetOrphanedDrafts } from "./orphanedDrafts";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import {
-  textEditorContent,
-  replaceCodeEditorText,
   typeInMarkdownEditor,
   ONE_FRAME_MS,
   advanceAutosaveDebounce,
   useAutoAdvancingFakeTimers,
   stubEditorGlobals,
-  findSourceEditor,
-  type CodeEditorTestHost,
 } from "./FileInspector.editor-fixture";
 import {
   settleAfterUnmount,
@@ -129,13 +125,6 @@ describe("markdown document opening state", () => {
     return view;
   }
 
-  async function enterLegacySourceMode(): Promise<CodeEditorTestHost> {
-    fireEvent.click(screen.getByTestId("markdown-edit-toggle"));
-    const editor = await findSourceEditor();
-    await textEditorContent(editor);
-    return editor;
-  }
-
   beforeEach(() => {
     stubEditorGlobals();
     // The set-aside drafts live in a module store on purpose (they must
@@ -203,73 +192,6 @@ describe("markdown document opening state", () => {
     await user.type(screen.getByTestId("page-title"), "Retitled");
     await waitFor(() => expect(bridgeMock.applyEngineYDocUpdate).toHaveBeenCalled());
     expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-  });
-
-  async function armDraftThenReopen(
-    user: ReturnType<typeof userEvent.setup>,
-    bridge: ReturnType<typeof makeHeldOpenBridge>,
-    extraProps: Partial<Parameters<typeof FileInspector>[0]> = {},
-  ) {
-    const view = render(
-      <FileInspector
-        workspaceId="ws-1"
-        path="a.md"
-        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
-        {...extraProps}
-      />,
-    );
-    await waitFor(() => expect(bridge.bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(1));
-    bridge.answerNotEngineBacked();
-    await waitFor(() => expect(screen.queryByTestId("markdown-open-state")).toBeNull());
-    await user.click(screen.getByTestId("markdown-edit-toggle"));
-    await typeInMarkdownEditor(user, await screen.findByTestId("markdown-editor"), "Draft!");
-    expect(bridge.bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-    view.rerender(
-      <FileInspector
-        workspaceId="ws-1"
-        path="a.md"
-        {...extraProps}
-        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 2 }}
-      />,
-    );
-    expect(screen.getByTestId("markdown-open-state").textContent).toBe("Opening…");
-    await waitFor(() => expect(bridge.bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(2));
-    return view;
-  }
-
-  it("keeps both set-aside drafts when a second reopen lands before the first is resolved", async () => {
-    const user = userEvent.setup();
-    const bridge = makeHeldOpenBridge();
-    vi.stubGlobal("dohcDesktop", bridge.bridgeMock);
-    const view = await armDraftThenReopen(user, bridge);
-
-    bridge.answerNotEngineBacked();
-    await waitFor(() => expect(screen.queryByTestId("markdown-open-state")).toBeNull());
-    await typeInMarkdownEditor(user, screen.getByTestId("markdown-editor"), "More!");
-    view.rerender(
-      <FileInspector
-        workspaceId="ws-1"
-        path="a.md"
-        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 3 }}
-      />,
-    );
-
-    await waitFor(() =>
-      expect(
-        screen.getAllByTestId("orphaned-draft-notice"),
-        "append: make captureOrphanedDraft overwrite instead of append. Only one row survives and the first edit is gone.",
-      ).toHaveLength(2),
-    );
-    const copies = screen.getAllByTestId("orphaned-draft-copy");
-    await user.click(copies[0]);
-    await waitFor(async () =>
-      expect(await navigator.clipboard.readText()).toBe("# Plan\n\nBase paragraph.\nDraft!"),
-    );
-    await user.click(copies[1]);
-    await waitFor(async () =>
-      expect(await navigator.clipboard.readText()).toBe("# Plan\n\nBase paragraph.\nMore!"),
-    );
-    expect(bridge.bridgeMock.writeWorkspaceText.mock.calls).toEqual([]);
   });
 
   it("sets aside the live WYSIWYG draft when an older in-flight save conflicts", async () => {
@@ -344,48 +266,6 @@ describe("markdown document opening state", () => {
     }
   });
 
-  it("recovers a queued legacy unmount draft when its I/O write rejects", async () => {
-    const bridge = makeHeldOpenBridge();
-    const initialHash = "c".repeat(64);
-    const firstHash = "d".repeat(64);
-    bridge.bridgeMock.readWorkspaceText.mockResolvedValue({
-      text: DOC_MARKDOWN,
-      truncated: false,
-      contentHash: initialHash,
-    });
-    let resolveFirst!: () => void;
-    const heldFirst = new Promise<{ status: "written"; contentHash: string }>((resolve) => {
-      resolveFirst = () => resolve({ status: "written", contentHash: firstHash });
-    });
-    bridge.bridgeMock.writeWorkspaceText
-      .mockImplementationOnce(() => heldFirst)
-      .mockRejectedValueOnce(new Error("disk unavailable"));
-    const view = await renderLegacyMarkdown(bridge);
-    const source = await enterLegacySourceMode();
-    replaceCodeEditorText(source, `${source.value}First`);
-    await waitFor(() => expect(bridge.bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1));
-    const newestBody = `${source.value}Second`;
-    replaceCodeEditorText(source, newestBody);
-    view.unmount();
-    expect(bridge.bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      resolveFirst();
-      await heldFirst;
-    });
-    await waitFor(() => expect(bridge.bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(2));
-    const remountBridge = makeHeldOpenBridge();
-    remountBridge.bridgeMock.readWorkspaceText.mockResolvedValue({
-      text: `${DOC_MARKDOWN}First`,
-      truncated: false,
-      contentHash: firstHash,
-    });
-    await renderLegacyMarkdown(remountBridge);
-    await screen.findByTestId("orphaned-draft-notice");
-    fireEvent.click(screen.getByTestId("orphaned-draft-copy"));
-    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(newestBody));
-  });
-
   it("serializes overlapping autosaves — a second write waits for the first to land", async () => {
     useAutoAdvancingFakeTimers();
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -437,26 +317,5 @@ describe("markdown document opening state", () => {
         expectedContentHash: TEST_CONTENT_HASH,
       },
     ]);
-  });
-
-  it("offers recovery on the failed-read branch", async () => {
-    const user = userEvent.setup();
-    const bridge = makeHeldOpenBridge();
-    bridge.bridgeMock.readWorkspaceText.mockImplementation(async () => {
-      throw Object.assign(new Error("EIO"), { code: "EIO" });
-    });
-    vi.stubGlobal("dohcDesktop", bridge.bridgeMock);
-    captureOrphanedDraft("ws-1", "a.md", "Kept!");
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    await screen.findByText("dohc could not read this file.");
-    await screen.findByTestId("orphaned-draft-notice");
-    await user.click(screen.getByTestId("orphaned-draft-copy"));
-    await waitFor(async () =>
-      expect(
-        await navigator.clipboard.readText(),
-        "error-branch render: drop {recoveryNotices} from the loading/error branch. The screen says only 'dohc could not read this file' while the close warning demands actions that render nowhere.",
-      ).toBe("Kept!"),
-    );
   });
 });

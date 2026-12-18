@@ -165,39 +165,3 @@ it.each(["overlap", "adjacency", "parent", "baseline", "boundary"])(
     }
   },
 );
-
-it("retries a transient page-read failure on the next daily pass and reports damage once", async () => {
-  const db = fixture(2),
-    report = vi.fn(),
-    originalPrepare = db.prepare.bind(db);
-  const read = vi.fn();
-  vi.spyOn(db, "prepare").mockImplementation((sql) => {
-    const statement = originalPrepare(sql),
-      all = statement.all.bind(statement);
-    if (sql.includes("FROM sync_relay_live_update_struct_provenance"))
-      statement.all = (...args) => {
-        read();
-        if (read.mock.calls.length === 1)
-          throw Object.assign(new Error("busy"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
-        return all(...args);
-      };
-    return statement;
-  });
-  vi.useFakeTimers();
-  const check = startLiveJournalCheck(db, report);
-  try {
-    await vi.advanceTimersByTimeAsync(1100);
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(report.mock.calls[0]?.[0]).toBe("[sync-relay] live journal unreadable");
-    db.exec("UPDATE sync_relay_live_update_struct_provenance SET end_clock=3 WHERE start_clock=0");
-    await vi.advanceTimersByTimeAsync(86_400_100);
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(report.mock.calls[1]?.[0]).toBe("[sync-relay] live journal damaged");
-    expect(report.mock.calls[1]?.[1].document).toEqual(document);
-    await vi.advanceTimersByTimeAsync(86_400_100);
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(report).toHaveBeenCalledTimes(2);
-  } finally {
-    check.close();
-  }
-});

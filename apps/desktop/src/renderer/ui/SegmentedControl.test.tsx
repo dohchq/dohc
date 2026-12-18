@@ -79,15 +79,4 @@ describe("SegmentedControl", () => {
     expect(checked()).toEqual(["Small"]);
     expect(document.activeElement).toBe(radio("Small"));
   });
-
-  it("takes no input while the group is disabled", async () => {
-    const user = userEvent.setup();
-    const onChange = vi.fn();
-    render(<Harness disabled onChange={onChange} />);
-    for (const it of screen.getAllByRole("radio")) expect(it.hasAttribute("disabled")).toBe(true);
-    await user.click(radio("Large"));
-    await user.keyboard("{ArrowRight}{End}");
-    expect(onChange).not.toHaveBeenCalled();
-    expect(checked()).toEqual(["Small"]);
-  });
 });

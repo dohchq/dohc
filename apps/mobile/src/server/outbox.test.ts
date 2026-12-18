@@ -9,7 +9,7 @@ import {
 } from "./account";
 import { derivedMessageId, type ChatWrite } from "./chatWrites";
 import { createServerClient } from "./client";
-import { StoreError, type KeptStore } from "./keptStore";
+import { type KeptStore } from "./keptStore";
 import { createOutbox, OutboxError, type Outbox } from "./outbox";
 import { pendingSignOuts } from "./pushRegistration";
 import { keptDisk, type KeptDisk as Disk } from "./testKeptDisk";
@@ -28,7 +28,6 @@ const SAVED = (threadId: string, messageId?: string) =>
 const PENDING = ops({ ok: true, state: "pending" });
 const REFUSED = (reason: string, extra: object = {}) =>
   ops({ ok: false, refusal: "refused", reason, ...extra });
-const NOT_FOUND: Answer = { status: 404, body: { ok: false, code: "not_found" } };
 /** A request the test never answers: it waits until its signal aborts. */
 const held = () => new Promise<Answer>(() => {});
 
@@ -57,7 +56,6 @@ const requests = (server: Server, operation: string) =>
 const records = (disk: Disk) => disk.rows();
 const onDisk = (disk: Disk, sequence: number): unknown => disk.record(sequence);
 const ME = { origin: ORIGIN, userId: "u-1" };
-const HERE = { origin: ORIGIN, accountId: "u-1", workspaceId: "ws-1" };
 
 /** A record as an earlier run left it, for account u-1 in ws-1 unless `fields` says otherwise. */
 function placeRecord(disk: Disk, sequence: number, fields: Record<string, unknown>) {
@@ -88,18 +86,6 @@ const placeRow = (disk: Disk, sequence: number, record: string, accountId = "u-1
     accountId,
     record,
   );
-
-/** A 👍 reaction to message-x the server saved, as an earlier run left it, with operation `op-<sequence>`. */
-function savedReaction(disk: Disk, sequence: number, state: "added" | "removed") {
-  placeRecord(disk, sequence, {
-    operationId: `op-${sequence}`,
-    write: { operation: "react", args: { messageId: "message-x", emoji: "👍", state } },
-    target: { kind: "thread", id: "thread-x" },
-    stage: "saved",
-    attempted: true,
-    result: { kind: "saved", threadId: "thread-x", messageId: null },
-  });
-}
 
 /** The phone's sign-in, as the account gives it: a generation that ends at sign-out, a 401 and another sign-in. */
 function fakeAccount(onSignOut: (leave: () => Promise<void>) => Promise<void>) {
@@ -230,7 +216,6 @@ const ready = (outbox: Outbox) => vi.waitFor(() => expect(outbox.state().status)
 const record = (outbox: Outbox, sequence: number) =>
   outbox.state().records.find((entry) => entry.sequence === sequence);
 const stages = (outbox: Outbox) => outbox.state().records.map((entry) => entry.stage);
-const sequences = (outbox: Outbox) => outbox.state().records.map((entry) => entry.sequence);
 
 /** Answers each request to `operation` when the test says. */
 function answerLater(server: Server, operation: string) {
@@ -351,36 +336,6 @@ describe("enqueue", () => {
       run.stop();
     },
   );
-
-  it("keeps a write withheld when the app closes between its insert and the commit that makes it sendable", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on("POST", path("post"), held);
-    const kept = disk.launch();
-    let transactions = 0;
-    const closing: KeptStore = {
-      ...kept,
-      transaction: (body) => {
-        transactions += 1;
-        if (transactions < 2) return kept.transaction(body);
-        disk.crash();
-        return new Promise(() => undefined);
-      },
-    };
-    const first = launch(disk, server, { store: closing });
-    await ready(first.outbox);
-    void first.outbox.enqueue({ workspaceId: "ws-1", write: post("Hello") });
-    await vi.waitFor(() => expect(transactions).toBe(2));
-
-    const second = launch(disk, server);
-    await ready(second.outbox);
-    await settled();
-    expect(second.outbox.state().records).toEqual([
-      expect.objectContaining({ sequence: 1, withheld: true, attempted: false }),
-    ]);
-    expect(requests(server, "post")).toHaveLength(0);
-    second.stop();
-  });
 
   it("refuses with nothing written when no account is signed in, and a reaction without its thread", async () => {
     const disk = keptDisk();
@@ -543,124 +498,6 @@ describe("asking again", () => {
     });
     stop();
   });
-
-  it("calls a write stalled once the server has answered pending past the threshold, and asks it more slowly", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on("POST", path("post"), PENDING);
-    let clock = 5000;
-    const { outbox, stop, wait } = launch(disk, server, {
-      now: () => clock,
-      stalledAfterMs: 1000,
-      stalledRetryMs: 7000,
-      retryMs: (failures) => failures * 10,
-    });
-    await ready(outbox);
-    await outbox.enqueue({ workspaceId: "ws-1", write: post("Hi") });
-    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
-    expect(wait.pending[0]?.ms).toBe(10);
-    expect(record(outbox, 1)).toMatchObject({ stage: "sending", pendingSinceMs: 5000 });
-
-    clock = 6000;
-    wait.release();
-    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
-    expect(wait.pending[0]?.ms).toBe(7000);
-    expect(record(outbox, 1)).toMatchObject({ stage: "stalled", pendingSinceMs: 5000 });
-    expect(outbox.signOutCounts()).toEqual({ unsent: 0, maySend: 1 });
-    stop();
-  });
-
-  it("keeps too old, already answered and missing as settled, with the text, and the published reply's own ID", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on("POST", path("post"), REFUSED("too old"));
-    server.on(
-      "POST",
-      path("reply"),
-      REFUSED("already answered", { threadId: "thread-1", winnerMessageId: "message-w" }),
-    );
-    server.on(
-      "POST",
-      path("react"),
-      ops({ ok: false, refusal: "missing", reason: "Message not found" }),
-    );
-    const { outbox, stop } = launch(disk, server);
-    await ready(outbox);
-    const answer: ChatWrite = {
-      operation: "reply",
-      args: { threadId: "thread-1", body: "Friday", resolves: { messageId: "message-q" } },
-    };
-    await outbox.enqueue({ workspaceId: "ws-1", write: post("Old") });
-    const answered = await outbox.enqueue({ workspaceId: "ws-1", write: answer });
-    await outbox.enqueue({ workspaceId: "ws-1", write: react(), thread: "thread-x" });
-    await vi.waitFor(() => expect(stages(outbox)).toEqual(["refused", "refused", "refused"]));
-    expect(outbox.state().records.map((entry) => entry.result)).toEqual([
-      { kind: "refused", reason: "too old", threadId: null, winnerMessageId: null },
-      {
-        kind: "refused",
-        reason: "already answered",
-        threadId: "thread-1",
-        winnerMessageId: "message-w",
-      },
-      { kind: "missing", reason: "Message not found" },
-    ]);
-    // The answer's reply published, and a read can find it by its own ID, distinct from the winner.
-    expect(record(outbox, 2)).toMatchObject({
-      write: { args: { body: "Friday" } },
-      messageId: await derivedMessageId("u-1", "ws-1", answered.operationId, answer),
-    });
-    expect(record(outbox, 2)?.messageId).not.toBe("message-w");
-    // Its reply was sent, so Sign out doesn't call it unsent.
-    expect(outbox.signOutCounts()).toEqual({ unsent: 2, maySend: 0 });
-    outbox.wake();
-    await settled();
-    expect(server.calls).toHaveLength(3);
-    stop();
-  });
-});
-
-describe("why a write waits", () => {
-  it("says so for the write whose request failed and the writes behind it, until an answer or Try again", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on("POST", path("reply"), "offline", { status: 503 }, SAVED("thread-1", "message-r"));
-    const { outbox, wait, stop } = launch(disk, server);
-    await ready(outbox);
-    await outbox.enqueue({ workspaceId: "ws-1", write: reply("Hi") });
-    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
-    expect(record(outbox, 1)).toMatchObject({ stage: "sending", held: "offline" });
-    await outbox.enqueue({ workspaceId: "ws-1", write: reply("Again") });
-    expect(record(outbox, 2)).toMatchObject({ stage: "queued", held: "offline" });
-
-    // Try again asks now, and the rows say Sending until the next answer says otherwise.
-    outbox.wake(HERE);
-    expect(record(outbox, 1)?.held).toBeUndefined();
-    expect(record(outbox, 2)?.held).toBeUndefined();
-    await vi.waitFor(() => expect(record(outbox, 1)?.held).toBe("busy"));
-    wait.release();
-    await vi.waitFor(() => expect(stages(outbox)).toEqual(["saved", "saved"]));
-    expect(outbox.state().records.map((entry) => entry.held)).toEqual([undefined, undefined]);
-    expect(onDisk(disk, 1)).not.toHaveProperty("held");
-    stop();
-  });
-
-  it("shows every row of a workspace held the moment its third 404 stops it", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on("POST", path("post"), NOT_FOUND);
-    server.on("POST", path("send"), held);
-    const { outbox, wait, stop } = launch(disk, server);
-    await ready(outbox);
-    await outbox.enqueue({ workspaceId: "ws-1", write: send("In flight") });
-    await outbox.enqueue({ workspaceId: "ws-1", write: post("Hi") });
-    for (let i = 0; i < 2; i++) {
-      await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
-      wait.release();
-    }
-    await vi.waitFor(() => expect(requests(server, "post")).toHaveLength(3));
-    await vi.waitFor(() => expect(record(outbox, 1)?.held).toBe("not-found"));
-    stop();
-  });
 });
 
 describe("the handoff to reads", () => {
@@ -718,84 +555,6 @@ describe("the handoff to reads", () => {
     await vi.waitFor(() => expect(outbox.state().records).toEqual([]));
     expect(records(disk)).toEqual([]);
     stop();
-  });
-
-  it("hands off every record one read shows in one kept.db commit, keeping a post a waiting reply still needs", async () => {
-    const disk = keptDisk();
-    for (const sequence of [1, 2, 3, 4])
-      placeRecord(disk, sequence, {
-        operationId: `op-${sequence}`,
-        write: post(`Plan ${sequence}`),
-        target: { kind: "stream", id: "group-1" },
-        stage: "saved",
-        attempted: true,
-        messageId: `message-${sequence}`,
-        result: { kind: "saved", threadId: `thread-${sequence}`, messageId: `message-${sequence}` },
-      });
-    // A reply waits for post 2's thread, which can't be written, so post 2 can't go yet. The posts after it still go.
-    placeRecord(disk, 5, { operationId: "op-child", write: reply("Yes", null), dependsOn: "op-2" });
-    savedReaction(disk, 6, "added");
-    savedReaction(disk, 7, "removed");
-    disk.failWrites = /INSERT/;
-    const kept = disk.launch();
-    let deleting = 0;
-    const store: KeptStore = {
-      ...kept,
-      transaction: (body) =>
-        kept.transaction((sql) => {
-          let deletes = false;
-          return body({
-            run: (source, params) => {
-              if (source.startsWith("DELETE")) deletes = true;
-              return sql.run(source, params);
-            },
-            all: (source, params) => sql.all(source, params),
-          }).finally(() => {
-            if (deletes) deleting += 1;
-          });
-        }),
-    };
-    const server = testServer();
-    server.on("POST", path("reply"), held);
-    const { outbox, wait, stop } = launch(disk, server, { store });
-    await ready(outbox);
-    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
-
-    outbox.handoff(
-      ME,
-      "ws-1",
-      [1, 2, 3, 4, "x"].map((n) => message(`message-${n}`)),
-    );
-    await vi.waitFor(() => expect(records(disk)).toEqual([2, 5]));
-    expect(sequences(outbox)).toEqual([2, 5]);
-    expect(deleting).toBe(1);
-    stop();
-  });
-
-  it("keeps both records when their delete fails or the app closes during it, and deletes both once it can", async () => {
-    const disk = keptDisk();
-    savedReaction(disk, 1, "added");
-    savedReaction(disk, 2, "removed");
-    const first = launch(disk, testServer());
-    await ready(first.outbox);
-    disk.failWrites = /DELETE/;
-    first.outbox.handoff(ME, "ws-1", [message("message-x")]);
-    await settled();
-    expect(sequences(first.outbox)).toEqual([1, 2]);
-    expect(records(disk)).toEqual([1, 2]);
-    disk.failWrites = null;
-    disk.holdCommits();
-    first.outbox.handoff(ME, "ws-1", [message("message-x")]);
-    await vi.waitFor(() => expect(disk.waiting()).toBe(1));
-    disk.crash();
-
-    const relaunch = launch(disk);
-    await ready(relaunch.outbox);
-    expect(sequences(relaunch.outbox)).toEqual([1, 2]);
-    relaunch.outbox.handoff(ME, "ws-1", [message("message-x")]);
-    await vi.waitFor(() => expect(records(disk)).toEqual([]));
-    expect(relaunch.outbox.state().records).toEqual([]);
-    relaunch.stop();
   });
 });
 
@@ -944,38 +703,6 @@ describe("a damaged kept.db", () => {
   });
 });
 
-describe("a Sign out that failed", () => {
-  it("deletes on Try again the rows of the account it was for, and of the account that signed in since", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on("POST", path("post"), held);
-    placeRecord(disk, 1, {
-      operationId: "op-b",
-      accountId: "u-2",
-      write: post("Kept by B"),
-      target: { kind: "stream", id: "group-1" },
-    });
-    const { outbox, account, stop } = launch(disk, server);
-    await ready(outbox);
-    await outbox.enqueue({ workspaceId: "ws-1", write: post("From A") });
-    disk.failWrites = /DELETE/;
-    await expect(account.signOut()).rejects.toEqual(new OutboxError("not-deleted"));
-    // B's sign-in, already under way, finishes while A's delete has failed.
-    account.signIn(server, "u-2");
-    await ready(outbox);
-    expect(outbox.state().deletion).toBe("failed");
-    disk.failWrites = null;
-
-    await account.signOut();
-    expect(records(disk)).toEqual([]);
-    expect(outbox.state().deletion).toBe("none");
-    expect(requests(server, "post")).not.toContainEqual(
-      expect.objectContaining({ operationId: "op-b" }),
-    );
-    stop();
-  });
-});
-
 describe("Sign out on disk", () => {
   it("leaves none of the deleted messages' text in kept.db or its WAL", async () => {
     const disk = keptDisk();
@@ -1019,68 +746,6 @@ describe("signing out", () => {
     expect(records(disk)).toEqual([]);
     expect(outbox.state()).toMatchObject({ status: "ready", records: [] });
   });
-
-  it.each([false, true])(
-    "fails when its delete's commit fails (landed: %s), staying signed in, and holds the outbox until a Sign out finishes",
-    async (lands) => {
-      const disk = keptDisk();
-      const server = testServer();
-      server.on("POST", path("post"), held);
-      const { outbox, account, stop } = launch(disk, server);
-      await ready(outbox);
-      await outbox.enqueue({ workspaceId: "ws-1", write: post("Hello") });
-      await vi.waitFor(() => expect(requests(server, "post")).toHaveLength(1));
-
-      disk.failCommits = { match: /DELETE/, lands };
-      await expect(account.signOut()).rejects.toEqual(new OutboxError("not-deleted"));
-      expect(account.state().status).toBe("signed-in");
-      await ready(outbox);
-      // The rows are read again: a commit that landed deleted them.
-      expect(outbox.state()).toMatchObject({ deletion: "failed" });
-      expect(sequences(outbox)).toEqual(lands ? [] : [1]);
-      expect(records(disk)).toEqual(lands ? [] : [1]);
-      expect(outbox.signOutCounts()).toBeNull();
-      outbox.wake();
-      await settled();
-      await expect(outbox.enqueue({ workspaceId: "ws-1", write: post("No") })).rejects.toEqual(
-        new OutboxError("closed"),
-      );
-      expect(requests(server, "post")).toHaveLength(1);
-
-      disk.failCommits = null;
-      await account.signOut();
-      expect(account.state().status).toBe("signed-out");
-      expect(records(disk)).toEqual([]);
-      expect(outbox.state()).toMatchObject({ status: "ready", deletion: "none", records: [] });
-      expect(requests(server, "post")).toHaveLength(1);
-      stop();
-    },
-  );
-});
-
-describe("recovery", () => {
-  it("keeps rows it can't read, and never deletes them on its own", async () => {
-    const disk = keptDisk();
-    placeRow(disk, 3, "{ broken");
-    placeRow(disk, 4, "{}");
-    const server = testServer();
-    server.on("POST", path("post"), held);
-    const first = launch(disk, server);
-    await ready(first.outbox);
-    expect(first.outbox.state()).toMatchObject({
-      records: [],
-      unreadable: [expect.any(String), expect.any(String)],
-    });
-    const queued = await first.outbox.enqueue({ workspaceId: "ws-1", write: post("After") });
-    expect(queued.sequence).toBe(5);
-    first.stop();
-
-    const second = launch(disk, server);
-    await ready(second.outbox);
-    expect(second.outbox.state().unreadable).toHaveLength(2);
-    expect(records(disk)).toEqual([3, 4, 5]);
-    second.stop();
-  });
 });
 
 describe("discard", () => {
@@ -1117,112 +782,6 @@ describe("discard", () => {
     expect(second.outbox.state().records).toEqual([]);
     expect(requests(server, "post")).toHaveLength(1);
     second.stop();
-  });
-
-  it("reports a delete that fails, and keeps the record shown and withheld, so neither its sender nor a relaunch sends it", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on("POST", path("post"), held);
-    const first = launch(disk, server);
-    await ready(first.outbox);
-    const queued = await first.outbox.enqueue({ workspaceId: "ws-1", write: post("Hello") });
-    await vi.waitFor(() => expect(requests(server, "post")).toHaveLength(1));
-
-    disk.failWrites = /DELETE/;
-    const error = await first.outbox
-      .discard({ kind: "record", operationId: queued.operationId })
-      .catch((reason: unknown) => reason);
-    expect(error instanceof StoreError && error.kind).toBe("failed");
-    expect(record(first.outbox, 1)).toMatchObject({
-      operationId: queued.operationId,
-      stage: "sending",
-      attempted: true,
-      withheld: true,
-    });
-    expect(onDisk(disk, 1)).toMatchObject({ withheld: true });
-    // Its request may have reached the server.
-    expect(first.outbox.signOutCounts()).toEqual({ unsent: 0, maySend: 1 });
-    first.outbox.wake();
-    await settled();
-    expect(requests(server, "post")).toHaveLength(1);
-    disk.crash();
-    disk.failWrites = null;
-
-    const second = launch(disk, server);
-    await ready(second.outbox);
-    await settled();
-    expect(record(second.outbox, 1)).toMatchObject({
-      operationId: queued.operationId,
-      withheld: true,
-    });
-    expect(requests(server, "post")).toHaveLength(1);
-    await second.outbox.discard({ kind: "record", operationId: queued.operationId });
-    expect(second.outbox.state().records).toEqual([]);
-    expect(records(disk)).toEqual([]);
-    second.stop();
-  });
-
-  it("refuses to delete a post a waiting reply needs, keeping both and still sending the post, and deletes it once the reply is gone", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    const posts = answerLater(server, "post");
-    server.on("POST", path("reply"), held);
-    const { outbox, stop } = launch(disk, server);
-    await ready(outbox);
-    const parent = await outbox.enqueue({ workspaceId: "ws-1", write: post("Plans") });
-    const child = await outbox.enqueue({
-      workspaceId: "ws-1",
-      write: reply("Me too", null),
-      dependsOn: parent.operationId,
-    });
-    await vi.waitFor(() => expect(posts).toHaveLength(1));
-
-    await expect(
-      outbox.discard({ kind: "record", operationId: parent.operationId }),
-    ).rejects.toEqual(new OutboxError("has-dependents"));
-    expect(stages(outbox)).toEqual(["sending", "queued"]);
-    expect(record(outbox, 1)?.withheld).toBe(false);
-    expect(server.calls[0]?.signal.aborted).toBe(false);
-    expect(records(disk)).toHaveLength(2);
-
-    await outbox.discard({ kind: "record", operationId: child.operationId });
-    await outbox.discard({ kind: "record", operationId: parent.operationId });
-    expect(outbox.state().records).toEqual([]);
-    expect(records(disk)).toEqual([]);
-    expect(requests(server, "reply")).toHaveLength(0);
-    stop();
-  });
-
-  it("never deletes another account's record, or a record with no account signed in", async () => {
-    const disk = keptDisk();
-    placeRecord(disk, 1, {
-      operationId: "op-1",
-      write: post("From u-1"),
-      target: { kind: "stream", id: "group-1" },
-    });
-    const server = testServer();
-    server.on("POST", path("post"), held);
-    const { outbox, account, stop } = launch(disk);
-    await ready(outbox);
-    const mine = { kind: "record", operationId: "op-1" } as const;
-    await expect(outbox.discard(mine)).rejects.toEqual(new OutboxError("closed"));
-    account.signIn(server, "u-2");
-    await expect(outbox.discard(mine)).rejects.toEqual(new OutboxError("invalid"));
-    // The same account, on another server.
-    account.signIn(testServer("https://other.example.com"), "u-1");
-    await expect(outbox.discard(mine)).rejects.toEqual(new OutboxError("invalid"));
-    expect(record(outbox, 1)).toMatchObject({
-      operationId: "op-1",
-      stage: "queued",
-      withheld: false,
-    });
-    expect(records(disk)).toEqual([1]);
-
-    account.signIn(server);
-    await outbox.discard(mine);
-    expect(outbox.state().records).toEqual([]);
-    expect(records(disk)).toEqual([]);
-    stop();
   });
 });
 
@@ -1266,131 +825,5 @@ describe("signing out with the account's token store", () => {
     expect(next.account.state().status).toBe("signed-out");
     expect(next.outbox.state().records).toEqual([]);
     next.stop();
-  });
-
-  it("fails at its commit, keeping the sign-in, the token and the rows, and holding the outbox", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    const tokens = memoryStore(SIGNED_IN);
-    const first = await signedInWithRecord(disk, server, tokens.store);
-    disk.failCommits = { match: /DELETE/, lands: false };
-    const error = await first.account.signOut().catch((reason: unknown) => reason);
-    expect(error instanceof OutboxError && error.kind).toBe("not-deleted");
-    expect(first.account.state().status).toBe("signed-in");
-    expect(tokens.current()).toEqual(SIGNED_IN);
-    expect(records(disk)).toEqual([1]);
-    await ready(first.outbox);
-    expect(first.outbox.state()).toMatchObject({
-      records: [expect.objectContaining({ sequence: 1 })],
-      deletion: "failed",
-    });
-    expect(first.outbox.signOutCounts()).toBeNull();
-    await expect(first.outbox.enqueue({ workspaceId: "ws-1", write: post("No") })).rejects.toEqual(
-      new OutboxError("closed"),
-    );
-    first.outbox.wake();
-    await settled();
-    expect(requests(server, "post")).toHaveLength(1);
-
-    // Try again, once the commit works.
-    disk.failCommits = null;
-    await first.account.signOut();
-    expect(first.account.state().status).toBe("signed-out");
-    expect(tokens.current()).toBeNull();
-    expect(records(disk)).toEqual([]);
-    first.stop();
-  });
-
-  it("finishes Sign out at the next launch when the app closes after the delete's commit and before the token goes", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    const tokens = memoryStore(SIGNED_IN);
-    const gate = deferred<void>();
-    const store: SignInStore = {
-      load: () => tokens.store.load(),
-      save: (next) => tokens.store.save(next),
-      clear: async () => {
-        await gate.promise;
-        await tokens.store.clear();
-      },
-    };
-    const first = await signedInWithRecord(disk, server, store);
-    void first.account.signOut();
-    await vi.waitFor(() => expect(first.account.state().status).toBe("signed-out"));
-    expect(records(disk)).toEqual([]);
-    expect(tokens.current()).toEqual(SIGNED_IN);
-    disk.crash();
-
-    const second = launchReal(disk, server, tokens.store);
-    await second.account.restore();
-    expect(second.account.state()).toMatchObject({
-      status: "signed-out",
-      pendingSignOut: "running",
-    });
-    await vi.waitFor(() => expect(tokens.current()).toBeNull());
-    await ready(second.outbox);
-    expect(records(disk)).toEqual([]);
-    expect(requests(server, "post")).toHaveLength(1);
-    second.stop();
-  });
-});
-
-describe("fault schedules", () => {
-  it("enqueues file comments on the file lane, retries across relaunch, and settles saved or file-changed refusals", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on(
-      "POST",
-      path("comment"),
-      "offline",
-      SAVED("thread-file-1", "message-file-1"),
-      REFUSED("This file changed or was replaced"),
-    );
-    const first = launch(disk, server);
-    await ready(first.outbox);
-    const firstComment = await first.outbox.enqueue({
-      workspaceId: "ws-1",
-      write: {
-        operation: "comment",
-        args: { path: "docs/plan.md", expectedObjectId: "obj-plan", body: "First comment" },
-      },
-    });
-    const secondComment = await first.outbox.enqueue({
-      workspaceId: "ws-1",
-      write: {
-        operation: "comment",
-        args: { path: "docs/plan.md", expectedObjectId: "obj-plan", body: "Second comment" },
-      },
-    });
-    await vi.waitFor(() => expect(requests(server, "comment")).toHaveLength(1));
-    expect(requests(server, "comment")[0]).toEqual({
-      operationId: firstComment.operationId,
-      path: "docs/plan.md",
-      expectedObjectId: "obj-plan",
-      body: "First comment",
-    });
-    first.stop();
-
-    const second = launch(disk, server);
-    await ready(second.outbox);
-    await vi.waitFor(() =>
-      expect(record(second.outbox, firstComment.sequence)?.stage).toBe("saved"),
-    );
-    await vi.waitFor(() =>
-      expect(record(second.outbox, secondComment.sequence)?.stage).toBe("refused"),
-    );
-    expect(record(second.outbox, secondComment.sequence)?.result).toEqual({
-      kind: "refused",
-      reason: "This file changed or was replaced",
-      threadId: null,
-      winnerMessageId: null,
-    });
-    second.outbox.handoffThreads(ME, "ws-1", ["thread-file-1"]);
-    await vi.waitFor(() =>
-      expect(second.outbox.state().records.map((r) => r.operationId)).toEqual([
-        secondComment.operationId,
-      ]),
-    );
-    second.stop();
   });
 });

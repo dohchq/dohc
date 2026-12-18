@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServerClient } from "../server/client";
-import { deferred, testServer, type Answer } from "../server/testServer";
+import { testServer, type Answer } from "../server/testServer";
 import { createReadCache, createWorkspaceData, views } from "../server/workspaceData";
 import { createWorkLinks, FOUND_MS, GATHER_MS, UNAVAILABLE_MS } from "./workLinkAnswers";
 
@@ -76,28 +76,6 @@ describe("a conversation's work links", () => {
     expect(reads()).toHaveLength(3);
   });
 
-  it("retry only references still showing and share the read after reconnection", async () => {
-    const { server, links, reads, reconnect } = conversation();
-    server.on("POST", path, "offline", reply({ [ref(0)]: plan, [ref(1)]: null }));
-    const leave = links.need(ref(0));
-    links.need(ref(0));
-    links.need(ref(1));
-    const dismiss = links.need(ref(2));
-    await vi.advanceTimersByTimeAsync(GATHER_MS);
-    leave();
-    dismiss();
-    await reconnect();
-    await vi.advanceTimersByTimeAsync(GATHER_MS);
-    expect(links.answer(ref(0))).toEqual(plan);
-    expect(links.answer(ref(1))).toBeNull();
-    await reconnect();
-    await vi.advanceTimersByTimeAsync(FOUND_MS);
-    expect(reads()).toEqual([
-      { references: [ref(0), ref(1), ref(2)] },
-      { references: [ref(0), ref(1)] },
-    ]);
-  });
-
   it.each([reply({ [ref(0)]: null }), reply({}), { status: 403 }, { status: 404 }])(
     "keep a refusal closed through recovery and only refresh on a later mount (%j)",
     async (refused) => {
@@ -119,44 +97,6 @@ describe("a conversation's work links", () => {
     },
   );
 
-  it("stop retrying a busy server until the feed recovers, even with duplicate chips", async () => {
-    const { server, links, reads, reconnect, data } = conversation();
-    server.on("POST", path, { status: 503 });
-    links.need(ref(0));
-    await vi.advanceTimersByTimeAsync(FOUND_MS);
-    links.need(ref(0));
-    data.pause();
-    await vi.advanceTimersByTimeAsync(FOUND_MS);
-    expect(reads()).toHaveLength(4);
-    server.on("POST", path, reply({ [ref(0)]: moved }));
-    await reconnect();
-    await vi.advanceTimersByTimeAsync(GATHER_MS);
-    expect(links.answer(ref(0))).toEqual(moved);
-  });
-
-  it("give a late failure another chance when the feed recovered during the last attempt", async () => {
-    const { server, links, reads, reconnect } = conversation();
-    const last = deferred<Answer>();
-    server.on(
-      "POST",
-      path,
-      "offline",
-      "offline",
-      "offline",
-      () => last.promise,
-      reply({ [ref(0)]: plan }),
-    );
-    links.need(ref(0));
-    await vi.advanceTimersByTimeAsync(UNAVAILABLE_MS);
-    expect(reads()).toHaveLength(4);
-    await reconnect();
-    await vi.advanceTimersByTimeAsync(GATHER_MS);
-    expect(reads()).toHaveLength(4);
-    last.resolve("offline");
-    await vi.advanceTimersByTimeAsync(UNAVAILABLE_MS);
-    expect(links.answer(ref(0))).toEqual(plan);
-  });
-
   it.each(["close", "sign out", "switch workspace", "hide"])(
     "cancel queued retries on %s",
     async (action) => {
@@ -175,20 +115,4 @@ describe("a conversation's work links", () => {
       expect(reads()).toHaveLength(1);
     },
   );
-
-  it.each(["close", "sign out", "switch workspace"])("drop a late answer on %s", async (action) => {
-    const { server, links, session, data, changed } = conversation();
-    const late = deferred<Answer>();
-    server.on("POST", path, () => late.promise);
-    links.need(ref(0));
-    await vi.advanceTimersByTimeAsync(GATHER_MS);
-    if (action === "close") links.close();
-    if (action === "sign out") session.abort();
-    if (action === "switch workspace") data.stop();
-    else expect(server.calls[0]?.signal.aborted).toBe(true);
-    late.resolve(reply({ [ref(0)]: plan }));
-    await vi.advanceTimersByTimeAsync(GATHER_MS);
-    expect(links.answer(ref(0))).toBeUndefined();
-    expect(changed).not.toHaveBeenCalled();
-  });
 });

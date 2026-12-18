@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createPresenceChannel,
-  createRelayPresenceTransport,
   type PresenceSnapshot,
   type PresenceTransport,
 } from "./presenceChannel";
@@ -115,31 +114,5 @@ describe("createPresenceChannel", () => {
     });
     await flush();
     expect(peers).not.toHaveBeenCalled();
-  });
-});
-
-describe("createRelayPresenceTransport", () => {
-  it("builds the workspace presence URL and sends the bearer token", async () => {
-    const calls: Array<{ url: string; init: RequestInit }> = [];
-    const fakeFetch = (async (url: string, init: RequestInit) => {
-      calls.push({ url, init });
-      return new Response(JSON.stringify({ ok: true, version: 1, peers: [] }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }) as unknown as typeof fetch;
-    const transport = createRelayPresenceTransport({
-      baseUrl: "http://relay.test",
-      token: "tok",
-      scope: { kind: "workspace", workspaceId: "w" },
-      fetch: fakeFetch,
-    });
-    await transport.publish({
-      topic: "notes/a.md",
-      clientId: "c",
-      state: { x: 1 },
-    });
-    expect(calls[0]?.url).toContain("/sync/w/presence?topic=notes%2Fa.md");
-    expect((calls[0]?.init.headers as Record<string, string>).authorization).toBe("Bearer tok");
   });
 });

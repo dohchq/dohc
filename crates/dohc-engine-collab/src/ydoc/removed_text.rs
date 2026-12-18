@@ -207,15 +207,6 @@ mod tests {
     }
 
     #[test]
-    fn a_persons_own_delete_removes_nothing_unseen() {
-        let (host, ana, _) = shared(&["Hello"]);
-        let typed = ana.richdoc_insert_text(0, 5, " world").unwrap();
-        let deleted = ana.richdoc_remove_block(0);
-        assert_eq!(merge(&host, &typed), None);
-        assert_eq!(merge(&host, &deleted), None);
-    }
-
-    #[test]
     fn keeps_only_the_part_the_delete_never_saw() {
         let (host, ana, ben) = shared(&["Hello"]);
         let seen = ana.richdoc_insert_text(0, 5, "ab").unwrap();

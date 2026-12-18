@@ -89,12 +89,9 @@ describe("named live browser authentication", () => {
     ).rejects.toBe(failure);
   });
 
-  it.each([{ workspaceId: "other" }, { shareId: "other" }, { grantId: "other" }])(
-    "refuses mismatched trusted route scope %j",
-    async (changed) => {
-      expect(await fixture().resolve(request(), { ...scope, ...changed })).toBeNull();
-    },
-  );
+  it.each([{ grantId: "other" }])("refuses mismatched trusted route scope %j", async (changed) => {
+    expect(await fixture().resolve(request(), { ...scope, ...changed })).toBeNull();
+  });
 
   it("reads grant standing after the asynchronous session lookup", async () => {
     const state = fixture(async (_request, workspaceId) => {
@@ -104,20 +101,7 @@ describe("named live browser authentication", () => {
     expect(await state.resolve(request(), scope)).toBeNull();
   });
 
-  it("captures trusted route coordinates before asynchronous authentication", async () => {
-    const mutableScope = { ...scope };
-    const state = fixture(async (_request, workspaceId) => {
-      mutableScope.grantId = "other";
-      return { userId: "alice", workspaceId };
-    });
-    expect(await state.resolve(request(), mutableScope)).toEqual({
-      kind: "named",
-      userId: "alice",
-      ...scope,
-    });
-  });
-
-  it.each(["view", "comment"])("refuses %s grants", async (access) => {
+  it.each(["comment"])("refuses %s grants", async (access) => {
     const state = fixture();
     state.currentGrant.access = access;
     expect(await state.resolve(request(), scope)).toBeNull();

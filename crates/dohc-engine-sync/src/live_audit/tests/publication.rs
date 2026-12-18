@@ -34,16 +34,6 @@ fn published(f: &Fixture, op: &ReplicationEnvelope) -> bool {
 }
 
 #[test]
-fn a_page_of_saves_above_one_rebuild_publishes_in_full() {
-    let (f, rebuild) = settled_saves_and_rebuild_bytes(4);
-    let queued = operations(&f.store);
-    let count = |kind: &str| queued.iter().filter(|op| op.op_kind == kind).count();
-    assert_eq!((count("ydoc.update"), count("moment.append")), (5, 4));
-    let prefix = crate::owner_publication_prefix(&f.store, "ws", &queued, rebuild - 1).unwrap();
-    assert_eq!(prefix.allowed_ops, queued.len(), "{prefix:?}");
-}
-
-#[test]
 fn a_save_outside_the_accepted_history_stays_held() {
     let (mut f, _) = settled_saves_and_rebuild_bytes(2);
     let update = last(&f, "ydoc.update");

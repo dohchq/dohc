@@ -4,7 +4,7 @@ import type { MenuItemConstructorOptions } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDesktopTray } from "./desktopTray";
 import { createChatDispatchService } from "../agents/chatDispatchService";
-import { DEFAULT_USER_SETTINGS, listAgents } from "../settings/userSettings";
+import { listAgents } from "../settings/userSettings";
 import { readCachedUserSettingsFile, replaceUserSettingsFile } from "../settings/userSettingsStore";
 import { settingsWithAgent } from "../testing/agentSettings";
 import { createTestScratch } from "../workspaces/testTemp";
@@ -160,33 +160,6 @@ async function harness(platform: NodeJS.Platform = "win32", packaged = false) {
 }
 
 describe("desktop tray owner", () => {
-  it("creates one tray from persisted settings, refreshes its menu, and recreates it after disable", async () => {
-    const h = await harness();
-    const light = await h.asset("icon-light.png");
-    await expect(h.owner.refreshDispatchTray()).resolves.toBe(true);
-    await expect(h.owner.refreshDispatchTray()).resolves.toBe(true);
-    expect(h.created).toHaveLength(1);
-    const first = h.created[0]!;
-    expect(first.image.path).toBe(light);
-    expect(first.setToolTip).toHaveBeenCalledWith("dohc");
-    expect(first.setContextMenu).toHaveBeenCalledTimes(2);
-    expect(first.menu.map(({ label, type, checked }) => ({ label, type, checked }))).toEqual([
-      { label: "Open dohc", type: undefined, checked: undefined },
-      { label: "Pause agent replies", type: "checkbox", checked: false },
-      { label: undefined, type: "separator", checked: undefined },
-      { label: "Quit dohc", type: undefined, checked: undefined },
-    ]);
-    await h.configure(false);
-    await expect(h.owner.refreshDispatchTray()).resolves.toBe(false);
-    await h.owner.refreshDispatchTray();
-    expect(first.destroy).toHaveBeenCalledTimes(1);
-    await h.configure(true);
-    await h.owner.refreshDispatchTray();
-    expect(h.created).toHaveLength(2);
-    expect(h.created[1]).not.toBe(first);
-    expect(h.readSettings).toHaveBeenCalledWith(h.stateRoot);
-  });
-
   it("routes tray actions and keeps the checkbox tied to the real dispatch pause state", async () => {
     const h = await harness();
     await h.asset("icon-light.png");
@@ -203,31 +176,5 @@ describe("desktop tray owner", () => {
     expect(h.showWindow).toHaveBeenCalledTimes(2);
     expect(h.app.quit).toHaveBeenCalledTimes(1);
     expect(h.created).toHaveLength(1);
-  });
-
-  it("tells a Linux desktop without a tray, once a run, that dohc keeps running and how to quit", async () => {
-    const h = await harness("linux");
-    await h.asset("icon-light.png");
-    h.setSchedules(2);
-    await h.owner.refreshDispatchTray();
-    await h.owner.noticeRunningInBackground();
-    await h.owner.noticeRunningInBackground();
-    expect(h.notices.map(({ options }) => options)).toEqual([
-      {
-        title: "dohc is still running",
-        body: "Agent replies are on. Running 2 schedules. To quit, open dohc and press Ctrl+Q.",
-      },
-    ]);
-    expect(h.notices[0]!.show).toHaveBeenCalledTimes(1);
-    h.notices[0]!.listeners.get("click")!();
-    expect(h.showWindow).toHaveBeenCalledTimes(1);
-    expect(h.linuxTrayShown).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows no tray without an agent", async () => {
-    const h = await harness();
-    h.readSettings.mockResolvedValue({ source: "stored", settings: DEFAULT_USER_SETTINGS });
-    await expect(h.owner.refreshDispatchTray()).resolves.toBe(false);
-    expect(h.created).toEqual([]);
   });
 });

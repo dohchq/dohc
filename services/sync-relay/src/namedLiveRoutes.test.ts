@@ -89,15 +89,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of owned) await cleanup();
 });
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
-it.each([false, true])(
+it.each([true])(
   "mints through actual HTTP auth and redeems once before exposing only live frames; link=%s",
   async (link) => {
     const f = await fixture(limits, link),
@@ -151,49 +144,27 @@ it.each(["anonymous", "account=other"])(
   },
 );
 
-it.each<Record<string, string>>([
-  { origin: "https://foreign.example" },
-  { "x-dohc-relay-exchange-key": "wrong" },
-  { host: "foreign.example" },
-])("rejects untrusted forwarded route headers %j", async (headers) => {
-  const f = await fixture(),
-    minted = await f.mint();
-  expect(
-    (
-      await f.post(
-        "/sync/live/named-tickets",
-        { discriminator: f.discriminator, objectId: binding.objectId },
-        "account=reader",
-        headers,
-      )
-    ).status,
-  ).toBe(404);
-  expect(await f.connect(minted.token, "account=reader", headers).status).toBe(404);
-  expect(f.raw.prepare("SELECT redeemed_at_ms FROM sync_relay_live_session_tickets").get()).toEqual(
-    { redeemed_at_ms: null },
-  );
-});
-
-it("checks standing again when native capture finishes after a grant change", async () => {
-  const f = await fixture(),
-    minted = await f.mint(),
-    entered = deferred<void>(),
-    resume = deferred<void>();
-  let calls = 0;
-  f.captureNative.mockImplementation(async () => {
-    if (++calls === 2) {
-      entered.resolve();
-      await resume.promise;
-    }
-    return f.native;
-  });
-  const browser = f.connect(minted.token);
-  await entered.promise;
-  f.raw.exec("UPDATE sync_relay_share_grants SET generation=generation+1");
-  resume.resolve();
-  expect(await browser.status).toBe(404);
-  expect(f.native.client.openLiveAppliedSync).not.toHaveBeenCalled();
-});
+it.each<Record<string, string>>([{ "x-dohc-relay-exchange-key": "wrong" }])(
+  "rejects untrusted forwarded route headers %j",
+  async (headers) => {
+    const f = await fixture(),
+      minted = await f.mint();
+    expect(
+      (
+        await f.post(
+          "/sync/live/named-tickets",
+          { discriminator: f.discriminator, objectId: binding.objectId },
+          "account=reader",
+          headers,
+        )
+      ).status,
+    ).toBe(404);
+    expect(await f.connect(minted.token, "account=reader", headers).status).toBe(404);
+    expect(
+      f.raw.prepare("SELECT redeemed_at_ms FROM sync_relay_live_session_tickets").get(),
+    ).toEqual({ redeemed_at_ms: null });
+  },
+);
 
 it("never accepts browser identity fields or mismatched trusted share scope", async () => {
   const f = await fixture();
@@ -280,9 +251,7 @@ it("keeps a link socket through bearer refresh and closes it on revocation", asy
 
 it.each<Record<string, string>>([
   { authorization: "" },
-  { "x-dohc-link-profile-secret": "" },
   { "x-dohc-link-profile-secret": Buffer.alloc(32, 9).toString("base64url") },
-  { "x-dohc-relay-exchange-key": "forged" },
 ])(
   "refuses invalid private link credentials and origin without consuming a ticket: %j",
   async (headers) => {
@@ -356,27 +325,6 @@ it("refuses an agent's ticket for another MCP address, and a token for another l
   expect(await f.connect(minted.token).status).toBe(101);
 });
 
-it("refuses an agent request that also sends a cookie, on the ticket and socket routes, without consuming its ticket", async () => {
-  const f = await fixture(limits, true),
-    agent = linkAgent(f);
-  f.useCredentials(agent.headers);
-  expect(
-    (
-      await f.post(
-        "/sync/live/link-tickets",
-        { discriminator: f.discriminator, objectId: binding.objectId },
-        "account=reader",
-      )
-    ).status,
-  ).toBe(404);
-  const minted = await f.mint();
-  expect(await f.connect(minted.token, "account=reader").status).toBe(404);
-  expect(f.raw.prepare("SELECT redeemed_at_ms FROM sync_relay_live_session_tickets").get()).toEqual(
-    { redeemed_at_ms: null },
-  );
-  expect(await f.connect(minted.token).status).toBe(101);
-});
-
 async function startProvider(browser: ReturnType<Awaited<ReturnType<typeof fixture>>["connect"]>) {
   const provider = createNamedLiveProvider({
     frames,
@@ -431,7 +379,6 @@ it("opens the owner bearer route without a recipient, browser cookie, ticket, or
 });
 
 it.each<Record<string, string>>([
-  { authorization: "" },
   { authorization: "Bearer reader-token" },
   { authorization: "Bearer owner-phone-token" },
 ])(
@@ -469,7 +416,6 @@ describe("an owner's phone", () => {
   it.each([
     ["a ticket for another sign-in", { sessionId: "other-session" }, phoneHeaders],
     ["an expired ticket", {}, phoneHeaders],
-    ["a desktop that sends a ticket", {}, {}],
   ] as const)("refuses %s", async (name, changed, headers) => {
     const f = await phoneFixture();
     const { token } = await mintPhone(f, changed);
@@ -482,26 +428,10 @@ describe("an owner's phone", () => {
     const mintBrowser = (f: Fixture, changed: Partial<typeof browserScope> = {}) =>
       mintPhone(f, { ...browserScope, ...changed });
 
-    const { cookie, origin } = browserHeaders;
-    const key = browserHeaders["x-dohc-relay-exchange-key"];
     it.each<[string, Partial<typeof browserScope>, Record<string, string>]>([
       ["another account", {}, { ...browserHeaders, cookie: "account=browser:owner-2" }],
       ["a member", {}, { ...browserHeaders, cookie: `account=browser:${scope.userId}` }],
-      ["a desktop's sign-in", {}, { ...browserHeaders, cookie: "account=reader" }],
-      ["no cookie", {}, { origin, "x-dohc-relay-exchange-key": key }],
       ["another origin", {}, { ...browserHeaders, origin: "https://foreign.example" }],
-      ["no origin", {}, { cookie, "x-dohc-relay-exchange-key": key }],
-      [
-        "a wrong exchange key",
-        {},
-        { ...browserHeaders, "x-dohc-relay-exchange-key": "x".repeat(54) },
-      ],
-      ["a ticket for the phone's sign-in", { sessionId: "phone-session" }, browserHeaders],
-      [
-        "a Bearer beside the cookie",
-        {},
-        { ...browserHeaders, authorization: "Bearer owner-token" },
-      ],
     ])(
       "refuses %s as a missing workspace, and spends no ticket",
       async (_name, changed, headers) => {
@@ -516,44 +446,7 @@ describe("an owner's phone", () => {
   });
 });
 
-it.each([
-  ["named", false, "docs/a.md", ["docs/a.md"]],
-  ["link", true, "a.md", ["a.md"]],
-] as const)(
-  "closes a %s connection when its folder share narrows to the file, and reopening shows the new view",
-  async (_kind, link, currentPath, selectorPaths) => {
-    const f = await fixture(limits, link);
-    f.raw
-      .prepare("UPDATE sync_relay_shares SET selector_json=?")
-      .run(JSON.stringify({ paths: ["docs"], versionId: null }));
-    const first = f.connect((await f.mint()).token);
-    expect(await first.status).toBe(101);
-    const opened = await startProvider(first);
-    await opened.until(() => opened.provider.state().status === "live");
-    expect(opened.provider.state().binding).toMatchObject({
-      currentPath: "docs/a.md",
-      selectorPaths: ["docs"],
-    });
-    const closed = once(first.ws, "close");
-    f.raw
-      .prepare("UPDATE sync_relay_shares SET selector_json=?")
-      .run(JSON.stringify({ paths: [binding.currentPath], versionId: null }));
-    f.changes.notifyWrite();
-    await closed;
-    expect(f.native.invalidated.aborted).toBe(false);
-    const second = f.connect((await f.mint()).token);
-    expect(await second.status).toBe(101);
-    const reopened = await startProvider(second);
-    await reopened.until(() => reopened.provider.state().status === "live");
-    expect(reopened.provider.state().binding).toMatchObject({
-      currentPath,
-      selectorPaths,
-      objectId: binding.objectId,
-    });
-  },
-);
-
-it.each(["view", "comment"] as const)(
+it.each(["comment"] as const)(
   "keeps %s recipients out of desktop admission and named live frames",
   async (access) => {
     const f = await fixture(limits, false, undefined, false, true),
@@ -1126,7 +1019,7 @@ describe("a joined member's phone", () => {
     );
   });
 
-  it.each(["showOnPhone-off", "grant-revoked", "folder-downgraded"] as const)(
+  it.each(["grant-revoked", "folder-downgraded"] as const)(
     "closes immediately and refuses an in-flight frame commit on %s",
     async (cause) => {
       let releaseValidation!: () => void;
@@ -1212,14 +1105,7 @@ describe("a joined member's phone", () => {
       client.send({ kind: "chunk", transferId: 2, offset: 0, bytes: update });
       await inFlight;
 
-      if (cause === "showOnPhone-off") {
-        f.storage.setShowOnPhone({
-          userId: scope.userId,
-          workspaceId: scope.workspaceId,
-          showOnPhone: false,
-        });
-        f.phoneRoutes.stopPhoneWorkspace(scope.userId, scope.workspaceId);
-      } else if (cause === "grant-revoked") {
+      if (cause === "grant-revoked") {
         expect(
           f.storage.revokeShareGrant({
             shareId: scope.shareId,

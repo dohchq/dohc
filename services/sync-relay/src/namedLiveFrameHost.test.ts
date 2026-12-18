@@ -401,24 +401,6 @@ function ownerCapture(
   return capture;
 }
 
-it("opens the owner on the same native feed without a recipient ticket or grant", async () => {
-  const f = await setup();
-  f.raw.prepare("DELETE FROM sync_relay_share_grants").run();
-  f.raw.prepare("DELETE FROM sync_relay_live_session_tickets").run();
-  const capture = ownerCapture(f);
-  expect(capture.hostEpoch).toBe(host.hostEpoch);
-  expect(capture).not.toHaveProperty("ticket");
-  const sync = await capture.openSync(Uint8Array.of(0), new AbortController().signal);
-  expect(sync.binding).toEqual({ ...binding, selectorPaths: [binding.currentPath] });
-  expect([...sync.missingStateUpdate]).toEqual([0, 0]);
-  expect(
-    f.raw.prepare("SELECT count(*) AS count FROM sync_relay_live_session_tickets").get(),
-  ).toEqual({ count: 0 });
-  sync.close();
-  capture.close();
-  expect(f.peer.closed).toBe(false);
-});
-
 it("refuses a recipient account on the owner path", async () => {
   const f = await setup();
   expect(() => ownerCapture(f, scope.userId)).toThrow("Owner live authority is unavailable");

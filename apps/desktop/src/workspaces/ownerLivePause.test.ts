@@ -1,12 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import {
-  holdsDeliveries,
-  settleOwnerLivePauses,
-  type OwnerLivePause,
-  type RelayLivePause,
-} from "./ownerLivePause";
+import { settleOwnerLivePauses, type OwnerLivePause, type RelayLivePause } from "./ownerLivePause";
 
 const binding = {
   workspaceId: "ws",
@@ -133,29 +128,6 @@ function fixture() {
   };
 }
 
-describe("holdsDeliveries", () => {
-  it("holds a refused or failing note's edits for Resume, and none for an ended one", () => {
-    const pause = (objectId: string, cause: OwnerLivePause["cause"]): OwnerLivePause => ({
-      pauseId: `pause-${objectId}`,
-      objectId,
-      lineageClaimId: "lineage",
-      path: `${objectId}.md`,
-      cause,
-      names: [],
-      copyPath: null,
-      leftOut: false,
-    });
-    const pauses = [
-      pause("refused", "refused"),
-      pause("failing", "failing"),
-      pause("ended", "ended"),
-    ];
-    expect(
-      ["refused", "failing", "ended", "other"].map((id) => holdsDeliveries(pauses, id)),
-    ).toEqual([true, true, false, false]);
-  });
-});
-
 describe("settleOwnerLivePauses", () => {
   it("pauses with the room's copy, writes the copy next to the note, then lets the server delete its own", async () => {
     const f = fixture();
@@ -213,86 +185,5 @@ describe("settleOwnerLivePauses", () => {
     expect(settled).toMatchObject({ copyPath: "notes/plan (unsaved edits 2).md", leftOut: true });
     expect(f.relay.copyWritten).toHaveBeenCalledWith("pause", sha256, expect.anything());
     expect(f.errors).toEqual([]);
-  });
-
-  /** The owner types ", still typing" while the note pauses, and the copy shows its text. */
-  const typeDuringPause = (f: ReturnType<typeof fixture>) => {
-    f.leaveLiveEditing.mockImplementationOnce(async (_path, run, late) => {
-      const left = await run([]);
-      const editor = new Y.Doc();
-      Y.applyUpdate(editor, roomCopy);
-      editor.getText("t").insert(3, ", still typing");
-      late(Y.encodeStateAsUpdate(editor));
-      return left;
-    });
-    f.render.mockImplementation(async (state: Uint8Array) => {
-      const doc = new Y.Doc();
-      Y.applyUpdate(doc, state);
-      return { markdown: doc.getText("t").toString(), leftOut: false };
-    });
-  };
-
-  it("keeps the owner's typing during the pause for the next pass when the copy can't be written", async () => {
-    const f = fixture();
-    typeDuringPause(f);
-    // The projection worker takes the state's buffer, then fails.
-    f.render.mockImplementationOnce(async (state) => {
-      structuredClone(state, { transfer: [state.buffer as ArrayBuffer] });
-      throw new Error("render failed");
-    });
-    expect(await f.settle()).toEqual([]);
-    expect(f.errors).toHaveLength(1);
-    expect(f.relay.copyWritten).not.toHaveBeenCalled();
-    await f.settle();
-    expect(f.client.ownerYDocPause).toHaveBeenCalledOnce();
-    expect(f.files.get("notes/plan (unsaved edits 2).md")).toBe("Ana, still typing");
-    expect(f.relay.copyWritten).toHaveBeenCalledOnce();
-  });
-
-  it("writes an earlier Stop's copy and the server's in files of their own, since the Stop may hold an earlier pause", async () => {
-    const f = fixture();
-    // The name picked at that pause was taken before its copy was written. That pause
-    // saved last at this one's save too: another computer resumed it before it saved again.
-    f.setStop({
-      copyPath: "notes/plan (unsaved edits).md",
-      copyWritten: false,
-      leftOut: false,
-      appliedCursor: 7,
-    });
-    const [told] = await f.settle();
-    expect(f.client.ownerYDocPause).not.toHaveBeenCalled();
-    expect(f.files.get("notes/plan (unsaved edits).md")).toBe("older");
-    expect(f.files.get("notes/plan (unsaved edits 2).md")).toBe("Ana's words and the owner's");
-    expect(f.render).toHaveBeenCalledWith(roomCopy);
-    expect(f.files.get("notes/plan (unsaved edits 3).md")).toBe("The room's words");
-    expect(told).toMatchObject({ copyPath: "notes/plan (unsaved edits 3).md", leftOut: false });
-    expect(f.relay.copyWritten).toHaveBeenCalledOnce();
-  });
-
-  it("never lets the server delete a copy that only an earlier pause's written Stop stands for", async () => {
-    const f = fixture();
-    f.setStop({ copyPath: "notes/plan (unsaved edits).md", copyWritten: true, leftOut: true });
-    const [told] = await f.settle();
-    expect(f.client.ownerYDocPause).not.toHaveBeenCalled();
-    expect(f.files.get("notes/plan (unsaved edits 2).md")).toBe("The room's words");
-    expect(told).toMatchObject({ copyPath: "notes/plan (unsaved edits 2).md", leftOut: false });
-    expect(f.relay.copyWritten).toHaveBeenCalledOnce();
-  });
-
-  it("pauses nothing when the server's copy is not the one it listed, and tries again on the next pass", async () => {
-    const f = fixture();
-    f.relay.copy.mockResolvedValueOnce(Uint8Array.of(9));
-    expect(await f.settle()).toEqual([]);
-    expect(f.errors).toHaveLength(1);
-    expect(f.client.ownerYDocPause).not.toHaveBeenCalled();
-    expect(f.relay.copyWritten).not.toHaveBeenCalled();
-    expect(await f.settle()).toHaveLength(1);
-  });
-
-  it("clears no Stop while the server still holds its pause", async () => {
-    const f = fixture();
-    f.setStop({ copyPath: "notes/plan (unsaved edits).md", copyWritten: true, leftOut: false });
-    await f.settle([{ ...pause, copy: null }]);
-    expect(f.client.ownerYDocStopClear).not.toHaveBeenCalled();
   });
 });

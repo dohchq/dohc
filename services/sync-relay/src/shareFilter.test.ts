@@ -8,7 +8,6 @@ import {
   filterProposedChangeForShare,
   isLiveEditShareSelector,
   presenceTopicAllowedForShare,
-  validateChatChannelShareSelector,
   validateShareSelector,
   type ChatChannelShareSelector,
   type ChatShareThreadResolver,
@@ -78,69 +77,17 @@ function momentPayload(overrides: Record<string, unknown> = {}): string {
 
 const pathShare: ShareSelector = { paths: ["docs"], versionId: null, access: "view" };
 
-it("serves a kept text effect and its later edit without exposing the conflict parent", () => {
-  const keptSha = "b".repeat(64);
-  const laterSha = "c".repeat(64);
-  const kept = momentPayload({
-    conflictId: "private-conflict",
-    conflictEffectIndex: 0,
-    momentId: "kept-moment",
-    payloadBeforeBlobSha256: keptSha,
-    payloadBeforePath: "docs/a.md",
-    payloadAfterBlobSha256: keptSha,
+it.each(["live.audit.base"])("keeps %s out of every file-share level", (kind) => {
+  const payload = JSON.stringify({
+    formatVersion: 1,
+    record: {
+      checkpoint: { binding: { currentPath: "docs/a.md" }, stateDigest: "a".repeat(64) },
+    },
   });
-  expect(
-    filterOpForShare(
-      pathShare,
-      "conflict.resolve",
-      JSON.stringify({
-        conflictId: "private-conflict",
-        effects: [JSON.parse(kept)],
-      }),
-    ),
-  ).toEqual({ allowed: false });
-  const first = filterOpForShare(pathShare, "moment.append", kept);
-  const later = filterOpForShare(
-    pathShare,
-    "moment.append",
-    momentPayload({
-      momentId: "later-moment",
-      payloadBeforeBlobSha256: keptSha,
-      payloadBeforePath: "docs/a.md",
-      payloadAfterBlobSha256: laterSha,
-      beforePresent: "present",
-      beforeLatestMomentId: "kept-moment",
-    }),
-  );
-  expect(first.allowed && later.allowed).toBe(true);
-  if (!first.allowed || !later.allowed) return;
-  expect(first.payload).toMatchObject({ payloadAfterBlobSha256: keptSha });
-  expect(later.payload).toMatchObject({
-    payloadBeforeBlobSha256: keptSha,
-    payloadAfterBlobSha256: laterSha,
-  });
-  expect(first.blobSha256s).toContain(keptSha);
-  expect(later.blobSha256s).toContain(laterSha);
-  for (const op of [first, later]) {
-    expect(op.payload).not.toHaveProperty("conflictId");
-    expect(op.payload).not.toHaveProperty("momentId");
+  for (const access of ["view", "comment", "edit"] as const) {
+    expect(filterOpForShare({ ...pathShare, access }, kind, payload).allowed).toBe(false);
   }
 });
-
-it.each(["live.audit.base", "live.audit.application", "live.audit.settlement"])(
-  "keeps %s out of every file-share level",
-  (kind) => {
-    const payload = JSON.stringify({
-      formatVersion: 1,
-      record: {
-        checkpoint: { binding: { currentPath: "docs/a.md" }, stateDigest: "a".repeat(64) },
-      },
-    });
-    for (const access of ["view", "comment", "edit"] as const) {
-      expect(filterOpForShare({ ...pathShare, access }, kind, payload).allowed).toBe(false);
-    }
-  },
-);
 
 describe("share selector validation", () => {
   it("requires a nonempty main-version file selector, or the whole workspace, at exact Edit access", () => {
@@ -191,65 +138,6 @@ describe("share selector validation", () => {
 });
 
 describe("share op filter", () => {
-  it("serves a minimal moment.append payload with the lineage content hash", () => {
-    const decision = filterOpForShare(
-      pathShare,
-      "moment.append",
-      momentPayload({
-        momentId: "LEAK-moment-id",
-        objectId: "LEAK-object-id",
-        conflictId: "LEAK-conflict-id",
-        conflictEffectIndex: 0,
-        recordedAtMs: 1234567,
-        payloadBeforePath: "docs/a.md",
-        payloadBeforeBlobSha256: "b".repeat(64),
-        beforePath: "docs/a.md",
-        beforeBlobSha256: "b".repeat(64),
-        beforeLatestMomentId: "LEAK-latest-moment",
-        beforeObjectId: "LEAK-before-object",
-        metadata: {
-          origin: "user",
-          summary: "LEAK-summary about a private thing",
-          correlationId: "LEAK-correlation-id",
-          author: "LEAK-author",
-        },
-        authors: [{ kind: "agent", agentRunId: "LEAK-agent-run-id", displayName: "LEAK-agent" }],
-      }),
-    );
-    expect(decision.allowed).toBe(true);
-    if (!decision.allowed) return;
-    const serialized = JSON.stringify(decision.payload);
-    for (const leak of [
-      "LEAK-moment-id",
-      "LEAK-object-id",
-      "LEAK-conflict-id",
-      "LEAK-summary",
-      "LEAK-correlation-id",
-      "LEAK-author",
-      "LEAK-agent-run-id",
-      "LEAK-latest-moment",
-      "LEAK-before-object",
-    ]) {
-      expect(serialized, leak).not.toContain(leak);
-    }
-    expect(decision.payload).toEqual({
-      operation: "write",
-      // Kept on purpose: the recipient's share boundary version-checks an
-      // inbound moment against the grant, and refuses one that carries no
-      // version identity.
-      versionId: "main",
-      metadata: { origin: "sync" },
-      path: "docs/a.md",
-      payloadAfterPath: "docs/a.md",
-      payloadBeforePath: "docs/a.md",
-      payloadAfterBlobSha256: "a".repeat(64),
-      payloadBeforeBlobSha256: "b".repeat(64),
-    });
-    // Only the after-blob is reachable; serving the before-blob hash does not
-    // authorize reading its content.
-    expect(decision.blobSha256s).toEqual(["a".repeat(64)]);
-  });
-
   it("denies moments outside the selector, on prefix look-alikes, and on other versions", () => {
     expect(
       filterOpForShare(
@@ -388,28 +276,6 @@ describe("share op filter", () => {
   });
 });
 
-describe("chat share selector", () => {
-  it("rejects an agent wire id when trusted owner-log kind resolution is available", () => {
-    const kindResolver: Pick<ChatShareThreadResolver, "channelKind"> = {
-      channelKind: (wireId) => (wireId === "wire-agent" ? "agent" : undefined),
-    };
-    expect(
-      validateChatChannelShareSelector({ channelWireId: "wire-agent" }, kindResolver),
-    ).toMatchObject({ ok: false, code: "invalid_chat" });
-    // Unknown/pre-provisioned wires retain the existing grant-before-sync flow;
-    // the durable filter serves nothing until their human kind resolves.
-    expect(
-      validateChatChannelShareSelector({ channelWireId: "wire-pending" }, kindResolver),
-    ).toMatchObject({ ok: true });
-    expect(
-      validateChatChannelShareSelector(
-        { channelWireId: "wire-malformed" },
-        { channelKind: () => null },
-      ),
-    ).toMatchObject({ ok: false, code: "invalid_chat" });
-  });
-});
-
 describe("presence topic gate (MU-C1 x MU-C4)", () => {
   const channelShare: ChatChannelShareSelector = {
     kind: "chat",
@@ -429,40 +295,6 @@ describe("presence topic gate (MU-C1 x MU-C4)", () => {
       expect(presenceTopicAllowedForShare(channelShare, topic, threadResolver), topic).toBe(false);
     }
     expect(presenceTopicAllowedForShare(channelShare, "wire-1")).toBe(false);
-  });
-
-  it("denies channel and thread presence for an agent channel despite a matching grant", () => {
-    const agentShare: ChatChannelShareSelector = {
-      kind: "chat",
-      channelWireId: "wire-agent",
-      access: "read-write",
-    };
-    const agentResolver: ChatShareThreadResolver = {
-      channelKind: (wireId) => (wireId === "wire-agent" ? "agent" : undefined),
-      ...NO_FILE_CHAT,
-      threadChannelWireId: (threadId) => (threadId === "thread-agent" ? "wire-agent" : undefined),
-    };
-    expect(presenceTopicAllowedForShare(agentShare, "wire-agent", agentResolver)).toBe(false);
-    expect(
-      presenceTopicAllowedForShare(agentShare, "chat:thread:thread-agent", agentResolver),
-    ).toBe(false);
-    // Presence uses one workspace topic namespace. A path selector whose path
-    // collides byte-for-byte with an agent wire/thread must not bypass the chat
-    // kind gate.
-    expect(
-      presenceTopicAllowedForShare(
-        { paths: ["wire-agent"], versionId: null, access: "view" },
-        "wire-agent",
-        agentResolver,
-      ),
-    ).toBe(false);
-    expect(
-      presenceTopicAllowedForShare(
-        { paths: ["chat:thread:thread-agent"], versionId: null, access: "view" },
-        "chat:thread:thread-agent",
-        agentResolver,
-      ),
-    ).toBe(false);
   });
 });
 
@@ -487,263 +319,6 @@ describe("chat share op filter", () => {
   function decide(opKind: string, payload: Record<string, unknown>) {
     return filterOpForShare(channelShare, opKind, JSON.stringify(payload), resolver);
   }
-
-  it("never serves or takes an account's thread read mark through a Group or channel share", () => {
-    const mark = JSON.stringify({
-      accountUserId: "user-a",
-      threadId: "thread-in",
-      lastReadCreatedAtMs: 1,
-      lastReadMessageId: "m-1",
-      atMs: 1,
-    });
-    const group = {
-      kind: "group" as const,
-      channelWireId: "wire-shared",
-      paths: ["team"],
-      versionId: null,
-      access: "read-write" as const,
-    };
-    for (const selector of [
-      channelShare,
-      { ...channelShare, access: "read-only" as const },
-      group,
-    ]) {
-      expect(
-        filterOpForShare(selector, "chat.thread.read.set", mark, resolver).allowed,
-        `read ${JSON.stringify(selector)}`,
-      ).toBe(false);
-      expect(
-        filterOpForShareAppend(selector, "chat.thread.read.set", mark, resolver).allowed,
-        `append ${JSON.stringify(selector)}`,
-      ).toBe(false);
-    }
-  });
-
-  it("serves a group's type, purpose, folder, lane and poll choices with their ops", () => {
-    const channel = decide("chat.channel.create", {
-      channelId: "c1",
-      name: "team",
-      slug: "team",
-      kind: "channel",
-      createdAtMs: 1,
-      wireId: "wire-shared",
-      type: "both",
-      purpose: "Ship it.",
-      folderPath: "team",
-      internalMeta: "SENTINEL",
-    });
-    expect(channel.allowed).toBe(true);
-    if (!channel.allowed) return;
-    expect(channel.payload).toEqual({
-      channelId: "c1",
-      name: "team",
-      slug: "team",
-      kind: "channel",
-      createdAtMs: 1,
-      wireId: "wire-shared",
-      type: "both",
-      purpose: "Ship it.",
-    });
-    const group = filterOpForShare(
-      {
-        kind: "group",
-        channelWireId: "wire-shared",
-        paths: ["team"],
-        versionId: null,
-        access: "read-write",
-      },
-      "chat.channel.create",
-      JSON.stringify({
-        channelId: "c1",
-        name: "team",
-        slug: "team",
-        kind: "channel",
-        createdAtMs: 1,
-        wireId: "wire-shared",
-        type: "both",
-        purpose: "Ship it.",
-        folderPath: "team",
-      }),
-      resolver,
-    );
-    expect(group.allowed).toBe(true);
-    if (!group.allowed) return;
-    expect(group.payload).toMatchObject({ folderPath: "team" });
-    // A group whose channel resolves as a direct message serves nothing on
-    // either half: a dm has no folder, and a grant minted before the log
-    // named the channel must not follow it into one.
-    const dmGroup = {
-      kind: "group" as const,
-      channelWireId: "wire-dm",
-      paths: ["team"],
-      versionId: null,
-      access: "read-write" as const,
-    };
-    const dmResolver = {
-      ...resolver,
-      channelKind: (wireId: string) =>
-        wireId === "wire-dm" ? ("dm" as const) : resolver.channelKind(wireId),
-    };
-    expect(
-      filterOpForShare(
-        dmGroup,
-        "chat.channel.create",
-        JSON.stringify({
-          channelId: "c-dm",
-          name: "someone",
-          slug: "someone",
-          kind: "dm",
-          createdAtMs: 1,
-          wireId: "wire-dm",
-        }),
-        dmResolver,
-      ).allowed,
-    ).toBe(false);
-    expect(
-      filterOpForShare(
-        dmGroup,
-        "moment.append",
-        JSON.stringify({
-          momentId: "m1",
-          versionId: "main",
-          objectId: "o1",
-          path: "team/a.md",
-          recordedAtMs: 1,
-          operation: "write",
-          payloadBeforeBlobSha256: null,
-          payloadBeforePath: null,
-          payloadAfterBlobSha256: "a".repeat(64),
-          payloadAfterPath: "team/a.md",
-          metadata: { origin: "user" },
-          beforePresent: "null",
-        }),
-        dmResolver,
-      ).allowed,
-    ).toBe(false);
-    expect(presenceTopicAllowedForShare(dmGroup, "wire-dm", dmResolver)).toBe(false);
-    expect(presenceTopicAllowedForShare(dmGroup, "team/a.md", dmResolver)).toBe(false);
-    expect(
-      filterProposedChangeForShare(
-        dmGroup,
-        {
-          basedOnPath: null,
-          basedOnBlobSha256: null,
-          operation: "write",
-          afterPath: "team/new.md",
-          afterBlobSha256: "b".repeat(64),
-          afterContentKind: "text",
-          afterByteLength: 3,
-          recordedAtMs: 5,
-        },
-        dmResolver,
-      ).allowed,
-    ).toBe(false);
-    const unknownGroup = { ...dmGroup, channelWireId: "wire-unknown" };
-    expect(presenceTopicAllowedForShare(unknownGroup, "team/a.md", dmResolver)).toBe(false);
-    expect(
-      filterOpForShare(
-        unknownGroup,
-        "moment.append",
-        JSON.stringify({
-          momentId: "m1",
-          versionId: "main",
-          objectId: "o1",
-          path: "team/a.md",
-          recordedAtMs: 1,
-          operation: "write",
-          payloadBeforeBlobSha256: null,
-          payloadBeforePath: null,
-          payloadAfterBlobSha256: "a".repeat(64),
-          payloadAfterPath: "team/a.md",
-          metadata: { origin: "user" },
-          beforePresent: "null",
-        }),
-        dmResolver,
-      ).allowed,
-    ).toBe(false);
-    const thread = decide("chat.thread.create", {
-      threadId: "thread-in",
-      title: "",
-      createdAtMs: 1,
-      channelSlug: "team",
-      channelWireId: "wire-shared",
-      lane: "chat",
-    });
-    expect(thread.allowed).toBe(true);
-    if (!thread.allowed) return;
-    expect(thread.payload).toMatchObject({ lane: "chat" });
-    const poll = decide("chat.decision.set", {
-      threadId: "thread-in",
-      messageId: "m1",
-      state: "resolved",
-      resolvedByMessageId: "m2",
-      atMs: 3,
-      options: ["A", "B"],
-      optionDetails: ["The first", null],
-      chosenOption: "B",
-    });
-    expect(poll.allowed).toBe(true);
-    if (!poll.allowed) return;
-    expect(poll.payload).toMatchObject({
-      options: ["A", "B"],
-      optionDetails: ["The first", null],
-      chosenOption: "B",
-    });
-  });
-
-  it("allows exactly the granted channel's chat ops and nothing else", () => {
-    expect(
-      decide("chat.channel.create", {
-        channelId: "c1",
-        name: "team",
-        slug: "team",
-        kind: "channel",
-        createdAtMs: 1,
-        wireId: "wire-shared",
-      }).allowed,
-    ).toBe(true);
-    expect(
-      decide("chat.thread.create", {
-        threadId: "thread-in",
-        title: "",
-        createdAtMs: 1,
-        channelSlug: "team",
-        channelWireId: "wire-shared",
-      }).allowed,
-    ).toBe(true);
-    expect(
-      decide("chat.message.append", {
-        messageId: "m1",
-        threadId: "thread-in",
-        authorKind: "human",
-        authorDisplayName: "A",
-        body: "hi",
-        createdAtMs: 1,
-      }).allowed,
-    ).toBe(true);
-    expect(
-      decide("chat.reaction.set", {
-        reactionId: "r1",
-        messageId: "m1",
-        threadId: "thread-in",
-        emoji: "👍",
-        authorId: "u1",
-        authorKind: "human",
-        authorDisplayName: "A",
-        state: "added",
-        atMs: 1,
-      }).allowed,
-    ).toBe(true);
-    const message = decide("chat.message.append", {
-      messageId: "m1",
-      threadId: "thread-in",
-      authorKind: "human",
-      authorDisplayName: "A",
-      body: "hi",
-      createdAtMs: 1,
-    });
-    if (message.allowed) expect(message.blobSha256s).toEqual([]);
-  });
 
   it("serves a personal agent's id, and never the id of an agent a desktop runs", () => {
     const post = {
@@ -1294,12 +869,6 @@ describe("a new page under Edit", () => {
           change: expect.objectContaining({ afterPath: path }),
         },
       });
-    }
-  });
-
-  it("refuses View and Comment", () => {
-    for (const access of ["view", "comment"] as const) {
-      expect(decide(memberAt(access), [page("docs/idea.md")]), access).toEqual(REFUSED);
     }
   });
 

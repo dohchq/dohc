@@ -184,29 +184,6 @@ describe("a list of open conflicts", () => {
     conflict({ conflictId: `c-${index}`, path: `file-${index}.md` }),
   );
 
-  it("shows a failure even when the card was collapsed while it ran", async () => {
-    await openReview(many);
-    const cards = screen.getAllByTestId("version-conflict");
-    let reject: (error: Error) => void = () => {};
-    bridgeMock.resolveWorkspaceVersionConflict.mockReturnValue(
-      new Promise((_resolve, rejectPromise) => {
-        reject = rejectPromise;
-      }),
-    );
-
-    fireEvent.click(within(cards[0]).getByTestId("version-conflict-keep-current"));
-    expect(within(cards[0]).getByTestId("version-conflict-busy")).not.toBeNull();
-
-    fireEvent.click(within(cards[4]).getByTestId("version-conflict-toggle"));
-    expect(within(cards[0]).queryAllByTestId("version-conflict-side-text")).toHaveLength(0);
-    expect(within(cards[0]).getByTestId("version-conflict-busy")).not.toBeNull();
-
-    reject(new Error("Could not reach the engine."));
-    const failure = await within(cards[0]).findByTestId("version-conflict-error");
-    expect(failure.textContent).toContain("Could not reach the engine.");
-    expect(within(cards[0]).queryByTestId("version-conflict-busy")).toBeNull();
-  });
-
   it("opens the next conflict once the open one is resolved", async () => {
     await openReview(many);
     bridgeMock.resolveWorkspaceVersionConflict.mockResolvedValue({

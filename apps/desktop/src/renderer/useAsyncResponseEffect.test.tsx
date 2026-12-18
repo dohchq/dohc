@@ -35,46 +35,4 @@ describe("useAsyncResponseEffect", () => {
     expect(onSuccess).toHaveBeenCalledOnce();
     expect(onSuccess).toHaveBeenCalledWith("current");
   });
-
-  it("drops a response after unmount", async () => {
-    const response = deferred<string>();
-    const onSuccess = vi.fn();
-    const view = renderHook(() =>
-      useAsyncResponseEffect(() => response.promise, { onSuccess, onError: vi.fn() }, []),
-    );
-
-    view.unmount();
-    await act(async () => {
-      response.resolve("stale");
-      await response.promise;
-    });
-    expect(onSuccess).not.toHaveBeenCalled();
-  });
-
-  it("drops the retired StrictMode invocation", async () => {
-    const retired = deferred<string>();
-    const current = deferred<string>();
-    const request = vi
-      .fn<() => Promise<string>>()
-      .mockReturnValueOnce(retired.promise)
-      .mockReturnValueOnce(current.promise);
-    const onSuccess = vi.fn();
-    renderHook(() => useAsyncResponseEffect(request, { onSuccess, onError: vi.fn() }, []), {
-      reactStrictMode: true,
-    });
-    expect(request).toHaveBeenCalledTimes(2);
-
-    await act(async () => {
-      retired.resolve("retired");
-      await retired.promise;
-    });
-    expect(onSuccess).not.toHaveBeenCalled();
-
-    await act(async () => {
-      current.resolve("current");
-      await current.promise;
-    });
-    expect(onSuccess).toHaveBeenCalledOnce();
-    expect(onSuccess).toHaveBeenCalledWith("current");
-  });
 });

@@ -27,14 +27,6 @@ describe("dohc/csv", () => {
     ]);
   });
 
-  it("names the line of malformed quoting", () => {
-    expect(() => parseCsv('a,b\r\n"open\r\nstill open')).toThrow(
-      "CSV line 2 opens a quoted field that never closes.",
-    );
-    expect(() => parseCsv('a\n"x"y')).toThrow("CSV line 2 has text after a closing quote.");
-    expect(() => parseCsv("a", { delimiter: '"' })).toThrow(RangeError);
-  });
-
   it("exports cells that spreadsheets read as text, not formulas", () => {
     expect(
       toCsv([

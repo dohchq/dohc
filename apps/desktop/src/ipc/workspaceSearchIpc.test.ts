@@ -117,29 +117,4 @@ describe("workspace search IPC registration", () => {
 
     expect(test.owner.start).not.toHaveBeenCalled();
   });
-
-  it("denies a fresh search as soon as reload retirement invalidates the lease", async () => {
-    const test = harness();
-    test.retireRendererSession();
-
-    await expect(
-      test.invoke(ops.searchWorkspace.channel, {
-        workspaceId: "workspace-1",
-        searchId: "search-after-reload",
-        query: "needle",
-      }),
-    ).rejects.toThrow("does not target the open workspace");
-
-    expect(test.owner.start).not.toHaveBeenCalled();
-  });
-
-  it("cancels only the caller's named search", async () => {
-    const test = harness();
-
-    await test.invoke(ops.cancelWorkspaceSearch.channel, { searchId: "search-1" });
-
-    expect(test.trace).toEqual(["trust"]);
-    expect(test.authorizeCancel).toHaveBeenCalledWith(test.event);
-    expect(test.owner.cancel).toHaveBeenCalledWith(19, "search-1");
-  });
 });

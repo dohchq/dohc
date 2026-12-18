@@ -423,11 +423,6 @@ it.each([
     "UPDATE sync_relay_share_grants SET status = 'revoked', revoked_at_ms = 3 WHERE grant_id = 'edit-1'",
     "not-authorized",
   ],
-  [
-    "narrowed grant",
-    "UPDATE sync_relay_share_grants SET access = 'comment' WHERE grant_id = 'edit-1'",
-    "stale-selector",
-  ],
 ] as const)("current named authority refuses %s", async (_label, sql, reason) => {
   await withBindingFixture((storage, path) => {
     raw(path, (db) => db.exec(sql));

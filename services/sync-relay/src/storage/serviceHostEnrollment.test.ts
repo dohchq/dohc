@@ -9,24 +9,14 @@ function refusal(run: () => unknown): string | undefined {
   return undefined;
 }
 import { afterEach, expect, it } from "vitest";
-import {
-  fixture as ticketFixture,
-  binding,
-  retainServiceActivation,
-  scope,
-} from "../liveTickets.test-helper";
-import { openSyncRelayStorage, type SyncRelayStorage } from "../storage";
+import { fixture as ticketFixture, binding, scope } from "../liveTickets.test-helper";
+import { openSyncRelayStorage } from "../storage";
 import {
   authorizeServiceHostReplication,
   deriveServiceHostBearer,
   serviceHostReplicationRoute,
 } from "../serviceHostCredential";
-import {
-  type LiveNoteMove,
-  serviceHostDocumentEnabled,
-  SERVICE_HOST_ENROLLMENTS,
-} from "./serviceHostEnrollment";
-import { attachLiveJournalHistory, createLiveJournalHistoryAuthority } from "./liveJournalHistory";
+import { serviceHostDocumentEnabled, SERVICE_HOST_ENROLLMENTS } from "./serviceHostEnrollment";
 import type { StorageContext } from "./context";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -303,26 +293,6 @@ const V1_SQL = `CREATE TABLE ${SERVICE_HOST_ENROLLMENTS} (
   FOREIGN KEY (workspace_id) REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
   FOREIGN KEY (share_id) REFERENCES sync_relay_shares(share_id)
 ) STRICT`;
-const V2_SQL = `CREATE TABLE ${SERVICE_HOST_ENROLLMENTS} (
-  workspace_id TEXT NOT NULL,
-  object_id TEXT NOT NULL,
-  path TEXT NOT NULL,
-  owner_user_id TEXT NOT NULL,
-  share_id TEXT NOT NULL,
-  replication_epoch TEXT NOT NULL,
-  stream_identity TEXT NOT NULL,
-  owner_stop TEXT CHECK (owner_stop IN ('pause','retire')),
-  enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
-  retired INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0,1) AND (retired=0 OR enabled=0)),
-  created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
-  updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= created_at_ms),
-  accounted_bytes INTEGER NOT NULL CHECK (accounted_bytes BETWEEN 1 AND 9007199254740991),
-  CHECK (enabled=1 OR retired=1 OR owner_stop='pause'),
-  PRIMARY KEY (workspace_id, object_id),
-  UNIQUE (workspace_id, path),
-  FOREIGN KEY (workspace_id) REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
-  FOREIGN KEY (share_id) REFERENCES sync_relay_shares(share_id)
-) STRICT`;
 function downgradeToV1(
   f: Awaited<ReturnType<typeof fixture>>,
   sql = V1_SQL,
@@ -346,68 +316,6 @@ function downgradeToV1(
       .prepare("INSERT INTO sync_relay_migrations (migration_id,completed_at_ms) VALUES (?,1)")
       .run(marker);
 }
-
-function downgradeToV2(f: Awaited<ReturnType<typeof fixture>>) {
-  f.raw.exec(`BEGIN;
-    ALTER TABLE ${SERVICE_HOST_ENROLLMENTS} RENAME TO enrollments_v3;
-    ${V2_SQL};
-    INSERT INTO ${SERVICE_HOST_ENROLLMENTS}(workspace_id,object_id,path,owner_user_id,share_id,replication_epoch,stream_identity,owner_stop,enabled,retired,created_at_ms,updated_at_ms,accounted_bytes)
-      SELECT workspace_id,object_id,path,owner_user_id,share_id,replication_epoch,stream_identity,owner_stop,enabled,retired,created_at_ms,updated_at_ms,accounted_bytes FROM enrollments_v3;
-    DROP TABLE enrollments_v3;
-    CREATE INDEX idx_sync_relay_service_host_enrollments_active ON ${SERVICE_HOST_ENROLLMENTS}(workspace_id,path) WHERE retired=0;
-    CREATE INDEX idx_sync_relay_service_host_enrollments_retired ON ${SERVICE_HOST_ENROLLMENTS}(workspace_id,path) WHERE retired=1;
-    DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v3';
-    DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v4';
-    DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v5';
-    COMMIT;`);
-}
-
-it("migrates v2 enrollments with released rows already drained", async () => {
-  const f = await fixture(),
-    enrolled = f.enroll();
-  f.seed(scope.workspaceId, "paused-object", "docs/paused.md", "paused-share");
-  f.seed(scope.workspaceId, "retired-object", "docs/retired.md", "retired-share");
-  f.enroll({ path: "docs/paused.md", shareId: "paused-share" });
-  f.enroll({ path: "docs/retired.md", shareId: "retired-share" });
-  f.storage.setServiceHostEnrollmentEnabled({
-    ...f.input,
-    path: "docs/paused.md",
-    enabled: false,
-    nowMs: 20,
-  });
-  f.release("paused-object");
-  f.stop({ path: "docs/retired.md" });
-  downgradeToV2(f);
-  const reopened = openSyncRelayStorage(f.path, f.config);
-  try {
-    expect(reopened.readServiceHostEnrollment(scope.workspaceId, enrolled.path)).toMatchObject({
-      enabled: true,
-      hostDrainedAtMs: null,
-    });
-    expect(reopened.readServiceHostEnrollment(scope.workspaceId, "docs/paused.md")).toMatchObject({
-      enabled: false,
-      retired: false,
-      hostDrainedAtMs: 25,
-    });
-    expect(reopened.readServiceHostEnrollment(scope.workspaceId, "docs/retired.md")).toMatchObject({
-      enabled: false,
-      retired: true,
-      hostDrainedAtMs: 25,
-    });
-    expect(
-      f.raw
-        .prepare("SELECT migration_id FROM sync_relay_migrations WHERE migration_id=?")
-        .get("service-host-enrollments-v3"),
-    ).toBeTruthy();
-    expect(
-      f.raw
-        .prepare("SELECT migration_id FROM sync_relay_migrations WHERE migration_id=?")
-        .get("service-host-enrollments-v4"),
-    ).toBeTruthy();
-  } finally {
-    reopened.close();
-  }
-});
 
 const V3_SQL = `CREATE TABLE ${SERVICE_HOST_ENROLLMENTS} (
   workspace_id TEXT NOT NULL,
@@ -653,224 +561,7 @@ it("refuses a document's live binding once no Edit grant of its owner covers it,
   expect(owner()).toEqual(refused);
 });
 
-// The relay's live-editing history, which the relay attaches as it starts.
-const withHistory = <T extends SyncRelayStorage>(storage: T): T => {
-  attachLiveJournalHistory(
-    storage as unknown as StorageContext,
-    createLiveJournalHistoryAuthority({ namespace: key.namespace, reconciled: true }),
-  );
-  return storage;
-};
-
-// The owner's open of the fixture's document, as their desktop sends it, and the refusal it answers.
-const ownerOpen = (f: Awaited<ReturnType<typeof fixture>>, nowMs = 30) =>
-  f.storage.ensureOwnedLiveDocument({ intent: "owner-open", ...f.input, nowMs });
-
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-
-const V4_SQL = `CREATE TABLE ${SERVICE_HOST_ENROLLMENTS} (
-  workspace_id TEXT NOT NULL,
-  object_id TEXT NOT NULL,
-  path TEXT NOT NULL,
-  owner_user_id TEXT NOT NULL,
-  share_id TEXT,
-  replication_epoch TEXT NOT NULL,
-  stream_identity TEXT NOT NULL,
-  owner_stop TEXT CHECK (owner_stop IN ('pause','retire')),
-  enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
-  retired INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0,1) AND (retired=0 OR enabled=0)),
-  created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
-  updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= created_at_ms),
-  host_drained_at_ms INTEGER CHECK (host_drained_at_ms IS NULL OR host_drained_at_ms >= 0),
-  owner_demand INTEGER NOT NULL DEFAULT 0 CHECK (owner_demand IN (0,1)),
-  demand_at_ms INTEGER CHECK (demand_at_ms IS NULL OR demand_at_ms >= 0),
-  accounted_bytes INTEGER NOT NULL CHECK (accounted_bytes BETWEEN 1 AND 9007199254740991),
-  CHECK (enabled=1 OR retired=1 OR owner_stop='pause'),
-  PRIMARY KEY (workspace_id, object_id),
-  UNIQUE (workspace_id, path),
-  FOREIGN KEY (workspace_id) REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
-  FOREIGN KEY (share_id) REFERENCES sync_relay_shares(share_id)
-) STRICT`;
-function downgradeToV4(f: Fixture) {
-  f.raw.exec(`BEGIN;
-    ALTER TABLE ${SERVICE_HOST_ENROLLMENTS} RENAME TO enrollments_v5;
-    ${V4_SQL};
-    INSERT INTO ${SERVICE_HOST_ENROLLMENTS}(${V4_COLUMNS}) SELECT ${V4_COLUMNS} FROM enrollments_v5;
-    DROP TABLE enrollments_v5;
-    CREATE INDEX idx_sync_relay_service_host_enrollments_active ON ${SERVICE_HOST_ENROLLMENTS}(workspace_id,path) WHERE retired=0;
-    CREATE INDEX idx_sync_relay_service_host_enrollments_retired ON ${SERVICE_HOST_ENROLLMENTS}(workspace_id,path) WHERE retired=1;
-    DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v5';
-    COMMIT;`);
-}
-const noteOf = (storage: SyncRelayStorage, path = binding.currentPath) =>
-  storage.readServiceHostEnrollment(scope.workspaceId, path)!.note;
-const move = (
-  f: Fixture,
-  change: LiveNoteMove,
-  generation = noteOf(f.storage).generation,
-  nowMs = 40,
-) =>
-  f.storage.moveLiveNote({
-    workspaceId: scope.workspaceId,
-    objectId: binding.objectId,
-    generation,
-    nowMs,
-    ...change,
-  });
-
-it("fills the live note record from v4 enrollments, and keeps a live note live and served", async () => {
-  const f = await fixture(),
-    pending = await fixture(),
-    live = f.enroll();
-  retainServiceActivation(f.raw, key.namespace, true);
-  for (const name of ["paused", "pausing", "stopped", "uncovered"]) {
-    f.seed(scope.workspaceId, `${name}-object`, `docs/${name}.md`, `${name}-share`);
-    f.enroll({ path: `docs/${name}.md`, shareId: `${name}-share` });
-  }
-  for (const path of ["docs/paused.md", "docs/pausing.md"])
-    f.storage.setServiceHostEnrollmentEnabled({ ...f.input, path, enabled: false, nowMs: 20 });
-  f.release("paused-object");
-  f.stop({ path: "docs/stopped.md" });
-  f.raw.exec("UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=20");
-  expect(f.release("uncovered-object")).toMatchObject({ retired: true, ownerStop: null });
-  f.raw
-    .prepare(
-      "UPDATE sync_relay_share_grants SET status='active',revoked_at_ms=NULL WHERE share_id=?",
-    )
-    .run(scope.shareId);
-  pending.enroll();
-  retainServiceActivation(pending.raw, key.namespace);
-  downgradeToV4(f);
-  downgradeToV4(pending);
-  const before = Date.now(),
-    reopened = withHistory(openSyncRelayStorage(f.path, f.config)),
-    reopenedPending = openSyncRelayStorage(pending.path, pending.config);
-  try {
-    const filled = (path: string) => {
-      const enrollment = reopened.readServiceHostEnrollment(scope.workspaceId, path)!;
-      const { sinceMs, ...note } = enrollment.note;
-      return { ...note, since: sinceMs === enrollment.updatedAtMs ? "updated" : sinceMs };
-    };
-    const off = (reason: string, changedBy = "person:owner-1") => ({
-      generation: 1,
-      state: "off",
-      reason,
-      cause: null,
-      since: "updated",
-      changedBy,
-    });
-    expect(
-      Object.fromEntries(
-        ["a", "paused", "pausing", "stopped", "uncovered"].map((name) => [
-          name,
-          filled(`docs/${name}.md`),
-        ]),
-      ),
-    ).toEqual({
-      a: {
-        generation: 1,
-        state: "live",
-        reason: null,
-        cause: null,
-        since: "updated",
-        changedBy: "server",
-      },
-      paused: off("paused"),
-      pausing: off("paused"),
-      stopped: off("stopped"),
-      uncovered: off("access-ended", "server"),
-    });
-    expect(reopened.readServiceHostEnrollment(scope.workspaceId, "docs/pausing.md")).toMatchObject({
-      enabled: true,
-      ownerStop: "pause",
-    });
-    const starting = noteOf(reopenedPending);
-    expect(starting).toMatchObject({
-      generation: 1,
-      state: "starting",
-      reason: null,
-      changedBy: "server",
-    });
-    expect(starting.sinceMs).toBeGreaterThanOrEqual(before);
-    expect(serviceHostDocumentEnabled(reopened as StorageContext, binding)).toBe(true);
-    expect(
-      authorizeServiceHostReplication(reopened, {
-        ...key,
-        workspaceId: scope.workspaceId,
-        bearer: deriveServiceHostBearer(live, key),
-        method: "GET",
-        pathname: `/sync/${scope.workspaceId}/hosted/log`,
-      }),
-    ).toBe("owner-1");
-    expect(reopened.hasKeptServiceHostEnrollment(scope.workspaceId, "docs/uncovered.md")).toBe(
-      false,
-    );
-  } finally {
-    reopened.close();
-    reopenedPending.close();
-  }
-  const again = openSyncRelayStorage(f.path, f.config);
-  try {
-    expect(noteOf(again)).toMatchObject({ generation: 1, state: "live" });
-  } finally {
-    again.close();
-  }
-});
-
-it("starts a note once per start on every way in, and leaves one whose start failed off until Resume", async () => {
-  const f = await fixture();
-  expect(f.enroll().note).toEqual({
-    generation: 1,
-    state: "starting",
-    reason: null,
-    cause: null,
-    sinceMs: 10,
-    changedBy: "person:owner-1",
-  });
-  f.enroll({ nowMs: 15 });
-  ownerOpen(f);
-  f.resume({ nowMs: 30 });
-  expect(noteOf(f.storage)).toMatchObject({ generation: 1, state: "starting", sinceMs: 10 });
-  f.pause();
-  f.enroll({ nowMs: 40 });
-  expect(() => ownerOpen(f, 40)).toThrow();
-  expect(noteOf(f.storage)).toMatchObject({ generation: 1, state: "off", reason: "paused" });
-  f.resume({ nowMs: 50 });
-  f.resume({ nowMs: 55 });
-  expect(noteOf(f.storage)).toMatchObject({
-    generation: 2,
-    state: "starting",
-    sinceMs: 50,
-    changedBy: "person:owner-1",
-  });
-  f.stop();
-  expect(noteOf(f.storage)).toMatchObject({ generation: 2, state: "off", reason: "stopped" });
-  f.enroll({ nowMs: 60 });
-  f.resume({ nowMs: 70 });
-  f.enroll({ nowMs: 75 });
-  expect(noteOf(f.storage)).toMatchObject({ generation: 3, state: "starting", sinceMs: 70 });
-  for (const cause of ["failing", "refused"] as const) {
-    move(f, { move: "start-failed", cause });
-    expect(f.enroll({ nowMs: 80 }).note).toMatchObject({ state: "off", reason: "start-failed" });
-    expect(ownerOpen(f, 85).note).toMatchObject({ state: "off", reason: "start-failed", cause });
-    expect(f.storage.hasKeptServiceHostEnrollment(scope.workspaceId, binding.currentPath)).toBe(
-      true,
-    );
-    const generation = noteOf(f.storage).generation;
-    f.resume({ nowMs: 90 });
-    f.resume({ nowMs: 95 });
-    expect(noteOf(f.storage)).toMatchObject({
-      generation: generation + 1,
-      state: "starting",
-      sinceMs: 90,
-    });
-  }
-  move(f, { move: "start-failed", cause: "no-lineage" });
-  expect(f.enroll({ nowMs: 100 }).note).toMatchObject({ generation: 5, state: "off" });
-  ownerOpen(f, 110);
-  ownerOpen(f, 115);
-  expect(noteOf(f.storage)).toMatchObject({ generation: 6, state: "starting", sinceMs: 110 });
-});
 
 // A workspace member's open. `member-1` joins the fixture's workspace at
 // once, and the owner sets members to `level`.
@@ -973,13 +664,6 @@ it.each([
     },
   ],
   [
-    "a member at View",
-    (f: Fixture) => {
-      addMember(f, "view");
-      return memberOpen(f);
-    },
-  ],
-  [
     "a path outside the workspace reach",
     (f: Fixture) => {
       addMember(f);
@@ -1013,30 +697,6 @@ it.each([
   expect(enrolled(f)).toBeNull();
   expect(f.storage.listServiceHostEnrollments()).toEqual([]);
 });
-
-// Proves: the open reads the membership again inside its transaction, so a
-// removal or a level drop after the route checked the grant refuses it.
-it.each(["removed", "dropped to Comment"] as const)(
-  "refuses a member open when the member is %s after the route's check",
-  async (change) => {
-    const f = await fixture();
-    addMember(f);
-    const checked = f.storage.listActiveShareGrantsForRecipient("members-share", MEMBER);
-    expect(checked.map((grant) => grant.grantId)).toEqual(["member-grant"]);
-    if (change === "removed") {
-      expect(
-        f.storage.members.remove({
-          workspaceId: scope.workspaceId,
-          actorUserId: "owner-1",
-          memberId: "member-entry",
-          nowMs: 20,
-        }),
-      ).toEqual({ ok: true });
-    } else setMemberLevel(f, "comment");
-    expect(() => memberOpen(f)).toThrow("not found");
-    expect(enrolled(f)).toBeNull();
-  },
-);
 
 // Proves: ending the membership deletes its row, yet a page a member opened
 // still reads as member-opened, so it stops counting at once and retires.

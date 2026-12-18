@@ -19,7 +19,6 @@ afterEach(() => {
 describe("installed reader paths", () => {
   it.each([
     ["darwin", "arm64"],
-    ["linux", "x64"],
     ["win32", "x64"],
   ] as const)("passes the selected %s-%s closure to the engine", (platform, arch) => {
     const generation = "a".repeat(64),

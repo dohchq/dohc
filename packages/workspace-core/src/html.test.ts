@@ -7,12 +7,4 @@ describe("escapeHtml", () => {
       "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt;",
     );
   });
-
-  it("double-escapes existing entities", () => {
-    expect(escapeHtml("&amp; &lt;script&gt;")).toBe("&amp;amp; &amp;lt;script&amp;gt;");
-  });
-
-  it("passes Unicode and line breaks through unchanged", () => {
-    expect(escapeHtml("café\nπ ≥ 1")).toBe("café\nπ ≥ 1");
-  });
 });

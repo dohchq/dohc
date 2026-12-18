@@ -89,23 +89,6 @@ fn set_mode(path: &Path, mode: u32) {
 }
 
 #[test]
-fn a_write_keeps_the_replaced_files_permission_bits() {
-    let scratch = Scratch::new();
-    let script = scratch.path().join("run.sh");
-    std::fs::write(&script, b"before").unwrap();
-    set_mode(&script, 0o4755);
-
-    engine_write(
-        &scratch.path().join("engine.db"),
-        scratch.path(),
-        "run.sh",
-        Some(b"before"),
-    );
-
-    assert_eq!(mode(&script), 0o755, "the exec bits stay and setuid goes");
-}
-
-#[test]
 fn a_secret_stays_owner_only_over_a_shared_file() {
     let scratch = Scratch::new();
     let env = scratch.path().join(".env");

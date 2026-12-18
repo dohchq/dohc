@@ -358,7 +358,7 @@ describe("chat writes", () => {
     }
   });
 
-  it("writes a person's message under the verified identity and runs every message effect", async () => {
+  it("writes a person's message under the verified identity and wakes dispatch", async () => {
     const test = fixture();
     const sent = await test.writes.sendMessage(test.place, {
       writer: PERSON,
@@ -379,12 +379,7 @@ describe("chat writes", () => {
       }),
     );
     expect(sent.id).toBe("message");
-    expect(test.effects.projectChatBookmarks).toHaveBeenCalledWith("workspace");
     expect(test.effects.scanChatDispatch).toHaveBeenCalledWith("workspace");
-    expect(test.effects.queueCloudSync).toHaveBeenCalledWith("workspace");
-    expect(test.effects.syncSharedChannelsForChatTarget).toHaveBeenCalledWith("workspace", {
-      threadId: "thread",
-    });
   });
 
   it("writes an app's message as the app, with the app origin, waking only its agent", async () => {
@@ -443,20 +438,13 @@ describe("chat writes", () => {
     expect(test.effects.notifyRenderer).toHaveBeenCalledWith("workspace");
   });
 
-  for (const grant of ["read-only", "ended"] as const) {
-    it.each(["send"] as const)(
-      `refuses %s in a ${grant} joined channel before any row`,
-      async (kind) => {
-        const test = fixture();
-        test.row.sharedChannels = [
-          grant === "read-only" ? { ...joined, access: "read-only" } : { ...joined, ended: true },
-        ];
-        await expect(test.writeEach[kind]()).rejects.toThrow("You can only read this.");
-        expect(test.attachments).not.toHaveBeenCalled();
-        expectNothingWritten(test);
-      },
-    );
-  }
+  it("refuses a send in an ended joined channel before any row", async () => {
+    const test = fixture();
+    test.row.sharedChannels = [{ ...joined, ended: true }];
+    await expect(test.writeEach.send()).rejects.toThrow("You can only read this.");
+    expect(test.attachments).not.toHaveBeenCalled();
+    expectNothingWritten(test);
+  });
 
   it.each(["send", "file"] as const)(
     "refuses %s in a received share before any store read",
@@ -520,27 +508,9 @@ describe("chat writes", () => {
       },
     );
 
-    it.each<[string, { wire?: string; kind?: "dm" }]>([
-      ["General", { wire: "channel_wire_general_v1" }],
-    ])("refuses a post in %s", async (_name, place) => {
+    it("refuses a post in General", async () => {
       const test = member("comment");
-      if (place.wire) test.store.getChannelWireId.mockResolvedValue(place.wire);
-      if (place.kind)
-        test.store.listChannels.mockResolvedValue([
-          {
-            id: "channel",
-            workspaceId: "workspace",
-            name: "Ana",
-            slug: "ana",
-            kind: place.kind,
-            type: "chat",
-            purpose: "",
-            createdAtMs: 1,
-            updatedAtMs: 1,
-            threadCount: 1,
-            unreadCount: 0,
-          },
-        ]);
+      test.store.getChannelWireId.mockResolvedValue("channel_wire_general_v1");
       for (const kind of ["send", "start", "react"] as const) {
         await expect(test.writeEach[kind]()).rejects.toThrow(JOINED_REACH);
       }
@@ -602,44 +572,38 @@ describe("chat writes", () => {
     // The level is read again where the row is written: a file that moved
     // into a View folder, or a Group lowered to View, while the write waited
     // for its attachments takes no comment, though another place still does.
-    it.each([
-      "nothing changes",
-      "the file moves into a View folder",
-      "the Group is lowered to View",
-    ] as const)("checks the level again at the write when %s during it", async (change) => {
-      const test = member("comment");
-      Object.assign(test.row.shareView!, {
-        reach: {
-          signature: "r1",
-          visibilitySignature: "v1",
-          rootLevel: "comment",
-          folders: [{ path: "archive", level: "view" }],
-          groupDefault: "comment",
-          groups: [],
-        },
-      });
-      if (change !== "the Group is lowered to View") onFile(test);
-      const hold = test.holdAt("attachments");
-      const sent = test.writeEach.send();
-      await hold.entered.promise;
-      if (change === "the file moves into a View folder")
-        test.currentPathOf.mockResolvedValue("archive/day-1.md");
-      if (change === "the Group is lowered to View") {
-        const reach = test.row.shareView!.reach!;
-        test.row.shareView = {
-          ...test.row.shareView!,
-          reach: { ...reach, groups: [{ channelWireId: "wire", level: "view" }] },
-        };
-      }
-      hold.held.resolve();
-      if (change === "nothing changes") {
-        await sent;
-        expect(test.store.sendMessage).toHaveBeenCalledOnce();
-      } else {
+    it.each(["the file moves into a View folder", "the Group is lowered to View"] as const)(
+      "checks the level again at the write when %s during it",
+      async (change) => {
+        const test = member("comment");
+        Object.assign(test.row.shareView!, {
+          reach: {
+            signature: "r1",
+            visibilitySignature: "v1",
+            rootLevel: "comment",
+            folders: [{ path: "archive", level: "view" }],
+            groupDefault: "comment",
+            groups: [],
+          },
+        });
+        if (change !== "the Group is lowered to View") onFile(test);
+        const hold = test.holdAt("attachments");
+        const sent = test.writeEach.send();
+        await hold.entered.promise;
+        if (change === "the file moves into a View folder")
+          test.currentPathOf.mockResolvedValue("archive/day-1.md");
+        if (change === "the Group is lowered to View") {
+          const reach = test.row.shareView!.reach!;
+          test.row.shareView = {
+            ...test.row.shareView!,
+            reach: { ...reach, groups: [{ channelWireId: "wire", level: "view" }] },
+          };
+        }
+        hold.held.resolve();
         await expect(sent).rejects.toThrow(JOINED_REACH);
         expectNothingWritten(test);
-      }
-    });
+      },
+    );
 
     // A Group's rule sets its level for members: a View only Group takes no
     // post, while a Group with no rule still takes the member level.

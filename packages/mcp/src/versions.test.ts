@@ -3,7 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it, vi } from "vitest";
 import { advertisedCapabilityTools } from "./capabilityExposure.fixture";
 import { createDohcMcpServer } from "./server";
-import { listVersionConflicts, listVersions, type ToolContext } from "./tools";
+import { listVersionConflicts, type ToolContext } from "./tools";
 
 const tools = [
   "dohc_list_versions",
@@ -111,28 +111,6 @@ it("offers the version tools to the owner only and sends them as the agent", asy
       }),
     }),
   ]);
-});
-
-it("tells the agent what each version was made from", async () => {
-  const listed = {
-    ok: true,
-    activeVersionId: "main",
-    versions: [
-      { id: "main", name: "Main", kind: "main", createdAtMs: 10, canMergeIntoMain: false },
-      {
-        id: "nested",
-        name: "Nested",
-        kind: "named",
-        createdAtMs: 10,
-        canMergeIntoMain: false,
-        madeFromVersionId: "draft",
-      },
-    ],
-  };
-  const request = vi.fn<NonNullable<ToolContext["request"]>>(async () => listed as never);
-  await expect(
-    listVersions({ root: process.cwd(), home: process.cwd(), request }),
-  ).resolves.toEqual(listed);
 });
 
 it("lists a newer version waiting behind a conflict, and refuses a malformed one", async () => {

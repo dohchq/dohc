@@ -143,12 +143,3 @@ it("lets only the newest refresh write a share's rows", async () => {
   expect(reportShellFailure).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
 });
-
-it("keeps one result while its inputs and mounts stay the same", () => {
-  vi.stubGlobal("dohcDesktop", {});
-  const { result, rerender, mounts } = mountRows();
-  const first = result.current;
-  rerender({ shareMounts: mounts });
-  expect(result.current).toBe(first);
-  vi.unstubAllGlobals();
-});

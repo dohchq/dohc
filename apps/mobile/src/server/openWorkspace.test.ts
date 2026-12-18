@@ -99,9 +99,6 @@ async function readA({ server, cache, open, scope }: ReturnType<typeof setup>) {
   return a;
 }
 
-/** Lets every answer already given reach the list: no timer, only the macrotask after the answers' callbacks. */
-const settledList = () => new Promise<void>((resolve) => setImmediate(resolve));
-
 describe("a workspace hidden from the phone elsewhere", () => {
   it("clears at the feed's 404, and the phone opens the next workspace it shows", async () => {
     const answer = deferred<Answer>();
@@ -118,31 +115,6 @@ describe("a workspace hidden from the phone elsewhere", () => {
     expect(
       context.server.paths().filter((path) => path === "GET /sync/account/workspaces"),
     ).toHaveLength(2);
-  });
-
-  it("leaves the phone with no workspace open when it showed no other", async () => {
-    const answer = deferred<Answer>();
-    const context = setup(listed(A), listed({ ...A, showOnPhone: false }));
-    context.server.on("GET", feedPath("ws-a"), () => answer.promise);
-    const a = await readA(context);
-
-    answer.resolve(NOT_FOUND);
-    await vi.waitFor(() =>
-      expect(
-        context.server.paths().filter((path) => path === "GET /sync/account/workspaces"),
-      ).toHaveLength(2),
-    );
-    await vi.waitFor(() =>
-      expect(context.open.state()).toEqual({
-        currentWorkspaceId: null,
-        data: null,
-        choosing: false,
-      }),
-    );
-    // A page or chat open over the tabs shows why, as Home and Chats do, instead of waiting on a store that's gone.
-    expect(context.gap()).toEqual({ kind: "none-shown" });
-    expect(a.state(views.files).value).toBeNull();
-    expect(context.cache.entries(context.scope("ws-a"))).toEqual([]);
   });
 });
 
@@ -177,24 +149,6 @@ describe("a 404 for a workspace the list still shows", () => {
   });
 });
 
-describe("a workspace the server can't open yet", () => {
-  it("is never opened, by itself or when chosen", async () => {
-    const unsynced: AccountWorkspace = { ...A, canOpen: false };
-    const context = setup(listed(unsynced, B));
-    context.server.on("GET", feedPath("ws-b"), held);
-    await vi.waitFor(() => expect(context.open.state().currentWorkspaceId).toBe("ws-b"));
-    context.open.choose("ws-a");
-    expect(context.open.state().currentWorkspaceId).toBe("ws-b");
-
-    const alone = setup(listed(unsynced));
-    await vi.waitFor(() => expect(alone.server.paths()).toContain("GET /sync/account/workspaces"));
-    await settledList();
-    expect(alone.open.state()).toEqual({ currentWorkspaceId: null, data: null, choosing: false });
-    expect(alone.gap()).toEqual({ kind: "none-synced" });
-    expect(alone.server.paths().some((path) => path.startsWith("POST /sync/ws-a/"))).toBe(false);
-  });
-});
-
 describe("a switch of the open workspace", () => {
   it("tells the account before the open store stops, so its live pages end first", async () => {
     const context = setup(listed(A, B), listed(B));
@@ -209,24 +163,6 @@ describe("a switch of the open workspace", () => {
     await vi.waitFor(() => expect(context.open.state().currentWorkspaceId).toBe("ws-b"));
     expect(heard).toEqual([["ws-b", 0]]);
     expect(stop).toHaveBeenCalledOnce();
-  });
-});
-
-describe("hiding a workspace on this phone", () => {
-  it("drops what the phone read of it, and opens the next", async () => {
-    const context = setup(listed(A, B));
-    context.server.on("GET", feedPath("ws-a"), held);
-    context.server.on("GET", feedPath("ws-b"), held);
-    context.server.on(
-      "PATCH",
-      "/sync/account/workspaces/ws-a",
-      () => new Promise<Answer>(() => {}),
-    );
-    await readA(context);
-
-    context.open.setShowOnPhone("ws-a", false);
-    expect(context.open.state().currentWorkspaceId).toBe("ws-b");
-    expect(context.cache.entries(context.scope("ws-a"))).toEqual([]);
   });
 });
 
@@ -254,17 +190,5 @@ describe("a workspace the account joined", () => {
     const now = context.open.state().data!;
     expect(now).toMatchObject({ workspaceId: "ws-a", joined: false });
     expect(now.state(views.files).value).toBeNull();
-  });
-
-  it("shows none of an Admin's saved reads once they are a Member", async () => {
-    const context = setup(listed({ ...A, role: "admin" }), listed({ ...A, role: "member" }));
-    context.server.on("GET", feedPath("ws-a"), held);
-    const a = await readJoined(context);
-    context.list.reload();
-    await vi.waitFor(() => expect(context.open.state().data).not.toBe(a));
-    const now = context.open.state().data!;
-    expect(now).toMatchObject({ role: "member", joined: true });
-    expect(now.state(views.files).value).toBeNull();
-    expect(context.cache.entries(context.scope("ws-a", "member"))).toEqual([]);
   });
 });

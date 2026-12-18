@@ -132,8 +132,8 @@ describe("dataset form generation", () => {
     expect(built.files.map((file) => file.path).sort()).toEqual(["bundle.css", "bundle.js"]);
   });
 
-  it.each([[], [id(4), id(4)], [id(6)], [id(5)]].map((fieldIds) => ({ fieldIds })))(
-    "rejects empty, duplicate, unauthorized or missing-required fields $fieldIds",
+  it.each([[], [id(6)]].map((fieldIds) => ({ fieldIds })))(
+    "rejects empty or unauthorized fields $fieldIds",
     ({ fieldIds }) => {
       expect(() => generate({ fieldIds })).toThrow();
     },

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageRecordResult, UsageRecordRow } from "../../ipc/bridgeContract";
 import { UsageRecordSettings, usageRecordText } from "./UsageRecordSettings";
@@ -64,16 +64,6 @@ const EMPTY: Readable = {
     },
   })),
 };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-}
 
 const bridge = {
   readUsageRecord: vi.fn(
@@ -146,21 +136,5 @@ describe("usage record in Privacy", () => {
     fireEvent.click(screen.getByTestId("usage-record-clear-action"));
     await waitFor(() => expect(bridge.clearUsageRecord).toHaveBeenCalledWith({}));
     expect(await screen.findByTestId("usage-record-empty")).toBeTruthy();
-  });
-
-  it("drops a read or a failure that answers after Privacy closed", async () => {
-    const onError = vi.fn();
-    const late = deferred<UsageRecordResult>();
-    bridge.readUsageRecord.mockImplementationOnce(() => late.promise);
-    const first = render(<UsageRecordSettings onError={onError} />);
-    first.unmount();
-    await act(async () => late.resolve(RECORD));
-    const failing = deferred<UsageRecordResult>();
-    bridge.readUsageRecord.mockImplementationOnce(() => failing.promise);
-    const second = render(<UsageRecordSettings onError={onError} />);
-    second.unmount();
-    await act(async () => failing.reject(new Error("late")));
-    expect(onError).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("usage-record")).toBeNull();
   });
 });

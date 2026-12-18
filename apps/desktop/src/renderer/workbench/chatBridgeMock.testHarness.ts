@@ -2,7 +2,6 @@ import "../../testing/legendListMock";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import type {
-  AgentThreadLine,
   AgentThreadLinesEvent,
   ChannelThreadRecord,
   ChatChannelRecord,
@@ -71,21 +70,6 @@ export function openingPreview(
     createdAtMs: NOW,
     reactions: [],
     ...overrides,
-  };
-}
-
-export function personalFeedItem(body: string, id: string) {
-  return {
-    message: message({ id, body }),
-    thread: thread(),
-    channel: {
-      id: "channel-1",
-      name: "general",
-      slug: "general",
-      kind: "channel" as const,
-    },
-    reactions: [],
-    matchedBy: ["channel" as const],
   };
 }
 
@@ -203,13 +187,6 @@ export const chatDispatchPausedCallbacks = new Set<(event: { paused: boolean }) 
 
 // Main pushes what each agent thread is doing with its last forwarded message.
 const agentThreadLinesCallbacks = new Set<(event: AgentThreadLinesEvent) => void>();
-let agentThreadLinesRevision = 0;
-
-export function emitAgentThreadLines(lines: AgentThreadLine[], workspaceId = "workspace-a") {
-  agentThreadLinesRevision += 1;
-  const event = { workspaceId, revision: agentThreadLinesRevision, lines };
-  for (const callback of [...agentThreadLinesCallbacks]) callback(event);
-}
 
 export function emitWorkspaceActivity(
   workspaceId = "workspace-a",
@@ -221,16 +198,6 @@ export function emitWorkspaceActivity(
 const cloudSessionCallbacks = new Set<
   (event: { sessionKey: string | null; phase: "changing" | "ready" }) => void
 >();
-
-// Most tests model a whole transition with one event; "changing" is the
-// default because for a changed key both phases behave the same, and a
-// same-key test must say "ready" explicitly to ask for the revalidation.
-export function emitCloudSessionChanged(
-  sessionKey: string | null,
-  phase: "changing" | "ready" = "changing",
-) {
-  for (const callback of [...cloudSessionCallbacks]) callback({ sessionKey, phase });
-}
 
 beforeEach(() => {
   workspaceActivityCallbacks.clear();

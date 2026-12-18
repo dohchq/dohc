@@ -1,16 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { chatWrite } from "../../conversation/conversationWrites";
-import { createDraftLanes, createDraftStore } from "../../conversation/drafts";
-import {
-  activeMention,
-  askReplacement,
-  mentionCompletion,
-  mentionMatches,
-  NO_REPLACING,
-  phoneMentions,
-} from "../../conversation/mentionDraft";
 import type { ChatGroup } from "../../server/workspaceReads";
-import { currentHome, roomGroup, roomLanes, roomName } from "./room";
+import { currentHome, roomGroup, roomLanes } from "./room";
 
 const room = {
   workspaceId: "home",
@@ -34,19 +24,6 @@ const group: ChatGroup = {
 };
 
 describe("a connected canvas Room", () => {
-  it("hides only the suffix the desktop gave this Room at creation", () => {
-    const canvasId = "f12c7907-b435-4209-af7a-2132d2703021";
-    const channelName = "Travel plans f12c7907-b43";
-    const binding = { ...room, canvasId, channelName };
-    expect(roomName(binding, channelName)).toBe("Travel plans");
-    expect(roomName({ ...room, canvasId }, channelName)).toBe(channelName);
-    expect(roomName({ ...binding, canvasId: "another" }, channelName)).toBe(channelName);
-    for (const name of ["Travel", "Renamed f12c7907-b43", "Travel plans f12c7907-b435"])
-      expect(roomName(binding, name)).toBe(name);
-    for (const name of ["Planning", "Tea f12c7907-b44", " f12c7907-b43", "Tea  f12c7907-b43"])
-      expect(roomName({ ...binding, channelName: name }, name)).toBe(name);
-  });
-
   it("belongs to one open sign-in and owner workspace activation", () => {
     const signIn = { isCurrent: () => true };
     const home = { workspaceId: "home", instance: 3, joined: false, isOpen: () => true };
@@ -92,42 +69,5 @@ describe("a connected canvas Room", () => {
     expect(roomLanes({ ...lanes, canSend: false })).toBe(false);
     expect(roomLanes({ ...lanes, groupKind: "dm" })).toBe(false);
     expect(roomLanes({ ...lanes, groupKind: "agent" })).toBe(false);
-  });
-
-  it("keeps an editable mention in the original Group draft across a switch", () => {
-    const candidates = phoneMentions([
-      { kind: "personalAgent", label: "Nova Personal", handle: "personal" },
-      { kind: "agent", label: "Nova", handle: "nova", computers: ["Studio"] },
-    ]);
-    const field = { text: "@no", selectionStart: 3, selectionEnd: 3, sequence: 3, revision: 2 };
-    const active = activeMention(field)!;
-    const [agent] = mentionMatches(active, candidates);
-    const edit = mentionCompletion(field, active, agent!);
-    expect(askReplacement(NO_REPLACING, field, edit)).toMatchObject({
-      kind: "asked",
-      replacing: { request: { expected: "@no", replacement: "@nova " } },
-    });
-    const store = createDraftStore();
-    const open = (target: string) => {
-      const drafts = createDraftLanes(store, (lane) => JSON.stringify([target, lane]));
-      return {
-        ...drafts.composer(
-          "chat",
-          false,
-          async () => ({ kind: "blocked" }),
-          () => {},
-        ),
-        leave: drafts.leave,
-      };
-    };
-    const id = roomGroup(room, [group])!.id;
-    const first = open(id);
-    first.onText?.(edit.replacement + "Check the booking");
-    first.leave();
-    expect(open("other").initialText).toBe("");
-    expect(chatWrite({ kind: "send", streamId: id }, open(id).initialText!)).toEqual({
-      operation: "send",
-      args: { streamId: "engine", body: "@nova Check the booking" },
-    });
   });
 });

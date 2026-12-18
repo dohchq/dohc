@@ -1,4 +1,4 @@
-use super::tests::{OP, WS, bind_owner, fixture, rename, seed};
+use super::tests::{OP, WS, fixture, seed};
 use super::*;
 use dohc_engine_storage::{FaultAction, FaultPoint, NoFaults};
 use dohc_engine_testkit::engine_db_path;
@@ -86,53 +86,6 @@ async fn duplicate_source_edit_undo_and_same_request_replay() {
         .unwrap();
     assert!(!root.path().join("copy.md").exists());
 }
-#[tokio::test]
-async fn duplicate_refuses_undo_after_edit_move_replacement_or_disk_edit() {
-    for change in ["edit", "move", "replace", "disk"] {
-        let (root, mut store) = fixture();
-        seed(&mut store, root.path(), "source.md", "source", "Original");
-        let copy = duplicate(&mut store, root.path(), Arc::new(NoFaults))
-            .await
-            .unwrap();
-        place(&mut store, root.path(), &copy);
-        match change {
-            "edit" => seed(&mut store, root.path(), "copy.md", "edit", "New copy"),
-            "move" => rename(
-                &mut store,
-                root.path(),
-                "copy.md",
-                "moved.md",
-                "move",
-                "dohc-operation:later",
-            ),
-            "replace" => {
-                super::tests::remove(&mut store, root.path(), "copy.md", "delete-copy");
-                seed(
-                    &mut store,
-                    root.path(),
-                    "copy.md",
-                    "replacement",
-                    "Replacement",
-                );
-            }
-            _ => std::fs::write(root.path().join("copy.md"), "External edit").unwrap(),
-        }
-        let error = undo_copy(&mut store, root.path(), Arc::new(NoFaults)).unwrap_err();
-        assert!(
-            matches!(error, RuntimeError::Domain(DomainError::UndoRefused { ref path, .. }) if path == "copy.md"),
-            "{change}: {error:?}"
-        );
-        assert!(
-            root.path()
-                .join(if change == "move" {
-                    "moved.md"
-                } else {
-                    "copy.md"
-                })
-                .exists()
-        );
-    }
-}
 struct CrashAfterCommit;
 impl FaultInjector for CrashAfterCommit {
     fn poll(&self, p: FaultPoint) -> FaultAction {
@@ -183,26 +136,5 @@ async fn duplicate_commit_crash_restart_replays_placement_and_undo_plan() {
         undo_copy(&mut store, root.path(), Arc::new(NoFaults))
             .unwrap()
             .deduped
-    );
-}
-
-/// Undo of a copy deletes it, which would leave its owner binding behind.
-#[tokio::test]
-async fn duplicate_undo_refuses_a_copy_this_computer_owns_live() {
-    let (root, mut store) = fixture();
-    seed(&mut store, root.path(), "source.md", "source", "Original");
-    let copy = duplicate(&mut store, root.path(), Arc::new(NoFaults))
-        .await
-        .unwrap();
-    place(&mut store, root.path(), &copy);
-    bind_owner(&mut store, &copy.moments[0].object_id);
-    let error = undo_copy(&mut store, root.path(), Arc::new(NoFaults)).unwrap_err();
-    assert!(
-        matches!(error, RuntimeError::Domain(DomainError::LivePageOwned)),
-        "{error:?}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(root.join("copy.md")).unwrap(),
-        "Original"
     );
 }

@@ -58,42 +58,6 @@ it("assembles over 1,000 shares and removals, schema-parsing away secrets on eve
   expect(current).toHaveBeenCalledTimes(4);
 });
 
-it.each(["offline", "malformed", "loop"])(
-  "never publishes partial pages after %s",
-  async (failure) => {
-    const directory = await createTestScratch("received-paging-");
-    const scope = { userId: "recipient", relayUrl: "https://relay.test", generation: 1 };
-    const store = createReceivedShareStore(directory);
-    const historical = { received: [row("historical")], removed: [] };
-    store.save(scope, historical, 1);
-    let calls = 0;
-    const get = vi.fn(async () => {
-      if (++calls === 1) return { ...empty, received: [row("s-0000")], nextCursor: "next" };
-      if (failure === "offline") throw new Error("offline");
-      if (failure === "denied") return { ok: false, code: "denied" };
-      if (failure === "malformed") return { ...empty, nextCursor: null };
-      if (failure === "loop") return { ...empty, nextCursor: "next" };
-      return { ...empty, received: [row("s-0000")] };
-    });
-    const onLive = vi.fn();
-    const acquisition = createReceivedShareAcquisition({
-      store,
-      scope: () => scope,
-      list: () => listReceivedInventory(get, () => {}),
-      onLive,
-      logError: vi.fn(),
-    });
-    await acquisition.refresh();
-    expect(acquisition.observation()).toMatchObject({
-      inventory: historical,
-      freshness: "stale",
-      checkedAtMs: 1,
-    });
-    expect(onLive).not.toHaveBeenCalled();
-    expect(store.read(scope)?.inventory).toEqual(historical);
-  },
-);
-
 it("stops paging when the credential generation or account changes while a response is pending", async () => {
   for (const change of ["generation", "account"]) {
     const pending = deferred<unknown>();

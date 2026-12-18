@@ -2,11 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import {
   assertSyncEnrollmentCredentials,
-  assertSharedChannelMessageIdentity,
   resolveChatRelayIdentity,
   resolveShareViewRelayAuthorId,
   resolveWorkspaceRelayAuthorId,
-  workspaceRemoteMatchesCredentials,
   type ChatRelayIdentityStore,
 } from "./chatRelayIdentity";
 import type { JoinedSharedChannel, RegistryEntry } from "./registryStore";
@@ -73,21 +71,6 @@ describe("resolveWorkspaceRelayAuthorId", () => {
   });
 });
 
-describe("persisted relay account pins", () => {
-  it("rejects same-server account mismatches", () => {
-    expect(workspaceRemoteMatchesCredentials(workspace().remote!, credentials)).toBe(true);
-    expect(
-      workspaceRemoteMatchesCredentials(
-        {
-          serverUrl: "https://cloud.test/",
-          ownerUserId: "user-2",
-        },
-        credentials,
-      ),
-    ).toBe(false);
-  });
-});
-
 describe("resolveChatRelayIdentity", () => {
   it("uses the joined channel relay identity for channel and thread targets", async () => {
     await expect(
@@ -121,18 +104,6 @@ describe("resolveChatRelayIdentity", () => {
         target: { channelId: "channel-shared" },
       }),
     ).resolves.toEqual({ joinedChannel });
-  });
-});
-
-describe("assertSharedChannelMessageIdentity", () => {
-  it("requires sign-in for a joined shared-channel message", () => {
-    expect(() =>
-      assertSharedChannelMessageIdentity({
-        joinedChannel,
-        credentials: null,
-        resolvedAuthorUserId: undefined,
-      }),
-    ).toThrowError("Sign in to your server to send a message here.");
   });
 });
 

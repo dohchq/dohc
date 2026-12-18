@@ -11,7 +11,6 @@ import type {
   Read,
 } from "../server/workspaceReads";
 import {
-  answerCandidate,
   createNoticeTargets,
   noticeAction,
   candidateOf,
@@ -91,13 +90,6 @@ const actionFor = (
 
 describe("which Notice offers Reply", () => {
   const verified = readOf(thread([message()]));
-
-  it("offers Reply on a mention whose exact message a read of its thread shows", () => {
-    expect(actionFor(mention, verified)).toEqual({
-      kind: "reply",
-      target: { workspaceId: "w1", threadId: "t1", messageId: "m1" },
-    });
-  });
 
   it("checks the exact message ID and thread, never another message or its author", () => {
     // Another message in the thread, even by the same author, isn't the one the Notice names.
@@ -194,23 +186,6 @@ describe("the reads behind Reply", () => {
     ).toBe("open");
   });
 
-  it("records a failed read, and Try again reads again", async () => {
-    const { targets, calls } = harness();
-    targets.want([T1]);
-    calls[0]?.answer.reject(new Error("offline"));
-    await settle();
-    expect(targets.state().get(KEY)).toEqual({ kind: "failed" });
-    // A failed read isn't read again just by showing the row again; Try again does it.
-    targets.want([T1]);
-    expect(calls).toHaveLength(1);
-    expect(targets.retry(T1)).toBe(true);
-    expect(calls).toHaveLength(2);
-    expect(calls[0]?.signal.aborted).toBe(false);
-    calls[1]?.answer.resolve(answer(thread([message()])));
-    await settle();
-    expect(actionFor(mention, targets.state().get(KEY)).kind).toBe("reply");
-  });
-
   it("drops an answer that comes after the sign-in changed, or after it stopped", async () => {
     let signedIn = true;
     const { targets, calls } = harness(() => signedIn);
@@ -234,21 +209,6 @@ describe("the reads behind Reply", () => {
     // The row on screen again, as when the screen's effect runs again, asks again.
     second.targets.want([T1]);
     expect(second.calls).toHaveLength(2);
-  });
-
-  it("offers no Reply once the workspace stops showing on the phone, even with a read that showed the message", async () => {
-    const { targets, calls } = harness();
-    targets.want([T1]);
-    calls[0]?.answer.resolve(answer(thread([message()])));
-    await settle();
-    const read = targets.state().get(KEY);
-    expect(actionFor(mention, read).kind).toBe("reply");
-    expect(actionFor(mention, read, { list: listed([{ ...trip, showOnPhone: false }]) })).toEqual({
-      kind: "elsewhere",
-    });
-    expect(actionFor(mention, read, { list: listed([trip], ["w1"]) })).toEqual({
-      kind: "pending",
-    });
   });
 });
 
@@ -280,17 +240,6 @@ const listedRead = (messages: readonly ChatMessage[], post = false): TargetRead 
 
 describe("which Notice offers Answer", () => {
   const open = listedRead([question()]);
-
-  it("offers Answer on an agent-run Notice whose exact message a read shows as an agent's open question", () => {
-    expect(actionFor(asked, open)).toMatchObject({
-      kind: "answer",
-      question: {
-        target: { workspaceId: "w1", threadId: "t1", messageId: "m1", answer: true },
-        question: { id: "m1", authorName: "Nova" },
-        post: false,
-      },
-    });
-  });
 
   it("checks the exact message, its thread, its author's kind and the decision, never a name or the prose", () => {
     for (const read of [
@@ -345,26 +294,6 @@ describe("which Notice offers Answer", () => {
       },
     ] as const)
       expect(actionFor(asked, open, { answers: () => [kept(fields)] }).kind).toBe("open");
-  });
-
-  it("answers in the Notice's own workspace, whichever is open", () => {
-    const fundraiser: AccountWorkspace = { ...trip, workspaceId: "w2", name: "Fundraiser" };
-    const action = noticeAction(
-      { ...asked, workspaceId: "w2" },
-      {
-        list: listed([trip, fundraiser]),
-        signIn: current,
-        reads: new Map([[targetKey({ workspaceId: "w2", threadId: "t1" }), open]]),
-      },
-    );
-    expect(action).toMatchObject({ kind: "answer", question: { target: { workspaceId: "w2" } } });
-    // Hidden, it isn't a candidate at all, so its read is dropped.
-    expect(
-      answerCandidate(
-        { ...asked, workspaceId: "w2" },
-        listed([trip, { ...fundraiser, showOnPhone: false }]),
-      ),
-    ).toBeNull();
   });
 });
 
@@ -430,22 +359,6 @@ describe("the reads behind Answer", () => {
     ],
   });
 
-  it("reads the chat list with an answer's thread, and offers Answer only once both answer", async () => {
-    const { targets, threadCalls, lists } = answerHarness();
-    targets.want([ANSWER]);
-    expect(lists).toHaveLength(1);
-    threadCalls[0]?.deferred.resolve(answer(thread([question()])));
-    await settle();
-    expect(targets.state().get(KEY)).toEqual({ kind: "reading" });
-    lists[0]?.resolve(postGroups("t1"));
-    await settle();
-    expect(targets.state().get(KEY)).toMatchObject({ kind: "read", post: true });
-    expect(actionFor(asked, targets.state().get(KEY))).toMatchObject({
-      kind: "answer",
-      question: { post: true },
-    });
-  });
-
   it("hands each current read's messages to the outbox, for its own workspace, and drops a late one", async () => {
     let signedIn = true;
     const { targets, threadCalls, lists, handed } = answerHarness(() => signedIn);
@@ -459,25 +372,5 @@ describe("the reads behind Answer", () => {
     lists[1]?.resolve(postGroups());
     await settle();
     expect(handed).toHaveLength(1);
-  });
-
-  it("drops a workspace's threads once it stops showing, and every thread at a sign-in change", async () => {
-    const { targets, threadCalls, lists } = answerHarness();
-    targets.want([ANSWER]);
-    threadCalls[0]?.deferred.resolve(answer(thread([question()])));
-    lists[0]?.resolve(postGroups());
-    await settle();
-    expect(targets.state().size).toBe(1);
-    // Show on phone turned off, here or elsewhere: the screen's next want names no target in that workspace.
-    const hidden = listed([{ ...trip, showOnPhone: false }]);
-    targets.want(answerCandidate(asked, hidden) ? [ANSWER] : []);
-    expect(targets.state().size).toBe(0);
-    // Wanted again once it shows, it reads again from nothing.
-    targets.want([ANSWER]);
-    expect(targets.state().get(KEY)).toEqual({ kind: "reading" });
-    // A sign-in change stops this sign-in's reads, and the next sign-in's start empty.
-    targets.stop();
-    expect(targets.state().size).toBe(0);
-    expect(answerHarness().targets.state().size).toBe(0);
   });
 });

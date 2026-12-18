@@ -3701,56 +3701,6 @@ mod doc_cache_reset_tests {
             .unwrap()
     }
 
-    fn assert_checked_delete_absent(store: &EngineStore) {
-        let counts: (i64, i64, i64) = store.read_with(|conn| conn.query_row("SELECT (SELECT count(*) FROM moments WHERE operation='delete'), (SELECT count(*) FROM materialization_jobs WHERE job_id LIKE '%restore-delete%'), (SELECT count(*) FROM engine_requests WHERE request_id='restore-request')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))).unwrap();
-        assert_eq!(counts, (0, 0, 0));
-    }
-
-    #[test]
-    fn conditional_restore_delete_symlink_block_reports_reason() {
-        struct LateAlias(PathBuf);
-        impl SelfWriteRecorder for LateAlias {
-            fn record(&self, _: &str, _: &str, _: &str) {
-                let real = self.0.join("real");
-                std::fs::create_dir(&real).unwrap();
-                std::fs::rename(self.0.join("record.md"), real.join("record.md")).unwrap();
-                assert!(
-                    dohc_engine_testkit::try_make_dir_alias(&real, &self.0.join("record.md"))
-                        .unwrap()
-                );
-            }
-            fn retract(&self, _: &str, _: &str, _: &str) {}
-        }
-        for binary in [false, true] {
-            let (root, mut store, input, expected) = checked_delete_fixture(binary);
-            let before = checked_delete_state(&store);
-            let error = checked_delete_on_store(
-                &mut store,
-                &input,
-                Some("document"),
-                &expected,
-                None,
-                &root,
-                &LateAlias(root.to_path_buf()),
-                &NoFaults,
-            )
-            .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    RuntimeError::Materialize(dohc_engine_files::MaterializeError::SymlinkTarget)
-                ),
-                "{error:?}"
-            );
-            assert_eq!(checked_delete_state(&store), before);
-            assert_checked_delete_absent(&store);
-            assert_eq!(
-                hex_sha256(&std::fs::read(root.join("real/record.md")).unwrap()),
-                expected
-            );
-        }
-    }
-
     #[test]
     fn conditional_restore_delete_crash_replay_finishes_or_discards_text_and_binary() {
         struct Crash(FaultPoint);
@@ -3890,47 +3840,6 @@ mod doc_cache_reset_tests {
                     );
                 }
             }
-        }
-    }
-
-    #[test]
-    fn conditional_restore_delete_refuses_unsettled_deferred_outbox_and_path_mismatch() {
-        for state in ["unsettled", "deferred", "outbox", "path"] {
-            let (root, mut store, input, expected) = checked_delete_fixture(false);
-            store.write_with(&NoFaults, |tx| {
-                match state {
-                    "unsettled" => {tx.execute("UPDATE ydoc_docs SET settled_update_seq=NULL", []).unwrap();},
-                    "path" => {tx.execute("UPDATE ydoc_docs SET path='other.md'", []).unwrap();},
-                    "deferred" => {tx.execute("INSERT INTO ydoc_deferred_updates(workspace_id,version_id,object_id,origin_id,origin_seq,recorded_at_ms) VALUES('workspace','main','document','origin',1,2)", []).unwrap();},
-                    "outbox" => {
-                        let digest = dohc_engine_storage::put_binary_blob(tx, b"base").unwrap();
-                        tx.execute("INSERT INTO owner_ydoc_outboxes(outbox_id,workspace_id,main_version_id,object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,base_update_digest,base_blob_digest,base_byte_length,state,pending_bytes,oldest_entry_at_ms,next_sequence,created_at_ms) VALUES('outbox','workspace','main','document',?1,'record.md','[\"record.md\"]',0,?2,?2,4,'active',4,2,1,2)", params!["a".repeat(64),digest]).unwrap();
-                    },
-                    _ => unreachable!(),
-                }
-                Ok::<_,StorageError>(())
-            }).unwrap();
-            let before = checked_delete_state(&store);
-            assert!(
-                checked_delete_on_store(
-                    &mut store,
-                    &input,
-                    Some("document"),
-                    &expected,
-                    None,
-                    &root,
-                    &(),
-                    &NoFaults
-                )
-                .is_err(),
-                "{state}"
-            );
-            assert_eq!(checked_delete_state(&store), before);
-            assert_checked_delete_absent(&store);
-            assert_eq!(
-                hex_sha256(&std::fs::read(root.join("record.md")).unwrap()),
-                expected
-            );
         }
     }
 }

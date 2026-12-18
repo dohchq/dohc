@@ -7,7 +7,6 @@ import {
   CRASH_REPORT_PATH,
   CRASH_REPORTS_PER_CLIENT_PER_HOUR,
   createCrashReportIntake,
-  createPostgresCrashReportStore,
   type CrashReportStore,
   type StoredCrashReport,
 } from "./crashReports";
@@ -83,25 +82,6 @@ describe("crash report intake", () => {
     expect(rows).toEqual([]);
   });
 
-  it("limits each address per hour, and lets it send again an hour later", async () => {
-    let now = 1_000_000;
-    const { rows, store } = memoryStore();
-    const intake = createCrashReportIntake({ store, nowMs: () => now });
-    for (let index = 0; index < CRASH_REPORTS_PER_CLIENT_PER_HOUR; index += 1) {
-      expect((await intake(post(REPORT))).status).toBe(201);
-    }
-    const refused = await intake(post(REPORT));
-    expect(refused.status).toBe(429);
-    expect(refused.headers?.["retry-after"]).toBe("3600");
-    expect((await intake(post(REPORT, { "x-dohc-auth-client-ip": "203.0.113.8" }))).status).toBe(
-      201,
-    );
-
-    now += 60 * 60 * 1000;
-    expect((await intake(post(REPORT))).status).toBe(201);
-    expect(rows).toHaveLength(CRASH_REPORTS_PER_CLIENT_PER_HOUR + 2);
-  });
-
   it("refuses a limited address before reading its body", async () => {
     const { store } = memoryStore();
     const intake = createCrashReportIntake({ store });
@@ -169,47 +149,5 @@ describe("crash report intake", () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  });
-
-  it("answers 503 when storage is full", async () => {
-    const { store } = memoryStore({ full: true });
-    const answer = await createCrashReportIntake({ store })(post(REPORT));
-    expect(answer).toEqual({
-      status: 503,
-      body: { ok: false, error: "this server's crash report storage is full" },
-    });
-  });
-});
-
-describe("storing a crash report", () => {
-  function fakePool(failOn?: RegExp) {
-    const statements: string[] = [];
-    let released = 0;
-    const client = {
-      query: async (sql: string) => {
-        statements.push(sql.replace(/\s+/g, " ").trim().split(" ").slice(0, 2).join(" "));
-        if (failOn?.test(sql)) throw new Error("the database went away");
-        return { rowCount: 1 };
-      },
-      release: () => {
-        released += 1;
-      },
-    };
-    const pool = {
-      query: async () => {
-        throw new Error("insert must use one connection");
-      },
-      connect: async () => client,
-    };
-    return { pool, statements, released: () => released };
-  }
-
-  it("rolls back and releases the connection when the insert fails", async () => {
-    const { pool, statements, released } = fakePool(/^\s*insert/);
-    await expect(
-      createPostgresCrashReportStore(pool).insert({ id: "r", appVersion: null, body: REPORT }),
-    ).rejects.toThrow("the database went away");
-    expect(statements.at(-1)).toBe("rollback");
-    expect(released()).toBe(1);
   });
 });

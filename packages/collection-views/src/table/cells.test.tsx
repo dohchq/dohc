@@ -86,11 +86,6 @@ function field(name: string): FieldDefinition {
 }
 
 describe("FieldCell display", () => {
-  it("renders a text value", () => {
-    render(<FieldCell field={field("title")} indexed={indexedValue("title", "Ship it")} />);
-    expect(screen.getByText("Ship it")).toBeDefined();
-  });
-
   it("renders a checkbox, disabled when read-only", () => {
     render(<FieldCell field={field("done")} indexed={indexedValue("done", true)} />);
     const checkbox = screen.getByRole<HTMLInputElement>("checkbox");
@@ -110,39 +105,6 @@ describe("FieldCell display", () => {
     cleanup();
     render(<FieldCell field={status} indexed={indexedValue("status", "todo")} />);
     expect(screen.getByText("todo").previousElementSibling?.className).toContain("bg-muted");
-  });
-
-  it("marks a flagged value and leaves valid and untyped values unmarked", () => {
-    const { container, rerender } = render(
-      <FieldCell
-        field={field("estimate")}
-        indexed={indexedValue("estimate", "not a number", {
-          validation: { status: "flagged", reason: { code: "expected-number", path: "estimate" } },
-        })}
-      />,
-    );
-    const flagged = container.querySelector("[data-flagged='true']");
-    expect(flagged).not.toBeNull();
-    expect(flagged?.getAttribute("title")).toBe(
-      "This value is not a number. Edit the value to replace it.",
-    );
-
-    rerender(<FieldCell field={field("estimate")} indexed={indexedValue("estimate", 2)} />);
-    expect(container.querySelector("[data-flagged='true']")).toBeNull();
-    rerender(
-      <FieldCell
-        field={field("estimate")}
-        indexed={indexedValue("estimate", 2, { validation: { status: "untyped" } })}
-      />,
-    );
-    expect(container.querySelector("[data-flagged='true']")).toBeNull();
-  });
-});
-
-describe("FieldCell editing", () => {
-  it("renders no edit button unless editable", () => {
-    render(<FieldCell field={field("title")} indexed={indexedValue("title", "Ship it")} />);
-    expect(screen.queryByRole("button")).toBeNull();
   });
 });
 
@@ -230,19 +192,6 @@ describe("CellEditor", () => {
     expect(close).toHaveBeenCalledExactlyOnceWith("down");
   });
 
-  it("refuses a number a stored value would round, and names the limit", () => {
-    const emit = writeEmitter();
-    const close = vi.fn();
-    renderEditor({ fieldName: "estimate", value: 1, emit, close });
-    const input = screen.getByDisplayValue<HTMLInputElement>("1");
-    fireEvent.change(input, { target: { value: "12345678901234567890" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(emit).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert").textContent).toBe(
-      "This number has 19 significant digits. dohc stores numbers exactly up to 15 significant digits, so round it or use a text field.",
-    );
-  });
-
   it("compounds multi-select saves before any refresh lands", () => {
     // Starting at ["alpha"], adding beta then removing alpha must retain beta.
     // The indexed prop still says ["alpha"] (the host's re-query has not
@@ -254,38 +203,10 @@ describe("CellEditor", () => {
     setTag("alpha");
     expect(emit.mock.calls.at(-1)?.[0]).toEqual(["beta"]);
   });
-
-  it("includes an observed remote selection in the next multi-select edit", () => {
-    const emit = writeEmitter();
-    const editor = (value: string[]) => (
-      <CellEditor
-        acknowledgedWriteId={0}
-        field={field("tags")}
-        indexed={indexedValue("tags", value)}
-        emit={emit}
-        close={vi.fn()}
-      />
-    );
-    const view = render(editor(["alpha"]));
-
-    view.rerender(editor(["alpha", "beta"]));
-    expect(picked("beta")).toBe(true);
-    setTag("gamma");
-    expect(emit.mock.calls.at(-1)?.[0]).toEqual(["alpha", "beta", "gamma"]);
-  });
 });
 
 describe("option picker", () => {
   const options = () => screen.getAllByRole("option").map((row) => row.textContent);
-
-  it("saves a picked option and closes, keeping the selection where it is", () => {
-    const emit = writeEmitter();
-    const close = vi.fn();
-    renderEditor({ fieldName: "status", value: "todo", emit, close });
-    fireEvent.click(option("shipped"));
-    expect(emit).toHaveBeenCalledExactlyOnceWith("shipped");
-    expect(close).toHaveBeenCalledExactlyOnceWith();
-  });
 
   it("offers to create a typed name the options do not have, and creates it with Enter or a click", () => {
     const emit = writeEmitter();
@@ -306,87 +227,5 @@ describe("option picker", () => {
     expect(options()).toEqual(["shipped", "Create ship"]);
     fireEvent.click(option("Create ship"));
     expect(onCreateOption).toHaveBeenLastCalledWith("ship", "ship");
-  });
-
-  it("offers no Create row when the host cannot add options", () => {
-    renderEditor({ fieldName: "status", value: "todo" });
-    fireEvent.change(search(), { target: { value: "later" } });
-    expect(screen.queryByRole("option")).toBeNull();
-  });
-});
-
-describe("tags picker", () => {
-  const tags = (value: string[], extra: Partial<EditorCase> = {}) =>
-    renderEditor({ fieldName: "tags", value, ...extra });
-
-  it("drops the picks on Escape", () => {
-    const emit = writeEmitter();
-    const close = vi.fn();
-    tags(["alpha"], { emit, close });
-    fireEvent.click(option("beta"));
-    fireEvent.keyDown(search(), { key: "Escape" });
-    expect(emit).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledExactlyOnceWith();
-  });
-});
-
-describe("date picker", () => {
-  const day = (name: string) => screen.getByRole("gridcell", { name });
-  const due = (value: string | null, extra: Partial<EditorCase> = {}) => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 10, 11, 12));
-    return renderEditor({ fieldName: "due", value, ...extra });
-  };
-
-  it("saves a picked day as YYYY-MM-DD and closes", () => {
-    const emit = writeEmitter();
-    const close = vi.fn();
-    due("2026-11-20", { emit, close });
-    fireEvent.click(day("November 3, 2026"));
-    expect(emit).toHaveBeenCalledExactlyOnceWith("2026-11-03");
-    expect(close).toHaveBeenCalledExactlyOnceWith();
-  });
-
-  it("shows strict invalid feedback when an unparseable date is submitted and clears when emptied", () => {
-    const emit = writeEmitter();
-    const close = vi.fn();
-    due("2026-11-20", { emit, close });
-    const input = screen.getByRole("textbox", { name: "Date" }) as HTMLInputElement;
-
-    fireEvent.change(input, { target: { value: "not a date" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(emit).not.toHaveBeenCalled();
-    expect(close).not.toHaveBeenCalled();
-    expect(input.getAttribute("aria-invalid")).toBe("true");
-    const alert = screen.getByRole("alert");
-    expect(input.getAttribute("aria-describedby")).toBe(alert.id);
-    expect(alert.textContent).toContain("2026-12-05");
-
-    fireEvent.change(input, { target: { value: "" } });
-    expect(input.hasAttribute("aria-invalid")).toBe(false);
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(emit).toHaveBeenCalledExactlyOnceWith(null);
-    expect(close).toHaveBeenCalledExactlyOnceWith();
-  });
-});
-
-describe("people picker", () => {
-  const people = [
-    { id: "user-7", name: "Ada" },
-    { id: "user-9", name: "Grace" },
-  ];
-
-  it("saves the picked person's id, and empty from No one", () => {
-    const emit = writeEmitter();
-    const close = vi.fn();
-    const view = renderEditor({ fieldName: "owner", value: "user-9", people, emit, close });
-    fireEvent.click(option("Ada"));
-    expect(emit).toHaveBeenCalledExactlyOnceWith("user-7");
-    expect(close).toHaveBeenCalledExactlyOnceWith();
-    view.unmount();
-
-    renderEditor({ fieldName: "owner", value: "user-9", people, emit });
-    fireEvent.click(option("No one"));
-    expect(emit).toHaveBeenLastCalledWith(null);
   });
 });

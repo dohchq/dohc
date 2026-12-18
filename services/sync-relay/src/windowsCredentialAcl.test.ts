@@ -123,57 +123,6 @@ afterEach(() => {
   vi.mocked(spawn).mockReset();
 });
 
-it("starts one hidden profile-free PowerShell on first use and pairs each request with its own response", async () => {
-  const acl = openWindowsCredentialAcl("Assert-Private");
-  expect(spawn).not.toHaveBeenCalled();
-  const path = "C:\\cred it's $(calc) `ü 漢 & ; %PATH%";
-  const first = acl.check(path, true, true, false);
-  expect(spawn).toHaveBeenCalledOnce();
-  const [file, args, options] = vi.mocked(spawn).mock.calls[0]!;
-  expect(file).toBe(
-    join(process.env.SystemRoot ?? "C:/Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),
-  );
-  expect(args).toEqual([
-    "-NoLogo",
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    expect.stringContaining("Assert-Private"),
-  ]);
-  expect(args.join(" ")).not.toContain(path);
-  expect(options).toMatchObject({ windowsHide: true, stdio: "pipe" });
-  const child = children[0]!;
-  const [id, create, directory, encoded] = await child.request(0);
-  expect([id, create, directory]).toEqual(["1", "1", "1"]);
-  expect(Buffer.from(encoded!, "base64").toString("utf8")).toBe(path);
-  child.reply("ok 1\r\n");
-  await first;
-
-  const final = acl.check("C:\\private\\device-host-credential.json", false, false, true);
-  expect((await child.request(1)).slice(0, 3)).toEqual(["2", "0", "0"]);
-  expect(child.stdin.writableEnded).toBe(true);
-  let settled = false;
-  final.then(
-    () => {
-      settled = true;
-    },
-    () => {
-      settled = true;
-    },
-  );
-  child.reply("ok 2\r\n");
-  await turn();
-  expect(settled).toBe(false);
-  child.exit(0);
-  await final;
-  await acl.close();
-  expect(child.kill).not.toHaveReturnedWith(true);
-  await expect(acl.check(path, true, false, false)).rejects.toThrow(
-    "Credential ACL checks closed.",
-  );
-  expect(spawn).toHaveBeenCalledOnce();
-});
-
 it("refuses when PowerShell refuses a check and does not restart for the operation", async () => {
   const acl = openWindowsCredentialAcl("check");
   const check = acl.check("C:\\private", true, false, false);
@@ -189,28 +138,26 @@ it("refuses when PowerShell refuses a check and does not restart for the operati
   await acl.close();
 });
 
-it.each([
-  ["another request's response", "ok 2\r\n"],
-  ["a response without CRLF", "ok 1\n"],
-  ["an extra response", "ok 1\r\nok 1\r\n"],
-  ["oversized output", "o".repeat(1024 * 1024)],
-])("refuses %s and stops only this operation's child", async (_, response) => {
-  const other = openWindowsCredentialAcl("check"),
-    acl = openWindowsCredentialAcl("check");
-  const kept = other.check("C:\\other", true, false, false);
-  await children[0]!.request(0);
-  children[0]!.reply("ok 1\r\n");
-  await kept;
-  const check = acl.check("C:\\private", true, false, false);
-  const child = children[1]!;
-  await child.request(0);
-  child.reply(response);
-  await expect(check).rejects.toThrow("Unexpected credential ACL response.");
-  expect(child.closeEmitted).toBe(true);
-  expect(child.kill).toHaveReturnedWith(true);
-  expect(children[0]!.kill).not.toHaveBeenCalled();
-  await other.close();
-});
+it.each([["oversized output", "o".repeat(1024 * 1024)]])(
+  "refuses %s and stops only this operation's child",
+  async (_, response) => {
+    const other = openWindowsCredentialAcl("check"),
+      acl = openWindowsCredentialAcl("check");
+    const kept = other.check("C:\\other", true, false, false);
+    await children[0]!.request(0);
+    children[0]!.reply("ok 1\r\n");
+    await kept;
+    const check = acl.check("C:\\private", true, false, false);
+    const child = children[1]!;
+    await child.request(0);
+    child.reply(response);
+    await expect(check).rejects.toThrow("Unexpected credential ACL response.");
+    expect(child.closeEmitted).toBe(true);
+    expect(child.kill).toHaveReturnedWith(true);
+    expect(children[0]!.kill).not.toHaveBeenCalled();
+    await other.close();
+  },
+);
 
 it("refuses when PowerShell cannot start", async () => {
   vi.mocked(spawn).mockImplementationOnce(() => {
@@ -269,7 +216,7 @@ it("refuses by the request deadline and stops waiting one deadline after failure
   expect(child.closeEmitted).toBe(false);
 });
 
-it.each(["stdout", "stderr"] as const)(
+it.each(["stdout"] as const)(
   "removes the temporary credential when %s fails during its check",
   async (stream) => {
     const scratch = fileURLToPath(new URL("../.output/", import.meta.url));

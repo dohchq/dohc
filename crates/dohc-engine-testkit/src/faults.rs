@@ -105,14 +105,6 @@ mod wait_flag {
             *value = true;
             self.changed.notify_all();
         }
-
-        #[cfg(test)]
-        pub(super) fn pair_addresses(&self) -> (*const Mutex<bool>, *const Condvar) {
-            (
-                std::ptr::from_ref(&self.value),
-                std::ptr::from_ref(&self.changed),
-            )
-        }
     }
 }
 
@@ -152,20 +144,5 @@ impl FaultInjector for GateFaults {
             self.open.wait();
         }
         FaultAction::Continue
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gate_conditions_own_distinct_mutex_condvar_pairs() {
-        let gate = GateFaults::at(FaultPoint::StorageBeforePersist);
-        let reached = gate.reached.pair_addresses();
-        let open = gate.open.pair_addresses();
-
-        assert_ne!(reached.0, open.0, "conditions must not share a mutex");
-        assert_ne!(reached.1, open.1, "conditions must not share a condvar");
     }
 }

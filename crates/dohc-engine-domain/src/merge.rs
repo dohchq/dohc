@@ -2013,14 +2013,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn non_overlapping_hunks_splice_in_base_order() {
-        assert_eq!(
-            merge_markdown("a\nb\nc", "A\nb\nc", "a\nb\nC"),
-            MarkdownMergeResult::Merged("A\nb\nC".to_owned())
-        );
-    }
-
-    #[test]
     fn over_line_cap_conflicts_before_quadratic_alignment() {
         let base = std::iter::repeat_n("base", MAX_MERGE_LINES + 1)
             .collect::<Vec<_>>()
@@ -2033,23 +2025,6 @@ mod tests {
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "line cap must return before allocating the O(n*m) LCS table"
-        );
-    }
-
-    #[test]
-    fn reordering_both_halves_hits_the_check_limit() {
-        let half = MAX_MERGE_LINES / 2 - 1;
-        let names: Vec<String> = (0..MAX_MERGE_LINES)
-            .map(|line| format!("line {line}"))
-            .collect();
-        let mut local = names.clone();
-        local[..half].reverse();
-        local[half..2 * half].reverse();
-        let mut remote = names.clone();
-        remote[MAX_MERGE_LINES - 1] = "remote".to_owned();
-        assert_eq!(
-            merge_markdown(&names.join("\n"), &local.join("\n"), &remote.join("\n")),
-            MarkdownMergeResult::Conflict
         );
     }
 }

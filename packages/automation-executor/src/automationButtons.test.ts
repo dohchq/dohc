@@ -33,50 +33,52 @@ describe("resolveButton", () => {
     expect(resolved).toMatchObject({ kind: "one", automation: { id: "paid" } });
   });
 
-  it.each([
-    ["no file", null, "No automation uses this button."],
-    [
-      "another button",
-      file(entry("other", "{button: Archive}")),
-      "No automation uses this button.",
-    ],
-    [
-      "one that is off",
-      file(entry("paid", "{button: Mark paid}", "    enabled: false\n")),
-      "paid is off. Turn it on in Automations.",
-    ],
-    [
-      "two",
-      file(entry("a", "{button: Mark paid}"), entry("b", "{button: Mark paid}")),
-      "Two automations use Mark paid. Keep one.",
-    ],
-    [
-      "three",
-      file(
-        entry("a", "{button: Mark paid}"),
-        entry("b", "{button: Mark paid}"),
-        entry("c", "{button: Mark paid}"),
-      ),
-      "3 automations use Mark paid. Keep one.",
-    ],
-    [
-      "one the file contract refused",
-      file(
-        "  - id: broken\n    name: Broken\n    when: {button: Mark paid}\n    do: [{nonsense: true}]",
-      ),
-      "The automation for Mark paid has a problem. Fix it in Automations.",
-    ],
-    [
-      "an unreadable file",
-      parseAutomationsFile("version: 2\n"),
-      "dohc cannot read automations.yaml in Invoices. Fix it in Automations.",
-    ],
-  ])("names the state when it finds %s", (_name, parsed, reason) => {
-    const resolved = resolveButton(parsed, "Mark paid", documentTable, "Invoices");
-    expect(resolved).toEqual({
-      kind: "state",
-      state: { kind: reason.startsWith("No automation") ? "no-automation" : "disabled", reason },
-    });
+  it("names the state for a missing, switched-off, duplicated, refused or unreadable button automation", () => {
+    for (const [_name, parsed, reason] of [
+      ["no file", null, "No automation uses this button."],
+      [
+        "another button",
+        file(entry("other", "{button: Archive}")),
+        "No automation uses this button.",
+      ],
+      [
+        "one that is off",
+        file(entry("paid", "{button: Mark paid}", "    enabled: false\n")),
+        "paid is off. Turn it on in Automations.",
+      ],
+      [
+        "two",
+        file(entry("a", "{button: Mark paid}"), entry("b", "{button: Mark paid}")),
+        "Two automations use Mark paid. Keep one.",
+      ],
+      [
+        "three",
+        file(
+          entry("a", "{button: Mark paid}"),
+          entry("b", "{button: Mark paid}"),
+          entry("c", "{button: Mark paid}"),
+        ),
+        "3 automations use Mark paid. Keep one.",
+      ],
+      [
+        "one the file contract refused",
+        file(
+          "  - id: broken\n    name: Broken\n    when: {button: Mark paid}\n    do: [{nonsense: true}]",
+        ),
+        "The automation for Mark paid has a problem. Fix it in Automations.",
+      ],
+      [
+        "an unreadable file",
+        parseAutomationsFile("version: 2\n"),
+        "dohc cannot read automations.yaml in Invoices. Fix it in Automations.",
+      ],
+    ] as const) {
+      const resolved = resolveButton(parsed, "Mark paid", documentTable, "Invoices");
+      expect(resolved).toEqual({
+        kind: "state",
+        state: { kind: reason.startsWith("No automation") ? "no-automation" : "disabled", reason },
+      });
+    }
   });
 
   it("matches a dataset button only in its table", () => {

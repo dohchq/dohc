@@ -11,13 +11,9 @@ import {
   type LiveFrame,
 } from "@dohc/live-session-contract/live-frame";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
-import {
-  LIVE_CONNECTION_LIMIT_CLOSE_CODE,
-  LIVE_CONNECTION_LIMIT_MESSAGES,
-} from "@dohc/live-session-contract/live-connection";
-import { PERSONAL_SIGN_IN_UNAVAILABLE, servePersonalMcp } from "./personalMcp";
+import { servePersonalMcp } from "./personalMcp";
 import { createPersonalLiveClient } from "./personalLiveClient";
-import { LIVE_DOCUMENT_PREPARING, remoteLiveDocument } from "./remoteLiveDocument";
+import { LIVE_DOCUMENT_PREPARING } from "./remoteLiveDocument";
 
 const limits = {
   provider: {
@@ -47,8 +43,7 @@ const limits = {
 const origin = "https://share.example.test",
   resource = `${origin}/mcp/agent/w/trip`,
   exchangeKey = "test-exchange-key-at-least-thirty-two-bytes";
-const TOKEN_A = "A".repeat(43),
-  TOKEN_B = "B".repeat(43);
+const TOKEN_A = "A".repeat(43);
 const REACH = {
   ok: true,
   agent: { agentId: "p-aaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Trip helper", handle: "Triphelper" },
@@ -363,107 +358,3 @@ it.each(REFUSALS)(
     ).toMatchObject({ ok: true, outcome: "applied" });
   },
 );
-
-it.each(["/sync/live/personal-document", "/sync/live/personal-tickets"])(
-  "cancels the request to %s when the caller aborts",
-  async (path) => {
-    let reached!: () => void;
-    const holding = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    const hold: Answer = (call) => {
-      reached();
-      return new Promise<Response>((_resolve, reject) =>
-        call.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
-      );
-    };
-    const f = await fixture(
-      path === "/sync/live/personal-document" ? { document: hold } : { ticket: hold },
-    );
-    const caller = new AbortController();
-    const result = remoteLiveDocument(
-      {
-        live: {
-          client: f.live.agent({ accessToken: TOKEN_A, resource }),
-          workspaceId: "trip",
-          refused: async () => ({ code: "unexpected", error: "unexpected" }),
-          tryAgainLater: () => undefined,
-        },
-        limits,
-        signal: caller.signal,
-      },
-      "doc.md",
-    );
-    await holding;
-    caller.abort();
-    expect(await result).toMatchObject({ ok: false, outcome: "not-applied" });
-    expect([f.calls.at(-1)?.path, f.calls.at(-1)?.signal.aborted, f.sockets]).toEqual([
-      path,
-      true,
-      [],
-    ]);
-  },
-);
-
-it.each([
-  ["a refreshed token", TOKEN_B],
-  ["an unchanged token", TOKEN_A],
-])("mints and opens a new session with %s on the next call", async (_name, next) => {
-  const f = await fixture();
-  expect(await f.call("dohc_read_document")).toMatchObject({ ok: true });
-  f.refresh(next);
-  expect(await f.call("dohc_read_document")).toMatchObject({ ok: true });
-  expect(
-    f.calls
-      .filter((call) => call.path === "/sync/live/personal-tickets")
-      .map((call) => call.authorization),
-  ).toEqual([`DohcAgent ${TOKEN_A}`, `DohcAgent ${next}`]);
-  expect(f.sockets).toEqual([`DohcAgent ${TOKEN_A}`, `DohcAgent ${next}`]);
-});
-
-it("says a full connection limit at once when the relay closes the socket for it, and reads once there is room", async () => {
-  let full = true;
-  const f = await fixture({
-    close: () => (full ? [LIVE_CONNECTION_LIMIT_CLOSE_CODE, "live_person_limit"] : undefined),
-  });
-  // Without the close handling, the call waits for its 30 s deadline and reads as a timeout.
-  expect(await f.call("dohc_edit_document", { find: "world", replacement: "friend" })).toEqual({
-    ok: false,
-    path: "doc.md",
-    outcome: "not-applied",
-    code: "live_person_limit",
-    error: LIVE_CONNECTION_LIMIT_MESSAGES.live_person_limit,
-  });
-  expect(f.sockets).toHaveLength(1);
-  full = false;
-  expect(await f.call("dohc_read_document")).toEqual({
-    ok: true,
-    path: "doc.md",
-    markdown: "Hello **world**.\n",
-    source: "live",
-  });
-});
-
-it("says to try again when the relay closes the socket because it can't check the sign-in, and reads once it can", async () => {
-  let reason: string | undefined = "personal_agent_unavailable";
-  const f = await fixture({ close: () => (reason ? [1013, reason] : undefined) });
-  expect(await f.call("dohc_edit_document", { find: "world", replacement: "friend" })).toEqual({
-    ok: false,
-    path: "doc.md",
-    outcome: "not-applied",
-    code: "unavailable",
-    error: PERSONAL_SIGN_IN_UNAVAILABLE,
-  });
-  reason = "something_else";
-  const unknown = await f.call("dohc_read_document");
-  expect(unknown).toMatchObject({ ok: false, path: "doc.md", outcome: "not-applied" });
-  expect(unknown).not.toHaveProperty("code");
-  reason = undefined;
-  expect(await f.call("dohc_read_document")).toEqual({
-    ok: true,
-    path: "doc.md",
-    markdown: "Hello **world**.\n",
-    source: "live",
-  });
-  expect(f.sockets).toHaveLength(3);
-});

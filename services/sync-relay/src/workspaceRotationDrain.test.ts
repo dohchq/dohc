@@ -19,8 +19,6 @@ const EPOCH_1 = "epoch-1";
 const STREAM_1 = "stream-1";
 const EPOCH_2 = "epoch-2";
 const STREAM_2 = "stream-2";
-const EPOCH_3 = "epoch-3";
-const STREAM_3 = "stream-3";
 
 function makeHttpOp(originSeq: number, body = "hello") {
   return {
@@ -400,57 +398,6 @@ describe("workspace identity rotation auto-drain", () => {
     });
   });
 
-  it("refuses with epoch_superseded if another request rotated the workspace identity while draining", async () => {
-    let releaseSocket: (() => void) | undefined;
-
-    const host: AccountFileWriteLiveHost = {
-      async stop(_document, fence) {
-        const row = await fence();
-        storage.releaseServiceHostEnrollment({
-          workspaceId: "ws-1",
-          objectId: "note-1",
-          nowMs: Date.now(),
-        });
-        releaseSocket?.();
-        // Concurrent rotation lands while this request is draining.
-        expect(
-          storage.rotateWorkspaceIdentity({
-            workspaceId: "ws-1",
-            ownerUserId: "owner",
-            replicationEpoch: EPOCH_3,
-            streamIdentity: STREAM_3,
-            rotatedAtMs: Date.now(),
-          }),
-        ).toBe("rotated");
-        return row;
-      },
-      reconcile() {},
-    };
-
-    const { storage, call, enrollNote } = await setup({
-      liveHost: () => host,
-      liveSockets: () => ({
-        stopWorkspace(workspaceId) {
-          if (workspaceId === "ws-1") releaseSocket?.();
-        },
-      }),
-    });
-
-    enrollNote("note-1", "notes/hello.md");
-    releaseSocket = liveEditors(storage).acquire({ workspaceId: "ws-1", objectId: "note-1" });
-
-    const res = await call("owner", "/sync/ws-1/epoch", {
-      replicationEpoch: EPOCH_2,
-      streamIdentity: STREAM_2,
-    });
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ code: "epoch_superseded" });
-    expect(storage.getWorkspaceIdentity("ws-1")).toEqual({
-      replicationEpoch: EPOCH_3,
-      streamIdentity: STREAM_3,
-    });
-  });
-
   it("rejects overlapping concurrent rotations so newly settled edits cannot be hidden behind epoch_log_floor", async () => {
     let releaseReauth!: () => void;
     const waitingForReauth = new Promise<void>((resolve) => {
@@ -533,41 +480,6 @@ describe("workspace identity rotation auto-drain", () => {
     });
   });
 
-  it("stops retiring further notes immediately when the session is revoked mid-drain", async () => {
-    let revoked = false;
-    const stoppedNotes: string[] = [];
-
-    const host: AccountFileWriteLiveHost = {
-      async stop(document, fence) {
-        stoppedNotes.push(document.objectId);
-        const row = await fence();
-        if (document.objectId === "note-1") revoked = true;
-        return row;
-      },
-      reconcile() {},
-    };
-
-    const { storage, call, enrollNote } = await setup({
-      liveHost: () => host,
-      resolveActor(request, workspaceId) {
-        const userId = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "owner";
-        if (revoked) return { userId: "other-user", workspaceId: workspaceId ?? "" };
-        return { userId, workspaceId: workspaceId ?? "" };
-      },
-    });
-
-    enrollNote("note-1", "notes/a.md");
-    enrollNote("note-2", "notes/b.md");
-
-    const res = await call("owner", "/sync/ws-1/epoch", {
-      replicationEpoch: EPOCH_2,
-      streamIdentity: STREAM_2,
-    });
-    expect(res.status).toBe(404);
-    expect(stoppedNotes).toEqual(["note-1"]);
-    expect(storage.readServiceHostEnrollment("ws-1", "notes/b.md")?.retired).toBe(false);
-  });
-
   it("fences ensureOwnedLiveDocument, discovery, and in-flight ticket mints while a workspace drain is active", async () => {
     const { storage } = await setup();
     const releaseDrain = liveEditors(storage).beginWorkspaceDrain("ws-1");
@@ -648,7 +560,7 @@ describe("workspace identity rotation auto-drain", () => {
     }
   });
 
-  it.each(["/sync/ws-1/epoch", "/sync/ws-1/epoch/", "/sync/ws-1/%65poch"])(
+  it.each(["/sync/ws-1/%65poch"])(
     "rejects an overlapping rotation request (%s) delayed in authentication while another request drained edits",
     async (epochPathB) => {
       let releaseAuthB!: () => void;

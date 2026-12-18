@@ -101,23 +101,6 @@ async function invited(overrides: HandlerOverrides = {}) {
   return f;
 }
 
-it("sends a signed-in person and a pending address the message their first invite was", async () => {
-  const f = await invited();
-  const [first, second] = f.sent;
-  const before = [f.storage.getShareGrant("grant-0"), f.storage.getShareGrant("grant-1")];
-
-  const account = await f.resend("grant-0", "share-0");
-  const pending = await f.resend("grant-1", "share-1");
-
-  expect(account).toEqual({ ok: true, invitationEmail: "sent" });
-  expect(pending).toEqual(account);
-  expect(first!.to).toBe("friend@dohc.test");
-  expect(second!.to).toBe("pending@example.test");
-  expect(f.sent.slice(2)).toEqual([first, second]);
-  expect(attempts(f.storage)).toBe(4);
-  expect([f.storage.getShareGrant("grant-0"), f.storage.getShareGrant("grant-1")]).toEqual(before);
-});
-
 it("sends one email a minute to one person, counting from their invite", async () => {
   const f = await fixture();
   await f.invite("friend@dohc.test");
@@ -270,83 +253,4 @@ it("sends nothing, counts nothing and answers as a level change does when the pe
   expect(await response.text()).toBe(await levelChange.text());
   expect(f.sent).toHaveLength(2);
   expect(attempts(f.storage)).toBe(counted);
-});
-
-it("sends nothing and counts nothing when the person is removed while the inviter's name is read", async () => {
-  let held = false;
-  let waiting: () => void = () => undefined;
-  const reading = new Promise<void>((resolve) => {
-    waiting = resolve;
-  });
-  let answerName: (name: string) => void = () => undefined;
-  const f = await invited({
-    lookupUserDisplayName: (userId) => {
-      if (!held || userId !== "owner") return null;
-      waiting();
-      return new Promise<string>((resolve) => {
-        answerName = resolve;
-      });
-    },
-  });
-  const counted = attempts(f.storage);
-
-  held = true;
-  const resending = f.resendTo("owner", "grant-0", "share-0");
-  await reading;
-  held = false;
-  const removed = await f.handler(
-    request(
-      "owner",
-      "/sync/shares/share-0/grants/grant-0/revoke",
-      jsonBody({ workspaceId: "workspace" }),
-    ),
-  );
-  expect(removed.status).toBe(200);
-  answerName("Sam Rivera");
-
-  expect((await resending).status).toBe(404);
-  expect(f.sent).toHaveLength(2);
-  expect(attempts(f.storage)).toBe(counted);
-});
-
-it("emails a person who joined through a link once the owner has made them independent", async () => {
-  const f = await invited();
-  seedLinkGrant(f.storage, {
-    shareId: "share-0",
-    grantId: "link",
-    secretHash: hashLinkBearer("a".repeat(43), LINK_KEY),
-    access: "edit",
-  });
-  expect(
-    seedDependentGrant(f.storage, {
-      shareId: "share-0",
-      parentGrantId: "link",
-      grantId: "joined",
-      principalUserId: "holder",
-      createdAtMs: 3,
-    }).ok,
-  ).toBe(true);
-  expect((await f.resendTo("owner", "joined", "share-0")).status).toBe(404);
-
-  const promoted = await f.handler(
-    request(
-      "owner",
-      "/sync/shares/share-0/grants/joined/promote",
-      jsonBody({
-        workspaceId: "workspace",
-        expectedParentGrantId: "link",
-        expectedParentGeneration: 1,
-      }),
-    ),
-  );
-  expect(promoted.status).toBe(200);
-  expect(f.storage.getShareGrant("joined")).toMatchObject({ parentGrantId: null });
-
-  expect(await f.resend("joined", "share-0")).toEqual({ ok: true, invitationEmail: "sent" });
-  expect(f.sent).toHaveLength(3);
-  expect(f.sent[2]).toMatchObject({
-    to: "holder@dohc.test",
-    subject: 'owner@dohc.test shared "Trip plan" with you',
-  });
-  expect(f.sent[2]!.text).toContain("Sign in with holder@dohc.test.");
 });

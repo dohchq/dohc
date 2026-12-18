@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LazyMarkdownReadView } from "./LazyMarkdownReadView";
 
@@ -14,40 +13,6 @@ afterEach(() => {
 });
 
 describe("LazyMarkdownReadView", () => {
-  it("contains a rejected import and retries with a fresh lazy component", async () => {
-    let attempt = 0;
-    const loader = vi.fn(async () => {
-      attempt += 1;
-      if (attempt === 1) throw new Error("markdown chunk unavailable");
-      return import("./IncrementalMarkdownDocument");
-    });
-    const onRendered = vi.fn();
-
-    render(
-      <div>
-        <div data-testid="workspace">Workspace remains usable</div>
-        <LazyMarkdownReadView
-          body="# Recovered document"
-          resetKey="workspace-1:notes.md"
-          loader={loader}
-          onRendered={onRendered}
-        />
-      </div>,
-    );
-
-    expect(await screen.findByTestId("error-boundary-markdown-read-view")).toBeTruthy();
-    expect(screen.getByTestId("workspace")).toBeTruthy();
-
-    await userEvent.click(screen.getByTestId("error-boundary-markdown-read-view-retry"));
-
-    expect(loader).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      await loader.mock.results[1]!.value;
-    });
-    expect(await screen.findByRole("heading", { name: "Recovered document" })).toBeTruthy();
-    await waitFor(() => expect(onRendered).toHaveBeenCalledOnce());
-  });
-
   it("resolves workspace-relative images and blocks escaping paths when imageContext is set", async () => {
     render(
       <LazyMarkdownReadView

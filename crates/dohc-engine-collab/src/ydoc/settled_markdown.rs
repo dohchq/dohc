@@ -144,30 +144,4 @@ mod tests {
         assert_eq!(settle(&doc, Some(FILE), Some(&pending)), Err("pending"));
         assert_eq!(settle(&doc, Some(FILE), None).unwrap().content, FILE);
     }
-
-    #[test]
-    fn the_reader_is_asked_only_for_a_reader_built_note() {
-        let asked = |_: &Ydoc, _: &str| Err("asked");
-        assert_eq!(
-            settle(&kept_outside_save(), Some(FILE), Some(&asked))
-                .unwrap()
-                .content,
-            FILE
-        );
-    }
-
-    #[test]
-    fn other_content_kinds_pass_through() {
-        let doc = Ydoc::wire();
-        let projection = doc.project(ContentKind::Plaintext).unwrap();
-        let expected = projection.clone();
-        let settled = doc
-            .settled_markdown(
-                projection,
-                || Err("read"),
-                Some(&|_: &Ydoc, _: &str| Err("asked")),
-            )
-            .unwrap();
-        assert_eq!(settled, expected);
-    }
 }

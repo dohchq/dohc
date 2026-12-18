@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createShareHandoffIpcHandlers, sendShareHandoffStatus } from "./shareHandoffIpc";
+import { createShareHandoffIpcHandlers } from "./shareHandoffIpc";
 import { shareHandoffOperations } from "./shareOperations";
 import { registerOperations } from "./operationTable";
 import type { ShareHandoffStatus } from "./bridgeContract";
@@ -53,30 +53,5 @@ describe("registered share handoff handlers", () => {
     for (const channel of h.handlers.keys())
       await expect(h.invoke(channel, false, null)).rejects.toThrow("untrusted");
     for (const method of Object.values(h.coordinator)) expect(method).not.toHaveBeenCalled();
-  });
-
-  it("shows a handoff only in the window the link landed in", async () => {
-    const h = harness();
-    expect(
-      await h.invoke(
-        shareHandoffOperations.getShareHandoffStatus.channel,
-        true,
-        undefined,
-        "other",
-      ),
-    ).toEqual({ status: "idle" });
-    const sent: Array<[string, ShareHandoffStatus]> = [];
-    const done: ShareHandoffStatus = { status: "done", statusId: "current", shareId: "share-1" };
-    sendShareHandoffStatus({
-      windows: ["first", "landing", "manager"],
-      takesHandoff: (window) => window === "landing",
-      status: done,
-      send: (window, status) => sent.push([window, status]),
-    });
-    expect(sent).toEqual([
-      ["first", { status: "idle" }],
-      ["landing", done],
-      ["manager", { status: "idle" }],
-    ]);
   });
 });

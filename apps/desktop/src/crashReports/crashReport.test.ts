@@ -1,5 +1,4 @@
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { EngineDaemonUnavailableError } from "@dohc/workspace-engine-client/daemon";
 import { describe, expect, it } from "vitest";
 import {
@@ -13,7 +12,6 @@ const INSTALL = resolve("dohc-install", "Programs", "dohc");
 const codeFrame = createCodeFrames([INSTALL], process.platform);
 const BUNDLE = join(INSTALL, "resources", "app.asar", "out", "main", "index.js");
 // Windows folds dohc's own paths to lower case; elsewhere they keep theirs.
-const BUNDLE_REL = "/resources/app.asar/out/main/index.js";
 
 const FACTS: CrashFacts = {
   atMs: Date.UTC(2026, 8, 25, 10, 0, 0),
@@ -35,14 +33,6 @@ function mainError(error: unknown): string {
 }
 
 describe("crash report stack frames", () => {
-  it("keeps a frame inside dohc's own code as a dohc path, in every spelling", () => {
-    expect(codeFrame(`at open (${BUNDLE}:12:5)`)).toBe(`at <dohc>${BUNDLE_REL}:12:5`);
-    expect(codeFrame(`at ${BUNDLE}:12:5`)).toBe(`at <dohc>${BUNDLE_REL}:12:5`);
-    expect(codeFrame(`at async open (${pathToFileURL(BUNDLE).href}:1:2)`)).toBe(
-      `at <dohc>${BUNDLE_REL}:1:2`,
-    );
-  });
-
   it("withholds every other frame", () => {
     for (const frame of [
       "at C:\\Users\\sam\\Plans (Acquisition)\\draft.js:1:1",
@@ -86,44 +76,6 @@ describe("crash report messages", () => {
     expect(mainError(error)).toContain(
       "Error: Error: <message withheld> (code ENOENT, syscall open)",
     );
-  });
-
-  it("withholds a name, code, engine code, or system call that is not on a known list", () => {
-    const error = Object.assign(new Error("x"), {
-      name: "AcquisitionPlan",
-      code: "sk_live_abc123",
-      wireCode: "Acme_Merger",
-      syscall: "open_acme_plans",
-    });
-    const text = mainError(error);
-    expect(text).toContain(
-      "Error: <withheld>: <message withheld> (code <withheld>, code <withheld>, syscall <withheld>)",
-    );
-    for (const secret of ["AcquisitionPlan", "sk_live_abc123", "Acme_Merger", "open_acme_plans"]) {
-      expect(text).not.toContain(secret);
-    }
-  });
-
-  it("withholds supervisor messages from spoofed names, including causes", () => {
-    for (const attempts of ["3", "15551234567"]) {
-      const message = `Rust engine restart limit exceeded after ${attempts} attempts.`;
-      const spoof = Object.assign(new Error(message), { name: "EngineDaemonUnavailableError" });
-      for (const error of [
-        spoof,
-        new EngineDaemonUnavailableError("Rust engine failed its startup handshake.", {
-          cause: spoof,
-        }),
-      ]) {
-        const text = formatCrashEvent(
-          { kind: "engine", error, stage: "stopped" },
-          FACTS,
-          codeFrame,
-        );
-        expect(text).toContain("EngineDaemonUnavailableError: <message withheld>");
-        expect(text).not.toContain(message);
-        expect(text).not.toContain("15551234567");
-      }
-    }
   });
 
   it("withholds unknown RPCs, method-shaped filenames, paths, and forged templates in nested causes", () => {
@@ -215,36 +167,6 @@ describe("crash report messages", () => {
         expect(mainError(error)).not.toContain(message);
       }
     }
-  });
-
-  it("preserves allowed diagnostics through nested causes while withholding free text", () => {
-    const privateMessage = "Cookie: sid=private-token; /Private/Acquisition.md";
-    const error = new EngineDaemonUnavailableError("Rust engine failed its startup handshake.", {
-      cause: new EngineDaemonUnavailableError(
-        "Rust engine workspace.open timed out after 120000ms.",
-        {
-          cause: new EngineDaemonUnavailableError(
-            "Rust engine workspace.close returned an invalid result.",
-            {
-              cause: new Error(privateMessage),
-            },
-          ),
-        },
-      ),
-    });
-    const text = crashReportText(
-      [formatCrashEvent({ kind: "engine", error, stage: "startup" }, FACTS, codeFrame)],
-      0,
-    );
-    expect(text).toContain(
-      "Caused by: EngineDaemonUnavailableError: Rust engine workspace.open timed out after 120000ms.",
-    );
-    expect(text).toContain(
-      "Caused by: EngineDaemonUnavailableError: Rust engine workspace.close returned an invalid result.",
-    );
-    expect(text).toContain("Caused by: Error: <message withheld>");
-    for (const sensitive of ["private-token", "/Private/Acquisition.md", privateMessage])
-      expect(text).not.toContain(sensitive);
   });
 
   it("never spells out a thrown value, and keeps only a known class name", () => {

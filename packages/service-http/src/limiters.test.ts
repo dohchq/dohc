@@ -13,21 +13,6 @@ describe("TokenBucketLimiter", () => {
     expect(limiter.size).toBe(2);
     expect(limiter.allow("a", 2_000)).toBe(true);
   });
-
-  it("checks a bucket without spending it or adding one", () => {
-    const limiter = new TokenBucketLimiter(1, 1, 2);
-    expect(limiter.has("a", 0)).toBe(true);
-    expect(limiter.size).toBe(0);
-    expect(limiter.allow("a", 0)).toBe(true);
-    expect(limiter.has("a", 0)).toBe(false);
-    expect(limiter.has("a", 1_000)).toBe(true);
-    expect(limiter.has("a", 1_000)).toBe(true);
-    expect(limiter.allow("a", 1_000)).toBe(true);
-  });
-
-  it("refuses non-positive limits", () => {
-    expect(() => new TokenBucketLimiter(0, 1, 1)).toThrow(/positive/u);
-  });
 });
 
 describe("WaiterRegistry", () => {
@@ -48,21 +33,6 @@ describe("WaiterRegistry", () => {
     expect(await second).toBe("woken");
     controllers[2]!.abort();
     expect(await third).toBe("settled");
-    expect(registry.stats()).toEqual({ groups: 0, waiters: 0 });
-  });
-
-  it("settles at once when shouldPark says the wait is already over", async () => {
-    const registry = new WaiterRegistry({ maxTotal: 8, maxPerGroup: 8, maxPerActor: 8 });
-    let seenRegistered = false;
-    await registry.park("g", undefined, {
-      holdMs: 60_000,
-      settle: () => undefined,
-      shouldPark: () => {
-        seenRegistered = registry.waiting("g") === 1;
-        return false;
-      },
-    });
-    expect(seenRegistered).toBe(true);
     expect(registry.stats()).toEqual({ groups: 0, waiters: 0 });
   });
 

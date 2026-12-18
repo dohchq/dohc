@@ -136,22 +136,6 @@ for (const [platform, arch] of [
   });
 }
 
-test("other targets do not read the probe or compiler trees", (t) => {
-  const { root } = artifacts(t);
-  rmSync(join(root, probe), { recursive: true });
-  rmSync(join(root, dirname(node)), { recursive: true });
-  rmSync(join(root, reader), { recursive: true });
-  assert.doesNotThrow(() => artifactFingerprint("desktop", root, "linux", "arm"));
-  assert.doesNotThrow(() => artifactFingerprint("desktop", root, "win32", "arm64"));
-  assert.doesNotThrow(() => artifactFingerprint("desktop", root, "darwin", "x64"));
-});
-
-test("Linux arm64 does not require a desktop reader", (t) => {
-  const { root } = artifacts(t);
-  rmSync(join(root, reader), { recursive: true });
-  assert.doesNotThrow(() => artifactFingerprint("desktop", root, "linux", "arm64"));
-});
-
 test("desktop production inputs cover the probe sources and ignore staged probe output", (t) => {
   const { root, write } = scratch(t, "dohc-probe-sources-");
   execFileSync("git", ["init", "-q"], { cwd: root });

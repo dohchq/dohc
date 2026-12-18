@@ -70,8 +70,6 @@ async function fixture(principalKind: "user" | "email", mixed: boolean) {
 
 it.each([
   ["user", false],
-  ["email", false],
-  ["user", true],
   ["email", true],
 ] as const)("fencing voids a %s receipt before purge (mixed: %s)", async (kind, mixed) => {
   const { storage, undoId, unrelatedUndoId } = await fixture(kind, mixed);

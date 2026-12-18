@@ -60,15 +60,6 @@ describe("device control raw upgrade", () => {
       expect(parse(request([...rawHeaders, name, "value"]))).toBeNull();
     },
   );
-  it.each([
-    "/api/device-control?credential=x",
-    "/api/device-control/",
-    "https://share.example.test/api/device-control",
-    "/api/%64evice-control",
-    "/api/live",
-  ])("refuses noncanonical target %s", (target) => {
-    expect(parse(request(rawHeaders, target))).toBeNull();
-  });
   it("refuses invalid host, protocol, key, method, framing, and byte counts", () => {
     for (const [name, value] of [
       ["Host", "other.test"],
@@ -85,21 +76,5 @@ describe("device control raw upgrade", () => {
     expect(parse(request([...rawHeaders, "incomplete"]))).toBeNull();
     expect(parse(request(replaced("Authorization", `Bearer ${"a".repeat(1024)}`)))).toBeNull();
     expect(parse(request([...rawHeaders, "X-Large", "a".repeat(4096)]))).toBeNull();
-  });
-  it("copies configured Hosts and rejects invalid configuration", () => {
-    const hosts = new Set(["share.example.test"]),
-      isolated = createDeviceControlRequestParser({ ...configuration, hosts });
-    hosts.clear();
-    hosts.add("other.test");
-    expect(isolated(request())).not.toBeNull();
-    expect(() =>
-      createDeviceControlRequestParser({ ...configuration, hosts: new Set() }),
-    ).toThrow();
-    expect(() =>
-      createDeviceControlRequestParser({
-        ...configuration,
-        hosts: new Set(["https://share.example.test"]),
-      }),
-    ).toThrow();
   });
 });

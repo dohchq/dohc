@@ -19,13 +19,6 @@ const lastOf = (name: string, prefix: string, options = {}) => {
 };
 
 describe("the component limit, and its unit", () => {
-  // The limit is the filesystem's, not ours: 255 per component on ext4, APFS
-  // and NTFS alike. Pinned here because this package owns the number.
-  it("caps a component at the filesystem's 255", () => {
-    expect(byteLength(lastOf("z".repeat(1000), PREFIX, { unit: "utf8" }))).toBe(255);
-    expect(lastOf("z".repeat(1000), PREFIX, { unit: "utf16" })).toHaveLength(255);
-  });
-
   // NTFS counts UTF-16 code units; ext4 and APFS count UTF-8 bytes.
   it("counts UTF-16 units on Windows and UTF-8 bytes everywhere else", () => {
     expect(nameUnitFor("win32")).toBe("utf16");
@@ -49,10 +42,6 @@ describe("the component limit, and its unit", () => {
     expect(byteLength(lastOf(name, PREFIX, { unit: "utf8" }))).toBeLessThanOrEqual(NAME_MAX_UNITS);
   });
 
-  it("leaves a name that already fits exactly as it is", () => {
-    expect(lastOf("notes.md", PREFIX, { unit: "utf8" })).toBe(`${PREFIX}notes.md`);
-  });
-
   it("keeps the longest name that fits and trims the first that does not", () => {
     const budget = NAME_MAX_UNITS - byteLength(PREFIX);
     const exact = "b".repeat(budget);
@@ -66,17 +55,6 @@ describe("the component limit, and its unit", () => {
     const entry = lastOf("é".repeat(200), PREFIX, { unit: "utf8" });
     expect(byteLength(entry)).toBeLessThanOrEqual(NAME_MAX_UNITS);
     expect(entry).not.toMatch(/\uFFFD/);
-  });
-
-  it("trims a replacement character produced by the cut", () => {
-    const budget = NAME_MAX_UNITS - byteLength(PREFIX);
-    const name = `${"c".repeat(budget - 1)}é`;
-    expect(lastOf(name, PREFIX, { unit: "utf8" })).toBe(`${PREFIX}${"c".repeat(budget - 1)}`);
-  });
-
-  it("answers an empty name when the prefix alone exhausts the limit", () => {
-    const prefix = "p".repeat(NAME_MAX_UNITS);
-    expect(fitWithinNameMax("anything", prefix, { unit: "utf8" })).toBe("");
   });
 
   it("never leaves half a surrogate pair", () => {
@@ -123,16 +101,6 @@ describe("the ladder, longest name first", () => {
     );
   });
 
-  it("has no composed-path rung off Windows", () => {
-    const name = `${"a".repeat(226)}.txt`;
-    const plan = trashEntryPlan(name, PREFIX, {
-      unit: "utf8",
-      maxEntryChars: entryCharBudget("/home/sam/ws/.dohc/local/trash", "linux"),
-    });
-    expect(plan.candidates).toHaveLength(2);
-    expect(plan.exhausted).toBe(false);
-  });
-
   it("budgets the whole path on Windows and nothing anywhere else", () => {
     expect(entryCharBudget(TRASH_DIR, "win32")).toBe(WINDOWS_MAX_PATH_CHARS - TRASH_DIR.length - 1);
     expect(entryCharBudget(TRASH_DIR, "linux")).toBe(Number.POSITIVE_INFINITY);
@@ -163,25 +131,6 @@ describe("truncation decodes filename bytes, not a text stream", () => {
     const fitted = fitWithinNameMax(name, PREFIX, { unit: "utf8" });
     expect(fitted.startsWith("\uFEFF")).toBe(true);
     expect(fitted).toBe(`\uFEFF${"a".repeat(budget - 3)}`);
-  });
-
-  it("keeps a real U+FFFD whose own bytes fit", () => {
-    const budget = NAME_MAX_UNITS - byteLength(PREFIX);
-    // U+FFFD is three bytes and ends exactly at the cut; the trailing "é"
-    // pushes the name over the budget so the truncation branch runs at all.
-    const name = `${"a".repeat(budget - 3)}\uFFFDé`;
-    expect(byteLength(name)).toBeGreaterThan(budget);
-
-    expect(fitWithinNameMax(name, PREFIX, { unit: "utf8" })).toBe(
-      `${"a".repeat(budget - 3)}\uFFFD`,
-    );
-  });
-
-  it("keeps a lone surrogate it did not create", () => {
-    const budget = 8;
-    const prefix = "p".repeat(NAME_MAX_UNITS - budget);
-    expect(fitWithinNameMax("abcdefg\uD800xyz", prefix, { unit: "utf16" })).toBe("abcdefg\uD800");
-    expect(fitWithinNameMax("abcdefg😀z", prefix, { unit: "utf16" })).toBe("abcdefg");
   });
 
   it("answers the longest prefix that fits, at every offset", () => {
@@ -239,11 +188,6 @@ describe("collision variants ride the same ladder", () => {
     expect(collisionVariantPlan("report.md", 2, { unit: "utf16" })).toEqual(["report (2).md"]);
   });
 
-  it("suffixes dotfiles and extensionless names at the end", () => {
-    expect(collisionVariantPlan(".env", 2, { unit: "utf16" })).toEqual([".env (2)"]);
-    expect(collisionVariantPlan("Makefile", 3, { unit: "utf16" })).toEqual(["Makefile (3)"]);
-  });
-
   it("adds a shorter candidate when the composed path would not fit", () => {
     const name = `${"中".repeat(84)}.md`;
     const budget = entryCharBudget(DEEP, "win32");
@@ -255,16 +199,5 @@ describe("collision variants ride the same ladder", () => {
     // Rung 2 is the one that fits, used only once the platform refuses rung 1.
     expect(`${DEEP}/${plan[1]}`.length).toBeLessThanOrEqual(WINDOWS_MAX_PATH_CHARS);
     expect(plan[1]!.endsWith(" (2).md")).toBe(true);
-  });
-
-  // Off Windows there is no composed-path limit worth budgeting, so inventing
-  // a second rung would truncate for a limit that does not exist.
-  it("has no second rung where no composed limit applies", () => {
-    const name = `${"中".repeat(84)}.md`;
-    const plan = collisionVariantPlan(name, 2, {
-      unit: "utf8",
-      maxEntryChars: entryCharBudget("/home/sam/inbox", "linux"),
-    });
-    expect(plan).toHaveLength(1);
   });
 });

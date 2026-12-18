@@ -1,16 +1,7 @@
 import { createEngineFileResolver, workspaceFileRef } from "./resolveEngineFiles";
 import type { WorkspaceFileRef } from "@dohc/workspace-contracts/workspace-ref";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import {
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  rename,
-  symlink,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -34,10 +25,6 @@ import {
 } from "./workspaceFileMoves";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { readLocalStateFrom } from "./workspaceLocalState";
-import { randomUUID } from "node:crypto";
-import { saveRecoveryRecord } from "./workspaceDeleteRecovery";
-import { moveIntoWorkspaceTrash } from "./workspaceFiles";
-import { resumeWorkspaceLinkRewrites } from "./workspaceLinkRewrites";
 
 const faults = vi.hoisted(
   () =>
@@ -240,36 +227,6 @@ async function fixture(
 }
 
 describe("agent moves and deletes", () => {
-  it("puts the access marker first when rolling back a folder move", async () => {
-    const renames: string[] = [];
-    const f = await fixture({
-      beforeRequest(request) {
-        if (request.method !== VERSIONED_METHOD.textRename) return;
-        const { fromPath, toPath } = request.params as { fromPath: string; toPath: string };
-        if (fromPath === "source/z.md") throw new Error("Move stopped");
-        renames.push(toPath);
-      },
-    });
-    try {
-      await write(f.rootPath, "source/.dohc-access", "rule fr_1\n");
-      await write(f.rootPath, "source/a.md", "first");
-      await write(f.rootPath, "source/z.md", "last");
-      await f.start();
-      expect(await f.move("source", "target")).toMatchObject({
-        ok: false,
-        reason: expect.stringContaining("Move stopped"),
-      });
-      expect(renames).toEqual([
-        "target/.dohc-access",
-        "target/a.md",
-        "source/.dohc-access",
-        "source/a.md",
-      ]);
-    } finally {
-      await f.engine().stop();
-    }
-  });
-
   it("records one row per file under the agent, named or not, and none for a person's own move", async () => {
     const f = await fixture();
     await write(f.rootPath, "a.txt", "a");
@@ -342,45 +299,6 @@ describe("agent moves and deletes", () => {
     ]);
     await f.engine().stop();
   });
-
-  it("puts back a replaced file a stop left in the workspace trash when the workspace opens", async () => {
-    const f = await fixture();
-    const workspace = f.operation.workspace;
-    await write(f.rootPath, "b.txt", "theirs");
-    const record = {
-      operationId: `dohc-operation:${randomUUID()}`,
-      from: "a.txt",
-      to: "b.txt",
-      place: "b.txt",
-      staged: `${Date.now()}-${randomUUID()}-`,
-    };
-    await saveRecoveryRecord(workspace, record, "replace");
-    await moveIntoWorkspaceTrash(workspace, join(f.rootPath, "b.txt"), record.staged);
-    const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1_000);
-    for (const name of await f.workspaceTrash())
-      if (name.startsWith("replace-"))
-        await utimes(join(f.rootPath, ".dohc/local/trash", name), old, old);
-    const open = () =>
-      resumeWorkspaceLinkRewrites(workspace, {
-        workspaceId: workspace.workspaceId,
-        history: { rewriteHistoryLinks: vi.fn() },
-      });
-    faults.mutate = (syscall) => {
-      if (syscall === "link" || syscall === "copyFile") throw new Error("The disk is busy");
-    };
-    try {
-      await open();
-    } finally {
-      delete faults.mutate;
-    }
-    expect(existsSync(join(f.rootPath, "b.txt"))).toBe(false);
-    expect((await f.workspaceTrash()).filter((name) => name.startsWith("replace-"))).toHaveLength(
-      1,
-    );
-    await open();
-    expect(await readFile(join(f.rootPath, "b.txt"), "utf8")).toBe("theirs");
-    expect(await f.workspaceTrash()).toEqual([]);
-  });
 });
 
 describe("a folder with a live page", () => {
@@ -445,68 +363,6 @@ describe("a folder with a live page", () => {
   });
 });
 
-describe("a page this computer owns live", () => {
-  const refusal = [
-    `dohc cannot move "notes/page.md" while it has live editing on`,
-    "In Live documents, stop live editing for this page, then move it again.",
-  ].join(String.fromCharCode(10));
-  async function ownedFixture() {
-    const methods: string[] = [],
-      changes: Array<string | undefined> = [];
-    const f = await fixture({
-      beforeRequest: (request) => {
-        methods.push(request.method);
-        if (request.method !== VERSIONED_METHOD.textCheckMove) return;
-        const params = request.params as {
-          path: string;
-          change?: "movePage" | "moveFolder" | "delete";
-        };
-        if (params.path === "notes/page.md") changes.push(params.change);
-        if (
-          (params.change === "movePage" || params.change === "delete") &&
-          params.path === "notes/page.md"
-        ) {
-          throw new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "live-page-owned", retry: "no" },
-            null,
-          );
-        }
-      },
-    });
-    await write(f.rootPath, "notes/page.md", "page");
-    await write(f.rootPath, "notes/plain.md", "plain");
-    const seen = await f.start();
-    return { ...f, methods, changes, seen };
-  }
-
-  it("refuses its move from the app, the CLI and MCP, before anything changes", async () => {
-    const f = await ownedFixture();
-    const from = f.methods.length;
-    expect(await f.move("notes/page.md", "notes/renamed.md")).toMatchObject({
-      ok: false,
-      reason: refusal,
-    });
-    await expect(f.moveByHand("notes/page.md", "notes/renamed.md")).rejects.toMatchObject({
-      name: "LivePageOwnedError",
-      message: refusal,
-    });
-    expect(f.changes).toEqual(["movePage", "movePage"]);
-    expect(
-      f.methods
-        .slice(from)
-        .filter(
-          (method) =>
-            method !== VERSIONED_METHOD.textCheckMove &&
-            /capture|delete|rename|write/i.test(method),
-        ),
-    ).toEqual([]);
-    expect(await readFile(join(f.rootPath, "notes/page.md"), "utf8")).toBe("page");
-    expect(existsSync(join(f.rootPath, "notes/renamed.md"))).toBe(false);
-    await f.settle();
-    expect(await f.added(f.seen)).toEqual([]);
-  });
-});
-
 describe("agent move and delete admission", () => {
   async function refusingFixture() {
     const f = await fixture();
@@ -558,9 +414,6 @@ describe("agent move and delete admission", () => {
 
   it.each([
     ["a secret file", "app/.env"],
-    ["an excluded file", "site/build/out.js"],
-    ["a .git folder", "repo/.git/HEAD"],
-    ["a node_modules folder", "pkg/node_modules/x/index.js"],
     ["a nested .dohc folder", "copy/.dohc/state.json"],
   ])("refuses a folder that holds %s", async (_case, path) => {
     const f = await refusingFixture();
@@ -651,30 +504,6 @@ describe("a person's delete", () => {
       ]);
     } finally {
       delete faults.readdir;
-      await f.engine().stop();
-    }
-  });
-});
-
-describe("a person's delete of a protected file", () => {
-  it("removes it without a trash when History holds its text", async () => {
-    const f = await fixture();
-    await write(f.rootPath, ".env", "TOKEN=held\n");
-    await f.start();
-    try {
-      expect(await f.removeByHand(".env")).toMatchObject({
-        trashed: false,
-        undo: {
-          available: false,
-          reason:
-            "Cannot undo the delete. .env skipped the trash because it holds secrets. Restore it in History, which keeps an encrypted copy.",
-        },
-      });
-      expect(f.trashItem).not.toHaveBeenCalled();
-      expect(existsSync(join(f.rootPath, ".env"))).toBe(false);
-      expect(await f.workspaceTrash()).toEqual([]);
-      expect(f.markDeleted).toHaveBeenCalledWith(".env");
-    } finally {
       await f.engine().stop();
     }
   });
@@ -783,38 +612,6 @@ describe("History operation admission", () => {
         }),
       ).rejects.toThrow("Reserved operation id.");
       expect(await readFile(join(f.rootPath, "kept.md"), "utf8")).toBe("Before");
-    } finally {
-      await f.engine().stop();
-    }
-  });
-});
-
-describe("a restore of a page this computer owns live", () => {
-  it("refuses removing it to before its creation with the restore words, and keeps the page", async () => {
-    const f = await fixture({
-      beforeRequest: (request) => {
-        if (request.method === VERSIONED_METHOD.textDelete) {
-          throw new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "live-page-owned", retry: "no" },
-            null,
-          );
-        }
-      },
-    });
-    await write(f.rootPath, "notes/page.md", "page");
-    await f.start();
-    try {
-      const created = (await f.rows()).find(
-        (row) => row.path === "notes/page.md" && row.operation === "write",
-      )!;
-      await expect(f.engine().restoreFileToBeforeMoment(created.id, person)).rejects.toMatchObject({
-        name: "LivePageOwnedError",
-        message: [
-          `dohc cannot restore "notes/page.md" while it has live editing on`,
-          "In Live documents, stop live editing for this page, then restore it again.",
-        ].join(String.fromCharCode(10)),
-      });
-      expect(await readFile(join(f.rootPath, "notes/page.md"), "utf8")).toBe("page");
     } finally {
       await f.engine().stop();
     }

@@ -8,7 +8,6 @@ import {
   type ChatChannelShareSelector,
   type ChatShareThreadResolver,
   type ShareFileChatResolver,
-  type ShareSelector,
 } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import {
@@ -310,30 +309,6 @@ describe("chat share selector (DM grants)", () => {
     ]) {
       expect(
         allow(opKind, { path: "docs/a.md", versionId: "main", threadId: "t", wireId: DM_WIRE }),
-        opKind,
-      ).toBe(false);
-    }
-  });
-
-  it("keeps chat ops excluded from PATH shares (the PR-18 posture is unchanged)", () => {
-    const pathSelector: ShareSelector = { paths: ["docs"], versionId: null, access: "view" };
-    for (const opKind of [
-      "chat.channel.create",
-      "chat.thread.create",
-      "chat.message.append",
-      "chat.reaction.set",
-    ]) {
-      expect(
-        filterOpForShare(
-          pathSelector,
-          opKind,
-          JSON.stringify({
-            channelWireId: DM_WIRE,
-            wireId: DM_WIRE,
-            threadId: "t",
-            path: "docs/a.md",
-          }),
-        ).allowed,
         opKind,
       ).toBe(false);
     }

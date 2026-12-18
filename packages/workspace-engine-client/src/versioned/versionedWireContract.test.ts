@@ -59,21 +59,23 @@ describe("versioned result decoder rejection", () => {
     expect(decodeVersionedResult(VERSIONED_METHOD.textRollback, result)).toEqual(result);
   });
 
-  it.each([
-    { kind: "agent", agentId: "agent" },
-    { kind: "automation", automationId: "collection:tasks#stamp", depth: 4 },
-    { kind: "human", humanId: "ada" },
-  ])("keeps a $kind author without a declared principal", (author) => {
-    const authors = [author];
-    expect(
-      decodeVersionedResult(VERSIONED_METHOD.momentsGet, { ...validMoment, authors })?.authors,
-    ).toEqual(authors);
-    expect(() =>
-      decodeVersionedResult(VERSIONED_METHOD.momentsGet, {
-        ...validMoment,
-        authors: [{ ...author, onBehalfOf: null }],
-      }),
-    ).toThrow(ProtocolShapeError);
+  it("keeps an agent or automation author without a declared principal", () => {
+    for (const author of [
+      { kind: "agent", agentId: "agent" },
+      { kind: "automation", automationId: "collection:tasks#stamp", depth: 4 },
+      { kind: "human", humanId: "ada" },
+    ]) {
+      const authors = [author];
+      expect(
+        decodeVersionedResult(VERSIONED_METHOD.momentsGet, { ...validMoment, authors })?.authors,
+      ).toEqual(authors);
+      expect(() =>
+        decodeVersionedResult(VERSIONED_METHOD.momentsGet, {
+          ...validMoment,
+          authors: [{ ...author, onBehalfOf: null }],
+        }),
+      ).toThrow(ProtocolShapeError);
+    }
   });
 
   it("keeps every author of a moment and each corrupt entry", () => {
@@ -368,17 +370,16 @@ describe("metadata-only History pages", () => {
   it("decodes literal positions and metadata without payload fields", () => {
     expect(decodeVersionedResult(VERSIONED_METHOD.historyPage, page)).toEqual(page);
   });
-  it.each(["afterText", "beforeText", "payload", "bytesBase64"])(
-    "rejects a page moment carrying %s",
-    (key) => {
+  it("rejects a page moment carrying text or payload fields", () => {
+    for (const key of ["afterText", "beforeText", "payload", "bytesBase64"]) {
       expect(() =>
         decodeVersionedResult(VERSIONED_METHOD.historyPage, {
           ...page,
           moments: [{ ...metadata, [key]: "body" }],
         }),
       ).toThrow(ProtocolShapeError);
-    },
-  );
+    }
+  });
 });
 
 const operationResult = {

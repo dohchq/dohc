@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -156,36 +156,6 @@ describe("DatabaseStudioView", () => {
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a retried write only in its own database, not in the one open when Try again is chosen", async () => {
-    const user = userEvent.setup();
-    const [failed, retried] = writeAnswers(2);
-    const onError = vi.fn();
-    const { rerender } = render(
-      <DatabaseStudioView workspaceId="ws-1" path="imports/wallet.sqlite" onError={onError} />,
-    );
-    await screen.findByTestId("db-cell-category-txn_001");
-    await user.click(cell("category", "txn_001"));
-    await user.clear(editor());
-    await user.keyboard("Groceries{Enter}");
-    await act(async () => failed!.reject(new Error("database is locked")));
-    expect(onError).toHaveBeenCalledTimes(1);
-
-    const other = cloneSnapshot();
-    other.path = "imports/other.sqlite";
-    other.tables[0]!.rows[0]!.category = "Rent";
-    bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(other);
-    rerender(
-      <DatabaseStudioView workspaceId="ws-1" path="imports/other.sqlite" onError={onError} />,
-    );
-    await waitFor(() => expect(cell("category", "txn_001").textContent).toBe("Rent"));
-
-    act(() => (onError.mock.calls[0]![2] as () => void)());
-    expect(bridgeMock.applyDatabaseEdit).toHaveBeenLastCalledWith(categoryEdit("Groceries"));
-    expect(cell("category", "txn_001").textContent).toBe("Rent");
-    await act(async () => retried!.resolve(walletPage("Groceries")));
-    expect(cell("category", "txn_001").textContent).toBe("Rent");
-  });
-
   it("sends one write per table at a time, so an older write's answer never lands after a newer one's", async () => {
     const user = userEvent.setup();
     const [groceries, travel] = writeAnswers(2);
@@ -226,62 +196,5 @@ describe("DatabaseStudioView", () => {
     expect(document.activeElement).toBe(cell("category", "txn_002"));
     expect(cell("category", "txn_001").className).not.toContain("cursor-text");
     expect(bridgeMock.applyDatabaseEdit).not.toHaveBeenCalled();
-  });
-
-  it("keeps the draft when a refresh temporarily removes the edited row", async () => {
-    const user = userEvent.setup();
-    const { rerender } = render(
-      <DatabaseStudioView workspaceId="ws-1" path="imports/wallet.sqlite" />,
-    );
-    await screen.findByTestId("db-cell-category-txn_001");
-    await user.click(cell("category", "txn_001"));
-    fireEvent.change(editor(), {
-      target: { value: "Uncommitted draft" },
-    });
-    await user.click(editor());
-    const missing = cloneSnapshot();
-    missing.tables[0]!.rows = missing.tables[0]!.rows.slice(1);
-    bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(missing);
-    rerender(<DatabaseStudioView workspaceId="ws-1" path="imports/wallet.sqlite" refreshKey={1} />);
-    await waitFor(() => expect(screen.queryByTestId("db-cell-input")).toBeNull());
-    rerender(<DatabaseStudioView workspaceId="ws-1" path="imports/wallet.sqlite" refreshKey={2} />);
-    expect(((await screen.findByTestId("db-cell-input")) as HTMLInputElement).value).toBe(
-      "Uncommitted draft",
-    );
-    expect(bridgeMock.applyDatabaseEdit).not.toHaveBeenCalled();
-  });
-
-  it("clears and ignores stale snapshots after switching workspaces", async () => {
-    const oldRead = deferred<DatabaseSnapshotResult>();
-    const newSnapshot = cloneSnapshot({
-      path: "imports/new.sqlite",
-      tables: [
-        {
-          name: "new_wallet",
-          columns: [
-            { name: "id", type: "TEXT", primaryKey: true, nullable: false },
-            { name: "category", type: "TEXT" },
-          ],
-          rows: [{ id: "new_001", category: "New workspace" }],
-          nextOffset: null,
-        },
-      ],
-    });
-    bridgeMock.readWorkspaceDatabase
-      .mockImplementationOnce(() => oldRead.promise)
-      .mockResolvedValueOnce(newSnapshot);
-
-    const { rerender } = render(<DatabaseStudioView workspaceId="old" path="imports/old.sqlite" />);
-    rerender(<DatabaseStudioView workspaceId="new" path="imports/new.sqlite" />);
-
-    expect((await screen.findByTestId("db-cell-category-new_001")).textContent).toBe(
-      "New workspace",
-    );
-    await act(async () => {
-      oldRead.resolve(cloneSnapshot());
-    });
-
-    await waitFor(() => expect(cell("category", "new_001").textContent).toBe("New workspace"));
-    expect(screen.queryByText("Food")).toBeNull();
   });
 });

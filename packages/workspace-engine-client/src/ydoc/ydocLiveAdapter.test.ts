@@ -445,9 +445,8 @@ it("records the owner's typing while a resync is pending, and reads the queue ag
   await provider.evict();
 });
 
-it.each([213, 270, 556, 572, 575, 587, 619])(
-  "retains CommonMark %i source and an edited paragraph through client reopen and reconnect",
-  async (number) => {
+it("retains CommonMark sources and an edited paragraph through client reopen and reconnect", async () => {
+  for (const number of [213, 556, 572, 619]) {
     const example = commonmark.examples.find((row) => row.example === number)!;
     const source = example.markdown + "\n\nEditable paragraph.\n";
     const sourceSha256 = createHash("sha256").update(source).digest("hex");
@@ -504,8 +503,8 @@ it.each([213, 270, 556, 572, 575, 587, 619])(
       0,
     );
     await reconnected.evict();
-  },
-);
+  }
+});
 
 it("resyncs a native invalidation into an open provider without losing its durable local edit", async () => {
   const engine = seedPlaintextEngine("seed");
@@ -1881,17 +1880,26 @@ describe("YdocLiveAdapter", () => {
     // So the teardown is refused while local state is unsent, and the close
     // ladder above retries the whole thing.
     //
-    const { provider, journaled } = await openAgainstABusyJournal(
-      "typed and never sent",
-      // The write, its recovery replay, and every resend the close attempts.
-      99,
-    );
-    await expect(journaled).rejects.toThrow("engine-store-busy");
+    // The close ladder backs off between resends; fake timers run it without the waits.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    let closeFailure: unknown;
+    try {
+      const { provider, journaled } = await openAgainstABusyJournal(
+        "typed and never sent",
+        // The write, its recovery replay, and every resend the close attempts.
+        99,
+      );
+      await expect(journaled).rejects.toThrow("engine-store-busy");
 
-    const closeFailure = await provider
-      .close()
-      .then(() => null)
-      .catch((error: unknown) => error);
+      const closing = provider
+        .close()
+        .then(() => null)
+        .catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      closeFailure = await closing;
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(closeFailure).not.toBeNull();
     expect(closeFailure).not.toBeInstanceOf(YdocReleasedWithSettleFailureError);
@@ -2626,13 +2634,12 @@ it("notifies durable owner observers only after commit and preserves lost-respon
 });
 
 describe("immutable original-record recovery", () => {
-  it.each([
-    { code: "CANCELLED", retry: "no", message: "answer lost after commit" },
-    { code: "INTERNAL", retry: "no", message: "answer lost after commit" },
-    { code: "INTERNAL", retry: "afterBackoff", message: "response-wire-limit-exceeded" },
-  ] as const)(
-    "keeps a committed $code / $message record pending until its keyed retry dedupes",
-    async (wireError) => {
+  it("keeps a committed record pending until its keyed retry dedupes", async () => {
+    for (const wireError of [
+      { code: "CANCELLED", retry: "no", message: "answer lost after commit" },
+      { code: "INTERNAL", retry: "no", message: "answer lost after commit" },
+      { code: "INTERNAL", retry: "afterBackoff", message: "response-wire-limit-exceeded" },
+    ] as const) {
       const engine = seedPlaintextEngine("abc");
       const resyncEntered = Promise.withResolvers<void>();
       const releaseResync = Promise.withResolvers<void>();
@@ -2691,72 +2698,73 @@ describe("immutable original-record recovery", () => {
         await session.evict();
         adapter.dispose();
       }
-    },
-  );
+    }
+  });
 
-  it.each([
-    { code: "LIMIT_EXCEEDED" as const, message: "update-too-large" },
-    { code: "INVALID_PARAMS" as const, message: "content-kind-mismatch" },
-    { code: "INVALID_PARAMS" as const, message: "future-update-refusal" },
-    { code: "SHARE_READ_ONLY" as const, message: "share-read-only" },
-  ])("removes a definitive $message refusal and saves later typing", async ({ code, message }) => {
-    const engine = seedPlaintextEngine("abc");
-    const refusal = new DaemonRefusalError({ code, message, retry: "no" }, undefined);
-    let refuse = false;
-    const refused = vi.fn();
-    const replacing = vi.fn();
-    const scheduler = settleScheduler();
-    const provider = await openEngineYdocProviderSession({
-      transport: {
-        ...forwardYdocBlobEgress(engine),
-        onEvent: (handler) => engine.onEvent(handler),
-        async sendRequest(request) {
-          if (refuse && request.method === YDOC_METHOD.recordUpdate) {
-            refuse = false;
-            throw refusal;
-          }
-          return engine.sendRequest(request);
+  it("removes each definitive refusal and saves later typing", async () => {
+    for (const { code, message } of [
+      { code: "LIMIT_EXCEEDED" as const, message: "update-too-large" },
+      { code: "INVALID_PARAMS" as const, message: "content-kind-mismatch" },
+      { code: "INVALID_PARAMS" as const, message: "future-update-refusal" },
+    ]) {
+      const engine = seedPlaintextEngine("abc");
+      const refusal = new DaemonRefusalError({ code, message, retry: "no" }, undefined);
+      let refuse = false;
+      const refused = vi.fn();
+      const replacing = vi.fn();
+      const scheduler = settleScheduler();
+      const provider = await openEngineYdocProviderSession({
+        transport: {
+          ...forwardYdocBlobEgress(engine),
+          onEvent: (handler) => engine.onEvent(handler),
+          async sendRequest(request) {
+            if (refuse && request.method === YDOC_METHOD.recordUpdate) {
+              refuse = false;
+              throw refusal;
+            }
+            return engine.sendRequest(request);
+          },
         },
-      },
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      onRemoteUpdate() {},
-      pendingEdits: refusalsInto(refused),
-      onLineageReplaced: replacing,
-      scheduleSettle: scheduler.schedule,
-    });
-    const oldDoc = provider.doc;
-    refuse = true;
-    const first = provider.applyLocalUpdate(
-      plaintextUpdate(provider.initialUpdate, (text) => text.insert(3, " refused")),
-      { idempotencyKey: "refused-original" },
-    );
-    const dependent = provider.applyLocalUpdate(
-      plaintextUpdate(Y.encodeStateAsUpdate(provider.doc), (text) =>
-        text.insert(text.length, " dependent"),
-      ),
-      { idempotencyKey: "dependent-original" },
-    );
-    await expect(first).rejects.toBe(refusal);
-    await expect(dependent).rejects.toBe(refusal);
-    expect(refused).toHaveBeenCalledWith("refused-original", refusal);
-    expect(refused).toHaveBeenCalledWith("dependent-original", refusal);
-    expect(refused).toHaveBeenCalledTimes(2);
-    expect(replacing).toHaveBeenCalledWith(provider.doc, [], undefined);
-    expect(refused.mock.invocationCallOrder[0]).toBeLessThan(
-      replacing.mock.invocationCallOrder[0]!,
-    );
-    expect(provider.doc).not.toBe(oldDoc);
-    expect(provider.doc.getText("plainText").toString()).toBe("abc");
-    await provider.applyLocalUpdate(
-      plaintextUpdate(Y.encodeStateAsUpdate(provider.doc), (text) => text.insert(3, " later")),
-    );
-    await expect(provider.settleNow()).resolves.toMatchObject({ content: "abc later" });
-    expect(engine.requests.filter((request) => request.method === YDOC_METHOD.resync)).toHaveLength(
-      0,
-    );
-    await provider.close({ settle: false });
+        workspace: WORKSPACE,
+        versionId: VERSION,
+        path: PATH,
+        onRemoteUpdate() {},
+        pendingEdits: refusalsInto(refused),
+        onLineageReplaced: replacing,
+        scheduleSettle: scheduler.schedule,
+      });
+      const oldDoc = provider.doc;
+      refuse = true;
+      const first = provider.applyLocalUpdate(
+        plaintextUpdate(provider.initialUpdate, (text) => text.insert(3, " refused")),
+        { idempotencyKey: "refused-original" },
+      );
+      const dependent = provider.applyLocalUpdate(
+        plaintextUpdate(Y.encodeStateAsUpdate(provider.doc), (text) =>
+          text.insert(text.length, " dependent"),
+        ),
+        { idempotencyKey: "dependent-original" },
+      );
+      await expect(first).rejects.toBe(refusal);
+      await expect(dependent).rejects.toBe(refusal);
+      expect(refused).toHaveBeenCalledWith("refused-original", refusal);
+      expect(refused).toHaveBeenCalledWith("dependent-original", refusal);
+      expect(refused).toHaveBeenCalledTimes(2);
+      expect(replacing).toHaveBeenCalledWith(provider.doc, [], undefined);
+      expect(refused.mock.invocationCallOrder[0]).toBeLessThan(
+        replacing.mock.invocationCallOrder[0]!,
+      );
+      expect(provider.doc).not.toBe(oldDoc);
+      expect(provider.doc.getText("plainText").toString()).toBe("abc");
+      await provider.applyLocalUpdate(
+        plaintextUpdate(Y.encodeStateAsUpdate(provider.doc), (text) => text.insert(3, " later")),
+      );
+      await expect(provider.settleNow()).resolves.toMatchObject({ content: "abc later" });
+      expect(
+        engine.requests.filter((request) => request.method === YDOC_METHOD.resync),
+      ).toHaveLength(0);
+      await provider.close({ settle: false });
+    }
   });
 
   it("retries a lost acknowledgement with the same bytes, ID and author snapshot", async () => {

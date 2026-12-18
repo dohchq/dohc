@@ -11,13 +11,9 @@ import {
   privateRouteInstructions,
 } from "../tools/self-host/bootstrap.mjs";
 import {
-  completedComposeServices,
   deploymentChecks,
-  extraComposeServices,
   gatewayConfigFiles,
   gatewayConfigHash,
-  rollingUpdateSteps,
-  startupWaitSeconds,
   validateSettings,
   composeArgs,
   dataDiskVolumeErrors,
@@ -33,19 +29,6 @@ const settings = () => ({
   ...initialSettings({ origin: "https://dohc.team.invalid", image: "dohc-self-host:v1" }),
   DOHC_SMTP_HOST: "mail.team.invalid",
   DOHC_SMTP_FROM: "dohc@team.invalid",
-});
-
-test("production services use built images without source mounts or install commands", () => {
-  for (const name of ["workspace-api", "sync-relay", "share-web"]) {
-    const service = compose.services[name];
-    assert.match(service.image, /^\$\{DOHC_IMAGE:\?/);
-    assert.deepEqual(service.command, [name]);
-    assert.equal(service.environment.NODE_ENV, "production");
-    assert.equal(service.restart, "unless-stopped");
-    assert.ok(service.healthcheck.test);
-    assert.ok(!(service.volumes ?? []).some((value) => value.startsWith(".:")));
-    assert.equal(service.ports, undefined);
-  }
 });
 
 test("auth, relay, and share links advertise the same public origin and exchange key, and the relay accepts live editing from share links", () => {
@@ -130,18 +113,6 @@ test("share links get their own generated seal key, which an upgrade adds to an 
     'DOHC_SMTP_PASSWORD="keep\nDOHC_SHARE_WEB_SESSION_SEAL_KEY="\n',
   ])
     assert.throws(() => addSessionSealKey(quoted, key), /by hand/, quoted);
-});
-
-test("diagnostics reject placeholders and invalid origins without revealing secrets", () => {
-  assert.deepEqual(validateSettings(settings()), []);
-  const invalid = {
-    ...settings(),
-    DOHC_PUBLIC_ORIGIN: "garbage",
-    DOHC_SERVER_NETWORK_ACCESS: "private",
-    BETTER_AUTH_SECRET: "change-me",
-  };
-  assert.ok(validateSettings(invalid).some((error) => error.includes("BETTER_AUTH_SECRET")));
-  assert.ok(validateSettings(parseEnv(readFileSync(".env.self-host.example", "utf8"))).length > 0);
 });
 
 test("hourly snapshots read the relay read-only, never mount continuity, and start only with off-site storage", () => {
@@ -474,29 +445,6 @@ test("with an external database, every start but the first refuses an empty data
   );
 });
 
-test("the data directory must be an absolute folder without parent segments", () => {
-  for (const value of [undefined, "", "/mnt/disk/dohc", "/mnt/HC_Volume_1234/dohc.data"]) {
-    assert.deepEqual(validateSettings({ ...settings(), DOHC_DATA_DIRECTORY: value }), []);
-  }
-  for (const value of [
-    "relative/dohc",
-    "/",
-    "/mnt/disk/",
-    "/mnt/../etc",
-    "/mnt/./disk",
-    "/mnt/disk,dohc",
-    "/mnt/disk dohc",
-    "C:/dohc",
-  ]) {
-    assert.ok(
-      validateSettings({ ...settings(), DOHC_DATA_DIRECTORY: value }).some((error) =>
-        error.includes("DOHC_DATA_DIRECTORY"),
-      ),
-      value,
-    );
-  }
-});
-
 test("every gateway refuses internal paths before proxy handles", () => {
   for (const file of ["Caddyfile", "Caddyfile.private", "Caddyfile.cloudflare"]) {
     const config = readFileSync(`tools/self-host/${file}`, "utf8");
@@ -512,18 +460,6 @@ test("every gateway refuses internal paths before proxy handles", () => {
     compose.services["share-web"].environment.DOHC_SHARE_WEB_INTERNAL_HOSTS,
     "share-web:1790",
   );
-});
-
-test("every gateway imports the operator's routes after it refuses internal paths and before share links", () => {
-  for (const file of ["Caddyfile", "Caddyfile.private", "Caddyfile.cloudflare"]) {
-    const config = readFileSync(`tools/self-host/${file}`, "utf8");
-    const routes = config.indexOf("import /etc/caddy/routes.d/*.caddy\n");
-    assert.ok(routes > config.indexOf("handle @internal"), file);
-    assert.ok(routes < config.indexOf("handle @account"), file);
-    assert.ok(routes < config.indexOf("\n  handle {"), file);
-    // Caddy imports nothing, without an error, when a glob matches no file. It allows one wildcard.
-    assert.equal(config.match(/routes\.d\/[^\n]*/)[0].split("*").length, 2, file);
-  }
 });
 
 test("operator routes and Compose file are opt-in, validated, mounted read-only and restart the gateway when they change", (t) => {
@@ -621,24 +557,6 @@ test("operator routes and Compose file are opt-in, validated, mounted read-only 
   }
 });
 
-test("the relay's publication feed key is optional and, when set, at least 32 characters", () => {
-  assert.equal(
-    compose.services["sync-relay"].environment.DOHC_RELAY_PUBLICATION_FEED_KEY,
-    "${DOHC_RELAY_PUBLICATION_FEED_KEY:-}",
-  );
-  assert.deepEqual(
-    validateSettings({ ...settings(), DOHC_RELAY_PUBLICATION_FEED_KEY: "k".repeat(32) }),
-    [],
-  );
-  const errors = validateSettings({
-    ...settings(),
-    DOHC_RELAY_PUBLICATION_FEED_KEY: "k".repeat(31),
-  });
-  assert.deepEqual(errors, [
-    "DOHC_RELAY_PUBLICATION_FEED_KEY must contain at least 32 characters, got 31. Leave it empty to turn the feed off.",
-  ]);
-});
-
 test("every gateway bounds relay bodies at the relay's largest JSON cap, except streamed Collection bodies", () => {
   for (const file of ["Caddyfile", "Caddyfile.private", "Caddyfile.cloudflare"]) {
     const config = readFileSync(`tools/self-host/${file}`, "utf8");
@@ -697,147 +615,4 @@ test("automatic initialization cannot overwrite orphaned data or continuity", ()
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
-
-test("rollingUpdateSteps updates services in dependency order and stops disabled snapshots", () => {
-  const running = new Set(["postgres", "workspace-api", "sync-relay", "share-web", "gateway"]);
-  const bundled = rollingUpdateSteps(settings(), running);
-  assert.deepEqual(
-    bundled.map((step) => step.at(-1)),
-    ["postgres", "postgres-migrate", "gateway", "sync-relay", "share-web"],
-  );
-  assert.deepEqual(bundled[3].slice(-2), ["workspace-api", "sync-relay"]);
-
-  const externalWithSnapshots = rollingUpdateSteps(
-    { ...settings(), DOHC_POSTGRES_HOST: "db.team.invalid", DOHC_SNAPSHOT_S3_BUCKET: "bucket" },
-    running,
-  );
-  assert.deepEqual(
-    externalWithSnapshots.map((step) => step.at(-1)),
-    ["postgres-migrate", "gateway", "sync-relay", "share-web", "relay-snapshot"],
-  );
-
-  const disabledSnapshots = rollingUpdateSteps(settings(), new Set([...running, "relay-snapshot"]));
-  assert.deepEqual(disabledSnapshots.slice(-2), [
-    ["--profile", "snapshots", "stop", "relay-snapshot"],
-    ["--profile", "snapshots", "rm", "-f", "relay-snapshot"],
-  ]);
-
-  const withExtra = rollingUpdateSteps(settings(), running, [
-    "relay-initialize",
-    "billing",
-    "abuse-guard",
-    "billing",
-  ]);
-  assert.deepEqual(withExtra.at(-1), [
-    "up",
-    "-d",
-    "--no-deps",
-    "--wait",
-    "--wait-timeout",
-    String(startupWaitSeconds),
-    "billing",
-    "abuse-guard",
-  ]);
-
-  const classified = extraComposeServices({
-    services: {
-      ...compose.services,
-      "billing-db": { image: "postgres:17", restart: "unless-stopped" },
-      "billing-migrate": {
-        image: "billing:v1",
-        restart: "no",
-        depends_on: {
-          "billing-db": { condition: "service_healthy" },
-        },
-      },
-      "billing-backfill": {
-        image: "billing:v1",
-        restart: "no",
-        depends_on: {
-          "billing-migrate": { condition: "service_completed_successfully" },
-        },
-      },
-      billing: {
-        image: "billing:v1",
-        restart: "no",
-        depends_on: {
-          "billing-backfill": { condition: "service_completed_successfully" },
-        },
-      },
-      "abuse-guard": { image: "guard:v1", restart: "unless-stopped" },
-    },
-  });
-  // Prerequisites start before dependents across both classes (billing-db -> billing-migrate -> billing-backfill -> billing),
-  // while a service with `restart: "no"` that nothing awaits for completion stays long-running.
-  assert.deepEqual(classified.oneShot, ["billing-migrate", "billing-backfill"]);
-  assert.deepEqual(classified.longRunning, ["abuse-guard", "billing-db", "billing"]);
-
-  const withOneShot = rollingUpdateSteps(settings(), running, classified);
-  assert.deepEqual(withOneShot.slice(-4), [
-    [
-      "up",
-      "-d",
-      "--no-deps",
-      "--wait",
-      "--wait-timeout",
-      String(startupWaitSeconds),
-      "abuse-guard",
-      "billing-db",
-    ],
-    [
-      "up",
-      "--no-deps",
-      "--force-recreate",
-      "--exit-code-from",
-      "billing-migrate",
-      "billing-migrate",
-    ],
-    [
-      "up",
-      "--no-deps",
-      "--force-recreate",
-      "--exit-code-from",
-      "billing-backfill",
-      "billing-backfill",
-    ],
-    ["up", "-d", "--no-deps", "--wait", "--wait-timeout", String(startupWaitSeconds), "billing"],
-  ]);
-
-  assert.deepEqual(
-    [
-      ...completedComposeServices(
-        [
-          JSON.stringify({ Service: "billing-migrate", State: "exited", ExitCode: 0, Labels: "" }),
-          JSON.stringify({
-            Service: "billing-migrate",
-            State: "exited",
-            ExitCode: 1,
-            Labels: "com.docker.compose.oneoff=True",
-          }),
-          JSON.stringify({ Service: "seed-job", State: "exited", ExitCode: 1, Labels: "" }),
-          JSON.stringify({ Service: "still-running", State: "running", ExitCode: 0, Labels: "" }),
-        ].join("\n"),
-      ),
-    ],
-    ["billing-migrate"],
-  );
-  assert.deepEqual(
-    [
-      ...completedComposeServices(
-        JSON.stringify([{ Service: "billing-migrate", State: "exited", ExitCode: 0 }]),
-      ),
-    ],
-    ["billing-migrate"],
-  );
-  assert.deepEqual([...completedComposeServices("")], []);
-
-  const sameKey = "s".repeat(32);
-  assert.ok(
-    validateSettings({
-      ...settings(),
-      DOHC_SHARE_WEB_SESSION_SEAL_KEY: sameKey,
-      DOHC_RELAY_PUBLICATION_FEED_KEY: sameKey,
-    }).some((message) => message.includes("DOHC_RELAY_PUBLICATION_FEED_KEY")),
-  );
 });

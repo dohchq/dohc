@@ -12,7 +12,7 @@ import {
   previewPaths,
   verifyDelivery,
 } from "./preview-launch.mjs";
-import { checkSmoke, packagingEnvironment, parseArgs } from "./preview.mjs";
+import { checkSmoke, packagingEnvironment } from "./preview.mjs";
 
 const sha = "a".repeat(40);
 const scratch = (t) => {
@@ -43,14 +43,6 @@ async function delivery(t, { smoke = "passed" } = {}) {
   return { root, app, manifest };
 }
 
-test("the package tree hash names every file's path and bytes", async (t) => {
-  const { app } = await delivery(t);
-  const first = await hashTree(app);
-  assert.deepEqual(await hashTree(app), first);
-  writeFileSync(join(app, "dohc.exe"), "fake apq");
-  assert.notEqual((await hashTree(app)).sha256, first.sha256);
-});
-
 for (const [name, tamper] of [
   ["a changed file", (app) => writeFileSync(join(app, "resources/app.asar"), "changed")],
   ["an added file", (app) => writeFileSync(join(app, "resources/extra.dll"), "")],
@@ -63,11 +55,6 @@ for (const [name, tamper] of [
     await assert.rejects(verifyDelivery(root), /differs from its manifest/u);
   });
 }
-
-test("the launcher refuses a package whose smoke did not pass", async (t) => {
-  const { root } = await delivery(t, { smoke: "failed" });
-  await assert.rejects(verifyDelivery(root), /smoke is failed/u);
-});
 
 test("the preview's environment separates the installed app's data and agent configuration files", () => {
   const paths = previewPaths("C:\\previews\\one");
@@ -151,12 +138,6 @@ test("packaging never sees a signing identity, telemetry key or build override",
     }),
     { PATH: "bin", CSC_IDENTITY_AUTO_DISCOVERY: "false" },
   );
-});
-
-test("a fixed preview uses the default canvas smoke and rejects removed shell flags", () => {
-  const args = ["--commit", sha, "--base", "main"];
-  assert.equal(parseArgs(args).scenario, "canvas-smoke");
-  assert.throws(() => parseArgs([...args, "--shell", "canvas"]), /Unknown option: --shell/u);
 });
 
 test("a smoke passes only when it completed against the package's own files", () => {

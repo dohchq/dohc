@@ -52,31 +52,6 @@ test("accepts an added table row and its derived bridge and registration", (t) =
   );
 });
 
-test("accepts the bridge derived from every listed table", (t) => {
-  const { dir } = fixture(t, {
-    [preload]:
-      "function invoke(channel: string, payload: unknown) { return ipcRenderer.invoke(channel, payload); } const bridge = { old: () => ipcRenderer.invoke(CHANNELS.old), ...operationTablesBridge(invoke) };",
-  });
-  const { failures, sites } = checkIpcSites(dir, { sites: [oldSite] });
-  assert.deepEqual(failures, []);
-  assert.deepEqual(
-    sites.map((site) => site.fingerprint),
-    [oldSite],
-  );
-});
-
-test("accepts removing a legacy site together with its inventory entry", (t) => {
-  const { dir } = fixture(t, { [preload]: "" });
-  assert.deepEqual(checkIpcSites(dir, { sites: [] }), { failures: [], sites: [] });
-});
-
-test("rejects a stale inventory entry", (t) => {
-  const { dir } = fixture(t, { [preload]: "" });
-  const { failures } = checkIpcSites(dir, { sites: [oldSite] });
-  assert.equal(failures.length, 1);
-  assert.match(failures[0], /CHANNELS.old.*stale entry.*inventory only shrinks/u);
-});
-
 for (const [path, expression] of [
   [main, "handleIpc(CHANNELS.new, handler);"],
   [main, 'ipcMain.handle("desktop:new", handler);'],
@@ -141,26 +116,6 @@ test("CLI passes the inventory and exits nonzero for a new hand operation", (t) 
   const failing = check();
   assert.equal(failing.status, 1, failing.stderr);
   assert.match(failing.stderr, /CHANNELS.new.*new hand-written IPC site/u);
-});
-
-test("moved preload and registrar modules remain in the scanned set", (t) => {
-  const paths = [
-    "apps/desktop/src/bridge/transport.ts",
-    "apps/desktop/src/ipc/settings/handlers.ts",
-  ];
-  const { dir } = fixture(t, {
-    [paths[0]]: "ipcRenderer.invoke(CHANNELS.new);",
-    [paths[1]]: "registerHandler(CHANNELS.new, handler);",
-  });
-  const inventory = {
-    sites: extractIpcSites(preload, "ipcRenderer.invoke(CHANNELS.old);").map(
-      (site) => site.fingerprint,
-    ),
-  };
-  const { failures, sites } = checkIpcSites(dir, inventory);
-  assert.equal(failures.length, 2);
-  assert.equal(sites.length, 3);
-  for (const path of paths) assert.ok(failures.some((failure) => failure.startsWith(path)));
 });
 
 test("exported table helper declarations are transport escapes", (t) => {

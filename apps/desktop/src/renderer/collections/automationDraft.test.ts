@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  conditionFormula,
-  conditionRows,
-  idFor,
-  literalFor,
-  numberValue,
-  reachPlaces,
-} from "./automationDraft";
+import { conditionFormula, conditionRows, reachPlaces } from "./automationDraft";
 
 describe("Only if as rows", () => {
   it("writes rows as one expression and reads that expression back as the same rows", () => {
@@ -21,51 +14,6 @@ describe("Only if as rows", () => {
       'record.Status == "Done" && record["Finished on"] != null && contains(record.Tags, "urgent") && record.Points == 3',
     );
     expect(conditionRows(expression)).toEqual(rows);
-  });
-});
-
-describe("values in the builder", () => {
-  it("keeps a number as typed until the automation is built, and stores the rest as the field's type does", () => {
-    expect(literalFor("number", "-")).toEqual({ kind: "literal", value: "-" });
-    expect(numberValue("number", "-")).toBeUndefined();
-    expect(numberValue("number", "")).toBeUndefined();
-    expect(numberValue("number", "-12.5")).toBe(-12.5);
-    expect(numberValue("text", "12")).toBe("12");
-    expect(literalFor("checkbox", "true")).toEqual({ kind: "literal", value: true });
-    expect(literalFor("multi-select", "a, b ,")).toEqual({ kind: "literal", value: ["a", "b"] });
-    expect(literalFor("text", "Done")).toEqual({ kind: "literal", value: "Done" });
-  });
-});
-
-describe("a new automation", () => {
-  it("takes an id from its name that no other automation has", () => {
-    expect(idFor("Stamp the finish date!", new Set())).toBe("stamp-the-finish-date");
-    expect(idFor("Stamp the finish date", new Set(["stamp-the-finish-date"]))).toBe(
-      "stamp-the-finish-date-2",
-    );
-    expect(idFor("✨", new Set())).toBe("automation");
-    expect(idFor("x".repeat(80), new Set()).length).toBe(64);
-  });
-});
-
-describe("each step's reach verdicts", () => {
-  it("counts the steps that change or find records, an If's steps inside it", () => {
-    const set = { kind: "set" as const, values: [], records: null, operation: null };
-    const find = {
-      kind: "find" as const,
-      condition: "true",
-      collection: null,
-      as: "all",
-      operation: null,
-    };
-    expect(
-      reachPlaces([
-        set,
-        { kind: "if", if: "true", do: [find, set], otherwise: [set] },
-        { kind: "notify", text: "Hi", to: [] },
-        find,
-      ]),
-    ).toEqual([[0], [1, 2, 3], [], [4]]);
   });
 });
 

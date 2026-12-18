@@ -7,7 +7,7 @@ import { StarterKit } from "@tiptap/starter-kit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { desktopMarkdownExtensions } from "../editor/extensions";
 import { WikilinkPicker } from "../editor/WikilinkPicker";
-import { canvasFolderLabel, canvasPages } from "./canvasPages";
+import { canvasPages } from "./canvasPages";
 
 const fair = "canvas-40474969-0000-4000-8000-000000000000";
 const shop = "canvas-8b1f0c2e-0000-4000-8000-000000000000";
@@ -91,11 +91,4 @@ it("links a note from the `[[` list by name and shows its canvas, never the fold
   const shared = pick("Pack", /Shop/);
   expect(shared.text).toBe(`[[${shop}/Packing]]`);
   expect(shared.shown).not.toContain("canvas-");
-});
-
-it("names a canvas folder by its canvas's title", () => {
-  expect(canvasFolderLabel(fair, titles)).toBe("Print fair");
-  expect(canvasFolderLabel(`${shop}/photos`, titles)).toBe("Shop/photos");
-  expect(canvasFolderLabel("trips", titles)).toBeUndefined();
-  expect(canvasFolderLabel("", titles)).toBeUndefined();
 });

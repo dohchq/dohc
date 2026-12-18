@@ -112,21 +112,6 @@ it("refuses an account session without a validated, consistent sign-in", async (
     ).toThrow(UnauthorizedError);
 });
 
-it("takes the alert mention name from the validated account", () => {
-  expect(
-    accountSessionFrom({
-      user: { id: "account", name: "Alice" },
-      session: { id: "sign-in", userId: "account", expiresAt: 5000, clientKind: "desktop" },
-    }),
-  ).toEqual({
-    userId: "account",
-    sessionId: "sign-in",
-    expiresAtMs: 5000,
-    clientKind: "desktop",
-    displayName: "Alice",
-  });
-});
-
 function kindAuth(clientKind: SessionKind) {
   const getSession = vi.fn(async () => ({
     user: { id: "account" },

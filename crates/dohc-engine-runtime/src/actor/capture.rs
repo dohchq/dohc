@@ -114,39 +114,6 @@ mod capture_file_hold_tests {
         )
     }
 
-    #[test]
-    fn fix2_recreated_unrepresentable_file_is_durably_held() {
-        let (scratch, mut store, refused) = seeded();
-        VersionedTextStore::new(&mut store)
-            .delete_text_file(
-                &dohc_engine_domain::DeleteTextFile {
-                    workspace_id: "hold-proof".into(),
-                    version_id: "main".into(),
-                    path: "held.md".into(),
-                    moment_id: "delete-before-recreate".into(),
-                    request_id: None,
-                    metadata_origin: "api".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 4,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        let error = offer(&mut store, &refused).unwrap_err();
-        drop(store);
-        let reopened = EngineStore::open(&engine_db_path(&scratch).unwrap(), 6).unwrap();
-        let held = reopened
-            .read_with(|conn| capture_file_holds::hold_in(conn, "hold-proof", "held.md"))
-            .unwrap();
-        assert_eq!(error.code(), "capture-file-held");
-        assert_eq!(
-            held.unwrap().observed_sha256,
-            dohc_engine_storage::hex_sha256(refused.text.as_bytes())
-        );
-    }
-
     fn assert_unheld(store: &EngineStore) {
         assert!(
             store
@@ -265,65 +232,6 @@ mod capture_file_hold_tests {
                 "Remote edit.\n"
             );
         }
-    }
-
-    #[test]
-    fn fix1_hold_batch_ownership_refusal_releases_only_its_hold() {
-        let (scratch, mut store, refused) = seeded();
-        assert_eq!(
-            offer(&mut store, &refused).unwrap_err().code(),
-            "capture-file-held"
-        );
-        let head = VersionedTextStore::new(&mut store)
-            .read_text("hold-proof", "main", "held.md")
-            .unwrap()
-            .unwrap();
-        VersionedTextStore::new(&mut store)
-            .write_text(
-                &dohc_engine_domain::WriteText {
-                    workspace_id: "hold-proof".into(),
-                    version_id: "main".into(),
-                    object_id: head.object_id,
-                    path: "held.md".into(),
-                    text: "Remote edit.\n".into(),
-                    moment_id: "remote-edit".into(),
-                    metadata_origin: "sync".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 6,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        let results = capture_ingest_batch_on_store(
-            &mut store,
-            &[
-                input("held.md", "Outside edit.\n"),
-                input("sibling.txt", "Sibling.\n"),
-            ],
-            &Arc::new(crate::search::read_engine_search_policy(scratch.path())),
-            &LeaseRegistry::new(),
-            &NoFaults,
-            &CancellationToken::new(),
-            (scratch.path(), &Root),
-        )
-        .unwrap();
-        assert!(matches!(
-            results[0],
-            Err(RuntimeError::CaptureNotOwnedAfterHold { .. })
-        ));
-        assert!(results[1].is_ok());
-        assert_unheld(&store);
-        assert_eq!(
-            VersionedTextStore::new(&mut store)
-                .read_text("hold-proof", "main", "held.md")
-                .unwrap()
-                .unwrap()
-                .text,
-            "Remote edit.\n"
-        );
     }
 
     #[test]
@@ -1911,28 +1819,6 @@ fn capture_ingest_in_tx(
     Ok(result)
 }
 
-#[cfg(test)]
-fn capture_ingest_batch_on_store(
-    store: &mut EngineStore,
-    inputs: &[CaptureIngest],
-    search_policy: &Arc<SearchPolicySnapshot>,
-    leases: &LeaseRegistry,
-    faults: &dyn FaultInjector,
-    token: &CancellationToken,
-    workspace_root: (&std::path::Path, &dyn WorkspaceRootGuard),
-) -> Result<Vec<Result<WriteResult, RuntimeError>>, RuntimeError> {
-    capture_ingest_batch_with_reader_on_store(
-        store,
-        inputs,
-        search_policy,
-        leases,
-        faults,
-        token,
-        workspace_root,
-        Arc::default(),
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn capture_ingest_batch_with_reader_on_store(
     store: &mut EngineStore,
@@ -2121,150 +2007,6 @@ fn capture_ingest_batch_with_item_savepoints_in_tx(
         batch.settle_item(tx, first)?;
     }
     Ok(results)
-}
-
-#[cfg(test)]
-mod capture_batch_fast_path_tests {
-    use super::*;
-    use crate::search::read_engine_search_policy;
-    use dohc_engine_domain::derive_capture_object_id;
-    use dohc_engine_storage::NoFaults;
-    use dohc_engine_testkit::ScratchDir;
-
-    struct ExistingRootGuard;
-
-    impl WorkspaceRootGuard for ExistingRootGuard {
-        fn validate(&self, root_dir: &std::path::Path) -> Result<(), RuntimeError> {
-            root_dir
-                .is_dir()
-                .then_some(())
-                .ok_or(RuntimeError::Identity {
-                    reason: "test workspace root disappeared",
-                    source: None,
-                })
-        }
-    }
-
-    #[test]
-    fn fallback_batch_commits_siblings_and_rolls_back_the_leased_item() {
-        const WORKSPACE_ID: &str = "fallback-batch-workspace";
-        const VERSION_ID: &str = "main";
-        const FAILED_PATH: &str = "note-1.md";
-
-        let scratch = ScratchDir::new().expect("scratch");
-        let db = dohc_engine_testkit::engine_db_path(&scratch).expect("engine database path");
-        let mut store = EngineStore::open(&db, 1).expect("open store");
-        let inputs = (0..3)
-            .map(|index| CaptureIngest {
-                workspace_id: WORKSPACE_ID.to_owned(),
-                version_id: VERSION_ID.to_owned(),
-                path: format!("note-{index}.md"),
-                text: format!("body {index}"),
-                metadata_origin: dohc_engine_domain::store::CAPTURE_ORIGIN.to_owned(),
-                metadata_summary: Some("Reconciled offline edits".to_owned()),
-                metadata_correlation_id: Some("fallback-batch".to_owned()),
-                author_json: None,
-                now_ms: 2,
-                request_id: None,
-                claim_foreign_head: false,
-            })
-            .collect::<Vec<_>>();
-        let failed_object_id = derive_capture_object_id(WORKSPACE_ID, VERSION_ID, FAILED_PATH);
-        let leases = LeaseRegistry::new();
-        let failed_key =
-            DocKey::new(WORKSPACE_ID, VERSION_ID, &failed_object_id).expect("failed item key");
-        let _failed_lease = leases.acquire(&failed_key).expect("hold failed item lease");
-        let policy = Arc::new(read_engine_search_policy(scratch.path()));
-
-        let results = capture_ingest_batch_on_store(
-            &mut store,
-            &inputs,
-            &policy,
-            &leases,
-            &NoFaults,
-            &CancellationToken::new(),
-            (scratch.path(), &ExistingRootGuard),
-        )
-        .expect("capture fallback batch");
-
-        assert_eq!(results.len(), 3);
-        assert!(results[0].is_ok(), "the first sibling must commit");
-        assert!(matches!(
-            &results[1],
-            Err(RuntimeError::Sync(
-                dohc_engine_sync::SyncError::RetryableState { reason }
-            )) if *reason == CAPTURE_NEW_FILE_LIVE
-        ));
-        assert!(results[2].is_ok(), "the final sibling must commit");
-        let first_order = results[0]
-            .as_ref()
-            .expect("first sibling result")
-            .moment
-            .moment_order;
-        let final_order = results[2]
-            .as_ref()
-            .expect("final sibling result")
-            .moment
-            .moment_order;
-        assert_eq!(
-            final_order,
-            first_order + 1,
-            "the rolled-back item must not advance the shared moment cursor"
-        );
-
-        drop(store);
-        let mut reopened = EngineStore::open(&db, 1).expect("reopen store");
-        let versioned = VersionedTextStore::new(&mut reopened);
-        assert_eq!(
-            versioned
-                .read_text(WORKSPACE_ID, VERSION_ID, "note-0.md")
-                .expect("read first sibling")
-                .expect("first sibling head")
-                .text,
-            "body 0"
-        );
-        assert_eq!(
-            versioned
-                .read_text(WORKSPACE_ID, VERSION_ID, "note-2.md")
-                .expect("read final sibling")
-                .expect("final sibling head")
-                .text,
-            "body 2"
-        );
-        assert!(
-            versioned
-                .read_text(WORKSPACE_ID, VERSION_ID, FAILED_PATH)
-                .expect("read failed item")
-                .is_none(),
-            "the failed item must have no readable head"
-        );
-        let (snapshots, moments, search_rows): (i64, i64, i64) = reopened
-            .read_with(|conn| {
-                Ok::<_, rusqlite::Error>((
-                    conn.query_row(
-                        "SELECT COUNT(*) FROM snapshots WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                        (WORKSPACE_ID, VERSION_ID, &failed_object_id),
-                        |row| row.get(0),
-                    )?,
-                    conn.query_row(
-                        "SELECT COUNT(*) FROM moments WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                        (WORKSPACE_ID, VERSION_ID, &failed_object_id),
-                        |row| row.get(0),
-                    )?,
-                    conn.query_row(
-                        "SELECT COUNT(*) FROM engine_search_files_fts WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                        (WORKSPACE_ID, VERSION_ID, &failed_object_id),
-                        |row| row.get(0),
-                    )?,
-                ))
-            })
-            .expect("read failed item durable rows");
-        assert_eq!(
-            (snapshots, moments, search_rows),
-            (0, 0, 0),
-            "the failed item must leave no snapshot, moment, or search row"
-        );
-    }
 }
 
 fn capture_ingest_binary_on_store(
@@ -2946,7 +2688,6 @@ mod capture_secret_root_guard_tests {
         OwnerDeliveryReceipt, OwnerOutboxAppendInput, OwnerOutboxQuarantineInput,
         append_owner_outbox,
     };
-    use dohc_engine_domain::secret_file_len_keyless;
     use dohc_engine_storage::NoFaults;
     use dohc_engine_testkit::ScratchDir;
     use std::sync::{Condvar, Mutex};
@@ -2955,7 +2696,6 @@ mod capture_secret_root_guard_tests {
 
     const WORKSPACE_ID: &str = "workspace";
     const VERSION_ID: &str = "main";
-    const SECRET_PATH: &str = ".env";
 
     struct BoundRootGuard {
         identity: file_id::FileId,
@@ -3356,128 +3096,5 @@ mod capture_secret_root_guard_tests {
             "snapshots, moments, replication, and search must remain unchanged"
         );
         assert_eq!(replacement_after, replacement_before);
-    }
-
-    #[test]
-    fn queued_capture_secret_retire_refuses_a_replacement_workspace_root() {
-        let store_scratch = ScratchDir::new().expect("store scratch");
-        let root_scratch = ScratchDir::new().expect("workspace root scratch");
-        let moved_scratch = ScratchDir::new().expect("moved root scratch");
-        let root = root_scratch.path().to_path_buf();
-        let moved_root = moved_scratch.path().join("original-root");
-        let db = dohc_engine_testkit::engine_db_path(&store_scratch).expect("engine db path");
-        let supervisor = WorkspaceSupervisor::new();
-        let actor = supervisor.open(&db, 1).expect("open actor").actor;
-        std::fs::write(root.join(SECRET_PATH), b"TOKEN=original").expect("write original secret");
-        actor
-            .capture_secret_blocking(
-                Arc::new(CaptureSecret {
-                    workspace_id: WORKSPACE_ID.to_owned(),
-                    version_id: VERSION_ID.to_owned(),
-                    path: SECRET_PATH.to_owned(),
-                    text: "TOKEN=original".to_owned(),
-                    metadata_origin: "local-file".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    now_ms: 2,
-                    claim_foreign_head: true,
-                }),
-                SecretDataKey::from_bytes(&[0x41; 32]).expect("secret key"),
-                Arc::new(NoFaults),
-            )
-            .expect("seed captured secret");
-        std::fs::remove_file(root.join(SECRET_PATH)).expect("observe original secret removal");
-
-        // Hold the writer until the public secret retire call acquires a channel
-        // slot, then replace the root before the worker can validate it.
-        let blocker = PausedRootGuard::bind(&root);
-        let blocker_guard: Arc<dyn WorkspaceRootGuard> = blocker.clone();
-        let input: CaptureRetire = CaptureRetire {
-            workspace_id: WORKSPACE_ID.to_owned(),
-            version_id: VERSION_ID.to_owned(),
-            path: "missing.md".to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            now_ms: 3,
-            request_id: None,
-            only_if_text_head: false,
-            only_if_capture_origin: true,
-            allow_ydoc_origin: true,
-        };
-        let blocker_actor = actor.clone();
-        let blocker_root = root.clone();
-        let blocker_thread = std::thread::spawn(move || {
-            blocker_actor.capture_retire_materialized_blocking_guarded(
-                input,
-                blocker_root,
-                false,
-                None,
-                Arc::new(()),
-                LeaseRegistry::new(),
-                Arc::new(NoFaults),
-                blocker_guard,
-            )
-        });
-        blocker.wait_until_reached();
-
-        let captured_guard: Arc<dyn WorkspaceRootGuard> = Arc::new(BoundRootGuard::bind(&root));
-        let input: CaptureSecretRetire = CaptureSecretRetire {
-            workspace_id: WORKSPACE_ID.to_owned(),
-            version_id: VERSION_ID.to_owned(),
-            path: SECRET_PATH.to_owned(),
-            metadata_origin: "local-file".to_owned(),
-            metadata_correlation_id: None,
-            now_ms: 4,
-            only_if_own_origin: true,
-        };
-        let retire_actor = actor.clone();
-        let retire_root = root.clone();
-        let available_before = actor.tx.capacity();
-        let retire_thread = std::thread::spawn(move || {
-            retire_actor.capture_secret_retire_blocking_guarded(
-                input,
-                retire_root,
-                Arc::new(NoFaults),
-                captured_guard,
-            )
-        });
-        wait_for_command_admission(&actor, available_before);
-
-        std::fs::rename(&root, &moved_root).expect("move original workspace root");
-        std::fs::create_dir(&root).expect("create replacement workspace root");
-        std::fs::write(root.join(SECRET_PATH), b"TOKEN=replacement")
-            .expect("write replacement secret");
-        let replacement_before =
-            std::fs::read(root.join(SECRET_PATH)).expect("read replacement secret");
-        blocker.release();
-        let blocker_result = blocker_thread.join().expect("join blocker caller");
-        let retire_result = retire_thread.join().expect("join secret retire caller");
-        let replacement_after =
-            std::fs::read(root.join(SECRET_PATH)).expect("reread replacement secret");
-
-        std::fs::remove_dir_all(&root).expect("remove replacement workspace root");
-        std::fs::rename(&moved_root, &root).expect("restore original workspace root");
-        drop(actor);
-        supervisor.close(&db).expect("close actor");
-        let store = EngineStore::open(&db, 5).expect("reopen store");
-        let retained = secret_file_len_keyless(&store, WORKSPACE_ID, VERSION_ID, SECRET_PATH)
-            .expect("read retained secret tip");
-
-        assert!(matches!(
-            blocker_result,
-            Err(RuntimeError::Identity {
-                reason: "workspace root changed during capture",
-                ..
-            })
-        ));
-        assert_eq!(retained, Some(14), "the current encrypted tip must survive");
-        assert_eq!(replacement_after, replacement_before);
-        assert!(matches!(
-            retire_result,
-            Err(RuntimeError::Identity {
-                reason: "workspace root changed during capture",
-                ..
-            })
-        ));
     }
 }

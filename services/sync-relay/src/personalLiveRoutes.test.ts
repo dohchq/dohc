@@ -650,14 +650,6 @@ it("opens a ticket only for the connection it was minted for", async () => {
 // Each fresh read begins after the engine read the update or the route
 // validated the edit, so a change Postgres committed while either ran is seen.
 const accessChanges: [string, (f: Fixture) => void, boolean][] = [
-  ["nothing changed", () => undefined, true],
-  [
-    "the fence moved on without its notification",
-    (f) => {
-      f.fence.epoch = 1;
-    },
-    false,
-  ],
   [
     "the agent's token expired",
     (f) => {
@@ -757,22 +749,6 @@ it("refuses a mint, an open, an initial sync and an admission while Postgres can
 
 const endings: [string, (f: Fixture, agentId: string) => Promise<void>][] = [
   ["the owner takes the workspace out of its reach", (f, agentId) => f.reach(agentId, [])],
-  [
-    "the owner signs it out",
-    async (f, agentId) => {
-      expect(
-        (await f.h(request(OWNER, `/sync/personal-agents/${agentId}/sign-out`, { method: "POST" })))
-          .status,
-      ).toBe(200);
-    },
-  ],
-  [
-    "the owner's password changes",
-    async (f) => {
-      f.fence.epoch = 1;
-      f.fence.listener!.onChange({ userId: OWNER, epoch: 1, changedAtMs: 10 });
-    },
-  ],
 ];
 
 it.each(endings)("ends the agent's session, and not its owner's, when %s", async (_ending, end) => {

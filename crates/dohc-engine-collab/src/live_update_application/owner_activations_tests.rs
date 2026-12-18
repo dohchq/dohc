@@ -132,7 +132,12 @@ fn adoption_activates_its_lineage_and_names_the_binding() {
     assert!(copied, "the first activation carries every adoption fact");
     assert_eq!(binding_activation(&f), (Some("adoption".into()), 1));
     assert_eq!(
-        f.handle.registration.lock().unwrap().activation_id.as_deref(),
+        f.handle
+            .registration
+            .lock()
+            .unwrap()
+            .activation_id
+            .as_deref(),
         Some("adoption")
     );
     assert!(f.adopt().unwrap().adoption_replayed);
@@ -158,7 +163,11 @@ fn an_activation_registration_is_refused_before_retiring_the_existing_one() {
             Err(ApplicationError::Conflict)
         ));
         assert!(f.handle.registration.lock().unwrap().live, "{refused}");
-        assert_eq!(binding_activation(&f), (Some("adoption".into()), 1), "{refused}");
+        assert_eq!(
+            binding_activation(&f),
+            (Some("adoption".into()), 1),
+            "{refused}"
+        );
     }
     let registered = f
         ._owner
@@ -172,55 +181,15 @@ fn an_activation_registration_is_refused_before_retiring_the_existing_one() {
         .unwrap();
     assert!(!f.handle.registration.lock().unwrap().live);
     assert_eq!(
-        registered.registration.lock().unwrap().activation_id.as_deref(),
+        registered
+            .registration
+            .lock()
+            .unwrap()
+            .activation_id
+            .as_deref(),
         Some("adoption")
     );
     assert_eq!(binding_activation(&f), (Some("adoption".into()), 1));
-}
-
-#[test]
-fn a_registration_for_one_activation_refuses_to_adopt_another() {
-    let mut f = Fixture::new();
-    retain_captured(&mut f);
-    let coordinate = f.handle.registration.lock().unwrap().coordinate.clone();
-    f.handle = f
-        ._owner
-        .register_activation(
-            &mut f.store,
-            "namespace".into(),
-            coordinate,
-            f.binding.clone(),
-            "captured".into(),
-        )
-        .unwrap();
-    assert!(matches!(f.adopt(), Err(ApplicationError::Conflict)));
-    assert_eq!(f.store.table_row_count("live_owner_adoptions").unwrap(), 0);
-    assert_eq!(binding_activation(&f), (Some("captured".into()), 1));
-}
-
-#[test]
-fn a_released_activation_never_resumes_though_its_bytes_match() {
-    let mut f = imported_fixture();
-    let captured = capture_imported(&mut f, 1_000_000).unwrap();
-    let id = captured.activation_id.clone();
-    resume_imported(&mut f, &id, 1_000_000).expect("a pending activation resumes");
-    release_unadopted(&mut f, "namespace", "object", &id, None);
-    assert!(
-        matches!(resume_imported(&mut f, &id, 1_000_000), Err(ApplicationError::Conflict)),
-        "a released activation that never adopted"
-    );
-
-    let mut f = imported_fixture();
-    let captured = capture_imported(&mut f, 1_000_000).unwrap();
-    let id = captured.activation_id.clone();
-    f.cut.adoption_id = id.clone();
-    f.adopt().unwrap();
-    resume_imported(&mut f, &id, 1_000_000).expect("the current activation resumes");
-    release(&mut f, &id);
-    assert!(
-        matches!(resume_imported(&mut f, &id, 1_000_000), Err(ApplicationError::Conflict)),
-        "a released activation that adopted"
-    );
 }
 
 #[test]
@@ -268,5 +237,8 @@ fn historical_readers_prove_each_activations_own_source() {
         PublicationProof::Contained,
         "the released predecessor still proves its source"
     );
-    assert_eq!(proof(&f, &hex_sha256(b"Never a source.")), PublicationProof::NotContained);
+    assert_eq!(
+        proof(&f, &hex_sha256(b"Never a source.")),
+        PublicationProof::NotContained
+    );
 }

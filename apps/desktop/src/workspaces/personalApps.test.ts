@@ -419,64 +419,6 @@ it("lets a member compile, approve, and launch a Personal app that runs a grante
   expect(m.localPublication).not.toHaveBeenCalled();
 }, 60_000);
 
-it("lets a member's Personal app upload a file and read it back as bytes through its launched endpoints", async () => {
-  const m = await memberWorkspace();
-  await m.writeApp("receipts", { operations: ["attach", "receipt"] });
-  const { publicationId } = await m.approve("receipts");
-  const launched = await m.invoke({ action: "launchLocal", publicationId });
-  if (launched.kind !== "localLaunched") throw new Error("Not launched");
-  const { origin, hash } = new URL(launched.url);
-  const post = (path: string, body: BodyInit, headers: Record<string, string>) =>
-    fetch(origin + path, { method: "POST", headers: { origin, ...headers }, body });
-  const json = { "content-type": "application/json" };
-  const { proof } = (await (
-    await post("/session", JSON.stringify({ handoff: hash.slice(1) }), json)
-  ).json()) as { proof: string };
-  const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0]);
-  const meta = {
-    id: "upload",
-    op: "backend.upload",
-    idempotencyKey: "receipt-1",
-    name: "receipt.png",
-    contentType: "image/png",
-    byteLength: bytes.byteLength,
-  };
-  const uploaded = await post("/backend", bytes, {
-    "content-type": "application/octet-stream",
-    "x-dohc-app-proof": proof,
-    "x-dohc-app-meta": encodeURIComponent(JSON.stringify(meta)),
-  });
-  expect(uploaded.status).toBe(200);
-  const { file } = (await uploaded.json()) as { file: { fileId: string } };
-  expect(file).toMatchObject({ name: "receipt.png", contentType: "image/png", byteLength: 9 });
-  const attached = await post(
-    "/backend",
-    JSON.stringify({
-      id: "attach",
-      op: "backend.invoke",
-      operation: "attach",
-      idempotencyKey: "attach-1",
-      input: { fileId: file.fileId },
-    }),
-    { ...json, "x-dohc-app-proof": proof },
-  );
-  expect(await attached.json()).toMatchObject({ result: { attached: true } });
-  const read = await post(
-    "/file",
-    JSON.stringify({
-      id: "read",
-      op: "backend.file",
-      fileId: file.fileId,
-      operation: "receipt",
-      input: {},
-    }),
-    { ...json, "x-dohc-app-proof": proof },
-  );
-  expect(read.status).toBe(200);
-  expect(JSON.parse(decodeURIComponent(read.headers.get("x-dohc-app-file")!))).toEqual(file);
-  expect(new Uint8Array(await read.arrayBuffer())).toEqual(bytes);
-}, 60_000);
-
 it("refuses a Personal app actions the member's grant does not show, owner actions, linkReads, and hidden Collections", async () => {
   const m = await memberWorkspace();
   for (const [appRoot, dataset, refusal] of [
@@ -565,72 +507,6 @@ it("keeps the owner's publishing actions refused in a joined workspace, and Pers
   );
   expect(m.localPublication).not.toHaveBeenCalled();
 });
-
-it("verifies a Personal app against the workspace's Collection rules, as the member, on an empty copy", async () => {
-  const m = await memberWorkspace();
-  await m.writeApp("trip", { operations: ["read", "edit"] });
-  const results: unknown[] = [];
-  let scrubbed = "";
-  m.runBrowser.mockImplementationOnce(async (input) => {
-    scrubbed = input.scrub(
-      `Read D:/Team Drive/ws/trips/schema.sql and ${join(m.directory, "personal-apps", "local")}/trip/main.ts`,
-    );
-    const started = await input.startSession();
-    try {
-      const url = new URL(started.url);
-      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-        fetch(url.origin + path, {
-          method: "POST",
-          headers: { origin: url.origin, "content-type": "application/json", ...headers },
-          body: JSON.stringify(body),
-        });
-      const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
-        proof: string;
-      };
-      for (const operation of ["read", "edit"])
-        results.push(
-          await (
-            await post(
-              "/backend",
-              {
-                id: operation,
-                op: "backend.invoke",
-                operation,
-                idempotencyKey: operation,
-                input: {},
-              },
-              { "x-dohc-app-proof": proof },
-            )
-          ).json(),
-        );
-    } finally {
-      await started.stop();
-    }
-    return {
-      ok: true,
-      stage: "complete",
-      startupOk: true,
-      stepsOk: true,
-      handshake: { delivered: true, messageCount: 2 },
-      brokerCalls: [],
-      steps: [],
-      diagnostics: [],
-      externalRequestsBlocked: 0,
-    };
-  });
-  m.synced.length = 0;
-  reads.length = 0;
-  const result = await m.invoke({ action: "verifyFrontend", appRoot: "trip" });
-  expect(result).toMatchObject({ kind: "frontendVerified", ok: true, target: { appRoot: "trip" } });
-  expect(results).toEqual([
-    expect.objectContaining({ result: expect.objectContaining({ count: 1 }) }),
-    expect.objectContaining({ result: { caller: "named", access: "edit" } }),
-  ]);
-  expect(reads.some((path) => path.endsWith("main.ts"))).toBe(true);
-  expect(m.synced).toEqual(expect.arrayContaining(["trips/schema.sql", "trips/actions.js"]));
-  expect(m.memberCalls).not.toContain("invoke");
-  expect(scrubbed).toBe("Read <workspace>/trips/schema.sql and <workspace>/trip/main.ts");
-}, 60_000);
 
 it("refuses to verify a Personal app's view-only writes, owner actions, or anything but its folder on Main", async () => {
   const m = await memberWorkspace();

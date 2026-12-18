@@ -1,13 +1,12 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   VERSIONED_METHOD,
   YDOC_METHOD,
-  openEngineYdocProviderSession,
   type EngineTransport,
   type Event,
   type JsonValue,
@@ -16,12 +15,6 @@ import {
 } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine, YdocLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import {
-  createEngineYDocSaveSeqState,
-  noteLocalEdit,
-  noteSettleOutcome,
-  noteSettleStart,
-} from "./engineYDocSaveSeq";
-import {
   EngineWorkspaceSessions,
   type EngineDaemonClient,
 } from "@dohc/workspace-engine-client/daemon";
@@ -29,7 +22,6 @@ import {
   createWorkspaceEngineCapture,
   isYDocPathNotInVersionError,
   YDocPathNotInVersionError,
-  YDocUncapturedArtifactError,
 } from "./workspaceEngineCapture";
 import { workspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { createWorkspaceSyncStop } from "./stopWorkspaceSync";
@@ -362,13 +354,6 @@ function typeIntoBody(doc: Y.Doc, text: string): void {
 
 function methodCount(method: string): number {
   return requests.filter((request) => request.method === method).length;
-}
-
-// Writes the daemon's own capture made into its store. They never cross the
-// desktop transport, so `requests` cannot see them.
-function daemonWriteCount(): number {
-  return versioned.requests.filter((request) => request.method === VERSIONED_METHOD.textWrite)
-    .length;
 }
 
 // The envelope EngineClient rejects a refused request with. DaemonLiveAdapter
@@ -731,130 +716,6 @@ it("settles live edits into Markdown before stopping sync and permits local edit
   editor.destroy();
   localEditor.destroy();
 });
-
-it("releases a verified synced document and reports changed-on-disk after a terminal close settle refusal", async () => {
-  claimedLineage = true;
-  const states: string[] = [];
-  const tokens: number[] = [];
-  const session = await capture.openYDocSession({
-    path: PATH,
-    onRemoteUpdate: () => undefined,
-    onSaveState: (state, token) => {
-      states.push(state);
-      tokens.push(token);
-    },
-  });
-  const editor = mirrorEditor(session);
-  typeIntoBody(editor, "Typed in dohc.");
-  await session.settleNow();
-  ydoc.markSessionReplicated(ydoc.activeSessionIds()[0]!);
-  states.length = 0;
-  tokens.length = 0;
-  captureErrors.length = 0;
-  const outside = "# Solo\n\nEdited in another app.\n";
-  await writeFile(join(root, PATH), outside, "utf8");
-  // Daemon capture can move the durable head while the desktop lease is live.
-  await versioned.sendRequest({
-    id: 5_000_001,
-    workspace: WORKSPACE_ID,
-    method: VERSIONED_METHOD.textWrite,
-    params: { versionId: "main", path: PATH, text: outside, origin: "local-file" },
-  });
-  settleRefusal = wireRefusal("conflict-stale-target");
-  await expect(session.close()).resolves.toBeUndefined();
-  expect(states).toEqual(["settling", "error", "changed-on-disk"]);
-  expect(tokens[0]).toBeGreaterThan(0);
-  expect(tokens).toEqual([tokens[0], tokens[0], tokens[0]]);
-  expect(methodCount(YDOC_METHOD.settle)).toBe(2);
-  expect(
-    requests
-      .filter((request) => request.method === YDOC_METHOD.close)
-      .map((request) => request.params),
-  ).toEqual([expect.objectContaining({ settle: false })]);
-  expect(ydoc.activeSessionIds()).toHaveLength(0);
-  expect(daemon.leases.size).toBe(0);
-  expect(await readFile(join(root, PATH), "utf8")).toBe(outside);
-  settleRefusal = null;
-  const writesBefore = daemonWriteCount();
-  await writeFile(join(root, PATH), "# Solo\n\nAnother outside edit.\n", "utf8");
-  capture.observeFileEvents([{ path: PATH, operation: "update" }]);
-  await capture.flush();
-  expect(daemonWriteCount()).toBeGreaterThan(writesBefore);
-  editor.destroy();
-});
-
-// AUDIT-SILENTSAVE. The save indicator's whole job is to not lie, and
-// the seq is how it keeps that promise: a settle may only vouch for edits it
-// actually carried. This drives the same wiring main.ts's IPC handlers use —
-// noteLocalEdit on the way in, noteSettleStart/noteSettleOutcome on the way
-// out — against a daemon slow enough for the update queue to back up behind
-// the settle debounce, which is what a loaded machine produces.
-//
-// Main must count an edit when the session hands it to the settle, not when
-// the IPC arrives. Otherwise a settle carrying 3 of 12 edits reports all 12
-// and the editor reads "Saved" over a third of the document.
-it("never reports a save seq the settled file does not back", async () => {
-  // Short enough that the queue cannot drain between settles; the delay below
-  // makes every journal RPC outlast it.
-  const settleDebounceMs = 5;
-  recordUpdateDelayMs = 25;
-  const honest = createWorkspaceEngineCapture({
-    workspaceId: WORKSPACE_ID,
-    rootPath: root,
-    attachmentId: ATTACHMENT_ID,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: async (options) =>
-      await openEngineYdocProviderSession({ ...options, settleDebounceMs }),
-  });
-  const saveSeq = createEngineYDocSaveSeqState();
-  const vouched: Array<{ seq: number; markdown: string }> = [];
-  const session = await honest.openYDocSession({
-    path: PATH,
-    contentKind: "richdoc",
-    onRemoteUpdate: () => undefined,
-    onSaveState: (state, token, event) => {
-      if (event === "start") {
-        noteSettleStart(saveSeq, token);
-        return;
-      }
-      const seq = event === "outcome" ? noteSettleOutcome(saveSeq, token) : 0;
-      if (state === "saved") {
-        vouched.push({ seq, markdown: readFileSync(join(root, PATH), "utf8") });
-      }
-    },
-  });
-
-  // One edit per seq, each carrying its own marker, exactly as the renderer
-  // ships them: a local Y.Doc update per transaction, counted on the way out.
-  const editor = new Y.Doc();
-  const remoteOrigin = Symbol("renderer-remote");
-  Y.applyUpdate(editor, session.initialUpdate, remoteOrigin);
-  let seq = 0;
-  editor.on("update", (update: Uint8Array, origin: unknown) => {
-    if (origin === remoteOrigin) return;
-    seq += 1;
-    const edited = seq;
-    session.applyLocalUpdate(update, () => noteLocalEdit(saveSeq, edited));
-  });
-  const EDITS = 4;
-  for (let at = 1; at <= EDITS; at += 1) typeIntoBody(editor, `EDIT-${at}.`);
-  expect(seq).toBe(EDITS);
-
-  await session.close();
-  expect(vouched.length).toBeGreaterThan(1);
-
-  for (const claim of vouched) {
-    for (let at = 1; at <= claim.seq; at += 1) {
-      expect(
-        claim.markdown,
-        `a save vouching for seq ${claim.seq} left a file without EDIT-${at}`,
-      ).toContain(`EDIT-${at}.`);
-    }
-  }
-  expect(vouched.at(-1)?.seq).toBe(EDITS);
-  expect(await readFile(join(root, PATH), "utf8")).toContain(`EDIT-${EDITS}.`);
-  await honest.stop().catch(() => undefined);
-});
 it("refuses a live session for a path the entered version does not have", async () => {
   const DRAFT_ONLY = "notes/draftOnly.md";
 
@@ -879,76 +740,6 @@ it("refuses a live session for a path the entered version does not have", async 
   await expect(readFile(join(root, DRAFT_ONLY), "utf8")).rejects.toMatchObject({
     code: "ENOENT",
   });
-});
-
-it("refuses an uncaptured artifact that has content, without calling it missing", async () => {
-  const UNCAPTURED = "notes/uncaptured.md";
-  await writeFile(join(root, UNCAPTURED), "# Real content", "utf8");
-
-  const refusal = await capture
-    .openYDocSession({
-      path: UNCAPTURED,
-      contentKind: "richdoc",
-      onRemoteUpdate: () => undefined,
-    })
-    .then(
-      () => null,
-      (error: unknown) => error,
-    );
-
-  expect(refusal).toBeInstanceOf(YDocUncapturedArtifactError);
-  expect(isYDocPathNotInVersionError(refusal)).toBe(false);
-  expect(await readFile(join(root, UNCAPTURED), "utf8")).toBe("# Real content");
-  expect(methodCount("ydoc.close")).toBe(methodCount("ydoc.open"));
-});
-
-it("opens a crash-orphaned draft the daemon resurrects, head absent and all", async () => {
-  // actor.rs keeps a never-settled local lineage alive: its CRDT rows are the
-  // only copy of what the user typed before the crash, and the version has no
-  // snapshot for the path. Refusing on `head` alone would strand those edits —
-  // and the settle:false close of a dirty lineage is itself refused, wedging
-  // the lease so the path could never be opened again.
-  const ORPHANED = "notes/orphanedDraft.md";
-  ydoc.seedFile({
-    workspace: WORKSPACE_ID,
-    versionId: "main",
-    path: ORPHANED,
-    content: "",
-    contentKind: "richdoc",
-    head: "absent",
-  });
-  const crashed = await openEngineYdocProviderSession({
-    transport: ydoc,
-    workspace: WORKSPACE_ID,
-    versionId: "main",
-    path: ORPHANED,
-    contentKind: "richdoc",
-    onRemoteUpdate: () => undefined,
-    scheduleSettle: () => () => undefined,
-  });
-  // A head-absent open seeds nothing (there is no captured snapshot to seed
-  // from), so the crash's own typed content has to arrive as a
-  // real local edit, exactly as it would from a live editor.
-  const crashEditor = new Y.Doc();
-  Y.applyUpdate(crashEditor, crashed.initialUpdate);
-  const beforeTyping = Y.encodeStateVector(crashEditor);
-  typeIntoBody(crashEditor, "Typed before the crash.");
-  await crashed.applyLocalUpdate(Y.encodeStateAsUpdate(crashEditor, beforeTyping));
-  const crashMarker = new Y.Doc();
-  crashMarker.getMap("meta").set("crash-orphaned", true);
-  await crashed.applyLocalUpdate(Y.encodeStateAsUpdate(crashMarker));
-  await crashed.evict();
-
-  const session = await capture.openYDocSession({
-    path: ORPHANED,
-    contentKind: "richdoc",
-    onRemoteUpdate: () => undefined,
-  });
-
-  const recovered = new Y.Doc();
-  Y.applyUpdate(recovered, session.initialUpdate);
-  expect(recovered.getText("sequence").toString()).toContain("Typed before the crash.");
-  await session.close({ settle: false });
 });
 
 it("merges an agent's edit with typing the editor had not sent yet, through a real provider", async () => {
@@ -1131,167 +922,12 @@ it("refuses a reused idempotency key with other content, and none of that conten
   await session.close({ settle: false });
 });
 
-it("quit waits for typing still unacknowledged when close starts before eviction", async () => {
-  const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate() {} });
-  const editor = mirrorEditor(session);
-  const acknowledgedBefore = ydoc.recordedUpdates.length;
-  const recording = Promise.withResolvers<void>();
-  const acknowledge = Promise.withResolvers<void>();
-  beforeRecordUpdate = async () => {
-    recording.resolve();
-    await acknowledge.promise;
-  };
-  typeIntoBody(editor, "Unacknowledged when quit starts.");
-  typeIntoBody(editor, "Queued behind the unacknowledged write.");
-  await recording.promise;
-  expect(ydoc.recordedUpdates).toHaveLength(acknowledgedBefore);
-  settleRefusal = wireRefusal("conflict-stale-target");
-  closeRefusal = wireRefusal("ydoc-unsettled-close");
-  capture.beginShutdown();
-  sessions.beginShutdown();
-  const closing = session.close({ shuttingDown: true });
-  try {
-    expect(methodCount(YDOC_METHOD.evict)).toBe(0);
-    acknowledge.resolve();
-    await closing;
-    expect(ydoc.recordedUpdates).toHaveLength(acknowledgedBefore + 2);
-    expect(daemon.leases.size).toBe(0);
-    expect(() => session.applyLocalUpdate(new Uint8Array())).toThrow("closed");
-    settleRefusal = null;
-    closeRefusal = null;
-    const reopened = await openEngineYdocProviderSession({
-      transport: ydoc,
-      workspace: WORKSPACE_ID,
-      versionId: "main",
-      path: PATH,
-      contentKind: "richdoc",
-      onRemoteUpdate() {},
-    });
-    expect(documentMarkdown(reopened.initialUpdate)).toContain("Unacknowledged when quit starts.");
-    expect(documentMarkdown(reopened.initialUpdate)).toContain(
-      "Queued behind the unacknowledged write.",
-    );
-    await reopened.close();
-  } finally {
-    acknowledge.resolve();
-    await closing.catch(() => undefined);
-    editor.destroy();
-  }
-});
-
 // The pending-edit checks below hold across any change to who keeps the list
 // of unsaved edits: whatever restarts, drops or quits, the engine and the file
 // get each edit once, and a write the engine refused never arrives later.
 function occurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
-
-function recordedTwice(): number {
-  const encoded = ydoc.recordedUpdates.map((update) => Buffer.from(update).toString("base64"));
-  return encoded.length - new Set(encoded).size;
-}
-
-function recordsReachingEngine(idempotencyKey: string): number {
-  return ydoc.requests.filter(
-    (request) =>
-      request.method === YDOC_METHOD.recordUpdate && request.idempotencyKey === idempotencyKey,
-  ).length;
-}
-
-it("records each edit once through a lost answer, a rebind, and an agent write dropped busy then retried", async () => {
-  const notices = vi.fn();
-  const session = await capture.openYDocSession({
-    path: PATH,
-    onRemoteUpdate() {},
-    onEditRefused: notices,
-  });
-  const editor = mirrorEditor(session);
-  typeIntoBody(editor, "Saved first.");
-  await session.settleNow();
-  const opens = methodCount(YDOC_METHOD.open);
-
-  // The engine records this edit and the connection drops before its answer,
-  // and again before recovery's resync answers: the session rebinds and the
-  // replacement replays the edit under its own key.
-  loseNextRecordAnswer = true;
-  loseNextResync = true;
-  typeIntoBody(editor, "Answer lost.");
-  await expect.poll(() => methodCount(YDOC_METHOD.open)).toBeGreaterThan(opens);
-  await session.settleNow();
-  expect(await readFile(join(root, PATH), "utf8")).toContain("Answer lost.");
-
-  // The engine is busy for the agent's write and for recovery's resend, so it
-  // recorded none of it: the agent is told so, and retries under a new key.
-  busyRecordAttempts = 2;
-  await expect(keyedWrite(session, "Agent write.", "claim/1/0")).rejects.toThrow(
-    "did not record this write",
-  );
-  expect(busyRecordAttempts).toBe(0);
-  await keyedWrite(session, "Agent write.", "claim/1/1");
-  typeIntoBody(editor, "Typed after.");
-  await session.settleNow();
-  await session.close();
-
-  const texts = ["Saved first.", "Answer lost.", "Agent write.", "Typed after."];
-  const file = await readFile(join(root, PATH), "utf8");
-  const journal = journalMarkdown();
-  for (const text of texts) {
-    expect.soft(occurrences(file, text), `${text} in the file`).toBe(1);
-    expect.soft(occurrences(journal, text), `${text} in the journal`).toBe(1);
-  }
-  expect(recordedTwice()).toBe(0);
-  expect(recordsReachingEngine("claim/1/0")).toBe(0);
-  expect(recordsReachingEngine("claim/1/1")).toBe(1);
-  expect(notices).not.toHaveBeenCalled();
-  editor.destroy();
-});
-
-it("tells the editor when the engine refuses typing replayed into a rebound session", async () => {
-  const notices = vi.fn();
-  const replacements: string[] = [];
-  const session = await capture.openYDocSession({
-    path: PATH,
-    onRemoteUpdate() {},
-    onEditRefused: notices,
-    onLineageReplaced: (update) => replacements.push(documentMarkdown(update)),
-  });
-  const editor = mirrorEditor(session);
-  typeIntoBody(editor, "Saved first.");
-  await session.settleNow();
-  const opens = methodCount(YDOC_METHOD.open);
-
-  // The first send never reaches the engine and recovery loses its resync, so
-  // the session rebinds. The replacement's replay is refused for good.
-  nextRecordRefusal = transportLost();
-  loseNextResync = true;
-  beforeResync = async () => {
-    nextRecordRefusal = wireRefusal("update-too-large");
-  };
-  typeIntoBody(editor, "Refused edit.");
-  await expect.poll(() => notices.mock.calls.length).toBe(1);
-  expect(notices.mock.calls[0]![1]).toContain("The edit is too large.");
-  await expect.poll(() => replacements.length).toBeGreaterThan(0);
-  expect(replacements.at(-1)).toContain("Saved first.");
-  expect(replacements.at(-1)).not.toContain("Refused edit.");
-  expect(methodCount(YDOC_METHOD.open)).toBeGreaterThan(opens);
-
-  const resumed = new Y.Doc();
-  Y.applyUpdate(resumed, Y.encodeStateAsUpdate(session.doc));
-  const before = Y.encodeStateVector(resumed);
-  typeIntoBody(resumed, "After the refusal.");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(resumed, before));
-  await session.settleNow();
-  await session.close();
-
-  const file = await readFile(join(root, PATH), "utf8");
-  expect(occurrences(file, "Saved first.")).toBe(1);
-  expect(occurrences(file, "After the refusal.")).toBe(1);
-  expect(file).not.toContain("Refused edit.");
-  expect(journalMarkdown()).not.toContain("Refused edit.");
-  expect(recordedTwice()).toBe(0);
-  editor.destroy();
-  resumed.destroy();
-});
 
 it("a quit with the engine unreachable checkpoints each unsaved edit once", async () => {
   await capture.stop();

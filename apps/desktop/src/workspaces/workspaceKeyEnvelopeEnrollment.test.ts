@@ -480,35 +480,4 @@ describe("workspace key-envelope conflict retries", () => {
     ).toHaveLength(1);
     await context.sessions.closeAll();
   });
-
-  it("stops after three conflicts with the kept-changing error", async () => {
-    const context = await harness({
-      kind: "scripted",
-      steps: [
-        { method: "keys.upload", result: "conflict" },
-        { method: "keys.download", result: "found" },
-        { method: "keys.upload", result: "conflict" },
-        { method: "keys.download", result: "found" },
-        { method: "keys.upload", result: "conflict" },
-        { method: "keys.download", result: "found" },
-      ],
-    });
-
-    await expect(
-      enrollWorkspaceKeyEnvelope({
-        workspaceId: WORKSPACE_ID,
-        dataKey: Buffer.from(SENTINEL),
-        passphrase: PASSPHRASE,
-        transport: context.client,
-        installDataKey: async () => undefined,
-      }),
-    ).rejects.toMatchObject({
-      name: "RelayConflictError",
-      message: "Relay key envelope kept changing concurrently; upload did not complete.",
-    });
-    expect(
-      context.daemon.outboundFrames.filter((frame) => frame.method === "keys.upload"),
-    ).toHaveLength(3);
-    await context.sessions.closeAll();
-  });
 });

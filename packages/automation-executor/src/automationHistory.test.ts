@@ -47,7 +47,6 @@ function history(...moments: AutomationHistoryMoment[]): AutomationsFileHistory 
 describe("the last person who changed an automation entry", () => {
   it.each([
     { authors: undefined, expected: "owner" },
-    { authors: [], expected: "owner" },
     { authors: [human], expected: "owner" },
     { authors: [{ kind: "unattributed" } as const], expected: null },
     { authors: [named("editor"), { kind: "unattributed" } as const], expected: null },

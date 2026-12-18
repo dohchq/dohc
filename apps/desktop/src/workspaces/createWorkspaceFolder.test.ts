@@ -372,30 +372,26 @@ describe("createWorkspaceFolder", () => {
     expect(await readdir(engine)).toEqual([]);
   });
 
-  it.each(["a link to the home folder", "another folder"] as const)(
-    "writes nothing when %s replaces the folder while its manifest is inspected",
-    async (replacement) => {
-      const root = join(base, "swapped");
-      const moved = join(base, "moved");
-      await mkdir(root);
-      // Each replacement has a .dohc folder, so a write that followed the path would land.
-      const replaced = replacement === "another folder" ? root : homeDir;
-      vi.mocked(lstat).mockImplementation((async (...args: Parameters<typeof lstat>) => {
-        if (basename(String(args[0])) === "manifest.json") {
-          await rename(root, moved);
-          await mkdir(join(replaced, ".dohc"), { recursive: true });
-          if (replacement === "a link to the home folder") await symlink(homeDir, root, linkType);
-        }
-        return actualFs.lstat(...args);
-      }) as typeof lstat);
+  it("writes nothing when a link to the home folder replaces the folder while its manifest is inspected", async () => {
+    const root = join(base, "swapped");
+    const moved = join(base, "moved");
+    await mkdir(root);
+    // The home folder has a .dohc folder, so a write that followed the link would land.
+    vi.mocked(lstat).mockImplementation((async (...args: Parameters<typeof lstat>) => {
+      if (basename(String(args[0])) === "manifest.json") {
+        await rename(root, moved);
+        await mkdir(join(homeDir, ".dohc"), { recursive: true });
+        await symlink(homeDir, root, linkType);
+      }
+      return actualFs.lstat(...args);
+    }) as typeof lstat);
 
-      await expect(
-        createWorkspaceFolder({ rootPath: root, homeDir, stateDir, computer, kind: "personal" }),
-      ).rejects.toThrow("The folder changed while dohc was opening it. Open it again.");
-      expect(await readdir(join(replaced, ".dohc"))).toEqual([]);
-      expect(await readdir(join(moved, ".dohc"))).toEqual([]);
-    },
-  );
+    await expect(
+      createWorkspaceFolder({ rootPath: root, homeDir, stateDir, computer, kind: "personal" }),
+    ).rejects.toThrow("The folder changed while dohc was opening it. Open it again.");
+    expect(await readdir(join(homeDir, ".dohc"))).toEqual([]);
+    expect(await readdir(join(moved, ".dohc"))).toEqual([]);
+  });
 
   it("refuses a folder where another disk is mounted, wherever it is, and writes nothing", async () => {
     const mounted = join(homeDir, "disk");

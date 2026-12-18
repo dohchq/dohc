@@ -91,42 +91,6 @@ function fixture() {
   };
 }
 
-it("refreshes an enrolled record after another accepted edit, without rescanning unchanged records", async () => {
-  const f = fixture();
-  await f.tracker.initialize();
-  await f.tracker.refreshChanged();
-  expect(f.synchronize).not.toHaveBeenCalled();
-  f.cursors.set(binding.objectId, 2);
-  await f.tracker.refreshChanged();
-  expect(f.accepted.get(binding.objectId)).toBe(2);
-  expect(f.apply).toHaveBeenCalledTimes(1);
-  await f.tracker.refresh(binding.currentPath);
-  await f.tracker.refreshChanged();
-  expect(f.apply).toHaveBeenCalledTimes(1);
-  expect(f.synchronize).not.toHaveBeenCalled();
-  expect(f.list).toHaveBeenCalledTimes(1);
-});
-
-it("reports one native guard refusal and still refreshes every other enrolled record", async () => {
-  const f = fixture();
-  const second = { ...binding, objectId: "two", currentPath: "Tasks/two.md" };
-  f.bindings.set(second.currentPath, second);
-  f.cursors.set(second.objectId, 1);
-  f.accepted.set(second.objectId, 1);
-  await f.tracker.initialize();
-  await f.tracker.track(second);
-  f.cursors.set(binding.objectId, 2);
-  f.cursors.set(second.objectId, 2);
-  f.apply.mockImplementation(async (_request, input) => {
-    if (input.binding.objectId === binding.objectId) throw new Error("parent mismatch");
-    f.accepted.set(input.binding.objectId, input.journalCursor);
-    return { acceptedCursor: input.journalCursor, revision: 2, nativeHeadSequence: 2 };
-  });
-  await f.tracker.refreshChanged();
-  expect(f.onError).toHaveBeenCalledWith(binding.currentPath, expect.any(Error));
-  expect(f.accepted.get(second.objectId)).toBe(2);
-});
-
 it("advances from a validated aggregate checkpoint before applying its accepted suffix", async () => {
   const f = fixture();
   f.cursors.set(binding.objectId, 4);

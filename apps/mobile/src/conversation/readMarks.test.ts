@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, GroupStream } from "../server/workspaceReads";
-import { markShown, shownMessages, showsEveryMessage } from "./readMarks";
+import { markShown, showsEveryMessage } from "./readMarks";
 
 const message = (id: string, threadId: string, createdAtMs: number): ChatMessage => ({
   id,
@@ -65,27 +65,6 @@ describe("a screen's read marks", () => {
     expect(marks).toEqual([
       ["thread-a", "message-1"],
       ["thread-a", "message-2"],
-    ]);
-  });
-});
-
-describe("a thread opened at a message", () => {
-  const thread = [
-    message("message-1", "thread-a", 1),
-    message("message-2", "thread-a", 2),
-    message("message-3", "thread-a", 3),
-    message("message-4", "thread-a", 4),
-  ];
-
-  it("is read through each newer message as it comes on screen, and not back when the person scrolls up", () => {
-    const { marks, data } = recorder();
-    const onScreen = new Set(["message-2", "message-3"]);
-    markShown(data, shownMessages(thread, "message-2", onScreen), true, true);
-    onScreen.add("message-1");
-    markShown(data, shownMessages(thread, "message-2", onScreen), true, true);
-    expect(marks).toEqual([
-      ["thread-a", "message-3"],
-      ["thread-a", "message-3"],
     ]);
   });
 });

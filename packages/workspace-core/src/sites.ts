@@ -728,7 +728,7 @@ export function packageManagerFromFiles(
   return packageManagerFromString(pkg?.packageManager);
 }
 
-export function detectSitePackageManager(
+function detectSitePackageManager(
   names: ReadonlySet<string>,
   pkg?: PackageJson,
 ): SitePackageManager | undefined {

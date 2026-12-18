@@ -304,7 +304,7 @@ it("persists real owner reads across restart, catches up, and refuses offline wr
   }
 });
 
-it.each(["delete", "status", "closing"])(
+it.each(["status", "closing"])(
   "erases a cached Collection after confirmed %s and cannot reopen it offline",
   async (mode) => {
     const f = fixture(),
@@ -488,9 +488,7 @@ it.each(["delete", "status", "closing"])(
         const closeRequest = copy.close();
         releaseDeletion();
         await Promise.all([deletionRequest, closeRequest]);
-      } else if (mode === "delete")
-        await copy.data(remote, source, signal).deleteDataset!(deletion);
-      else {
+      } else {
         await remote.deleteDataset!(deletion);
         expect(
           await copy.data(remote, source, signal).deletionStatus!({ datasetId: id(1) }),

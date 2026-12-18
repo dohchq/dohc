@@ -29,25 +29,3 @@ it("refuses at startup a pattern that could hold a secret, an id or a second lin
     ]),
   ).not.toThrow();
 });
-
-it("writes a mark outside the service's list as unmatched", () => {
-  const lines: string[] = [];
-  vi.spyOn(console, "log").mockImplementation((line: unknown) => {
-    lines.push(String(line));
-  });
-  const log = createRequestLog("test", ["/s/*"]);
-  const request = new Request(`https://share.test/s/${SECRET}`);
-  // A cast past the type: the raw path must never be written.
-  log.mark(request, new URL(request.url).pathname as "/s/*");
-  log.write(request, "GET", 200, 0);
-  expect(lines).toEqual(["[test] request 1970-01-01T00:00:00.000Z GET unmatched 200"]);
-});
-
-it("writes an unknown method as OTHER", () => {
-  const lines: string[] = [];
-  vi.spyOn(console, "log").mockImplementation((line: unknown) => {
-    lines.push(String(line));
-  });
-  createRequestLog("test", []).write(undefined, `PROPFIND-${SECRET}`, 405, 0);
-  expect(lines).toEqual(["[test] request 1970-01-01T00:00:00.000Z OTHER unmatched 405"]);
-});

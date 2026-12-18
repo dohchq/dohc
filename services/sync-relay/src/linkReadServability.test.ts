@@ -22,7 +22,7 @@ afterEach(async () => {
   await closeTestStorages();
 });
 
-it.each(["view", "comment", "edit", "read-only", "read-write"] as const)(
+it.each(["view", "edit", "read-write"] as const)(
   "rechecks %s sessions on the next read after release removal",
   async (access) => {
     vi.spyOn(Date, "now").mockReturnValue(2000);

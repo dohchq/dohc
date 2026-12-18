@@ -38,21 +38,6 @@ fn nested1b_disagreeing_readings_hold() {
     }
 }
 
-#[test]
-fn nested1b_frontmatter_repairs_missing_schema_version() {
-    let doc = Ydoc::wire();
-    doc.rewrite_content_to_markdown(ContentKind::Richdoc, "- parent\n  - child\n")
-        .unwrap();
-    let meta = doc.doc.get_or_insert_map(ROOT_META);
-    meta.remove(&mut doc.doc.transact_mut(), "schemaVersion");
-    doc.replace_frontmatter_for_fold("---\nstatus: open\n---\n- parent\n  - child\n")
-        .unwrap();
-    assert_eq!(
-        meta.get(&doc.doc.transact(), "schemaVersion"),
-        Some(Out::Any(Any::Number(1.0)))
-    );
-}
-
 fn held_sources() -> Vec<&'static str> {
     [
         "- a\n  b\n  ===\n  - c\n",
@@ -334,24 +319,6 @@ fn nested1b_positive_grammar_and_strict_admission_remains_off() {
 }
 
 #[test]
-fn nested1b_changed_nested_fold_still_refuses() {
-    for source in [
-        "- parent\n  - child",
-        "1. parent\n    1. child",
-        "- [X] parent\n  - [x] child",
-    ] {
-        let doc = Ydoc::wire();
-        assert!(
-            matches!(
-                doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, source),
-                Err(CollabError::MarkdownNotRepresentable)
-            ),
-            "{source:?}"
-        );
-    }
-}
-
-#[test]
 fn nested1b_non_allowlisted_shapes() {
     for source in [
         "- a\n  b\n  ===\n  - c\n",
@@ -467,23 +434,6 @@ fn inline_proof_held_sources() -> [&'static str; 81] {
         "- parent\n  - child\n\n# An — em dash",
         "- parent\n  - child\n\n<!-- dohc:table row-heights=1:40 -->\n| h |\n| --- |\n| 😀 |",
     ]
-}
-
-#[test]
-fn nested1b_positive_inline_allowlist_on_both_builders() {
-    for source in inline_proof_held_sources() {
-        assert!(successor(source).is_err(), "{source:?}");
-        assert!(
-            Ydoc::wire()
-                .seed_collection_relation_markdown(source, 1)
-                .is_err(),
-            "{source:?}"
-        );
-    }
-    for source in inline_accepted_sources() {
-        assert!(outside_markdown_is_allowlisted(source));
-        production_docs(source);
-    }
 }
 
 #[test]

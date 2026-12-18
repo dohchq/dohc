@@ -8,7 +8,7 @@ import {
 import type { RegistryEntry } from "../workspaces/registryStore";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
 import { RendererWorkspaceSessionOwner } from "./rendererWorkspaceSessionOwner";
-import { currentWindowSession, oldWindowState, windowShowsWorkspace } from "./workspaceWindowReuse";
+import { currentWindowSession, windowShowsWorkspace } from "./workspaceWindowReuse";
 
 function renderer(id: number) {
   let destroyed = false;
@@ -130,35 +130,6 @@ it.each([
     ).toEqual([reopened]);
   },
 );
-
-it("says whether another window shows the workspace a window was left with after Forget", async () => {
-  const { workspace, authorities, sessions, view, register, forget } = await shownWorkspace(null);
-  const reopened = renderer(2);
-  const stateOf = (window: ReturnType<typeof renderer>) =>
-    oldWindowState(
-      sessions.current(window),
-      [view, reopened].filter((other) => other !== window),
-      (other) => sessions.current(other),
-      authorities,
-    );
-  expect(stateOf(view)).toBeNull();
-
-  await forget();
-  expect(stateOf(view)).toEqual({ workspaceId: workspace.workspaceId, shownIn: undefined });
-
-  await sessions.open(reopened, register(), "document-2");
-  expect(stateOf(view)).toEqual({ workspaceId: workspace.workspaceId, shownIn: reopened });
-  expect(stateOf(reopened)).toBeNull();
-
-  reopened.destroy();
-  expect(stateOf(view)).toEqual({ workspaceId: workspace.workspaceId, shownIn: undefined });
-});
-
-it("has no old window state for a window that shows no workspace", () => {
-  expect(
-    oldWindowState(undefined, [], () => undefined, { isCurrentAttachment: () => false }),
-  ).toBeNull();
-});
 
 it("offers a change that couldn't be saved to the reopened share's window, not the one left from before Forget", async () => {
   const { workspace, authorities, sessions, view, register, forget } = await shownWorkspace(shared);

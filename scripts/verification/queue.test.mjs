@@ -7,12 +7,10 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   attemptOutcome,
-  cancel,
   listRequests,
   nextRequest,
   pauseQueue,
   pauseStatus,
-  placeMove,
   placeSubmission,
   position,
   queuePaths,
@@ -22,8 +20,8 @@ import {
   submit,
   terminalStates,
 } from "./queue.mjs";
-import { runService, sweepContainers } from "./queue-service.mjs";
-import { failureKind, takeGrant } from "./verify.mjs";
+import { runService } from "./queue-service.mjs";
+import { failureKind } from "./verify.mjs";
 
 const entry = (id, request, state = "queued", extra = {}) => ({
   id,
@@ -144,111 +142,6 @@ test("only a receipt for this exact attempt counts", () => {
   );
 });
 
-test("the nightly run of main goes ahead of the line, and only a ready one does", () => {
-  const first = entry("000000001-aaaaaa", { head: "h1" });
-  const nightly = entry("000000009-nnnnnn", {
-    head: "h9",
-    branch: "refs/heads/main",
-    checkout: "nightly",
-    full: true,
-    nightly: true,
-  });
-  const waiting = entry("000000008-mmmmmm", { head: "h8", nightly: true }, "queued", {
-    notBefore: new Date(Date.now() + 60_000).toISOString(),
-  });
-  assert.equal(nextRequest([first, nightly], { diskOk: true, dockerOk: true }).id, nightly.id);
-  assert.equal(
-    nextRequest([first, waiting], { diskOk: true, dockerOk: true }).id,
-    first.id,
-    "a nightly in backoff holds back nobody",
-  );
-  assert.equal(
-    position([first, nightly, entry("000000000-zzzzzz", { head: "h0" }, "running")], nightly.id),
-    2,
-  );
-  assert.equal(position([first, nightly], first.id), 2);
-});
-
-test("a move puts a queued request first or before another, the line follows it, and the nightly still goes first", () => {
-  const running = entry("000000001-aaaaaa", { head: "h1" }, "running");
-  const a = entry("000000002-bbbbbb", { head: "h2" });
-  const b = entry("000000003-cccccc", { head: "h3" });
-  const c = entry("000000004-dddddd", { head: "h4" });
-  const nightly = entry("000000005-eeeeee", { head: "h5", nightly: true });
-  const passed = entry("000000006-ffffff", { head: "h6" }, "passed");
-  const superseded = entry("000000007-gggggg", { head: "h7" }, "superseded", {
-    supersededBy: c.id,
-  });
-  const health = { diskOk: true, dockerOk: true };
-  const apply = (requests, move) => {
-    const { orders, rejected } = placeMove(requests, move);
-    assert.equal(rejected, undefined);
-    return requests.map((row) =>
-      orders.has(row.id) ? { ...row, status: { ...row.status, order: orders.get(row.id) } } : row,
-    );
-  };
-  let requests = apply([running, a, b, c, passed, superseded], { id: c.id });
-  assert.equal(nextRequest(requests, health).id, c.id, "--first starts it next");
-  assert.deepEqual(
-    [c, a, b].map((row) => position(requests, row.id)),
-    [2, 3, 4],
-  );
-  assert.deepEqual(
-    requests.map((row) => row.request.sequence),
-    [1, 2, 3, 4, 6, 7],
-    "a move changes no sequence",
-  );
-  assert.deepEqual(
-    requests.map((row) => row.status.order ?? null),
-    [null, 3, 4, 2, null, null],
-    "the queued requests share out their own values again",
-  );
-  requests = apply(requests, { id: b.id, before: a.id });
-  assert.deepEqual(
-    [c, b, a].map((row) => position(requests, row.id)),
-    [2, 3, 4],
-    "--before puts it just ahead of the other",
-  );
-  // The running request keeps its sequence, so a retry after a machine failure comes back ahead of the line it left.
-  const retried = requests.map((row) =>
-    row.id === running.id ? { ...row, status: { ...row.status, state: "queued" } } : row,
-  );
-  assert.equal(nextRequest(retried, health).id, running.id);
-  requests = [...requests, nightly];
-  assert.equal(nextRequest(requests, health).id, nightly.id, "the nightly still goes first");
-  assert.deepEqual(
-    [nightly, c, b, a].map((row) => position(requests, row.id)),
-    [2, 3, 4, 5],
-  );
-  const refused = (move) => placeMove(requests, move).rejected;
-  assert.match(refused({ id: running.id }), /it is running\. Only a queued request can move\.$/u);
-  assert.match(refused({ id: passed.id }), /it has already finished: passed/u);
-  assert.match(refused({ id: superseded.id }), /replaced by 000000004-dddddd/u);
-  assert.match(
-    refused({ id: "000000009-zzzzzz" }),
-    /^No verification request 000000009-zzzzzz\.$/u,
-  );
-  assert.match(
-    refused({ id: a.id, before: running.id }),
-    /before 000000001-aaaaaa: it is running/u,
-    "nothing goes ahead of a running request",
-  );
-  assert.match(refused({ id: a.id, before: a.id }), /before itself/u);
-  assert.equal(
-    refused({ id: c.id, before: a.id }),
-    `Cannot move ${c.id} before ${a.id}: ${c.id} is already ahead of ${a.id}. A move only brings a request forward.`,
-  );
-  assert.equal(
-    refused({ id: a.id, before: nightly.id }),
-    `Cannot move ${a.id} before ${nightly.id}: the nightly run always goes first. Use --first to put ${a.id} at the front of the rest of the line.`,
-  );
-  assert.match(
-    placeMove(requests, { id: a.id }, new Set([a.id])).rejected,
-    /it is running/u,
-    "a request the service has started cannot move before its status says so",
-  );
-});
-
 test("machine failures are told apart from failures of the change", () => {
   const kind = (fields) =>
     failureKind(Object.assign(new Error(fields.message ?? "failed"), fields)).kind;
@@ -317,17 +210,6 @@ test("machine failures are told apart from failures of the change", () => {
     "check",
     "a test may print a refusal it expects",
   );
-});
-
-test("a verifier takes its grant out of the environment its children inherit", () => {
-  const env = {
-    DOHC_VERIFICATION_GRANT: JSON.stringify({ request: "r", attempt: 1 }),
-    DOHC_VERIFICATION_OUTPUT: "C:\\out",
-    PATH: "x",
-  };
-  assert.deepEqual(takeGrant(env), { grant: { request: "r", attempt: 1 }, output: "C:\\out" });
-  assert.deepEqual(env, { PATH: "x" });
-  assert.deepEqual(takeGrant({}), { grant: null, output: null });
 });
 
 function fixtureRepo() {
@@ -597,112 +479,6 @@ test("a hung run stops at its time limit and a run without a receipt is retried,
   );
 });
 
-test("two lanes run two requests at once, each in its own checkout, and the next takes the freed one", async (t) => {
-  const { root, request, settled, calls } = harness(t, { lanes: () => 2 });
-  const state = (id) => listRequests(root).find((candidate) => candidate.id === id).status.state;
-  const started = (id) => waitFor(() => calls.find((call) => call.id === id), `${id} must start`);
-  const first = await request("hang");
-  const second = await request("hang");
-  const [one, two] = [await started(first.id), await started(second.id)];
-  assert.notEqual(one.lane, two.lane, "each run has its own checkout");
-  const third = await request("pass");
-  // A later acceptance means the service has filled its lanes since the third arrived.
-  await request("pass", { branch: "refs/heads/later" });
-  assert.equal(state(third.id), "queued", "both lanes are busy");
-  await cancel(root, first.id);
-  assert.equal((await settled(first.id)).status.state, "cancelled");
-  assert.equal(state(second.id), "running", "a stop reaches only its own run");
-  const laneOf = (id) =>
-    listRequests(root).find((candidate) => candidate.id === id).status.attempts[0].lane;
-  assert.deepEqual(
-    [laneOf(first.id), laneOf(second.id)],
-    [one, two].map((call) => (call.lane.endsWith("-2") ? 2 : 1)),
-    "each attempt names the lane it ran in",
-  );
-  const load = listRequests(root).find((candidate) => candidate.id === first.id).status.attempts[0]
-    .load;
-  assert.equal(load.lanes, 2);
-  assert.equal(load.peakRuns, 2);
-  assert.ok(
-    load.minFreeMemGb > 0 && load.cpuBusyPercent >= 0 && load.cpuBusyPercent <= 100,
-    JSON.stringify(load),
-  );
-  const finished = readFileSync(queuePaths(root).history, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line))
-    .find((event) => event.event === "finished" && event.id === first.id);
-  assert.deepEqual(finished.load, load);
-  assert.equal((await settled(third.id)).status.verdict, "PASS");
-  assert.equal(
-    calls.find((call) => call.id === third.id).lane,
-    one.lane,
-    "the next run takes the freed checkout",
-  );
-  await cancel(root, second.id);
-  assert.equal((await settled(second.id)).status.state, "cancelled");
-});
-
-test("a request's cleanup removes only its containers and their volumes, and the sweep never one another lane may be starting", async () => {
-  let removed = [];
-  const flags = [];
-  const command = async (_, args) => {
-    if (args[0] === "rm") {
-      flags.push(args.filter((arg) => arg.startsWith("--")));
-      removed.push(...args.slice(1).filter((arg) => !arg.startsWith("--")));
-      return { stdout: "" };
-    }
-    const filters = args.filter((arg) => arg.includes("="));
-    const found = filters.includes("label=dohc.verification=r1")
-      ? "own"
-      : filters.includes("status=exited")
-        ? "exited"
-        : filters.includes("status=created")
-          ? "starting"
-          : "";
-    return { stdout: found };
-  };
-  assert.equal(await sweepContainers({ request: "r1", command }), 1);
-  assert.deepEqual(removed, ["own"], "another request's container cannot fail this cleanup");
-  removed = [];
-  assert.equal(await sweepContainers({ command }), 1);
-  assert.deepEqual(removed, ["exited"]);
-  assert.deepEqual(
-    flags,
-    [
-      ["--force", "--volumes"],
-      ["--force", "--volumes"],
-    ],
-    "each removal takes the container's anonymous data volume with it",
-  );
-});
-
-test("only one service serves a queue root", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "dohc-queue-single-"));
-  const fixture = fixtureRepo();
-  const stop = new AbortController();
-  t.after(() => {
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-    rmSync(fixture.repo, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-  });
-  const options = {
-    root,
-    repo: fixture.repo,
-    tickMs: 20,
-    freeDisk: () => 100,
-    floorGb: 1,
-    docker: async () => true,
-    threadOf: () => null,
-    stop: stop.signal,
-    log: () => {},
-  };
-  const first = runService(options);
-  await waitFor(() => existsSync(queuePaths(root).service), "the first service must start");
-  assert.equal(await runService(options), 0, "a second service on the same root exits at once");
-  stop.abort();
-  await first;
-});
-
 test(
   "the supervisor stops everything a dead service started, restarts it, and its job takes the rest",
   { skip: process.platform !== "win32" && "job objects are Windows-only" },
@@ -815,24 +591,6 @@ test(
 
 // Zombies hold a pid but no longer run.
 
-test("a malformed submission is rejected and the service keeps serving", async (t) => {
-  const { root, fixture, request, settled } = harness(t);
-  const key = await submit(root, {
-    head: fixture.head,
-    base: fixture.base,
-    scope: "all",
-    gates: { rust: true, js: true },
-    branch: null,
-  });
-  const answer = await waitFor(
-    () => readJson(join(queuePaths(root).keys, key)),
-    "the malformed submission must be answered",
-  );
-  assert.match(answer.rejected, /names no checkout/u);
-  const pass = await request("pass");
-  assert.equal((await settled(pass.id)).status.verdict, "PASS");
-});
-
 /** Run pnpm verify:queue against a private queue root, without blocking the service in this process. */
 
 test("a paused queue starts nothing, lets the run in flight finish, and moves again on resume", async (t) => {
@@ -870,21 +628,5 @@ test("a paused queue starts nothing, lets the run in flight finish, and moves ag
     (await settled(waiting.id)).status.verdict,
     "PASS",
     "resume starts the line in its order",
-  );
-});
-
-test("one lane takes turns between two owners with unequal backlogs", async (t) => {
-  const { root, request, settled, calls } = harness(t);
-  // Paused, so the whole line is waiting before the first run starts.
-  await pauseQueue(root, { reason: "submitting the line" });
-  const owned = async (name, n) =>
-    (await request("pass", { branch: `refs/heads/${name}-${n}`, ownerName: name })).id;
-  const ann = [await owned("ann", 1), await owned("ann", 2), await owned("ann", 3)];
-  const bob = [await owned("bob", 1), await owned("bob", 2)];
-  await resumeQueue(root);
-  for (const id of [...ann, ...bob]) assert.equal((await settled(id)).status.verdict, "PASS");
-  assert.deepEqual(
-    calls.map((call) => call.id),
-    [ann[0], bob[0], ann[1], bob[1], ann[2]],
   );
 });

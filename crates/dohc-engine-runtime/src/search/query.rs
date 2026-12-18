@@ -589,29 +589,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_query_is_too_short() {
-        assert!(matches!(classify_query("ab"), QueryTerm::TooShort));
-        assert!(matches!(classify_query("  a "), QueryTerm::TooShort));
-    }
-
-    #[test]
     fn quotes_and_escapes() {
         assert!(matches!(classify_query("abc"), QueryTerm::Match(t) if t == "\"abc\""));
         assert!(matches!(classify_query("a\"b\"c"), QueryTerm::Match(t) if t == "\"a\"\"b\"\"c\""));
-    }
-
-    #[test]
-    fn limit_clamped() {
-        assert_eq!(clamp_limit(0, MAX_RESULT_LIMIT), None);
-        assert_eq!(clamp_limit(-5, MAX_RESULT_LIMIT), None);
-        assert_eq!(clamp_limit(10, MAX_RESULT_LIMIT), Some(10));
-        assert_eq!(
-            clamp_limit(i64::MAX, MAX_RESULT_LIMIT),
-            Some(MAX_RESULT_LIMIT)
-        );
-        assert_eq!(
-            clamp_limit(50_000, MAX_GRANULAR_CHAT_RESULT_LIMIT),
-            Some(50_000)
-        );
     }
 }

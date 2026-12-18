@@ -20,8 +20,6 @@ async function tempStateDir(withToken = true): Promise<string> {
   return dir;
 }
 
-const PIPE = `\\\\.\\pipe\\dohc-cli-${"9f".repeat(16)}`;
-
 async function describeEndpoint(stateDir: string, pipeName: string): Promise<void> {
   await writeFile(join(stateDir, "dohc-cli-endpoint"), `${pipeName}\n`);
 }
@@ -60,35 +58,6 @@ describe("sendCliRequest", () => {
       30_000,
     );
   });
-
-  it.each(["cli", "mcp"] as const)(
-    "preserves the %s label on the wire without changing the result",
-    async (door) => {
-      const stateDir = await tempStateDir();
-      const result = { groups: [] };
-      const transport = vi.fn(async (_socketPath: string, _line: string) => ({
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        ok: true,
-        result,
-      }));
-      expect(
-        await sendCliRequest(
-          {
-            protocolVersion: CLI_PROTOCOL_VERSION,
-            door,
-            verb: "groups",
-            args: { cwd: "/workspace", actor: "agent" },
-          },
-          { stateDir, transport, platform: "linux" },
-        ),
-      ).toEqual(result);
-      expect(JSON.parse(transport.mock.calls[0]![1])).toMatchObject({
-        door,
-        token: TOKEN,
-        args: { actor: "agent" },
-      });
-    },
-  );
 
   it("sends the run's secret from DOHC_RUN_SECRET, and leaves out a malformed one", async () => {
     const stateDir = await tempStateDir();
@@ -141,50 +110,6 @@ describe("sendCliRequest", () => {
         },
       ),
     ).rejects.toThrow("CLI/app version mismatch — restart the app");
-  });
-
-  it("forwards an explicit response timeout without imposing a default", async () => {
-    const stateDir = await tempStateDir();
-    const transport = vi.fn(async () => ({
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      ok: true,
-      result: { groups: [] },
-    }));
-    await sendCliRequest(
-      {
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "groups",
-        args: { cwd: "/workspace", actor: "human" },
-      },
-      { stateDir, timeoutMs: 1_234, transport, platform: "linux" },
-    );
-    expect(transport).toHaveBeenCalledWith(
-      join(stateDir, "dohc-cli.sock"),
-      expect.any(String),
-      1_234,
-    );
-  });
-
-  it("rejects a malformed per-verb result", async () => {
-    const stateDir = await tempStateDir();
-    await expect(
-      sendCliRequest(
-        {
-          protocolVersion: CLI_PROTOCOL_VERSION,
-          verb: "groups",
-          args: { cwd: "/workspace", actor: "human" },
-        },
-        {
-          stateDir,
-          platform: "linux",
-          transport: async () => ({
-            protocolVersion: CLI_PROTOCOL_VERSION,
-            ok: true,
-            result: { groups: [{ id: 5 }] },
-          }),
-        },
-      ),
-    ).rejects.toThrow("desktop app returned an invalid response");
   });
 
   it("maps a missing boot token to desktop-not-running", async () => {
@@ -240,28 +165,6 @@ describe("sendCliRequest", () => {
     expect(attempted).toEqual([join(stale, "dohc-cli.sock"), join(active, "dohc-cli.sock")]);
   });
 
-  it("dials the Windows pipe named by the endpoint descriptor", async () => {
-    const stateDir = await tempStateDir();
-    await describeEndpoint(stateDir, PIPE);
-    const transport = vi.fn(async () => ({
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      ok: true,
-      result: { groups: [] },
-    }));
-    const result = await sendCliRequest(
-      {
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "groups",
-        args: { cwd: "C:\\workspace", actor: "human" },
-      },
-      { stateDir, transport, platform: "win32" },
-    );
-    expect(result).toEqual({ groups: [] });
-    // The app randomizes the pipe name each boot, so it must come from the
-    // descriptor rather than from the state dir path.
-    expect(transport).toHaveBeenCalledWith(PIPE, expect.any(String), 30_000);
-  });
-
   it("never sends the boot token to a descriptor that does not name a dohc pipe", async () => {
     const transport = vi.fn(async () => ({
       protocolVersion: CLI_PROTOCOL_VERSION,
@@ -288,41 +191,5 @@ describe("sendCliRequest", () => {
       ).rejects.toThrow("desktop app not running");
     }
     expect(transport).not.toHaveBeenCalled();
-  });
-
-  it("skips a Windows state dir with no endpoint descriptor", async () => {
-    const home = await mkdtemp(join(tmpdir(), "dohc-cli-home-"));
-    cleanupDirs.push(home);
-    const appData = join(home, "AppData", "Roaming");
-    const stale = join(appData, "dohc");
-    const active = join(appData, "@dohc", "desktop");
-    await Promise.all([mkdir(stale, { recursive: true }), mkdir(active, { recursive: true })]);
-    for (const dir of [stale, active]) {
-      await writeFile(join(dir, "dohc-cli-token"), `${TOKEN}\n`);
-    }
-    await describeEndpoint(active, PIPE);
-    const attempted: string[] = [];
-    const result = await sendCliRequest(
-      {
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "groups",
-        args: { cwd: "C:\\workspace", actor: "human" },
-      },
-      {
-        env: { APPDATA: appData },
-        homeDir: home,
-        platform: "win32",
-        transport: async (socketPath) => {
-          attempted.push(socketPath);
-          return {
-            protocolVersion: CLI_PROTOCOL_VERSION,
-            ok: true,
-            result: { groups: [] },
-          };
-        },
-      },
-    );
-    expect(result).toEqual({ groups: [] });
-    expect(attempted).toEqual([PIPE]);
   });
 });

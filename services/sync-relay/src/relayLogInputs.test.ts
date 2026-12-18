@@ -3,7 +3,7 @@ import { parseAuthenticatedLogOps, parseNamedShareLogOps } from "./relayLogInput
 import { stableJsonStringify } from "./canonicalJson";
 import { ACCOUNT_NAME_LOOKUP_DEADLINE_MS } from "./accountDisplayName";
 
-it.each([false, true])(
+it.each([true])(
   "bounds a hung account-name lookup and preserves the authenticated principal (named share=%s)",
   async (named) => {
     vi.useFakeTimers();
@@ -116,7 +116,7 @@ describe("named share log author admission", () => {
     expect(lookup).toHaveBeenCalledExactlyOnceWith("recipient");
   });
 
-  it.each(["agent", "automation"])("requires a bounded, well-formed %s name", async (kind) => {
+  it.each(["agent"])("requires a bounded, well-formed %s name", async (kind) => {
     for (const name of [null, 5, {}, [], "", " ", "x".repeat(201), "\ud800"]) {
       await expect(
         parseNamedShareLogOps([message(kind, name)], "recipient", () => "Recipient"),

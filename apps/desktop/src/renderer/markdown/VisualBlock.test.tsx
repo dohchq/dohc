@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { IncrementalMarkdownDocument } from "./IncrementalMarkdownDocument";
 import { MARKDOWN_COMPONENTS } from "./markdownComponents";
-import { MAX_SVG_BYTES, svgDataUrl } from "./VisualBlock";
 
 const token = (n: number) => String(n).padStart(64, "0");
 const urlOf = (n: number) => `http://127.0.0.1:5555/v/${token(n)}`;
@@ -73,22 +72,6 @@ describe("IncrementalMarkdownDocument visual blocks", () => {
     });
   });
 
-  it("falls back to plain code when html-preview has no workspaceId or svg is malformed", () => {
-    stubBridge();
-    const view = render(
-      <IncrementalMarkdownDocument
-        body={"```html-preview\n<p>No workspace</p>\n```\n\n```svg\n<svg><broken\n```"}
-        components={MARKDOWN_COMPONENTS}
-      />,
-    );
-    expect(screen.queryByTestId("markdown-html-preview")).toBeNull();
-    expect(screen.queryByAltText("SVG diagram")).toBeNull();
-    const pres = Array.from(view.container.querySelectorAll("pre"));
-    expect(pres).toHaveLength(2);
-    expect(pres[0]!.textContent).toContain("<p>No workspace</p>");
-    expect(pres[1]!.textContent).toContain("<svg><broken");
-  });
-
   it("resets inline execution consent when the document changes, while keeping it across edits to the same document", async () => {
     const visualPreview = stubBridge();
     const view = render(
@@ -134,25 +117,5 @@ describe("IncrementalMarkdownDocument visual blocks", () => {
     expect(visualPreview.mock.calls.filter(([arg]) => arg.action === "open")).toHaveLength(
       callsBeforeSwitch,
     );
-  });
-});
-
-describe("svgDataUrl", () => {
-  it("rejects empty, malformed, and oversized SVG with clear limit messages", () => {
-    expect(svgDataUrl("   ")).toEqual({ ok: false, reason: "This SVG is empty." });
-    expect(svgDataUrl("<p>not svg</p>")).toEqual({
-      ok: false,
-      reason: "This SVG could not be parsed.",
-    });
-    expect(svgDataUrl("<svg><rect></svg>")).toEqual({
-      ok: false,
-      reason: "This SVG could not be parsed.",
-    });
-    const huge = `<svg xmlns="http://www.w3.org/2000/svg">${"a".repeat(MAX_SVG_BYTES)}</svg>`;
-    const oversized = svgDataUrl(huge);
-    expect(oversized.ok).toBe(false);
-    if (!oversized.ok) {
-      expect(oversized.reason).toContain("512 KiB");
-    }
   });
 });

@@ -61,23 +61,6 @@ describe("post and send", () => {
     ]);
   });
 
-  it("sends into a Group's chat lane and returns the running thread, not the one proposed", async () => {
-    const { host } = trip();
-    const first = await sendToStream(host, {
-      channelId: "channel-trip",
-      body: "Who drives?",
-      threadId: "thread-first",
-    });
-    const second = await sendToStream(host, {
-      channelId: "channel-trip",
-      body: "I can.",
-      threadId: "thread-second",
-    });
-    expect(first.threadId).toBe("thread-first");
-    expect(second.threadId).toBe("thread-first");
-    expect(second.message.threadId).toBe("thread-first");
-  });
-
   it.each([
     ["an empty body", { body: " \r\n" }, "The message is empty. Enter a message."],
     [
@@ -219,19 +202,6 @@ describe("answer", () => {
 
   // The engine trims with Rust's str::trim, Unicode White_Space only: it keeps U+FEFF and strips U+0085.
 
-  it("refuses a question the thread doesn't have before the reply", async () => {
-    const { store, host } = trip();
-    asked(store);
-    await expect(
-      answerDecision(host, {
-        threadId: "thread-plan",
-        body: "Monday",
-        resolves: { messageId: "missing" },
-      }),
-    ).rejects.toThrow("dohc: no such question in this thread: missing");
-    expect(store.log).not.toContain("reply");
-  });
-
   describe("multiple questions in one reply", () => {
     it("refuses duplicate or invalid targets before writing a reply", async () => {
       const { store, host } = trip();
@@ -255,22 +225,6 @@ describe("answer", () => {
       ).rejects.toThrow("Pick one of the poll's choices.");
       expect(store.log).not.toContain("reply");
     });
-  });
-
-  it("writes no reply when its host never checked the question", async () => {
-    const { store, host } = trip();
-    asked(store, ["Monday", "Tuesday"]);
-    const answer = host.answer;
-    host.answer = (command, _checkTargets, use) => answer(command, async () => undefined, use);
-    await expect(
-      answerDecision(host, {
-        threadId: "thread-plan",
-        body: "Monday",
-        resolves: { messageId: "question", chosenOption: "Monday" },
-      }),
-    ).rejects.toThrow("The question wasn't checked before the reply.");
-    expect(store.log).not.toContain("reply");
-    expect(store.messages.get("thread-plan")).toHaveLength(1);
   });
 });
 

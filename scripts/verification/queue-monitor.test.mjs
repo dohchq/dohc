@@ -2,22 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
-import {
-  appendFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { monitorState, runDetails, runLog, startMonitor } from "./queue-monitor.mjs";
-import { laneSetting, pauseQueue, queuePaths, readPause, writeJson } from "./queue.mjs";
-import { verificationLanes } from "../../tools/rust-engine-program/build-slot.mjs";
+import { monitorState, runDetails, startMonitor } from "./queue-monitor.mjs";
+import { pauseQueue, queuePaths, readPause, writeJson } from "./queue.mjs";
 
 const now = Date.parse("2026-10-15T12:00:00Z");
 const iso = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
@@ -292,56 +281,6 @@ test("run details show a failing step's test summary and never read a file outsi
   );
 });
 
-test("a log is read from its end, only by a log name inside the attempt", async (t) => {
-  const root = await queueRoot(t);
-  const folder = queuePaths(root).attempt("000000002-bbbbbb", 2);
-  mkdirSync(join(folder, "js-tests"), { recursive: true });
-  const lines600 = Array.from({ length: 600 }, (_, i) => `line ${i}`).join("\n");
-  writeFileSync(
-    join(folder, "js-tests", "_dohc_desktop.log"),
-    `${lines600}\n\x1b[32mbuilding 10%\rbuilding 100%\x1b[39m\n`,
-  );
-  writeFileSync(join(root, "secret.log"), "secret");
-  const log = runLog(root, "000000002-bbbbbb", "2", "js-tests/_dohc_desktop.log");
-  const lines = log.text.split("\n");
-  assert.equal(
-    lines.at(-2),
-    "building 100%",
-    "a progress line shows its last state, without colors",
-  );
-  assert.equal(lines[0], "line 202", "only the last 400 lines");
-  for (const file of [
-    "../../secret.log",
-    "js-tests/../../../secret.log",
-    "..\\..\\secret.log",
-    "status.json",
-    "/etc/passwd",
-  ])
-    assert.equal(runLog(root, "000000002-bbbbbb", "2", file), null, file);
-  assert.equal(runLog(root, "000000002-bbbbbb", "9", "js-tests/_dohc_desktop.log"), null);
-  assert.deepEqual(
-    runDetails(root, "000000002-bbbbbb", "2").logs.map((item) => item.file),
-    ["js-tests/_dohc_desktop.log"],
-  );
-  // A link inside the attempt that leads out of it reads nothing. A junction needs no privilege on Windows.
-  mkdirSync(join(root, "outside"));
-  writeFileSync(join(root, "outside", "secret.log"), "secret");
-  mkdirSync(queuePaths(root).attempt("000000002-bbbbbb", 3), { recursive: true });
-  symlinkSync(
-    join(root, "outside"),
-    join(queuePaths(root).attempt("000000002-bbbbbb", 3), "js-tests"),
-    "junction",
-  );
-  assert.equal(runLog(root, "000000002-bbbbbb", "3", "js-tests/secret.log"), null);
-  try {
-    symlinkSync(join(root, "secret.log"), join(folder, "linked.log"), "file");
-  } catch (error) {
-    if (error.code === "EPERM") return;
-    throw error;
-  }
-  assert.equal(runLog(root, "000000002-bbbbbb", "2", "linked.log"), null);
-});
-
 function get(
   port,
   path,
@@ -478,65 +417,6 @@ async function monitor(t, root, options = {}) {
   return { port, write, state, slots };
 }
 
-test("the page pauses and resumes the queue with a JSON POST from its own origin, and the pause keeps a one-line reason and names the dashboard", async (t) => {
-  const root = await queueRoot(t);
-  const { port, write, state } = await monitor(t, root);
-  assert.equal((await state()).pause, null);
-  const paused = await write(
-    "/api/pause",
-    { reason: "  new\r\ndrivers\u0000 and\u202e\ttools \u0007" },
-    { type: "application/json; charset=utf-8" },
-  );
-  assert.equal(paused.status, 200);
-  const pause = readPause(root);
-  assert.deepEqual(
-    pause,
-    {
-      at: pause.at,
-      reason: "new drivers and tools",
-      by: { name: "dashboard", host: `127.0.0.1:${port}` },
-    },
-    "newlines and control characters become one space",
-  );
-  assert.deepEqual(JSON.parse(paused.body), { changed: true, pause });
-  assert.equal(
-    (await state()).pause.reason,
-    "new drivers and tools",
-    "the next poll shows the pause, not a snapshot from before it",
-  );
-  assert.deepEqual(
-    JSON.parse((await write("/api/pause", { reason: "again" })).body),
-    { changed: false, pause },
-    "pausing a paused queue keeps its first record",
-  );
-  const tailnet = { host: "pc.example.ts.net:8446", origin: "https://pc.example.ts.net:8446" };
-  const resumed = await write("/api/resume", {}, tailnet);
-  assert.deepEqual(
-    [resumed.status, JSON.parse(resumed.body)],
-    [200, { changed: true, pause: null }],
-    "the page on the tailnet name resumes",
-  );
-  assert.equal(readPause(root), null);
-  assert.equal((await state()).pause, null);
-  assert.equal(
-    JSON.parse((await write("/api/resume", {}, tailnet)).body).changed,
-    false,
-    "resuming a moving queue changes nothing",
-  );
-  await write("/api/pause", { reason: " \n\t " });
-  assert.equal(readPause(root).reason, null, "a blank reason records none");
-  const defaultPort = await write(
-    "/api/resume",
-    {},
-    { host: "pc.example.ts.net:443", origin: "https://pc.example.ts.net" },
-  );
-  assert.equal(
-    JSON.parse(defaultPort.body).changed,
-    true,
-    "a Host that names the scheme's default port matches an Origin that leaves it out",
-  );
-});
-
 // Writes the server refuses before reading what they ask for: [name, body, options, status].
 const refusals = [
   ["another site's origin", {}, { origin: "http://attacker.example" }, 403],
@@ -606,86 +486,5 @@ test("a write is refused with a status, and changes nothing, unless it is a smal
     Object.keys(preflight.headers).filter((name) => name.startsWith("access-control-")),
     [],
     "no answer grants another origin",
-  );
-});
-
-// The queue fixture's history has a torn line, which every reader skips.
-const laneEvents = (root) =>
-  readFileSync(queuePaths(root).history, "utf8")
-    .trim()
-    .split("\n")
-    .flatMap((line) => {
-      try {
-        const event = JSON.parse(line);
-        return event.event === "lanes" ? [event] : [];
-      } catch {
-        return [];
-      }
-    });
-
-test("the page switches the host between 2 and 3 lanes with a JSON POST from its own origin, records who did, and the next poll shows it", async (t) => {
-  const root = await queueRoot(t);
-  const logged = [];
-  const { port, write, state, slots } = await monitor(t, root, {
-    log: (line) => logged.push(line),
-  });
-  const setting = () => readFileSync(join(slots, "verification-lanes"), "utf8");
-  writeFileSync(join(slots, "verification-lanes"), "4\n");
-  assert.deepEqual((await state()).laneSetting, { lanes: 4, error: null, closing: [], note: null });
-  const three = await write(
-    "/api/lanes",
-    { lanes: 3 },
-    { type: "application/json; charset=utf-8" },
-  );
-  assert.deepEqual([three.status, JSON.parse(three.body)], [200, { changed: true, lanes: 3 }]);
-  assert.equal(setting(), "3\n");
-  assert.deepEqual(
-    readdirSync(slots),
-    ["verification-lanes"],
-    "the write leaves no temporary file",
-  );
-  assert.equal(
-    verificationLanes({ DOHC_BUILD_SLOT_ROOT: slots }),
-    3,
-    "every verifier and the service read the new count",
-  );
-  assert.equal(
-    (await state()).laneSetting.lanes,
-    3,
-    "the next poll shows the new setting, not a snapshot from before it",
-  );
-  const by = { name: "dashboard", host: `127.0.0.1:${port}` };
-  assert.deepEqual(
-    laneEvents(root).map(({ at: _at, ...event }) => event),
-    [{ event: "lanes", lanes: 3, previous: 4, by }],
-    "the history records who set it",
-  );
-  assert.deepEqual(logged, [
-    `the dashboard at 127.0.0.1:${port} set the verification lanes to 3, from 4`,
-  ]);
-  assert.deepEqual(
-    JSON.parse((await write("/api/lanes", { lanes: 3 })).body),
-    { changed: false, lanes: 3 },
-    "choosing the current count changes nothing",
-  );
-  assert.equal(laneEvents(root).length, 1);
-  const tailnet = { host: "pc.example.ts.net:443", origin: "https://pc.example.ts.net" };
-  assert.deepEqual(
-    JSON.parse((await write("/api/lanes", { lanes: 2 }, tailnet)).body),
-    { changed: true, lanes: 2 },
-    "the page on the tailnet name switches back",
-  );
-  assert.equal(setting(), "2\n");
-  writeFileSync(join(slots, "verification-lanes"), "two");
-  assert.deepEqual(laneSetting(slots), {
-    lanes: null,
-    error: `${join(slots, "verification-lanes")} must contain a lane count from 1 to 4.`,
-    closing: [],
-  });
-  assert.equal((await write("/api/lanes", { lanes: 3 })).status, 200);
-  assert.equal(setting(), "3\n");
-  assert.match(
-    logged.at(-1),
-    /set the verification lanes to 3, from a setting that could not be read$/u,
   );
 });

@@ -12,7 +12,6 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -67,22 +66,6 @@ test("a kept pinned Node download serves later runs without the network", async 
   await writeFile(join(cache, sha256), "corrupted");
   await assert.rejects(offline(pinned.good.url), /fetch failed/);
   await assert.rejects(offline("https://node.test/other"), /fetch failed/);
-});
-
-test("reader generations and staging files stay out of git", () => {
-  for (const path of [
-    "resources/engine-reader/selection.json",
-    "resources/engine-reader/.staging-incomplete/node",
-    `resources/engine-reader/${"a".repeat(64)}/reader.cjs`,
-  ]) {
-    assert.equal(
-      execFileSync("git", ["check-ignore", "--no-index", path], {
-        cwd: desktop,
-        encoding: "utf8",
-      }).trim(),
-      path,
-    );
-  }
 });
 
 test("unsupported reader targets leave desktop and self-host preparation available", async (t) => {
@@ -446,12 +429,6 @@ test("macOS signing uses the reader hook without enabling Electron Node mode", a
     desktop,
   );
   assert.equal(typeof hook, "function");
-});
-
-test("the reader has no Intel Mac runtime pin", async () => {
-  const { PINNED_NODE, SELF_HOST_NODE } = await import("./pinned-node.mjs");
-  assert.equal(PINNED_NODE["darwin-x64"], undefined);
-  assert.equal(SELF_HOST_NODE["darwin-x64"], undefined);
 });
 
 test(

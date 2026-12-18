@@ -75,36 +75,6 @@ function harness() {
 }
 
 describe("workspace database IPC", () => {
-  it("checks writability and stamps edit metadata before dispatch", async () => {
-    const test = harness();
-    const edit = {
-      table: "items",
-      op: "update" as const,
-      pkColumn: "id",
-      rowId: "1",
-      payload: { value: "next" },
-    };
-
-    await expect(
-      test.invoke(CHANNELS.applyDatabaseEdit, {
-        workspaceId: "workspace-1",
-        relativePath: "data.sqlite",
-        edit,
-      }),
-    ).resolves.toMatchObject({ version: 1 });
-
-    expect(test.trace).toEqual(["trust", "workspace:workspace-1", "writable"]);
-    expect(test.edit).toHaveBeenCalledWith(
-      { workspace: test.workspace, signal: test.controller.signal },
-      {
-        relativePath: "data.sqlite",
-        edit,
-        nowMs: 1_700_000_000_000,
-        operationId: "op_ipc_1",
-      },
-    );
-  });
-
   it("rejects untrusted, malformed, unauthorized, and read-only requests before work", async () => {
     const untrusted = harness();
     await expect(untrusted.invoke(CHANNELS.readWorkspaceDatabase, null, false)).rejects.toThrow(

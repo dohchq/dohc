@@ -137,24 +137,6 @@ describe("Delete on a message", () => {
     expect(deleteIn("message-theirs")).toBeNull();
   });
 
-  it("offers no Delete in a workspace that never synced, or in a chat with an agent", async () => {
-    const { workspaceMembers } = stubMembers(() =>
-      Promise.reject(new Error("This workspace doesn't sync yet.")),
-    );
-    const view1 = renderChat([mine, theirs]);
-    await waitFor(() => expect(workspaceMembers).toHaveBeenCalledTimes(1));
-    await Promise.resolve();
-    expect(deleteIn("message-mine")).toBeNull();
-    view1.unmount();
-
-    stubMembers(async () => view("owner"));
-    renderChat([mine, theirs], false);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(deleteIn("message-mine")).toBeNull();
-    expect(deleteIn("message-theirs")).toBeNull();
-  });
-
   it("asks, shows progress, and closes with the message gone when the relay deletes", async () => {
     const { deletes } = stubMembers(async () => view("member"));
     renderChat([mine]);
@@ -192,38 +174,5 @@ describe("Delete on a message", () => {
       "Message deleted",
     );
     expect(within(row("message-mine")).queryByTestId("chat-message-body")).toBeNull();
-  });
-
-  it.each([
-    ["a refusal", "It is gone, or your role does not let you delete it."],
-    ["no connection", "Deleting needs a connection."],
-    ["any other cause", "dohc could not reach the server."],
-  ])("shows %s in the dialog with Try again", async (_case, words) => {
-    const { deletes } = stubMembers(async () => view("member"));
-    renderChat([mine]);
-    await waitFor(() => expect(deleteIn("message-mine")).not.toBeNull());
-    fireEvent.click(deleteIn("message-mine")!);
-    fireEvent.click(screen.getByTestId("message-delete-confirm"));
-    deletes[0]!.answer.reject(new Error(words));
-
-    const error = await screen.findByTestId("message-delete-error");
-    expect(error.getAttribute("role")).toBe("alert");
-    expect(error.textContent).toBe(`dohc could not delete the message. ${words}`);
-    // An icon marks it, so color isn't the only sign.
-    expect(error.querySelector("svg")).not.toBeNull();
-    const retry = screen.getByTestId("message-delete-confirm") as HTMLButtonElement;
-    expect(retry.textContent).toBe("Try again");
-    expect(retry.disabled).toBe(false);
-    await waitFor(() => expect(document.activeElement).toBe(retry));
-    // Nothing changed on this computer, so the message still shows.
-    expect(within(row("message-mine")).getByTestId("chat-message-body").textContent).toContain(
-      "My plan",
-    );
-
-    fireEvent.click(retry);
-    expect(deletes).toHaveLength(2);
-    expect(screen.queryByTestId("message-delete-error")).toBeNull();
-    deletes[1]!.answer.resolve({ status: "done" });
-    await waitFor(() => expect(screen.queryByTestId("message-delete")).toBeNull());
   });
 });

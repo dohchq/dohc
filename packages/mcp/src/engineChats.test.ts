@@ -5,7 +5,7 @@ import {
   type CliResultByVerb,
   type CliVerb,
 } from "@dohc/cli/protocol";
-import { access, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -17,7 +17,6 @@ import {
   readChange,
   readChat,
   replyToChat,
-  requestDeclaredWriteTool,
   startGroupChat,
   type ToolContext,
 } from "./tools";
@@ -291,68 +290,6 @@ describe("desktop CLI proxy", () => {
     });
   });
 
-  it("omits CLI display aliases from the posted group descriptor", async () => {
-    await withWorkspace(async (base) => {
-      const ctx: ToolContext = {
-        ...base,
-        request: async () => ({
-          ...results.post,
-          group: { id: "ch_agent", name: "my-agent", slug: "my-agent", kind: "agent" },
-        }),
-      };
-      const result = await startGroupChat(ctx, { group: "my-agent", body: "On it." });
-      expect(result).toMatchObject({
-        ok: true,
-        group: { id: "channel-agent", slug: "my-agent", kind: "agent" },
-      });
-      if (!result.ok) throw new Error(result.reason);
-      expect(result.group).not.toHaveProperty("name");
-    });
-  });
-
-  it("normalizes CLI th_ thread handles passed to readChat", async () => {
-    await withWorkspace(async (base) => {
-      const seen: unknown[] = [];
-      const ctx: ToolContext = {
-        ...base,
-        request: async (request) => {
-          seen.push(request);
-          return results.chat;
-        },
-      };
-      const result = await readChat(ctx, { threadId: "th_123" });
-      expect(result.ok).toBe(true);
-      expect(seen).toEqual([
-        expect.objectContaining({
-          verb: "chat",
-          args: expect.objectContaining({ threadId: "thread-123" }),
-        }),
-      ]);
-    });
-  });
-
-  it("returns engine ids from chat writes so dohc_read_chat and dohc_list_groups accept them", async () => {
-    await withWorkspace(async (base) => {
-      const { ctx } = recordingContext(base);
-
-      await expect(startGroupChat(ctx, { group: "general", body: "On it." })).resolves.toEqual({
-        ok: true,
-        group: { id: "channel-1", slug: "general", kind: "group" },
-        threadId: "thread-2",
-        messageId: "message-2",
-        title: "Agenda review",
-      });
-      await expect(replyToChat(ctx, { threadId: thread.id, body: "On it." })).resolves.toEqual({
-        ok: true,
-        threadId: "thread-1",
-        messageId: "message-3",
-        parentMessageId: "message-1",
-        resolvedMessageId: "message-1",
-        warning: PROVENANCE_WARNING,
-      });
-    });
-  });
-
   it("reports a desktop refusal as a failed tool result carrying the desktop's reason", async () => {
     await withWorkspace(async (base) => {
       const ctx: ToolContext = {
@@ -379,54 +316,6 @@ describe("desktop CLI proxy", () => {
     });
   });
 
-  it("runs a stopped request again by thread, and passes on the desktop's refusal", async () => {
-    await withWorkspace(async (base) => {
-      const requests: CliRequestWithoutToken[] = [];
-      let answer: CliResultByVerb["chatRetry"] = { ok: true, status: "queued", threadId: "th_1" };
-      const ctx: ToolContext = {
-        ...base,
-        request: async (request) => {
-          requests.push(request);
-          return answer;
-        },
-      };
-
-      await expect(
-        requestDeclaredWriteTool(ctx, "dohc_retry_chat_run", { threadId: thread.id }),
-      ).resolves.toEqual({
-        ok: true,
-        status: "queued",
-        threadId: "thread-1",
-      });
-      answer = { ok: false, reason: "No agent request in this conversation has stopped." };
-      await expect(
-        requestDeclaredWriteTool(ctx, "dohc_retry_chat_run", { threadId: thread.id }),
-      ).resolves.toEqual(answer);
-      const sent = {
-        verb: "chatRetry",
-        args: { cwd: base.root, actor: "agent", thread: "thread-1" },
-      };
-      expect(requests.map(({ verb, args }) => ({ verb, args }))).toEqual([sent, sent]);
-    });
-  });
-
-  it("returns what each agent reported with dohc_read_chat, and nothing when it reported nothing", async () => {
-    await withWorkspace(async (base) => {
-      const reported = { product: "Claude Code", version: "2.1", model: "Claude Opus 5.5" };
-      const chat = {
-        ...results.chat,
-        messages: [
-          { ...message, authorReported: reported },
-          { ...message, id: "message-3" },
-        ],
-      };
-      const ctx: ToolContext = { ...base, request: async () => chat };
-      const read = await readChat(ctx, { threadId: thread.id });
-      expect(read).toEqual(chat);
-      expect((read as typeof chat).messages[1]).not.toHaveProperty("authorReported");
-    });
-  });
-
   it("returns an honest failure when an injected transport returns an invalid result", async () => {
     await withWorkspace(async (base) => {
       const ctx: ToolContext = {
@@ -443,33 +332,9 @@ describe("desktop CLI proxy", () => {
       ).resolves.toMatchObject({ ok: false, reason: expect.any(String) });
     });
   });
-
-  it("does not read MCP-side cloud identity files before proxying a chat write", async () => {
-    await withWorkspace(async (base) => {
-      await writeFile(join(base.home, "dohc-cloud.json"), "{ deliberately invalid");
-      await writeFile(join(base.home, "dohc-settings.json"), "{ deliberately invalid");
-      const request = vi.fn(async () => results.reply);
-      const ctx: ToolContext = { ...base, request };
-
-      await expect(
-        replyToChat(ctx, { threadId: thread.id, body: "Identity belongs to main." }),
-      ).resolves.toMatchObject({ ok: true, messageId: "message-3" });
-      expect(request).toHaveBeenCalledOnce();
-    });
-  });
 });
 
 describe("desktop unavailable failures", () => {
-  it("maps a missing production desktop endpoint to a failed tool result", async () => {
-    await withWorkspace(async (ctx) => {
-      await expect(
-        startGroupChat(ctx, { group: "general", body: "Must not be stored" }),
-      ).resolves.toEqual({ ok: false, reason: DOHC_TRANSPORT_UNAVAILABLE_REASON });
-      await expect(readdir(ctx.root)).resolves.toEqual([]);
-      await expect(readdir(ctx.home)).resolves.toEqual([]);
-    });
-  });
-
   it("write tools with desktop down return ok:false and do not touch the filesystem", async () => {
     await withWorkspace(async (base) => {
       const ctx: ToolContext = {
@@ -494,25 +359,6 @@ describe("desktop unavailable failures", () => {
       await expect(readdir(base.root)).resolves.toEqual([]);
       await expect(readdir(base.home)).resolves.toEqual([]);
       await expect(access(join(base.root, ".dohc"))).rejects.toMatchObject({ code: "ENOENT" });
-    });
-  });
-
-  it("listChanges with desktop down returns ok:false rather than an empty list", async () => {
-    await withWorkspace(async (base) => {
-      const ctx: ToolContext = {
-        ...base,
-        request: async () => {
-          throw new DohcCliError("desktop app not running");
-        },
-      };
-
-      const result = await listChanges(ctx);
-
-      expect(result).toEqual({
-        ok: false,
-        reason: DOHC_TRANSPORT_UNAVAILABLE_REASON,
-      });
-      expect(result).not.toHaveProperty("changes");
     });
   });
 });

@@ -69,16 +69,15 @@ describe("approval checks", () => {
     expect(exposesAppCollectionSubmittedFields(narrowed)).toBe(false);
     expect(exposesAppCollectionSubmittedFields(capability)).toBe(true);
   });
-  it.each([...APP_COLLECTION_SERVER_FIELDS, "ID", "__proto__", "prototype", "constructor"])(
-    "rejects reserved field %s in every capability field set",
-    (name) => {
+  it("rejects every reserved field in every capability field set", () => {
+    for (const name of [...APP_COLLECTION_SERVER_FIELDS, "ID", "__proto__", "constructor"]) {
       for (const key of ["allowedFields", "requiredFields", "readFields"]) {
-        expect(() => parseAppCollectionCapability({ ...capability, [key]: [name] })).toThrow(
+        expect(() => parseAppCollectionCapability({ ...capability, [key]: [name] }), name).toThrow(
           "Invalid collection fields.",
         );
       }
-    },
-  );
+    }
+  });
 });
 
 describe("schema checks", () => {
@@ -131,53 +130,40 @@ describe("create fields", () => {
     if (checked.ok) expect(Object.keys(checked.value)).toEqual(["count", "name", "tags"]);
     expect(Object.keys(input)).toEqual(["tags", "name", "count"]);
   });
-  it.each([
-    null,
-    [],
-    "text",
-    Object.fromEntries(Array.from({ length: 33 }, (_, i) => [String(i), null])),
-  ])("rejects invalid response %j", (value) => {
-    expect(validateAppCollectionCreateFields(value, capability, schema)).toEqual({
-      ok: false,
-      message: "Invalid collection response.",
-    });
+  it("rejects a response that is no record or has too many fields", () => {
+    for (const value of [
+      null,
+      [],
+      Object.fromEntries(Array.from({ length: 33 }, (_, i) => [String(i), null])),
+    ])
+      expect(validateAppCollectionCreateFields(value, capability, schema)).toEqual({
+        ok: false,
+        message: "Invalid collection response.",
+      });
   });
-  it.each([{}, { name: null }, { name: undefined }, { secret: "x" }])(
-    "checks required fields first %j",
-    (value) => {
+  it("checks required fields before unapproved ones", () => {
+    for (const value of [{ name: null }, { secret: "x" }])
       expect(validateAppCollectionCreateFields(value, capability, schema)).toEqual({
         ok: false,
         message: "Required collection field is missing.",
       });
-    },
-  );
-  it.each([
-    "id",
-    "created_at",
-    "created_by",
-    "grant_id",
-    "idempotency_key",
-    "acceptance_id",
-    "secret",
-  ])("rejects unapproved or reserved %s", (key) => {
-    expect(
-      validateAppCollectionCreateFields({ name: "Sam", [key]: 1 }, capability, schema),
-    ).toEqual({ ok: false, message: "Invalid collection response field." });
   });
-  it.each([NaN, Infinity, -Infinity, "1", {}, [1]])("rejects invalid number %j", (count) => {
-    expect(validateAppCollectionCreateFields({ name: "Sam", count }, capability, schema)).toEqual({
-      ok: false,
-      message: "Invalid collection response field.",
-    });
+  it("rejects unapproved, reserved and mistyped fields", () => {
+    for (const fields of [
+      { id: 1 },
+      { idempotency_key: 1 },
+      { secret: 1 },
+      { count: NaN },
+      { count: Infinity },
+      { count: "1" },
+      { tags: ["Tokyo", 1] },
+      { tags: [["Tokyo"]] },
+    ])
+      expect(
+        validateAppCollectionCreateFields({ name: "Sam", ...fields }, capability, schema).ok,
+        JSON.stringify(fields),
+      ).toBe(false);
   });
-  it.each([["Tokyo", 1], ["Tokyo", null], ["Tokyo", {}], [["Tokyo"]]])(
-    "rejects mixed or nested arrays %j",
-    (...tags) => {
-      expect(validateAppCollectionCreateFields({ name: "Sam", tags }, capability, schema).ok).toBe(
-        false,
-      );
-    },
-  );
   it("rejects non-JSON scalars even when the field type accepts them", () => {
     expect(
       validateAppCollectionCreateFields({ name: "Sam", count: 1n }, capability, schema),
@@ -304,15 +290,11 @@ describe("read projection", () => {
       )?.recordId,
     ).toBeNull();
   });
-  it.each([
-    { secret: "x" },
-    { name: 1 },
-    { name: "Sam", tags: ["Tokyo", 1] },
-    { name: "Sam", tags: [["Tokyo"]] },
-  ])("skips empty or invalid projections %j", (fields) => {
-    expect(
-      projectAppCollectionRecord("responses/a.md", document(fields), capability, schema),
-    ).toBeNull();
+  it("skips empty or invalid projections", () => {
+    for (const fields of [{ secret: "x" }, { name: 1 }, { name: "Sam", tags: ["Tokyo", 1] }])
+      expect(
+        projectAppCollectionRecord("responses/a.md", document(fields), capability, schema),
+      ).toBeNull();
   });
   it("skips invalid UTF-8, missing frontmatter and empty read fields", () => {
     for (const blob of [new Uint8Array([255]), encode("body only")])

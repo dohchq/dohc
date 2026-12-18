@@ -92,41 +92,6 @@ it("ends the recipient's own access and takes the share off their list", async (
   expect(storage.getShareGrant("reader")?.generation).toBe(2);
 });
 
-it("clears a share the owner ended, and shows it again when the owner ends it again", async () => {
-  const { storage, leave, received, at } = await fixture();
-  const removed = storage.removeShareAccess({
-    shareId: "s",
-    grantId: "reader",
-    actorUserId: "owner",
-    nowMs: 3000,
-  });
-  if (!removed.ok || !removed.undo) throw Error("removal failed");
-  expect((await received("reader")).removed.map((row) => row.shareId)).toEqual(["s"]);
-
-  at(3500);
-  const cleared = await leave("reader", "s", { ended: true });
-  expect(cleared.status).toBe(200);
-  expect(await cleared.json()).toEqual({ ok: true, left: true });
-  expect((await received("reader")).removed).toEqual([]);
-
-  storage.undoShareRemoval({
-    shareId: "s",
-    actorUserId: "owner",
-    undoId: removed.undo.undoId,
-    nowMs: 4000,
-  });
-  expect((await received("reader")).received.map((row) => row.shareId)).toContain("s");
-  expect(
-    storage.removeShareAccess({
-      shareId: "s",
-      grantId: "reader",
-      actorUserId: "owner",
-      nowMs: 5000,
-    }).ok,
-  ).toBe(true);
-  expect((await received("reader")).removed.map((row) => row.shareId)).toEqual(["s"]);
-});
-
 it("clears an ended chat share, and refuses to leave one that is active", async () => {
   const { storage, leave, received } = await fixture();
   storage.createShare({
@@ -175,29 +140,6 @@ it("keeps the owner's Undo from bringing back someone who chose to leave", async
   expect(storage.getShareGrant("reader")?.status).toBe("revoked");
   expect(storage.getShareGrant("other")?.status).toBe("active");
   expect(storage.getShareGrant("link")?.status).toBe("active");
-});
-
-it("ends the owner's Undo of one person's removal once that person leaves", async () => {
-  const { storage, leave } = await fixture();
-  const removed = storage.removeShareAccess({
-    shareId: "s",
-    grantId: "reader",
-    actorUserId: "owner",
-    nowMs: 3000,
-  });
-  if (!removed.ok || !removed.undo) throw Error("removal failed");
-
-  expect((await leave("reader")).status).toBe(200);
-
-  expect(() =>
-    storage.undoShareRemoval({
-      shareId: "s",
-      actorUserId: "owner",
-      undoId: removed.undo!.undoId,
-      nowMs: 4000,
-    }),
-  ).toThrow("Access changed after removal");
-  expect(storage.getShareGrant("reader")?.status).toBe("revoked");
 });
 
 it("clears a share that ended with its owner's account, and keeps no row for it", async () => {

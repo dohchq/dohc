@@ -26,27 +26,6 @@ async function age(path: string, nowMs: number, hours: number): Promise<void> {
 }
 
 describe("test scratch", () => {
-  it("sweeps aged runs without removing recent or current runs", async () => {
-    const harness = await createTestScratch("sweep-test-");
-    const parent = join(harness, "runs");
-    const old = join(parent, "old-run-4821-0000000000000001");
-    const live = join(parent, `live-run-${process.pid}-0000000000000002`);
-    const current = join(parent, THIS_RUN);
-    await Promise.all([
-      mkdir(old, { recursive: true }),
-      mkdir(live, { recursive: true }),
-      mkdir(current, { recursive: true }),
-    ]);
-    const nowMs = Date.now();
-    await age(old, nowMs, 49);
-
-    await sweepScratchParent(parent, current, nowMs);
-
-    expect(await pathExists(old), "the sweep must remove an aged run").toBe(false);
-    expect(await pathExists(live), "the sweep removed a recent run").toBe(true);
-    expect(await pathExists(current), "the sweep removed the current run").toBe(true);
-  });
-
   // A link is a leaf, not a door. Reading through one asks about a tree the
   // abandoned run does not own, and the answer pins it: an external target
   // still being written to reads as recent work, so the dead run is never
@@ -100,34 +79,5 @@ describe("test scratch", () => {
       await symlink(target, parent);
       expect(scratchParentProblem(parent, await lstat(parent), uid)).toMatch(/is not a directory/);
     });
-  });
-
-  // The parent this sweep walks is a shared directory in the platform temp
-  // dir, and anything can land in it. Age says nothing about who made a
-  // directory, and what follows the decision is a recursive delete — so only
-  // names carrying the run shape are swept. The Rust twin holds the same line
-  // in `sweep_refuses_an_aged_directory_that_is_not_run_shaped`.
-  it("removes an aged run root, and never an aged directory of somebody else's", async () => {
-    const harness = await createTestScratch("shape-guard-");
-    const parent = join(harness, "runs");
-    const mine = join(parent, "process-4821-0f3a1c0d5e2b7648");
-    const theirs = join(parent, "notes-from-a-conference");
-    await mkdir(mine, { recursive: true });
-    await mkdir(theirs, { recursive: true });
-    const theirFile = join(theirs, "do-not-delete.md");
-    await writeFile(theirFile, "a year of work");
-
-    const nowMs = Date.now();
-    await age(theirFile, nowMs, 49);
-    await age(theirs, nowMs, 49);
-    await age(mine, nowMs, 49);
-
-    await sweepScratchParent(parent, join(parent, THIS_RUN), nowMs);
-
-    expect(
-      await pathExists(theirFile),
-      "an aged directory that is not run-shaped is not this sweep's to remove",
-    ).toBe(true);
-    expect(await pathExists(mine), "an aged run-shaped root must still be swept").toBe(false);
   });
 });

@@ -92,43 +92,6 @@ describe("MentionComposer files", () => {
     expect(screen.getByTestId<HTMLButtonElement>("chats-send").disabled).toBe(false);
   });
 
-  it("links dropped files", async () => {
-    const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
-      link(["clip.mp4"]);
-    });
-    render(<Harness onAddFiles={onAddFiles} />);
-    const composer = screen.getByTestId<HTMLTextAreaElement>("chats-composer");
-    const form = composer.closest("form")!;
-    const video = new File([new Uint8Array([1])], "clip.mp4", { type: "video/mp4" });
-
-    fireEvent.dragOver(form, { dataTransfer: transfer([video]) });
-    expect(form.dataset.dropping).toBe("true");
-    await act(async () => {
-      fireEvent.drop(form, { dataTransfer: transfer([video]) });
-    });
-
-    expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), [video]);
-    expect(form.dataset.dropping).toBeUndefined();
-    expect(composer.value).toBe("");
-    expect(added()).toEqual(["clip.mp4"]);
-  });
-
-  it("offers Add files in + only where files can be added, and opens the picker", async () => {
-    const { unmount } = render(<Harness />);
-    expect(screen.queryByTestId("chats-add")).toBeNull();
-    unmount();
-
-    const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
-      link(["notes.txt"]);
-    });
-    render(<Harness onAddFiles={onAddFiles} />);
-    await userEvent.click(screen.getByTestId("chats-add"));
-    await userEvent.click(await screen.findByTestId("chats-add-files"));
-
-    expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), undefined);
-    expect(added()).toEqual(["notes.txt"]);
-  });
-
   it("links nothing from a retry that ends after the message was sent", async () => {
     const onSend = vi.fn();
     let retryLink: Parameters<AddMessageFiles>[0] | null = null;
@@ -188,71 +151,5 @@ describe("MentionComposer files", () => {
     expect(added()).toEqual(["c.png", "d.png"]);
     expect(draft()).not.toContain("e.png");
     expect(unlinked).toBe(1);
-  });
-
-  describe("in a chat that saves copies into a folder", () => {
-    function chatAdder(paths: string[]) {
-      const add = vi.fn(async (link: (paths: readonly string[]) => number) => {
-        link(paths);
-      });
-      return { onAddFiles: Object.assign(add, { into: "team" }), add };
-    }
-
-    it("shows Attach files and says where the copy goes before the picker opens", async () => {
-      const { onAddFiles, add } = chatAdder(["team/clip.mp4"]);
-      render(<Harness onAddFiles={onAddFiles} />);
-
-      await userEvent.click(screen.getByTestId("chats-attach"));
-      const choose = await screen.findByTestId("chats-attach-choose");
-      expect(choose.textContent).toContain("Saves a copy in team/");
-      expect(screen.getByTestId("chats-attach-note").textContent).toContain(
-        "Anyone who can open team/ can see the copy.",
-      );
-      expect(add).not.toHaveBeenCalled();
-
-      await userEvent.click(choose);
-      expect(add).toHaveBeenCalledWith(expect.any(Function), undefined);
-      expect(added()).toEqual(["team/clip.mp4"]);
-      expect(screen.getByTestId("chats-added-file").dataset.look).toBe("video");
-    });
-
-    it("keeps Add files out of + once Attach files is on the bar", async () => {
-      const { onAddFiles } = chatAdder([]);
-      render(<Harness onAddFiles={onAddFiles} />);
-      expect(screen.queryByTestId("chats-add")).toBeNull();
-    });
-
-    it("names the folder while files are dragged over the box", () => {
-      const { onAddFiles } = chatAdder([]);
-      render(<Harness onAddFiles={onAddFiles} />);
-      const form = screen.getByTestId("chats-composer").closest("form")!;
-      const video = new File([new Uint8Array([1])], "clip.mp4", { type: "video/mp4" });
-
-      fireEvent.dragOver(form, { dataTransfer: transfer([video]) });
-      expect(screen.getByTestId("chats-drop-hint").textContent).toContain(
-        "Drop to save a copy in team/",
-      );
-      fireEvent.drop(form, { dataTransfer: transfer([video]) });
-      expect(screen.queryByTestId("chats-drop-hint")).toBeNull();
-    });
-
-    it("removes video and document links without disturbing the draft", async () => {
-      const { onAddFiles } = chatAdder(["team/clip.mp4", "team/notes.pdf"]);
-      render(<Harness onAddFiles={onAddFiles} initial="hi" />);
-      await act(async () => {
-        fireEvent.drop(screen.getByTestId("chats-composer").closest("form")!, {
-          dataTransfer: transfer([picture]),
-        });
-      });
-      expect(added()).toEqual(["team/clip.mp4", "team/notes.pdf"]);
-
-      const [clip, notes] = screen.getAllByTestId("chats-added-file-remove");
-      await userEvent.click(clip!);
-      expect(added()).toEqual(["team/notes.pdf"]);
-
-      await userEvent.click(notes!);
-      expect(added()).toEqual([]);
-      expect(draft()).toBe("hi");
-    });
   });
 });

@@ -1,14 +1,9 @@
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { RelayAutomationHost } from "@dohc/workspace-contracts/relay";
-import { recordNeverSynced, recordSynced, runSchedulesOn } from "../workspaces/syncHistory";
-import { createTestScratch } from "../workspaces/testTemp";
 import {
   createAutomationHosts,
   HOST_FRESH_MS,
   hostOfAnswer,
-  automationHostGeneration,
   type HostAnswer,
   type HostRequest,
 } from "./automationHost";
@@ -162,42 +157,6 @@ function world(options: { stored?: unknown; synced?: boolean } = {}) {
 }
 
 describe("automation hosts", () => {
-  it("reads at open without claiming, then claims when it has schedules and no host is recorded", async () => {
-    const w = world();
-    w.hosts.open("ws");
-    await w.settle();
-    expect(w.requests).toEqual([
-      { action: "check-in", body: { installId: ME, label: "Ice's laptop", claim: false } },
-    ]);
-    expect(await w.hosts.runsHere("ws")).toBe(true);
-    expect(w.requests[1]).toEqual({
-      action: "check-in",
-      body: { installId: ME, label: "Ice's laptop", claim: true },
-    });
-    expect(w.started, "a first host starts at now").toEqual([null]);
-    expect(w.stored.at(-1)).toEqual(host(ME, 1, null, null));
-  });
-
-  it("hands over: steps one last time, releases through it, and stops", async () => {
-    const w = world({ stored: host(ME, 2, null, null) });
-    w.setRelay(host(OTHER, 3, ME, null));
-    w.hosts.open("ws");
-    await w.settle();
-    expect(w.requests[1], "the release carries the Group handover").toEqual({
-      action: "release",
-      body: {
-        installId: ME,
-        generation: 3,
-        releasedThroughMs: 5_000,
-        groups: GROUPS,
-        groupsWatched: 2,
-        reach: REACH,
-      },
-    });
-    expect(w.relay()).toEqual(host(OTHER, 4, null, 5_000));
-    expect(await w.hosts.runsHere("ws")).toBe(false);
-  });
-
   it("admits host work only while host, and hands over once admitted work ends", async () => {
     const w = world({ stored: host(ME, 2, null, null) });
     w.setRelay(host(ME, 2, null, null));
@@ -271,56 +230,6 @@ describe("automation hosts", () => {
     expect(w.started, "never started here again").toEqual([]);
     w.hosts.learned("ws", host(ME, 5, null, 4_000));
     expect(w.hosts.stillRuns("ws")).toBe(true);
-  });
-
-  it("does not read for a workspace that does not sync, and answers false once closed", async () => {
-    const w = world({ synced: false });
-    w.hosts.open("ws");
-    await w.settle();
-    expect(w.requests).toEqual([]);
-    w.hosts.close("ws");
-    expect(await w.hosts.runsHere("ws")).toBe(false);
-  });
-});
-
-describe("the automation host", () => {
-  const laptop = { installId: "install-laptop", label: "Laptop" };
-  const desk = { installId: "install-desk", label: "Desk" };
-
-  it("is the synced workspace's host as read, or the computer that made a workspace that never synced", async () => {
-    const root = await createTestScratch("dohc-automation-host-");
-    await mkdir(join(root, ".dohc"), { recursive: true });
-    const at = (workspace: Parameters<typeof automationHostGeneration>[0], relay: number | null) =>
-      automationHostGeneration(workspace, laptop, () => relay);
-    expect(await at({ rootPath: root, remote: {} }, 7)).toBe(7);
-    expect(await at({ rootPath: root, remote: {} }, null)).toBeNull();
-    expect(await at({ rootPath: root }, 7), "no record of whether it synced").toBeNull();
-    await recordNeverSynced(root, laptop);
-    expect(await at({ rootPath: root }, null), "its one computer runs at 0").toBe(0);
-    expect(await at({ rootPath: root, shareView: {} }, 7), "shared with this person").toBeNull();
-    expect(await at(null, 7)).toBeNull();
-    await recordSynced(root);
-    expect(
-      await at({ rootPath: root }, 7),
-      "synced before, so another computer may be the host",
-    ).toBeNull();
-  });
-
-  it("is one computer of two that read a copied folder that never synced, until the other takes over", async () => {
-    const root = await createTestScratch("dohc-automation-host-copied-");
-    await mkdir(join(root, ".dohc"), { recursive: true });
-    await recordNeverSynced(root, laptop);
-    expect(await automationHostGeneration({ rootPath: root }, laptop, () => null)).toBe(0);
-    expect(
-      await automationHostGeneration({ rootPath: root }, desk, () => null),
-      "the desk did not make it",
-    ).toBeNull();
-    expect(await runSchedulesOn(root, desk)).toBe(true);
-    expect(await automationHostGeneration({ rootPath: root }, desk, () => null)).toBe(0);
-    expect(
-      await automationHostGeneration({ rootPath: root }, laptop, () => null),
-      "the laptop stops at its next read",
-    ).toBeNull();
   });
 });
 

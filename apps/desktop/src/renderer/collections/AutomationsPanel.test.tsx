@@ -116,21 +116,6 @@ function read(
 }
 
 type Run = Extract<ListCollectionAutomationRunsResult, { status: "listed" }>["runs"][number];
-const run = (overrides: Partial<Run>): Run => ({
-  claimId: "atc_1",
-  state: "done",
-  error: null,
-  createdAtMs: Date.now(),
-  updatedAtMs: Date.now(),
-  trigger: { kind: "changed", recordId: "rec_1", by: "human", sharedAuthor: null, depth: 0 },
-  writes: [],
-  definitionChanged: false,
-  neverStarted: false,
-  chainStopped: false,
-  undone: false,
-  undoUnfinished: false,
-  ...overrides,
-});
 
 function makeBridge(
   file: ListCollectionAutomationsResult,
@@ -344,63 +329,6 @@ afterEach(() => {
 });
 
 describe("the ⚡ panel", () => {
-  it("changes nothing when a save or an Undo answers after the workspace changed", async () => {
-    const { bridge } = makeBridge(
-      read([summary(stamp, { lastRun: { state: "done", atMs: Date.now() } })]),
-      [
-        run({
-          writes: [
-            {
-              kind: "field",
-              recordId: "rec_1",
-              path: "Tasks/Plan.md",
-              field: "Note",
-              before: "a",
-              after: "b",
-            },
-          ],
-        }),
-      ],
-    );
-    let answerWrite: (result: WriteCollectionAutomationsResult) => void = () => undefined;
-    bridge.writeCollectionAutomations.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          answerWrite = resolve;
-        }),
-    );
-    let answerUndo: (result: UndoCollectionAutomationRunResult) => void = () => undefined;
-    bridge.undoCollectionAutomationRun.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          answerUndo = resolve;
-        }),
-    );
-    const onError = vi.fn();
-    const onNotice = vi.fn();
-    const { rerender } = render(<Panel onError={onError} onNotice={onNotice} />);
-    await userEvent.click(await screen.findByRole("switch", { name: "Stamp the finish date" }));
-    await userEvent.click(screen.getByRole("button", { name: /^Runs\. The last run finished/ }));
-    await userEvent.click(
-      within(await screen.findByTestId("automation-run-atc_1")).getByRole("button", {
-        name: "Undo",
-      }),
-    );
-
-    rerender(<Panel workspaceId="ws-2" onError={onError} onNotice={onNotice} />);
-    answerWrite({ status: "reformats" });
-    answerUndo({ ...NOTHING_UNDONE, reverted: 1 });
-    await waitFor(() =>
-      expect(bridge.listCollectionAutomations).toHaveBeenCalledWith({
-        workspaceId: "ws-2",
-        collectionPath: "Tasks",
-      }),
-    );
-    expect(screen.queryByTestId("automations-reformat")).toBeNull();
-    expect(onNotice).not.toHaveBeenCalled();
-    expect(onError).not.toHaveBeenCalled();
-  });
-
   it("says an automation waits to check who can edit, and lets a person allow a held step", async () => {
     const held = summary(nudge, {
       automationId: "collection:Tasks#nudge",

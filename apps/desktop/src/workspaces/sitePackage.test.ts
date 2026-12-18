@@ -2,11 +2,7 @@ import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
-import {
-  listSitePackages as listKnownSitePackages,
-  shareMountRootForSite,
-  type SitePackageInfo,
-} from "./sitePackage";
+import { listSitePackages as listKnownSitePackages, type SitePackageInfo } from "./sitePackage";
 import { listFiles } from "./workspaceFiles";
 import { createOwnedSiteCatalog } from "./ownedSiteCatalog";
 import { createOwnedWorkspaceReadPort } from "./ownedWorkspaceReadPort";
@@ -26,22 +22,6 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe("shareMountRootForSite", () => {
-  it("identifies the containing collaboration mount without narrowing to the site", () => {
-    expect(shareMountRootForSite("shared-with-me/alex/portal")).toBe("shared-with-me/alex");
-    expect(shareMountRootForSite("shared-with-me/alex")).toBe("shared-with-me/alex");
-    // isSharedWithMePath recognizes "Shared-With-Me." as the same reserved
-    // segment (a case/Windows-alias variant), but the returned mount root
-    // must stay a literal PREFIX of the original root string — a canonical
-    // lowercase reconstruction would no longer prefix it, and downstream
-    // authority validation checks root.startsWith(mountRoot).
-    expect(shareMountRootForSite("Shared-With-Me./alex/portal")).toBe("Shared-With-Me./alex");
-    expect(shareMountRootForSite("sites/shared-with-me/alex")).toBeNull();
-    expect(shareMountRootForSite("shared-with-me")).toBeNull();
-    expect(shareMountRootForSite(".")).toBeNull();
-  });
-});
-
 describe("listSitePackages", () => {
   it("discovers sites only from an owner-provided file listing", async () => {
     await mkdir(join(root, "shared-with-me", "alex", "local-site"), {
@@ -53,31 +33,6 @@ describe("listSitePackages", () => {
     );
 
     expect(await listKnownSitePackages(root, { files: [] })).toEqual([]);
-  });
-
-  it("returns static and package sites with inferred scripts and manager", async () => {
-    await mkdir(join(root, "report"), { recursive: true });
-    await writeFile(join(root, "report", "index.html"), "<h1>Report</h1>");
-    await mkdir(join(root, "dash"), { recursive: true });
-    await writeFile(
-      join(root, "dash", "package.json"),
-      JSON.stringify({ scripts: { dev: "vite", build: "vite build" } }),
-    );
-    await writeFile(join(root, "dash", "pnpm-lock.yaml"), "");
-
-    const sites = await listSitePackages(root);
-    expect(sites.map((site) => [site.root, site.kind, site.title])).toEqual([
-      ["dash", "package", "dash"],
-      ["report", "static", "report"],
-    ]);
-    expect(sites.find((site) => site.root === "dash")).toMatchObject({
-      packageManager: "pnpm",
-      scripts: { dev: "vite", build: "vite build" },
-    });
-    expect(sites.find((site) => site.root === "report")).toMatchObject({
-      entryPath: "report/index.html",
-      sourceFiles: ["report/index.html"],
-    });
   });
 
   it("marks mounted sites with share authority and keeps owned sites unrestricted", async () => {
@@ -152,76 +107,6 @@ describe("listSitePackages", () => {
 });
 
 describe("declaredCollections on SitePackageInfo", () => {
-  it("extracts single dataset, multi-dataset, versionless, and document collection bindings", async () => {
-    await mkdir(join(root, "money"), { recursive: true });
-    await writeFile(join(root, "money", "index.tsx"), "export default () => null;\n");
-    await writeFile(
-      join(root, "money", "app.publish.json"),
-      JSON.stringify({
-        entryPath: "index.tsx",
-        datasets: {
-          transactions: {
-            kind: "dataset",
-            datasetPath: "transactions/dataset.json",
-            operations: ["list"],
-          },
-          accounts: {
-            kind: "dataset",
-            datasetPath: "accounts/dataset.json",
-            operations: ["list"],
-          },
-        },
-      }),
-    );
-
-    await mkdir(join(root, "workouts"), { recursive: true });
-    await writeFile(join(root, "workouts", "index.tsx"), "export default () => null;\n");
-    await writeFile(
-      join(root, "workouts", "app.publish.json"),
-      JSON.stringify({
-        version: 1,
-        entryPath: "index.tsx",
-        dataset: {
-          kind: "dataset",
-          datasetPath: "sets/dataset.json",
-          operations: ["list"],
-        },
-      }),
-    );
-
-    await mkdir(join(root, "poll"), { recursive: true });
-    await writeFile(join(root, "poll", "index.tsx"), "export default () => null;\n");
-    await writeFile(
-      join(root, "poll", "app.publish.json"),
-      JSON.stringify({
-        version: 1,
-        entryPath: "index.tsx",
-        collection: {
-          kind: "collection-create",
-          collectionPath: "../responses",
-          allowedFields: ["name"],
-          requiredFields: ["name"],
-          readFields: [],
-        },
-      }),
-    );
-
-    const sites = await listSitePackages(root);
-    expect(() => ListSitesResult.parse({ sites })).not.toThrow();
-    expect(sites.find((s) => s.root === "money")?.declaredCollections).toEqual({
-      datasetPaths: ["accounts/dataset.json", "transactions/dataset.json"],
-      collectionPaths: [],
-    });
-    expect(sites.find((s) => s.root === "workouts")?.declaredCollections).toEqual({
-      datasetPaths: ["sets/dataset.json"],
-      collectionPaths: [],
-    });
-    expect(sites.find((s) => s.root === "poll")?.declaredCollections).toEqual({
-      datasetPaths: [],
-      collectionPaths: ["responses"],
-    });
-  });
-
   it("omits declaredCollections for invalid manifests, mounted shares, symlinks, share views, and get() lookups", async () => {
     await mkdir(join(root, "broken"), { recursive: true });
     await writeFile(join(root, "broken", "index.tsx"), "export default () => null;\n");

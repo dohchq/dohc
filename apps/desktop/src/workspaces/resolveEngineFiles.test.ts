@@ -1,46 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import {
-  createEngineFileResolver,
-  resolveEngineFileTargets,
-  workspaceFileRef,
-} from "./resolveEngineFiles";
-
-it("pins batches to one version and isolates an oversized legacy hint", async () => {
-  const engine = new VersionedLoopbackEngine();
-  engine.seedTextFile({ workspace: "w", path: "a.md", text: "a", objectId: "a" });
-  const adapter = new VersionedLiveAdapter(
-    { close() {}, sendRequest: (request) => engine.sendRequest(request) },
-    "w",
-    { workspaceId: "w" },
-  );
-  const draft = await adapter.createNamedVersion({
-    workspaceId: "w",
-    name: "Draft",
-    fromVersionId: "main",
-  });
-  const resolve = adapter.resolveFiles.bind(adapter);
-  const calls = vi.spyOn(adapter, "resolveFiles").mockImplementation(async (input) => {
-    const result = await resolve(input);
-    if (input.versionId === undefined)
-      await adapter.setActiveVersion({ workspaceId: "w", versionId: draft.id });
-    return result;
-  });
-  engine.requests.length = 0;
-  const targets = [
-    ...Array.from({ length: 129 }, () => ({ objectId: "a" })),
-    { path: "x".repeat(49152) },
-    { path: "../invalid" },
-    { path: "a.md" },
-  ];
-  const results = await resolveEngineFileTargets(adapter, "w", targets);
-  expect(results).toHaveLength(targets.length);
-  expect(results.slice(129, 131)).toEqual([{ status: "invalid" }, { status: "invalid" }]);
-  expect(results.at(-1)).toEqual({ status: "found", objectId: "a", path: "a.md" });
-  expect(calls.mock.calls[0]![0].versionId).toBeUndefined();
-  expect(calls.mock.calls.slice(1).every(([input]) => input.versionId === "main")).toBe(true);
-});
+import { createEngineFileResolver, workspaceFileRef } from "./resolveEngineFiles";
 
 it("keeps foreign workspace references absent without querying their ids", async () => {
   const resolveFiles = vi.fn(async () => ({ versionId: "main", results: [] }));
@@ -123,28 +84,6 @@ it("resolves a token through a second admitted share and keeps outside/deleted/m
     ],
   );
   expect(await outside(workspace, refs)).toEqual([{ status: "absent" }]);
-});
-it("old handle refs answer absent after rotation without querying old tokens", async () => {
-  const { workspaceFileRefs } = await import("./workspaceFileReferenceScopes");
-  const oldPin = {
-    receivedSource: "share-source:v1:" + "a".repeat(64),
-    grantId: "grant",
-    generation: 2,
-  };
-  const nextPin = { ...oldPin, receivedSource: "share-source:v1:" + "b".repeat(64) };
-  const selector = { paths: ["docs"], versionId: null, access: "view" as const };
-  const workspace = {
-    workspaceId: "local",
-    shareView: { receivedIdentity: oldPin, grantedSelector: selector },
-  };
-  const refs = workspaceFileRefs(workspace, "share-object:v1:" + "c".repeat(64));
-  const resolveFiles = vi.fn(async () => ({ versionId: "main", results: [] }));
-  const resolve = createEngineFileResolver(
-    async (_workspace, work) => work({ resolveFiles } as unknown as VersionedLiveAdapter),
-    async () => [{ workspace, pin: nextPin, selector, assertCurrent() {} }],
-  );
-  expect(await resolve(workspace, refs)).toEqual([{ status: "absent" }]);
-  expect(resolveFiles).not.toHaveBeenCalled();
 });
 it("damaged pins, lowered generations, rotation, and pre-token stores never create a received ref", async () => {
   const { workspaceFileRefs, refreshReceivedReferencePin } =

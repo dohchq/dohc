@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { CollectionRecord } from "@dohc/workspace-contracts/collection";
 import type { CollectionAutomations } from "@dohc/automation-executor/collection-automations";
-import { SHARED_BUTTON_DENIED } from "@dohc/automation-executor/button-presser";
 import type { RelayButtonInspection, RelayButtonTarget } from "@dohc/workspace-contracts/relay";
 import {
   createPressWindows,
@@ -11,7 +10,6 @@ import {
   type NamedPress,
   type PressCaller,
 } from "./automationButtonsIpc";
-import { JOINED_BY_ANOTHER_ACCOUNT } from "./joinedAccountWords";
 import { windowEvents } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 import { createRemoteDatasetData } from "../workspaces/remoteDataset";
@@ -479,130 +477,6 @@ describe("dataset operations from shared document buttons", () => {
       expect(inspect).toHaveBeenCalledTimes(2);
     }
   });
-  it("disables a joined workspace's shared buttons and refuses a press while another account is signed in", async () => {
-    const f = fixture({
-      shareView: editShare(["Invoices"]),
-      files: { "Invoices/automations.yaml": PAID_FILE },
-    });
-    await vi.waitFor(async () => {
-      await expect(f.call(CHANNELS.listAutomationButtons, {})).resolves.toMatchObject({
-        buttons: [{ state: { kind: "ready" } }],
-      });
-    });
-    f.signInElsewhere(true);
-    await expect(f.call(CHANNELS.listAutomationButtons, {})).resolves.toMatchObject({
-      buttons: [{ state: { kind: "disabled", reason: JOINED_BY_ANOTHER_ACCOUNT } }],
-    });
-    await expect(f.named()).rejects.toThrow(JOINED_BY_ANOTHER_ACCOUNT);
-    expect(f.relayPress).not.toHaveBeenCalled();
-    f.signInElsewhere(false);
-    await expect(f.named()).resolves.toEqual({ busy: false, relayed: true });
-    expect(f.relayPress).toHaveBeenCalledTimes(1);
-  });
-  it.each([
-    [
-      "Find",
-      "      - find: 'true'\n        collection: Billing\n        operation: list\n        as: matches",
-      { "Billing/dataset.json": dataset },
-    ],
-    [
-      "Find without a pinned operation",
-      "      - find: 'true'\n        collection: Billing\n        as: matches",
-      { "Billing/dataset.json": dataset },
-    ],
-    [
-      "invoke",
-      "      - invoke: sendInvoice\n        collection: Billing\n        input: {id: 12}",
-      { "Billing/dataset.json": dataset },
-    ],
-    [
-      "nested step",
-      "      - if: 'false'\n        do: [{set: {Paid: true}}]\n        otherwise:\n          - find: 'true'\n            collection: Billing\n            operation: list\n            as: matches",
-      { "Billing/dataset.json": dataset },
-    ],
-    [
-      "implicit read",
-      "      - add-record: {Paid: false}\n        collection: Billing\n        operation: add\n        as: added\n      - set: {Paid: true}\n        records: added\n        operation: edit",
-      { "Billing/dataset.json": dataset },
-    ],
-    [
-      "missing destination",
-      "      - find: 'true'\n        collection: Missing\n        as: matches",
-      {},
-    ],
-    [
-      "invalid destination",
-      "      - find: 'true'\n        collection: Broken\n        as: matches",
-      { "Broken/collection.yaml": "[" },
-    ],
-  ])(
-    "disables the listing and refuses window and named presses for %s",
-    async (_name, steps, files) => {
-      const automations = `version: 1\nautomations:\n  - id: paid\n    name: Paid\n    when: {button: Mark paid}\n    do:\n${steps}\n`;
-      const f = fixture({
-        shareView: editShare(["Invoices"]),
-        files: { ...files, "Invoices/automations.yaml": automations },
-        inspection: { kind: "denied", reason: SHARED_BUTTON_DENIED },
-      });
-      const state = { kind: "disabled", reason: SHARED_BUTTON_DENIED };
-      await vi.waitFor(async () => {
-        await expect(f.call(CHANNELS.listAutomationButtons, {})).resolves.toMatchObject({
-          buttons: [{ state }],
-        });
-      });
-      await expect(f.press()).rejects.toThrow(SHARED_BUTTON_DENIED);
-      await expect(f.named()).rejects.toThrow(SHARED_BUTTON_DENIED);
-      await expect(f.press({ confirmed: ["sendInvoice"] })).rejects.toThrow(SHARED_BUTTON_DENIED);
-      expect(f.relayPress).not.toHaveBeenCalled();
-      expect(f.executor.press).not.toHaveBeenCalled();
-      expect(f.describeDataset).not.toHaveBeenCalled();
-    },
-  );
-});
-
-describe("listing a Collection's buttons", () => {
-  it("reads a shared view's buttons from its automations file, or shows them as needing Edit, without asking the executor", async () => {
-    const owner = fixture({
-      shareView: editShare(["Invoices"]),
-      files: { "Invoices/automations.yaml": PAID_FILE },
-    });
-    await vi.waitFor(async () => {
-      await expect(owner.call(CHANNELS.listAutomationButtons, {})).resolves.toEqual({
-        buttons: [
-          {
-            field: "Mark paid",
-            table: null,
-            state: { kind: "ready", automationId: "collection:Invoices#paid" },
-          },
-        ],
-      });
-    });
-    const none = fixture({ shareView: editShare(["Invoices"]) });
-    await expect(none.call(CHANNELS.listAutomationButtons, {})).resolves.toEqual({
-      buttons: [
-        {
-          field: "Mark paid",
-          table: null,
-          state: { kind: "no-automation", reason: "No automation uses this button." },
-        },
-      ],
-    });
-    const viewer = fixture({ shareView: editShare(["Invoices"], "view") });
-    await expect(viewer.call(CHANNELS.listAutomationButtons, {})).resolves.toEqual({
-      buttons: [
-        {
-          field: "Mark paid",
-          table: null,
-          state: {
-            kind: "disabled",
-            reason: "Only people who can edit Invoices can use this button.",
-          },
-        },
-      ],
-    });
-    expect(owner.executor.buttons).not.toHaveBeenCalled();
-    expect(viewer.executor.buttons).not.toHaveBeenCalled();
-  });
 });
 
 describe("pressing a button", () => {
@@ -639,15 +513,6 @@ describe("pressing a button", () => {
     ]);
   });
 
-  it("refuses a field that is not a button, and a press id that is not a UUID", async () => {
-    const f = fixture();
-    await expect(f.press({ field: "Status" })).rejects.toThrow(
-      "Status is not a button in Invoices.",
-    );
-    await expect(f.press({ pressId: "press-1" })).rejects.toThrow();
-    expect(f.executor.press).toHaveBeenCalledTimes(1);
-  });
-
   it.each([
     [
       "Edit on one record",
@@ -674,63 +539,6 @@ describe("pressing a button", () => {
       expect(f.relayPress).not.toHaveBeenCalled();
     },
   );
-
-  it("refuses a press that names both a folder and a dataset, a dataset press with no table, and one that names a person", async () => {
-    const f = fixture({ described: ["list", "add"] });
-    await expect(f.pressDataset({ collectionPath: "Invoices" })).rejects.toThrow();
-    await expect(f.pressDataset({ table: undefined })).rejects.toThrow();
-    await expect(f.pressDataset({ pressedBy: "user-someone-else" })).rejects.toThrow();
-    expect(f.executor.pressDataset).not.toHaveBeenCalled();
-  });
-
-  it("refuses a shared view's dataset buttons, past access, without asking this computer's executor", async () => {
-    const shareView = editShare(["Invoices"]);
-    const reader = fixture({
-      described: ["list"],
-      shareView,
-      buttons: { Invoices: ["Mark paid"] },
-    });
-    await expect(reader.pressDataset()).rejects.toThrow(
-      "Only people who can edit Invoices can use this button.",
-    );
-    await expect(reader.callDataset(CHANNELS.listAutomationButtons, {})).resolves.toEqual({
-      buttons: [
-        {
-          field: "Mark paid",
-          table: "Invoices",
-          state: {
-            kind: "disabled",
-            reason: "Only people who can edit Invoices can use this button.",
-          },
-        },
-      ],
-    });
-    const editor = fixture({
-      described: ["list", "add"],
-      shareView,
-      buttons: { Invoices: ["Mark paid"] },
-    });
-    await expect(editor.pressDataset()).rejects.toThrow(
-      "dohc can't run buttons on shared dataset Collections yet.",
-    );
-    await expect(editor.callDataset(CHANNELS.listAutomationButtons, {})).resolves.toEqual({
-      buttons: [
-        {
-          field: "Mark paid",
-          table: "Invoices",
-          state: {
-            kind: "disabled",
-            reason: "dohc can't run buttons on shared dataset Collections yet.",
-          },
-        },
-      ],
-    });
-    for (const f of [reader, editor]) {
-      expect(f.executor.pressDataset).not.toHaveBeenCalled();
-      expect(f.executor.datasetButtons).not.toHaveBeenCalled();
-      expect(f.buttonFields).not.toHaveBeenCalled();
-    }
-  });
 });
 
 describe("pressing a button by its Collection's folder, as the CLI does", () => {

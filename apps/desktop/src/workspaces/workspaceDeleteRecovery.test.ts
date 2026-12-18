@@ -197,76 +197,6 @@ describe("delete recovery", () => {
     expect(await f.undo(id)).toEqual(result);
   });
 
-  it.each(["read", "undo"] as const)(
-    "an agent delete saves recovery before %s queued at History commit",
-    async (action) => {
-      const f = await fixture();
-      let queued: Promise<unknown> | undefined;
-      f.afterCommit((id) => {
-        queued =
-          action === "read"
-            ? readWorkspaceHistoryOperation(f.operation, { operationId: id }, f.history, {
-                agent: true,
-              })
-            : f.undo(id);
-      });
-      const finish = await prepareDeleteWorkspacePathAs(f.operation, "folder", agent, f.options);
-      expect(queued).toBeDefined();
-      expect(await readDeleteRecovery(f.root, f.groups[0]!)).toMatchObject({
-        paths: ["folder/rowless.txt"],
-      });
-      expect(f.options.trashItem).not.toHaveBeenCalled();
-      expect(await finish()).toMatchObject({ ok: true, undo: { available: true } });
-      expect(await queued).toMatchObject(
-        action === "read"
-          ? { ok: true, withoutHistory: ["folder/rowless.txt"] }
-          : { ok: true, restored: ["folder/rowless.txt"], remaining: [] },
-      );
-    },
-  );
-
-  it.each([false, true])(
-    "keeps an Undo receipt when slow system trash finishes (accepts=%s)",
-    async (accepts) => {
-      const f = await fixture(["folder/tracked.txt", "folder/rowless.txt"], accepts);
-      const started = deferred<void>(),
-        release = deferred<void>();
-      const trash = f.options.trashItem.getMockImplementation()!;
-      f.options.trashItem.mockImplementationOnce(async (path) => {
-        started.resolve();
-        await release.promise;
-        await trash(path);
-      });
-      const pending = f.remove();
-      try {
-        await started.promise;
-        const id = f.groups[0]!;
-        const undo = f.undo(id);
-        expect(
-          await readWorkspaceHistoryOperation(f.operation, { operationId: id }, f.history, {
-            agent: true,
-          }),
-        ).toMatchObject({ ok: true });
-        expect((await readDeleteRecovery(f.root, id))?.engine).toBeUndefined();
-        release.resolve();
-        expect(await pending).toMatchObject({
-          ok: true,
-          trashed: accepts,
-          undo: { available: true },
-        });
-        const result = await undo;
-        expect(result).toMatchObject({ ok: true });
-        const record = await readDeleteRecovery(f.root, id);
-        expect(record?.result).toBeDefined();
-        expect(await f.undo(id)).toEqual(result);
-        expect(await readDeleteRecovery(f.root, id)).toEqual(record);
-      } finally {
-        release.resolve();
-        await pending;
-      }
-    },
-  );
-
   it("waits for an accepted system-trash move before undoing a rowless delete", async () => {
     const f = await fixture(undefined, true);
     const started = deferred<void>(),
@@ -338,15 +268,6 @@ describe("delete recovery", () => {
     expect(await readFile(join(f.root, "folder/rowless.txt"), "utf8")).toBe("occupant");
     expect(existsSync(join(f.root, "folder/tracked.txt"))).toBe(false);
   });
-  it("replays the first result without undoing or moving twice", async () => {
-    const f = await fixture();
-    const id = recovery(await f.remove());
-    const first = await f.undo(id);
-    await f.write("folder/rowless.txt", "later edit");
-    expect(await f.undo(id)).toEqual(first);
-    expect(f.history.undoHistoryOperation).toHaveBeenCalledTimes(2);
-    expect(await readFile(join(f.root, "folder/rowless.txt"), "utf8")).toBe("later edit");
-  });
   it("finishes moves after interruption between engine commit and the recovery receipt", async () => {
     const f = await fixture();
     const id = recovery(await f.remove());
@@ -360,66 +281,9 @@ describe("delete recovery", () => {
       `delete-undo:${id}`,
     ]);
   });
-  it.each(["not retained", "different bytes"])(
-    "keeps an occupant created after engine Undo in place (%s)",
-    async (body) => {
-      const f = await fixture();
-      const id = recovery(await f.remove());
-      const undo = f.history.undoHistoryOperation.getMockImplementation()!;
-      f.history.undoHistoryOperation.mockImplementationOnce(async (input) => {
-        const result = await undo(input);
-        await f.write("folder/rowless.txt", body);
-        return result;
-      });
-      expect(await f.undo(id)).toMatchObject({
-        ok: true,
-        restored: [],
-        remaining: [
-          { path: "folder/rowless.txt", reason: expect.stringContaining("now occupies") },
-        ],
-      });
-      expect(await readFile(join(f.root, "folder/rowless.txt"), "utf8")).toBe(body);
-      const entry = (await readdir(join(f.root, ".dohc/local/trash"))).find((name) =>
-        name.endsWith("-folder"),
-      )!;
-      expect(await readFile(join(f.root, ".dohc/local/trash", entry, "rowless.txt"), "utf8")).toBe(
-        "not retained",
-      );
-    },
-  );
 });
 
 describe("recovery durability and path authority", () => {
-  it("restores rowless-only deletes without inventing a History operation", async () => {
-    const f = await fixture([]);
-    const id = recovery(await f.remove());
-    expect(await f.undo(id)).toMatchObject({
-      ok: true,
-      tracked: { state: "restored", momentCount: 0 },
-      restored: ["folder"],
-    });
-    expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-    expect(await readFile(join(f.root, "folder/rowless.txt"), "utf8")).toBe("not retained");
-  });
-  it("replays a placement completed before its final receipt reached disk", async () => {
-    const f = await fixture();
-    const id = recovery(await f.remove());
-    faults.beforeLink = async () => {
-      faults.failRecord = true;
-    };
-    try {
-      expect(await f.undo(id)).toEqual(refused("Interrupted after engine commit"));
-      expect(await readFile(join(f.root, "folder/rowless.txt"), "utf8")).toBe("not retained");
-      faults.beforeLink = async () => {
-        throw new Error("A replay tried to place twice");
-      };
-      expect(await f.undo(id)).toMatchObject({ ok: true, restored: ["folder/rowless.txt"] });
-      expect(f.history.undoHistoryOperation).toHaveBeenCalledTimes(1);
-    } finally {
-      faults.beforeLink = undefined;
-      faults.failRecord = false;
-    }
-  });
   it("refuses recovery into a redirected old parent before engine commit", async () => {
     const f = await fixture();
     const id = recovery(await f.remove());

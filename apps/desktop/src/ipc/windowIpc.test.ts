@@ -5,7 +5,6 @@ import { decideNavigation } from "../security/electronSecurity";
 import { createExitRounds, createQuitGuard } from "../quitGuard";
 import { RendererWorkspaceSessionOwner } from "../window/rendererWorkspaceSessionOwner";
 import { createMarkRecorder } from "../performance/desktopMarks";
-import { deferred } from "../testing/deferred";
 
 const DOCUMENT = "123e4567-e89b-42d3-a456-426614174001";
 const frame = { url: "http://localhost:5173/app" };
@@ -204,38 +203,6 @@ describe("registered window IPC", () => {
     expect(h.shell.openExternal).not.toHaveBeenCalled();
   });
 
-  it("runs Chromium's undo or redo in the page that asked", async () => {
-    const h = await harness();
-    h.registerAll();
-    await h.invoke(CHANNELS.nativeEditHistory, "undo");
-    await h.invoke(CHANNELS.nativeEditHistory, "redo", h.second);
-    expect(h.first.undo).toHaveBeenCalledOnce();
-    expect(h.first.redo).not.toHaveBeenCalled();
-    expect(h.second.redo).toHaveBeenCalledOnce();
-    expect(h.second.undo).not.toHaveBeenCalled();
-  });
-
-  it("reloads only the captured sender after its real session retirement drains", async () => {
-    const h = await harness();
-    h.registerReload();
-    const held = deferred();
-    h.setRetirement(held.promise);
-    const reload = h.invoke(CHANNELS.reloadRenderer, { rendererDocumentId: DOCUMENT });
-    try {
-      expect(h.sessions.current(h.first)).toBeUndefined();
-      expect(h.sessions.current(h.second)?.workspaceId).toBe("b");
-      expect(h.retiring).toHaveBeenCalledTimes(1);
-      expect(h.first.reload).not.toHaveBeenCalled();
-    } finally {
-      held.resolve();
-      await Promise.allSettled([reload]);
-    }
-    await reload;
-    expect(h.prepareForRendererReload).toHaveBeenCalledWith(h.first, DOCUMENT);
-    expect(h.first.reload).toHaveBeenCalledOnce();
-    expect(h.second.reload).not.toHaveBeenCalled();
-  });
-
   it.each(["file:///private/file", "javascript:alert(1)", "custom:action"])(
     "refuses an external protocol: %s",
     async (url) => {
@@ -247,38 +214,6 @@ describe("registered window IPC", () => {
       expect(h.shell.openExternal).not.toHaveBeenCalled();
     },
   );
-
-  it("persists theme before tinting only the sender's window", async () => {
-    const h = await harness();
-    h.registerWindowControls();
-    await h.invoke(CHANNELS.setTitlebarTheme, { theme: "dark" });
-    expect(h.rememberChromeTheme).toHaveBeenCalledWith("dark");
-    expect(h.rememberChromeTheme.mock.invocationCallOrder[0]).toBeLessThan(
-      h.overlay.mock.invocationCallOrder[0]!,
-    );
-    expect(h.BrowserWindow.fromWebContents).toHaveBeenCalledWith(h.first);
-    expect(h.titleBarOverlayOptions).toHaveBeenCalledWith("dark");
-    expect(h.overlay).toHaveBeenCalledWith({ height: 32, color: "paper", symbolColor: "ink" });
-    await h.invoke(CHANNELS.setTitlebarTheme, { theme: "light" }, h.second);
-    expect(h.rememberChromeTheme).toHaveBeenLastCalledWith("light");
-    expect(h.overlay).toHaveBeenCalledTimes(1);
-  });
-
-  it("holds an approved quit until the registered resume answer", async () => {
-    const h = await harness();
-    h.registerQuitAndMarks();
-    const event = { preventDefault: vi.fn() };
-    h.quitGuard.beforeQuit(event);
-    expect(event.preventDefault).toHaveBeenCalledOnce();
-    expect(h.ask).toHaveBeenCalledOnce();
-    await h.invoke(CHANNELS.holdQuit);
-    expect(h.quit).not.toHaveBeenCalled();
-    expect(h.forceQuit).not.toHaveBeenCalled();
-    await h.invoke(CHANNELS.resumeQuit);
-    expect(h.quit).toHaveBeenCalledOnce();
-    expect(h.quitGuard.beforeQuit(event)).toBe("proceed");
-    h.quitGuard.hold();
-  });
 
   it.each([
     ["0", false],

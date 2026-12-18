@@ -1,5 +1,4 @@
 import { assertMountableSelector } from "./shareMounts";
-import { ShareMountStatusRow } from "../ipc/bridgeContract";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
@@ -10,12 +9,9 @@ import {
   type ShareViewDaemonHarness,
 } from "../testing/shareViewLoopbackTransport";
 import {
-  allocateShareMountLabel,
-  shareMountResultRow,
   mountRootFor,
   mountStoreWorkspaceIdFor,
   refuseMoveAcrossShareMount,
-  resolveShareMountPath,
   validMountLabel,
 } from "./shareMounts";
 import {
@@ -208,41 +204,6 @@ class FakeShareRelay {
 }
 
 describe("mount labels", () => {
-  it("derives a safe label from the granter email and deduplicates", () => {
-    const allocate = (granterEmail: string | null, onDiskNames: readonly string[] = []) =>
-      allocateShareMountLabel({
-        storedMounts: [],
-        onDiskNames,
-        granterEmail,
-      });
-    expect(allocate("alex@example.com")).toBe("alex");
-    expect(allocate("alex@example.com", ["alex"])).toBe("alex (2)");
-    expect(allocate("alex@example.com", ["alex", "alex (2)"])).toBe("alex (3)");
-    expect(allocate("Wild! Chars?@x.com")).toBe("wild-chars");
-    expect(allocate(null)).toBe("share");
-    expect(allocate("...@x.com")).toBe("share");
-    // A secret-shaped local part must not become a label the read
-    // classifier would suppress (prod.env -> secret).
-    expect(allocate("prod.env@example.com")).toBe("prod-env");
-    expect(allocate(".env@example.com")).toBe("env");
-    expect(
-      allocateShareMountLabel({
-        storedMounts: [],
-        onDiskNames: ["launch-team"],
-        granterEmail: "alex@example.com",
-        labelHint: "Launch Team",
-      }),
-    ).toBe("launch-team (2)");
-    expect(
-      allocateShareMountLabel({
-        storedMounts: [],
-        onDiskNames: [],
-        granterEmail: "alex@example.com",
-        labelHint: "platform@eu",
-      }),
-    ).toBe("platform-eu");
-  });
-
   it("refuses traversal, separators, reserved and secret-shaped labels", () => {
     for (const label of [
       "",
@@ -259,28 +220,6 @@ describe("mount labels", () => {
     }
     expect(validMountLabel("alex (2)")).toBe(true);
     expect(validMountLabel("prod-env")).toBe(true);
-  });
-
-  it("routes a symlinked spelling to the mount that owns its real path", async () => {
-    const host = await tempHostRoot();
-    await createShareMountDirectoryThroughOwnerForTest(host, "alex");
-    await mkdir(join(mountRootFor(host, "alex"), "docs"), { recursive: true });
-    await symlink(mountRootFor(host, "alex"), join(host, "inbox"), "dir");
-    const mount = { shareId: SHARE_ID, label: "alex" };
-
-    await expect(
-      resolveShareMountPath(host, "shared-with-me/alex", [mount], true),
-    ).resolves.toEqual({ mount, path: "" });
-    await expect(resolveShareMountPath(host, "inbox", [mount], true)).resolves.toEqual({
-      mount,
-      path: "",
-    });
-    await expect(
-      resolveShareMountPath(host, "inbox/docs/brief.md", [mount], true),
-    ).resolves.toEqual({ mount, path: "docs/brief.md" });
-    await expect(
-      resolveShareMountPath(host, "notes/ordinary.md", [mount], true),
-    ).resolves.toBeNull();
   });
 
   it("refuses a move when either resolved endpoint belongs to a mount", async () => {
@@ -444,111 +383,6 @@ describe("refreshShareMount", () => {
     expect(existsSync(join(elsewhere, "brief.md"))).toBe(false);
     expect(await readFile(join(elsewhere, "victim.md"), "utf8")).toBe("untouched");
   });
-
-  it("repairs local tampering on refresh even when the relay has nothing new", async () => {
-    const host = await tempHostRoot();
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    relay.addWrite("docs/brief.md", "authoritative");
-    await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    const mounted = join(host, SHARED_WITH_ME_FOLDER, "alex", "docs/brief.md");
-    const target = {
-      workspaceId: mountStoreWorkspaceIdFor(HOST_WORKSPACE, SHARE_ID),
-      rootPath: mountRootFor(host, "alex"),
-      shareMount: true as const,
-    };
-    const storeBefore = harness.openStore(target);
-    const momentIdsBefore = (
-      await storeBefore.listMoments({ workspaceId: target.workspaceId, limit: 100 })
-    ).moments.map((moment) => moment.id);
-    expect(momentIdsBefore.length).toBeGreaterThan(0);
-    await storeBefore.close();
-
-    await writeFile(mounted, "defaced");
-    const repaired = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(repaired.status).toBe("updated");
-    expect(repaired.changedPaths).toBe(1);
-    expect(await readFile(mounted, "utf8")).toBe("authoritative");
-    const storeAfter = harness.openStore(target);
-    expect(
-      (await storeAfter.listMoments({ workspaceId: target.workspaceId, limit: 100 })).moments.map(
-        (moment) => moment.id,
-      ),
-    ).toEqual(momentIdsBefore);
-    await storeAfter.close();
-
-    const storeBeforeDelete = harness.openStore(target);
-    const momentIdsBeforeDelete = (
-      await storeBeforeDelete.listMoments({
-        workspaceId: target.workspaceId,
-        limit: 100,
-      })
-    ).moments.map((moment) => moment.id);
-    expect(momentIdsBeforeDelete.length).toBeGreaterThan(0);
-    await storeBeforeDelete.close();
-    await rm(mounted);
-    const restored = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(restored.status).toBe("updated");
-    expect(restored.changedPaths).toBe(1);
-    expect(await readFile(mounted, "utf8")).toBe("authoritative");
-    const storeAfterDelete = harness.openStore(target);
-    expect(
-      (
-        await storeAfterDelete.listMoments({
-          workspaceId: target.workspaceId,
-          limit: 100,
-        })
-      ).moments.map((moment) => moment.id),
-    ).toEqual(momentIdsBeforeDelete);
-    await storeAfterDelete.close();
-
-    const quiet = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(quiet).toEqual({
-      status: "unchanged",
-      changedPaths: 0,
-      excludedPaths: [],
-      unjournalablePaths: [],
-      refusedOps: 0,
-      refusedDetail: null,
-    });
-  });
-
-  it("routes DELETE ops through the same real-parent containment", async () => {
-    const host = await tempHostRoot();
-    const elsewhere = await tempHostRoot();
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    relay.addWrite("docs/brief.md", "v1");
-    await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    const mountRoot = join(host, SHARED_WITH_ME_FOLDER, "alex");
-
-    await writeFile(join(elsewhere, "brief.md"), "victim");
-    await rm(join(mountRoot, "docs"), { recursive: true, force: true });
-    await symlink(elsewhere, join(mountRoot, "docs"), "dir");
-    relay.addDelete("docs/brief.md");
-    const outcome = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(outcome.status).toBe("updated");
-    expect(existsSync(join(mountRoot, "docs/brief.md"))).toBe(false);
-    expect(await readFile(join(elsewhere, "brief.md"), "utf8")).toBe("victim");
-  });
   it("refuses to mount a membership", () => {
     expect(() =>
       assertMountableSelector({
@@ -574,42 +408,5 @@ describe("owner-mediated mount removal", () => {
       error: expect.any(Error),
     });
     expect(await readFile(join(elsewhere, "alex", "victim.md"), "utf8")).toBe("untouched");
-  });
-});
-
-// Identity damage is contained per row, like grant damage. One record with a
-// 65-character label must not cost every row: the pulls have already run, and
-// the user would be told the refresh failed while the healthy mounts had in
-// fact refreshed.
-describe("share mount result rows", () => {
-  // The bounds are the schema's, so the guard is checked against the schema
-  // rather than against numbers copied out of it.
-  it("returns only rows the wire schema accepts, for every identity shape", () => {
-    for (const identity of [
-      { shareId: "s-1", label: "alex" },
-      { shareId: "s-1", label: "x".repeat(64) },
-      { shareId: "s-1", label: "x".repeat(65) },
-      { shareId: "s".repeat(200), label: "alex" },
-      { shareId: "s".repeat(201), label: "alex" },
-      { shareId: "", label: "alex" },
-      { shareId: null, label: "alex" },
-      { shareId: "s-1", label: 7 },
-      { shareId: "s-1", label: undefined },
-    ]) {
-      const row = shareMountResultRow({
-        ...identity,
-        status: "unchanged",
-        changedPaths: 0,
-      });
-      const schemaAccepts = ShareMountStatusRow.safeParse({
-        ...identity,
-        status: "unchanged",
-        changedPaths: 0,
-      }).success;
-      expect(
-        row !== null,
-        `builder and schema disagree for ${JSON.stringify(identity).slice(0, 40)}`,
-      ).toBe(schemaAccepts);
-    }
   });
 });

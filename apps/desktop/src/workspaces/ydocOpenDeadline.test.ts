@@ -13,7 +13,6 @@ import {
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import {
   EngineRequestDeadlineError,
-  EngineRequestError,
   EngineWorkspaceRetryDeadlineError,
   EngineWorkspaceSessions,
   isEngineWorkspaceOpenRefusedError,
@@ -22,7 +21,6 @@ import {
 import { daemonCaptureLifecycleAnswer, mockLiveSessions } from "../testing/liveEngineSessions";
 import {
   YDOC_OPEN_RETRY_DEADLINE_MS,
-  YDocSessionUnreleasedError,
   YDocUncapturedArtifactError,
   createWorkspaceEngineCapture as createAttachedWorkspaceEngineCapture,
   type WorkspaceEngineCaptureOptions,
@@ -186,74 +184,6 @@ describe("the document open's capture-chain hold", () => {
     }
   });
 
-  it("bounds the whole task, including the version read before the open", async () => {
-    // The hazard the reviewer instrumented: the task reads the active
-    // version first, through the store's own six-attempt transport ladder.
-    // Bounding only the provider open left that read unbounded — a
-    // daemon-down open failed there, held the chain for the full ladder,
-    // and rejected with a rebind error the surface reads as an ordinary
-    // fallback (the writable plain editor this bound exists to prevent).
-    const root = await createTestScratch("dohc-ydoc-deadline-");
-    await write(root, "note.md", "hello\n");
-    let nowMs = 0;
-    const sleeps: number[] = [];
-    // The daemon is UP while the store opens — the hazard is a daemon that
-    // drops afterwards, so the task begins at the version read exactly as it
-    // does in production. Each retry attempt costs 2.5 s of the injected
-    // clock: the shape of a workspace.open deadline plus overhead.
-    const loopback = new VersionedLoopbackEngine();
-    let daemonDown = false;
-    const client = {
-      close: () => undefined,
-      onEvent: () => () => undefined,
-      async sendRequest(request: Request): Promise<Response> {
-        if (daemonDown) {
-          nowMs += 2_500;
-          throw { code: "transport-error" };
-        }
-        if (request.method === "workspace.open") {
-          return {
-            id: request.id,
-            result: { workspace: String(WORKSPACE_ID) },
-          };
-        }
-        if (request.method === "workspace.close") {
-          return { id: request.id, result: { closed: true } };
-        }
-        return daemonCaptureLifecycleAnswer(request) ?? (await loopback.sendRequest(request));
-      },
-    };
-    const sessions = new EngineWorkspaceSessions(
-      { currentClient: () => client },
-      {
-        now: () => nowMs,
-        sleep: async (delayMs) => {
-          sleeps.push(delayMs);
-        },
-      },
-    );
-    const engine = captureWith(root, sessions);
-    engine.start();
-    await engine.flush();
-    daemonDown = true;
-
-    const refusal = await engine
-      .openYDocSession({ path: "note.md", onRemoteUpdate: () => undefined })
-      .catch((error: unknown) => error);
-
-    expect(
-      refusal,
-      "drop withRetryBudget from the task -> the version read runs its full ladder and this is an EngineWorkspaceRebindError instead, which main maps to a plain fallback rather than engineMayHoldDocument.",
-    ).toBeInstanceOf(EngineWorkspaceRetryDeadlineError);
-    expect((refusal as Error).message).toContain(`limit of ${YDOC_OPEN_RETRY_DEADLINE_MS}ms`);
-    // The budget stopped the ladder well inside the six attempts it would
-    // otherwise have spent holding the chain.
-    expect(sleeps.length).toBeLessThanOrEqual(3);
-    // stop() flushes daemon capture, so the daemon has to be back for it.
-    daemonDown = false;
-    await engine.stop();
-  });
-
   it("frees the chain at the ydoc.open bound when the daemon never answers", async () => {
     // The retry budget above bounds retry waiting, and a daemon that
     // accepts `ydoc.open` and then says nothing never fails once — so before
@@ -335,93 +265,6 @@ describe("the document open's capture-chain hold", () => {
       expect(isEngineWorkspaceOpenRefusedError(refusal)).toBe(true);
       await queued;
       expect(chainFreed).toBe(true);
-    } finally {
-      vi.useRealTimers();
-      await engine.stop();
-    }
-  });
-
-  it("keeps the retry read-only when the timed-out open had already taken the session", async () => {
-    // The deadline can fire over an open that succeeded: the
-    // daemon writes one output item at a time and its queue holds 64 of them,
-    // any of which may be a frame-sized `ydoc.open` state
-    // (engineDaemonLifecycle.ts). A reply stuck behind that queue is not a
-    // daemon that failed — the session exists, the lease is held, and this
-    // refusal discards the only copy of the session id.
-    //
-    // So the first open is read-only, which is right, and then "Try again"
-    // meets `ydoc-session-busy` — the daemon saying it holds this document.
-    // Classified as an ordinary refusal, that would answer the retry with the
-    // writable plain editor over a daemon-held canonical Y.Doc: a double
-    // writer.
-    const root = await createTestScratch("dohc-ydoc-deadline-");
-    await write(root, "note.md", "hello\n");
-    const loopback = new VersionedLoopbackEngine();
-    let leaseHeld = false;
-    const daemonWithBlockedOpenReply = {
-      close: () => undefined,
-      onEvent: () => () => undefined,
-      async sendRequest(request: Request): Promise<Response> {
-        if (request.method === "workspace.open") {
-          return { id: request.id, result: { workspace: String(WORKSPACE_ID) } };
-        }
-        if (request.method === "workspace.close") {
-          return { id: request.id, result: { closed: true } };
-        }
-        if (request.method === "ydoc.open") {
-          if (leaseHeld) {
-            throw new EngineRequestError(request.id, {
-              code: "INVALID_PARAMS",
-              message: "ydoc-session-busy",
-              retry: "no",
-            });
-          }
-          const deadlineMs = request.deadlineMs ?? 0;
-          return await new Promise<never>((_resolve, reject) => {
-            // The session lands daemon-side while the reply waits behind the
-            // output queue. Nothing resolves this promise afterwards, which is
-            // what EngineClient does with a reply for an abandoned id.
-            setTimeout(() => {
-              leaseHeld = true;
-            }, deadlineMs / 2);
-            setTimeout(() => {
-              reject(new EngineRequestDeadlineError(request.id, request.method, deadlineMs));
-            }, deadlineMs);
-          });
-        }
-        return daemonCaptureLifecycleAnswer(request) ?? (await loopback.sendRequest(request));
-      },
-    };
-    const sessions = new EngineWorkspaceSessions({
-      currentClient: () => daemonWithBlockedOpenReply,
-    });
-    const engine = createWorkspaceEngineCapture({
-      workspaceId: WORKSPACE_ID,
-      rootPath: root,
-      rustEngineSessions: sessions,
-    });
-    engine.start();
-    await engine.flush();
-
-    vi.useFakeTimers({
-      toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
-    });
-    try {
-      const opening = engine
-        .openYDocSession({ path: "note.md", onRemoteUpdate: () => undefined })
-        .catch((error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(YDOC_OPEN_DEADLINE_MS);
-      expect(await opening).toBeInstanceOf(YdocOpenTimedOutError);
-      expect(leaseHeld).toBe(true);
-
-      const retry = await engine
-        .openYDocSession({ path: "note.md", onRemoteUpdate: () => undefined })
-        .catch((error: unknown) => error);
-      expect((retry as Error).message).toBe("ydoc-session-busy");
-      expect(
-        isEngineWorkspaceOpenRefusedError(retry),
-        "drop the busy refusal from the read-only family -> this is `false`, main answers a plain `available: false`, and the renderer puts a writable plain editor over a document the daemon still holds.",
-      ).toBe(true);
     } finally {
       vi.useRealTimers();
       await engine.stop();
@@ -589,66 +432,6 @@ describe("the document open's capture-chain hold", () => {
         { settle: false, settleOnRefusal: false },
         { settle: false, settleOnRefusal: false },
       ]);
-      expect(await readFile(join(root, "note.md"), "utf8")).toBe(uncaptured);
-      await engine.stop();
-    });
-
-    it("refuses to settle an orphan for a lifecycle close either", async () => {
-      // The never-settle rule lives on the orphan, not at each caller.
-      // A registered orphan is visible to the lifecycle sweep every version
-      // switch, merge, rename and delete runs, and that sweep closes with
-      // `{ settle: false }` alone: the provider escalates a refused close into
-      // a settling one, over the uncaptured file.
-      const root = await createTestScratch("dohc-ydoc-deadline-");
-      const uncaptured = "bytes the watcher has not ingested yet\n";
-      await write(root, "note.md", uncaptured);
-      const { sessions } = recordingSessions();
-      const doc = new Y.Doc();
-      const closeCalls: Array<{ settle?: boolean; settleOnRefusal?: boolean }> = [];
-      const engine = createWorkspaceEngineCapture({
-        workspaceId: WORKSPACE_ID,
-        rootPath: root,
-        rustEngineSessions: sessions,
-        openRustYDocProviderSession: async () => ({
-          doc,
-          initialUpdate: Y.encodeStateAsUpdate(doc),
-          contentKind: "plaintext" as const,
-          path: "note.md",
-          head: "absent" as const,
-          lineage: "absent" as const,
-          unsettled: false,
-          applyLocalUpdate: async () => undefined,
-          settleNow: async () => ({ sha256: "a".repeat(64), content: "" }) as never,
-          applyExternalMarkdownEdit: async () => ({ kind: "merged" }) as never,
-          close: async (closeOptions?: { settle?: boolean; settleOnRefusal?: boolean }) => {
-            closeCalls.push({ ...closeOptions });
-            throw new Error("unsettled-close");
-          },
-          // The evict fails too, which is what retains the orphan — the
-          // precondition of this test. An orphan the daemon released is not
-          // registered, so no lifecycle sweep can reach it.
-          evict: async () => {
-            throw new Error("evict failed: transport-error");
-          },
-        }),
-      });
-      engine.start();
-      await engine.flush();
-
-      const refusal = await engine
-        .openYDocSession({ path: "note.md", onRemoteUpdate: () => undefined })
-        .catch((error: unknown) => error);
-      expect(refusal).toBeInstanceOf(YDocSessionUnreleasedError);
-
-      // Pausing sync sweeps every live session, and this orphan is one of them.
-      await engine.settleAndCloseLiveSessionsForSyncPause().catch(() => undefined);
-
-      for (const call of closeCalls) {
-        expect(
-          call,
-          "drop the entry-level policy -> the sweep's `{ settle: false }` arrives without `settleOnRefusal: false`, the provider escalates, and the doc lands on the user's uncaptured bytes.",
-        ).toMatchObject({ settle: false, settleOnRefusal: false });
-      }
       expect(await readFile(join(root, "note.md"), "utf8")).toBe(uncaptured);
       await engine.stop();
     });

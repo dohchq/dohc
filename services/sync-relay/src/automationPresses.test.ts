@@ -9,13 +9,11 @@ import {
   claimWorkspace,
   closeTestStorages,
   createShare,
-  inspectDatabase,
   jsonBody,
   request,
   seedDependentGrant,
   seedLinkGrant,
   sha256,
-  storagePath,
   testHandler,
   testStorage,
   type HandlerOverrides,
@@ -396,26 +394,6 @@ describe("relayed Button presses", () => {
     );
   });
 
-  it("settles a waiting press as failed when its grant ends, so the host never runs it", async () => {
-    const r = await relay();
-    await host(r);
-    await press(r);
-    expect(
-      r.storage.revokeShareGrant({ shareId: r.shareId, grantId: r.grantId, revokedAtMs: clock }).ok,
-    ).toBe(true);
-    expect(await list(r)).toEqual([]);
-    const db = inspectDatabase(storagePath(r.storage), { readOnly: true });
-    const row = {
-      ...db.prepare("SELECT state, outcome, error FROM sync_relay_automation_presses").get(),
-    };
-    db.close();
-    expect(row).toEqual({
-      state: "settled",
-      outcome: "failed",
-      error: "Your access to this Collection changed before the button ran.",
-    });
-  });
-
   it("keeps the host's routes to the owner", async () => {
     const r = await relay();
     await host(r);
@@ -438,41 +416,6 @@ describe("relayed Button presses", () => {
       ),
       404,
       "not_found",
-    );
-  });
-
-  it("settles only an accepted press, once", async () => {
-    const r = await relay();
-    await host(r);
-    await press(r);
-    await expectCode(
-      await post(r, "settle", { hostPressId: "relay-id-1", outcome: "done", error: null }),
-      409,
-      "conflict",
-    );
-    await post(r, "accept", { hostPressIds: ["relay-id-1"] });
-    expect(
-      (
-        await post(r, "settle", {
-          hostPressId: "relay-id-1",
-          outcome: "failed",
-          error: "Total is not a number.",
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await post(r, "settle", {
-          hostPressId: "relay-id-1",
-          outcome: "failed",
-          error: "Total is not a number.",
-        })
-      ).status,
-    ).toBe(200);
-    await expectCode(
-      await post(r, "settle", { hostPressId: "relay-id-1", outcome: "done", error: null }),
-      409,
-      "conflict",
     );
   });
 

@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyDatabaseFile,
-  isDatabaseFile,
-  sidecarBasePath,
   databaseOpLogPath,
   databaseSyncStrategy,
   isDatabaseSidecar,
@@ -33,45 +31,16 @@ describe("classifyDatabaseFile", () => {
     expect(isDatabaseSidecar("finance/wallet.sqlite-wal")).toBe(true);
     expect(isDatabaseSidecar("finance/wallet.sqlite")).toBe(false);
   });
-
-  it("exposes the single-source helpers the watcher collapse uses", () => {
-    expect(isDatabaseFile("notes/log.sqlite3")).toBe(true);
-    expect(isDatabaseFile("notes/log.sqlite3-wal")).toBe(false);
-    expect(sidecarBasePath("notes/log.sqlite3-wal")).toBe("notes/log.sqlite3");
-    expect(sidecarBasePath("finance/wallet.sqlite-journal")).toBe("finance/wallet.sqlite");
-    expect(sidecarBasePath("notes/today.md")).toBeNull();
-  });
-
-  it("is not fooled by db-like substrings in non-db names", () => {
-    expect(classifyDatabaseFile("notes/database-design.md")).toBe("not-a-database");
-    expect(classifyDatabaseFile("data/walmart.csv")).toBe("not-a-database");
-  });
 });
 
 describe("databaseSyncStrategy (raw bytes are never CRDT-synced)", () => {
-  it("syncs a visible user database via its operation log, not raw bytes", () => {
-    expect(databaseSyncStrategy("finance/wallet.sqlite")).toBe("operation-log");
-  });
-
   it("never syncs sidecars or hidden internal databases as files", () => {
     expect(databaseSyncStrategy("finance/wallet.sqlite-wal")).toBe("ignore");
     expect(databaseSyncStrategy(".dohc/databases/index.sqlite")).toBe("ignore");
   });
-
-  it("syncs ordinary files as normal file content", () => {
-    expect(databaseSyncStrategy("notes/today.md")).toBe("file-content");
-  });
 });
 
 describe("database operation log", () => {
-  it("derives a stable, inspectable op-log path under .dohc for a visible db", () => {
-    const p = databaseOpLogPath("finance/wallet.sqlite");
-    expect(p.startsWith(".dohc/")).toBe(true);
-    expect(p.endsWith(".jsonl")).toBe(true);
-    expect(databaseOpLogPath("finance/wallet.sqlite")).toBe(p);
-    expect(databaseOpLogPath("data/contacts.db")).not.toBe(p);
-  });
-
   it("never maps two database paths to the same op log (slug ambiguity)", () => {
     // Both slug to a_b.sqlite — the path tag must keep their logs separate, or
     // unrelated operations and versions would interleave in one log.

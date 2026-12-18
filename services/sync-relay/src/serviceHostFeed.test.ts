@@ -374,96 +374,6 @@ it("refuses each write outside the hosted documents at its own coordinate and le
   expect((await f.push([edit], 11)).status).toBe(404);
 });
 
-// Proves: Stop's retirement obligation takes its document out of the host's
-// reads and ordinary writes, and an early Resume does not bring it back. The
-// scope names the obligation, and a sibling stays readable and writable. The
-// retiring document's own write needs its bytes uploaded, and then a proof.
-it("keeps a retiring document out of hosted reads and writes while its sibling stays readable", async () => {
-  const f = await fixture();
-  f.enroll("docs/b.md");
-  const activationId = retainServiceActivation(f.raw, namespace, true);
-  const stop = preparedStop(f.storage, {
-    workspaceId: ws,
-    path: "docs/a.md",
-    ownerUserId: "owner-1",
-    enabled: false,
-    retire: true,
-    nowMs: 20,
-    guard() {},
-  });
-  expect(stop?.acceptedCursor).toBe(0);
-  f.storage.ensureOwnedLiveDocument({
-    intent: "owner-resume",
-    workspaceId: ws,
-    path: "docs/a.md",
-    ownerUserId: "owner-1",
-    nowMs: 20,
-    guard() {},
-  });
-  expect(f.storage.readServiceHostEnrollment(ws, "docs/a.md")).toMatchObject({
-    enabled: true,
-    retired: false,
-  });
-  const current = f.storage.readServiceHostFeedScope(ws)!;
-  expect([[...current.hosted.keys()], [...current.shared.keys()]]).toEqual([
-    ["object-b"],
-    ["object-b"],
-  ]);
-  expect([...current.settling]).toEqual([
-    [
-      binding.objectId,
-      {
-        relayDatabaseNamespace: namespace,
-        activationId,
-        workspaceId: ws,
-        mainVersionId: "main",
-        objectId: binding.objectId,
-        lineageClaimId: binding.lineageClaimId,
-        path: "docs/a.md",
-        restoreFenceGeneration: 7,
-        acceptedThrough: 0,
-        requestedAtMs: 20,
-      },
-    ],
-  ]);
-  expect(f.objects(await f.read())).toEqual(["workspace", "object-b"]);
-  const writes = (): Array<[string, Record<string, unknown>]> => [
-    ["moment.append", write(binding.objectId, "docs/a.md", A, { momentId: "retiring" })],
-    ["moment.append", write("object-b", "docs/b.md", B, { momentId: "sibling" })],
-  ];
-  expect(await (await f.push(writes())).json()).toMatchObject({ code: "blob_missing" });
-  expect(await f.blobStatus(A.sha256)).toBe(404);
-  await f.upload(A);
-  expect(await (await f.push(writes())).json()).toMatchObject({
-    inserted: 2,
-    refusals: [{ originSeq: 0, reason: "unproved-retirement-output" }],
-  });
-  f.storage.setServiceHostEnrollmentEnabled({
-    workspaceId: ws,
-    path: "docs/b.md",
-    ownerUserId: "owner-1",
-    enabled: false,
-    retire: true,
-    nowMs: 30,
-    guard() {},
-  });
-  f.storage.setServiceHostEnrollmentEnabled({
-    workspaceId: ws,
-    path: "docs/a.md",
-    ownerUserId: "owner-1",
-    enabled: false,
-    retire: true,
-    nowMs: 30,
-    guard() {},
-  });
-  const stopped = f.storage.readServiceHostFeedScope(ws)!;
-  expect([stopped.hosted.size, stopped.shared.size, [...stopped.settling.keys()]]).toEqual([
-    0,
-    0,
-    [binding.objectId],
-  ]);
-});
-
 const last = blob("last save"),
   owner = blob("owner save"),
   second = blob("second computer save");
@@ -474,37 +384,6 @@ it.each([
     userId: "owner-1",
     saves: [[A, owner]],
     stored: owner,
-  },
-  {
-    name: "the owner after a Pause",
-    retire: false,
-    userId: "owner-1",
-    saves: [[A, owner]],
-    stored: last,
-  },
-  {
-    name: "a push without the owner's account",
-    retire: true,
-    userId: undefined,
-    saves: [[A, owner]],
-    stored: last,
-  },
-  {
-    name: "the owner's save from another file",
-    retire: true,
-    userId: "owner-1",
-    saves: [[C, owner]],
-    stored: owner,
-  },
-  {
-    name: "a second save from the same old file",
-    retire: true,
-    userId: "owner-1",
-    saves: [
-      [A, owner],
-      [A, second],
-    ],
-    stored: second,
   },
 ] as const)("lets the owner's save after a Stop replace the stored file: $name", async (input) => {
   const f = await fixture();

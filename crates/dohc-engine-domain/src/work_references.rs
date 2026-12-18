@@ -1107,46 +1107,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_repeated_reference_is_a_duplicate() {
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let mut store = EngineStore::open(&root.path().join("engine.db"), 1).unwrap();
-        let outcome = store
-            .write_with(&dohc_engine_storage::NoFaults, |tx| {
-                let insert = |reference: String, kind: &str, target: &str| {
-                    tx.execute(
-                        "INSERT INTO work_references(reference, workspace_id, target_kind, \
-                         target_id, dataset_id, created_at_ms) VALUES (?1, 'ws', ?2, ?3, 'd', 1)",
-                        params![reference, kind, target],
-                    )
-                    .map(|_| ())
-                    .map_err(insert_error)
-                };
-                insert("A".repeat(43), "transactionalCollection", "t")?;
-                Ok::<_, DomainError>([
-                    insert("A".repeat(43), "transactionalCollection", "other"),
-                    insert("B".repeat(43), "transactionalCollection", "t"),
-                    insert("C".repeat(43), "message", "m"),
-                ])
-            })
-            .unwrap();
-        let TxnOutcome::Committed([repeated, same_target, wrong_kind]) = outcome else {
-            panic!("the inserts crashed");
-        };
-        assert!(
-            matches!(repeated, Err(DomainError::DuplicateId)),
-            "{repeated:?}"
-        );
-        assert!(
-            matches!(same_target, Err(DomainError::Storage(_))),
-            "{same_target:?}"
-        );
-        assert!(
-            matches!(wrong_kind, Err(DomainError::Storage(_))),
-            "{wrong_kind:?}"
-        );
-    }
-
-    #[test]
     fn a_minted_reference_is_256_url_safe_bits() {
         let reference = mint_work_reference().unwrap();
         assert!(is_work_reference(&reference), "{reference}");

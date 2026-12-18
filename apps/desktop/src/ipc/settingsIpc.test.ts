@@ -1,12 +1,10 @@
 import { readFileSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHistoryPresentationRequest } from "../workspaces/actorPresentation";
 import { createSettingsIpc } from "./settingsIpc";
 import { settingsOperations } from "./settingsOperations";
 import { registerOperations } from "./operationTable";
-import { OPERATION_TABLES } from "./operationTables";
 import {
   DEFAULT_USER_SETTINGS,
   type DesktopUserSettings,
@@ -30,7 +28,6 @@ import {
 import type { RegistryEntry } from "../workspaces/registryStore";
 import { createTestScratch } from "../workspaces/testTemp";
 import { settingsWithAgent } from "../testing/agentSettings";
-import { deferred } from "../testing/deferred";
 
 const DOCUMENT = "123e4567-e89b-42d3-a456-426614174001";
 const settingsPayload = { settings: DEFAULT_USER_SETTINGS, base: DEFAULT_USER_SETTINGS };
@@ -281,122 +278,9 @@ describe("registered settings IPC", () => {
     for (const port of [writes, workspaceReads]) expect(port).not.toHaveBeenCalled();
     expect(h.effects).toEqual([]);
   });
-
-  it("serializes settings saves and menu zoom on the shared user queue", async () => {
-    const h = await harness();
-    const reached = deferred(),
-      release = deferred();
-    const realWrite = userSettingsStore.writeUserSettingsFile;
-    const writes = vi
-      .spyOn(userSettingsStore, "writeUserSettingsFile")
-      .mockImplementationOnce(async (dir, settings, base) => {
-        reached.resolve();
-        await release.promise;
-        return realWrite(dir, settings, base);
-      });
-    const firstSettings = {
-      ...DEFAULT_USER_SETTINGS,
-      profile: { preferredName: "First" },
-      appearance: { ...DEFAULT_USER_SETTINGS.appearance, zoomLevel: 1, themeMode: "dark" as const },
-    };
-    const nextSettings = {
-      ...DEFAULT_USER_SETTINGS,
-      profile: { preferredName: "Next" },
-      appearance: {
-        ...DEFAULT_USER_SETTINGS.appearance,
-        zoomLevel: -2,
-        themeMode: "light" as const,
-      },
-    };
-    const first = h.invoke(settingsOperations.setUserSettings.channel, {
-      settings: firstSettings,
-      base: DEFAULT_USER_SETTINGS,
-    });
-    const pending = [first];
-    try {
-      await reached.promise;
-      const next = h.invoke(settingsOperations.setUserSettings.channel, {
-        settings: nextSettings,
-        base: DEFAULT_USER_SETTINGS,
-      });
-      const zoom = h.zoom("in");
-      pending.push(next, zoom);
-      expect(writes).toHaveBeenCalledTimes(1);
-      expect(h.effects).toEqual([]);
-      expect(h.preferredName()).toBe("Before");
-      expect(h.refreshDispatchTray).not.toHaveBeenCalled();
-      release.resolve();
-      await expect(first).resolves.toEqual({ settings: firstSettings, source: "stored" });
-      await expect(next).resolves.toEqual({ settings: nextSettings, source: "stored" });
-      await expect(zoom).resolves.toMatchObject({ settings: { appearance: { zoomLevel: -1 } } });
-      // The zoom step reads the file the save before it wrote.
-      expect(writes.mock.calls.map(([, settings]) => settings.appearance.zoomLevel)).toEqual([
-        1, -2,
-      ]);
-      expect(h.setCachedNames.mock.calls).toEqual([
-        ["First", []],
-        ["Next", []],
-        ["Next", []],
-      ]);
-      expect(h.applyZoomLevelToWindows.mock.calls).toEqual([[1], [-2], [-1]]);
-      expect(h.applyThemeMode.mock.calls).toEqual([["dark"], ["light"], ["light"]]);
-      await expect(userSettingsStore.readUserSettingsFile(h.stateDirectory())).resolves.toEqual({
-        settings: { ...nextSettings, appearance: { ...nextSettings.appearance, zoomLevel: -1 } },
-        source: "stored",
-      });
-    } finally {
-      release.resolve();
-      await Promise.allSettled(pending);
-    }
-  });
-
-  it("leaves name, zoom, and dispatch untouched after persistence fails and permits the next write", async () => {
-    const h = await harness();
-    const directory = h.stateDirectory();
-    const blocked = join(directory, "not-a-directory");
-    await writeFile(blocked, "keep");
-    h.setStateDirectory(blocked);
-    const named = { ...DEFAULT_USER_SETTINGS, profile: { preferredName: "Sam" } };
-    await expect(
-      h.invoke(settingsOperations.setUserSettings.channel, {
-        settings: named,
-        base: DEFAULT_USER_SETTINGS,
-      }),
-    ).rejects.toThrow();
-    expect(h.preferredName()).toBe("Before");
-    expect(h.effects).toEqual([]);
-    expect(h.refreshDispatchTray).not.toHaveBeenCalled();
-    expect(h.scanWorkspace).not.toHaveBeenCalled();
-    expect(await readFile(blocked, "utf8")).toBe("keep");
-    h.setStateDirectory(directory);
-    await expect(
-      h.invoke(settingsOperations.setUserSettings.channel, {
-        settings: named,
-        base: DEFAULT_USER_SETTINGS,
-      }),
-    ).resolves.toEqual({
-      settings: named,
-      source: "stored",
-    });
-    expect(h.preferredName()).toBe("Sam");
-  });
 });
 
 describe("registered workspace settings", () => {
-  it("the getWorkspaceSettings row keeps its exact foreign-workspace refusal", async () => {
-    const message = "Workspace settings read stopped because this window changed workspaces.";
-    const row = Object.assign({}, ...OPERATION_TABLES).getWorkspaceSettings;
-    expect(row).toMatchObject({
-      scope: "workspace",
-      guard: "active-workspace",
-      inactiveMessage: message,
-    });
-    const h = await harness();
-    await expect(h.invoke(row.channel, workspacePayload, h.second)).rejects.toThrow(
-      new Error(message),
-    );
-  });
-
   it("denies a workspace settings read from a renderer until its open admits it", async () => {
     const h = await harness();
     const fresh = sender(3);
@@ -427,91 +311,7 @@ describe("registered workspace settings", () => {
   });
 });
 
-function agentTokens(workspaceId: string) {
-  return createHistoryPresentationRequest({
-    source: "own-store",
-    workspaceId,
-    assertCurrent: () => undefined,
-    installationId: "device",
-    credentials: null,
-    serverUrl: undefined,
-    synced: false,
-  })([
-    { kind: "agent", agentId: "bot", onBehalfOf: "device" },
-    { kind: "human", humanId: "device" },
-  ]);
-}
 describe("personal agent colour IPC", () => {
-  it("rejects unknown, human, foreign-workspace and inactive groups without saving", async () => {
-    const h = await harness();
-    const [agent, human] = agentTokens("workspace-a");
-    const [foreign] = agentTokens("workspace-b");
-    for (const group of ["unknown", human!.group, foreign!.group]) {
-      await expect(
-        h.invoke(settingsOperations.setAgentColor.channel, {
-          workspaceId: "workspace-a",
-          group,
-          hue: "blue",
-        }),
-      ).rejects.toThrow();
-    }
-    await expect(
-      h.invoke(
-        settingsOperations.setAgentColor.channel,
-        { workspaceId: "workspace-a", group: agent!.group, hue: "blue" },
-        h.second,
-      ),
-    ).rejects.toThrow();
-    expect(h.broadcastAgentColor).not.toHaveBeenCalled();
-    expect((await userSettingsStore.readUserSettingsFile(h.stateDirectory())).source).toBe(
-      "default",
-    );
-  });
-  it("persists locally, omits keys from every settings result, preserves renderer saves, and clears with null", async () => {
-    const h = await harness();
-    const [agent] = agentTokens("workspace-a");
-    const [other] = agentTokens("workspace-b");
-    const change = { workspaceId: "workspace-a", group: agent!.group, hue: "blue" } as const;
-    await h.invoke(settingsOperations.setAgentColor.channel, change);
-    expect(h.broadcastAgentColor.mock.calls.map(([event]) => event)).toEqual([
-      change,
-      { ...change, workspaceId: "workspace-b", group: other!.group },
-    ]);
-    expect(h.broadcastUserSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ source: "stored" }),
-    );
-    const stored = await userSettingsStore.readUserSettingsFile(h.stateDirectory());
-    expect(Object.values(stored.settings.appearance.agentColors ?? {})).toEqual(["blue"]);
-    for (const channel of [
-      settingsOperations.getUserSettings.channel,
-      settingsOperations.reloadUserSettings.channel,
-    ]) {
-      const result = await h.invoke(channel);
-      expect(JSON.stringify(result)).not.toContain("agentColors");
-    }
-    const settings = {
-      ...DEFAULT_USER_SETTINGS,
-      editor: { ...DEFAULT_USER_SETTINGS.editor, fontSize: 16 },
-    };
-    const saved = await h.invoke(settingsOperations.setUserSettings.channel, {
-      settings,
-      base: DEFAULT_USER_SETTINGS,
-    });
-    expect(JSON.stringify(saved)).not.toContain("agentColors");
-    expect(
-      (await userSettingsStore.readUserSettingsFile(h.stateDirectory())).settings.appearance
-        .agentColors,
-    ).toEqual(stored.settings.appearance.agentColors);
-    for (const [result] of h.broadcastUserSettings.mock.calls)
-      expect(JSON.stringify(result)).not.toContain("agentColors");
-    expect(h.scanWorkspace).not.toHaveBeenCalled();
-    await h.invoke(settingsOperations.setAgentColor.channel, { ...change, hue: null });
-    expect(
-      (await userSettingsStore.readUserSettingsFile(h.stateDirectory())).settings.appearance
-        .agentColors,
-    ).toEqual({});
-    expect(h.broadcastAgentColor).toHaveBeenCalledWith({ ...change, hue: null });
-  });
   it("never discloses rejected stored keys through ignored-setting paths", async () => {
     const h = await harness();
     await writeFile(

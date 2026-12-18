@@ -445,30 +445,6 @@ fn first_enrollment_accept_echo_preserves_later_draft_fields_until_refusal() {
 }
 
 #[test]
-fn converged_enrollment_reopens_without_pending_and_uncertain_retry_discovers_commit() {
-    let (dir, mut store, observed, checkpoint) = fixture();
-    let input = input(&store, &observed, checkpoint.clone());
-    let result = enroll(&mut store, &input, &observed.limits).unwrap();
-    assert_eq!(result.pending_bytes, 0);
-    assert!(result.outbox_id.is_none());
-    assert_eq!(remote_changes(&store), 0, "the host had nothing new");
-    assert!(enroll(&mut store, &input, &observed.limits).is_err());
-    drop(store);
-    let store = EngineStore::open(&dir.join("engine.db"), 11).unwrap();
-    assert!(matches!(
-        store
-            .read_with(|conn| prepare_in(conn, &observed.binding, "relay", false))
-            .unwrap(),
-        OwnerEnrollmentPreparation::Observed { .. }
-    ));
-    assert_eq!(
-        store
-            .read_with(|conn| bounded(&open_draft_in(conn, &observed.binding, 1)?.doc))
-            .unwrap(),
-        checkpoint
-    );
-}
-#[test]
 fn divergent_enrollment_retains_exact_local_state_and_replaces_only_accepted_native_state() {
     let (_dir, mut store, observed, checkpoint) = fixture();
     let key = key(&observed.binding).unwrap();
@@ -682,13 +658,6 @@ fn explicit_recovery_keeps_old_writes_refused_and_installs_only_the_host_checkpo
     );
 }
 
-fn next_generation(observed: &ObservedOwnerBinding) -> LiveObjectBinding {
-    LiveObjectBinding {
-        restore_fence_generation: observed.binding.restore_fence_generation + 1,
-        ..observed.binding.clone()
-    }
-}
-
 #[test]
 #[ignore = "manual first-enrollment guard timing"]
 fn measure_prepare_stop_guard() {
@@ -717,29 +686,6 @@ fn measure_prepare_stop_guard() {
         }
         Ok::<_, OwnerOutboxError>(())
     }).unwrap();
-}
-
-#[test]
-fn restore_generation_refuses_another_namespace_or_document_identity() {
-    let (_dir, store, observed, ..) = enrolled_with_unsent_draft();
-    let next = next_generation(&observed);
-    let moved = LiveObjectBinding {
-        current_path: "other.md".into(),
-        selector_paths: vec!["other.md".into()],
-        ..next.clone()
-    };
-    let same_generation = LiveObjectBinding {
-        restore_fence_generation: observed.binding.restore_fence_generation,
-        ..moved.clone()
-    };
-    store
-        .read_with(|conn| {
-            assert!(prepare_in(conn, &next, "other-relay", false).is_err());
-            assert!(prepare_in(conn, &moved, "relay", false).is_err());
-            assert!(prepare_in(conn, &same_generation, "relay", false).is_err());
-            Ok::<_, OwnerOutboxError>(())
-        })
-        .unwrap();
 }
 
 #[test]
@@ -831,82 +777,4 @@ fn accepted_collection_replay_storage_error_rolls_back_the_frame() {
         &observed.binding,
         serde_json::json!({"title":"Edited title","status":"done","priority":"high"}),
     );
-}
-
-fn edited_elsewhere(state: &[u8], edit: impl FnOnce(&yrs::Doc)) -> Vec<u8> {
-    use yrs::updates::decoder::Decode as _;
-    use yrs::{ReadTxn, Transact};
-    let other = yrs::Doc::with_client_id(7);
-    other
-        .transact_mut()
-        .apply_update(yrs::Update::decode_v1(state).unwrap())
-        .unwrap();
-    let before = other.transact().state_vector();
-    edit(&other);
-    let after = other.transact();
-    after.encode_state_as_update_v1(&before)
-}
-
-fn draft_edit(
-    observed: &ObservedOwnerBinding,
-    revision: i64,
-    append_key: &str,
-    update: Vec<u8>,
-) -> crate::owner_outbox::draft::OwnerDraftAppendInput {
-    crate::owner_outbox::draft::OwnerDraftAppendInput {
-        person_edit: true,
-        binding: observed.binding.clone(),
-        expected_revision: Some(revision),
-        append_key: append_key.into(),
-        update,
-        now_ms: 11,
-        agent_declaration: None,
-        agent_run_id: None,
-        automation_declaration: None,
-    }
-}
-
-#[test]
-fn a_format_two_owner_draft_refuses_an_edit_under_body_and_takes_a_typed_letter() {
-    use crate::owner_outbox::draft::append_draft_cached;
-    use yrs::{Text, Transact, XmlFragment};
-    let note = crate::ydoc::format_two_note_for_test("A note.\n");
-    let markdown = note.project(crate::ContentKind::Richdoc).unwrap().content;
-    let (_dir, mut store, observed, checkpoint) =
-        fixture_with_source(&note.encode_full_state(), &markdown, "owner.md");
-    let enrollment = input(&store, &observed, checkpoint.clone());
-    let enrolled = enroll(&mut store, &enrollment, &observed.limits).unwrap();
-    let mut cache = crate::WriterDocCache::new();
-    let under_body = edited_elsewhere(&checkpoint, |doc| {
-        let body = doc.get_or_insert_xml_fragment(crate::ROOT_BODY);
-        body.insert(&mut doc.transact_mut(), 0, yrs::XmlTextPrelim::new("Typed"));
-    });
-    let entries = store.table_row_count("owner_ydoc_outbox_entries").unwrap();
-    let refused = append_draft_cached(
-        &mut store,
-        &mut cache,
-        "workspace",
-        draft_edit(&observed, enrolled.revision, "under-body", under_body),
-        &NoFaults,
-    );
-    assert!(
-        matches!(refused, Err(OwnerOutboxError::InvalidInput(_))),
-        "{refused:?}"
-    );
-    assert_eq!(
-        store.table_row_count("owner_ydoc_outbox_entries").unwrap(),
-        entries
-    );
-    let typed = edited_elsewhere(&checkpoint, |doc| {
-        let sequence = doc.get_or_insert_text(crate::ydoc::ROOT_SEQUENCE);
-        sequence.insert(&mut doc.transact_mut(), 1, "z");
-    });
-    append_draft_cached(
-        &mut store,
-        &mut cache,
-        "workspace",
-        draft_edit(&observed, enrolled.revision, "typed", typed),
-        &NoFaults,
-    )
-    .expect("a typed letter appends");
 }

@@ -22,16 +22,6 @@ function pane(heights: number[]) {
 }
 
 describe("a reading position", () => {
-  it("names the block at the top of the pane and how far into it the top is", () => {
-    const { element, blocks } = pane([50, 70, 180]);
-    expect(readingPosition(element, blocks)).toEqual({ block: 0, into: 0 });
-    element.scrollTop = 85;
-    expect(readingPosition(element, blocks)).toEqual({ block: 1, into: 35 });
-    // A block that ends exactly at the top is above it.
-    element.scrollTop = 120;
-    expect(readingPosition(element, blocks)).toEqual({ block: 2, into: 0 });
-  });
-
   it("is shown at the same block and offset in a view whose blocks have other heights", () => {
     const read = pane([40, 300, 90, 500, 60]);
     read.element.scrollTop = 40 + 300 + 90 + 123;

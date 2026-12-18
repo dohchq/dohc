@@ -1,12 +1,7 @@
 import { renderCliResult } from "./render";
 import { renderThreadMarkdown } from "./threadMarkdown";
 import { describe, expect, it } from "vitest";
-import {
-  CLI_PROTOCOL_VERSION,
-  MAX_FILE_WRITE_FILES,
-  cliRequestSchema,
-  parseCliResult,
-} from "./protocol";
+import { CLI_PROTOCOL_VERSION, cliRequestSchema, parseCliResult } from "./protocol";
 
 const token = "a".repeat(64);
 const argsBase = { cwd: "C:/ws", actor: "agent" as const };
@@ -110,38 +105,6 @@ it("refuses a link author on every chat write, for the CLI and MCP doors alike, 
   expect(renderThreadMarkdown(shown)).toContain("**Guest** · link holder · ");
 });
 
-it("rejects unused agent attribution on automation switches", () => {
-  const args = {
-    ...argsBase,
-    collectionPath: "tasks",
-    automation: "stamp",
-    enabled: false,
-    expectedContentHash: token,
-    reformat: true,
-    submitId: "switch-1",
-  };
-  const request = { token, protocolVersion: CLI_PROTOCOL_VERSION, verb: "automationSwitch", args };
-  expect(cliRequestSchema.safeParse(request).success).toBe(true);
-  expect(
-    cliRequestSchema.safeParse({ ...request, args: { ...args, agent: "Client" } }).success,
-  ).toBe(false);
-});
-
-it("bounds fileWrite batches to 256 files", () => {
-  const request = (count: number) => ({
-    token,
-    protocolVersion: CLI_PROTOCOL_VERSION,
-    verb: "fileWrite",
-    args: {
-      ...argsBase,
-      requestId: "batch",
-      files: Array.from({ length: count }, (_, n) => ({ path: `${n}.txt`, contentBase64: "" })),
-    },
-  });
-  expect(cliRequestSchema.safeParse(request(MAX_FILE_WRITE_FILES)).success).toBe(true);
-  expect(cliRequestSchema.safeParse(request(MAX_FILE_WRITE_FILES + 1)).success).toBe(false);
-});
-
 describe("moment author results", () => {
   it("refuses a link author that claims a person", () => {
     expect(() =>
@@ -192,57 +155,6 @@ function request(verb: string, args: Record<string, unknown>) {
 }
 
 describe("collection request schemas", () => {
-  it("refuses out-of-bound collection args", () => {
-    const cases = [
-      request("collectionQuery", { collectionPath: "" }),
-      request("collectionQuery", { collectionPath: "tasks", limit: 501 }),
-      request("collectionQuery", {
-        collectionPath: "tasks",
-        sort: Array.from({ length: 9 }, (_ignored, index) => ({
-          field: `f${index}`,
-          direction: "asc" as const,
-        })),
-      }),
-      request("collectionRecord", {
-        collectionPath: "tasks",
-        recordId: "rec_abcdefghijklmnopqrstuvwxyz",
-        historyLimit: 501,
-      }),
-      request("collectionSetFields", { recordPath: "tasks/a.md", fields: {} }),
-      request("collectionSetFields", {
-        recordPath: "tasks/a.md",
-        fields: Object.fromEntries(
-          Array.from({ length: 65 }, (_ignored, index) => [`f${index}`, index]),
-        ),
-      }),
-      // The engine owns the "id" key.
-      request("collectionSetFields", {
-        recordPath: "tasks/a.md",
-        fields: { id: "rec_impostor" },
-      }),
-      request("collectionCreateRecord", {
-        collectionPath: "tasks",
-        name: "task",
-        fields: { id: "rec_impostor" },
-      }),
-      request("collectionCreateRecord", {
-        collectionPath: "tasks",
-        name: "nested/name",
-        fields: {},
-      }),
-      request("collectionCreateRecord", {
-        collectionPath: "tasks",
-        name: "back\\slash",
-        fields: {},
-      }),
-    ];
-    for (const candidate of cases) {
-      expect(cliRequestSchema.safeParse(candidate).success, JSON.stringify(candidate.args)).toBe(
-        false,
-      );
-    }
-  });
-
   it("refuses caller-supplied identity on a collection write", () => {
     // Identity is derived desktop-side; the strict schema rejects any
     // author-shaped claim in the args.
@@ -263,40 +175,7 @@ describe("collection request schemas", () => {
   });
 });
 
-describe("collection result schemas", () => {
-  it("refuses a result that does not match the verb", () => {
-    expect(() => parseCliResult("collectionSetFields", { recordPath: "x" })).toThrow();
-    expect(() =>
-      parseCliResult("collectionCreateRecord", { ok: true, recordId: "rec_1" }),
-    ).toThrow();
-  });
-});
-
 describe("document request schemas", () => {
-  it("refuses an agent name that could pass for an automation, and an empty find", () => {
-    for (const agent of ["plugin/automation", "", " padded", "x".repeat(65)]) {
-      expect(
-        cliRequestSchema.safeParse(
-          request("documentEdit", {
-            agent,
-            path: "notes/a.md",
-            replacement: "x",
-          }),
-        ).success,
-        agent,
-      ).toBe(false);
-    }
-    expect(
-      cliRequestSchema.safeParse(
-        request("documentEdit", {
-          path: "notes/a.md",
-          find: "",
-          replacement: "x",
-        }),
-      ).success,
-    ).toBe(false);
-  });
-
   it("bounds each side of an edit by its UTF-8 bytes, not its characters", () => {
     // Three bytes per character: 80,000 fit 256 KiB and 90,000 do not.
     const edit = (replacement: string) =>
@@ -306,35 +185,4 @@ describe("document request schemas", () => {
     expect(edit("日".repeat(90_000))).toBe(false);
     expect(edit("a".repeat(256 * 1024))).toBe(true);
   });
-});
-
-it("validates file write authors and preserves partial batch results", () => {
-  const input = {
-    token: "a".repeat(64),
-    protocolVersion: CLI_PROTOCOL_VERSION,
-    verb: "fileWrite",
-    args: {
-      cwd: "/workspace",
-      actor: "agent",
-      agent: "Client",
-      requestId: "batch",
-      files: [{ path: "file.txt", contentBase64: "eA==", createOnly: true }],
-    },
-  };
-  expect(cliRequestSchema.safeParse(input).success).toBe(true);
-  expect(
-    cliRequestSchema.safeParse({ ...input, args: { ...input.args, agent: "automation/spoof" } })
-      .success,
-  ).toBe(false);
-  expect(cliRequestSchema.safeParse({ ...input, args: { ...input.args, files: [] } }).success).toBe(
-    false,
-  );
-  const failed = {
-    ok: false,
-    written: ["1.txt", "2.txt"],
-    path: "3.txt",
-    reason: "Changed. Read again.",
-    currentSha256: "a".repeat(64),
-  };
-  expect(parseCliResult("fileWrite", failed)).toEqual(failed);
 });

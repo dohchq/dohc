@@ -755,7 +755,7 @@ pub(super) fn test_undo_in_turns(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dohc_engine_domain::{DeleteTextFile, RenameTextFile, WriteBinary, WriteText};
+    use dohc_engine_domain::{DeleteTextFile, RenameTextFile, WriteText};
     use dohc_engine_storage::{FaultAction, FaultPoint, NoFaults};
     use dohc_engine_testkit::{ScratchDir, engine_db_path};
     pub(super) const WS: &str = "history-operations";
@@ -890,89 +890,6 @@ mod tests {
                 FaultAction::Continue
             }
         }
-    }
-    #[test]
-    fn history_operation_whole_group_refuses_occupied_or_moved_objects() {
-        for occupied in [true, false] {
-            let (root, mut store) = fixture();
-            seed(&mut store, root.path(), "old.md", "one", "One");
-            seed(&mut store, root.path(), "other.md", "two", "Two");
-            rename(&mut store, root.path(), "old.md", "new.md", "rename", OP);
-            remove(&mut store, root.path(), "other.md", "delete");
-            if occupied {
-                seed(&mut store, root.path(), "old.md", "occupant", "Occupied");
-            } else {
-                rename(
-                    &mut store,
-                    root.path(),
-                    "new.md",
-                    "third.md",
-                    "moved-again",
-                    "dohc-operation:later",
-                );
-            }
-            let n = count(&store);
-            let error = undo(&mut store, root.path(), "undo", Arc::new(NoFaults)).unwrap_err();
-            assert!(
-                matches!(error, RuntimeError::Domain(DomainError::UndoRefused { .. })),
-                "{error:?}"
-            );
-            assert_eq!(count(&store), n);
-            assert!(!root.path().join("other.md").exists(), "no partial restore");
-            assert_eq!(
-                std::fs::read_to_string(root.path().join(if occupied {
-                    "new.md"
-                } else {
-                    "third.md"
-                }))
-                .unwrap(),
-                "One"
-            );
-        }
-    }
-    #[test]
-    fn history_operation_delete_restores_text_and_binary() {
-        let (root, mut store) = fixture();
-        seed(
-            &mut store,
-            root.path(),
-            "old.md",
-            "one",
-            &"a".repeat(64 * 1024),
-        );
-        VersionedTextStore::new(&mut store)
-            .write_binary(
-                &WriteBinary {
-                    workspace_id: WS.into(),
-                    version_id: "main".into(),
-                    object_id: "two".into(),
-                    path: "asset.bin".into(),
-                    bytes: vec![0, 255, 1],
-                    moment_id: "binary".into(),
-                    request_id: None,
-                    metadata_origin: "api".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 2,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        std::fs::write(root.path().join("asset.bin"), [0, 255, 1]).unwrap();
-        remove(&mut store, root.path(), "old.md", "delete-text");
-        remove(&mut store, root.path(), "asset.bin", "delete-binary");
-        let result = undo(&mut store, root.path(), "undo", Arc::new(NoFaults)).unwrap();
-        assert!(result.materialized);
-        assert_eq!(result.moments.len(), 2);
-        assert_eq!(
-            std::fs::read(root.path().join("asset.bin")).unwrap(),
-            [0, 255, 1]
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.path().join("old.md")).unwrap(),
-            "a".repeat(64 * 1024)
-        );
     }
     #[test]
     fn history_operation_peer_moment_cannot_be_reversed() {

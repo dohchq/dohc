@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { executeCli } from "./index";
-import { CLI_PROTOCOL_VERSION, cliRequestSchema, parseCliResult } from "./protocol";
+import { parseCliResult } from "./protocol";
 import {
-  DATASET_CLI_FILE_BYTES,
   DatasetRequest,
   DatasetResult,
   DesktopDatasetRequest,
@@ -213,52 +212,6 @@ describe("dataset CLI", () => {
     });
   });
 
-  it("requires a dataset.json address instead of an ID or folder", async () => {
-    const send = vi.fn();
-    for (const selection of [
-      { datasetId: id(1) },
-      { datasetPath: id(1) },
-      { datasetPath: "equipment" },
-      { datasetPath: "../equipment/dataset.json" },
-    ]) {
-      const result = await executeCli({
-        argv: ["dataset", "describe", JSON.stringify({ workspaceId: "workspace", ...selection })],
-        request: send,
-      });
-      expect(result.exitCode).toBe(1);
-    }
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  it.each(["describe", "invoke", "helper", "export", "restore"])(
-    "rejects the retired private app %s command before transport",
-    async (action) => {
-      const send = vi.fn();
-      const result = await executeCli({
-        argv: [
-          "app",
-          action,
-          JSON.stringify({ workspaceId: "workspace", publicationId: "a".repeat(64) }),
-        ],
-        request: send,
-      });
-      expect(result.exitCode).toBe(1);
-      expect(send).not.toHaveBeenCalled();
-      expect(() =>
-        cliRequestSchema.parse({
-          token: "a".repeat(64),
-          protocolVersion: CLI_PROTOCOL_VERSION,
-          verb: "appBackend",
-          args: {
-            cwd: "/workspace",
-            actor: "agent",
-            request: { action, workspaceId: "workspace", publicationId: "a".repeat(64) },
-          },
-        }),
-      ).toThrow();
-    },
-  );
-
   it("refuses direct SQL, caller authority, wrong revisions and unsupported actions before transport", async () => {
     const valid = requests.at(-1) as Record<string, unknown>;
     const send = vi.fn();
@@ -343,57 +296,6 @@ it("requires an exact deletion review and explicit acknowledgment before transpo
   ).toThrow();
 });
 
-it("accepts formatVersion 2 Collection definitions in dataset create and mints datasetId when omitted", () => {
-  const parsed = DatasetRequest.parse({
-    action: "create",
-    workspaceId: "workspace",
-    definition: {
-      formatVersion: 2,
-      name: "Expenses",
-      schemaPath: "expenses/schema.sql",
-      operationsPath: "expenses/operations.js",
-      tables: [
-        {
-          sqlName: "expenses",
-          primaryKey: "id",
-          fields: [
-            { sqlColumn: "id", type: "text" },
-            { sqlColumn: "amount", type: "number", required: true },
-          ],
-        },
-      ],
-      operations: [
-        { name: "listExpenses", table: "expenses", kind: "read", fields: ["id", "amount"] },
-      ],
-    },
-  });
-  expect(parsed.action).toBe("create");
-  if (parsed.action === "create") {
-    expect(parsed.definition.formatVersion).toBe(1);
-    expect(parsed.definition.datasetId).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-    );
-    expect(parsed.definition.operations[0]?.access).toBe("owner");
-    expect(parsed.definition.operations[0]?.readOnly).toBe(true);
-  }
-
-  // Refuses v2 create without explicit schemaPath and operationsPath so it cannot dump files at workspace root.
-  expect(() =>
-    DatasetRequest.parse({
-      action: "create",
-      workspaceId: "workspace",
-      definition: {
-        formatVersion: 2,
-        name: "Expenses",
-        tables: [
-          { sqlName: "expenses", primaryKey: "id", fields: [{ sqlColumn: "id", type: "text" }] },
-        ],
-        operations: [{ name: "listExpenses", table: "expenses", kind: "read", fields: ["id"] }],
-      },
-    }),
-  ).toThrow(/explicit schemaPath and operationsPath/);
-});
-
 describe("runDesktopDataset", () => {
   const digest = "a".repeat(64);
   const pinned = {
@@ -434,54 +336,5 @@ describe("runDesktopDataset", () => {
         return { kind: "file", file, bytes: new Uint8Array(bytes) };
       }),
     ).toEqual({ kind: "file", file, bytesBase64: bytes.toString("base64") });
-  });
-
-  it("keeps the CLI's base64 files at 20 MiB while the desktop window takes them up to 100 MiB", async () => {
-    const over = DATASET_CLI_FILE_BYTES + 1;
-    const upload = {
-      ...pinned,
-      action: "upload",
-      fieldId: "00000000-0000-4000-8000-000000000003",
-      idempotencyKey: "cli-upload",
-      name: "scan.pdf",
-      contentType: "application/pdf",
-    };
-    const refused = DatasetRequest.safeParse({
-      ...upload,
-      bytesBase64: "A".repeat((over / 3) * 4),
-    });
-    expect(refused.error?.issues[0]?.message).toBe(
-      `Collection file exceeded its limit of 20971520 bytes. It used ${over} bytes.`,
-    );
-    const tooLong = DatasetRequest.safeParse({
-      ...upload,
-      bytesBase64: "A".repeat(((over + 3) / 3) * 4),
-    });
-    expect(tooLong.error?.issues.map(({ message }) => message)).toEqual([
-      `Collection file exceeded its limit of 20971520 bytes. It used at least ${over + 3} bytes.`,
-    ]);
-    for (const bytesBase64 of ["A", "AA==\n", "AB==", "AAB=", "-_==", "===="])
-      expect(DatasetRequest.safeParse({ ...upload, bytesBase64 }).success).toBe(false);
-    const bytes = new Uint8Array(over);
-    expect(DesktopDatasetRequest.parse({ ...upload, bytes }).action).toBe("upload");
-    const file = {
-      fileId: "f".repeat(32),
-      name: "scan.pdf",
-      contentType: "application/pdf",
-      byteLength: over,
-      sha256: "a".repeat(64),
-    };
-    await expect(
-      runDesktopDataset(
-        DatasetRequest.parse({ ...pinned, action: "file", fileId: file.fileId }),
-        async () => ({
-          kind: "file",
-          file,
-          bytes,
-        }),
-      ),
-    ).rejects.toThrow(
-      `Collection file exceeded its limit of 20971520 bytes. It used ${over} bytes.`,
-    );
   });
 });

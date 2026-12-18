@@ -35,21 +35,23 @@ it.each(cases)("shares the engine slug: $name", ({ input, slug }) => {
     expect(activeMentionQuery("@" + slug, slug.length + 1)?.query).toBe(slug);
   }
 });
-it.each([
-  "CON",
-  "aux.txt",
-  "COM¹.js",
-  "a/NUL.txt",
-  "a/../b",
-  "a//b",
-  ".hidden",
-  "a.",
-  "a ",
-  "a:b",
-  "a\\b",
-  "a/" + "界".repeat(86),
-])("rejects unsafe source path %s", (path) => {
-  expect(isPortableNamePath(path)).toBe(false);
+it("rejects unsafe source paths", () => {
+  for (const path of [
+    "CON",
+    "aux.txt",
+    "COM¹.js",
+    "a/NUL.txt",
+    "a/../b",
+    "a//b",
+    ".hidden",
+    "a.",
+    "a ",
+    "a:b",
+    "a\\b",
+    "a/" + "界".repeat(86),
+  ]) {
+    expect(isPortableNamePath(path)).toBe(false);
+  }
 });
 it("keeps complete mention offsets and normalizes lookup keys", () => {
   const body = "Hi @हिन्दी @Cafe\u0301 @𐐀𐐁.";

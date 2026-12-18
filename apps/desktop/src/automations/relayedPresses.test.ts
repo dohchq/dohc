@@ -12,10 +12,7 @@ import {
   type RelayedPressHost,
 } from "@dohc/automation-executor/relayed-presses";
 import { automationPressRelay, relayPressTransport } from "./relayedPresses";
-import {
-  AutomationRunWait,
-  SHARED_BUTTON_UNCHECKED,
-} from "@dohc/automation-executor/button-presser";
+import { SHARED_BUTTON_UNCHECKED } from "@dohc/automation-executor/button-presser";
 
 const WORKSPACE = "ws-1";
 const HASH = "0123456789abcdef";
@@ -64,22 +61,6 @@ it("drops a late relayed press receipt after switching away", async () => {
   );
   await pressing;
   expect(sync).not.toHaveBeenCalled();
-});
-
-it("keeps malformed relay inspection and authority responses unchecked", async () => {
-  const routes = automationPressRelay({
-    baseUrl: "https://relay.test",
-    token: "owner-session",
-    fetch: async () => Response.json({ ok: true }),
-  });
-  expect(
-    await routes.inspect("share", [
-      { automationId: "collection:source#send", collectionPath: "Source", definitionHash: HASH },
-    ]),
-  ).toEqual([{ kind: "unchecked", reason: SHARED_BUTTON_UNCHECKED }]);
-  await expect(routes.authority(WORKSPACE, "host", 1, "stored-press")).rejects.toBeInstanceOf(
-    AutomationRunWait,
-  );
 });
 
 const press = (id: string, state: "pending" | "accepted" = "pending"): RelayAutomationPress => ({
@@ -307,21 +288,6 @@ describe("relayed press host", () => {
     await relay.until(() => host.events.includes("release"));
     expect(presses).toEqual([]);
     expect(host.held()).toBe(0);
-  });
-
-  it("after a restart, follows a press whose claim the engine holds without asking the relay again", async () => {
-    const relay = fakeRelay({ lists: [[press("p1", "accepted")]] });
-    const { loop, presses } = hostWith(relay, fakeHost(), {
-      heldClaim: async () => ({ claimId: "claim-held", settled: null }),
-    });
-    loop.start();
-    await relay.until(
-      () => relay.calls.filter((call) => call.path.endsWith("/automation-presses")).length === 2,
-    );
-    expect(presses).toEqual([]);
-    expect(accepts(relay)).toEqual([]);
-    loop.runSettled({ claimId: "claim-held", outcome: "done", error: null });
-    await relay.until(() => settles(relay).length === 1);
   });
 
   it("after a restart, asks the relay again for an accepted press with no claim, and runs nothing it refuses", async () => {

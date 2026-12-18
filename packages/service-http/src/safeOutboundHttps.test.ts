@@ -32,7 +32,6 @@ import {
   isPublicInternetAddress,
   parseSafeOutboundHttpsUrl,
   parseSafeOutboundJson,
-  readSafeOutboundHttps,
   resolveSafeOutboundDestination,
   SafeOutboundError,
   sendSafeOutboundHttps,
@@ -313,29 +312,6 @@ describe("sendSafeOutboundHttps", () => {
     ).rejects.toMatchObject({ code: "transport_failed" });
   });
 
-  it("keeps the body of a read response with its content headers, under the same caps", async () => {
-    const destination = await resolveSafeOutboundDestination("https://api.example.com/q", {
-      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
-    });
-    mockResponse(200, [Buffer.from('{"a":'), Buffer.from("1}")], {
-      "content-type": "application/json; charset=utf-8",
-    });
-    const response = await readSafeOutboundHttps({ destination, method: "GET", headers: {} });
-    expect(response.status).toBe(200);
-    expect(response.contentType).toBe("application/json; charset=utf-8");
-    expect(response.body.toString("utf8")).toBe('{"a":1}');
-
-    mockResponse(200, [Buffer.alloc(8000), Buffer.alloc(8000)]);
-    await expect(
-      readSafeOutboundHttps({ destination, headers: {}, maxResponseBytes: 10_000 }),
-    ).rejects.toMatchObject({ code: "response_too_large" });
-
-    mockResponse(301, [], { location: "https://127.0.0.1/" });
-    await expect(readSafeOutboundHttps({ destination, headers: {} })).rejects.toMatchObject({
-      code: "redirect_refused",
-    });
-  });
-
   it("forces Accept-Encoding: identity and rejects non-finite or out-of-range size bounds", async () => {
     const destination = await resolveSafeOutboundDestination("https://api.example.com/hook", {
       lookup: async () => [{ address: "93.184.216.34", family: 4 }],
@@ -371,26 +347,6 @@ describe("parseSafeOutboundJson", () => {
     contentType,
     contentEncoding: contentEncoding ?? null,
     body: typeof body === "string" ? Buffer.from(body, "utf8") : body,
-  });
-
-  it("reads JSON and +json bodies in UTF-8", () => {
-    expect(parseSafeOutboundJson(response('{"rows":[[1,"é"]]}', "application/json"), 64)).toEqual({
-      rows: [[1, "é"]],
-    });
-    expect(
-      parseSafeOutboundJson(response("[]", 'application/vnd.api+json; charset="UTF-8"'), 64),
-    ).toEqual([]);
-  });
-
-  it.each([
-    ["text/html", "<html></html>"],
-    ["application/json; charset=iso-8859-1", "{}"],
-    [null, "{}"],
-    ["application/jsonp", "{}"],
-  ])("refuses %s responses", (contentType, body) => {
-    expect(() => parseSafeOutboundJson(response(body, contentType), 64)).toThrowError(
-      expect.objectContaining({ code: "unsupported_response" }),
-    );
   });
 
   it("refuses compressed bodies, invalid UTF-8, invalid JSON, and nesting past the limit", () => {

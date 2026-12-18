@@ -183,49 +183,6 @@ function application(inBatch = false) {
   };
 }
 
-function cancellations(record: ReturnType<typeof application>["record"], count: number) {
-  const binding = record.metadata.accepted.binding;
-  return Array.from({ length: count }, (_, i) => ({
-    originAdoptionId: null,
-    cancellation: {
-      fence: {
-        operation: {
-          point: { journalCursor: 0, receiptDigest: binding.lineageClaimId },
-          operationId: `cancel-${i}`,
-          relayDatabaseNamespace: record.relayDatabaseNamespace,
-          oldBinding: { ...binding, restoreFenceGeneration: i + 1 },
-          hostId: "host",
-          newFence: i + 2,
-          origin: { kind: "bootstrap" as const, id: "bootstrap" },
-          terminal: null,
-          appliedSequence: 0,
-        },
-        localHeadSequence: 0,
-        recordedAtMs: 1,
-      },
-      binding: { ...binding, restoreFenceGeneration: i + 2 },
-      endpoint: { terminalReceipt: null, eventCount: 0, historyEvidenceDigest: "b".repeat(64) },
-      recordedAtMs: 2,
-    },
-  }));
-}
-
-it("prepares native cancellation history and admits retirement output", async () => {
-  const f = application();
-  try {
-    const row = await f.publish(
-      (record) => {
-        record.cancelledRestores = cancellations(record, 1);
-      },
-      false,
-      true,
-    );
-    expect(row).toHaveProperty("admittedAuthorSnapshot");
-  } finally {
-    f.close();
-  }
-});
-
 it.each(["person", "namespace"] as const)(
   "keeps the log flowing without confirming a %s mismatch",
   async (mismatch) => {

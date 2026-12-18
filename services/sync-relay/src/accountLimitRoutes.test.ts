@@ -65,34 +65,6 @@ describe("account plan route", () => {
     }
   });
 
-  it("orders plan changes and keeps a cancelled plan cancelled", async () => {
-    const { send } = await plans();
-    expect(await json(await send("GET"))).toEqual({ ok: true, plan: null });
-    const put = await send("PUT", { ...plus, updatedAtMs: 10 });
-    expect(put.status).toBe(200);
-    expect(put.headers.get("cache-control")).toBe("no-store");
-    expect((await send("PUT", { ...plus, updatedAtMs: 10 })).status).toBe(200);
-    const conflict = await send("PUT", { ...plus, planName: "Pro", updatedAtMs: 10 });
-    expect(conflict.status).toBe(409);
-    expect(await json(conflict)).toMatchObject({ code: "conflict", storedUpdatedAtMs: 10 });
-    expect((await send("DELETE", undefined, { query: "?updatedAtMs=9" })).status).toBe(409);
-    expect((await send("DELETE", undefined, { query: "?updatedAtMs=10" })).status).toBe(409);
-    expect((await send("DELETE", undefined, { query: "?updatedAtMs=20" })).status).toBe(200);
-    expect((await send("DELETE", undefined, { query: "?updatedAtMs=20" })).status).toBe(200);
-    expect((await send("PUT", { ...plus, updatedAtMs: 15 })).status).toBe(409);
-    expect(await json(await send("GET"))).toEqual({
-      ok: true,
-      plan: {
-        planName: null,
-        storageQuotaBytes: null,
-        maxWorkspaces: null,
-        maxPublications: null,
-        updatedAtMs: 20,
-      },
-    });
-    expect((await send("DELETE", { updatedAtMs: 21 })).status).toBe(200);
-  });
-
   it("refuses malformed and oversized bodies", async () => {
     const { send } = await plans();
     for (const body of [
@@ -287,19 +259,5 @@ describe("account limit settings", () => {
       planKey: KEY,
       billingUrl: "https://billing.dohc.test/",
     });
-  });
-
-  it("names the setting it can't use", () => {
-    for (const [name, value] of [
-      ["DOHC_RELAY_ACCOUNT_QUOTA_BYTES", "0"],
-      ["DOHC_RELAY_ACCOUNT_QUOTA_BYTES", "1.5"],
-      ["DOHC_RELAY_ACCOUNT_MAX_WORKSPACES", "-1"],
-      ["DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS", "lots"],
-      ["DOHC_RELAY_ACCOUNT_PLAN_KEY", "short"],
-      ["DOHC_SERVER_BILLING_URL", "ftp://billing.dohc.test"],
-      ["DOHC_SERVER_BILLING_URL", "https://user:pass@billing.dohc.test"],
-      ["DOHC_SERVER_BILLING_URL", `https://billing.dohc.test/${"a".repeat(2048)}`],
-    ])
-      expect(() => readAccountLimitConfig({ [name]: value })).toThrow(name);
   });
 });

@@ -534,30 +534,32 @@ it("blocks old operations, stages, initialization and authority claims after del
     expect(revive).toThrow("permanently deleted");
   expect(f.db.prepare("SELECT count(*) AS n FROM dohc_dataset_checkpoints").get()!.n).toBe(0);
 });
-it.each(["changeset", "receipt", "gap", "checkpoint"])("detects persisted %s damage", (kind) => {
-  const f = fixture();
-  let head = f.initial;
-  for (let n = 0; n < 3; n++) {
-    const result = f.journal.commitOperation(f.prepare(head, `order-${n}`));
-    if (result.kind === "committed") head = result.event.cursor;
+it("detects persisted damage", () => {
+  for (const kind of ["changeset", "receipt", "gap", "checkpoint"]) {
+    const f = fixture();
+    let head = f.initial;
+    for (let n = 0; n < 3; n++) {
+      const result = f.journal.commitOperation(f.prepare(head, `order-${n}`));
+      if (result.kind === "committed") head = result.event.cursor;
+    }
+    if (kind === "result")
+      f.db.exec("UPDATE dohc_dataset_events SET result_json='null' WHERE revision=1");
+    if (kind === "changeset")
+      f.db.exec("UPDATE dohc_dataset_events SET changeset=x'00' WHERE revision=1");
+    if (kind === "receipt")
+      f.db.exec("UPDATE dohc_dataset_receipts SET result_json='null' WHERE revision=1");
+    if (kind === "gap") f.db.exec("DELETE FROM dohc_dataset_events WHERE revision=2");
+    if (kind === "tail") f.db.exec("DELETE FROM dohc_dataset_events WHERE revision=3");
+    if (kind === "checkpoint") f.db.exec("UPDATE dohc_dataset_checkpoint_chunks SET bytes=x'00'");
+    if (kind === "definition") f.db.exec("UPDATE dohc_dataset_journals SET definition_json='{}'");
+    const action =
+      kind === "receipt"
+        ? () => f.journal.receipt({ ...f.prepare(f.initial, "order-0"), scope: f.scope })
+        : ["checkpoint", "definition"].includes(kind)
+          ? () => f.journal.checkpoint({ scope: f.scope, authorize: f.authorize })
+          : () => f.journal.events({ scope: f.scope, after: f.initial, authorize: f.authorize });
+    expect(action).toThrow(/damaged|does not match|missing|gap/);
   }
-  if (kind === "result")
-    f.db.exec("UPDATE dohc_dataset_events SET result_json='null' WHERE revision=1");
-  if (kind === "changeset")
-    f.db.exec("UPDATE dohc_dataset_events SET changeset=x'00' WHERE revision=1");
-  if (kind === "receipt")
-    f.db.exec("UPDATE dohc_dataset_receipts SET result_json='null' WHERE revision=1");
-  if (kind === "gap") f.db.exec("DELETE FROM dohc_dataset_events WHERE revision=2");
-  if (kind === "tail") f.db.exec("DELETE FROM dohc_dataset_events WHERE revision=3");
-  if (kind === "checkpoint") f.db.exec("UPDATE dohc_dataset_checkpoint_chunks SET bytes=x'00'");
-  if (kind === "definition") f.db.exec("UPDATE dohc_dataset_journals SET definition_json='{}'");
-  const action =
-    kind === "receipt"
-      ? () => f.journal.receipt({ ...f.prepare(f.initial, "order-0"), scope: f.scope })
-      : ["checkpoint", "definition"].includes(kind)
-        ? () => f.journal.checkpoint({ scope: f.scope, authorize: f.authorize })
-        : () => f.journal.events({ scope: f.scope, after: f.initial, authorize: f.authorize });
-  expect(action).toThrow(/damaged|does not match|missing|gap/);
 });
 it("rejects asynchronous callbacks and rolls back thenable accounting", () => {
   const f = fixture();
@@ -820,22 +822,24 @@ it("opens an older journal without changing its hashes or inventing checkpoint d
   ]);
 });
 
-it.each([
-  ["definition_json", "UPDATE dohc_dataset_journals SET definition_json='{}'"],
-  ["source", "UPDATE dohc_dataset_journals SET source='changed'"],
-  ["schema_sql", "UPDATE dohc_dataset_journals SET schema_sql='CREATE TABLE x(id INT)'"],
-  ["digest", "UPDATE dohc_dataset_journals SET digest='not-hex'"],
-  ["revision below checkpoint", "UPDATE dohc_dataset_journals SET revision=0"],
-])("detects persisted %s tampering after warming the head cache", (_label, sql) => {
-  const f = fixture();
-  const saved = f.journal.commitOperation(f.prepare());
-  if (saved.kind !== "committed") throw Error();
-  f.journal.transitionCheckpoint(migration(f, saved.event.cursor));
-  // Warm the verified-head cache with two reads.
-  expect(f.journal.head(f.scope, f.authorize).cursor.revision).toBe(2);
-  expect(f.journal.head(f.scope, f.authorize).cursor.revision).toBe(2);
-  f.db.exec(sql);
-  expect(() => f.journal.head(f.scope, f.authorize)).toThrow(/damaged/);
+it("detects persisted tampering after warming the head cache", () => {
+  for (const [_label, sql] of [
+    ["definition_json", "UPDATE dohc_dataset_journals SET definition_json='{}'"],
+    ["source", "UPDATE dohc_dataset_journals SET source='changed'"],
+    ["schema_sql", "UPDATE dohc_dataset_journals SET schema_sql='CREATE TABLE x(id INT)'"],
+    ["digest", "UPDATE dohc_dataset_journals SET digest='not-hex'"],
+    ["revision below checkpoint", "UPDATE dohc_dataset_journals SET revision=0"],
+  ] as const) {
+    const f = fixture();
+    const saved = f.journal.commitOperation(f.prepare());
+    if (saved.kind !== "committed") throw Error();
+    f.journal.transitionCheckpoint(migration(f, saved.event.cursor));
+    // Warm the verified-head cache with two reads.
+    expect(f.journal.head(f.scope, f.authorize).cursor.revision).toBe(2);
+    expect(f.journal.head(f.scope, f.authorize).cursor.revision).toBe(2);
+    f.db.exec(sql);
+    expect(() => f.journal.head(f.scope, f.authorize)).toThrow(/damaged/);
+  }
 });
 
 it("reads in the read transaction, refuses a read that writes, and reads a retry's receipt with the head", () => {

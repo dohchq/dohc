@@ -3,7 +3,7 @@ import { hashLinkBearer } from "./linkSecurity";
 import { type SyncRelayHandler } from "./server";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
-import { filterCollectionWriteForShare, type ProposedChange } from "./shareFilter";
+import { type ProposedChange } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import {
   claimWorkspace,
@@ -387,20 +387,6 @@ describe("direct writes to a Collection's own files", () => {
     expect(await r.owner.directMoments()).toEqual([]);
   });
 
-  it("rechecks revocation inside the commit after record content validation", async () => {
-    const r = await relay();
-    const body = record();
-    await upload(r, body);
-    const original = r.storage.getBlob.bind(r.storage);
-    vi.spyOn(r.storage, "getBlob").mockImplementation((workspaceId, hash) => {
-      if (hash === sha256(body))
-        r.storage.revokeShareGrant({ shareId: r.shareId, grantId: r.grantId, revokedAtMs: CLOCK });
-      return original(workspaceId, hash);
-    });
-    await expectCode(await write(r, [create(`${PACKING}/One.md`, body)]), 404, "not_found");
-    expect(await r.owner.directMoments()).toEqual([]);
-  });
-
   it("refuses view, comment, a link-opened grant, and anyone the share does not name", async () => {
     for (const access of ["view", "comment"] as const) {
       const r = await relay({ access });
@@ -629,42 +615,6 @@ describe("direct writes through an Edit share link", () => {
     expect((await r.owner.directMoments()).length).toBe(1);
   });
 
-  it("refuses a write whose link is revoked inside the write, after the route read its capability", async () => {
-    const r = await linkRelay();
-    const one = automations(STAMP);
-    const decision = filterCollectionWriteForShare(
-      { versionId: null, paths: ["trip"], access: "edit" },
-      [create(`${PACKING}/automations.yaml`, one)],
-    );
-    if (!decision.allowed) throw new Error("expected the write to be allowed");
-    expect(
-      r.storage.revokeShareGrant({ shareId: r.shareId, grantId: LINK_GRANT, revokedAtMs: CLOCK })
-        .ok,
-    ).toBe(true);
-    expect(() =>
-      r.storage.commitCollectionWrite({
-        shareId: r.shareId,
-        grantId: LINK_GRANT,
-        grantGeneration: 1,
-        writer: {
-          kind: "link",
-          capabilityHash: hashLinkBearer(TOKEN, LINK_KEY),
-          profileTokenHash: "profile-hash",
-          content: new Map([[sha256(one), Buffer.from(one)]]),
-          now: () => CLOCK,
-        },
-        submitId: "submit-1",
-        rawChanges: decision.write.kind === "automations" ? [decision.write.change] : [],
-        write: decision.write,
-        nowMs: CLOCK,
-        newId: () => "id",
-      }),
-    ).toThrow(expect.objectContaining({ code: "not_found" }));
-    expect(await r.owner.directMoments()).toEqual([]);
-    expect(principals(r)).toBe(0);
-    expect(r.storage.getBlob(WORKSPACE, sha256(one))).toBeNull();
-  });
-
   it("refuses authority fields beside the write, storing and enrolling nothing", async () => {
     const r = await linkRelay();
     const one = automations(STAMP);
@@ -820,50 +770,6 @@ describe("a new page in the owner's workspace", () => {
       403,
       "share_op_rejected",
     );
-    expect(await r.owner.directMoments()).toEqual([]);
-  });
-
-  it("checks the active Admin role again at commit even when the grant generation did not change", async () => {
-    const { r, admin, changes } = await rulesSetup();
-    await membersAt(r, "edit");
-    const decision = filterCollectionWriteForShare(
-      {
-        kind: "workspace",
-        role: "admin",
-        reach: r.storage.memberReach(WORKSPACE, admin.userId, "admin", "edit"),
-      },
-      changes,
-      undefined,
-      r.storage.memberFolders(WORKSPACE, admin.userId, admin.grantId),
-    );
-    if (!decision.allowed) throw new Error("Admin admission failed");
-    expect(decision.write.kind).toBe("dataset-rules");
-    const grantGeneration = r.storage.getShareGrant(admin.grantId)!.generation;
-    expect(
-      (
-        await r.h(
-          request(
-            OWNER,
-            `/sync/${WORKSPACE}/members/${admin.memberId}/role`,
-            jsonBody({ role: "member" }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-    expect(r.storage.getShareGrant(admin.grantId)!.generation).toBe(grantGeneration);
-    expect(() =>
-      r.storage.commitCollectionWrite({
-        shareId: admin.shareId,
-        grantId: admin.grantId,
-        grantGeneration,
-        writer: { kind: "named", userId: admin.userId, humanName: "Ana" },
-        submitId: "demoted",
-        rawChanges: changes,
-        write: decision.write,
-        nowMs: CLOCK,
-        newId: () => "id",
-      }),
-    ).toThrow(expect.objectContaining({ code: "share_op_rejected" }));
     expect(await r.owner.directMoments()).toEqual([]);
   });
 

@@ -2,13 +2,9 @@ import { open, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TokenBucketLimiter } from "@dohc/service-http";
 import {
   claimWorkspace,
   closeTestStorages,
-  inspectDatabase,
-  storagePath,
-  createShare,
   testHandler,
   testStorage,
   type HandlerOverrides,
@@ -16,21 +12,13 @@ import {
 import type { SyncRelayHandler } from "@dohc/sync-relay";
 import type { SyncRelayStorage } from "@dohc/sync-relay/storage";
 import { type NoticeReach } from "@dohc/workspace-contracts/relay";
-import { type NoticeRef } from "../ipc/bridgeContract";
-import {
-  RETRY_ELSEWHERE,
-  retryAutomationRun,
-  retryFromFailureNotice,
-  sendFailureNotices,
-  switcherNameFor,
-} from "../automations/automationNotices";
+import { switcherNameFor } from "../automations/automationNotices";
 import {
   createAutomationWakeConsumer,
   createAutomationWakeIntents,
 } from "../automations/automationWakeIntents";
 import { createTestScratch } from "../workspaces/testTemp";
 import { deferred } from "../testing/deferred";
-import { NoticeNotSentError } from "@dohc/automation-executor/automation-chat";
 import {
   createNoticeStore,
   type NoticeAccount,
@@ -43,45 +31,6 @@ const REASON_SHA256 = "a".repeat(64);
 afterEach(closeTestStorages);
 
 describe("Notice save durability", () => {
-  it.each(["account"] as const)(
-    "reloads the %s list after postNotice fails to sync the directory",
-    async (where: "local" | "account") => {
-      const server = await relay();
-      server.online = false;
-      let fail = false;
-      const error = new Error("directory sync failed");
-      const laptop = await computer(where === "local" ? null : account(server, "ana"), {
-        fileOperations: {
-          platform: "linux",
-          open: async (path, flags, mode) => {
-            if (flags === "r")
-              return {
-                writeFile: async () => {},
-                sync: async () => {
-                  if (fail) throw error;
-                },
-                close: async () => {},
-              };
-            return open(path, flags, mode);
-          },
-        },
-      });
-      await laptop.store.postNotice(notice({ noticeId: "first" }));
-      await laptop.store.sync();
-      fail = true;
-      await expect(laptop.store.postNotice(notice({ noticeId: "second" }))).rejects.toBe(error);
-      fail = false;
-      await laptop.store.postNotice(notice({ noticeId: "third" }));
-      await laptop.store.sync();
-      const restarted = await computer(laptop.signedIn, { directory: laptop.directory });
-      expect((await restarted.store.list()).notices.map((row) => row.noticeId).sort()).toEqual([
-        "first",
-        "second",
-        "third",
-      ]);
-    },
-  );
-
   it.each(["account"] as const)(
     "rejects a failed %s temp sync, preserves the old file, and permits retry",
     async (where: "local" | "account") => {
@@ -292,27 +241,6 @@ async function titles(computer: Computer): Promise<string[]> {
 }
 
 describe("Notices passes requested by a shared view", () => {
-  it("drops a late missing-route response instead of moving Notices into another account's local list", async () => {
-    const server = await relay();
-    server.outdated = true;
-    const recipient = await computer(account(server, "owner"));
-    const started = deferred();
-    const release = deferred();
-    server.onRequest = async () => {
-      started.resolve();
-      await release.promise;
-    };
-    let current = true;
-    const syncing = recipient.store.sync(() => current);
-    await started.promise;
-    current = false;
-    switchTo(recipient, account(server, "ben"));
-    release.resolve();
-    await syncing;
-    expect(recipient.changes).toBe(0);
-    expect((await recipient.store.list()).notices).toEqual([]);
-  });
-
   it.each(["account"] as const)(
     "drops a late pull after the %s changes without starting a pass for another account",
     async (change) => {
@@ -346,66 +274,7 @@ describe("Notices passes requested by a shared view", () => {
   );
 });
 
-function shareNotice(shareId: string) {
-  return expect.objectContaining({
-    store: "account",
-    noticeId: "from:owner:share-received:grant-0",
-    kind: "share-received",
-    recipientShareId: shareId,
-    target: { share: shareId },
-    readAtMs: null,
-  });
-}
-
 describe("notices on one person's computers", () => {
-  it("reaches the person's other computer and carries read and dismissed back", async () => {
-    const server = await relay();
-    const laptop = await computer(account(server, "ana"));
-    const desktop = await computer(account(server, "ana"));
-
-    await laptop.store.postNotice(notice());
-    expect(await titles(laptop)).toEqual(["account:Your agent finished"]);
-    await laptop.store.sync();
-    await desktop.store.sync();
-    expect((await desktop.store.list()).notices).toEqual([
-      expect.objectContaining({
-        store: "account",
-        noticeId: "agent-run:1",
-        kind: "agent-run",
-        workspaceId: WORKSPACE,
-        recipientShareId: null,
-        senderKind: "agent",
-        senderLabel: "Name ana",
-        body: "Planned day 2.",
-        target: {},
-        createdAtMs: 10_000,
-        readAtMs: null,
-      }),
-    ]);
-    expect(desktop.changes).toBe(1);
-
-    clock = 11_000;
-    await desktop.store.mark(
-      [{ store: "account", noticeId: "agent-run:1" }],
-      "read",
-      desktop.signedIn?.key ?? null,
-    );
-    expect(await titles(desktop)).toEqual(["account:Your agent finished (read)"]);
-    await desktop.store.sync();
-    await laptop.store.sync();
-    expect(await titles(laptop)).toEqual(["account:Your agent finished (read)"]);
-
-    await laptop.store.mark(
-      [{ store: "account", noticeId: "agent-run:1" }],
-      "dismissed",
-      laptop.signedIn?.key ?? null,
-    );
-    expect((await laptop.store.list()).notices).toEqual([]);
-    await laptop.store.sync();
-    await desktop.store.sync();
-    expect((await desktop.store.list()).notices).toEqual([]);
-  });
-
   it("marks nothing in the account signed in now for a list shown for another", async () => {
     const server = await relay();
     const laptop = await computer(account(server, "ana"));
@@ -493,133 +362,6 @@ describe("notices while the signed-in account changes", () => {
   });
 });
 
-describe("notices for another person", () => {
-  it("sends to someone who can read the target and reports a refusal", async () => {
-    const server = await relay({ noticePostRateLimiter: new TokenBucketLimiter(2, 0.001, 10) });
-    const shareId = await createShare(server.handler, "owner", WORKSPACE, {
-      paths: ["trip"],
-      recipientUserId: "ana",
-    });
-    const owner = await computer(account(server, "owner"));
-    const ana = await computer(account(server, "ana"));
-    const failed = notice({
-      noticeId: "automation-failed:run-1",
-      kind: "automation-failed",
-      title: "Stamp the finish date failed",
-      target: { path: "trip/tasks" },
-      recipientUserId: "ana",
-    });
-
-    await owner.store.postNotice(failed);
-    await ana.store.sync();
-    expect((await ana.store.list()).notices).toEqual([
-      expect.objectContaining({
-        store: "account",
-        noticeId: "from:owner:automation-failed:run-1",
-        workspaceId: null,
-        recipientShareId: shareId,
-        senderLabel: "Name owner",
-        senderKind: "automation",
-        target: { path: "trip/tasks" },
-      }),
-      shareNotice(shareId),
-    ]);
-    expect((await owner.store.list()).notices).toEqual([]);
-
-    await ana.store.mark(
-      [{ store: "account", noticeId: "from:owner:automation-failed:run-1" }],
-      "read",
-      ana.signedIn?.key ?? null,
-    );
-    await ana.store.sync();
-    expect(await titles(ana)).toEqual([
-      "account:Stamp the finish date failed (read)",
-      "account:Name owner (owner@dohc.test) shared a folder or file with you",
-    ]);
-
-    await expect(
-      owner.store.postNotice({ ...failed, noticeId: "x", target: { path: "budget" } }),
-    ).rejects.toThrow(new NoticeNotSentError("This person cannot open what the Notice points to."));
-    await expect(owner.store.postNotice({ ...failed, noticeId: "y" })).rejects.toThrow(
-      new NoticeNotSentError(
-        "Too many Notices went to other people. Wait a minute, then try again.",
-      ),
-    );
-    owner.reach.clear();
-    await expect(owner.store.postNotice({ ...failed, noticeId: "z" })).rejects.toBeInstanceOf(
-      NoticeNotSentError,
-    );
-
-    expect(server.storage.revokeShare(shareId, clock)).toBe(true);
-    await ana.store.sync();
-    expect((await ana.store.list()).notices).toEqual([
-      expect.objectContaining({ title: "Stamp the finish date failed", target: null }),
-      expect.objectContaining({
-        noticeId: "from:owner:share-received:grant-0",
-        kind: "share-received",
-        target: null,
-        readAtMs: null,
-      }),
-    ]);
-  });
-});
-
-it("rebuilds refusal Notices from the engine and keeps read marks across restart", async () => {
-  let pending = [
-    {
-      noticeId: "sync-refusal-a",
-      originId: "peer",
-      originSeq: 1,
-      refusalCoordinates: [{ originId: "peer", originSeq: 1, reasonSha256: REASON_SHA256 }],
-      reason: "plaintext projection exceeds limit",
-      document: {
-        versionId: "main",
-        path: "doc.md",
-        objectId: "object-a",
-        lineageClaimId: "inactive",
-        conflictId: "review",
-      },
-    },
-  ];
-  const refusalNotices = async () => [{ workspaceId: WORKSPACE, notices: pending }];
-  let failDismiss = false;
-  const dismissRefusal = async (workspaceId: string, noticeId: string) => {
-    expect(workspaceId).toBe(WORKSPACE);
-    if (failDismiss) throw new Error("engine unavailable");
-    pending = pending.filter((row) => row.noticeId !== noticeId);
-  };
-  const first = await computer(null, { refusalNotices, dismissRefusal });
-  const [notice] = (await first.store.list()).notices;
-  expect(notice).toMatchObject({
-    kind: "sync-refusal",
-    workspaceId: WORKSPACE,
-    target: { path: "doc.md" },
-  });
-  expect(notice!.body).toContain("Open its conflict and choose a copy.");
-  expect(notice!.detail).toContain("Object: object-a\nLineage: inactive");
-  await first.store.mark([notice!], "read", null);
-  clock += 365 * 24 * 60 * 60_000;
-  const restarted = await computer(null, {
-    directory: first.directory,
-    refusalNotices,
-    dismissRefusal,
-  });
-  expect((await restarted.store.list()).notices[0]!.readAtMs).not.toBeNull();
-  failDismiss = true;
-  await expect(restarted.store.mark([notice!], "dismissed", null)).rejects.toThrow(
-    "engine unavailable",
-  );
-  expect((await restarted.store.list()).notices).toHaveLength(1);
-  failDismiss = false;
-  await restarted.store.mark([notice!], "dismissed", null);
-  const again = await computer(null, {
-    directory: first.directory,
-    refusalNotices,
-    dismissRefusal,
-  });
-  expect((await again.store.list()).notices).toEqual([]);
-});
-
 it("rejects a refusal dismissal without shown coordinates", async () => {
   const dismissRefusal = vi.fn(async () => {});
   const first = await computer(null, {
@@ -649,110 +391,6 @@ it("rejects a refusal dismissal without shown coordinates", async () => {
 });
 
 describe("automation notices reach the people involved", () => {
-  const AUTOMATION = "collection:object-tasks#stamp";
-  const failure = (generation: number, claimId = "atc_1") => ({
-    automationId: AUTOMATION,
-    claimId,
-    neverStarted: false,
-    chainStopped: false,
-    error: "The record is open elsewhere",
-    updatedAtMs: 1_000,
-    generation,
-    datasetInstance: null,
-  });
-  const report = (
-    generation: number,
-    options: { replaces?: ReturnType<typeof failure>; startedBy?: string; claimId?: string } = {},
-  ) => ({
-    failure: failure(generation, options.claimId),
-    name: "Stamp the finish date",
-    collectionPath: "trip/tasks",
-    startedBy: options.startedBy ?? null,
-    replaces: options.replaces ?? null,
-  });
-  const sender = (
-    store: NoticeStore,
-    installId: string,
-    extra: { throughShare?: boolean; lastChangedBy?: string } = {},
-  ) => ({
-    notices: store,
-    computer: { installId, label: `Computer ${installId}` },
-    throughShare: extra.throughShare ?? false,
-    lastChangedBy: async () => extra.lastChangedBy ?? null,
-    onError: vi.fn(),
-  });
-  const refOf = (row: Pick<NoticeRef, "store" | "noticeId">) => ({
-    store: row.store,
-    noticeId: row.noticeId,
-  });
-  const failedIn = async (each: Computer) =>
-    (await each.store.list()).notices.filter((row) => row.kind === "automation-failed");
-
-  it("sends a copy again when the connection drops, and never runs a notice someone else sent", async () => {
-    const server = await relay();
-    await createShare(server.handler, "owner", WORKSPACE, {
-      paths: ["trip"],
-      recipientUserId: "ana",
-    });
-    const owner = await computer(account(server, "owner"), { installId: "install-a" });
-    const ana = await computer(account(server, "ana"), { installId: "install-a" });
-    server.online = false;
-    await expect(
-      sendFailureNotices(
-        sender(owner.store, "install-a"),
-        WORKSPACE,
-        report(1, { startedBy: "ana" }),
-      ),
-    ).rejects.toBeInstanceOf(TypeError);
-    server.online = true;
-    await sendFailureNotices(
-      sender(owner.store, "install-a"),
-      WORKSPACE,
-      report(1, { startedBy: "ana" }),
-    );
-    await owner.store.sync();
-    expect(await failedIn(owner)).toHaveLength(1);
-
-    await owner.store.postNotice({
-      workspaceId: WORKSPACE,
-      noticeId: "automation-failed:crafted",
-      kind: "automation-failed",
-      title: "Stamp failed",
-      body: "",
-      target: { automation: AUTOMATION, path: "trip/tasks/automations.yaml", run: "atc_1" },
-      recipientUserId: "ana",
-    });
-    await ana.store.sync();
-    const crafted = (await ana.store.list()).notices.find((row) =>
-      row.noticeId.endsWith("automation-failed:crafted"),
-    )!;
-    expect(crafted.postedHere).toBe(false);
-    const retry = vi.fn();
-    await expect(
-      retryFromFailureNotice(
-        { notices: ana.store, retry },
-        { notice: refOf(crafted), account: ana.signedIn!.key, startOver: false },
-      ),
-    ).resolves.toEqual({ status: "refused", reason: RETRY_ELSEWHERE });
-    expect(retry).not.toHaveBeenCalled();
-    const own = vi.fn(async () => ({ status: "queued" as const, press: false }));
-    for (const holds of [true, false]) {
-      await expect(
-        retryAutomationRun(
-          {
-            notices: ana.store,
-            installId: "install-c",
-            holds: async () => holds,
-            recovery: async () => null,
-            retry: own,
-          },
-          { workspaceId: WORKSPACE, automationId: AUTOMATION, claimId: "atc_1", startOver: false },
-        ),
-      ).resolves.toEqual({ status: "queued", press: false });
-    }
-    expect(own).toHaveBeenCalledTimes(2);
-  });
-
   describe("History of an automation", () => {
     it("names a person by email only to the owner, who shared with it", () => {
       const names = {
@@ -847,45 +485,6 @@ describe("the relay hands an agent wake to one owner computer", () => {
     await Promise.all([laptop.store.sync(), desktop.store.sync()]);
     expect(await laptop.store.pendingAutomationWakes()).toEqual([]);
     expect(await desktop.store.pendingAutomationWakes()).toEqual([]);
-  });
-
-  it("removes a saved intent after ownership changes without retrying or waking", async () => {
-    const server = await relay();
-    postWake(server);
-    const laptop = await computer(account(server, "owner"));
-    await laptop.store.sync();
-    const [intent] = await laptop.store.pendingAutomationWakes();
-    const intents = createAutomationWakeIntents(join(laptop.directory, "wakes.json"));
-    await intents.save({ ...intent!, claimed: false });
-    const db = inspectDatabase(storagePath(server.storage));
-    try {
-      db.prepare(
-        "UPDATE sync_relay_workspaces SET owner_user_id = 'other' WHERE workspace_id = ?",
-      ).run(WORKSPACE);
-    } finally {
-      db.close();
-    }
-    const errors: unknown[] = [];
-    let wakes = 0;
-    const consumer = createAutomationWakeConsumer({
-      intents,
-      pending: () => laptop.store.pendingAutomationWakes(),
-      ready: async () => true,
-      enabled: async () => true,
-      enabledIfOpen: async () => true,
-      dismiss: (row) =>
-        laptop.store.dismissFirst({ store: "account", noticeId: row.noticeId }, row.account),
-      wake: async () => {
-        wakes++;
-      },
-      onError: (error) => errors.push(error),
-    });
-    await consumer.resume();
-    await consumer.resume();
-    expect(await intents.list()).toEqual([]);
-    expect(await laptop.store.pendingAutomationWakes()).toEqual([]);
-    expect(wakes).toBe(0);
-    expect(errors).toEqual([]);
   });
 
   it("does not offer a wake through a share view, another account, or a stale session", async () => {

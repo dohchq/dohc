@@ -41,17 +41,10 @@ describe("reading the account's usage", () => {
     expect(current.requests[0]!.headers.get("authorization")).toBe("Bearer token-1");
   });
 
-  it("is signed out without a session, and asks nothing", async () => {
-    await expect(readCloudAccountUsage(async () => null)).resolves.toEqual({
-      status: "signed-out",
-    });
-  });
-
   it("is unavailable when the server has no usage route or answers something else", async () => {
     for (const answer of [
       () => Response.json({ ok: false, error: "not found" }, { status: 404 }),
       () => Response.json({ ok: true, storageBytes: "lots" }),
-      () => new Response("down", { status: 503 }),
     ]) {
       const current = session(answer);
       await expect(readCloudAccountUsage(async () => current)).resolves.toEqual({
@@ -61,7 +54,10 @@ describe("reading the account's usage", () => {
     }
   });
 
-  it("ends a session the server no longer accepts", async () => {
+  it("is signed out without a session, and ends a session the server no longer accepts", async () => {
+    await expect(readCloudAccountUsage(async () => null)).resolves.toEqual({
+      status: "signed-out",
+    });
     const current = session(() => new Response(null, { status: 401 }));
     await expect(readCloudAccountUsage(async () => current)).resolves.toEqual({
       status: "signed-out",

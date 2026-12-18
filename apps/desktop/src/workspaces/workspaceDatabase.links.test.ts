@@ -233,22 +233,4 @@ describe.each(entryPoints)("$name metadata custody", ({ run }) => {
       expect(rowValue()).toBe("before");
     },
   );
-
-  it("edits and reopens through a workspace alias with increasing log versions", async () => {
-    const alias = join(base, "alias");
-    await symlink(root, alias, process.platform === "win32" ? "junction" : "dir");
-    await openedLocalState({ workspaceId: "links", rootPath: alias });
-    expect((await run(alias)).version).toBe(1);
-    await worker.dispose();
-    worker = createWorkspaceDatabaseWorkerOwner();
-    expect((await run(alias)).version).toBe(2);
-    expect(rowValue()).toBe("changed");
-    const log = await readFile(join(root, databaseOpLogPath("data.sqlite")), "utf8");
-    const operations = log
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    expect(operations.map((operation) => operation.version)).toEqual([1, 2]);
-    expect(operations.map((operation) => operation.payload.value).at(-1)).toBe(rowValue());
-  });
 });

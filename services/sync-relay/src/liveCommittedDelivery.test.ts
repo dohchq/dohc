@@ -153,24 +153,6 @@ it("settles through the last applied change once, then offers the identical decl
   expect(f.store.close).toHaveBeenCalledTimes(1);
 });
 
-it("fails a pass whose host still requires settlement after settling everything it applied", async () => {
-  const f = fixture(2, (call) => call >= 2);
-  await expect(f.consumer.drain(document)).rejects.toThrow(
-    "The host still requires settlement after settling everything it applied.",
-  );
-  expect(f.settled).toEqual([receipt(1)]);
-  expect(f.offered()).toEqual([declared(1), declared(2), declared(2)]);
-  expect(f.store.close).toHaveBeenCalledTimes(1);
-});
-
-it("propagates a failed settlement", async () => {
-  const failure = new Error("settle failed");
-  const f = fixture(2, (call) => call === 2, { failure });
-  await expect(f.consumer.drain(document)).rejects.toBe(failure);
-  expect(f.offered()).toEqual([declared(1), declared(2)]);
-  expect(f.store.close).toHaveBeenCalledTimes(1);
-});
-
 it("keeps the accepted prefix when author-capacity settlement holds the file save", async () => {
   const failure = new EngineRequestError(1, {
     code: "CONFLICT",

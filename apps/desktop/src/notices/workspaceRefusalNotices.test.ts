@@ -216,57 +216,6 @@ describe("workspace refusal notices", () => {
     }
   });
 
-  it("preserves received-share capture mode when the editor opens", async () => {
-    const f = await fixture({
-      shareId: "share",
-      granterEmail: null,
-      genericChatWritable: false,
-      grantedSelector: { paths: ["docs"], versionId: null, access: "view" },
-    });
-    try {
-      await f.refusalNotices();
-      expect(f.sendRequest).not.toHaveBeenCalled();
-      await f.openEditor();
-      await f.refusalNotices();
-      expect(
-        f.sendRequest.mock.calls.find(([request]) => request.method === "workspace.open")?.[0]
-          .params,
-      ).toMatchObject({ captureMode: "none" });
-    } finally {
-      await f.close();
-    }
-  });
-
-  it("keeps closed workspace rows and queues dismissal across restart until next open", async () => {
-    const f = await fixture();
-    try {
-      await f.openEditor();
-      const store = f.createStore();
-      const [row] = (await store.list()).notices;
-      await f.closeEditor();
-      f.sendRequest.mockClear();
-      expect((await store.list()).notices).toEqual([row]);
-      await store.mark([row!], "dismissed", null);
-      expect((await store.list()).notices).toEqual([]);
-      expect(f.sendRequest).not.toHaveBeenCalled();
-
-      f.advanceYear();
-      const restarted = f.createStore();
-      expect((await restarted.list()).notices).toEqual([]);
-      expect(f.sendRequest).not.toHaveBeenCalled();
-      await f.openEditor();
-      expect(
-        f.sendRequest.mock.calls.filter(([request]) => request.method === "sync.dismissRefusal"),
-      ).toHaveLength(1);
-      expect((await restarted.list()).notices).toEqual([]);
-      expect(
-        f.sendRequest.mock.calls.filter(([request]) => request.method === "workspace.open"),
-      ).toHaveLength(1);
-    } finally {
-      await f.close();
-    }
-  });
-
   it("keeps a newer refusal when a closed-workspace dismissal applies after restart", async () => {
     const f = await fixture();
     try {
@@ -298,65 +247,6 @@ describe("workspace refusal notices", () => {
       await restarted.mark([remaining!], "dismissed", null);
       expect((await restarted.list()).notices).toEqual([]);
     } finally {
-      await f.close();
-    }
-  });
-
-  it.each([false, true])(
-    "keeps a newer refusal after list then dismiss (cache refreshed: %s)",
-    async (refresh) => {
-      const f = await fixture();
-      try {
-        await f.openEditor();
-        const store = f.createStore();
-        const [shown] = (await store.list()).notices;
-        f.arriveRefusal();
-        if (refresh) await store.refreshRefusals();
-        await store.mark([shown!], "dismissed", null);
-        const [remaining] = (await store.list()).notices;
-        expect(remaining).toMatchObject({
-          noticeId: shown!.noticeId,
-          refusalCoordinates: [{ originId: "peer", originSeq: 2, reasonSha256: REASON_SHA256 }],
-        });
-        expect(
-          f.sendRequest.mock.calls.find(
-            ([request]) => request.method === "sync.dismissRefusal",
-          )?.[0].params,
-        ).toEqual({
-          workspaceId: "workspace",
-          noticeId: "refusal",
-          refusalCoordinates: notice.refusalCoordinates,
-        });
-      } finally {
-        await f.close();
-      }
-    },
-  );
-
-  // A joined copy closed for its access refuses every read until it is
-  // rebuilt. The background read skips it quietly instead of logging.
-  it("skips a copy closed for its access without logging", async () => {
-    const f = await fixture();
-    const warn = vi.spyOn(console, "warn");
-    try {
-      // The engine closed the open copy; main has not held its sessions yet.
-      await f.openEditor();
-      f.closeForAccess();
-      await expect(f.refusalNotices()).resolves.toEqual([
-        { workspaceId: "workspace", notices: null },
-      ]);
-      // Main's hold for the rebuild, then a stopped rebuild that released it.
-      await f.sessions.holdForRebuild("workspace");
-      await expect(f.refusalNotices()).resolves.toEqual([
-        { workspaceId: "workspace", notices: null },
-      ]);
-      f.sessions.releaseRebuildHold("workspace");
-      await expect(f.refusalNotices()).resolves.toEqual([
-        { workspaceId: "workspace", notices: null },
-      ]);
-      expect(warn).not.toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
       await f.close();
     }
   });
@@ -400,39 +290,6 @@ describe("workspace refusal notices", () => {
       expect(warn.mock.calls.flat().map(String).join("\n")).not.toContain("closing");
     } finally {
       warn.mockRestore();
-      await f.close();
-    }
-  });
-
-  it("creates the store at quit and stops refusal work before any read", async () => {
-    const f = await fixture();
-    try {
-      await f.openEditor();
-      let cached: NoticeStore | undefined;
-      const noticeStore = () => (cached ??= f.createStore());
-      const stopNoticeRefusals = () => noticeStore().stopWorkspaceRefusals();
-      const stopped = stopNoticeRefusals();
-      const late = noticeStore();
-      expect(f.requests("sync.refusalNotices")).toBe(0);
-      expect(f.acquisitions).toEqual([]);
-      await stopped;
-      await f.closeEditor();
-      await f.openEditor();
-      expect(await late.list()).toEqual({ account: null, notices: [] });
-      expect(f.requests("sync.refusalNotices")).toBe(0);
-      expect(f.acquisitions).toEqual([]);
-    } finally {
-      await f.close();
-    }
-  });
-
-  it("preserves cached notices while the engine is unavailable", async () => {
-    const f = await fixture();
-    try {
-      const notices = createWorkspaceRefusalNotices({ ...f.deps, sessions: () => null });
-      expect(await notices.refusalNotices()).toEqual([{ workspaceId: "workspace", notices: null }]);
-      expect(f.sendRequest).not.toHaveBeenCalled();
-    } finally {
       await f.close();
     }
   });

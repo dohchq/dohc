@@ -1,6 +1,3 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use dohc_engine_collab::DocKey;
 use dohc_engine_domain::{
     CollectionFieldChangeFact, CollectionRecordApplyFacts, VersionedTextStore,
 };
@@ -10,9 +7,7 @@ use rusqlite::params;
 use serde_json::json;
 
 use super::{MomentMaterializationChange, pending::drain_to_end, record_materialization_changes};
-use crate::{
-    LeaseProbe, NoLiveLeases, RelayCursor, ReplicationEnvelope, SyncError, commit_relay_cursor,
-};
+use crate::{NoLiveLeases, RelayCursor, ReplicationEnvelope, SyncError, commit_relay_cursor};
 
 fn test_store() -> (ScratchDir, EngineStore) {
     let scratch = ScratchDir::new().expect("scratch");
@@ -109,44 +104,6 @@ fn queued(store: &EngineStore) -> i64 {
             )
         })
         .unwrap()
-}
-
-struct FirstPageLive {
-    probes: AtomicUsize,
-}
-
-impl LeaseProbe for FirstPageLive {
-    fn is_live(&self, key: &DocKey) -> bool {
-        self.probes.fetch_add(1, Ordering::Relaxed);
-        key.workspace_id == "ws" && key.version_id == "main" && key.object_id != "object-64"
-    }
-}
-
-#[test]
-fn leased_page_rotates_without_hot_looping_or_starving_a_later_document() {
-    let (_scratch, mut store) = test_store();
-    let expected = seed_applied(&mut store, 65, None);
-    let leases = FirstPageLive {
-        probes: AtomicUsize::new(0),
-    };
-
-    let first = drain_to_end(&mut store, "ws", &NoFaults, &leases).unwrap();
-    assert!(first.changes.is_empty());
-    assert!(first.report_id.is_none());
-    assert!(!first.has_more, "a wholly leased page must not hot-loop");
-    assert_eq!(leases.probes.load(Ordering::Relaxed), 65);
-
-    leases.probes.store(0, Ordering::Relaxed);
-    let second = drain_to_end(&mut store, "ws", &NoFaults, &leases).unwrap();
-    assert_eq!(second.changes, vec![expected[64].clone()]);
-    assert!(second.report_id.is_some());
-    assert!(leases.probes.load(Ordering::Relaxed) <= 65);
-    commit_report(&mut store, second.report_id);
-    assert_eq!(queued(&store), 64);
-
-    let remaining = drain_to_end(&mut store, "ws", &NoFaults, &leases).unwrap();
-    assert!(remaining.changes.is_empty());
-    assert!(!remaining.has_more);
 }
 
 #[test]

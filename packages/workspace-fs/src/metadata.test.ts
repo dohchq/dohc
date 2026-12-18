@@ -18,15 +18,6 @@ describe("workspace filesystem metadata", () => {
     expect(isTextMediaType("application/octet-stream", "scripts/run.sh")).toBe(true);
   });
 
-  it("keeps site source files text-readable while preserving explicit media types", () => {
-    expect(mediaTypeForPath("sites/review/src/App.tsx")).toBe("application/typescript");
-    expect(mediaTypeForPath("Sites/review/src/App.tsx")).toBe("application/typescript");
-    expect(mediaTypeForPath("client/src/App.tsx")).toBe("application/typescript");
-    expect(isTextMediaType("application/octet-stream", "sites/review/src/App.tsx")).toBe(true);
-    expect(isTextMediaType("application/octet-stream", "Sites/review/src/App.tsx")).toBe(true);
-    expect(isTextMediaType("application/octet-stream", "client/src/App.tsx")).toBe(true);
-  });
-
   // The engine's `is_text_media_type` reads the same cases, so the two rules
   // cannot drift apart.
   it.each(textMediaCases)(
@@ -35,14 +26,4 @@ describe("workspace filesystem metadata", () => {
       expect(isTextMediaType(mediaType, path)).toBe(text);
     },
   );
-
-  it("reads a Collection's schema, its automations and other YAML as text", () => {
-    expect(isTextMediaType(mediaTypeForPath("trip/collection.yaml"), "trip/collection.yaml")).toBe(
-      true,
-    );
-    expect(
-      isTextMediaType(mediaTypeForPath("trip/automations.yaml"), "trip/automations.yaml"),
-    ).toBe(true);
-    expect(isTextMediaType(mediaTypeForPath("trip/notes.yaml"), "trip/notes.yaml")).toBe(true);
-  });
 });

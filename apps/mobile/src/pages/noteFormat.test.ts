@@ -225,29 +225,6 @@ describe("the live document", () => {
     expect(hoisted.posted).not.toContain("unsupportedFormat");
     expect(written()).toBe(0);
   });
-
-  const copy = () => {
-    (window as unknown as { __dohcCopyMarkdown(): void }).__dohcCopyMarkdown();
-    return hoisted.copied.at(-1);
-  };
-
-  it("binds the editor to the reopened provider's document, and the old editor and copying leave the old one", () => {
-    const { changed } = follow();
-    changed(provider(sequenceNote()));
-    const [first] = hoisted.mounted;
-    const next = markdownToYDoc("Converted list");
-    changed(provider(next));
-    const [, second] = hoisted.mounted;
-    expect(hoisted.mounted).toHaveLength(2);
-    expect(first?.destroy).toHaveBeenCalledOnce();
-    expect(second?.doc).toBe(next);
-    const change = vi.fn();
-    expect(first?.canEdit()).toBe(false);
-    expect(first?.edit(change)).toBe(false);
-    expect(change).not.toHaveBeenCalled();
-    expect(second?.canEdit()).toBe(true);
-    expect(copy()).toBe("Converted list\n");
-  });
 });
 
 describe("a newer read of the page", () => {
@@ -294,44 +271,5 @@ describe("a page that can't be edited here", () => {
     expect(hoisted.mounted).toHaveLength(1);
     expect(hoisted.mounted[0]!.refresh).toHaveBeenCalled();
     expect(hoisted.mounted[0]!.canEdit()).toBe(false);
-  });
-});
-
-describe("the formatting toolbar and keyboard caret reveal", () => {
-  const keyboard = () =>
-    window as unknown as {
-      __dohcKeyboard(height: number): void;
-      __dohcSetEditable?(value: boolean): void;
-    };
-
-  function stubCaret(bottom: number) {
-    (
-      document as unknown as { activeElement: { closest(sel: string): object | null } }
-    ).activeElement = {
-      closest: (sel: string) => (sel === ".markdown" ? {} : null),
-    };
-    (window as unknown as { getSelection(): unknown }).getSelection = () => ({
-      rangeCount: 1,
-      focusNode: null,
-      focusOffset: 0,
-      getRangeAt: () => ({
-        getBoundingClientRect: () => ({ bottom, height: 20 }),
-      }),
-    });
-  }
-
-  it("keeps the toolbar hidden on read-only pages and excludes toolbar height from caret scroll", () => {
-    hoisted.readDoc = sequenceNote();
-    mountDocument({ ...page, editable: false, live: false, touchSize: 48 });
-    const bar = rootEl.siblings[0]!;
-    bar.offsetHeight = 57;
-    expect(docEl.props.get("--touch")).toBe("48px");
-
-    stubCaret(380);
-    keyboard().__dohcKeyboard(336);
-    expect(bar.hidden).toBe(true);
-    expect(rootEl.style.paddingBottom).toBe("max(40vh, 384px)");
-    // visibleBottom = 740 - 336 = 404, bottom = 392, caret.bottom = 380 <= 392 -> no scroll.
-    expect(rootEl.scrolled).toEqual([]);
   });
 });

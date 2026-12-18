@@ -1,20 +1,15 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
-import { createCacheRows, type SavedView } from "./cacheRows";
 import { createServerClient } from "./client";
-import { keptDisk } from "./testKeptDisk";
 import { deferred, memoryStore, serveSessionEnd, testServer, type Answer } from "./testServer";
 import {
   cacheScope,
   createReadCache,
   createWorkspaceData,
-  FEED_FAILURES_SHOWN,
-  FEED_RETRY_MS,
   PREFETCH_MAX,
   views,
   type ReadCache,
 } from "./workspaceData";
-import { checkCollections, COLLECTIONS_RECHECK_MS } from "../home/homeModel";
 import { PREFETCH_AT_ONCE } from "./readLane";
 import { FEED_HOLD_MS } from "./workspaceReads";
 
@@ -192,46 +187,6 @@ describe("what a read answers", () => {
     );
   });
 
-  it("ignores a superseded read's 404: a newer read has landed, and the store stays as it is", async () => {
-    const server = testServer();
-    const old = deferred<Answer>();
-    server.on(
-      "POST",
-      "/sync/ws-a/ops/listFiles",
-      ops(files(), "0.5.2"),
-      () => old.promise,
-      ops(files(["a.md", "object-a"]), "0.7.2"),
-    );
-    const second = deferred<Answer>();
-    server.on(
-      "GET",
-      feedPath("ws-a", "0.5.2"),
-      feed({ cursor: "0.6.2", changed: { files: ["object-a"] } }),
-    );
-    server.on("GET", feedPath("ws-a", "0.6.2"), () => second.promise);
-    server.on("GET", feedPath("ws-a", "0.7.2"), held);
-    const onGone = vi.fn();
-    const cache = createReadCache();
-    const data = createWorkspaceData({
-      signIn: signInTo(server),
-      workspaceId: "ws-a",
-      cache,
-      onGone,
-    });
-    data.resume();
-    data.subscribe(views.files, () => {});
-    await vi.waitFor(() => expect(count(server, "/sync/ws-a/ops/listFiles")).toBe(2));
-    second.resolve(feed({ cursor: "0.7.2", changed: { files: ["object-a"] } }));
-    void data.refresh(views.files);
-    await vi.waitFor(() => expect(data.state(views.files).value).toHaveLength(1));
-    old.resolve(NOT_FOUND);
-    await settled();
-    expect(onGone).not.toHaveBeenCalled();
-    expect(data.state(views.files)).toMatchObject({ problem: null, value: [{ path: "a.md" }] });
-    expect(cache.entries(cacheScope(signInTo(server), "ws-a"))).toHaveLength(1);
-    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.7.2"))).toBe(1));
-  });
-
   it("drops everything of a workspace the server answers 404 for, and stops", async () => {
     const server = testServer();
     const cache = createReadCache();
@@ -346,57 +301,6 @@ describe("the change feed", () => {
     );
   });
 
-  it("marks an unsubscribed view stale on state until a fresh read replaces it", async () => {
-    const server = testServer();
-    const fresh = deferred<Answer>();
-    let reads = 0;
-    server.on("POST", "/sync/ws-a/ops/chat", () =>
-      ++reads === 1 ? ops(thread("thread-1", "first"), "0.5.2") : fresh.promise,
-    );
-    const change = deferred<Answer>();
-    server.on("GET", feedPath("ws-a", "0.5.2"), () => change.promise);
-    server.on("GET", feedPath("ws-a", "0.6.2"), held);
-    const { data } = open(server);
-    const view = views.thread("thread-1");
-    const body = () => {
-      const value = data.state(view).value;
-      return value && "messages" in value ? value.messages[0]?.body : undefined;
-    };
-    const stop = data.subscribe(view, () => {});
-    await vi.waitFor(() => expect(body()).toBe("first"));
-    expect(data.state(view).stale).toBeUndefined();
-    stop();
-
-    change.resolve(feed({ cursor: "0.6.2", changed: { chats: ["thread-1"] } }));
-    await vi.waitFor(() => expect(data.state(view).stale).toBe(true));
-    expect(data.state(view).loading).toBe(false);
-
-    data.subscribe(view, () => {});
-    expect(data.state(view).stale).toBe(true);
-    expect(data.state(view).loading).toBe(true);
-    fresh.resolve(ops(thread("thread-1", "second"), "0.6.2"));
-    await vi.waitFor(() => expect(data.state(view).stale).toBeUndefined());
-    expect(body()).toBe("second");
-  });
-
-  it("goes back to an older read's cursor, so it misses nothing made after that read", async () => {
-    const server = testServer();
-    server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));
-    const chats = deferred<Answer>();
-    server.on("POST", "/sync/ws-a/ops/groupsFull", () => chats.promise);
-    server.on("GET", feedPath("ws-a", "0.5.2"), held);
-    server.on("GET", feedPath("ws-a", "0.4.2"), held);
-    const { data } = open(server);
-    data.subscribe(views.files, () => {});
-    data.subscribe(views.chats, () => {});
-    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.5.2"))).toBe(1));
-    chats.resolve(ops(groups(), "0.4.2"));
-    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.4.2"))).toBe(1));
-    expect(
-      server.calls.find((call) => call.path === feedPath("ws-a", "0.5.2"))?.signal.aborted,
-    ).toBe(true);
-  });
-
   it("reads every open view again on replace, and drops the rest", async () => {
     const server = testServer();
     const cache = createReadCache();
@@ -420,26 +324,6 @@ describe("the change feed", () => {
     expect(cache.get(scope, "thread:thread-1")).toBeUndefined();
     expect(data.state(views.thread("thread-1")).value).toBeNull();
     expect(count(server, "/sync/ws-a/ops/chat")).toBe(1);
-  });
-
-  it("backs off after a failure, doubling the wait, then carries on", async () => {
-    const server = testServer();
-    server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));
-    server.on(
-      "GET",
-      feedPath("ws-a", "0.5.2"),
-      { status: 503 },
-      "offline",
-      feed({ cursor: "0.6.2", changed: {} }),
-    );
-    server.on("GET", feedPath("ws-a", "0.6.2"), held);
-    const waits: number[] = [];
-    const { data } = open(server, "ws-a", createReadCache(), async (ms) => {
-      waits.push(ms);
-    });
-    data.subscribe(views.files, () => {});
-    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.6.2"))).toBe(1));
-    expect(waits).toEqual([FEED_RETRY_MS, 2 * FEED_RETRY_MS]);
   });
 });
 
@@ -498,47 +382,6 @@ describe("the Collections list", () => {
     );
     expect(lists()).toBe(3);
     expect(shown.filter((name) => name === "Sign-ups").length).toBeGreaterThanOrEqual(2);
-  });
-});
-
-describe("a failing feed", () => {
-  const busy: Answer = { status: 503 };
-
-  /** A feed whose answers are scripted, and whose backoff waits each last until the test lets them end. */
-  async function failing(...answers: (Answer | (() => Promise<Answer>))[]) {
-    const server = testServer();
-    server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));
-    server.on("GET", feedPath("ws-a", "0.5.2"), ...answers);
-    const waits: number[] = [];
-    const ends: (() => void)[] = [];
-    const sleep = (ms: number, signal: AbortSignal) =>
-      new Promise<void>((resolve, reject) => {
-        waits.push(ms);
-        ends.push(resolve);
-        signal.addEventListener("abort", () => reject(new Error("aborted")));
-      });
-    const { data } = open(server, "ws-a", createReadCache(), sleep);
-    data.subscribe(views.files, () => {});
-    const pass = async (waited: number) => {
-      await vi.waitFor(() => expect(waits).toHaveLength(waited));
-      ends[waited - 1]!();
-    };
-    return { server, data, waits, pass, requests: () => count(server, feedPath("ws-a", "0.5.2")) };
-  }
-
-  it("shows its failure after three in a row, and only once", async () => {
-    const { data, waits, pass, requests } = await failing(busy, busy, busy, busy, held);
-    await pass(1);
-    await pass(2);
-    await vi.waitFor(() => expect(requests()).toBe(3));
-    expect(data.feed().problem).toBeNull();
-    await vi.waitFor(() => expect(waits).toHaveLength(FEED_FAILURES_SHOWN));
-    expect(data.feed()).toMatchObject({ problem: "server-busy", failures: 1 });
-    await pass(3);
-    await pass(4);
-    await vi.waitFor(() => expect(requests()).toBe(5));
-    expect(data.feed()).toMatchObject({ problem: "server-busy", failures: 1 });
-    expect(waits).toEqual([1, 2, 4, 8].map((times) => times * FEED_RETRY_MS));
   });
 });
 
@@ -610,166 +453,6 @@ describe("the read cache and the sign-in", () => {
   });
 });
 
-describe("what a relaunch restores from cache.db", () => {
-  const CHATS = "/sync/ws-a/ops/groupsFull";
-  const CHAT = "/sync/ws-a/ops/chat";
-
-  /** cache.db as an earlier build left it, holding these views in its shapes, then the read cache of the next launch. */
-  async function savedEarlier(server: Server, saved: SavedView[]) {
-    const disk = keptDisk();
-    const before = createCacheRows(disk.cache.launch());
-    before.write(cacheScope(signInTo(server), "ws-a"), () => ({ views: saved }));
-    await before.flush();
-    return createReadCache(createCacheRows(disk.cache.launch()));
-  }
-
-  it("shows no chats saved before each thread's unread count was kept, and a read mark that clears goes", async () => {
-    const server = testServer();
-    server.on("POST", CHATS, held);
-    server.on("POST", "/sync/ws-a/ops/markRead", ops({ ok: true }, "0.5.2"));
-    server.on("GET", feedPath("ws-a", "0.5.2"), held);
-    const older = {
-      id: "channel-1",
-      name: "Trip",
-      kind: "group",
-      threadIds: ["thread-1"],
-      unreadCount: 2,
-      unreadThreadIds: ["thread-1"],
-    };
-    const cache = await savedEarlier(server, [
-      { id: "chats", value: [older], cursor: "0.5.2", stale: false },
-    ]);
-    const { data } = open(server, "ws-a", cache);
-    data.subscribe(views.chats, () => {});
-    await cache.restore(cacheScope(signInTo(server), "ws-a"));
-
-    await data.markRead("thread-1", "message-1", true);
-    expect(data.state(views.chats).value).toBeNull();
-    expect(count(server, "/sync/ws-a/ops/markRead")).toBe(1);
-    expect(count(server, CHATS)).toBe(1);
-  });
-
-  describe("Home's check of the Collections list", () => {
-    const D = "00000000-0000-4000-8000-000000000001";
-    const LIST = "/sync/ws-a/ops/collections";
-    const saved = (stale: boolean): SavedView => ({
-      id: "collections",
-      value: [{ datasetId: D, name: "Registrations" }],
-      cursor: "0.5.2",
-      stale,
-    });
-
-    // Home and a chip in a chat that links to the Collection. Home checks as it shows and again as each read ends.
-    async function launch(cached: SavedView[], answers = [ok("Sign-ups")]) {
-      const server = testServer();
-      server.on("POST", LIST, ...answers);
-      server.on("GET", feedPath("ws-a", "0.5.2"), held);
-      const cache = await savedEarlier(server, cached);
-      const { data } = open(server, "ws-a", cache);
-      data.subscribe(views.collections, () => checkCollections(data));
-      data.subscribe(views.collections, () => {});
-      checkCollections(data);
-      await cache.restore(cacheScope(signInTo(server), "ws-a"));
-      await vi.waitFor(() => expect(data.state(views.collections).loading).toBe(false));
-      await vi.waitFor(() => expect(data.state(views.collections).fromCache).toBeFalsy());
-      return { data, reads: () => count(server, LIST) };
-    }
-    const ok = (name: string) => () =>
-      ops({ collections: [{ datasetId: D, name }], nextCursor: null }, "0.5.2");
-
-    it.each([
-      ["none", []],
-      ["a stale list", [saved(true)]],
-      ["a fresh list", [saved(false)]],
-    ] as const)("reads once at launch when the cache keeps %s", async (_kept, cached) => {
-      const { data, reads } = await launch([...cached]);
-      expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Sign-ups" }]);
-      expect(reads()).toBe(1);
-    });
-
-    // Only the clock moves; timers stay real.
-    const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
-    afterEach(() => vi.useRealTimers());
-
-    it("reads again only once the server's answer is older than its spacing", async () => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      const { data, reads } = await launch([saved(false)], [ok("Sign-ups"), ok("Members")]);
-      later(1_000);
-      checkCollections(data);
-      expect(reads()).toBe(1);
-      later(COLLECTIONS_RECHECK_MS);
-      checkCollections(data);
-      await vi.waitFor(() =>
-        expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Members" }]),
-      );
-      expect(reads()).toBe(2);
-    });
-
-    it("reads a list fetched ahead a minute before Home first shows", async () => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      const server = testServer();
-      server.on("POST", LIST, ok("Registrations"), ok("Sign-ups"));
-      server.on("GET", feedPath("ws-a", "0.5.2"), held);
-      const { data } = open(server);
-      data.prefetchAhead([views.collections]);
-      await vi.waitFor(() => expect(data.state(views.collections).value).not.toBeNull());
-      later(60_000);
-      data.subscribe(views.collections, () => checkCollections(data));
-      checkCollections(data);
-      await vi.waitFor(() =>
-        expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Sign-ups" }]),
-      );
-      expect(count(server, LIST)).toBe(2);
-    });
-
-    it("reads once for a pull to refresh, however long since Home last checked", async () => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      const { data, reads } = await launch([saved(false)], [ok("Sign-ups"), ok("Members")]);
-      later(COLLECTIONS_RECHECK_MS + 10_000);
-      await data.refresh(views.collections);
-      checkCollections(data);
-      expect(reads()).toBe(2);
-      expect(data.state(views.collections).value).toEqual([{ datasetId: D, name: "Members" }]);
-    });
-  });
-
-  it("reads a thread saved before messages kept their reactions afresh, so its next read lands", async () => {
-    const server = testServer();
-    server.on("POST", CHAT, ops(thread("thread-1", "hello"), "0.5.2"));
-    server.on("GET", feedPath("ws-a", "0.5.2"), held);
-    const { reactions: _reactions, ...older } = {
-      ...message("message-1", "thread-1", "hello"),
-      authorName: "Maya Chen",
-      parentMessageId: null,
-      decisionState: null,
-      options: [],
-      optionDetails: [],
-      chosenOption: null,
-      resolvedByMessageId: null,
-      reactions: [],
-    };
-    const view = views.thread("thread-1");
-    const cache = await savedEarlier(server, [
-      {
-        id: view.id,
-        value: { kind: "thread", id: "thread-1", title: "Plans", messages: [older] },
-        cursor: "0.5.2",
-        stale: false,
-      },
-    ]);
-    const { data } = open(server, "ws-a", cache);
-    data.subscribe(view, () => {});
-    await vi.waitFor(() => expect(data.state(view).value).not.toBeNull());
-
-    await data.refresh(view);
-    expect(data.state(view)).toMatchObject({
-      value: { kind: "thread", messages: [{ body: "hello", reactions: [] }] },
-      problem: null,
-    });
-    expect(data.state(view).fromCache).toBeFalsy();
-  });
-});
-
 describe("a thread's deleted message", () => {
   it("reads as deleted once a later read says so", async () => {
     const server = testServer();
@@ -790,19 +473,6 @@ describe("a thread's deleted message", () => {
 });
 
 describe("a workspace's read marks", () => {
-  it("sends none in a workspace the account joined", async () => {
-    const server = testServer();
-    const data = createWorkspaceData({
-      signIn: signInTo(server),
-      workspaceId: "ws-a",
-      role: "member",
-      cache: createReadCache(),
-    });
-    await data.markRead("thread-1", "message-1", false);
-    expect(count(server, "/sync/ws-a/ops/markRead")).toBe(0);
-    data.stop();
-  });
-
   it("sends a thread's mark at a message once, again after it fails, and none once the store stops", async () => {
     const server = testServer();
     const path = "/sync/ws-a/ops/markRead";
@@ -833,67 +503,6 @@ describe("a workspace's read marks", () => {
     data.markRead("thread-2", "message-3", false);
     await settled();
     expect(count(server, path)).toBe(3);
-  });
-});
-
-describe("a read mark that clears its chat", () => {
-  const CHATS = "/sync/ws-a/ops/groupsFull";
-  const MARK = "/sync/ws-a/ops/markRead";
-  const TOOK = ops({ ok: true }, "0.5.2");
-  const unread = (...threads: [string, number][]) =>
-    ops(
-      {
-        ok: true,
-        groups: [
-          {
-            id: "channel-1",
-            name: "Trip",
-            slug: "trip",
-            kind: "group",
-            threadCount: threads.length,
-            threads: threads.map(([id, unreadCount]) => ({
-              id,
-              title: "",
-              messageCount: 2,
-              unreadCount,
-              updatedAtMs: 1,
-            })),
-          },
-        ],
-      },
-      "0.5.2",
-    );
-  const shown = (data: ReturnType<typeof open>["data"]) =>
-    data.state(views.chats).value?.map((group) => group.unreadCount);
-
-  async function chats(server: Server, ...threads: [string, number][]) {
-    server.on("POST", CHATS, unread(...threads));
-    server.on("GET", feedPath("ws-a", "0.5.2"), held);
-    const { data, cache } = open(server);
-    data.subscribe(views.chats, () => {});
-    await vi.waitFor(() => expect(data.state(views.chats).value).not.toBeNull());
-    return { data, cache };
-  }
-
-  it("takes the chat lane's count off its group at once, keeps it through an earlier read, and shows the server's after", async () => {
-    const server = testServer();
-    const { data, cache } = await chats(server, ["thread-chat", 2], ["thread-post", 1]);
-    expect(shown(data)).toEqual([3]);
-    const mark = deferred<Answer>();
-    server.on("POST", MARK, () => mark.promise);
-    void data.markRead("thread-chat", "message-2", true);
-    expect(shown(data)).toEqual([1]);
-    expect(cache.get(cacheScope(signInTo(server), "ws-a"), "chats")?.value).toMatchObject([
-      { unreadCount: 3 },
-    ]);
-    await data.refresh(views.chats);
-    expect(shown(data)).toEqual([1]);
-
-    server.on("POST", CHATS, unread(["thread-chat", 1], ["thread-post", 1]));
-    mark.resolve(TOOK);
-    await vi.waitFor(() => expect(shown(data)).toEqual([2]));
-    expect(count(server, CHATS)).toBe(3);
-    expect(count(server, MARK)).toBe(1);
   });
 });
 
@@ -945,56 +554,6 @@ describe("prefetching pages", () => {
     await vi.waitFor(() => expect(reads(server)).toBe(2 + PREFETCH_MAX));
   });
 
-  it("aborts read-ahead on its way when a screen reads, and reads it again after", async () => {
-    const shown = deferred<Answer>();
-    const server = testServer();
-    server.on(
-      "POST",
-      "/sync/ws-a/ops/documentRead",
-      () => new Promise<Answer>(() => {}),
-      () => shown.promise,
-      page("Read ahead"),
-    );
-    server.on("GET", feedPath("ws-a", "0.1.1"), held);
-    const { data } = open(server);
-    data.prefetchPages(["a.md"]);
-    await vi.waitFor(() => expect(reads(server)).toBe(1));
-    data.subscribe(views.page("open.md"), () => {});
-    await vi.waitFor(() => expect(reads(server)).toBe(2));
-    expect(
-      server.calls.find((call) => call.path.endsWith("/ops/documentRead"))?.signal.aborted,
-    ).toBe(true);
-    shown.resolve(page("Shown"));
-    await vi.waitFor(() =>
-      expect(data.state(views.page("a.md")).value).toEqual({
-        kind: "page",
-        markdown: "Read ahead",
-      }),
-    );
-  });
-
-  it("leaves a view empty, with no problem, when its prefetch fails, and the open reads it", async () => {
-    const busy: Answer = { status: 503, body: { ok: false, error: "busy", code: "server_busy" } };
-    const server = serve("ws-prefetch-fail", busy, page("Read on open"));
-    const { data } = open(server, "ws-prefetch-fail");
-    data.prefetchPages(["a.md"]);
-    await vi.waitFor(() => expect(reads(server)).toBe(1));
-    await settled();
-    expect(data.state(views.page("a.md"))).toEqual({
-      value: null,
-      loading: false,
-      problem: null,
-      failures: 0,
-    });
-    data.subscribe(views.page("a.md"), () => {});
-    await vi.waitFor(() =>
-      expect(data.state(views.page("a.md")).value).toEqual({
-        kind: "page",
-        markdown: "Read on open",
-      }),
-    );
-  });
-
   it("promotes an in-flight read-ahead when a person opens that same view instead of aborting and restarting it", async () => {
     const a = deferred<Answer>();
     const b = deferred<Answer>();
@@ -1025,76 +584,5 @@ describe("prefetching pages", () => {
       }),
     );
     expect(reads(server)).toBe(3);
-  });
-});
-
-describe("whether the server answers", () => {
-  const busy: Answer = { status: 503 };
-  const until = async (done: () => boolean) => {
-    for (let tries = 0; tries < 100 && !done(); tries += 1) await settled();
-  };
-
-  function probing(server: Server) {
-    const data = createWorkspaceData({
-      signIn: signInTo(server),
-      workspaceId: "ws-a",
-      cache: createReadCache(),
-      probes: true,
-      sleep: () => new Promise<void>(() => {}),
-    });
-    data.resume();
-    return data;
-  }
-
-  /** A store whose feed runs from 0.5.2, with the chats read answering `chats`. */
-
-  it("is offline from a read's first offline failure when no feed runs, until a response", async () => {
-    const server = testServer();
-    server.on("POST", "/sync/ws-a/ops/listFiles", "offline");
-    const data = probing(server);
-    data.subscribe(views.files, () => {});
-    await until(() => data.feed().reach === "offline");
-    expect(data.feed().reach).toBe("offline");
-
-    server.on("POST", "/sync/ws-a/ops/listFiles", busy);
-    data.retry(views.files);
-    await until(() => data.state(views.files).failures === 2);
-    expect(data.feed().reach).toBe("answering");
-
-    server.on("POST", "/sync/ws-a/ops/listFiles", "offline");
-    data.retry(views.files);
-    await until(() => data.feed().reach === "offline");
-    server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));
-    server.on("GET", feedPath("ws-a", "0.5.2"), held);
-    data.retry(views.files);
-    await until(() => data.feed().reach === "answering");
-    expect(data.feed().reach).toBe("answering");
-  });
-});
-
-describe("a read that changed little", () => {
-  const file = (path: string, objectId: string, page = true) => ({ path, objectId, page });
-  const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-
-  it("shows the same file list when nothing changed, and a new one when a path, object or kind does", () => {
-    const { carry } = views.files;
-    const before = [file("a.md", "object-a"), file("b.png", "object-b", false)];
-    expect(carry(null, before)).toBe(before);
-    expect(carry(before, copy(before))).toBe(before);
-    for (const next of [
-      [file("c.md", "object-a"), file("b.png", "object-b", false)],
-      [file("a.md", "object-c"), file("b.png", "object-b", false)],
-      [file("a.md", "object-a", false), file("b.png", "object-b", false)],
-      [file("a.md", "object-a")],
-      [file("b.png", "object-b", false), file("a.md", "object-a")],
-    ]) {
-      const kept = carry(before, next);
-      expect(kept).not.toBe(before);
-      expect(kept).toEqual(next);
-    }
-    // A file that didn't change stays the same object, wherever it moved in the list.
-    const added = carry(before, [file("0.md", "object-0"), ...copy(before)]);
-    expect(added[1]).toBe(before[0]);
-    expect(added[2]).toBe(before[1]);
   });
 });

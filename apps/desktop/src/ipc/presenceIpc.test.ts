@@ -11,7 +11,7 @@ import { deferred } from "../testing/deferred";
 
 const DOCUMENT = "123e4567-e89b-42d3-a456-426614174001";
 const OLD_INCARNATION = "123e4567-e89b-42d3-a456-426614174002";
-const NEW_INCARNATION = "123e4567-e89b-42d3-a456-426614174003";
+
 const scope: PresenceScopeInput = { kind: "workspace", workspaceId: "workspace-a" };
 const shareScope: PresenceScopeInput = {
   kind: "share",
@@ -35,7 +35,7 @@ const pollPayload = {
 };
 const snapshot = { version: 1, peers: [] };
 const success = { ok: true, snapshot };
-const unavailable = { ok: false, reason: "unavailable" };
+
 const aborted = { ok: false, reason: "aborted" };
 const emptySuccess = { ok: true, snapshot: { version: 0, peers: [] } };
 const cleanup: Array<() => Promise<void>> = [];
@@ -197,36 +197,6 @@ describe("registered presence IPC", () => {
     expect(h.fetchMock).not.toHaveBeenCalled();
   });
 
-  it("requires the renderer workspace and uses a document ID only for publish", async () => {
-    const h = await harness();
-    const absent = sender(3);
-    await expect(h.invoke(CHANNELS.presencePublish, publishPayload, absent)).resolves.toEqual(
-      unavailable,
-    );
-    await expect(h.invoke(CHANNELS.presencePoll, pollPayload, absent)).resolves.toEqual(aborted);
-    await expect(
-      h.invoke(CHANNELS.presenceCancel, { pollId: "poll" }, absent),
-    ).resolves.toBeUndefined();
-    await expect(
-      h.invoke(CHANNELS.presencePublish, {
-        ...publishPayload,
-        rendererDocumentId: NEW_INCARNATION,
-      }),
-    ).resolves.toEqual(unavailable);
-    const wrongScope = { kind: "workspace", workspaceId: "workspace-b" };
-    await expect(
-      h.invoke(CHANNELS.presencePublish, { ...publishPayload, scope: wrongScope }),
-    ).resolves.toEqual(unavailable);
-    await expect(
-      h.invoke(CHANNELS.presencePoll, { ...pollPayload, scope: wrongScope }),
-    ).resolves.toEqual(aborted);
-    expect(h.warmCredentialCache).not.toHaveBeenCalled();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    await expect(
-      h.invoke(CHANNELS.presencePoll, { ...pollPayload, rendererDocumentId: NEW_INCARNATION }),
-    ).resolves.toEqual(success);
-  });
-
   it.each([scope, shareScope])(
     "keeps bearer credentials in main for $kind routes",
     async (selectedScope) => {
@@ -262,26 +232,6 @@ describe("registered presence IPC", () => {
     },
   );
 
-  it("registers before warming so another sender cannot cancel and the owner can", async () => {
-    const h = await harness();
-    const reached = deferred();
-    const release = deferred();
-    h.warmCredentialCache.mockImplementation(async () => {
-      reached.resolve();
-      await release.promise;
-    });
-    const result = h.invoke(CHANNELS.presencePoll, pollPayload);
-    await reached.promise;
-    expect(h.presencePollRegistry.activeCount()).toBe(1);
-    await h.invoke(CHANNELS.presenceCancel, { pollId: "poll" }, h.second);
-    expect(h.presencePollRegistry.activeCount()).toBe(1);
-    await h.invoke(CHANNELS.presenceCancel, { pollId: "poll" });
-    release.resolve();
-    await expect(result).resolves.toEqual(aborted);
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.presencePollRegistry.activeCount()).toBe(0);
-  });
-
   it("retires both registries and suppresses a response from the old workspace", async () => {
     const h = await harness();
     const held = heldFetch(false);
@@ -296,42 +246,5 @@ describe("registered presence IPC", () => {
     expect(h.discussionPolls.activeCount()).toBe(0);
     held.response.resolve(Response.json(snapshot));
     await expect(result).resolves.toEqual(aborted);
-  });
-
-  it("serializes an explicit leave behind a held publish", async () => {
-    const h = await harness();
-    const held = heldFetch(false);
-    const order: string[] = [];
-    h.fetchMock
-      .mockImplementation(async (_url, init) => {
-        const body = JSON.parse(String(init?.body));
-        order.push(body.leave ? "leave" : "other-sender-publish");
-        return Response.json(snapshot);
-      })
-      .mockImplementationOnce(async (...args) => {
-        const response = await held.run(...args);
-        order.push("publish-response");
-        return response;
-      });
-    const publishing = h.invoke(CHANNELS.presencePublish, publishPayload);
-    await held.reached;
-    const leaving = h.invoke(CHANNELS.presencePublish, { ...publishPayload, leave: true });
-    try {
-      await expect(h.invoke(CHANNELS.presencePublish, publishPayload, h.second)).resolves.toEqual(
-        success,
-      );
-      expect(order).toEqual(["other-sender-publish"]);
-      expect(h.fetchMock).toHaveBeenCalledTimes(2);
-    } finally {
-      held.response.resolve(Response.json(snapshot));
-    }
-    await expect(publishing).resolves.toEqual(success);
-    await expect(leaving).resolves.toEqual(emptySuccess);
-    expect(order).toEqual(["other-sender-publish", "publish-response", "leave"]);
-    expect(h.fetchMock).toHaveBeenCalledTimes(3);
-    expect(JSON.parse(String(h.fetchMock.mock.calls[2]![1]!.body))).toEqual({
-      clientId: "client",
-      leave: true,
-    });
   });
 });

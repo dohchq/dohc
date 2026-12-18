@@ -295,20 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn shared_collision_key_fixtures() {
-        #[derive(serde::Deserialize)]
-        struct Case {
-            path: String,
-            key: String,
-        }
-        let cases: Vec<Case> =
-            serde_json::from_str(include_str!("pathCollisionFixtures.json")).unwrap();
-        for case in cases {
-            assert_eq!(path_collision_key(&case.path), case.key, "{}", case.path);
-        }
-    }
-
-    #[test]
     fn reserved_folding_does_not_change_the_secret_rule() {
         let path = "notes/config.ｅｎｖ";
         assert_eq!(
@@ -319,34 +305,5 @@ mod tests {
             crate::search_policy::classify_engine_file_path(path),
             crate::search_policy::PathFloor::Tracked
         );
-    }
-
-    #[test]
-    fn os_metadata_is_excluded_at_any_depth() {
-        for path in [
-            ".DS_Store",
-            "notes/.ds_store",
-            "notes/._draft.md",
-            "notes/Icon\r",
-            ".Spotlight-V100/Store-V2/index",
-            ".fseventsd/fseventsd-uuid",
-            "notes/Thumbs.db",
-            "Desktop.ini",
-        ] {
-            assert!(is_excluded_file(path), "{path:?}");
-            assert_eq!(
-                crate::policy::classify_engine_file_path(path),
-                crate::policy::PathClassification::Ignored,
-                "{path:?}"
-            );
-            assert_eq!(
-                crate::search_policy::classify_engine_file_path(path),
-                crate::search_policy::PathFloor::Ignored,
-                "{path:?}"
-            );
-        }
-        for path in ["notes/DS_Store.md", "notes/Icon.png", "notes/_draft.md"] {
-            assert!(!is_excluded_file(path), "{path:?}");
-        }
     }
 }

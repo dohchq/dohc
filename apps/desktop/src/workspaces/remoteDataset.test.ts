@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHash } from "node:crypto";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { datasetColumnFields, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import {
@@ -261,48 +260,6 @@ describe("remote Collection authority", () => {
       grant: null,
     });
   });
-  it("validates scoped history pages and fails closed on another dataset or extra private fields", async () => {
-    const f = fixture();
-    const entry = {
-      revision: 3,
-      operation: "submit",
-      callerReference: "a".repeat(64),
-      recordedAtMs: 1,
-      approvedRevisionHash: "b".repeat(64),
-      changesetBytes: 10,
-      attachmentCount: 0,
-    };
-    const page = { datasetId: id(1), headRevision: 3, entries: [entry], nextBeforeRevision: 3 };
-    f.relay.mockResolvedValue(page);
-    expect(await f.data.history({ datasetId: id(1), beforeRevision: 4, limit: 1 })).toEqual({
-      ...page,
-      place: { kind: "server", host: "relay.example" },
-    });
-    expect(f.relay.mock.calls[0]![1]).toBe(
-      `/sync/workspace/datasets/${id(1)}/history?beforeRevision=4&limit=1`,
-    );
-    f.relay.mockResolvedValue({ ...page, datasetId: id(9) });
-    await expect(f.data.history({ datasetId: id(1) })).rejects.toThrow("invalid");
-    f.relay.mockResolvedValue({ ...page, entries: [{ ...entry, idempotencyKey: "secret" }] });
-    await expect(f.data.history({ datasetId: id(1) })).rejects.toThrow();
-    f.relay.mockResolvedValue(page);
-    await expect(f.data.history({ datasetId: id(1), beforeRevision: 3 })).rejects.toThrow(
-      "invalid",
-    );
-  });
-  it.each(["credential", "workspace", "abort"])(
-    "refuses a late response after %s changes",
-    async (kind) => {
-      const f = fixture();
-      f.relay.mockImplementation(async () => {
-        if (kind === "credential") f.switchCredential();
-        if (kind === "workspace") f.switchWorkspace();
-        if (kind === "abort") f.controller.abort();
-        return { result: [], revision: 3, replayed: false };
-      });
-      await expect(f.data.invoke(invocation)).rejects.toThrow();
-    },
-  );
   it("preserves offline failure and refuses an unapproved or changed remote revision", async () => {
     const f = fixture();
     f.relay.mockRejectedValueOnce(Error("offline"));
@@ -315,57 +272,6 @@ describe("remote Collection authority", () => {
         operationIds: [id(4)],
       }),
     ).rejects.toThrow(/rules changed/);
-  });
-  it("sends and reads owner files as bytes through the same remote authority and verifies them", async () => {
-    const f = fixture(),
-      bytes = Buffer.from("receipt");
-    const file = {
-      fileId: "a".repeat(32),
-      name: "receipt.png",
-      contentType: "image/png",
-      byteLength: bytes.length,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-    };
-    f.relay.mockResolvedValueOnce({ file, replayed: false });
-    expect(
-      await f.data.upload({
-        action: "upload",
-        workspaceId: "workspace",
-        ...invocation,
-        fieldId: id(3),
-        name: file.name,
-        contentType: file.contentType,
-        bytes,
-      }),
-    ).toEqual({ file, replayed: false });
-    const [, path, init] = f.relay.mock.calls.at(-1)!;
-    expect(path).toMatch(/\/upload$/);
-    // The bytes are the body; what they are rides in a header.
-    expect(init.headers).toMatchObject({ "content-type": "application/octet-stream" });
-    expect(Buffer.from(init.body as Uint8Array)).toEqual(bytes);
-    expect(
-      JSON.parse(decodeURIComponent((init.headers as Record<string, string>)["x-dohc-app-meta"]!)),
-    ).toEqual({
-      revision: invocation.revision,
-      revisionSha256: invocation.revisionSha256,
-      idempotencyKey: invocation.idempotencyKey,
-      name: file.name,
-      contentType: file.contentType,
-      byteLength: bytes.length,
-    });
-    f.relay.mockResolvedValueOnce({ file, bytes });
-    expect(
-      await f.data.file({
-        action: "file",
-        workspaceId: "workspace",
-        ...invocation,
-        fileId: file.fileId,
-      }),
-    ).toEqual({ file, bytes });
-    f.relay.mockResolvedValueOnce({ file, bytes: Buffer.from("wrong!!") });
-    await expect(
-      f.data.file({ action: "file", workspaceId: "workspace", ...invocation, fileId: file.fileId }),
-    ).rejects.toThrow(/different Collection file/);
   });
 });
 

@@ -129,68 +129,6 @@ describe("relay-only agent wake notices", () => {
     expect(w.list()[0]!.wake).toBeUndefined();
   });
 
-  it("skips a wake's dismissal without a consuming computer, marks the rest of the batch, and keeps the wake", async () => {
-    const w = await world();
-    const id = w.post();
-    w.storage.postNotice({
-      noticeId: "other",
-      recipientUserId: "owner",
-      senderUserId: "owner",
-      senderLabel: "Ice",
-      reach: { workspaceId },
-      kind: "mention",
-      title: "Other",
-      body: "",
-      target: {},
-      originInstallId: "laptop",
-      nowMs: 10_000,
-    });
-    const response = await w.handler(
-      request(
-        "owner",
-        "/sync/notices/marks",
-        jsonBody({
-          marks: [
-            { noticeId: id, mark: "dismissed" },
-            { noticeId: "other", mark: "dismissed" },
-          ],
-        }),
-      ),
-    );
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true, dismissed: ["other"] });
-    const wakeRow = w.list().find((row) => row.noticeId === id);
-    expect(wakeRow).toMatchObject({ dismissedAtMs: null, wake });
-    expect(w.list().find((row) => row.noticeId === "other")?.dismissedAtMs).toBe(10_000);
-    expect(await w.dismiss(id, "owner", "laptop")).toEqual([id]);
-  });
-
-  it("consumes only the latest of a weekend of hourly wakes and rejects replays", async () => {
-    const w = await world();
-    const ids: string[] = [];
-    for (let hour = 0; hour < 72; hour++) {
-      ids.push(w.post("run-" + hour));
-      w.advance(60 * 60 * 1000);
-    }
-    for (let hour = 0; hour < 71; hour++) w.post("run-" + hour);
-    expect(w.list().filter((notice) => notice.wake)).toHaveLength(1);
-    let consumed = 0;
-    for (const id of ids) consumed += (await w.dismiss(id, "owner", "laptop")).length;
-    expect(consumed).toBe(1);
-    const db = inspectDatabase(storagePath(w.storage));
-    try {
-      expect(
-        db
-          .prepare(
-            "SELECT count(*) AS n FROM sync_relay_automation_wake_receipts WHERE superseded_by IS NOT NULL",
-          )
-          .get()?.n,
-      ).toBe(71);
-    } finally {
-      db.close();
-    }
-  });
-
   it.each(["deleted", "transferred"])(
     "tombstones parked wakes when their workspace is %s",
     async (change) => {

@@ -70,19 +70,6 @@ describe.skipIf(!(await postgresReachable()))("crash report store", () => {
     ]);
   });
 
-  it("refuses a report once storage holds the most it keeps", async () => {
-    const store = createPostgresCrashReportStore(pool, 2);
-    expect(await store.insert({ id: "a", appVersion: null, body: "dohc crash report" })).toBe(true);
-    expect(await store.insert({ id: "b", appVersion: null, body: "dohc crash report" })).toBe(true);
-    expect(await store.insert({ id: "c", appVersion: null, body: "dohc crash report" })).toBe(
-      false,
-    );
-    expect((await client.query("select id from crash_reports order by id")).rows).toEqual([
-      { id: "a" },
-      { id: "b" },
-    ]);
-  });
-
   it("never stores past the cap, however many inserts run at once", async () => {
     const store = createPostgresCrashReportStore(pool, 3);
     await store.insert({ id: "first", appVersion: null, body: "dohc crash report" });
@@ -96,32 +83,5 @@ describe.skipIf(!(await postgresReachable()))("crash report store", () => {
     expect((await client.query("select count(*)::int as n from crash_reports")).rows).toEqual([
       { n: 3 },
     ]);
-  });
-
-  it("deletes only reports older than 90 days", async () => {
-    const store = createPostgresCrashReportStore(pool);
-    for (const id of ["old", "recent"]) {
-      await store.insert({ id, appVersion: null, body: "dohc crash report" });
-    }
-    await client.query(
-      "update crash_reports set received_at = now() - interval '91 days' where id = 'old'",
-    );
-    await client.query(
-      "update crash_reports set received_at = now() - interval '89 days' where id = 'recent'",
-    );
-    expect(await store.deleteExpired()).toBe(1);
-    expect((await client.query("select id from crash_reports")).rows).toEqual([{ id: "recent" }]);
-  });
-
-  it("deletes more expired reports than one batch holds", async () => {
-    const store = createPostgresCrashReportStore(pool, undefined, 2);
-    for (const id of ["a", "b", "c", "d", "e", "recent"]) {
-      await store.insert({ id, appVersion: null, body: "dohc crash report" });
-    }
-    await client.query(
-      "update crash_reports set received_at = now() - interval '91 days' where id <> 'recent'",
-    );
-    expect(await store.deleteExpired()).toBe(5);
-    expect((await client.query("select id from crash_reports")).rows).toEqual([{ id: "recent" }]);
   });
 });

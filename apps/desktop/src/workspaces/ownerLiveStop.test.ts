@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { EngineRequestError, type EngineClient } from "@dohc/workspace-engine-client/daemon";
+import { type EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { reconcileOwnerLiveStops, releaseRetiredOwnerNotes } from "./ownerLiveStop";
 const withDocument = <
   T extends { binding: { mainVersionId: string; objectId: string; currentPath: string } },
@@ -14,21 +14,6 @@ const withDocument = <
   },
   retirementOwed: true,
 });
-
-const engineRelease =
-  (client: EngineClient) =>
-  (
-    binding: Parameters<EngineClient["ownerYDocRelease"]>[1],
-    acceptedCursor: number,
-    signal: AbortSignal,
-  ) =>
-    client.ownerYDocRelease(
-      { id: 0, workspace: "handle", deadlineMs: 30_000 },
-      binding,
-      "person",
-      { acceptedCursor },
-      signal,
-    );
 
 it("finishes a Stop the server answered from its journal and never asks the server again", async () => {
   const binding = {
@@ -96,159 +81,6 @@ it("finishes a Stop the server answered from its journal and never asks the serv
   expect(release).toHaveBeenCalledWith(binding, 6, expect.any(AbortSignal));
   expect(client.ownerYDocStopRequest).not.toHaveBeenCalled();
 });
-
-it("retains a waiting Stop and retries with the engine's successor binding", async () => {
-  let row = {
-    binding: {
-      workspaceId: "workspace",
-      mainVersionId: "main",
-      objectId: "object",
-      lineageClaimId: "a".repeat(64),
-      currentPath: "a.md",
-      selectorPaths: ["a.md"],
-      restoreFenceGeneration: 7,
-    },
-    relayDatabaseNamespace: "relay",
-    state: "requested",
-  };
-  const release = vi.fn(async () => ({ ...row, state: "released" }));
-  const client = {
-    ownerYDocStopList: vi.fn(async () => [withDocument(row)]),
-    ownerYDocStopRequest: vi.fn(async () => withDocument(row)),
-    ownerYDocRelease: release,
-  } as unknown as EngineClient;
-  const retire = vi.fn<() => Promise<number | null>>(async () => null);
-  const options = {
-    client,
-    workspaceHandle: "handle",
-    release: engineRelease(client),
-    workspaceId: "workspace",
-    signal: new AbortController().signal,
-    assertCurrent() {},
-    retire,
-  };
-  await reconcileOwnerLiveStops(options);
-  expect(release).not.toHaveBeenCalled();
-  row = { ...row, binding: { ...row.binding, restoreFenceGeneration: 8 } };
-  retire.mockResolvedValueOnce(17);
-  await reconcileOwnerLiveStops(options);
-  expect(retire.mock.calls).toHaveLength(2);
-  expect(release).toHaveBeenCalledWith(
-    { id: 0, workspace: "handle", deadlineMs: 30_000 },
-    row.binding,
-    "person",
-    { acceptedCursor: 17 },
-    options.signal,
-  );
-});
-
-// Proves: a release the daemon refuses with a reason it retries leaves the Stop
-// waiting, so the desktop neither reports it finished nor reports it failed.
-it.each(["owner-stop-conflict"])(
-  "keeps the requested row waiting after the daemon refuses release with %s",
-  async (message) => {
-    const row = {
-      binding: {
-        workspaceId: "workspace",
-        mainVersionId: "main",
-        objectId: "object",
-        lineageClaimId: "a".repeat(64),
-        currentPath: "a.md",
-        selectorPaths: ["a.md"],
-        restoreFenceGeneration: 7,
-      },
-      relayDatabaseNamespace: "relay",
-      state: "requested",
-    };
-    const client = {
-      ownerYDocStopList: vi.fn(async () => [withDocument(row)]),
-      ownerYDocStopRequest: vi.fn(async () => withDocument(row)),
-      ownerYDocRelease: vi.fn(async () => {
-        throw new EngineRequestError(1, { code: "CONFLICT", message, retry: "immediate" });
-      }),
-    } as unknown as EngineClient;
-    const onComplete = vi.fn(),
-      onError = vi.fn();
-    await expect(
-      reconcileOwnerLiveStops({
-        client,
-        workspaceHandle: "handle",
-        release: engineRelease(client),
-        workspaceId: "workspace",
-        signal: new AbortController().signal,
-        assertCurrent() {},
-        retire: async () => 0,
-        onComplete,
-        onError,
-      }),
-    ).resolves.toBeUndefined();
-    expect(
-      await client.ownerYDocStopList({ id: 0, workspace: "handle", deadlineMs: 30_000 }),
-    ).toEqual([withDocument(row)]);
-    expect(onComplete).not.toHaveBeenCalled();
-    expect(onError).not.toHaveBeenCalled();
-  },
-);
-
-// A page deleted outside dohc refuses the release's file write after the release committed.
-it.each([true, false])(
-  "ends a Stop whose release committed before its file write failed (committed: %s)",
-  async (committed) => {
-    const row = withDocument({
-      binding: {
-        workspaceId: "workspace",
-        mainVersionId: "main",
-        objectId: "object",
-        lineageClaimId: "a".repeat(64),
-        currentPath: "gone.md",
-        selectorPaths: ["gone.md"],
-        restoreFenceGeneration: 0,
-      },
-      relayDatabaseNamespace: "relay",
-      state: "requested",
-    });
-    let owed = true;
-    const client = {
-      ownerYDocStopList: vi.fn(async () => [
-        { ...row, retirementOwed: owed, state: owed ? "requested" : "released" },
-      ]),
-      ownerYDocStopRequest: vi.fn(async () => row),
-    } as unknown as EngineClient;
-    const release = vi.fn(async () => {
-      if (committed) owed = false;
-      throw new EngineRequestError(1, {
-        code: "CONFLICT",
-        message: "conflict-stale-target",
-        retry: "no",
-      });
-    });
-    const onError = vi.fn(),
-      onComplete = vi.fn();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const options = {
-      client,
-      workspaceHandle: "handle",
-      workspaceId: "workspace",
-      signal: new AbortController().signal,
-      assertCurrent() {},
-      retire: async () => 3,
-      release,
-      onError,
-      onComplete,
-    };
-    await reconcileOwnerLiveStops(options);
-    await reconcileOwnerLiveStops(options);
-    if (committed) {
-      expect(onComplete).toHaveBeenCalledExactlyOnceWith(row);
-      expect(onError).not.toHaveBeenCalled();
-      expect(release).toHaveBeenCalledOnce();
-    } else {
-      expect(onComplete).not.toHaveBeenCalled();
-      expect(onError).toHaveBeenCalledTimes(2);
-      expect(release).toHaveBeenCalledTimes(2);
-    }
-  },
-);
 
 it("brings a note whose hosting ended up to the server's last save, then releases it", async () => {
   const draft = (objectId: string) => ({

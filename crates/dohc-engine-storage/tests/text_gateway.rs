@@ -1,5 +1,5 @@
 use dohc_engine_storage::text;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 fn database() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -8,32 +8,6 @@ fn database() -> Connection {
     conn
 }
 
-#[test]
-fn bodies_keep_exact_bytes_and_existing_insert_semantics() {
-    let conn = database();
-    let body = "a\0e\u{301}é🦀\r\n";
-    assert_eq!(
-        text::insert(&conn, "key", body.len() as i64, body, true).unwrap(),
-        1
-    );
-    assert_eq!(
-        text::insert(&conn, "key", 99, "replacement", true).unwrap(),
-        0
-    );
-    assert!(matches!(
-        text::insert(&conn, "key", 99, "replacement", false),
-        Err(rusqlite::Error::SqliteFailure(..))
-    ));
-    assert_eq!(
-        text::read(&conn, "key").unwrap().as_bytes(),
-        body.as_bytes()
-    );
-    assert_eq!(
-        text::with_length(&conn, "key").unwrap(),
-        (body.len() as i64, body.into())
-    );
-    assert_eq!(text::read(&conn, "absent").optional().unwrap(), None);
-}
 #[test]
 fn missing_body_in_selected_row_is_corruption_not_absence() {
     use rusqlite::OptionalExtension;

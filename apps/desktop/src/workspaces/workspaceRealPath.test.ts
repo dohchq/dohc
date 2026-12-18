@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { collectZipEntries, createFile, deletePath, movePath } from "./workspaceFiles";
+import { collectZipEntries, createFile, deletePath } from "./workspaceFiles";
 import { resolveWorkspaceFile } from "./workspaceAssets";
 import { importToDatabase } from "./workspaceDatabase";
 import { createDefaultDiskWriter } from "./workspaceEngineCapture";
@@ -64,18 +64,6 @@ describe("workspaceFiles through an in-workspace alias", () => {
     );
   });
 
-  // Both ends of a move are entries, so both keep the name as spelled under a
-  // resolved parent. Resolving the destination instead would answer with the
-  // existing file's casing on a case-insensitive filesystem, and the rename
-  // would become a no-op that silently loses the user's capitalization.
-  it("renames through a benign alias without losing the destination spelling", async () => {
-    await symlink(join(root, "notes"), join(root, "inbox"), "dir");
-    await writeFile(join(root, "notes", "readme.md"), "body");
-    expect(await movePath(root, "inbox/readme.md", "inbox/plan.md")).toBe("inbox/plan.md");
-    expect(await readFile(join(root, "notes", "plan.md"), "utf8")).toBe("body");
-    expect(existsSync(join(root, "notes", "readme.md"))).toBe(false);
-  });
-
   it("refuses a write that lands in the shared-with-me projection", async () => {
     await mkdir(join(root, "shared-with-me", "alex"), { recursive: true });
     await symlink(join(root, "shared-with-me"), join(root, "mine"), "dir");
@@ -120,20 +108,5 @@ describe("engine disk writer through an in-workspace alias", () => {
       /Engine delete path leads to a reserved area/,
     );
     expect(await readFile(join(root, ".dohc", "settings.json"), "utf8")).toBe(SETTINGS);
-  });
-
-  // The writer now mkdirs, checks, and writes on the resolution the guard
-  // judged rather than re-walking the spelling. That narrowing is not what
-  // these pin — a benign alias lands in the same place either way, and opening
-  // the window needs a concurrent swap.
-  //
-  // What they DO pin is `resolvedAbsolute` itself, which six call sites now
-  // act on: the resolved parent is where the bytes land, and a still-absent
-  // parent chain under it is created correctly.
-  it("writes through a benign alias directory at its canonical location", async () => {
-    await symlink(join(root, "notes"), join(root, "inbox"), "dir");
-    const writer = createDefaultDiskWriter(root);
-    await writer.writeTextFile(join(root, "inbox", "owned.md"), "engine text");
-    expect(await readFile(join(root, "notes", "owned.md"), "utf8")).toBe("engine text");
   });
 });

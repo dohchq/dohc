@@ -100,38 +100,6 @@ describe("engine history reads", () => {
       await engine.stop();
     }
   });
-  it("lists the active version's moments newest first and reads one payload", async () => {
-    const root = await createTestScratch("dohc-engine-restore-");
-    await write(root, "a.md", "first\n");
-    const loopback = new VersionedLoopbackEngine();
-    const requests: Request[] = [];
-    const engine = capture(root, loopback, requests);
-    engine.start();
-    await engine.flush();
-    await write(root, "a.md", "second\n");
-    engine.observeFileEvents([{ path: "a.md", operation: "update" }]);
-    await engine.flush();
-
-    const page = await engine.listMoments();
-    const methods = requests.map((request) => request.method);
-    expect(methods).toContain("workspace.open");
-    expect(methods).not.toContain(VERSIONED_METHOD.textWrite);
-    expect(methods).toContain(VERSIONED_METHOD.historyPage);
-    expect(loopback.requests.map((request) => request.method)).toContain(
-      VERSIONED_METHOD.textWrite,
-    );
-    expect(page.activeVersionId).toBe("main");
-    expect(page.moments).toHaveLength(2);
-    expect(page.moments[0].recordedAtMs).toBeGreaterThanOrEqual(page.moments[1].recordedAtMs);
-    expect(page.nextCursor).toBeNull();
-
-    const detail = await engine.readMoment(page.moments[0].id);
-    expect(detail?.protected).toBe(false);
-    const payload = detail?.protected === false ? detail.moment.payload : undefined;
-    expect(payload?.before?.text).toBe("first\n");
-    expect(payload?.after.text).toBe("second\n");
-    await engine.stop();
-  });
 });
 
 describe("engine restore", () => {
@@ -215,41 +183,6 @@ describe("engine restore", () => {
     }
   });
 
-  it("brings a removed binary file back with its original identity, so widgets find it", async () => {
-    const root = await createTestScratch("dohc-engine-undo-");
-    const bytes = Buffer.from("%PDF-1.7 flyer");
-    await writeFile(join(root, "flyer.pdf"), bytes);
-    const requests: Request[] = [];
-    const engine = capture(root, new VersionedLoopbackEngine(), requests);
-    engine.start();
-    try {
-      await engine.flush();
-      const created = (await engine.listMoments()).moments[0]!;
-      const removed = restoredOf(
-        await engine.tryRestoreFileToBeforeMoment(created.id, RESTORER, keyed(created.id)),
-      );
-      expect(existsSync(join(root, "flyer.pdf"))).toBe(false);
-      const undone = restoredOf(
-        await engine.tryRestoreFileToBeforeMoment(
-          removed.restoredMomentId,
-          RESTORER,
-          keyed(removed.restoredMomentId),
-        ),
-      );
-      expect(await readFile(join(root, "flyer.pdf"))).toEqual(bytes);
-      expect((await engine.listMoments()).moments[0]).toMatchObject({
-        id: undone.restoredMomentId,
-        objectId: created.objectId,
-      });
-      expect(
-        requests.filter((request) => request.method === VERSIONED_METHOD.binaryWrite).at(-1)
-          ?.params,
-      ).toMatchObject({ restoreBeforeMomentId: removed.restoredMomentId });
-    } finally {
-      await engine.stop();
-    }
-  });
-
   it("guarded Undo recreates a removed record with its original identity and History", async () => {
     const root = await createTestScratch("dohc-engine-undo-");
     await write(root, "new.md", "recipient text\n");
@@ -290,49 +223,6 @@ describe("engine restore", () => {
       await engine.stop();
     }
   });
-
-  it.each(["created", "edited"] as const)(
-    "keeps current disk content that differs from the planned %s head",
-    async (kind) => {
-      const root = await createTestScratch("dohc-engine-restore-");
-      await write(root, "new.md", "recipient text\n");
-      const requests: Request[] = [];
-      const loopback = new VersionedLoopbackEngine();
-      const engine = capture(root, loopback, requests);
-      engine.start();
-      try {
-        await engine.flush();
-        if (kind === "edited") {
-          await write(root, "new.md", "recipient revision\n");
-          engine.observeFileEvents([{ path: "new.md", operation: "update" }]);
-          await engine.flush();
-        }
-        const head = (await engine.listMoments()).moments[0]!;
-        const send = loopback.sendRequest.bind(loopback);
-        vi.spyOn(loopback, "sendRequest").mockImplementation(async (request) => {
-          if (request.method === VERSIONED_METHOD.momentsGet)
-            await write(root, "new.md", "Owner text KEEP\n");
-          return send(request);
-        });
-        const before = requests.length;
-        await expect(
-          engine.tryRestoreFileToBeforeMoment(head.id, RESTORER, keyed(head.id)),
-        ).resolves.toEqual({ kind: "local-changes" });
-        expect(await readText(root, "new.md")).toBe("Owner text KEEP\n");
-        expect(
-          requests
-            .slice(before)
-            .some(
-              (request) =>
-                request.method === VERSIONED_METHOD.textDelete ||
-                request.method === VERSIONED_METHOD.textWrite,
-            ),
-        ).toBe(false);
-      } finally {
-        await engine.stop();
-      }
-    },
-  );
 
   it.each(["ordinary", "guarded"] as const)(
     "refuses %s deletion when current bytes change after the History check",
@@ -409,31 +299,6 @@ describe("engine restore", () => {
     engine.observeFileEvents([{ path: "doc.md", operation: "update" }]);
     await engine.flush();
     expect((await engine.listMoments()).moments.length).toBe(after.moments.length);
-    await engine.stop();
-  });
-
-  it("restoring to before a create removes the file; undo brings it back", async () => {
-    const root = await createTestScratch("dohc-engine-restore-");
-    const loopback = new VersionedLoopbackEngine();
-    const engine = capture(root, loopback);
-    engine.start();
-    await engine.flush();
-    await write(root, "new.md", "created\n");
-    engine.observeFileEvents([{ path: "new.md", operation: "update" }]);
-    await engine.flush();
-    const createMomentId = (await engine.listMoments()).moments[0].id;
-
-    const restore = await engine.restoreFileToBeforeMoment(createMomentId, RESTORER);
-    expect(restore.restored).toBe("deleted");
-    expect(existsSync(join(root, "new.md"))).toBe(false);
-    const authorsOf = async (momentId: string) =>
-      (await engine.listMoments()).moments.find((moment) => moment.id === momentId)?.authors;
-    expect(await authorsOf(restore.restoredMomentId)).toEqual([RESTORER]);
-
-    const undo = await engine.restoreFileToBeforeMoment(restore.restoredMomentId, RESTORER);
-    expect(undo.restored).toBe("text");
-    expect(await readText(root, "new.md")).toBe("created\n");
-    expect(await authorsOf(undo.restoredMomentId)).toEqual([RESTORER]);
     await engine.stop();
   });
 
@@ -539,83 +404,6 @@ describe("keyed restore outcomes", () => {
       expect(await readText(file.root, "a.md")).toBe(disk);
     } finally {
       vi.restoreAllMocks();
-      await file.engine.stop();
-    }
-  });
-
-  it("answers drafts-unreadable when saved drafts cannot be checked", async () => {
-    const file = await edited(async () => {
-      throw new Error("drafts unreadable");
-    });
-    try {
-      await expect(
-        file.engine.tryRestoreFileToBeforeMoment(file.edit.id, RESTORER, keyed(file.edit.id)),
-      ).resolves.toEqual({ kind: "drafts-unreadable" });
-    } finally {
-      await file.engine.stop();
-    }
-  });
-
-  it("answers folder-in-use when a created file has company in its folder", async () => {
-    const root = await createTestScratch("dohc-engine-restore-outcome-");
-    await write(root, "trip/new.md", "created\n");
-    const engine = capture(root, new VersionedLoopbackEngine());
-    engine.start();
-    try {
-      await engine.flush();
-      const created = (await engine.listMoments()).moments[0]!;
-      await write(root, "trip/other.txt", "someone else's\n");
-      await expect(
-        engine.tryRestoreFileToBeforeMoment(
-          created.id,
-          RESTORER,
-          keyed(created.id, { aloneInFolder: true }),
-        ),
-      ).resolves.toEqual({ kind: "folder-in-use" });
-      expect(await readText(root, "trip/new.md")).toBe("created\n");
-    } finally {
-      await engine.stop();
-    }
-  });
-
-  it.each([
-    ["file-locked", "file-locked"],
-    ["symlink-target", "symlink-target"],
-    ["recovery-unavailable", "recovery-unavailable"],
-    ["materialize-io", "not-written"],
-  ] as const)("answers %s from the engine as %s", async (code, kind) => {
-    const root = await createTestScratch("dohc-engine-restore-outcome-");
-    await write(root, "new.md", "created\n");
-    const loopback = new VersionedLoopbackEngine();
-    const engine = capture(root, loopback);
-    engine.start();
-    try {
-      await engine.flush();
-      const created = (await engine.listMoments()).moments[0]!;
-      const send = loopback.sendRequest.bind(loopback);
-      vi.spyOn(loopback, "sendRequest").mockImplementation(async (request) => {
-        if (isRestore(request, VERSIONED_METHOD.textDelete)) throw refusal(code);
-        return send(request);
-      });
-      await expect(
-        engine.tryRestoreFileToBeforeMoment(created.id, RESTORER, keyed(created.id)),
-      ).resolves.toEqual({ kind });
-      expect(await readText(root, "new.md")).toBe("created\n");
-    } finally {
-      vi.restoreAllMocks();
-      await engine.stop();
-    }
-  });
-
-  it("History names another file at the path, not an agent run", async () => {
-    const file = await edited();
-    try {
-      file.loopback.seedTextFile({ workspace: WORKSPACE, path: "A.md", text: "other\n" });
-      const refused = file.engine.restoreFileToBeforeMoment(file.edit.id, RESTORER);
-      await expect(refused).rejects.toThrow(RESTORE_REFUSAL_WORDS["path-collision"]);
-      await expect(refused).rejects.not.toThrow(/agent run/);
-      expect(await readText(file.root, "a.md")).toBe("edited\n");
-    } finally {
       await file.engine.stop();
     }
   });

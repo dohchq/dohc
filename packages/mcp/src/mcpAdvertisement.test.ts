@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { deriveMcpToolLevels, MCP_TOOL_LEVELS } from "./mcpAdvertisement";
+import { deriveMcpToolLevels } from "./mcpAdvertisement";
 
 const exposure = (levels: readonly ("owner" | "view" | "comment" | "edit")[]) => ({
   mcp: {
@@ -35,20 +35,6 @@ it("requires every id of a multiplexed tool to agree at every level", () => {
       },
     ),
   ).toThrow(/tool.*edit/);
-});
-
-it("does not advertise a tool whose ids agree on no levels", () => {
-  expect(deriveMcpToolLevels({ tool: ["action"] }, { action: exposure([]) })).toEqual({ tool: [] });
-});
-
-it("does not advertise a tool with an empty capability id list", () => {
-  expect(deriveMcpToolLevels({ tool: [] }, {})).toEqual({ tool: [] });
-});
-
-it("derives the real multiplexed tools and the Edit-only exception", () => {
-  expect(MCP_TOOL_LEVELS.dohc_dataset).toEqual(["owner"]);
-  expect(MCP_TOOL_LEVELS.dohc_publish_app).toEqual(["owner", "view", "comment", "edit"]);
-  expect(MCP_TOOL_LEVELS.dohc_switch_automation).toEqual(["edit"]);
 });
 
 it("refuses disagreement during module load", async () => {

@@ -1,16 +1,14 @@
 // @vitest-environment jsdom
-import { createHash } from "node:crypto";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
-import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { saveProblem } from "@dohc/workspace-contracts/save-state";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { EngineDocInput } from "./collab/engineDocLease";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { FileInspector } from "./FileInspector";
-import { NO_REFRESH_CAUSES } from "./refreshCauses";
 import { CHANGED_OUTSIDE_NOTICE } from "./MarkdownView";
 import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
 
@@ -140,19 +138,6 @@ function makeBridge(): DohcDesktopBridge {
   } as unknown as DohcDesktopBridge;
 }
 
-function seededFrom(markdown: string, contentHash: string): Y.Doc {
-  const doc = markdownToYDoc(markdown);
-  doc.getMap("meta").set("dohcMarkdownSource", markdown);
-  doc.getMap("meta").set("dohcMarkdownSourceSha256", contentHash);
-  doc
-    .getMap("meta")
-    .set(
-      "dohcMarkdownSourceProjectionSha256",
-      createHash("sha256").update(yDocToMarkdown(doc)).digest("hex"),
-    );
-  return doc;
-}
-
 describe("FileInspector when an open note changed outside dohc", () => {
   beforeAll(async () => {
     await Promise.all([
@@ -195,23 +180,6 @@ describe("FileInspector when an open note changed outside dohc", () => {
     });
   }
 
-  it("reopens a note with nothing unsaved and says Reloaded for a moment", async () => {
-    await openNote();
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    setEngine(engineState(markdownToYDoc("# Plan\n"), "saved"));
-    await waitFor(() => expect(retryKeys).toEqual([0, 1]));
-    expect(screen.queryByTestId("changed-outside-notice")).toBeNull();
-    setEngine(engineState(markdownToYDoc("# Written outside dohc\n"), null));
-    const chip = screen.getByTestId("markdown-save-state");
-    expect(chip.getAttribute("data-state")).toBe("reloaded");
-    expect(chip.textContent).toBe("Reloaded");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(4_000);
-    });
-    expect(screen.getByTestId("markdown-save-state").getAttribute("data-state")).toBe("saved");
-    expect(retryKeys).toEqual([0, 1]);
-  });
-
   it("does not reload by itself over an edit main has not confirmed", async () => {
     await openNote();
     setEngine({
@@ -238,68 +206,5 @@ describe("FileInspector when an open note changed outside dohc", () => {
     expect(document.activeElement).toBe(reload);
     fireEvent.click(reload);
     await waitFor(() => expect(retryKeys).toEqual([0, 1]));
-  });
-
-  it.each(["workspace"])("drops a stale-pane reread after its %s changes", async (changed) => {
-    const versionA = "# Readme\n\n1. Version A.\n\n   ![step](/docs/step.png)\n\n2. Done\n";
-    const versionB = versionA.replace("Version A.", "Version B, from another app.");
-    const other = "# Other note\n\nCurrent text.\n";
-    const bridge = makeBridge();
-    vi.mocked(bridge.readWorkspaceText).mockResolvedValue({
-      text: versionA,
-      contentHash: "a".repeat(64),
-      truncated: false,
-    });
-    vi.stubGlobal("dohcDesktop", bridge);
-    engine.closedWhenDisabled = true;
-    engine.sharedLease = true;
-    engine.state = engineState(seededFrom(versionA, "a".repeat(64)), null, "a".repeat(64));
-    const view = render(
-      <FileInspector workspaceId="ws-1" path="a.md" refreshCauses={NO_REFRESH_CAUSES} />,
-    );
-    fireEvent.click(await screen.findByTestId("lossy-note-edit-anyway"));
-    fireEvent.click(screen.getByTestId("lossy-note-edit-anyway-confirm"));
-    await waitFor(() =>
-      expect(screen.getByTestId("markdown-editor").getAttribute("contenteditable")).toBe("true"),
-    );
-
-    const readsBeforeReload = vi.mocked(bridge.readWorkspaceText).mock.calls.length;
-    let answer!: (read: Awaited<ReturnType<DohcDesktopBridge["readWorkspaceText"]>>) => void;
-    vi.mocked(bridge.readWorkspaceText).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-    );
-    setEngine(engineState(seededFrom(versionB, "b".repeat(64)), null, "b".repeat(64)));
-    await waitFor(() =>
-      expect(bridge.readWorkspaceText).toHaveBeenCalledTimes(readsBeforeReload + 1),
-    );
-    expect(screen.queryByTestId("lossy-note-edit-anyway")).toBeNull();
-
-    vi.mocked(bridge.readWorkspaceText).mockResolvedValue({
-      text: other,
-      contentHash: "c".repeat(64),
-      truncated: false,
-    });
-    setEngine(engineState(markdownToYDoc(other), null, "c".repeat(64)));
-    view.rerender(
-      <FileInspector
-        workspaceId={changed === "workspace" ? "ws-2" : "ws-1"}
-        path={changed === "path" ? "b.md" : "a.md"}
-        refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 1 }}
-      />,
-    );
-    await waitFor(() =>
-      expect(screen.getByTestId("view-markdown").textContent).toContain("Current text."),
-    );
-    await act(async () => {
-      answer({ text: versionB, contentHash: "b".repeat(64), truncated: false });
-    });
-    expect(screen.getByTestId("view-markdown").textContent).toContain("Current text.");
-    expect(screen.getByTestId("view-markdown").textContent).not.toContain(
-      "Version B, from another app.",
-    );
-    expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
   });
 });

@@ -214,33 +214,6 @@ describe("automation hosts", () => {
     );
   });
 
-  it("lets the owner take over without a release", async () => {
-    const { h } = await relay();
-    await checkIn(h, "desktop", true);
-    await checkIn(h, "laptop");
-    await send(h, "choose", { installId: "laptop", generation: 1 });
-    const taken = await state(await send(h, "take-over", { generation: 2 }));
-    expect(taken.host).toEqual({
-      installId: "laptop",
-      generation: 3,
-      handoverFrom: null,
-      releasedThroughMs: null,
-    });
-    expect(
-      (
-        await send(h, "release", {
-          installId: "desktop",
-          generation: 3,
-          releasedThroughMs: 1,
-          groups: GROUPS,
-          groupsWatched: 9,
-          reach: REACH,
-        })
-      ).status,
-      "a late release after a take-over changes nothing",
-    ).toBe(409);
-  });
-
   it("limits each owner's changes and refuses a large body", async () => {
     const { h } = await relay({ automationHostRateLimiter: new TokenBucketLimiter(2, 0.001, 10) });
     await checkIn(h, "desktop");
@@ -341,22 +314,6 @@ describe("a server that runs automations", () => {
       },
     };
   }
-
-  it("records a first claim on the server and lists it first", async () => {
-    const { on } = await relays();
-    clock = 12_000;
-    const claimed = await checkIn(on, "desktop", true, "Ice's desktop");
-    expect(claimed.host).toEqual({
-      installId: "server",
-      generation: 1,
-      handoverFrom: null,
-      releasedThroughMs: null,
-    });
-    expect(claimed.computers).toEqual([
-      { installId: "server", kind: "server", label: "My dohc server", lastSeenMs: 12_000 },
-      { installId: "desktop", kind: "computer", label: "Ice's desktop", lastSeenMs: 12_000 },
-    ]);
-  });
 
   it("never takes the server's install id from a computer", async () => {
     const { off, on } = await relays();

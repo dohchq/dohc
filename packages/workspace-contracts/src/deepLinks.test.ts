@@ -18,44 +18,56 @@ describe("public deep-link contract", () => {
     expect(parseShareHandoffUrl(saved)).toEqual({ code, relayUrl });
   });
 
-  it.each([
-    "http://localhost:3000",
-    "https://relay.example/base%20path",
-    "https://relay.example:8443/path",
-  ])("round-trips a canonical relay coordinate: %s", (relay) => {
-    expect(parseShareHandoffUrl(buildShareHandoffUrl(code, relay))).toEqual({
-      code,
-      relayUrl: relay,
-    });
+  it("round-trips a canonical relay coordinate", () => {
+    for (const relay of [
+      "http://localhost:3000",
+      "https://relay.example/base%20path",
+      "https://relay.example:8443/path",
+    ]) {
+      expect(parseShareHandoffUrl(buildShareHandoffUrl(code, relay))).toEqual({
+        code,
+        relayUrl: relay,
+      });
+    }
   });
 
-  it.each(["", "bad/code", "a".repeat(42), "a".repeat(44), `${code}\n`, "a".repeat(42) + "K"])(
-    "refuses an invalid code: %j",
-    (value) => {
+  it("refuses an invalid code", () => {
+    for (const value of [
+      "",
+      "bad/code",
+      "a".repeat(42),
+      "a".repeat(44),
+      `${code}\n`,
+      "a".repeat(42) + "K",
+    ]) {
       expect(() => buildShareHandoffUrl(value, relayUrl)).toThrow("invalid handoff code");
-    },
-  );
-
-  it.each([
-    "",
-    "https://Relay.Example/",
-    "https://user:pass@relay.example",
-    "https://relay.example?q=secret",
-    "https://relay.example#secret",
-    "file:///tmp/relay",
-  ])("refuses an invalid relay coordinate: %j", (relay) => {
-    expect(() => buildShareHandoffUrl(code, relay)).toThrow("invalid handoff relay coordinate");
+    }
   });
 
-  it.each([
-    "dohc://graph",
-    "dohc://chats",
-    "dohc://app/trip",
-    "tab://graph",
-    "tab://chats",
-    `tab://open/${code}?relay=https%3A%2F%2Frelay.example`,
-  ])("does not accept an internal tab id: %s", (path) => {
-    expect(parseShareHandoffUrl(path)).toBeNull();
+  it("refuses an invalid relay coordinate", () => {
+    for (const relay of [
+      "",
+      "https://Relay.Example/",
+      "https://user:pass@relay.example",
+      "https://relay.example?q=secret",
+      "https://relay.example#secret",
+      "file:///tmp/relay",
+    ]) {
+      expect(() => buildShareHandoffUrl(code, relay)).toThrow("invalid handoff relay coordinate");
+    }
+  });
+
+  it("does not accept an internal tab id", () => {
+    for (const path of [
+      "dohc://graph",
+      "dohc://chats",
+      "dohc://app/trip",
+      "tab://graph",
+      "tab://chats",
+      `tab://open/${code}?relay=https%3A%2F%2Frelay.example`,
+    ]) {
+      expect(parseShareHandoffUrl(path)).toBeNull();
+    }
   });
 });
 
@@ -81,42 +93,45 @@ describe("work link deep links", () => {
     },
   );
 
-  it.each([
-    "",
-    "https://dohc.example/",
-    "https://dohc.example/base",
-    "https://Dohc.Example",
-    "https://user:pass@dohc.example",
-    "https://dohc.example:443",
-    "file:///tmp",
-  ])("refuses a server that is not a canonical origin: %j", (origin) => {
-    expect(() => buildWorkLinkHandoffUrl({ server: origin, reference: code })).toThrow(
-      "invalid work link server",
-    );
+  it("refuses a server that is not a canonical origin", () => {
+    for (const origin of [
+      "",
+      "https://dohc.example/",
+      "https://dohc.example/base",
+      "https://Dohc.Example",
+      "https://user:pass@dohc.example",
+      "https://dohc.example:443",
+      "file:///tmp",
+    ]) {
+      expect(() => buildWorkLinkHandoffUrl({ server: origin, reference: code })).toThrow(
+        "invalid work link server",
+      );
+    }
   });
 
-  it.each(["", "a".repeat(42), "a".repeat(44), `${code}\n`])(
-    "refuses an invalid reference: %j",
-    (reference) => {
+  it("refuses an invalid reference", () => {
+    for (const reference of ["", "a".repeat(42), "a".repeat(44), `${code}\n`]) {
       expect(() => buildWorkLinkHandoffUrl({ server, reference })).toThrow(
         "invalid work reference",
       );
-    },
-  );
+    }
+  });
 
-  it.each([
-    `dohc://l/${code}?server=https://dohc.example`,
-    `dohc://l/${code}?server=https%3a%2f%2fdohc.example`,
-    `dohc://l/${code}?server=https%3A%2F%2Fdohc.example%2F`,
-    `dohc://l/${code}?server=https%3A%2F%2Fdohc.example&x=1`,
-    `dohc://l/${code}?server=https%3A%2F%2Fdohc.example#x`,
-    `dohc://l/${code}?relay=https%3A%2F%2Fdohc.example`,
-    `dohc://open/${code}?server=https%3A%2F%2Fdohc.example`,
-    `dohc://l/${code}/?server=https%3A%2F%2Fdohc.example`,
-    `dohc://l/${code}?server=%E0%A4%A`,
-    ` dohc://l/${code}?server=https%3A%2F%2Fdohc.example`,
-  ])("refuses a malformed work link deep link: %s", (raw) => {
-    expect(parseWorkLinkHandoffUrl(raw)).toBeNull();
+  it("refuses a malformed work link deep link", () => {
+    for (const raw of [
+      `dohc://l/${code}?server=https://dohc.example`,
+      `dohc://l/${code}?server=https%3a%2f%2fdohc.example`,
+      `dohc://l/${code}?server=https%3A%2F%2Fdohc.example%2F`,
+      `dohc://l/${code}?server=https%3A%2F%2Fdohc.example&x=1`,
+      `dohc://l/${code}?server=https%3A%2F%2Fdohc.example#x`,
+      `dohc://l/${code}?relay=https%3A%2F%2Fdohc.example`,
+      `dohc://open/${code}?server=https%3A%2F%2Fdohc.example`,
+      `dohc://l/${code}/?server=https%3A%2F%2Fdohc.example`,
+      `dohc://l/${code}?server=%E0%A4%A`,
+      ` dohc://l/${code}?server=https%3A%2F%2Fdohc.example`,
+    ]) {
+      expect(parseWorkLinkHandoffUrl(raw)).toBeNull();
+    }
   });
 
   it("keeps the two hosts apart", () => {
@@ -138,18 +153,20 @@ describe("connect server deep links", () => {
     );
   });
 
-  it.each([
-    "dohc://connect?server=https%3A%2F%2Fdrive.dohc.computer%2F",
-    "dohc://connect?server=https://drive.dohc.computer",
-    "dohc://connect?server=https%3A%2F%2Fu%3Ap%40drive.dohc.computer",
-    "dohc://connect?server=javascript%3Aalert(1)",
-    "dohc://connect?server=https%3A%2F%2Fdrive.dohc.computer&next=x",
-    "dohc://connect?server=%E0%A4%A",
-    "dohc://connect/x?server=https%3A%2F%2Fdrive.dohc.computer",
-    "dohc://open?server=https%3A%2F%2Fdrive.dohc.computer",
-    "other://connect?server=https%3A%2F%2Fdrive.dohc.computer",
-  ])("refuses %s", (url) => {
-    expect(parseConnectServerUrl(url)).toBeNull();
+  it("refuses connect server URLs it cannot use", () => {
+    for (const url of [
+      "dohc://connect?server=https%3A%2F%2Fdrive.dohc.computer%2F",
+      "dohc://connect?server=https://drive.dohc.computer",
+      "dohc://connect?server=https%3A%2F%2Fu%3Ap%40drive.dohc.computer",
+      "dohc://connect?server=javascript%3Aalert(1)",
+      "dohc://connect?server=https%3A%2F%2Fdrive.dohc.computer&next=x",
+      "dohc://connect?server=%E0%A4%A",
+      "dohc://connect/x?server=https%3A%2F%2Fdrive.dohc.computer",
+      "dohc://open?server=https%3A%2F%2Fdrive.dohc.computer",
+      "other://connect?server=https%3A%2F%2Fdrive.dohc.computer",
+    ]) {
+      expect(parseConnectServerUrl(url)).toBeNull();
+    }
   });
 
   it("refuses to build a link for an address that is not an origin", () => {

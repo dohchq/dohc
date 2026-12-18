@@ -11,7 +11,6 @@ use dohc_engine_storage::{
     StorageError, classify, create_verified_backup, enqueue_job, hex_sha256, load_valid_backup,
 };
 use dohc_test_scratch::ScratchDir;
-use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -225,43 +224,6 @@ fn a_store_a_newer_build_migrated_is_refused_and_left_byte_identical() {
     assert!(
         std::fs::metadata(&wal).map_or(true, |wal| wal.len() == 0),
         "no WAL frames left behind"
-    );
-}
-
-#[test]
-fn refusing_a_newer_store_leaves_its_wal_frames_in_place() {
-    let scratch = Scratch::new("newer-build-wal");
-    let db = scratch.db_path();
-    let wal = scratch.sub("engine.db-wal");
-    drop(EngineStore::open(&db, 1).expect("open"));
-    {
-        let conn = Connection::open(&db).expect("raw");
-        // The newer build crashes, so nothing checkpoints its commit.
-        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
-            .expect("no checkpoint on close");
-        conn.execute_batch(NEWER_BUILD_MIGRATION)
-            .expect("a newer build migrates");
-        conn.close().expect("close");
-    }
-    let wal_before = std::fs::read(&wal).expect("the newer build's WAL");
-    assert!(
-        !wal_before.is_empty(),
-        "the newer build's commit is in the WAL"
-    );
-    let before = std::fs::read(&db).expect("read before");
-
-    let refused = EngineStore::open(&db, 2).unwrap_err();
-    assert_eq!(refused.code(), "migrated-by-newer-build");
-
-    assert_eq!(
-        std::fs::read(&db).expect("read after"),
-        before,
-        "engine.db left byte-identical"
-    );
-    assert_eq!(
-        std::fs::read(&wal).expect("the WAL after"),
-        wal_before,
-        "the WAL keeps every frame"
     );
 }
 

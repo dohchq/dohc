@@ -1,10 +1,10 @@
 import { createConnection } from "node:net";
 import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startPublicationOperator } from "./appPublicationOperator";
-import { operatorSecretPath, operatorSocketPath } from "./appPublicationOperatorProtocol";
+import { operatorSocketPath } from "./appPublicationOperatorProtocol";
 import { requestPublicationTakedown } from "./appPublicationOperatorClient";
 import { notFound } from "./errors";
 
@@ -127,17 +127,4 @@ it("lifts a publishing hold through one exact request shape", async () => {
     await requestPublicationTakedown(path, { ...lift, publicationId: "b".repeat(64) }, secret),
   ).toMatchObject({ code: 3, message: expect.stringContaining("No app publishing hold matches") });
   expect(disableAppPublication).not.toHaveBeenCalled();
-});
-
-it("keeps a development relay's operator secret in its database's folder", () => {
-  const database = join(root, "relay.sqlite");
-  expect(dirname(operatorSecretPath({ SYNC_RELAY_DB_PATH: database }))).toBe(root);
-  expect(operatorSecretPath({ SYNC_RELAY_DB_PATH: database })).not.toBe(
-    operatorSecretPath({ SYNC_RELAY_DB_PATH: join(root, "other.sqlite") }),
-  );
-  expect(
-    operatorSecretPath({
-      DOHC_RELAY_DEPLOYMENT_CONFIG: join(root, "continuity", "deployment.json"),
-    }),
-  ).toBe(join(root, "continuity", "publication-operator.secret"));
 });

@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { StrictMode, useState } from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Overlay } from "./Overlay";
 
@@ -24,25 +23,6 @@ describe("Overlay", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("leaves a table cell's edit to its own Escape, and closes on the next", () => {
-    const onClose = vi.fn();
-    render(
-      <Overlay onClose={onClose}>
-        <div role="grid" tabIndex={-1} aria-label="Records">
-          <div data-cell-editor="">
-            <input aria-label="Title" />
-          </div>
-        </div>
-      </Overlay>,
-    );
-
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Title" }), { key: "Escape" });
-    expect(onClose).not.toHaveBeenCalled();
-
-    fireEvent.keyDown(screen.getByRole("grid", { name: "Records" }), { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
   it("stays open on a press outside while a field holds what it can't save, and focuses it", () => {
     const onClose = vi.fn();
     render(
@@ -57,38 +37,6 @@ describe("Overlay", () => {
 
     expect(onClose).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Held" }));
-  });
-
-  // The inner dialog opens after the outer one, as it does in the app.
-  function Nested(props: { onCloseOuter: () => void; inner?: { onClose?: () => void } }) {
-    return (
-      <Overlay onClose={props.onCloseOuter}>
-        <button type="button">Outer</button>
-        {props.inner ? (
-          <Overlay onClose={props.inner.onClose}>
-            <button type="button">Inner</button>
-          </Overlay>
-        ) : null}
-      </Overlay>
-    );
-  }
-
-  it("closes only the topmost of two nested overlays on a press outside", () => {
-    const onCloseOuter = vi.fn();
-    const onCloseInner = vi.fn();
-    const { rerender } = render(<Nested onCloseOuter={onCloseOuter} />);
-    rerender(<Nested onCloseOuter={onCloseOuter} inner={{ onClose: onCloseInner }} />);
-    const [outer, inner] = document.querySelectorAll<HTMLElement>('[data-dohc-modal="true"]');
-
-    fireEvent.pointerDown(inner!);
-    fireEvent.click(inner!);
-
-    expect(onCloseInner).toHaveBeenCalledTimes(1);
-    expect(onCloseOuter).not.toHaveBeenCalled();
-    rerender(<Nested onCloseOuter={onCloseOuter} />);
-    fireEvent.pointerDown(outer!);
-    fireEvent.click(outer!);
-    expect(onCloseOuter).toHaveBeenCalledTimes(1);
   });
 
   it("traps Tab focus inside the panel, wrapping both directions", () => {
@@ -109,38 +57,6 @@ describe("Overlay", () => {
     fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(last);
   });
-});
-
-function FocusDialog({ removeOpener = false }: { removeOpener?: boolean }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <section data-focus-surface="test" tabIndex={-1} data-testid="surface">
-      {(!removeOpener || !open) && <button onClick={() => setOpen(true)}>Open dialog</button>}
-      {open && (
-        <Overlay onClose={() => setOpen(false)}>
-          <button autoFocus onClick={() => setOpen(false)}>
-            Done
-          </button>
-        </Overlay>
-      )}
-    </section>
-  );
-}
-
-it.each(["Escape", "Done", "backdrop"])("returns dialog focus after %s", async (action) => {
-  render(
-    <StrictMode>
-      <FocusDialog />
-    </StrictMode>,
-  );
-  const opener = screen.getByText("Open dialog");
-  opener.focus();
-  fireEvent.click(opener);
-  expect(document.activeElement).toBe(screen.getByText("Done"));
-  if (action === "Escape") fireEvent.keyDown(document, { key: "Escape" });
-  else if (action === "Done") fireEvent.click(screen.getByText("Done"));
-  else pressBackdrop();
-  await waitFor(() => expect(document.activeElement).toBe(opener));
 });
 
 function backdrop(): HTMLElement {

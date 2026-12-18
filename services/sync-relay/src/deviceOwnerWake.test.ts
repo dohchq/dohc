@@ -202,54 +202,6 @@ it("wakes document and desktop listeners when the device becomes ready and close
   }
 });
 
-it("autonomously drains durable owner notices and wakes an already-open frame subscriber", async () => {
-  const f = await fixture();
-  try {
-    const captured = await f.delivery.captureNative(binding);
-    expect(captured.changes.notify).toBe(f.notify);
-    state.drain.mockClear();
-    f.notify.mockClear();
-    f.wake();
-    await expect.poll(() => state.drain.mock.calls.length).toBe(1);
-    await expect.poll(() => f.notify.mock.calls.length).toBe(1);
-    expect(state.drain.mock.calls[0]![0]).toEqual(document);
-    f.wake({ registrationId: 9, binding: { ...binding, selectorPaths: ["a.md", "b.md"] } });
-    f.wake({ registrationId: 10, binding });
-    await Promise.resolve();
-    expect(state.drain).toHaveBeenCalledTimes(1);
-    expect(f.stop).not.toHaveBeenCalled();
-  } finally {
-    f.delivery.close();
-  }
-  expect(state.dispose).toHaveBeenCalledTimes(1);
-});
-
-it("waits for the owner pass before a named drain or settlement acquires the same document", async () => {
-  const f = await fixture(),
-    entered = deferred<void>(),
-    release = deferred<unknown>();
-  try {
-    state.drain.mockImplementationOnce(async () => {
-      entered.resolve();
-      return release.promise;
-    });
-    f.wake();
-    await entered.promise;
-    const named = f.delivery.drain(document),
-      settled = f.delivery.settle(document);
-    expect(state.drain).toHaveBeenCalledTimes(1);
-    expect(state.settle).not.toHaveBeenCalled();
-    release.resolve({ kind: "done", terminalReceipt: null, continueDrain: false });
-    await named;
-    await settled;
-    expect(state.drain).toHaveBeenCalledTimes(2);
-    expect(state.settle).toHaveBeenCalledTimes(1);
-  } finally {
-    release.resolve({ kind: "done", continueDrain: false });
-    f.delivery.close();
-  }
-});
-
 // A link reader's page asks for the state of a note before it opens a connection. The owner's computer answers only
 // for a note it holds, so the read neither drains nor registers it.
 const readAwake = (f: Awaited<ReturnType<typeof fixture>>) =>

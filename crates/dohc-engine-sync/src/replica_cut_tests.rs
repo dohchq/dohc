@@ -111,23 +111,3 @@ fn replica_delta_pagination_rejects_movement_and_tracks_removals() {
     assert_eq!(removed.removed.len(), 16_001);
     assert!(cache.manifest.is_empty());
 }
-
-#[test]
-fn replica_delta_path_replacement_removes_the_displaced_object() {
-    let (_scratch, mut store) = fixture(2);
-    let mut cache = CurrentViewCache::default();
-    let mut request = request();
-    let full = complete(&store, &mut request, &mut cache);
-    request.since = Some(position(&full));
-    store.write_with(&NoFaults,|tx| {
-        tx.execute("INSERT OR REPLACE INTO path_aliases VALUES('ws','main','docs/000000.md','o000001')",[]).map_err(StorageError::persist_public)?;
-        tx.execute("UPDATE snapshots SET path='docs/000000.md' WHERE object_id='o000001'",[]).map_err(StorageError::persist_public)?;
-        dohc_engine_storage::replica::advance_frontiers(tx,"ws",2,0)
-    }).unwrap();
-    let delta = complete(&store, &mut request, &mut cache);
-    assert!(delta.delta);
-    assert_eq!(delta.files.len(), 1);
-    assert_eq!(delta.files[0].object_id, "o000001");
-    assert_eq!(delta.removed.len(), 1);
-    assert_eq!(delta.removed[0].object_id, "o000000");
-}

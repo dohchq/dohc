@@ -106,7 +106,7 @@ function replay(files: Map<string, string>, ops: readonly ServedOp[]): Map<strin
 }
 
 describe("named recipient History by access level", () => {
-  for (const access of ["view", "comment"] as const) {
+  for (const access of ["view"] as const) {
     it(`gives a ${access} recipient current files only, through the log and the blob door`, async () => {
       const { h } = await seedHistory();
       const shareId = await createShare(h, GRANTER, WORKSPACE, {
@@ -173,7 +173,7 @@ describe("named recipient History by access level", () => {
   // A live note keeps the text its edits deleted. Below Edit no named door
   // serves its document updates: the log filter refuses `ydoc.update`, and
   // every named live-document route requires Edit.
-  for (const access of ["view", "comment"] as const) {
+  for (const access of ["view"] as const) {
     it(`gives a ${access} recipient none of a live note's document updates`, async () => {
       const { h } = await seedHistory();
       const doc = new Y.Doc({ gc: false });

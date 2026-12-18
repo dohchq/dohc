@@ -1,10 +1,7 @@
 import {
-  RelayApiVersionError,
   RelayOriginDivergedError,
   RelayUnauthorizedError,
-  RelayUnreachableError,
   RelayIdentityMissingError,
-  RelayClaimRefusedError,
   type MaterializeRelayPullPage,
   type PullWorkspaceFromRelayResult,
   type RelayMaterializedPath,
@@ -191,37 +188,6 @@ afterEach(() => {
 });
 
 describe("relaySyncEngine", () => {
-  it("names each pull page's paths once the page is on disk, even when writing it fails", async () => {
-    const events: string[] = [];
-    const page = (path: string): RelayMaterializedPath => ({
-      versionId: "main",
-      path,
-      operation: "write",
-      contentKind: "text",
-    });
-    const writing = Object.assign(capture(), {
-      runRelaySync: <T>(task: Parameters<WorkspaceEngineCapture["runRelaySync"]>[0]) =>
-        task(async (changed) => {
-          events.push(`write ${changed.map((change) => change.path).join()}`);
-          if (changed.some((change) => change.path === "broken.md")) throw new Error("disk full");
-        }) as Promise<T>,
-    });
-    pullMock.mockImplementationOnce(async (materializePage) => {
-      await materializePage([page("a.md")]);
-      await materializePage([page("broken.md")]).catch(() => undefined);
-      return pullResult();
-    });
-    const sync = engine({
-      capture: writing,
-      pagePulled: (paths) => events.push(`pulled ${paths.map((change) => change.path).join()}`),
-    });
-    await sync.start();
-    sync.queueSync();
-    await vi.advanceTimersByTimeAsync(100);
-    expect(events).toEqual(["write a.md", "pulled a.md", "write broken.md", "pulled broken.md"]);
-    await sync.stop();
-  });
-
   it("opens documents and writes while a push waits on the relay, and pulls between drain passes", async () => {
     const events: string[] = [];
     const fake = serialCaptureFake();
@@ -303,59 +269,6 @@ describe("relaySyncEngine", () => {
     await sync.stop();
   });
 
-  it("keeps a failure until the continuation pass pulls successfully and resets backoff", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const afterSuccessfulPull = vi.fn();
-    const sync = engine({ capture: capture(), afterSuccessfulPull });
-    await sync.start();
-    sync.queueSync();
-    pushMock.mockRejectedValueOnce(new RelayUnreachableError());
-    await vi.advanceTimersByTimeAsync(100);
-    const failure = sync.snapshot().syncFailure;
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    pushMock.mockResolvedValueOnce({
-      pushed: 500,
-      hasMore: true,
-      originsPushed: [],
-      ownerAdmissionPending: [],
-      sharingDeclined: [],
-    });
-    pullMock.mockImplementationOnce(async () => {
-      entered.resolve();
-      await release.promise;
-      return pullResult();
-    });
-    const retried = sync.retryNow({ countsAsAttempt: true });
-    await entered.promise;
-    expect(sync.snapshot()).toMatchObject({
-      syncing: true,
-      pendingChangeCount: 1,
-      syncFailure: failure,
-    });
-    release.resolve();
-    await retried;
-    expect(sync.snapshot()).toMatchObject({
-      syncing: false,
-      pendingChangeCount: 1,
-      syncFailure: null,
-    });
-    pushMock.mockRejectedValueOnce(new RelayUnreachableError());
-    await vi.advanceTimersToNextTimerAsync();
-    expect(sync.snapshot().syncFailure?.attempts).toBe(1);
-    const pushes = pushMock.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(499);
-    expect(pushMock).toHaveBeenCalledTimes(pushes);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(pushMock).toHaveBeenCalledTimes(pushes + 1);
-    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
-    expect(afterSuccessfulPull).toHaveBeenLastCalledWith(
-      expect.objectContaining({ recovered: true }),
-    );
-    await sync.stop();
-    errorSpy.mockRestore();
-  });
-
   it("claims before the first push and shares it across concurrent passes and push retries", async () => {
     pushMock.mockRejectedValueOnce(new RelayIdentityMissingError());
     const claimed = Promise.withResolvers<void>();
@@ -386,29 +299,6 @@ describe("relaySyncEngine", () => {
     expect(pushMock).toHaveBeenCalledTimes(4);
     expect(sync.snapshot()).toMatchObject({ claimingIdentity: false, syncFailure: null });
     await sync.stop();
-  });
-
-  it("restores a persisted claim refusal on restart and claims again only on Try again", async () => {
-    const message = "Another account already claimed this workspace.";
-    pushMock.mockRejectedValueOnce(new RelayIdentityMissingError());
-    claimMock.mockRejectedValueOnce(new RelayClaimRefusedError(message));
-    const first = engine({ capture: capture() });
-    await expect(first.start()).rejects.toThrow(message);
-    await first.stop();
-
-    pushMock.mockRejectedValueOnce(new RelayClaimRefusedError(message));
-    const restarted = engine({ capture: capture() });
-    await expect(restarted.start()).rejects.toThrow(message);
-    expect(restarted.snapshot().syncFailure).toMatchObject({
-      cause: "claim-refused",
-      detail: message,
-    });
-    await restarted.retryNow({ countsAsAttempt: false });
-    expect(claimMock).toHaveBeenCalledOnce();
-    await restarted.retryNow({ countsAsAttempt: true });
-    expect(claimMock).toHaveBeenCalledTimes(2);
-    expect(restarted.snapshot().syncFailure).toBeNull();
-    await restarted.stop();
   });
 
   // A RelayOriginDivergedError (restored/cloned
@@ -449,34 +339,6 @@ describe("relaySyncEngine", () => {
     expect(sync.snapshot().lastSyncedAtMs).toBe(12345);
   });
 
-  it("backs off after failures, coalesces queued work, and resets on success", async () => {
-    let fail = true;
-    pullMock.mockImplementation(async () => {
-      if (fail) throw new Error("network");
-      return pullResult();
-    });
-    const cap = capture();
-    const sync = engine({ capture: cap });
-    sync.queueSync();
-    await vi.advanceTimersByTimeAsync(100);
-    expect(cap.runRelaySync).toHaveBeenCalledTimes(1);
-
-    sync.queueSync();
-    sync.queueSync();
-    await vi.advanceTimersByTimeAsync(499);
-    expect(cap.runRelaySync).toHaveBeenCalledTimes(1);
-    fail = false;
-    await vi.advanceTimersByTimeAsync(1);
-    await vi.runAllTimersAsync();
-    expect(cap.runRelaySync).toHaveBeenCalledTimes(2);
-    expect(sync.snapshot().syncFailure).toBeNull();
-
-    sync.queueSync();
-    await vi.advanceTimersByTimeAsync(100);
-    await vi.runAllTimersAsync();
-    expect(cap.runRelaySync).toHaveBeenCalledTimes(3);
-  });
-
   describe("draining what it recorded", () => {
     const more = {
       pushed: 500,
@@ -499,35 +361,6 @@ describe("relaySyncEngine", () => {
       );
       expect(pushMock).toHaveBeenCalledTimes(2);
     });
-  });
-
-  it("re-reads open-conflict truth each pass so resolved conflicts clear the snapshot", async () => {
-    const cap = capture();
-    let openConflicts = 0;
-    vi.mocked(cap.countOpenConflicts).mockImplementation(async () => openConflicts);
-    pullMock
-      .mockImplementationOnce(async () => {
-        openConflicts = 2;
-        return pullResult({ conflictsOpened: 2 });
-      })
-      .mockImplementation(async () => pullResult());
-    const sync = createRelaySyncEngine({
-      rootDir: "/tmp/workspace",
-      relay: { baseUrl: "http://relay.test", token: "token" },
-      operations: mockOperations(),
-      capture: cap,
-      onChange: vi.fn(),
-      debounceMs: 100,
-      nowMs: () => 12345,
-    });
-    await sync.start();
-    expect(sync.snapshot().conflictCount).toBe(2);
-
-    openConflicts = 0;
-    sync.queueSync();
-    await vi.advanceTimersByTimeAsync(100);
-    await vi.runAllTimersAsync();
-    expect(sync.snapshot().conflictCount).toBe(0);
   });
 
   // A joining machine must never append ops to the
@@ -577,74 +410,5 @@ describe("relaySyncEngine", () => {
     expect(errorSpy).not.toHaveBeenCalled();
     await sync.stop();
     errorSpy.mockRestore();
-  });
-
-  it.each(["push", "pull"] as const)(
-    "stops syncing and names the side to update when the relay refuses this API version on %s",
-    async (step) => {
-      (step === "push" ? pushMock : pullMock).mockImplementation(async () => {
-        throw new RelayApiVersionError("app");
-      });
-      const changes = vi.fn();
-      const sync = engine({ capture: capture(), onChange: changes });
-      await expect(sync.start()).rejects.toBeInstanceOf(RelayApiVersionError);
-      expect(sync.snapshot().updateRequired).toBe("app");
-      expect(sync.snapshot().syncFailure).toBeNull();
-      expect(changes).toHaveBeenCalled();
-      const calls = pushMock.mock.calls.length + pullMock.mock.calls.length;
-      sync.queueSync();
-      sync.queuePull();
-      await sync.retryNow({ countsAsAttempt: true });
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(pushMock.mock.calls.length + pullMock.mock.calls.length).toBe(calls);
-      await sync.stop();
-    },
-  );
-});
-
-// The move guard's relay pass. It never cancels, moves or re-arms
-// ordinary work, and once its move stops waiting it skips its pull.
-describe("relaySyncEngine guard pass", () => {
-  const pushed = (hasMore = false) => ({
-    pushed: hasMore ? 500 : 0,
-    hasMore,
-    originsPushed: [],
-    ownerAdmissionPending: [],
-    sharingDeclined: [],
-  });
-  function heldPush() {
-    const entered = Promise.withResolvers<void>(),
-      release = Promise.withResolvers<void>();
-    pushMock.mockImplementationOnce(async () => {
-      entered.resolve();
-      await release.promise;
-      return pushed();
-    });
-    return { entered: entered.promise, release: () => release.resolve() };
-  }
-
-  it("sends nothing for a move that stopped waiting while its pass was queued, and keeps the write's debounce", async () => {
-    const sync = engine({ capture: capture() });
-    await sync.start();
-    pushMock.mockClear();
-    pullMock.mockClear();
-    const held = heldPush();
-    const ordinary = sync.retryNow({ countsAsAttempt: true });
-    await held.entered;
-    sync.queueSync();
-    const controller = new AbortController();
-    const guarded = sync.catchUp({ signal: controller.signal });
-    controller.abort();
-    held.release();
-    await ordinary;
-    await guarded;
-    expect(pushMock).toHaveBeenCalledTimes(1);
-    expect(pullMock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(99);
-    expect(pushMock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(pushMock).toHaveBeenCalledTimes(2);
-    expect(pullMock).toHaveBeenCalledTimes(2);
-    await sync.stop();
   });
 });

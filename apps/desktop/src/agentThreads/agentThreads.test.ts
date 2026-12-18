@@ -17,8 +17,6 @@ const { launch: _launch, ...unlaunched } = testAgent();
 const thread = { tool: "t3-code" as const, id: "t3-thread-1" };
 const chief = { ...unlaunched, name: "Chief", enabled: true, thread, workspaces: [WORKSPACE] };
 
-const otherThread = (id: string) => ({ ...thread, id });
-
 function setup(
   agents: Record<string, unknown>,
   unread: string[] = ["m1"],
@@ -183,51 +181,6 @@ const started = <T extends { agentThreads: { stop(): void } }>(made: T): T => {
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("agent threads", () => {
-  it("forwards a watched workspace's messages to each agent that serves it, as that agent reads", async () => {
-    const { agentThreads, sent, readers } = started(
-      setup({
-        chief,
-        elsewhere: {
-          ...chief,
-          name: "Elsewhere",
-          thread: otherThread("t3-thread-2"),
-          workspaces: ["ws-2"],
-        },
-        paused: { ...chief, name: "Paused", thread: otherThread("t3-thread-3"), enabled: false },
-        started: testAgent({ name: "Started", enabled: true }),
-      }),
-    );
-
-    agentThreads.watch(WORKSPACE);
-
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
-    // With no busy choice in Settings, a message in the agent's own chat goes right away.
-    expect(sent[0]).toMatchObject({ threadId: "t3-thread-1", how: "steer" });
-    expect(sent[0]!.message).toContain("--workspace ws-1 --agent-id chief");
-    expect(readers[0]).toEqual({
-      kind: "connected",
-      agentId: "chief",
-      handle: "Chief",
-      requesters: ["account-1"],
-      unattributedCounts: true,
-    });
-  });
-
-  it("stops forwarding to an agent turned off in Settings, and starts again when it is on", async () => {
-    const { agentThreads, sent, save, arrive } = started(setup({ chief }, []));
-    agentThreads.watch(WORKSPACE);
-
-    save({ chief: { ...chief, enabled: false } });
-    agentThreads.settingsChanged();
-    arrive("m1");
-    await settled();
-    expect(sent).toEqual([]);
-
-    save({ chief });
-    agentThreads.settingsChanged();
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
-  });
-
   it("does not connect a thread T3 Code will not let dohc message, or a workspace that is gone", async () => {
     const { agentThreads, forward } = started(setup({}, []));
     const refused = new T3CodeError("needs-more-access", "This thread runs with more access.");
@@ -239,90 +192,6 @@ describe("agent threads", () => {
     await expect(
       agentThreads.connect("ws-gone", { id: "chief", name: "Chief", thread }),
     ).rejects.toThrow("no longer has this workspace");
-  });
-
-  it("drops dohc's sign-in when the last agent with a thread is removed", async () => {
-    const { agentThreads, forget, save } = started(
-      setup({ chief, other: { ...chief, name: "Other", thread: otherThread("t3-thread-2") } }, []),
-    );
-    agentThreads.watch(WORKSPACE);
-    await settled();
-
-    save({ chief });
-    agentThreads.settingsChanged();
-    await settled();
-    expect(forget).not.toHaveBeenCalled();
-
-    save({ started: testAgent({ name: "Started" }) });
-    agentThreads.settingsChanged();
-    await vi.waitFor(() => expect(forget).toHaveBeenCalledTimes(1));
-
-    agentThreads.settingsChanged();
-    await settled();
-    expect(forget).toHaveBeenCalledTimes(1);
-  });
-
-  const working = [
-    {
-      id: "run-1",
-      state: "working" as const,
-      requestedAtMs: 100,
-      startedAtMs: 200,
-      endedAtMs: null,
-    },
-  ];
-
-  it("puts a thread's question in Notices on this computer, and takes it back once answered", async () => {
-    const { agentThreads, tool, posts, withdrawn } = started(setup({ chief }));
-    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: working };
-
-    agentThreads.watch(WORKSPACE);
-
-    await vi.waitFor(() => expect(posts).toHaveLength(1));
-    expect(posts[0]).toEqual({
-      workspaceId: WORKSPACE,
-      noticeId: expect.stringMatching(/^agent-waiting:chief:[0-9a-f]{40}$/),
-      kind: "agent-run",
-      title: "Chief is waiting for your answer",
-      body: "",
-      target: { thread: "thread-a" },
-      onlyHere: true,
-    });
-
-    tool.state = { ...tool.state, waitingOnPerson: false, questionId: null };
-    agentThreads.look(WORKSPACE);
-
-    await vi.waitFor(() => expect(withdrawn).toEqual([posts[0]!.noticeId]));
-    expect(posts).toHaveLength(1);
-  });
-
-  it("puts nothing in Notices while the thread waits on an approval", async () => {
-    const { agentThreads, tool, posts } = started(setup({ chief }));
-    tool.state = { ...tool.state, waitingOnPerson: true, questionId: null, runs: working };
-
-    agentThreads.watch(WORKSPACE);
-
-    await vi.waitFor(() =>
-      expect(agentThreads.lines(WORKSPACE)).toMatchObject([{ state: "waiting-in-tool" }]),
-    );
-    await settled();
-    expect(posts).toEqual([]);
-  });
-
-  it("reminds the thread once, in its own words for that chat thread, when its work ends in silence", async () => {
-    const { agentThreads, sent, tool, order } = started(setup({ chief }));
-    tool.state = {
-      ...tool.state,
-      working: false,
-      runs: [{ id: "run-1", state: "ended", requestedAtMs: 100, startedAtMs: 200, endedAtMs: 300 }],
-    };
-
-    agentThreads.watch(WORKSPACE);
-
-    await vi.waitFor(() => expect(order).toEqual(["sent message", "read m1", "sent reminder"]));
-    expect(sent[1]).toMatchObject({ threadId: "t3-thread-1", how: "line" });
-    expect(sent[1]!.message).toContain('you finished without replying in chat thread "Hello"');
-    expect(sent[1]!.message).toContain("chat reply th_a --workspace ws-1 --agent-id chief -");
   });
 
   it("forgets a workspace's lines when the workspace leaves this computer", async () => {

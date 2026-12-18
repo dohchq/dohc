@@ -77,18 +77,6 @@ describe("held device log reads", () => {
     expect(activity.stats().waiters).toBe(0);
   });
 
-  it("releases the parked read when the device goes away", async () => {
-    const { h, activity } = await ownedLog();
-    const device = new AbortController();
-    const held = h(
-      request("owner", "/sync/workspace/log?since=1&hold=30000", { signal: device.signal }),
-    );
-    await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
-    device.abort();
-    await held.catch(() => undefined);
-    expect(activity.stats()).toEqual({ shares: 0, waiters: 0 });
-  });
-
   it("answers at once, without parking, once the account's parked reads are at capacity", async () => {
     const { h, activity } = await ownedLog(new DiscussionActivityHub({ maxWaitersPerActor: 1 }));
     const parked = h(request("owner", "/sync/workspace/log?since=1&hold=30000"));

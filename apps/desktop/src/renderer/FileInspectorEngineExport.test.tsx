@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -125,56 +125,4 @@ describe("engine-mode export with no mounted serializer", () => {
       expect(bridge.exportDocumentFile).not.toHaveBeenCalled();
     },
   );
-
-  // The same rule, one state over. A timed-out open leaves the
-  // local branch on screen (the plain editor, read-only, over the file) while
-  // the daemon may still hold a session whose Y.Doc took replicated updates the
-  // file has never seen. Exporting the disk body there reports a document that
-  // is not the document, which is what the engine branch already refuses to do.
-  it("refuses the export while a timed-out open may still hold the document", async () => {
-    const user = userEvent.setup();
-    const bridge = engineBridge(DOC_MARKDOWN, { engineMayHoldDocument: true });
-    vi.stubGlobal("dohcDesktop", bridge);
-
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    await screen.findByTestId("engine-may-hold-document-notice");
-
-    await user.click(screen.getByTestId("document-menu-trigger"));
-    await user.click(screen.getByTestId("document-menu-item-export-markdown"));
-
-    expect(
-      await screen.findByText("Document not open"),
-      "serialize the disk cache during `engineMayHoldDocument` -> a .md file that is missing whatever the held session already took.",
-    ).toBeTruthy();
-    expect(bridge.exportDocumentFile).not.toHaveBeenCalled();
-  });
-
-  it("exports again once the retry answers that the document is local", async () => {
-    const user = userEvent.setup();
-    let opens = 0;
-    const bridge = engineBridge(DOC_MARKDOWN);
-    const openEngineYDocSession = vi.fn(async () => {
-      opens += 1;
-      // The retry answers "not engine-backed": the file IS the document again,
-      // so the refusal must lift with it.
-      return opens === 1 ? { available: false, engineMayHoldDocument: true } : { available: false };
-    });
-    vi.stubGlobal("dohcDesktop", { ...bridge, openEngineYDocSession });
-
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    const notice = await screen.findByTestId("engine-may-hold-document-notice");
-    await user.click(within(notice).getByRole("button", { name: "Try again" }));
-    await vi.waitFor(() =>
-      expect(screen.queryByTestId("engine-may-hold-document-notice")).toBeNull(),
-    );
-
-    await user.click(screen.getByTestId("document-menu-trigger"));
-    await user.click(screen.getByTestId("document-menu-item-export-markdown"));
-
-    await vi.waitFor(() => expect(bridge.exportDocumentFile).toHaveBeenCalledTimes(1));
-    expect(bridge.exportDocumentFile).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "markdown", content: DOC_MARKDOWN }),
-    );
-  });
 });

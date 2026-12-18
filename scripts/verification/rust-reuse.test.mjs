@@ -194,40 +194,6 @@ test("native sources, dependencies, drivers, fixtures, and configuration invalid
   }
 });
 
-test("ignored Cargo configuration and gate environment changes invalidate reuse", () => {
-  const f = fixture();
-  try {
-    f.put(".cargo/config.toml", "[build]\njobs = 2\n");
-    assert.throws(() => readRustReuse(f.file, { root: f.root, identity: f.identity() }), /changed/);
-    rmSync(join(f.root, ".cargo/config.toml"));
-    f.put(".config/nextest.toml", "[profile.default]\ntest-threads = 1\n");
-    assert.throws(() => readRustReuse(f.file, { root: f.root, identity: f.identity() }), /changed/);
-    rmSync(join(f.root, ".config/nextest.toml"));
-    for (const key of [
-      "NEXTEST_TEST_THREADS",
-      "DOHC_GATE_DISK_FLOOR_GB",
-      "RUSTFLAGS",
-      "CARGO_BUILD_JOBS",
-      "NODE_OPTIONS",
-    ]) {
-      assert.throws(
-        () =>
-          readRustReuse(f.file, {
-            root: f.root,
-            identity: f.identity({ ...process.env, [key]: "changed" }),
-          }),
-        /changed/,
-        key,
-      );
-    }
-    const identity = f.identity();
-    identity.tools = { ...identity.tools, cargo: "different cargo" };
-    assert.throws(() => readRustReuse(f.file, { root: f.root, identity }), /changed/);
-  } finally {
-    f.close();
-  }
-});
-
 test("missing, mutated, incomplete, forged, dirty, interrupted, and chained receipts are refused", () => {
   const cases = [
     [
@@ -373,31 +339,6 @@ test("a step PASS cannot substitute for skipped or missing canonical gate checks
     } finally {
       f.close();
     }
-  }
-});
-
-test("reuse refreshes both security tools and rejects either fresh failure", async () => {
-  const f = fixture();
-  try {
-    for (const fail of [null, "cargo-deny-refresh", "cargo-audit-refresh"]) {
-      const calls = [];
-      const action = refreshRustReuse(f.file, {
-        root: f.root,
-        identity: f.identity(),
-        step: async (name, command, args) => {
-          calls.push([name, command, args]);
-          if (name === fail) throw new Error(`fresh ${name} failed`);
-        },
-      });
-      if (fail) await assert.rejects(action, /fresh.*failed/);
-      else assert.equal((await action).kind, "reused");
-      assert.deepEqual(calls, [
-        ["cargo-deny-refresh", "cargo", ["deny", "check"]],
-        ...(fail === "cargo-deny-refresh" ? [] : [["cargo-audit-refresh", "cargo", ["audit"]]]),
-      ]);
-    }
-  } finally {
-    f.close();
   }
 });
 

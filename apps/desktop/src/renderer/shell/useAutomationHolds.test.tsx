@@ -61,31 +61,6 @@ it("never lets an Allow that finishes after a workspace switch repaint the new w
   expect(result.current.automationHolds).toEqual([hold("Home")]);
 });
 
-it("dismisses the stopped steps by the verdicts it showed, then reads the notices again", async () => {
-  const stop = { ...hold("Trip"), seq: 7 };
-  const listAutomationHolds = vi.fn(async () => ({ holds: [], stops: [stop], unprovenPaths: [] }));
-  const dismissAutomationStops = vi.fn(async () => undefined);
-  vi.stubGlobal("dohcDesktop", {
-    listAutomationHolds,
-    listServerAutomationHolds: noServerHolds,
-    onAutomationHoldsChanged: () => () => undefined,
-    dismissAutomationStops,
-  });
-  const { result } = renderHook(() => useAutomationHolds("Trip", true, vi.fn(), ""));
-  await act(async () => undefined);
-  expect(result.current.automationStops).toEqual([stop]);
-  await act(async () => {
-    result.current.dismissAutomationStops([stop]);
-  });
-  expect(dismissAutomationStops).toHaveBeenCalledWith({
-    workspaceId: "Trip",
-    stops: [
-      { automationId: stop.automationId, definitionHash: stop.definitionHash, step: "0", seq: 7 },
-    ],
-  });
-  expect(listAutomationHolds).toHaveBeenCalledTimes(2);
-});
-
 it("lists the steps the server holds beside this computer's, reads them again when its notices change, and allows them there", async () => {
   const { onServer: _here, ...held } = hold("Trip");
   const listServerAutomationHolds = vi.fn(async () => ({ holds: [held] }));

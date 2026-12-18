@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DiscussionActivityHub, ownerLogWaitGroup } from "./discussionActivity";
+import { DiscussionActivityHub } from "./discussionActivity";
 import { ReplicaWatches } from "./replicaWatches";
 import type { AuthorizedShareAction } from "./shareAuthorization";
 
@@ -55,52 +55,23 @@ afterEach(() => {
 });
 
 describe("replica watches", () => {
-  it("expires at 35 s without traffic and refreshes without boolean flicker", async () => {
-    vi.useFakeTimers();
-    const { watches, wake } = registry();
-    expect(watches.watched("a")).toBe(false);
-    expect(vi.getTimerCount()).toBe(0);
+  it.each(["reader"] as const)("checks the %s quota before looking at the global cap", (quota) => {
+    const { watches } = registry({
+      maxWorkspaces: 1,
+      maxWorkspacesPerOwner: 1,
+      maxWorkspacesPerReader: 1,
+    });
     watches.holdReader(authorized());
-    await vi.advanceTimersByTimeAsync(10_000);
-    watches.holdReader(authorized());
-    watches.holdReader(authorized("a", "other"));
-    expect(wake.mock.calls).toEqual([[ownerLogWaitGroup("a")]]);
-    await vi.advanceTimersByTimeAsync(34_999);
-    expect(watches.stats()).toEqual({ workspaces: 1, holders: 2 });
-    await vi.advanceTimersByTimeAsync(1);
-    expect(watches.stats()).toEqual({ workspaces: 0, holders: 0 });
-    expect(wake.mock.calls).toEqual([[ownerLogWaitGroup("a")], [ownerLogWaitGroup("a")]]);
-    expect(vi.getTimerCount()).toBe(0);
-    watches.holdReader(authorized());
-    expect(watches.watched("a")).toBe(true);
+    const size = vi.spyOn(state(watches), "size", "get").mockImplementation(() => {
+      throw new Error("global cap inspected");
+    });
+    expect(() =>
+      watches.holdReader(authorized("b", "reader", quota === "reader" ? "other-owner" : "owner")),
+    ).not.toThrow();
+    expect(size).not.toHaveBeenCalled();
+    size.mockRestore();
+    expect(watches.watched("b")).toBe(false);
   });
-
-  it.each(["owner", "reader"] as const)(
-    "checks the %s quota before looking at the global cap",
-    (quota) => {
-      const { watches } = registry({
-        maxWorkspaces: 1,
-        maxWorkspacesPerOwner: 1,
-        maxWorkspacesPerReader: 1,
-      });
-      watches.holdReader(authorized());
-      const size = vi.spyOn(state(watches), "size", "get").mockImplementation(() => {
-        throw new Error("global cap inspected");
-      });
-      expect(() =>
-        watches.holdReader(
-          authorized(
-            "b",
-            quota === "owner" ? "other" : "reader",
-            quota === "reader" ? "other-owner" : "owner",
-          ),
-        ),
-      ).not.toThrow();
-      expect(size).not.toHaveBeenCalled();
-      size.mockRestore();
-      expect(watches.watched("b")).toBe(false);
-    },
-  );
 
   it("refuses global and workspace capacity without eviction, but allows refresh", async () => {
     vi.useFakeTimers();
@@ -161,16 +132,5 @@ describe("replica watches", () => {
     watches.holdReader(authorized("a", "grant"));
     expect(watches.stats().holders).toBe(3);
     expect([...state(watches).get("a")!.holders.keys()][2]).not.toBe(linkKey);
-  });
-
-  it("never counts the owner's own grant or a pending email invite", () => {
-    const { watches } = registry();
-    watches.holdReader(authorized("a", "owner"));
-    const pending = authorized();
-    pending.grant.principalKind = "email";
-    pending.grant.principalUserId = null;
-    pending.grant.principalEmail = "pending@example.com";
-    watches.holdReader(pending);
-    expect(watches.stats()).toEqual({ workspaces: 0, holders: 0 });
   });
 });

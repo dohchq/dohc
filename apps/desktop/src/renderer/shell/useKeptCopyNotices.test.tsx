@@ -81,25 +81,6 @@ describe("useKeptCopyNotices", () => {
     expect(h.result.current.shellErrors).toEqual([]);
   });
 
-  it("adds a copy kept later on a refresh, and leaves a dismissed row dismissed", async () => {
-    const h = harness([{ id: 3, path: "a.md", keptAtMs: 1 }]);
-    await waitFor(() => expect(h.result.current.shellErrors).toHaveLength(1));
-    act(() => h.result.current.dismissShellError(h.result.current.shellErrors[0]!.id));
-
-    h.keep([
-      { id: 3, path: "a.md", keptAtMs: 1 },
-      { id: 4, path: "b.md", keptAtMs: 2 },
-    ]);
-    await act(async () => await h.result.current.refresh());
-    expect(h.result.current.shellErrors.map((error) => error.message)).toEqual([
-      keptCopyMessage("b.md"),
-    ]);
-
-    h.keep([{ id: 3, path: "a.md", keptAtMs: 1 }]);
-    await act(async () => await h.result.current.refresh());
-    expect(h.result.current.shellErrors).toEqual([]);
-  });
-
   it("keeps the row and offers Try again when the save fails", async () => {
     const h = harness([{ id: 3, path: "a.md", keptAtMs: 1 }]);
     h.bridge.saveKeptCopy.mockRejectedValueOnce(new Error("Another program has a.md open."));

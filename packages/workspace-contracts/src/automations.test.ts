@@ -1072,14 +1072,13 @@ describe("dataset entries", () => {
     }
   });
 
-  it.each(["../Other", "/Other", "Other/../Invoices"])(
-    "rejects invoke destination %s outside normalized workspace paths",
-    (collection) => {
+  it("rejects invoke destination outside normalized workspace paths", () => {
+    for (const collection of ["../Other", "/Other", "Other/../Invoices"]) {
       expect(
         diagnosticsOf(withStep(`{invoke: invoices.markPaid, collection: '${collection}'}`)),
       ).not.toEqual([]);
-    },
-  );
+    }
+  });
 
   it("reads every dataset trigger and step and writes the same text back", () => {
     const parsed = entries(DATASET_KINDS);
@@ -1166,16 +1165,23 @@ describe("automations.yaml diagnostics", () => {
   });
 
   const minus = String.fromCharCode(0x2212);
-  it.each(["+08:00", "-05:00", "+0800", `${minus}08:00`, `${minus}0500`, "UTC+8", "Mars/Olympus"])(
-    "refuses the time zone %s",
-    (timezone) => {
+  it("refuses time zones that are offsets or unknown names", () => {
+    for (const timezone of [
+      "+08:00",
+      "-05:00",
+      "+0800",
+      `${minus}08:00`,
+      `${minus}0500`,
+      "UTC+8",
+      "Mars/Olympus",
+    ]) {
       expect(
         diagnosticsOf(
           withStep("post: Hi\ngroup: Team", `{schedule: day, timezone: '${timezone}'}`),
         ),
       ).toEqual([{ code: "invalid-timezone", path: at("/when/timezone") }]);
-    },
-  );
+    }
+  });
 
   it("has a case for every diagnostic code", () => {
     const covered = new Set<AutomationDiagnosticCode>([

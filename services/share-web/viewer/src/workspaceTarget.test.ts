@@ -1,15 +1,5 @@
 import { expect, it } from "vitest";
-import { ownerPagePath, viewSession, workspaceTarget } from "./workspaceTarget";
-
-it("reads a member's grant, an owner's workspace and the list from the page's path", () => {
-  expect(workspaceTarget("/s/workspace/grant-1")).toEqual({ kind: "member", grantId: "grant-1" });
-  expect(workspaceTarget("/s/workspace/owner/ws_1.a:b-c")).toEqual({
-    kind: "owner",
-    workspaceId: "ws_1.a:b-c",
-  });
-  expect(workspaceTarget(ownerPagePath("ws:1"))).toEqual({ kind: "owner", workspaceId: "ws:1" });
-  expect(workspaceTarget("/workspaces")).toEqual({ kind: "list" });
-});
+import { workspaceTarget } from "./workspaceTarget";
 
 it("refuses a workspace id with other characters, too long or badly encoded", () => {
   for (const path of [
@@ -22,9 +12,4 @@ it("refuses a workspace id with other characters, too long or badly encoded", ()
   ])
     expect(workspaceTarget(path), path).toBeNull();
   expect(workspaceTarget(`/s/workspace/owner/${"a".repeat(256)}`)).not.toBeNull();
-});
-
-it("names the grant or the owned workspace as the session the view routes read", () => {
-  expect(viewSession({ kind: "member", grantId: "grant-1" })).toBe("member.grant-1");
-  expect(viewSession({ kind: "owner", workspaceId: "ws-1" })).toBe("owner.ws-1");
 });

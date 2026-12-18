@@ -150,48 +150,6 @@ fn capture_ignores_reserved_case_variants() {
 }
 
 #[test]
-fn deferred_ingest_stays_unrecorded_without_degrading_and_returns_on_a_rescan() {
-    let ws = Scratch::new();
-    ws.write("open.md", b"");
-    ws.write("b.md", b"b");
-    let scanner = Scanner::new(ScanBounds::default()).expect("scanner");
-    let mut controller = ReconcileController::new();
-    let plan = completed(
-        controller
-            .reconcile(&scanner, ws.path(), &CancellationToken::new())
-            .expect("prepare"),
-    );
-    let mut sink = IdempotentSink {
-        deferred: BTreeSet::from(["open.md".to_owned()]),
-        ..IdempotentSink::default()
-    };
-    let result = apply_then_ack(&mut controller, &plan, &mut sink, &NoFaults).expect("ack");
-
-    assert_eq!(result.deferred_paths, ["open.md"]);
-    assert!(result.failed_applies.is_empty());
-    assert!(!result.degraded, "a live session's path is not a failure");
-    assert_eq!(controller.tracked_len(), 1, "only b.md was recorded");
-    assert_eq!(controller.deferred_paths(), ["open.md"]);
-    assert!(controller.quarantined_paths().is_empty());
-    assert!(
-        !controller.is_dirty(),
-        "a deferred path must not keep the layer rescanning while the session lasts"
-    );
-
-    controller.mark_dirty();
-    sink.deferred.clear();
-    let retry = completed(
-        controller
-            .reconcile_if_dirty(&scanner, ws.path(), &CancellationToken::new())
-            .expect("retry prepare"),
-    );
-    assert!(matches!(retry.ops.as_slice(), [CaptureOp::Ingest { path, .. }] if path == "open.md"));
-    apply_then_ack(&mut controller, &retry, &mut sink, &NoFaults).expect("ack retry");
-    assert_eq!(controller.tracked_len(), 2);
-    assert!(controller.deferred_paths().is_empty());
-}
-
-#[test]
 fn invalid_batch_prefix_reports_fail_closed_without_ordinary_apply() {
     let ws = Scratch::new();
     ws.write("a.md", b"a");

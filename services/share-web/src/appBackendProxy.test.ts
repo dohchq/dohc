@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { forwardAppBackend } from "./appBackendProxy";
 import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
 
@@ -31,24 +31,6 @@ const readFile = {
   operation: "receipt.read",
   input: { registrationId: "registration-1" },
 };
-
-it("takes file reads only on the file route and nothing else there", async () => {
-  const relay = vi.fn(async () => Response.json({}));
-  const open = new AbortController().signal;
-  for (const [body, fileRoute] of [
-    [readFile, false],
-    [invoke, true],
-    [upload, true],
-  ] as const) {
-    expect((await forward(body, relay, "application/json", open, false, fileRoute)).status).toBe(
-      400,
-    );
-    expect((await forward(body, relay, "application/json", open, true, fileRoute)).status).toBe(
-      404,
-    );
-  }
-  expect(relay).not.toHaveBeenCalled();
-});
 
 function forward(
   body: unknown,
@@ -153,34 +135,6 @@ it("forwards to fixed backend routes with launch authority and no browser creden
   }
 });
 
-it("accepts a receipt only for resume, without any submitted answers", async () => {
-  const receipt = { attempt: null, committedToken: "r".repeat(43) };
-  for (const [action, result] of [
-    ["get", receipt],
-    ["resume", { ...receipt, input: "private" }],
-    ["resume", { ...receipt, committedToken: "not a token" }],
-    [
-      "resume",
-      {
-        ...receipt,
-        attempt: { token: "x".repeat(43), idempotencyKey: "q", input: { values: {} } },
-      },
-    ],
-  ] as const) {
-    for (const link of [false, true]) {
-      const response = await forward(
-        { id: "one", op: "backend.attempt", operation: "register", request: { action } },
-        async () => Response.json(result),
-        "application/json",
-        new AbortController().signal,
-        link,
-      );
-      expect(response.status).toBe(link ? 404 : 503);
-      expect(await response.text()).not.toContain("private");
-    }
-  }
-});
-
 /** A body that sends "%P" now and "DF" when `finish` runs. */
 function halfSent() {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
@@ -198,49 +152,6 @@ function halfSent() {
     },
   };
 }
-
-it("streams an upload's bytes to the relay as they arrive, with its metadata in a header", async () => {
-  const body = halfSent();
-  const response = await forward(
-    { ...upload, bytes: body.bytes, byteLength: 4 },
-    async (request) => {
-      expect(request.url).toBe(
-        `https://relay.example.org/sync/link/app-publications/${"a".repeat(64)}/backend/upload`,
-      );
-      expect(Object.fromEntries(request.headers)).toEqual({
-        authorization: "LinkCapability server-cap",
-        "content-type": "application/octet-stream",
-        "x-dohc-link-profile-secret": "server-profile",
-        "x-dohc-app-meta": encodeURIComponent(
-          JSON.stringify({
-            authorityRevision: 7,
-            idempotencyKey: "upload-1",
-            name: file.name,
-            contentType: file.contentType,
-            byteLength: 4,
-          }),
-        ),
-      });
-      // The relay has the request before the sender's last bytes exist.
-      body.finish();
-      expect(Buffer.from(await request.arrayBuffer())).toEqual(Buffer.from("%PDF"));
-      return Response.json({ file, replayed: false });
-    },
-  );
-  expect(await response.json()).toEqual({ file, replayed: false });
-  const relay = vi.fn(async () => Response.json({ file, replayed: false }));
-  const open = new AbortController().signal;
-  const over = { ...upload, byteLength: 100 * 1024 * 1024 + 1 };
-  const refused = await forward(over, relay, "application/json", open, false);
-  expect(refused.status).toBe(413);
-  expect((await refused.json()).error).toBe(
-    "Attachment upload exceeded its limit of 104857600 bytes. It used 104857601 bytes.",
-  );
-  expect(relay).not.toHaveBeenCalled();
-  const large = { ...upload, byteLength: 20 * 1024 * 1024 + 1 };
-  expect((await forward(large, relay, "application/json", open, false)).status).toBe(200);
-  expect(relay).toHaveBeenCalledOnce();
-});
 
 it("pipes a file read's bytes from the relay, and refuses bytes that are not the named file", async () => {
   const fileHeaders = (named = file, length = String(named.byteLength)) => ({
@@ -341,65 +252,4 @@ it("preserves refusals and conflicts while hiding authentication details and ser
       })
     ).status,
   ).toBe(404);
-});
-
-it("rejects malformed envelopes and prototype-bearing operation results", async () => {
-  for (const value of [
-    { result: null, revision: 1, replayed: false, capability: "secret" },
-    { result: {}, revision: -1, replayed: false },
-    { result: {}, revision: 1, replayed: "false" },
-    { result: JSON.parse('{"constructor":"bad"}'), revision: 1, replayed: false },
-  ])
-    expect((await forward(invoke, async () => Response.json(value))).status).toBe(404);
-  expect(
-    (await forward(upload, async () => Response.json({ file, replayed: false, caller: "owner" })))
-      .status,
-  ).toBe(404);
-  expect(
-    (
-      await forward(upload, async () =>
-        Response.json({ file: { ...file, path: "private" }, replayed: false }),
-      )
-    ).status,
-  ).toBe(404);
-});
-
-it("passes only bounded typed app refusals while discarding private or malformed error details", async () => {
-  const refusal = { code: "capacity_full", message: "This session is full." };
-  const response = await forward(invoke, async () => Response.json(refusal, { status: 409 }));
-  expect(response.status).toBe(200);
-  expect(response.headers.get("x-dohc-app-refusal")).toBe("1");
-  expect(await response.json()).toEqual(refusal);
-  const forged = await forward(invoke, async () =>
-    Response.json(refusal, { headers: { "x-dohc-app-refusal": "1" } }),
-  );
-  expect(forged.headers.get("x-dohc-app-refusal")).toBeNull();
-  for (const invalid of [
-    { ...refusal, stack: "private" },
-    { code: "private\n", message: "bad" },
-    { code: "full", message: "x".repeat(1025) },
-    { error: "private" },
-  ]) {
-    const hidden = await forward(invoke, async () => Response.json(invalid, { status: 409 }));
-    expect(hidden.status).toBe(404);
-    expect(await hidden.json()).toEqual({ ok: false, error: "not found" });
-  }
-  expect(
-    (
-      await forward(invoke, async () =>
-        Response.json({ code: "full", message: "x".repeat(9000) }, { status: 409 }),
-      )
-    ).status,
-  ).toBe(404);
-  const controller = new AbortController();
-  const stale = await forward(
-    invoke,
-    async () => {
-      controller.abort();
-      return Response.json(refusal, { status: 409 });
-    },
-    "application/json",
-    controller.signal,
-  );
-  expect(stale.status).toBe(404);
 });

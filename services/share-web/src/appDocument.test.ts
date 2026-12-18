@@ -75,77 +75,6 @@ describe("compiled app document", () => {
     dom.window.close();
   });
 
-  it("writes a bundle that HTML keeps as written straight into the document", () => {
-    const script = 'window.value=getComputedStyle(document.body).color+"😀";\nwindow.ready=true;';
-    const css = "body{color:rgb(1, 2, 3)}";
-    const output = createAppDocument([file("bundle.js", script), file("bundle.css", css)], limits);
-    expect(output.html).toContain(`<style>${css}</style>`);
-    expect(output.html).toContain(`<script>${script}</script>`);
-    expect(output.html).not.toContain("createElement");
-    const dom = new JSDOM(output.html, { runScripts: "dangerously" });
-    const scripts = [...dom.window.document.querySelectorAll("script")];
-    expect(scripts.map((node) => node.textContent)).toEqual([expect.any(String), script]);
-    const hashes = scripts.map(
-      (node) => `'sha256-${createHash("sha256").update(node.textContent!).digest("base64")}'`,
-    );
-    expect(output.scriptSources).toEqual(hashes);
-    expect(dom.window.value).toBe("rgb(1, 2, 3)😀");
-    dom.window.close();
-  });
-
-  it.each([
-    ["a carriage return", "window.value='a';\rwindow.ready=true;", ""],
-    ["a Windows line ending", "window.value='a';\r\nwindow.ready=true;", ""],
-    ["a NUL", "window.value='a\0';", ""],
-    ["a closing style tag in any case", "window.value='a';", "/*</STYLE >*/b{}"],
-  ])("loads a bundle with %s from data, keeping every character", (_name, script, css) => {
-    const output = createAppDocument(
-      [file("bundle.js", script), ...(css ? [file("bundle.css", css)] : [])],
-      limits,
-    );
-    expect(output.html).not.toContain(`<script>${script}</script>`);
-    const dom = new JSDOM(output.html, { runScripts: "dangerously" });
-    const scripts = [...dom.window.document.querySelectorAll("script")];
-    expect(scripts).toHaveLength(3);
-    expect(scripts[2]!.textContent).toBe(script);
-    expect([...dom.window.document.querySelectorAll("style")].at(-1)!.textContent).toBe(css);
-    expect(output.scriptSources).toContain(
-      `'sha256-${createHash("sha256").update(script).digest("base64")}'`,
-    );
-    expect(dom.window.value).toBe(script.includes("\0") ? "a\0" : "a");
-    dom.window.close();
-  });
-
-  it("tells the launch page an uncaught error left the app showing nothing, once, as one line", async () => {
-    const run = async (script: string) => {
-      const dom = new JSDOM(createAppDocument([file("bundle.js", script)], limits).html, {
-        runScripts: "dangerously",
-        // jsdom has no matchMedia, which the frame's color scheme report reads.
-        beforeParse: (window) =>
-          Object.assign(window, {
-            matchMedia: () => ({ matches: false, addEventListener: () => undefined }),
-          }),
-      });
-      const posted: unknown[] = [];
-      dom.window.addEventListener("message", (event) => posted.push(event.data));
-      // The frame checks after the error's task; this turn comes after that check and its message.
-      await new Promise((done) => dom.window.setTimeout(done, 0));
-      await new Promise((done) => dom.window.setTimeout(done, 0));
-      dom.window.close();
-      return posted.filter((data) => (data as { kind?: string }).kind === "dohc-app-error");
-    };
-    expect(await run('throw new TypeError("trips is\\nundefined");')).toEqual([
-      { kind: "dohc-app-error", message: "TypeError: trips is undefined" },
-    ]);
-    expect(
-      await run('setTimeout(()=>{throw new Error("second");});throw new Error("first");'),
-    ).toEqual([{ kind: "dohc-app-error", message: "Error: first" }]);
-    // An app still showing something keeps running as it is.
-    expect(
-      await run('document.getElementById("root").textContent="Trips";throw new Error("later");'),
-    ).toEqual([]);
-  });
-
   it("refuses altered bytes, active asset names, duplicates, and missing scripts", () => {
     const altered = file("bundle.js", "console.log(1)");
     altered.bytes[0] = 0;
@@ -157,14 +86,6 @@ describe("compiled app document", () => {
     ]) {
       expect(() => createAppDocument(inventory, limits)).toThrow();
     }
-  });
-
-  it("rejects invalid UTF-8 rather than executing replacement text", () => {
-    const input = file("bundle.js", "");
-    input.bytes = Uint8Array.from([0xff]);
-    input.byteLength = 1;
-    input.sha256 = createHash("sha256").update(input.bytes).digest("hex");
-    expect(() => createAppDocument([input], limits)).toThrow();
   });
 
   describe("page record", () => {

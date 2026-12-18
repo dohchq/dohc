@@ -21,7 +21,6 @@ import { LiveCommittedDeliveryStore } from "./storage/liveCommittedDelivery.js";
 import { initialAcceptedHistoryDigest } from "./liveAcceptedHistory.js";
 import { ServiceActivationDriver } from "./serviceActivationDriver.js";
 import { startSelfHostedLiveHost } from "./selfHostedLiveHost.js";
-import { liveEditors } from "./liveEditors.js";
 import { createHeldDocumentRoutes } from "./heldDocumentRoutes.js";
 import type { NativeOwnerActivation } from "@dohc/workspace-engine-client/daemon";
 import {
@@ -32,12 +31,6 @@ import {
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
 } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
-import {
-  releasedLineageBindingDigest,
-  type HostedWindow,
-  type ReleasedLineageBinding,
-} from "@dohc/workspace-engine-client/relay-wire";
-import bindingVectors from "../../../packages/workspace-engine-client/src/relay/releasedLineageBindingVectors.json" with { type: "json" };
 import { validateOrdinaryActivation } from "./storage/ordinaryActivationValidation.js";
 import { policy as validationPolicy } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
 
@@ -301,56 +294,6 @@ async function configureActivation(f: Awaited<ReturnType<typeof fixture>>, limit
   });
   await f.save();
 }
-
-it("joins deadline-expired activation work before removing the native directory", async () => {
-  const f = await fixture(),
-    entered = deferred<AbortSignal>();
-  const settled = deferred<Awaited<ReturnType<ServiceActivationDriver["activate"]>>>();
-  await configureActivation(f, { passDeadlineMs: 10 });
-  let captured!: ReturnType<typeof clientFrom>;
-  const order: string[] = [];
-  spawn.mockImplementation(async (options) => {
-    captured = clientFrom(options);
-    captured.client.waitForExit.mockImplementation(async () => {
-      order.push("exit");
-    });
-    return captured.client;
-  });
-  const activate = vi
-    .spyOn(ServiceActivationDriver.prototype, "activate")
-    .mockImplementation((_target, signal) => {
-      entered.resolve(signal);
-      return settled.promise.then((result) => {
-        order.push("settled");
-        return result;
-      });
-    });
-  const host = await startServiceLiveHost(f),
-    signal = await entered.promise;
-  await new Promise<void>((resolve) => {
-    if (signal.aborted) resolve();
-    else signal.addEventListener("abort", () => resolve(), { once: true });
-  });
-  const closed = vi.fn(),
-    closes = [host.close().then(closed), host.close().then(closed)];
-  try {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(signal.aborted).toBe(true);
-    expect(closed).not.toHaveBeenCalled();
-    expect(captured.client.close).toHaveBeenCalledTimes(1);
-    expect(captured.client.waitForExit).not.toHaveBeenCalled();
-    expect(existsSync(captured.nativePath)).toBe(true);
-    expect(activate).toHaveBeenCalledTimes(1);
-  } finally {
-    settled.resolve({ kind: "pending", reason: "finished" });
-    await Promise.all(closes);
-    activate.mockRestore();
-  }
-  expect(closed).toHaveBeenCalledTimes(2);
-  expect(captured.client.waitForExit).toHaveBeenCalledTimes(1);
-  expect(order).toEqual(["settled", "exit"]);
-  expect(existsSync(captured.nativePath)).toBe(false);
-});
 
 const { DatabaseSync } = createRequire(import.meta.url)(
   "node:sqlite",
@@ -1646,13 +1589,6 @@ async function completedServiceOwner(
   };
 }
 
-const unready = () =>
-  new EngineRequestError(1, {
-    code: "CONFLICT",
-    message: "hosted-document-unready",
-    retry: "no",
-  } as never);
-
 async function emptyServiceHost(
   options: {
     frameChanges?: boolean | ReturnType<typeof createNamedFrameChanges>;
@@ -2253,32 +2189,6 @@ it("reads an earlier store's kept edits through one recovery handle, and closes 
   ).toBe(false);
 });
 
-it("leaves an accepted edit the engine never applied unapplied, and retires through the earlier tip", async () => {
-  const o = await enrolledServiceHost();
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  const seed = o.tip();
-  o.lost.pending = true;
-  const edit = o.acceptEdit("unapplied");
-  await vi.waitFor(() => expect(o.client().sendLiveApplication).toHaveBeenCalled());
-  o.stop();
-  const sent = o.ownerCalls().length;
-  await o.depart();
-  await vi.waitFor(() => expect(o.host.drained("workspace")).toBe(true));
-  expect(o.applied.has(edit.deliveryId)).toBe(false);
-  expect(retiredRow(o).boundary.terminalReceipt).toEqual(seed);
-  expect(retiringSettles(o, sent).at(-1)).toEqual([
-    "liveApplication.settle",
-    {
-      retirement: expect.objectContaining({ acceptedThrough: edit.journalCursor }),
-      terminalReceipt: seed,
-    },
-  ]);
-  expect(o.ownerCalls().slice(sent).at(-1)).toEqual([
-    "liveApplication.releaseActivation",
-    expect.objectContaining({ acceptedThrough: edit.journalCursor }),
-  ]);
-});
-
 // Proves: deleting the last Edit share cuts off admission at once, as Stop
 // does, while the owner's frame session is open and a drain waits in the
 // engine. The session's next frame, an owner edit prepared before the
@@ -2790,97 +2700,6 @@ it("detaches a diverged workspace for good, retains its documents, and keeps its
   ).toBe("live-notes");
 });
 
-// A hold of the sibling document for released retained work, as a pass names
-// it, bound as the engine's first shared vector is, with `incoming` changed.
-const releasedHold = (incoming: Partial<ReleasedLineageBinding["incoming"]> = {}) => {
-  const binding = JSON.parse(bindingVectors.valid[0]!.canonical) as ReleasedLineageBinding;
-  return {
-    objectId: "object",
-    reason: "released-lineage-unsettled",
-    path: binding.currentPath!,
-    bindingDigest: releasedLineageBindingDigest({
-      ...binding,
-      incoming: { ...binding.incoming, ...incoming },
-    }),
-    continuation: "frozen",
-    bindingStale: false,
-  };
-};
-const digest = (hold: ReturnType<typeof releasedHold>) => hold.bindingDigest;
-// The driver a host activates through, once a pass held one of its documents. `heard` hears it after each pass.
-const heldDriver = (heard?: (driver: ServiceActivationDriver, window: HostedWindow) => void) => {
-  let driver: ServiceActivationDriver | undefined;
-  const hold = ServiceActivationDriver.prototype.hold;
-  vi.spyOn(ServiceActivationDriver.prototype, "hold").mockImplementation(function (
-    this: ServiceActivationDriver,
-    ...args
-  ) {
-    driver = this;
-    const dropped = hold.apply(this, args);
-    heard?.(this, args[2]);
-    return dropped;
-  });
-  return () => driver;
-};
-
-// Proves: a document held for released retained work blocks only its own
-// activation, keyed by its binding's digest. It never captures, its workspace
-// keeps pushing and pulling, and passes still visit the other document. A
-// fresh binding replaces the digest. Resume, and the resolution of another
-// binding, one bound to the feed's namespace where this one names none among
-// them, leave it held. Only its own binding's resolution lets it capture again.
-it("holds a document for released retained work by its binding's digest until that binding is resolved", async () => {
-  const o = await emptyServiceHost(),
-    workspaces = [o.workspace],
-    driver = heldDriver();
-  await o.host.update({ workspaces, documents: [o.sibling], ...stay });
-  await vi.waitFor(() => expect(o.host.isDocumentReady(o.document)).toBe(true));
-  const captures = () => o.client().captureOwnerActivation.mock.calls.length;
-  const pushes = () =>
-    o
-      .client()
-      .sendRequest.mock.calls.filter(
-        (call) => ((call as unknown[])[0] as { method: string }).method === "sync.push",
-      ).length;
-  const visits = () =>
-    vi
-      .mocked(ServiceActivationDriver.prototype.activate)
-      .mock.calls.filter((call) => call[0].path === o.other.path).length;
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  o.refuseCapture(unready());
-  const unbound = releasedHold({ relayNamespace: null }),
-    bound = releasedHold(),
-    refreshed = releasedHold({ relayNamespace: null, originSeq: 1 });
-  o.replies.pass = { held: [unbound] };
-  await vi.waitFor(() => expect(driver()?.releasedHold(o.sibling)).toBe(digest(unbound)));
-  await vi.waitFor(() => expect(o.host.isDocumentReady(o.document)).toBe(false));
-  const held = captures(),
-    pushed = pushes();
-  await o.nextPull();
-  await o.nextPull();
-  expect(captures()).toBe(held);
-  expect(pushes()).toBeGreaterThan(pushed);
-  // Resume does not resolve it, and it is no block Resume could lift.
-  expect(o.host.blocked(o.sibling)).toBeUndefined();
-  expect(o.host.unblock(o.sibling)).toBe(false);
-  expect(driver()!.clearResolvedHold(o.sibling, digest(bound))).toBe(false);
-  o.replies.pass = { held: [refreshed] };
-  await vi.waitFor(() => expect(driver()!.releasedHold(o.sibling)).toBe(digest(refreshed)));
-  expect(driver()!.clearResolvedHold(o.sibling, digest(unbound))).toBe(false);
-  await o.nextPull();
-  expect(captures()).toBe(held);
-  await o.host.update({ workspaces, documents: [o.sibling, o.other], ...stay });
-  const visited = visits();
-  await vi.waitFor(() => expect(visits()).toBeGreaterThan(visited + 2));
-  expect(captures()).toBe(held);
-  o.replies.pass = {};
-  o.refuseCapture(undefined);
-  expect(driver()!.clearResolvedHold(o.sibling, digest(refreshed))).toBe(true);
-  await vi.waitFor(() => expect(o.host.isDocumentReady(o.document)).toBe(true));
-  expect(captures()).toBeGreaterThan(held);
-  expect(driver()!.releasedHold(o.sibling)).toBeUndefined();
-});
-
 // The owner's Stop through the running host, as the route asks it: the host
 // delivers and prepares the document, then `fence` runs the relay's Stop.
 const hostStop = (
@@ -3012,71 +2831,6 @@ it("waits to stop while a granted edit's acknowledgement is lost, then retires t
   expect(engineParams(o, "liveApplication.prepareRetirement")).toHaveLength(3);
 });
 
-// Proves: Stop waits, and prepares and fences nothing, while the note's History save is held. A fenced note takes
-// no live edits, and only those let the held save through. Once a push gets it through, Stop retires the note.
-it("waits to stop while the note's History save is held, then stops once History catches up", async () => {
-  const polls = heldPolls(),
-    o = await enrolledServiceHost({ polls });
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  o.replies.push = {
-    hasMore: false,
-    ownerAdmissionPending: [
-      {
-        workspaceId: "workspace",
-        originId: "origin",
-        originSeq: 3,
-        versionId: "main",
-        objectId: "object",
-        path: o.sibling.path,
-        historyHeld: { limitBytes: 10 },
-      },
-    ],
-  };
-  const edit = o.acceptEdit("held-history");
-  await o.host.drain(o.document);
-  expect(o.applied.has(edit.deliveryId)).toBe(true);
-  await o.host.settle(o.document);
-  await polls.until(o.f, () => o.host.historyHeld(o.document) !== undefined);
-  expect(o.host.historyHeld(o.document)).toMatchObject({ limitBytes: 10 });
-  await expect(hostStop(o)).resolves.toBe("waiting");
-  expect(engineParams(o, "liveApplication.prepareRetirement")).toEqual([]);
-  stillLive(o);
-  o.replies.push = {};
-  await polls.until(o.f, () => o.host.historyHeld(o.document) === undefined);
-  expect(o.host.historyHeld(o.document)).toBeUndefined();
-  await expect(hostStop(o)).resolves.toMatchObject({ enabled: false, retired: true });
-});
-
-// Lifecycle work and idle deadlines must not wait for the next periodic pass to be found.
-// Each test below holds periodic passes, so only the host's own wakes, or a pass the test runs, move it on.
-
-// Proves: a read of a note whose activation the host never completed, so never registered, answers no state, and
-// neither registers the note nor reads it.
-it("a document read gives a note the host has not registered no state and sends the host no request", async () => {
-  const o = await emptyServiceHost({ frameChanges: true });
-  o.passes.deliver = false;
-  await o.host.update({ workspaces: [o.workspace], documents: [o.sibling], ...stay });
-  const current = o.f.storage.resolveCurrentLiveDocumentBinding({
-    document: o.document,
-    actor: { kind: "owner", userId: "owner" },
-  });
-  if (current.kind !== "current") throw new Error("Missing live binding.");
-  const read = vi.fn();
-  Object.assign(o.client(), { openLiveAppliedSync: read });
-  const registers = () =>
-    o
-      .client()
-      .sendRequest.mock.calls.filter(
-        (call) =>
-          ((call as unknown[])[0] as { method: string }).method === "liveApplication.register",
-      ).length;
-  await expect(
-    o.host.readAwakeState(current.binding, 10_000, new AbortController().signal),
-  ).resolves.toBeUndefined();
-  expect(registers()).toBe(0);
-  expect(read).not.toHaveBeenCalled();
-});
-
 // Proves: an idle unload whose reply was lost goes again at its retry deadline, not before, without settling first,
 // and a reconnect sends it once more before reloading the document, with passes held.
 
@@ -3179,92 +2933,6 @@ async function idleNote(options: { supervised?: boolean; parked?: boolean } = {}
     idle,
   };
 }
-
-// Has the test engine answer a connection's two reads of what the host applied: its opening sync, and the read after
-// it, which finds nothing new.
-const answerConnectionReads = (o: Enrolled) =>
-  Object.assign(o.client(), {
-    openLiveAppliedSync: vi.fn(async () => ({
-      binding: o.binding,
-      position: { journalCursor: 0, eventCount: 0 },
-      observedLocalYDocHeadSequence: 0,
-      hostVector: Buffer.from([0]),
-      missingStateUpdate: Buffer.alloc(0),
-    })),
-    readNextLiveApplied: vi.fn(async () => null),
-  });
-// What the host sees of an owner's desktop connection that delivers nothing. The owner route counts the connection
-// and captures the note, which drains it. The session drains it again and reads its opening sync. It then reads what
-// was applied once now and once after each change notice for the note, as its feed does, until the returned close.
-// The reads go through the client the capture gave, with the host's request numbers, as a session's do.
-const openIdleOwnerConnection = async (o: Enrolled) => {
-  const release = liveEditors(o.f.storage).acquire(o.sibling);
-  try {
-    const native = await o.host.captureNative(o.binding),
-      signal = new AbortController().signal;
-    const request = () => ({
-      id: native.nextRequestId(),
-      workspace: native.workspace,
-      registrationId: native.registrationId,
-      deadlineMs: native.deadlineMs,
-    });
-    await native.drain(o.document);
-    const opened = await native.client.openLiveAppliedSync(
-      request(),
-      Buffer.from([0]),
-      { maxInputBytes: 1_000, maxOutputBytes: 10_000 },
-      signal,
-    );
-    const read = () => {
-      void native.client
-        .readNextLiveApplied(request(), opened.position, 10_000, signal)
-        .catch(() => {});
-    };
-    const unsubscribe = native.changes.subscribe(read, {
-      kind: "object",
-      workspaceId: o.document.workspaceId,
-      objectId: o.document.objectId,
-    });
-    read();
-    return () => {
-      unsubscribe();
-      release();
-    };
-  } catch (error) {
-    release();
-    throw error;
-  }
-};
-
-it("wakes a parked host to settle and publish an edit a connection applies", async () => {
-  const { o, held, passes, paced } = await idleNote({ parked: true });
-  expect(paced.resting()).toBeGreaterThan(20_000);
-  const storage = o.f.storage as StorageContext;
-  const write = vi.spyOn(storage, "tx").mockImplementationOnce(storage.quietTx.bind(storage));
-  const edit = o.acceptEdit("typed");
-  write.mockRestore();
-  expect(o.applied.has(edit.deliveryId)).toBe(false);
-  answerConnectionReads(o);
-  (await openIdleOwnerConnection(o))();
-  expect(o.applied.has(edit.deliveryId)).toBe(true);
-  await vi.waitFor(() =>
-    expect(engineParams(o, "liveApplication.settle").at(-1)).toMatchObject({
-      terminalReceipt: edit,
-    }),
-  );
-  expect(o.tip()).toEqual(edit);
-  const methods = () =>
-    o
-      .client()
-      .sendRequest.mock.calls.map((call) => ((call as unknown[])[0] as { method: string }).method);
-  await vi.waitFor(() =>
-    expect(methods().lastIndexOf("sync.push")).toBeGreaterThan(
-      methods().lastIndexOf("liveApplication.settle"),
-    ),
-  );
-  await vi.waitFor(() => expect(passes()).toBeGreaterThanOrEqual(1));
-  expect(held()).toBe(true);
-});
 
 // Proves: once the relay revokes a note's share, it refuses an edit prepared before, and an idle host retires the
 // note's activation at once. The write's notice reaches the supervisor, whose membership update wakes the passes

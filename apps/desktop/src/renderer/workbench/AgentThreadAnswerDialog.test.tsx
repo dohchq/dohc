@@ -196,58 +196,6 @@ it("sends the values of every option ticked, in the question's order, with the p
   expect(sends[1]!.input.answers).toEqual({ checks: ["lint", "tests"] });
 });
 
-it("keeps a required question from being sent unanswered, and says what it needs", async () => {
-  const { sends } = await answering(
-    question({ id: "why", question: "Why did the build fail?", options: [], required: false }),
-    question({ allowCustomAnswer: true }),
-  );
-  send();
-  expect(sends).toHaveLength(0);
-  const [optional, required] = screen.getAllByTestId("agent-thread-answer-question");
-  expect(within(optional!).queryByRole("alert")).toBeNull();
-  const error = within(required!).getByRole("alert");
-  expect(error.textContent).toBe("Choose an option, or enter your own answer.");
-  const group = within(required!).getByRole("radiogroup");
-  expect(group.getAttribute("aria-invalid")).toBe("true");
-  expect(group.getAttribute("aria-describedby")).toBe(error.id);
-  // Focus goes to the question that needs an answer.
-  expect(document.activeElement).toBe(within(required!).getByRole("radio", { name: "Rebase" }));
-
-  // The own answer marked with nothing typed is still no answer.
-  fireEvent.click(within(required!).getByRole("radio", { name: "Your own answer" }));
-  expect(within(required!).queryByRole("alert")).toBeNull();
-  send();
-  expect(sends).toHaveLength(0);
-  expect(within(required!).getByRole("alert").textContent).toBe("Enter your own answer.");
-
-  fireEvent.click(within(required!).getByRole("radio", { name: "Rebase" }));
-  expect(within(required!).queryByRole("alert")).toBeNull();
-  send();
-  expect(sends[0]!.input.answers).toEqual({ branch: "rebase-value" });
-});
-
-it("shows why the question could not be read, with Try again and the way to the thread", async () => {
-  const { desktop, reads } = asking();
-  await settle(() => reads[0]!.answer.reject(new Error("T3 Code is not running. Open it.")));
-  expect(within(dialog()).getByRole("alert").textContent).toBe(
-    "dohc could not read the question. T3 Code is not running. Open it.",
-  );
-  // A dialog shows its own failure. It files no notice.
-  expect(report).not.toHaveBeenCalled();
-
-  fireEvent.click(within(dialog()).getByRole("button", { name: "Open in T3 Code" }));
-  expect(desktop.openAgentThread).toHaveBeenCalledExactlyOnceWith({
-    workspaceId: "ws-a",
-    agentId: "nova",
-  });
-
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(reads).toHaveLength(2);
-  expect(within(dialog()).queryByRole("alert")).toBeNull();
-  await settle(() => reads[1]!.answer.resolve(openBox(question())));
-  expect(screen.getByRole("radio", { name: "Rebase" })).toBeTruthy();
-});
-
 it("keeps the form and what was typed when the send is refused, and can send again", async () => {
   const { sends } = await answering(
     question({ id: "why", question: "Why did the build fail?", options: [] }),

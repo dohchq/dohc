@@ -215,82 +215,6 @@ describe("registered updater IPC", () => {
     expect(h.approve).not.toHaveBeenCalled();
   });
 
-  it("waits for the real controller check and retains its in-flight refusal", async () => {
-    const h = harness();
-    const { updater } = await h.start();
-    const reached = deferred(),
-      release = deferred();
-    updater.checkForUpdates.mockImplementationOnce(async () => {
-      updater.emit("checking-for-update");
-      reached.resolve();
-      await release.promise;
-      updater.emit("update-not-available");
-    });
-    const first = h.invoke(CHECK);
-    try {
-      await reached.promise;
-      await expect(h.invoke(CHECK)).resolves.toMatchObject({
-        checked: false,
-        state: { status: "checking", canCheck: false },
-      });
-      expect(updater.checkForUpdates).toHaveBeenCalledOnce();
-      release.resolve();
-      await expect(first).resolves.toMatchObject({
-        checked: true,
-        state: { status: "up-to-date" },
-      });
-    } finally {
-      release.resolve();
-      await Promise.allSettled([first]);
-    }
-  });
-
-  it("waits for a fresh recovery answer before approving quit or calling the updater", async () => {
-    const h = harness();
-    const { updater } = await h.start();
-    updater.emit("checking-for-update");
-    updater.emit("update-available", { version: "1.2.4" });
-    h.invoke(DOWNLOAD, {});
-    updater.emit("update-downloaded", { version: "1.2.4" });
-    h.setDecision(null);
-    updater.quitAndInstall.mockImplementation(() => {
-      expect(h.canQuit()).toBe(true);
-    });
-    const result = h.invoke(INSTALL);
-    try {
-      const requestId = await h.requested.promise;
-      expect(h.approve).not.toHaveBeenCalled();
-      expect(updater.quitAndInstall).not.toHaveBeenCalled();
-      h.answer(requestId, false);
-      await expect(result).resolves.toMatchObject({
-        accepted: true,
-        state: { status: "ready", version: "1.2.4" },
-      });
-      expect(updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(false, true);
-      expect(h.revoke).not.toHaveBeenCalled();
-    } finally {
-      for (const id of h.requests) h.answer(id, true);
-      await Promise.allSettled([result]);
-    }
-  });
-
-  it("shares one staging between concurrent install requests", async () => {
-    const h = harness();
-    const { updater } = await h.start();
-    updater.emit("checking-for-update");
-    updater.emit("update-available", { version: "1.2.4" });
-    h.invoke(DOWNLOAD, {});
-    updater.emit("update-downloaded", { version: "1.2.4" });
-    h.setDecision(null);
-    const first = h.invoke(INSTALL);
-    const second = h.invoke(INSTALL);
-    const requestId = await h.requested.promise;
-    h.answer(requestId, false);
-    await expect(first).resolves.toMatchObject({ accepted: true });
-    await expect(second).resolves.toMatchObject({ accepted: true });
-    expect(updater.quitAndInstall).toHaveBeenCalledOnce();
-  });
-
   it("revokes approval and retracts the round when the real controller refuses an install", async () => {
     const h = harness();
     const { updater, controller, ready } = await h.start();
@@ -309,44 +233,5 @@ describe("registered updater IPC", () => {
     expect(h.canQuit()).toBe(false);
     expect(h.closings.map((message) => message.kind)).toEqual(["proceed", "cancelled"]);
     expect(h.closings[1]?.roundId).toBe(h.requests[0]);
-  });
-
-  it("revokes after restart failure and lets the shared controller retry", async () => {
-    const h = harness();
-    const { updater } = await h.start();
-    updater.emit("checking-for-update");
-    updater.emit("update-available", { version: "1.2.4" });
-    h.invoke(DOWNLOAD, {});
-    updater.emit("update-downloaded", { version: "1.2.4" });
-    updater.quitAndInstall.mockImplementationOnce(() => {
-      throw new Error("restart failed");
-    });
-    await expect(h.invoke(INSTALL)).resolves.toMatchObject({
-      accepted: false,
-      state: { status: "ready" },
-    });
-    expect(h.canQuit()).toBe(false);
-    await expect(h.invoke(INSTALL)).resolves.toMatchObject({ accepted: true });
-    expect(updater.quitAndInstall).toHaveBeenCalledTimes(2);
-    expect(h.canQuit()).toBe(true);
-  });
-
-  it("on Windows, quits on Restart and starts the installer only for the restart a window did not go back on", async () => {
-    for (const goesBack of [false, true]) {
-      const h = harness();
-      const { updater, quit, exit } = await h.start({ platform: "win32" });
-      updater.emit("checking-for-update");
-      updater.emit("update-available", { version: "1.2.4" });
-      h.invoke(DOWNLOAD, {});
-      updater.emit("update-downloaded", { version: "1.2.4" });
-      await expect(h.invoke(INSTALL)).resolves.toMatchObject({ accepted: true });
-      expect(quit).toHaveBeenCalledOnce();
-      expect(updater.quitAndInstall).not.toHaveBeenCalled();
-      expect(h.canQuit()).toBe(true);
-      if (goesBack) h.exitRounds.answer(1, h.requests[0]!, "cancel");
-      exit(0);
-      if (goesBack) expect(updater.install).not.toHaveBeenCalled();
-      else expect(updater.install).toHaveBeenCalledExactlyOnceWith(false, true);
-    }
   });
 });

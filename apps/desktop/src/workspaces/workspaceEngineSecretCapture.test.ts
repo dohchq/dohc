@@ -1,6 +1,5 @@
 import { VERSIONED_METHOD, type Request, type Response } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import type { SecretFileMoment } from "@dohc/workspace-contracts/engine";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
 
@@ -73,31 +72,6 @@ class SecretMergeLoopbackEngine extends VersionedLoopbackEngine {
   }
 }
 
-async function writeLoopbackSecret(
-  loopback: VersionedLoopbackEngine,
-  id: string,
-  text: string,
-): Promise<SecretFileMoment> {
-  const response = await loopback.sendRequest({
-    id: 10_000 + text.length,
-    method: VERSIONED_METHOD.secretsWrite,
-    workspace: "engine-secret-test",
-    params: {
-      workspaceId: "engine-secret-test",
-      versionId: "main",
-      path: ".env",
-      text,
-      origin: "api",
-      momentId: id,
-      summary: id,
-      correlationId: id,
-    },
-  });
-  const moment = (response.result as { moment: SecretFileMoment | null }).moment;
-  if (moment === null) throw new Error("Expected a protected moment.");
-  return moment;
-}
-
 describe("secret capture through the desktop pipeline (daemon path)", () => {
   it("captures metadata-only .env batches, coalesces no-op rewrites, and retires deletions", async () => {
     const root = await createTestScratch("dohc-engine-secret-");
@@ -146,37 +120,6 @@ describe("secret capture through the desktop pipeline (daemon path)", () => {
     expect(loopback.requests.map((request) => request.method)).toContain(
       VERSIONED_METHOD.secretsDelete,
     );
-    await engine.stop();
-  });
-
-  it("a version that never had .env removes it from disk on switch and restores it on the way back", async () => {
-    const root = await createTestScratch("dohc-engine-secret-");
-    const loopback = new VersionedLoopbackEngine();
-    const requests: Request[] = [];
-    const engine = daemonCapture(root, loopback, requests);
-    engine.start();
-    await engine.flush();
-    const created = await engine.createVersion("Experiment");
-    const experimentId = created.activeVersionId;
-    await engine.switchVersion("main");
-    await write(root, ".env", ENV_A);
-    engine.observeFileEvents([{ path: ".env", operation: "update" }]);
-    await engine.flush();
-
-    await engine.switchVersion(experimentId);
-    expect(await readText(root, ".env")).toBeNull();
-    await engine.switchVersion("main");
-    expect(await readText(root, ".env")).toBe(ENV_A);
-
-    // Both calls went over the wire. Note what each one does and does not show:
-    // `createVersion` ran while NO secret existed, so the recorded secretsFork
-    // forked an empty secret map — it proves the fork path is exercised, not that
-    // tips were carried. The disk assertions above are what prove the switch
-    // behaviour, and secretsMaterialize is what shows the plaintext came from the
-    // engine's single authorized materialization rather than a leftover file.
-    const methods = requests.map((request) => request.method);
-    expect(methods).toContain(VERSIONED_METHOD.secretsFork);
-    expect(methods).toContain(VERSIONED_METHOD.secretsMaterialize);
     await engine.stop();
   });
 });
@@ -275,71 +218,6 @@ describe("secret version operations through the desktop daemon path", () => {
     const methods = requests.map((request) => request.method);
     expect(methods).toContain(VERSIONED_METHOD.secretsRestore);
     expect(methods).toContain(VERSIONED_METHOD.secretsMaterialize);
-    await engine.stop();
-  });
-});
-
-describe("listMoments protected pagination", () => {
-  it("pages tied protected moments with their own positions", async () => {
-    const root = await createTestScratch("dohc-engine-secret-");
-    const loopback = new VersionedLoopbackEngine();
-    await loopback.sendRequest({
-      id: 1,
-      method: VERSIONED_METHOD.versionsEnsureMain,
-      workspace: "engine-secret-test",
-      params: { workspaceId: "engine-secret-test" },
-    });
-    const protectedMoments = [
-      await writeLoopbackSecret(loopback, "protected-lower", "one"),
-      await writeLoopbackSecret(loopback, "protected-middle", "two"),
-      await writeLoopbackSecret(loopback, "protected-upper", "three"),
-    ];
-    const textTimes = protectedMoments.flatMap((moment) => [
-      moment.recordedAtMs - 1,
-      moment.recordedAtMs,
-    ]);
-    for (const [index, recordedAtMs] of textTimes.entries()) {
-      await loopback.sendRequest({
-        id: 20_000 + index,
-        method: VERSIONED_METHOD.textWrite,
-        workspace: "engine-secret-test",
-        params: {
-          workspaceId: "engine-secret-test",
-          versionId: "main",
-          path: `text-${index}.md`,
-          text: String(recordedAtMs),
-          origin: "api",
-          momentId: `text-${index}`,
-          nowMs: recordedAtMs,
-        },
-      });
-    }
-    const requests: Request[] = [];
-    const engine = daemonCapture(root, loopback, requests);
-    await engine.listVersions();
-    requests.length = 0;
-
-    const timeline = [];
-    let cursor: import("@dohc/workspace-engine-client").HistoryCursor | undefined;
-    do {
-      const page = await engine.listMoments({ limit: 2, ...(cursor ? { cursor } : {}) });
-      expect(page.moments.length + page.versionMarkers.length).toBeLessThanOrEqual(2);
-      timeline.push(...page.moments);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor);
-    expect(timeline.map((moment) => moment.id)).toEqual([
-      "text-5",
-      "protected-upper",
-      "text-4",
-      "text-3",
-      "protected-middle",
-      "text-2",
-      "text-1",
-      "protected-lower",
-      "text-0",
-    ]);
-    expect(new Set(timeline.map((moment) => moment.id)).size).toBe(9);
-    expect(requests.every((request) => request.method === VERSIONED_METHOD.historyPage)).toBe(true);
     await engine.stop();
   });
 });

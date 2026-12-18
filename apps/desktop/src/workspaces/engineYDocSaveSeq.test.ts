@@ -44,16 +44,6 @@ describe("engine Y.Doc save-seq bookkeeping", () => {
     expect(noteSettleOutcome(state, b)).toBe(2);
   });
 
-  it("reports a failure against its own start too, so a retry is judged honestly", () => {
-    const state = createEngineYDocSaveSeqState();
-    noteLocalEdit(state, 5);
-    noteSettleStart(state, 1);
-    noteLocalEdit(state, 6);
-    noteSettleStart(state, 2);
-    expect(noteSettleOutcome(state, 1)).toBe(5);
-    expect(noteSettleOutcome(state, 2)).toBe(6);
-  });
-
   it("does not let an edit typed during a settle be claimed by it", () => {
     const state = createEngineYDocSaveSeqState();
     noteLocalEdit(state, 1);

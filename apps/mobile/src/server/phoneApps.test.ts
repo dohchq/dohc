@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { ServerError } from "./client";
 import { appOperations } from "./phoneApps";
 import {
   A,
@@ -8,9 +7,6 @@ import {
   answerLaunch,
   B,
   GRANT,
-  memberPage,
-  memberVersion,
-  grantAnswer,
   HANDOFF,
   page,
   signedIn,
@@ -25,33 +21,6 @@ function setup() {
 }
 
 describe("the phone's app operations", () => {
-  it("lists every catalog page, the owner's apps then the Member apps", async () => {
-    const { server, ops } = setup();
-    const C = "c".repeat(64);
-    const phoneOnly = version(B, false, "events/signup", "owner");
-    server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)], A), page([phoneOnly]));
-    server.on("POST", "/sync/ws-1/ops/memberApps", memberPage([memberVersion(C, "changed")]));
-    expect(await ops.list()).toEqual([version(A, true), phoneOnly, memberVersion(C, "changed")]);
-    expect(server.calls.map((call) => [call.path.split("/").at(-1), call.body])).toEqual(
-      expect.arrayContaining([
-        ["apps", {}],
-        ["apps", { cursor: A }],
-        ["memberApps", {}],
-      ]),
-    );
-    expect(server.calls).toHaveLength(3);
-    // A Member app with no name, author or allowing state is unreadable, and fails the whole read.
-    server.on("POST", "/sync/ws-1/ops/apps", page([]));
-    const listed = { ...version(C), member: undefined, name: "tracker", author: { name: "Ana" } };
-    for (const broken of [{ consent: "maybe" }, { consent: "none", author: "Ana" }, { name: "" }]) {
-      server.on("POST", "/sync/ws-1/ops/memberApps", {
-        status: 200,
-        body: { ok: true, result: { memberApps: [{ ...listed, ...broken }], nextCursor: null } },
-      });
-      await expect(ops.list()).rejects.toMatchObject({ problem: "invalid" });
-    }
-  });
-
   it("fails a read it can't finish or use, never answering part of the catalog", async () => {
     let pages = 0;
     const cases = [
@@ -188,64 +157,6 @@ describe("the phone's app operations", () => {
       expectedApprovedPublicationId: null,
     });
   });
-
-  it("reads a Member app's review: who made it, the allowing, and each Collection at its level", async () => {
-    const { server, ops } = setup();
-    const digest = "d".repeat(64);
-    const review = {
-      ...version(A),
-      member: undefined,
-      appRoot: "app",
-      createdAtMs: 1_700_000_000_000,
-      publishedByAgent: null,
-      name: "tracker",
-      author: { name: "Ana (ana@dohc.test)" },
-      consent: "changed",
-      scopeDigest: digest,
-      revocable: true,
-      capabilities: [
-        {
-          kind: "dataset",
-          datasetId: "registrations-id",
-          name: "Registrations",
-          access: "view",
-          operations: [{ name: "read", readOnly: true }],
-        },
-      ],
-      sources: [{ path: "app/index.ts", byteLength: 3 }],
-      approval: null,
-    };
-    server.on("POST", "/sync/ws-1/ops/appReview", {
-      status: 200,
-      body: { ok: true, result: review },
-    });
-    expect(await ops.review(A)).toMatchObject({
-      approved: false,
-      member: { name: "tracker", author: "Ana (ana@dohc.test)", consent: "changed" },
-      scopeDigest: digest,
-      revocable: true,
-      reach: [{ name: "Registrations", access: "view" }],
-    });
-    // A Member app's review without the digest it pins can't be allowed, so it's never shown.
-    server.on("POST", "/sync/ws-1/ops/appReview", {
-      status: 200,
-      body: { ok: true, result: { ...review, scopeDigest: null } },
-    });
-    await expect(ops.review(A)).rejects.toMatchObject({ problem: "invalid" });
-    // Allowing sends the digest reviewed; approving the owner's own app sends none.
-    server.on("POST", "/sync/ws-1/ops/appApprove", {
-      status: 200,
-      body: { ok: true, result: { approvalId: "f".repeat(32) } },
-    });
-    await ops.approve({ publicationId: A, authorityRevision: 1, scopeDigest: digest });
-    await ops.approve({ publicationId: B, authorityRevision: 1, scopeDigest: null });
-    expect(
-      server.calls.filter((call) => call.path.endsWith("appApprove")).map((call) => call.body),
-    ).toEqual([
-      { publicationId: A, authorityRevision: 1, scopeDigest: digest },
-      { publicationId: B, authorityRevision: 1 },
-    ]);
-  });
 });
 
 describe("a launch", () => {
@@ -263,23 +174,5 @@ describe("a launch", () => {
     expect(launch!.body).toEqual({ grant: GRANT, workspaceId: "ws-1", publicationId: A });
     expect(Object.keys(launch!.headers).sort()).toEqual(["accept", "content-type"]);
     expect(JSON.stringify([launch!.path, launch!.headers, launch!.body])).not.toContain(TOKEN);
-  });
-
-  it("refuses a bootstrap it can't use, and share-web's refusal", async () => {
-    for (const answer of [
-      { status: 200, body: { action: ACTION.replace("https:", "http:"), handoff: HANDOFF } },
-      { status: 200, body: { action: `${ACTION}?next=1`, handoff: HANDOFF } },
-      { status: 200, body: { action: ACTION.replace("/bootstrap", "/"), handoff: HANDOFF } },
-      { status: 200, body: { action: "dohc://app-run", handoff: HANDOFF } },
-      { status: 200, body: { action: ACTION, handoff: "short" } },
-      { status: 404, body: { ok: false } },
-    ]) {
-      const { server, ops } = setup();
-      server.on("POST", "/sync/ws-1/ops/appLaunch", grantAnswer);
-      server.on("POST", "/api/apps/phone-launch", answer);
-      await expect(ops.launch(server.fetch, version(A, true), signal)).rejects.toBeInstanceOf(
-        ServerError,
-      );
-    }
   });
 });

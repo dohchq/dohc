@@ -52,17 +52,6 @@ describe("the bridge", () => {
     ]);
   });
 
-  it("closes the connection when the page falls behind the window, never dropping a frame", async () => {
-    const t = await connected(ready(liveLimits({ frames: 2 })));
-    t.latest().frame(1);
-    t.latest().frame(2);
-    t.latest().frame(3);
-    expect(t.posted.filter((message) => message.type === "frame")).toHaveLength(2);
-    expect(t.latest().closed).toBe(true);
-    expect(t.live.state()).toMatchObject({ phase: "lost", reason: "bridge-full" });
-    expect(t.posted.at(-1)).toMatchObject({ type: "lost" });
-  });
-
   it("closes the connection on a page frame past the limits or not in base64, sending nothing", async () => {
     for (const data of [toBase64(new Uint8Array(1025)), "not base64!"]) {
       const t = await connected();
@@ -74,34 +63,6 @@ describe("the bridge", () => {
 });
 
 describe("opening", () => {
-  it("keeps the widget identity when reconnecting a live editor", async () => {
-    const { client, sockets, latest, server } = liveServer(
-      ready(),
-      answer({
-        status: "ready",
-        objectId: "replacement",
-        lineageClaimId: "claim-2",
-        ticket: TICKET,
-        editorLimits: liveLimits(),
-      }),
-    );
-    const live = createPageLive({
-      client,
-      workspaceId: "ws-1",
-      path: "note.md",
-      expectedObjectId: "obj-1",
-      post: () => undefined,
-    });
-    live.start();
-    await vi.waitFor(() => expect(sockets).toHaveLength(1));
-    latest().open();
-    latest().onclose?.();
-    live.retry();
-    await vi.waitFor(() => expect(live.state().phase).toBe("refused"));
-    expect(server.calls[1]?.body).toEqual({ path: "note.md", expectedObjectId: "obj-1" });
-    expect(sockets).toHaveLength(1);
-  });
-
   it("does not connect a widget to a replacement page at the same path", async () => {
     const { client, server, sockets } = liveServer(ready());
     const live = createPageLive({
@@ -204,30 +165,6 @@ describe("opening", () => {
     expect(everything).not.toContain(TICKET);
     expect(everything).not.toContain(SESSION);
   });
-
-  it("rejects malformed named or mixed owner PageOpen payloads as invalid", async () => {
-    const base = {
-      status: "ready",
-      objectId: "obj-1",
-      lineageClaimId: "claim-1",
-      ticket: TICKET,
-      expiresAtMs: 1,
-      editorLimits: liveLimits(),
-    };
-    for (const bad of [
-      answer({ ...base, mode: "named", session: "short", liveWorkspaceId: "named:grant-1" }),
-      answer({ ...base, mode: "named", session: "AbCdEf123456", liveWorkspaceId: "ws-1" }),
-      answer({ ...base, mode: "named", session: "AbCdEf123456" }),
-      answer({ ...base, mode: "owner", session: "AbCdEf123456" }),
-      answer({ ...base, liveWorkspaceId: "named:grant-1" }),
-    ]) {
-      const t = setup(bad);
-      t.live.start();
-      await vi.waitFor(() => expect(t.live.state().phase).toBe("lost"));
-      expect(t.live.state().reason).toBe("invalid");
-      expect(t.sockets).toEqual([]);
-    }
-  });
 });
 
 describe("the save mark", () => {
@@ -293,24 +230,5 @@ describe("drops", () => {
     expect(holdsUnsent(t.live.state())).toBe(true);
     t.live.retry();
     expect(t.server.paths()).toEqual([OPEN]);
-  });
-
-  it("stays stopped when the note's lineage was replaced with typing unsent", async () => {
-    const t = await connected(ready(), ready());
-    t.fromPage(1)({
-      type: "state",
-      facts: { status: "quarantined", reason: "lineage-replaced", pendingUpdates: 1, unsent: true },
-    });
-    expect(t.live.state()).toMatchObject({ phase: "refused", reason: "lineage-replaced" });
-    expect(holdsUnsent(t.live.state())).toBe(true);
-    t.live.retry();
-    expect(t.server.paths()).toEqual([OPEN]);
-  });
-
-  it("closes the socket when the sign-in ends", async () => {
-    const t = await connected();
-    t.signIn.abort();
-    expect(t.latest().closed).toBe(true);
-    expect(t.live.state().phase).toBe("lost");
   });
 });

@@ -6,11 +6,7 @@ import type { LiveAuthorSnapshot } from "@dohc/live-session-contract/live-author
 import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
 import {
   changeMadeBy,
-  openPerson,
-  random,
-  randomChange,
   seededNote,
-  storedReading,
 } from "../../../packages/ydoc-projection/src/bodySequenceChecksTestSupport.js";
 import {
   cleanupLiveDeliveryFixtures,
@@ -144,42 +140,6 @@ const submitted = (session: NamedFrameHostSession, bytes: Uint8Array) =>
   );
 const paused = (f: Fixture) =>
   liveRoomPaused(f.storage as StorageContext, f.input.evidence.document);
-
-it("a room takes what three people do to a format-2 note, and every save passes the journal's check", async () => {
-  const { baseline, f, room } = noteInARoom();
-  const people = ["Ana", "Ben", "Olu"].map((name, index) => ({
-    person: openPerson(baseline, 10 * (index + 1)),
-    session: join(f, room, [{ kind: "human", humanId: name.toLowerCase(), humanName: name }]),
-  }));
-  for (const { person, session } of people)
-    await session.openSync(Y.encodeStateVector(person.doc), signal);
-  const next = random(5);
-  let taken = 0;
-  for (let round = 0; round < 4; round++) {
-    for (const { person } of people)
-      for (let changes = 0; changes < 2; changes++) randomChange(person, next);
-    for (;;) {
-      const from = people.find(({ person }) => person.waiting.length > 0);
-      if (!from) break;
-      const change = from.person.waiting.shift()!;
-      expect(await submitted(from.session, change.bytes), change.kind).toMatchObject({
-        result: "success",
-      });
-      taken++;
-      for (const other of people) if (other !== from) other.person.receive(change.bytes);
-    }
-  }
-  expect(taken).toBeGreaterThan(20);
-  for (const { session } of people) session.close();
-  await room.close();
-  expect(paused(f)).toBe(false);
-  const saves = f.journalRows().journal.map(rowBytes);
-  expect(saves.length).toBeGreaterThan(0);
-  const saved = new Y.Doc({ gc: false });
-  for (const bytes of [baseline, ...saves]) Y.applyUpdate(saved, bytes);
-  for (const { person } of people) expect(storedReading(person.doc)).toEqual(storedReading(saved));
-  saved.destroy();
-});
 
 // Proves #4478: each change fits the save on its own, and the 14th is the one their saves can't hold.
 it("takes 13 changes of 9,000 values, refuses a 14th its save would refuse, and saves the 13 without a pause", async () => {

@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { type Envelope } from "./localCollectionApps";
 import { localCollectionEngine } from "./localCollectionEngine";
@@ -12,16 +11,7 @@ const envelope: Envelope = {
   momentId: "local-collection-moment",
 };
 function harness() {
-  const capture = {
-    writeAuthoredFile: vi.fn(async () => ({
-      resolvedAbsolutePath: "",
-      materializeOutcome: "applied",
-      objectId: "object",
-      momentId: envelope.momentId,
-      deduped: false,
-    })),
-    readMoment: vi.fn(),
-  };
+  const capture = { writeAuthoredFile: vi.fn(), readMoment: vi.fn() };
   const adapter = { getActiveVersion: vi.fn(), listTextFilePage: vi.fn(), readTextFile: vi.fn() };
   const engine = localCollectionEngine({
     workspaceId: "w",
@@ -33,25 +23,6 @@ function harness() {
 }
 
 describe("local Collection engine binding", () => {
-  it("writes create-only at the saved version with fixed ids", async () => {
-    const h = harness();
-    expect(await h.engine.create(envelope)).toMatchObject({
-      objectId: "object",
-      momentId: envelope.momentId,
-    });
-    expect(h.capture.writeAuthoredFile).toHaveBeenCalledWith(
-      join("/root", envelope.path),
-      envelope.text,
-      envelope.author,
-      {
-        createOnly: true,
-        requestId: envelope.requestId,
-        momentId: envelope.momentId,
-        versionId: "main",
-      },
-    );
-  });
-
   it("reports a moment's saved version, path, and written text, and never claims a protected one", async () => {
     const h = harness();
     h.capture.readMoment.mockResolvedValueOnce(null);

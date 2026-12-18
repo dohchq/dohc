@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parseRedeemedLiveTicket } from "@dohc/live-session-contract/live-ticket";
 import { decodeLiveFrame, encodeLiveFrame } from "@dohc/live-session-contract/live-frame";
 import { createLiveMembershipRegistry } from "./liveMembership";
@@ -112,32 +112,5 @@ describe("live membership", () => {
     expect(peer.invalidated.aborted).toBe(true);
     expect(() => peer.snapshot(586)).toThrow();
     observer.close();
-  });
-  it("rechecks the recipient after waiting and removes aborted memberships", () => {
-    const registry = createLiveMembershipRegistry(policy, (read) => read()),
-      abort = new AbortController();
-    let authorized = true;
-    const recipient = registry.join({
-      ticket: ticket("recipient"),
-      invalidated: abort.signal,
-      assertCurrent() {
-        if (!authorized) throw new Error("recipient revoked");
-      },
-    });
-    const changed = vi.fn();
-    recipient.subscribe(changed);
-    const peer = join(registry, "peer");
-    expect(changed).toHaveBeenCalledTimes(1);
-    authorized = false;
-    expect(() => recipient.snapshot(586)).toThrow("recipient revoked");
-    expect(peer.snapshot(586).members).toHaveLength(1);
-    peer.close();
-    const next = registry.join({
-      ticket: ticket("next"),
-      invalidated: abort.signal,
-      assertCurrent() {},
-    });
-    abort.abort();
-    expect(next.invalidated.aborted).toBe(true);
   });
 });

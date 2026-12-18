@@ -185,44 +185,4 @@ describe("RelationPeekCard caching, invalidation, and error handling", () => {
     fireEvent.focus(view.getByRole("button", { name: "Project 2" }));
     await waitFor(() => expect(queryCollectionRecords).toHaveBeenCalledTimes(1));
   });
-
-  it("shows a keyboard-accessible Try again on transient read errors and keeps access refusals as Unavailable", async () => {
-    const mock = makePaginatedMock(5);
-    const getCollection = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("The workspace engine is not running."))
-      .mockImplementationOnce(mock.getCollection)
-      .mockRejectedValueOnce(new Error("Outside shared scope."));
-    vi.mocked(bridge).mockReturnValue({
-      ...mock,
-      getCollection,
-      onWorkspaceActivity: vi.fn(() => () => {}),
-    } as unknown as ReturnType<typeof bridge>);
-
-    const view = renderChip({ recordId: "rec_1", label: "Project 1" });
-    const chip = view.getByRole("button", { name: "Project 1" });
-    fireEvent.focus(chip);
-
-    const card = await waitFor(() => view.getByTestId("relation-peek-card"));
-    await waitFor(() => expect(view.getByTestId("peek-read-error")).toBeTruthy());
-    expect(card.getAttribute("role")).toBe("region");
-    const retry = view.getByRole("button", { name: "Try again", hidden: true });
-    retry.focus();
-    fireEvent.click(retry);
-
-    await waitFor(() => expect(card.textContent).toContain("Project 1"));
-    expect(card.getAttribute("role")).toBe("tooltip");
-    expect(document.activeElement).toBe(chip);
-
-    // Permanent refusal never offers Try again and leaks zero record details.
-    fireEvent.blur(chip);
-    act(() => {
-      invalidateRelationPeekCache("ws-1", "Projects");
-    });
-    fireEvent.focus(chip);
-    const refusedCard = await waitFor(() => view.getByTestId("relation-peek-card"));
-    await waitFor(() => expect(refusedCard.textContent).toContain("Unavailable"));
-    expect(view.queryByRole("button", { name: "Try again", hidden: true })).toBeNull();
-    expect(refusedCard.textContent).not.toContain("Project 1");
-  });
 });

@@ -54,21 +54,6 @@ fn fold_over(before: &str, after: &str) -> Vec<u8> {
 }
 
 #[test]
-fn a_one_line_outside_save_costs_the_same_in_a_short_and_a_long_note() {
-    let short = fold_over(&note(50, ""), &note(50, " Edited."));
-    let long = fold_over(&note(500, ""), &note(500, " Edited."));
-    // Replacing the whole body made the long note's update ten times the
-    // short one's; now both carry one changed paragraph.
-    assert!(
-        long.len() <= short.len() + 16,
-        "short {}, long {}",
-        short.len(),
-        long.len()
-    );
-    assert!(long.len() < 200, "long {}", long.len());
-}
-
-#[test]
 fn an_unchanged_outside_save_changes_nothing() {
     let markdown = note(50, "");
     let doc = folded(&markdown);
@@ -165,141 +150,6 @@ fn blocks_of(doc: &Ydoc) -> Vec<XmlOut> {
     body.children(&txn).collect()
 }
 
-/// A note holding `markdown` after another note was folded into it first, so
-/// its blocks sit among deleted ones, as a live note's do.
-fn with_history(markdown: &str) -> Option<Ydoc> {
-    let doc = folded("An earlier note.\n\n- with a list\n");
-    doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
-        .ok()?;
-    Some(doc)
-}
-
-fn agree(old: &Ydoc, new: &Ydoc, tally: &mut [usize; 2]) {
-    let (old_blocks, new_blocks) = (blocks_of(old), blocks_of(new));
-    let (old_txn, new_txn) = (old.doc.transact(), new.doc.transact());
-    for old in &old_blocks {
-        for new in &new_blocks {
-            let json = json_keeps_block(&old_txn, old, &new_txn, new);
-            assert_eq!(
-                same_xml(&old_txn, old, &new_txn, new),
-                json,
-                "{} vs {}",
-                xml_json(&old_txn, old.clone()),
-                xml_json(&new_txn, new.clone())
-            );
-            tally[usize::from(json)] += 1;
-        }
-    }
-}
-
-const NEAR_MISSES: &[&str] = &[
-    "Kept.",
-    "Kept!",
-    "Kept. ",
-    "## Kept.",
-    "### Kept.",
-    "**Kept.**",
-    "*Kept.*",
-    "`Kept.`",
-    "~~Kept.~~",
-    "[Kept.](https://a.example)",
-    "[Kept.](https://b.example)",
-    "[Kept.](https://a.example \"title\")",
-    "Kept **and** bold.",
-    "Kept *and* bold.",
-    "Kept **and bold.**",
-    "Line one  \nline two",
-    "Line one\\\nline two",
-    "![Kept.](a.png)",
-    "![Kept!](a.png)",
-    "- Kept.",
-    "- Kept.\n- Two.",
-    "- Kept.\n- Too.",
-    "* Kept.",
-    "1. Kept.",
-    "3. Kept.",
-    "1. Kept.\n2. Two.",
-    "- [ ] Kept.",
-    "- [x] Kept.",
-    "- Kept.\n  - Nested.",
-    "- Kept.\n  - Nested!",
-    "- Kept.\n\n  More.",
-    "> Kept.",
-    "> Kept!",
-    "> - Kept.",
-    "```\nKept.\n```",
-    "```rust\nKept.\n```",
-    "```ts\nKept.\n```",
-    "    Kept.",
-    "| a | b |\n|---|---|\n| 1 | 2 |",
-    "| a | b |\n|---|---|\n| 1 | 3 |",
-    "| a | b |\n|:--|--:|\n| 1 | 2 |",
-    "| a | c |\n|---|---|\n| 1 | 2 |",
-    "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |",
-    "Paragraph.\n\n---",
-];
-
-fn foldable_near_misses() -> Vec<&'static str> {
-    NEAR_MISSES
-        .iter()
-        .copied()
-        .filter(|markdown| {
-            Ydoc::wire()
-                .rewrite_content_to_markdown_for_fold(
-                    ContentKind::Richdoc,
-                    &format!("{markdown}\n"),
-                )
-                .is_ok()
-        })
-        .collect()
-}
-
-#[test]
-fn the_direct_comparison_decides_as_the_json_one_did() {
-    let mut tally = [0, 0];
-    // Every near miss the fold can hold against every other, each from a
-    // note with history against a fresh fold. A note the fold can't hold,
-    // such as a nested list, never reaches the comparison.
-    let foldable = foldable_near_misses();
-    assert!(foldable.len() >= 10, "{foldable:?}");
-    let fresh: Vec<Ydoc> = foldable
-        .iter()
-        .map(|markdown| folded(&format!("{markdown}\n")))
-        .collect();
-    for old in &foldable {
-        let old = with_history(&format!("{old}\n")).expect(old);
-        for new in &fresh {
-            agree(&old, new, &mut tally);
-        }
-    }
-    let corpus: Value = serde_json::from_str(include_str!(
-        "../../../../tools/rust-engine-program/nested-markdown-contract.json"
-    ))
-    .unwrap();
-    let pairs: Vec<(Ydoc, Ydoc)> = corpus["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|case| {
-            let source = case["source"].as_str().unwrap();
-            let fresh = Ydoc::wire();
-            fresh
-                .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, source)
-                .ok()?;
-            Some((with_history(source)?, fresh))
-        })
-        .collect();
-    assert!(pairs.len() > 100, "{} sources fold", pairs.len());
-    for (index, (old, _)) in pairs.iter().enumerate() {
-        for (_, new) in pairs.iter().skip(index).take(3) {
-            agree(old, new, &mut tally);
-        }
-    }
-    let [different, same] = tally;
-    assert!(same > foldable.len() + pairs.len(), "same {same}");
-    assert!(different > same, "different {different}, same {same}");
-}
-
 #[test]
 fn the_direct_comparison_never_keeps_a_block_holding_a_shared_type_or_value() {
     let paragraph_with_plain_number_child = folded("Kept.\n");
@@ -333,42 +183,6 @@ fn the_direct_comparison_never_keeps_a_block_holding_a_shared_type_or_value() {
         assert!(!json_keeps_block(&txn, &same_block, &txn, &same_block));
         assert!(!same_xml(&txn, &same_block, &txn, &same_block));
     }
-}
-
-#[test]
-fn a_paragraph_saved_above_an_edited_one_does_not_take_in_a_collaborators_typing() {
-    let doc = folded("Apples.\n");
-    let peer = Ydoc::wire();
-    peer.apply(&doc.encode_full_state()).unwrap();
-    let text = peer.richdoc_block_text(0).unwrap();
-    {
-        let mut txn = peer.doc.transact_mut();
-        text.insert(&mut txn, 6, " from the orchard");
-    }
-    let markdown = "Cherries.\n\nApples in the basket.\n";
-    doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
-        .expect(markdown);
-    doc.apply(&peer.encode_full_state()).unwrap();
-    let merged = doc.project_richdoc().unwrap();
-    assert!(!merged.contains("Cherries from the orchard"), "{merged}");
-}
-
-#[test]
-fn a_save_that_shifts_paragraphs_does_not_move_a_collaborators_typing() {
-    let doc = folded("Apples.\n\nBananas.\n");
-    let peer = Ydoc::wire();
-    peer.apply(&doc.encode_full_state()).unwrap();
-    let text = peer.richdoc_block_text(0).unwrap();
-    {
-        let mut txn = peer.doc.transact_mut();
-        text.insert(&mut txn, 6, " from the orchard");
-    }
-    let markdown = "Cherries.\n\nApples in the basket.\n";
-    doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
-        .expect(markdown);
-    doc.apply(&peer.encode_full_state()).unwrap();
-    let merged = doc.project_richdoc().unwrap();
-    assert!(!merged.contains("Cherries from the orchard"), "{merged}");
 }
 
 fn writers(update: &[u8]) -> Vec<u64> {

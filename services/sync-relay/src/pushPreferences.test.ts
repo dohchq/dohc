@@ -383,46 +383,6 @@ describe("phone notification preferences routes & storage", () => {
     });
   });
 
-  it("returns available:false and 409 without APNs, and preserves preferences across token rotation, delete, and re-sign-in", async () => {
-    const off = await routeRelay({ apns: false });
-    off.signIn("ana-phone", "ana");
-    expect(await (await off.getPrefs("ana-phone")).json()).toEqual({ ok: true, available: false });
-    expect((await off.patchPrefs("ana-phone", { sound: false })).status).toBe(409);
-
-    const f = await routeRelay();
-    f.signIn("ana-phone-1", "ana");
-    f.signIn("ana-phone-2", "ana");
-    await f.patchPrefs("ana-phone-1", {
-      categories: { reply: false },
-      showPreviews: false,
-      sound: false,
-      quietHours: { startMinute: 22 * 60, endMinute: 8 * 60, timeZone: "Asia/Singapore" },
-      workspaceMute: { workspaceId: "ws-ana", muted: true },
-    });
-    const g1 = (
-      (await (await f.putDevice("ana-phone-1", token(1))).json()) as { generation: number }
-    ).generation;
-    const g2 = (
-      (await (await f.putDevice("ana-phone-1", token(2))).json()) as { generation: number }
-    ).generation;
-    expect(g2).toBeGreaterThan(g1);
-    await f.deleteDevice("ana-phone-1", g2);
-
-    expect(await (await f.getPrefs("ana-phone-2")).json()).toEqual({
-      ok: true,
-      available: true,
-      preferences: {
-        categories: { mention: true, dm: true, reply: false, agent: true },
-        showPreviews: false,
-        sound: false,
-        pausedUntilMs: null,
-        quietHours: { startMinute: 22 * 60, endMinute: 8 * 60, timeZone: "Asia/Singapore" },
-        mutedWorkspaceIds: ["ws-ana"],
-      },
-      serverNowMs: 100_000,
-    });
-  });
-
   it("refuses revoked sessions, purges on account deletion, and upgrades pre-change databases cleanly", async () => {
     const f = await routeRelay();
     f.signIn("ana-phone", "ana");

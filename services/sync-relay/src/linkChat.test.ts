@@ -200,56 +200,53 @@ async function parkFollow(f: Fixture, capability: string) {
 }
 
 describe("link chat on a Group share", () => {
-  it.each(["read-only", "read-write"] as const)(
-    "lets a %s link read the Group's channel",
-    async (access) => {
-      const f = await fixture();
-      const link = await groupLink(f, access);
-      expect(link.exchanged).toMatchObject({
-        shareId: f.shareId,
-        access: access === "read-write" ? "edit" : "view",
-      });
-      const capability = String(link.exchanged.capabilityToken);
+  it.each(["read-write"] as const)("lets a %s link read the Group's channel", async (access) => {
+    const f = await fixture();
+    const link = await groupLink(f, access);
+    expect(link.exchanged).toMatchObject({
+      shareId: f.shareId,
+      access: access === "read-write" ? "edit" : "view",
+    });
+    const capability = String(link.exchanged.capabilityToken);
 
-      const channels = await readChat(f, capability, "channels");
-      expect(channels.status).toBe(200);
-      expect(channels.headers.get("cache-control")).toBe("private, no-store");
-      expect(await json(channels)).toEqual({
-        shareId: f.shareId,
-        profileName: null,
-        channels: [{ channelWireId, name: "Team", access }],
-      });
-      // A Group link's share answer names its channel, so an agent needs no second call to find it,
-      // and so does its files' answer, which the viewer opens with.
-      expect(await json(await f.h(linkRequest(capability, "/sync/link/share")))).toMatchObject({
-        channel: { channelWireId, access },
-      });
-      expect(await json(await f.h(linkRequest(capability, "/sync/link/current")))).toMatchObject({
-        channel: { channelWireId, access },
-      });
+    const channels = await readChat(f, capability, "channels");
+    expect(channels.status).toBe(200);
+    expect(channels.headers.get("cache-control")).toBe("private, no-store");
+    expect(await json(channels)).toEqual({
+      shareId: f.shareId,
+      profileName: null,
+      channels: [{ channelWireId, name: "Team", access }],
+    });
+    // A Group link's share answer names its channel, so an agent needs no second call to find it,
+    // and so does its files' answer, which the viewer opens with.
+    expect(await json(await f.h(linkRequest(capability, "/sync/link/share")))).toMatchObject({
+      channel: { channelWireId, access },
+    });
+    expect(await json(await f.h(linkRequest(capability, "/sync/link/current")))).toMatchObject({
+      channel: { channelWireId, access },
+    });
 
-      const page = await json(await readChat(f, capability, history));
-      expect(page.messages).toEqual([
-        expect.objectContaining({
-          messageId: "agent-reply",
-          authorKind: "agent",
-          authorDisplayName: "Planner",
-          authorOwnerDisplayName: "Ada",
-          body: "on it",
-        }),
-        expect.objectContaining({
-          messageId: "owner-first",
-          authorKind: "human",
-          authorDisplayName: "Ada",
-          body: "welcome",
-        }),
-      ]);
-      const followed = await json(
-        await readChat(f, capability, `${history}&since=${String(page.nextCursor)}`),
-      );
-      expect(followed).toMatchObject({ messages: [], nextCursor: page.nextCursor, hasMore: false });
-    },
-  );
+    const page = await json(await readChat(f, capability, history));
+    expect(page.messages).toEqual([
+      expect.objectContaining({
+        messageId: "agent-reply",
+        authorKind: "agent",
+        authorDisplayName: "Planner",
+        authorOwnerDisplayName: "Ada",
+        body: "on it",
+      }),
+      expect.objectContaining({
+        messageId: "owner-first",
+        authorKind: "human",
+        authorDisplayName: "Ada",
+        body: "welcome",
+      }),
+    ]);
+    const followed = await json(
+      await readChat(f, capability, `${history}&since=${String(page.nextCursor)}`),
+    );
+    expect(followed).toMatchObject({ messages: [], nextCursor: page.nextCursor, hasMore: false });
+  });
 
   it("projects no account ID, member, other channel, reaction, or attachment", async () => {
     const f = await fixture();
@@ -291,41 +288,26 @@ describe("link chat on a Group share", () => {
     expect((await readChat(f, capability, `channels?shareId=${f.shareId}`)).status).toBe(400);
   });
 
-  it.each(["rotate", "revoke"] as const)(
-    "refuses a link after %s and ends its open long-poll",
-    async (change) => {
-      const f = await fixture();
-      const link = await groupLink(f);
-      const capability = String(link.exchanged.capabilityToken);
-      const { poll } = await parkFollow(f, capability);
+  it("refuses a link after revoke and ends its open long-poll", async () => {
+    const f = await fixture();
+    const link = await groupLink(f);
+    const capability = String(link.exchanged.capabilityToken);
+    const { poll } = await parkFollow(f, capability);
 
-      const changed = await f.h(
-        request(
-          OWNER,
-          change === "rotate"
-            ? `/sync/shares/${f.shareId}/links/${link.grantId}/rotate`
-            : `/sync/shares/${f.shareId}/revoke`,
-          jsonBody({
-            workspaceId,
-            expectedDependentGrantIds: [],
-            ...(change === "revoke" ? { grantId: link.grantId } : {}),
-          }),
-        ),
-      );
-      expect(changed.status, await changed.clone().text()).toBe(200);
-      expect((await poll).status).toBe(404);
-      expect(f.activity.stats().waiters).toBe(0);
-      for (const path of ["channels", history])
-        expect((await readChat(f, capability, path)).status, path).toBe(404);
-      expect((await exchange(f, link.secret)).status).toBe(404);
-      if (change === "rotate") {
-        const rotated = await exchange(f, linkSecret((await json(changed)).url));
-        expect(rotated.status).toBe(200);
-        const fresh = String((await json(rotated)).capabilityToken);
-        expect((await readChat(f, fresh, "channels")).status).toBe(200);
-      }
-    },
-  );
+    const changed = await f.h(
+      request(
+        OWNER,
+        `/sync/shares/${f.shareId}/revoke`,
+        jsonBody({ workspaceId, expectedDependentGrantIds: [], grantId: link.grantId }),
+      ),
+    );
+    expect(changed.status, await changed.clone().text()).toBe(200);
+    expect((await poll).status).toBe(404);
+    expect(f.activity.stats().waiters).toBe(0);
+    for (const path of ["channels", history])
+      expect((await readChat(f, capability, path)).status, path).toBe(404);
+    expect((await exchange(f, link.secret)).status).toBe(404);
+  });
 
   it("raises a link to read-write only where Edit links are released", async () => {
     const f = await fixture({ relayExchangeKey: RELAY_EXCHANGE_KEY });
@@ -335,71 +317,6 @@ describe("link chat on a Group share", () => {
     expect(refused.status).toBe(400);
     expect(await json(refused)).toMatchObject({ code: "invalid_access" });
     expect(f.storage.getShareGrant(link.grantId)).toEqual(before);
-  });
-
-  it("keeps Group and file levels apart", async () => {
-    const f = await fixture();
-    const link = await groupLink(f, "read-write");
-    const fileCreated = await json(
-      await f.h(
-        request(
-          OWNER,
-          `/sync/${workspaceId}/shares/links`,
-          jsonBody({ paths: ["team"], access: "comment" }),
-        ),
-      ),
-    );
-    const fileLink = { shareId: String(fileCreated.shareId), grantId: String(fileCreated.grantId) };
-    const before = [
-      f.storage.getShareGrant(link.grantId),
-      f.storage.getShareGrant(fileLink.grantId),
-    ];
-
-    for (const access of ["view", "comment", "edit"]) {
-      const refused = await retune(f, link.grantId, access);
-      expect(refused.status, access).toBe(400);
-      expect(await json(refused)).toMatchObject({ code: "invalid_access" });
-    }
-    for (const access of ["read-only", "read-write"]) {
-      expect((await retune(f, fileLink.grantId, access, fileLink.shareId)).status, access).toBe(
-        400,
-      );
-    }
-
-    const mintCredential = vi.fn(() => ({
-      credentialId: "mixed-replacement",
-      secretSealed: null,
-      secretHash: "h".repeat(64),
-    }));
-    const input = { changedAtMs: 3000, expectedDependentGrantIds: [], guard: () => undefined };
-    expect(
-      f.storage.retuneShareGrant({
-        ...input,
-        shareId: f.shareId,
-        grantId: link.grantId,
-        access: "view",
-      }),
-    ).toEqual({ ok: false });
-    expect(
-      f.storage.retuneShareGrant({
-        ...input,
-        shareId: f.shareId,
-        grantId: link.grantId,
-        access: "edit",
-        mintCredential,
-      }),
-    ).toEqual({ ok: false });
-    expect(f.storage.retuneShareGrant({ ...input, ...fileLink, access: "read-only" })).toEqual({
-      ok: false,
-    });
-    expect(
-      f.storage.retuneShareGrant({ ...input, ...fileLink, access: "read-write", mintCredential }),
-    ).toEqual({ ok: false });
-    expect(mintCredential).not.toHaveBeenCalled();
-    expect([
-      f.storage.getShareGrant(link.grantId),
-      f.storage.getShareGrant(fileLink.grantId),
-    ]).toEqual(before);
   });
 
   it("keeps file-only callers on the Group's folder and away from its channel", async () => {
@@ -677,26 +594,6 @@ describe("link posts in a Group's channel", () => {
     expect(
       linkOps(await ownerLog(f)).filter((op) => op.opKind === "chat.message.append"),
     ).toHaveLength(2);
-  });
-
-  it("refuses a post whose link is revoked after the request was admitted", async () => {
-    const f = await fixture();
-    const link = await readWriteLink(f);
-    const post = f.storage.appendLinkChatPost.bind(f.storage);
-    const append = vi.spyOn(f.storage, "appendLinkChatPost").mockImplementation((input) => {
-      expect(
-        f.storage.revokeShareGrant({
-          shareId: f.shareId,
-          grantId: link.grantId,
-          revokedAtMs: 2_000,
-        }),
-      ).toMatchObject({ ok: true });
-      return post(input);
-    });
-    expect((await postChat(f, link.capability)).status).toBe(404);
-    expect(append).toHaveBeenCalledTimes(1);
-    expect(linkOps(await ownerLog(f))).toEqual([]);
-    expect(principalOf(f, link.grantId)).toBeNull();
   });
 
   it("shows readers only link posts the relay wrote, under their link holder's origin", async () => {

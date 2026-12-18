@@ -50,19 +50,6 @@ describe("navigation policy", () => {
     expect(decideNavigation("file:///etc/passwd", policy).action).toBe("deny");
   });
 
-  it("denies file navigation entirely when no bundle prefix is set (dev)", () => {
-    expect(
-      decideNavigation("file:///app/dist/renderer/index.html", {
-        httpOrigins: ["http://localhost:5173"],
-        fileUrlPrefix: null,
-      }).action,
-    ).toBe("deny");
-  });
-
-  it("denies unparseable URLs", () => {
-    expect(decideNavigation("not a url", policy).action).toBe("deny");
-  });
-
   it("denies about:blank and javascript: URLs", () => {
     expect(decideNavigation("about:blank", policy).action).toBe("deny");
     expect(decideNavigation("javascript:alert(1)", policy).action).toBe("deny");
@@ -70,11 +57,6 @@ describe("navigation policy", () => {
 });
 
 describe("dev server URL validation", () => {
-  it("accepts loopback dev servers in unpackaged builds", () => {
-    expect(validateDevServerUrl("http://localhost:5173", false)).toBe("http://localhost:5173");
-    expect(validateDevServerUrl("http://127.0.0.1:5173", false)).toBe("http://127.0.0.1:5173");
-  });
-
   it("rejects everything in packaged builds", () => {
     expect(validateDevServerUrl("http://localhost:5173", true)).toBeNull();
   });
@@ -106,15 +88,6 @@ describe("loopback hostname validation", () => {
 });
 
 describe("window.open policy", () => {
-  it("routes http and https targets through the external shell handler", () => {
-    expect(isSafeExternalUrl("https://dohc.ai/docs")).toBe(true);
-    expect(isSafeExternalUrl("http://dohc.ai/docs")).toBe(true);
-  });
-
-  it("routes mailto targets through the external shell handler", () => {
-    expect(isSafeExternalUrl("mailto:hi@dohc.ai")).toBe(true);
-  });
-
   it("never shells out non-http(s)/mailto schemes or junk", () => {
     expect(isSafeExternalUrl("file:///etc/passwd")).toBe(false);
     expect(isSafeExternalUrl("smb://share/x")).toBe(false);

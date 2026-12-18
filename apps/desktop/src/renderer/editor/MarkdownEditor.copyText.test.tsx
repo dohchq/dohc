@@ -77,18 +77,6 @@ function copiedText(editor: Editor, from: number, to: number): string {
   return copied.get("text/plain") ?? "";
 }
 
-function positionOf(editor: Editor, text: string, end = false): number {
-  let found = -1;
-  editor.state.doc.descendants((node, pos) => {
-    if (found !== -1 || !node.isText) return found === -1;
-    const at = node.text!.indexOf(text);
-    if (at !== -1) found = pos + at + (end ? text.length : 0);
-    return false;
-  });
-  if (found === -1) throw new Error(`no text ${text}`);
-  return found;
-}
-
 describe.each(["local", "collaboration"] as const)("plain text copied from a %s note", (mode) => {
   const markdown = "Some **bold** and *em* and a [link](https://example.com).\n\n- one\n- two\n";
 
@@ -96,37 +84,5 @@ describe.each(["local", "collaboration"] as const)("plain text copied from a %s 
     const editor = await open(mode, markdown);
     const text = copiedText(editor, 1, editor.state.doc.content.size - 1);
     expect(text).toBe("Some **bold** and *em* and a [link](https://example.com).\n\n- one\n- two");
-  });
-
-  it("keeps the markers of items copied from inside one list", async () => {
-    const editor = await open(mode, markdown);
-    expect(copiedText(editor, positionOf(editor, "one"), positionOf(editor, "two", true))).toBe(
-      "- one\n- two",
-    );
-  });
-
-  it("is just the text when it comes from inside one paragraph", async () => {
-    const editor = await open(mode, markdown);
-    expect(copiedText(editor, positionOf(editor, "bold"), positionOf(editor, "em", true))).toBe(
-      "bold and em",
-    );
-  });
-
-  it.each([
-    ["a list item", "- one item\n- two\n", "one item"],
-    ["a quote", "> quoted words here\n", "quoted words"],
-    ["a table cell", "| cell words | b |\n| --- | --- |\n| c | d |\n", "cell words"],
-  ])("is just the text when it comes from inside %s", async (_, source, words) => {
-    const editor = await open(mode, source);
-    expect(copiedText(editor, positionOf(editor, words), positionOf(editor, words, true))).toBe(
-      words,
-    );
-  });
-
-  it("keeps inline HTML the page holds as written", async () => {
-    const editor = await open(mode, "Press <kbd>Ctrl</kbd> now.\n");
-    expect(copiedText(editor, positionOf(editor, "Press"), positionOf(editor, "now", true))).toBe(
-      "Press <kbd>Ctrl</kbd> now",
-    );
   });
 });

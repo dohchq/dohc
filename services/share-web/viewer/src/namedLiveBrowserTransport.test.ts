@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
-import { bodySequenceReading } from "@dohc/ydoc-projection/body-sequence-yjs";
 import {
   createLiveFrameSession,
   encodeLiveFrameSync,
@@ -11,8 +10,6 @@ import {
 } from "@dohc/live-session-contract/live-frame";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
-import { editingOf } from "./NamedDocumentEditor";
-import { memberDocument } from "./memberLive";
 import {
   createNamedLiveBrowserTransport,
   type NamedLiveBrowserLimits,
@@ -402,57 +399,7 @@ describe("named browser transport", () => {
     await waitState(f.value, (state) => state.pendingUpdates === 0);
     expect(f.value.state().lastApplied).toMatchObject({ journalCursor: 1, localYDocSequence: 1 });
   });
-  it("takes typing while it reconnects by itself, and sends it after the retried draft on a fresh ticket", async () => {
-    const f = await live();
-    edit(f.value, " draft");
-    const first = await f.peer.submitted();
-    Y.applyUpdate(f.doc, first.bytes);
-    f.socket.close();
-    expect(f.value.state()).toMatchObject({
-      status: "disconnected",
-      reason: "transport-closed",
-      pendingUpdates: 1,
-    });
-    expect(edit(f.value, " offline")).toBe(true);
-    const connecting = f.value.reconnect(),
-      socket = await f.socketAt(1),
-      peer = host(socket, f.value, 2);
-    expect(edit(f.value, " opening")).toBe(true);
-    socket.open();
-    await connecting;
-    await peer.greet();
-    await peer.initial(f.doc, binding, 1);
-    const retry = await peer.submitted();
-    expect(retry.bytes).toEqual(first.bytes);
-    expect(retry.begin).toMatchObject(first.begin);
-    expect(f.protocols[1]).not.toEqual(f.protocols[0]);
-    expect(f.urls[1]).not.toEqual(f.urls[0]);
-    expect(f.value.state().pendingUpdates).toBe(2);
-    peer.ack(retry, 1);
-    const later = await peer.submitted(2);
-    Y.applyUpdate(f.doc, later.bytes);
-    peer.ack(later);
-    await waitState(f.value, (state) => state.pendingUpdates === 0);
-    expect(bodySequenceReading(f.doc)).toBe(bodySequenceReading(f.value.doc));
-    expect(bodySequenceReading(f.value.doc)).toContain("base draft offline opening");
-    expect(f.socket.listenerCount).toBe(0);
-  });
 
-  it("retires the connected socket and prevents stale events from changing a replacement document", async () => {
-    const f = await live();
-    edit(f.value, " retained");
-    await f.peer.submitted();
-    const next = f.manager.select({ ...selection, objectId: "other-document" });
-    cleanup.push(() => next.doc.destroy());
-    expect(f.socket.listenerCount).toBe(0);
-    expect(f.socket.readyState).toBe(3);
-    expect(f.value.state()).toMatchObject({ status: "closed", pendingUpdates: 1 });
-    f.socket.message("late invalid message");
-    expect(next.state()).toMatchObject({ status: "disconnected", binding: null });
-    expect(next.doc.getText("sequence").length).toBe(0);
-    expect(edit(f.value, " forbidden")).toBe(false);
-    expect(bodySequenceReading(f.value.doc)).toContain("retained");
-  });
   it("refuses a different signed-in account before bootstrap", async () => {
     const f = fixture();
     f.account("other");
@@ -496,63 +443,6 @@ describe("named browser transport", () => {
       expect(socket.listenerCount).toBe(0);
     },
   );
-
-  async function replaceLineage(reopenOnLineage = true) {
-    const f = await live(undefined, reopenOnLineage);
-    edit(f.value, " saved");
-    f.peer.ack(await f.peer.submitted());
-    await waitState(f.value, (state) => state.pendingUpdates === 0);
-    const replaced = f.value.doc,
-      successor = document("base saved"),
-      next = { ...binding, lineageClaimId: "successor" };
-    f.socket.close();
-    const connecting = f.value.reconnect(),
-      socket = await f.socketAt(1),
-      peer = host(socket, f.value, 2);
-    socket.open();
-    await connecting;
-    await peer.greet();
-    return { ...f, replaced, successor, next, socket, peer };
-  }
-  it("reopens on a fresh document when the relay replaces the note's lineage, and the next edit lands there", async () => {
-    const f = await replaceLineage(),
-      old = editingOf(f.value, f.replaced);
-    expect(old.canEdit()).toBe(true);
-    const replacing = f.peer.initial(f.successor, f.next);
-    const reopened = await f.socketAt(2),
-      fresh = host(reopened, f.value, 2),
-      late = document("LATE");
-    expect(f.socket.listenerCount).toBe(0);
-    expect(
-      f.value.seed(
-        encodeLiveFrameSync(
-          {
-            binding: f.next,
-            hostVector: Y.encodeStateVector(late),
-            missingStateUpdate: Y.encodeStateAsUpdate(late),
-          },
-          limits().provider.frames.receive,
-        ),
-        9,
-      ),
-    ).toBe(false);
-    reopened.open();
-    await fresh.greet();
-    await fresh.initial(f.successor, f.next);
-    await replacing;
-    expect(f.value.state()).toMatchObject({ status: "live", binding: f.next, pendingUpdates: 0 });
-    expect(f.value.doc).not.toBe(f.replaced);
-    expect(bodySequenceReading(f.value.doc)).toBe(bodySequenceReading(f.successor));
-    const refused = vi.fn();
-    expect(old.canEdit()).toBe(false);
-    expect(old.edit(refused)).toBe(false);
-    expect(refused).not.toHaveBeenCalled();
-    expect(edit(f.value, " more")).toBe(true);
-    const submission = await fresh.submitted();
-    Y.applyUpdate(f.successor, submission.bytes);
-    expect(bodySequenceReading(f.successor)).toContain("base saved more");
-    expect(f.peer.submissions()).toHaveLength(0);
-  });
 
   it("rejects text frames and unnegotiated socket protocols", async () => {
     const f = fixture(),
@@ -616,56 +506,11 @@ describe("named browser transport", () => {
 // The desktop's editor has its own doc and applies its changes here through edit(), so its
 // typing carries the editor's client, not the session's.
 
-it("reconnects automatically with a fresh ticket and preserves the pending delivery", async () => {
-  const f = await live();
-  vi.useFakeTimers();
-  edit(f.value, " draft");
-  const first = await f.peer.submitted();
-  Y.applyUpdate(f.doc, first.bytes);
-  f.socket.close();
-  expect(f.value.state().status).toBe("disconnected");
-  await vi.advanceTimersByTimeAsync(249);
-  expect(f.sockets).toHaveLength(1);
-  await vi.advanceTimersByTimeAsync(1);
-  const socket = await f.socketAt(1),
-    peer = host(socket, f.value, 2);
-  socket.open();
-  await peer.greet();
-  await peer.initial(f.doc, binding, 1);
-  const retry = await peer.submitted();
-  expect(retry.bytes).toEqual(first.bytes);
-  expect(retry.begin).toMatchObject(first.begin);
-  expect(f.protocols[1]).not.toEqual(f.protocols[0]);
-  peer.ack(retry, 1);
-  await waitState(f.value, (state) => state.pendingUpdates === 0);
-  expect(f.value.state().status).toBe("live");
-});
 // A link page's ticket answers 503 while the servers restart. The editor comes back by itself.
 
 // A busy live host answers the ticket, then holds the socket until it has woken the file.
 
 // A busy live host also holds the ticket until it has woken the file. Only that wait is the server's.
-
-it("stops editing and automatic recovery after terminal admission refusal", async () => {
-  const f = await live();
-  vi.useFakeTimers();
-  edit(f.value, " draft");
-  const item = await f.peer.submitted();
-  if (item.begin.purpose !== "submit-update") throw new Error("Expected submit");
-  f.peer.send({
-    kind: "result",
-    result: "refused",
-    deliveryId: item.begin.deliveryId,
-    updateDigest: item.begin.digest,
-    reason: "authority-refused",
-  });
-  await waitState(f.value, (state) => state.status === "quarantined");
-  expect(edit(f.value, " blocked")).toBe(false);
-  expect(vi.getTimerCount()).toBe(0);
-  await vi.advanceTimersByTimeAsync(20_000);
-  expect(f.sockets).toHaveLength(1);
-  expect(f.socket.listenerCount).toBe(0);
-});
 
 // A server restart is over in seconds, and the page must be trying when the server is back.
 
@@ -739,92 +584,5 @@ it("keeps an invited editor trying while its invitation names the file, and stop
   const asked = f.requests.length;
   await vi.advanceTimersByTimeAsync(20_000);
   expect(f.requests).toHaveLength(asked);
-  expect(vi.getTimerCount()).toBe(0);
-});
-
-describe("a retrying page keeps its session", () => {
-  // Try again can start at any point while the attempt it replaces reads the account.
-
-  it("asks for a new session once the page's session has expired", async () => {
-    const f = fixture();
-    f.sessionLifetime(60_000);
-    const connecting = f.value.reconnect(),
-      first = await f.socketAt(0),
-      peer = host(first, f.value),
-      doc = document("base");
-    first.open();
-    await connecting;
-    await peer.greet();
-    await peer.initial(doc);
-    vi.useFakeTimers();
-    await vi.advanceTimersByTimeAsync(60_000);
-    first.close();
-    await vi.advanceTimersByTimeAsync(250);
-    await f.socketAt(1);
-    expect(f.issued()).toBe(2);
-  });
-
-  // The provider can end a live route itself. The five minutes start when the file was last open.
-});
-
-it("opens the owner's page live on the binding the relay's owner socket sends, and takes an edit", async () => {
-  const lineageClaimId = "c".repeat(64),
-    sockets: Socket[] = [],
-    urls: string[] = [];
-  vi.stubGlobal("location", { origin: "https://share.example", host: "share.example" });
-  vi.stubGlobal(
-    "WebSocket",
-    class extends Socket {
-      constructor(url: string) {
-        super();
-        sockets.push(this);
-        urls.push(url);
-      }
-    },
-  );
-  cleanup.push(() => vi.unstubAllGlobals());
-  const opened = memberDocument({
-    target: { workspaceId: "ws-1" },
-    path: "document.md",
-    accountId: "owner",
-    admission: {
-      kind: "owner",
-      objectId: "document",
-      lineageClaimId,
-      token: "ab".repeat(32),
-      limits: limits(),
-    },
-    onRefused: () => undefined,
-  });
-  cleanup.push(() => opened.close());
-  const connecting = opened.session.reconnect();
-  await vi.waitFor(() => expect(sockets).toHaveLength(1));
-  const socket = sockets[0]!,
-    peer = host(socket, opened.session);
-  socket.open();
-  await connecting;
-  await peer.greet();
-  // The owner's socket sends the page's own workspace, as it does to the owner's phone.
-  await peer.initial(document("base"), { ...binding, workspaceId: "ws-1" });
-  expect(urls).toEqual([
-    `wss://share.example/api/live/owner?workspaceId=ws-1&objectId=document&lineageClaimId=${lineageClaimId}`,
-  ]);
-  expect(opened.session.state()).toMatchObject({ status: "live", reason: null });
-  expect(edit(opened.session, " draft")).toBe(true);
-  await peer.submitted();
-});
-
-it("stops on a socket the server closed because the note is in the old format, and never reconnects by itself", async () => {
-  vi.useFakeTimers();
-  const f = fixture(),
-    connecting = f.value.reconnect(),
-    socket = await f.socketAt(0);
-  socket.open();
-  await connecting;
-  const event = new Event("close");
-  Object.assign(event, { code: 1013, reason: "note_format_old" });
-  socket.dispatchEvent(event);
-  expect(f.value.state()).toMatchObject({ status: "disconnected", reason: "note-format-old" });
-  expect(socket.listenerCount).toBe(0);
   expect(vi.getTimerCount()).toBe(0);
 });

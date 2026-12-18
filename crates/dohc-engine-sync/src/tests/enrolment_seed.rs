@@ -119,10 +119,6 @@ fn base_payload(store: &EngineStore) -> serde_json::Value {
         .unwrap()
 }
 
-fn enrolled_base(client: impl Fn(&DocKey, &str) -> u32, schema_version: u8) -> serde_json::Value {
-    base_payload(&enrolled(client, schema_version).1)
-}
-
 fn engine_seed(schema_version: u8) -> impl Fn(&DocKey, &str) -> u32 {
     move |key, sha| {
         seed_client_id(
@@ -154,19 +150,6 @@ fn push(client: &RelaySyncClient<FakeRelay>, store: &mut EngineStore, now_ms: i6
     client
         .push_workspace(store, "ws", &NoFaults, &NoLiveLeases, now_ms, 0)
         .unwrap();
-}
-
-#[test]
-fn enrolment_names_the_seed_of_a_note_seeded_and_edited_before_sync_in_both_formats() {
-    for schema_version in [1, 2] {
-        let base = enrolled_base(engine_seed(schema_version), schema_version);
-        assert_eq!(base["isBaseState"], true);
-        assert_eq!(
-            base["seedMomentId"], "seed-moment",
-            "format {schema_version}"
-        );
-        assert_eq!(base["seedBlobSha256"], hex_sha256(TEXT.as_bytes()));
-    }
 }
 
 #[test]

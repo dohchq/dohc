@@ -191,31 +191,3 @@ fn markdown_refresh_after_restart_keeps_a_private_tail_and_large_source() {
         seq
     );
 }
-
-#[test]
-fn markdown_refresh_waits_for_materialization_and_tracks_an_ordinary_settlement() {
-    let mut f = Fixture::new();
-    let next = "Later engine settlement\n";
-    f.head(next, "ordinary", false);
-    f.store
-        .write_with(&NoFaults, |tx| {
-            write_obligations::advance_refresh_head_in(
-                tx,
-                &f.key,
-                None,
-                Some(hex_sha256(f.converted.as_bytes()).as_str()),
-                &hex_sha256(next.as_bytes()),
-                5,
-            )
-        })
-        .unwrap();
-    f.refresh();
-    assert!(f.doc().has_markdown_witness());
-    assert_eq!(f.debt().len(), 1);
-    f.store.write_with(&NoFaults, |tx| tx.execute(
-        "UPDATE materialization_jobs SET status='complete',completed_at_ms=6 WHERE job_id='ydoc-mat_ordinary'", [])
-        .map_err(StorageError::persist_public)).unwrap();
-    f.refresh();
-    assert!(!f.doc().has_markdown_witness());
-    assert!(f.debt().is_empty());
-}

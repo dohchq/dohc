@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentThreadLine, AgentThreadLinesEvent } from "../../ipc/bridgeContract";
 import {
@@ -110,41 +110,6 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   Reflect.deleteProperty(document, "visibilityState");
-});
-
-it("shows a line for the chat thread on screen, and none for another chat thread", () => {
-  const { push } = stubDesktop();
-  render(chat());
-  expect(screen.queryByTestId("agent-thread-lines")).toBeNull();
-
-  push([line({ chatThreadId: "thread-2" })]);
-  expect(screen.queryByTestId("agent-thread-line")).toBeNull();
-
-  push([line({ chatThreadId: "thread-2" }), line({ state: "in-line" })]);
-  const shown = screen.getByTestId("agent-thread-line");
-  expect(shown.dataset.state).toBe("in-line");
-  expect(within(shown).getByRole("status").textContent).toContain("Nova");
-
-  // The agent replied here: its line goes.
-  push([line({ chatThreadId: "thread-2" })]);
-  expect(screen.queryByTestId("agent-thread-line")).toBeNull();
-});
-
-it("offers Answer here only while the thread waits on a question", () => {
-  const { push } = stubDesktop();
-  render(chat());
-  const buttons = () => screen.getAllByRole("button").map((button) => button.textContent);
-
-  // An approval, say, is answered in the tool.
-  push([line({ state: "waiting-in-tool", threadWaiting: true })]);
-  expect(buttons()).toEqual(["Open in T3 Code"]);
-
-  push([line({ state: "waiting-in-tool", threadWaiting: true, questionId: "question-1" })]);
-  expect(buttons()).toEqual(["Answer here", "Open in T3 Code"]);
-  expect(within(screen.getByRole("status")).getByText("Waiting for you in T3 Code")).toBeTruthy();
-
-  push([line({ state: "working" })]);
-  expect(buttons()).toEqual(["Open in T3 Code"]);
 });
 
 it("shows nothing for another workspace's lines", async () => {

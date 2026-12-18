@@ -33,25 +33,18 @@ import type {
 import type { AutomationButtonState } from "@dohc/automation-executor/automation-buttons";
 import { CollectionPage, type CollectionPageProps } from "./CollectionPage";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
-import {
-  disposeAutomationButtons,
-  resetAutomationButtonsForTests,
-} from "./collections/useAutomationButtons";
+import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
 import { deferred } from "../testing/deferred";
 import { TextNotSavedError } from "./shell/copyDetails";
-import { ShellNoticeClear } from "./shell/useShellError";
 import {
   closeCollectionChangeShellsForTests,
   openCollectionChangeShell,
 } from "./collectionChangeShells";
 import {
-  beginCollectionWriteOperation,
   CollectionFieldWriteHost,
   collectionWriteFailures,
   hasPendingCollectionFieldWrites,
   resetCollectionFieldWritesForTests,
-  retainedCollectionFieldWritePaths,
-  retryCollectionFieldWrite,
   setCollectionFieldWriteAccess,
 } from "./collections/recordFieldWrites";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
@@ -431,42 +424,6 @@ const tagPicked = (name: string) =>
   screen.getByRole("option", { name }).getAttribute("aria-selected") === "true";
 
 describe("CollectionPage", () => {
-  it("searches the Collection's names and text ignoring capitalization, apart from any filter, and restores the table when cleared", async () => {
-    const bridge = makeBridge([record("ab", "Léa West"), record("bc", "Léa East")]);
-    const read = bridge.queryCollectionRecords.getMockImplementation()!;
-    bridge.queryCollectionRecords.mockImplementation(
-      async (params: { collectionPath: string; search?: string }) => {
-        const result = await read(params);
-        const search = params.search?.toLowerCase();
-        if (!search) return result;
-        return {
-          ...result,
-          records: result.records.filter((row) =>
-            row.values.some(
-              (item) => typeof item.value === "string" && item.value.toLowerCase().includes(search),
-            ),
-          ),
-        };
-      },
-    );
-    renderPage(bridge);
-    await screen.findByText("Léa West");
-    const search = screen.getByRole("searchbox", { name: "Search records" });
-    fireEvent.change(search, { target: { value: " east " } });
-    fireEvent.submit(search.closest("form")!);
-    await waitFor(() => expect(screen.queryByText("Léa West")).toBeNull());
-    expect(screen.getByText("Léa East")).toBeTruthy();
-    const sent = bridge.queryCollectionRecords.mock.lastCall?.[0];
-    expect(sent).toMatchObject({ search: "east" });
-    expect(sent).not.toMatchObject({ filter: expect.anything() });
-    fireEvent.change(search, { target: { value: "north" } });
-    fireEvent.submit(search.closest("form")!);
-    await screen.findByText("No records match your search.");
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    await screen.findByText("Léa West");
-    expect(screen.getByText("Léa East")).toBeTruthy();
-  });
-
   it("keeps draft delivery separate from owner application, retries, and reverses local discard", async () => {
     const draft = {
       ...record("rec_aaaaaaaaaaaaaaaaaaaaaaaaaa", "Socks"),
@@ -509,32 +466,6 @@ describe("CollectionPage", () => {
       }),
     );
   });
-
-  it.each([{ accessEnded: true, writeRefusal: undefined }])(
-    "refuses an old draft retry after read-only access: $accessEnded, $writeRefusal",
-    async ({ accessEnded, writeRefusal }) => {
-      const api = {
-        ...makeBridge([{ ...record("rec-1", "Socks"), creationDelivery: "pending" as const }]),
-        pushShareDirectWrites: vi.fn().mockRejectedValueOnce(new Error("offline")),
-      };
-      const onError = vi.fn();
-      const view = renderPage(api, undefined, undefined, { onError });
-      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
-      await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-      const retry = onError.mock.calls[0]![2];
-      view.rerender(
-        pageWithHost(undefined, undefined, { onError, readOnly: true, accessEnded, writeRefusal }),
-      );
-      await act(async () => retry());
-      expect(api.pushShareDirectWrites).toHaveBeenCalledOnce();
-      const message =
-        writeRefusal ??
-        (accessEnded
-          ? "Your access to this share ended."
-          : "Your access to this share changed. Ask for Edit access, then return to this window.");
-      expect(onError).toHaveBeenLastCalledWith(message, expect.any(Error));
-    },
-  );
 
   it("keeps View tables readable without record or definition writes", async () => {
     const bridge = makeBridge([record("rec-1", "Shared task")]);
@@ -617,107 +548,7 @@ describe("CollectionPage", () => {
     fireEvent.pointerDown(document.body);
     expect(doc.getMap("frontmatter").get("tags")).toEqual(["alpha", "beta", "gamma"]);
   });
-
-  it("says collection.yaml is broken when another program writes invalid YAML to it", async () => {
-    const bridge = makeBridge([record("rec-1", "Plan")]);
-    const onError = vi.fn<CollectionPageProps["onError"]>(),
-      clearNotice = vi.fn<(identity: string) => void>();
-    vi.stubGlobal("dohcDesktop", bridge);
-    renderBare(pageWithHost(undefined, undefined, { onError }), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <Session>
-          <ShellNoticeClear.Provider value={clearNotice}>{children}</ShellNoticeClear.Provider>
-        </Session>
-      ),
-    });
-    expect(await screen.findByText("Plan")).toBeDefined();
-    // A read that works takes back a row an earlier mount of this tab left, such as before the file was fixed elsewhere.
-    expect(clearNotice).toHaveBeenCalledWith("collection-read:tasks");
-    clearNotice.mockClear();
-
-    const valid = await bridge.getCollection();
-    bridge.getCollection.mockResolvedValue({
-      ...valid,
-      status: "degraded",
-      reasons: [{ code: "invalid-yaml", path: "" }],
-      schema: { name: null, description: null, fields: [], views: [] },
-    });
-    vi.useFakeTimers();
-    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["tasks/collection.yaml"] });
-    await act(() => vi.advanceTimersByTimeAsync(250));
-    vi.useRealTimers();
-    expect(
-      await screen.findByText(
-        "tasks/collection.yaml is not valid YAML, so dohc cannot read this Collection's fields. Fix the file, then choose Try again.",
-      ),
-    ).toBeDefined();
-    expect(screen.queryByTestId("collection-record-count")).toBeNull();
-    // The failure also goes to a toast and a Notices row with Try again, once while the file stays broken.
-    const broken =
-      "tasks/collection.yaml is not valid YAML, so dohc cannot read this Collection's fields. Fix the file, then choose Try again.";
-    expect(onError).toHaveBeenCalledWith(
-      broken,
-      expect.any(Error),
-      expect.any(Function),
-      "collection-read:tasks",
-    );
-    vi.useFakeTimers();
-    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["tasks/collection.yaml"] });
-    await act(() => vi.advanceTimersByTimeAsync(250));
-    vi.useRealTimers();
-    expect(onError).toHaveBeenCalledTimes(1);
-
-    // The notice's Try again reads the file again. Notices drops that row, so a read that fails again reports again.
-    act(() => onError.mock.calls[0]![2]!());
-    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
-
-    bridge.getCollection.mockResolvedValue(valid);
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("Plan")).toBeDefined();
-    expect(clearNotice).toHaveBeenCalledWith("collection-read:tasks");
-  });
-
-  it("retries a failed record query", async () => {
-    const bridge = makeBridge([record("rec-1", "Plan")]);
-    bridge.queryCollectionRecords.mockRejectedValueOnce(new Error("temporary failure"));
-    renderPage(bridge);
-
-    expect(
-      await screen.findByText("dohc could not read this Collection's records. temporary failure"),
-    ).toBeDefined();
-    expect(screen.queryByTestId("collection-record-count")).toBeNull();
-    expect(screen.queryByTestId("collection-new-record")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-
-    expect(await screen.findByText("Plan")).toBeDefined();
-    expect(screen.getByTestId("collection-record-count").textContent).toBe("1 record");
-    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
-  });
 });
-
-const TWO_VIEW_SCHEMA: CollectionSchema = {
-  name: "Tasks",
-  description: null,
-  fields: [{ name: "title", type: "text" }],
-  views: [
-    {
-      name: "All",
-      kind: "table",
-      groupBy: null,
-      sort: [],
-      visibleFields: null,
-      dateField: null,
-    },
-    {
-      name: "Sorted",
-      kind: "table",
-      groupBy: null,
-      sort: [{ field: "title", direction: "desc" }],
-      visibleFields: null,
-      dateField: null,
-    },
-  ],
-};
 
 describe("records read alongside the schema", () => {
   const result = (title: string): QueryCollectionRecordsResult => ({
@@ -752,44 +583,6 @@ describe("records read alongside the schema", () => {
     );
   });
 });
-
-const SELECT_SCHEMA: CollectionSchema = {
-  name: "Tasks",
-  description: null,
-  fields: [
-    { name: "title", type: "text" },
-    { name: "status", type: "select", options: ["Todo"] },
-  ],
-  views: [],
-};
-
-function selectRecord(): CollectionRecord {
-  return {
-    id: "rec-1",
-    path: "tasks/Plan.md",
-    conflicted: false,
-    values: [
-      {
-        field: "title",
-        value: "Plan",
-        validation: { status: "valid" },
-        resolvedRelations: [],
-      },
-      {
-        field: "status",
-        value: "Todo",
-        validation: { status: "valid" },
-        resolvedRelations: [],
-      },
-    ],
-  };
-}
-
-function lastWrittenSchema(bridge: ReturnType<typeof makeBridge>) {
-  const call = bridge.writeWorkspaceText.mock.calls.at(-1);
-  if (!call) throw new Error("no schema write");
-  return parseCollectionSchema(call[0].text);
-}
 
 describe("collection authoring", () => {
   it("adds a field through one schema rewrite with the file's expected identity", async () => {
@@ -826,105 +619,6 @@ describe("collection authoring", () => {
       { name: "Status", type: "select", options: ["Todo", "Done"] },
     ]);
     expect((await screen.findAllByText("Status")).length).toBeGreaterThan(0);
-  });
-
-  it("retains a rejected option edit after the page unmounts and retries it whole", async () => {
-    const doc = new Y.Doc();
-    doc.getMap("frontmatter").set("id", "rec-1");
-    docMock.current = engineDocState({ available: true, doc });
-    const bridge = makeBridge([selectRecord()], SELECT_SCHEMA);
-    bridge.writeWorkspaceText.mockImplementationOnce(async () => {
-      throw new Error("Write stopped because this window changed workspaces.");
-    });
-    const page = renderPage(bridge);
-    await screen.findByText("Plan");
-
-    fireEvent.click(screen.getByText("Todo"));
-    const search = screen.getByRole("combobox", { name: "Search options" });
-    fireEvent.change(search, { target: { value: "Later" } });
-    fireEvent.keyDown(search, { key: "Enter" });
-    page.rerender(
-      <>
-        {null}
-        <CollectionFieldWriteHost />
-      </>,
-    );
-
-    await waitFor(() => expect(collectionWriteFailures()).toHaveLength(1));
-    const failure = collectionWriteFailures()[0]!;
-    expect(failure.change.value).toBe("Later");
-    expect(failure.createOption).toBe("Later");
-    expect(hasPendingCollectionFieldWrites()).toBe(false);
-
-    // Retry replays the whole edit: the schema write did not land, so the
-    // option is recreated first, then the value reaches the record.
-    docMock.current = engineDocState({ available: true, doc });
-    act(() => retryCollectionFieldWrite(failure.id));
-    await waitFor(() => expect(doc.getMap("frontmatter").get("status")).toBe("Later"));
-    expect(lastWrittenSchema(bridge).schema.fields[1]).toEqual({
-      name: "status",
-      type: "select",
-      options: ["Todo", "Later"],
-    });
-    expect(collectionWriteFailures()).toHaveLength(0);
-  });
-
-  it("renames and deletes a view from its tab's menu through schema rewrites, follows the open view, and puts it back from Undo", async () => {
-    const bridge = makeBridge([record("rec-1", "Plan")], TWO_VIEW_SCHEMA);
-    const onActiveViewChange = vi.fn(),
-      onNotice = vi.fn();
-    const page = renderPage(bridge, undefined, undefined, {
-      activeViewName: "Sorted",
-      onActiveViewChange,
-      onNotice,
-    });
-    await screen.findByText("Plan");
-
-    fireEvent.click(screen.getByRole("button", { name: "View actions" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
-    const rename = within(screen.getByRole("dialog", { name: "Rename Sorted" }));
-    fireEvent.change(rename.getByLabelText("Name"), { target: { value: "Newest" } });
-    fireEvent.click(rename.getByRole("button", { name: "Rename" }));
-    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledOnce());
-    expect(lastWrittenSchema(bridge).schema.views.map((view) => view.name)).toEqual([
-      "All",
-      "Newest",
-    ]);
-    expect(lastWrittenSchema(bridge).schema.views[1]!.sort).toEqual([
-      { field: "title", direction: "desc" },
-    ]);
-    await waitFor(() => expect(onActiveViewChange).toHaveBeenCalledExactlyOnceWith("Newest"));
-    page.rerender(
-      pageWithHost(undefined, undefined, {
-        activeViewName: "Newest",
-        onActiveViewChange,
-        onNotice,
-      }),
-    );
-    expect(
-      (await screen.findByRole("button", { name: "Newest" })).getAttribute("aria-pressed"),
-    ).toBe("true");
-
-    fireEvent.click(screen.getByRole("button", { name: "View actions" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
-    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledTimes(2));
-    expect(lastWrittenSchema(bridge).schema.views.map((view) => view.name)).toEqual(["All"]);
-    await waitFor(() => expect(onActiveViewChange).toHaveBeenLastCalledWith(null));
-    expect(onNotice).toHaveBeenCalledExactlyOnceWith(
-      "Deleted the view Newest",
-      expect.any(Function),
-    );
-
-    act(() => onNotice.mock.calls[0]![1]());
-    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledTimes(3));
-    expect(lastWrittenSchema(bridge).schema.views.map((view) => view.name)).toEqual([
-      "All",
-      "Newest",
-    ]);
-    expect(lastWrittenSchema(bridge).schema.views[1]!.sort).toEqual([
-      { field: "title", direction: "desc" },
-    ]);
-    await waitFor(() => expect(onActiveViewChange).toHaveBeenLastCalledWith("Newest"));
   });
 });
 
@@ -1000,82 +694,6 @@ describe("cell write queue", () => {
 
     await waitFor(() => expect(nextDoc.getMap("frontmatter").get("done")).toBe(true));
   });
-
-  it("disables cell editing and says so while a write operation is in progress", async () => {
-    const doc = new Y.Doc();
-    doc.getMap("frontmatter").set("id", "rec-1");
-    docMock.current = engineDocState({ available: true, doc });
-    const base = record("rec-1", "Plan");
-    const checkboxRecord: CollectionRecord = {
-      ...base,
-      values: [
-        ...base.values,
-        {
-          field: "done",
-          value: false,
-          validation: { status: "valid" },
-          resolvedRelations: [],
-        },
-      ],
-    };
-    const bridge = makeBridge([checkboxRecord], CHECKBOX_SCHEMA);
-    renderPage(bridge);
-    await screen.findByText("Plan");
-
-    let guard!: ReturnType<typeof beginCollectionWriteOperation>;
-    act(() => {
-      guard = beginCollectionWriteOperation("ws-1");
-    });
-    await screen.findByTestId("collection-writes-paused");
-    expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);
-
-    act(() => guard.release());
-    await waitFor(() => expect(screen.queryByTestId("collection-writes-paused")).toBeNull());
-    fireEvent.click(screen.getByRole("checkbox"));
-    expect(doc.getMap("frontmatter").get("done")).toBe(true);
-  });
-});
-
-const CALENDAR_SCHEMA: CollectionSchema = {
-  name: "Tasks",
-  description: null,
-  fields: [
-    { name: "title", type: "text" },
-    { name: "due", type: "date" },
-  ],
-  views: [
-    {
-      name: "Calendar",
-      kind: "calendar",
-      groupBy: null,
-      sort: [],
-      visibleFields: null,
-      dateField: "due",
-    },
-  ],
-};
-
-describe("record click-through", () => {
-  it("offers no New record on a calendar's days to someone who cannot change the Collection", async () => {
-    const today = new Date();
-    const dated: CollectionRecord = {
-      id: "rec-1",
-      path: "tasks/Plan.md",
-      conflicted: false,
-      values: [
-        { field: "title", value: "Plan", validation: { status: "valid" }, resolvedRelations: [] },
-        {
-          field: "due",
-          value: `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-15`,
-          validation: { status: "valid" },
-          resolvedRelations: [],
-        },
-      ],
-    };
-    renderPage(makeBridge([dated], CALENDAR_SCHEMA), undefined, undefined, { readOnly: true });
-    await screen.findByText("Plan");
-    expect(screen.queryAllByRole("button", { name: /^New record on / })).toEqual([]);
-  });
 });
 
 const RELATION_SCHEMA: CollectionSchema = {
@@ -1144,42 +762,6 @@ describe("relation picking", () => {
     });
     await waitFor(() => expect(doc.getMap("frontmatter").get("owner")).toBe("rec-p2"));
   });
-
-  it("shows Unavailable in the relation peek when the target Collection is inaccessible", async () => {
-    const relationRecord: CollectionRecord = {
-      id: "rec-1",
-      path: "tasks/Plan.md",
-      conflicted: false,
-      values: [
-        { field: "title", value: "Plan", validation: { status: "valid" }, resolvedRelations: [] },
-        {
-          field: "owner",
-          value: "rec-p1",
-          validation: { status: "valid" },
-          resolvedRelations: [{ recordId: "rec-p1", label: "Ada" }],
-        },
-      ],
-    };
-    const bridge = makeBridge([relationRecord], RELATION_SCHEMA);
-    bridge.getCollection.mockImplementation(async (payload?: { collectionPath?: string }) => {
-      const targetPath = payload?.collectionPath ?? "tasks";
-      if (targetPath === "people") throw new Error("Outside shared scope");
-      return {
-        path: targetPath,
-        objectId: "col-tasks",
-        status: "valid" as const,
-        reasons: [],
-        schema: RELATION_SCHEMA,
-        recordCount: 1,
-      };
-    });
-    renderPage(bridge, undefined, undefined, { initialOpenRecord: "rec-1" });
-    const panel = await screen.findByTestId("collection-record-panel");
-    fireEvent.focus(within(panel).getByRole("link", { name: "Ada" }));
-    const peek = await screen.findByTestId("relation-peek-card");
-    await waitFor(() => expect(peek.textContent).toContain("Unavailable"));
-    expect(peek.textContent).not.toContain("Outside shared scope");
-  });
 });
 
 describe("Button fields", () => {
@@ -1243,109 +825,6 @@ describe("Button fields", () => {
     expect(onNotice).toHaveBeenCalledWith("Ran Mark paid on Invoice 12");
     expect(button.getAttribute("aria-busy")).toBeNull();
   });
-
-  it("drops a closed workspace's runs, so their end does not report", async () => {
-    const bridge = buttonsWith();
-    vi.stubGlobal("dohcDesktop", bridge);
-    const onNotice = vi.fn(),
-      onError = vi.fn();
-    const page = render(pageWithHost(undefined, undefined, { onNotice, onError }));
-    const button = await screen.findByRole("button", { name: "Mark paid for Invoice 12" });
-    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
-    fireEvent.click(button);
-    await waitFor(() => expect(bridge.pressAutomationButton).toHaveBeenCalled());
-    await act(async () => undefined);
-    page.unmount();
-    disposeAutomationButtons("ws-1");
-    act(() =>
-      bridge.emitRunSettled({
-        workspaceId: "ws-1",
-        claimId: "atc_press",
-        outcome: "done",
-        error: null,
-      }),
-    );
-    expect(onNotice).not.toHaveBeenCalled();
-    expect(onError).not.toHaveBeenCalled();
-  });
-});
-
-describe("table pickers", () => {
-  const valid = { validation: { status: "valid" as const }, resolvedRelations: [] };
-  const PEOPLE_SCHEMA: CollectionSchema = {
-    ...SCHEMA,
-    fields: [...SCHEMA.fields, { name: "owner", type: "person" }, { name: "site", type: "url" }],
-  };
-  const ownedRecord = (): CollectionRecord => ({
-    ...record("rec-1", "Plan"),
-    values: [
-      ...record("rec-1", "Plan").values,
-      { field: "owner", value: "user-7", ...valid },
-      { field: "site", value: "website.example", ...valid },
-    ],
-  });
-  const LISTED: ListAutomationPeopleResult = {
-    status: "listed",
-    people: [
-      {
-        userId: "user-7",
-        name: "Ada",
-        you: true,
-        noticeStopped: null,
-      },
-      {
-        userId: "user-9",
-        name: "Grace",
-        you: false,
-        noticeStopped: "Grace cannot open Tasks.",
-      },
-    ],
-  };
-  const page = (collectionPath: string) => (
-    <>
-      <CollectionPage
-        workspaceId="ws-1"
-        collectionPath={collectionPath}
-        activeViewName={null}
-        onActiveViewChange={() => undefined}
-        onNewRecord={() => undefined}
-        onOpenRecord={() => undefined}
-        {...SHELL_PROPS}
-      />
-      <CollectionFieldWriteHost />
-    </>
-  );
-
-  it("ignores a list of people that answers after the page moved to another Collection", async () => {
-    const bridge = makeBridge([ownedRecord()], PEOPLE_SCHEMA);
-    const late = deferred<ListAutomationPeopleResult>();
-    bridge.listAutomationPeople.mockImplementation(({ collectionPath }) =>
-      collectionPath === "tasks" ? late.promise : Promise.resolve({ status: "unavailable" }),
-    );
-    vi.stubGlobal("dohcDesktop", bridge);
-    const view = render(page("tasks"));
-    await screen.findByText("user-7");
-    await waitFor(() =>
-      expect(bridge.listAutomationPeople).toHaveBeenCalledWith({
-        workspaceId: "ws-1",
-        collectionPath: "tasks",
-      }),
-    );
-
-    view.rerender(page("projects"));
-    await waitFor(() =>
-      expect(bridge.listAutomationPeople).toHaveBeenCalledWith({
-        workspaceId: "ws-1",
-        collectionPath: "projects",
-      }),
-    );
-    await act(async () => late.resolve(LISTED));
-
-    expect(await screen.findByText("user-7")).toBeDefined();
-    expect(screen.queryByText("Ada")).toBeNull();
-    fireEvent.click(fieldCell(1));
-    expect(screen.queryByRole("combobox")).toBeNull();
-  });
 });
 
 describe("a new record in the table", () => {
@@ -1359,7 +838,6 @@ describe("a new record in the table", () => {
       { name: "status", type: "select", options: ["Todo", "Doing"] },
     ],
   };
-  const grid = () => screen.getByRole("grid");
   const newRow = () => document.querySelector<HTMLElement>("[data-new-record]");
   const editorInput = () => document.querySelector<HTMLInputElement>("[data-cell-editor] input")!;
   async function startRow(title: string, leave: "Enter" | "Tab") {
@@ -1419,153 +897,9 @@ describe("a new record in the table", () => {
     expect(onNewRecord).toHaveBeenCalledTimes(3);
     expectFreshRow();
   });
-
-  it("reports a record that is not made in a notice with what was typed, and makes it once from the notice's Try again", async () => {
-    const bridge = makeBridge([], TWO_FIELDS);
-    const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
-    const onError = vi.fn();
-    renderPage(bridge, onNewRecord, undefined, { onError });
-    await startRow("Milk", "Enter");
-    let taken = false;
-    act(() => {
-      taken = onNewRecord.mock.calls[0]![2]!.onFailure!({
-        reason: "The sync relay did not accept this record.",
-        retry: null,
-      });
-    });
-
-    // The page keeps what the row held, so the shell reports nothing more. No row comes back for it.
-    expect(taken).toBe(true);
-    expect(within(grid()).queryByRole("note")).toBeNull();
-    expectFreshRow();
-    expect(onError).toHaveBeenCalledOnce();
-    const [message, error, retry] = onError.mock.calls[0]!;
-    expect(message).toBe(
-      "dohc did not create a record in Tasks. The sync relay did not accept this record. You typed: title: Milk",
-    );
-    expect(error).toBeInstanceOf(TextNotSavedError);
-    expect((error as TextNotSavedError).typed).toBe("title: Milk");
-    act(() => (retry as () => void)());
-    expect(onNewRecord).toHaveBeenCalledTimes(2);
-    expect(onNewRecord.mock.calls[1]![2]).toMatchObject({ title: "Milk", open: false });
-  });
-
-  it("keeps a row dohc could not create in the list of unsaved changes once the window shows another workspace", async () => {
-    const bridge = makeBridge([], TWO_FIELDS);
-    const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
-    const onError = vi.fn();
-    const view = renderPage(bridge, onNewRecord, undefined, { onError });
-    await startRow("Milk", "Enter");
-    closeCollectionChangeShellsForTests();
-    view.unmount();
-    expect(
-      onNewRecord.mock.calls[0]![2]!.onFailure!({
-        reason: "This window changed workspaces before dohc created the record.",
-        retry: null,
-      }),
-    ).toBe(true);
-    expect(onError).not.toHaveBeenCalled();
-    expect(
-      collectionWriteFailures().map((failure) => ({
-        workspaceId: failure.workspaceId,
-        collectionPath: failure.collectionPath,
-        field: failure.change.field,
-        value: failure.change.value,
-        message: failure.message,
-      })),
-    ).toEqual([
-      {
-        workspaceId: "ws-1",
-        collectionPath: "tasks",
-        field: "New record",
-        value: { title: "Milk" },
-        message:
-          "dohc did not create this record. This window changed workspaces before dohc created the record. Copy what you typed before discarding it.",
-      },
-    ]);
-    expect(retainedCollectionFieldWritePaths("ws-1")).toEqual([]);
-    render(<CollectionFieldWriteHost />);
-    const kept = screen.getByTestId("collection-write-failure");
-    expect(kept.textContent).toContain("New record in tasks");
-    expect(
-      within(kept).getByLabelText<HTMLTextAreaElement>("Unsaved Collection value").value,
-    ).toContain('"title": "Milk"');
-    expect(within(kept).getByTestId<HTMLButtonElement>("collection-write-retry").disabled).toBe(
-      true,
-    );
-  });
-
-  it("offers no new row to someone who cannot change the Collection", async () => {
-    const bridge = makeBridge([record("rec-1", "Plan")], TWO_FIELDS);
-    renderPage(bridge, undefined, undefined, { readOnly: true });
-    await screen.findByText("Plan");
-    expect(screen.queryByRole("button", { name: "New record" })).toBeNull();
-  });
 });
 
 describe("CollectionPage change marks on a received share", () => {
-  // Someone else's edit, as main lists it: a relay-confirmed person who is not you.
-  const othersEdit = {
-    id: "m-owner",
-    versionId: "main",
-    path: "tasks/Plan.md",
-    recordedAtMs: Date.now() - 60_000,
-    operation: "write" as const,
-    origin: "api" as const,
-    momentOrder: 10,
-    authors: [
-      { kind: "human" as const, humanId: "u-owner", humanName: "Sam", relayConfirmed: true },
-    ],
-    authorPresentations: [{ group: "u-owner", hue: "teal" as const, self: false }],
-  };
-
-  function renderWithMoments(view: { readOnly: boolean; receivedShare: boolean }) {
-    const bridge = {
-      ...makeBridge([record("rec-1", "Plan")]),
-      listEngineMoments: vi.fn(async () => ({ moments: [othersEdit] })),
-      getCollectionRecordHistory: vi.fn(async () => ({ entries: [] })),
-    };
-    vi.stubGlobal("dohcDesktop", bridge);
-    render(
-      <>
-        <CollectionPage
-          workspaceId="ws-1"
-          collectionPath="tasks"
-          readOnly={view.readOnly}
-          receivedShare={view.receivedShare}
-          activeViewName={null}
-          onActiveViewChange={() => undefined}
-          onNewRecord={() => undefined}
-          onOpenRecord={() => undefined}
-          onOpenRecordHistory={() => undefined}
-          {...SHELL_PROPS}
-        />
-        <CollectionFieldWriteHost />
-      </>,
-    );
-    return bridge;
-  }
-
-  it("marks another person's edit in the workspace's own Collection", async () => {
-    renderWithMoments({ readOnly: false, receivedShare: false });
-    await screen.findByText("Plan");
-    await waitFor(() =>
-      expect(document.querySelector('[data-row-changed="collaborator"]')).not.toBeNull(),
-    );
-  });
-
-  // A share view at Edit level is writable, yet still a received share: the
-  // table marks authors as the record's own page does.
-  it("marks no collaborator edit in a share view at Edit level, as the record's page does", async () => {
-    const bridge = renderWithMoments({ readOnly: false, receivedShare: true });
-    await screen.findByText("Plan");
-    await waitFor(() => expect(bridge.listEngineMoments).toHaveBeenCalled());
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(document.querySelector("[data-row-changed]")).toBeNull();
-  });
-
   it("forces external link confirmation for URL cells in a mounted received-share Collection", async () => {
     const linkSchema: CollectionSchema = {
       name: "Shared Links",

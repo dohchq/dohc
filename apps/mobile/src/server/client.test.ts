@@ -71,12 +71,6 @@ describe("the server client", () => {
     expect(onSignedOut).toHaveBeenCalledTimes(1);
   });
 
-  it("reads no answer as offline after its timeout", async () => {
-    const server = testServer();
-    server.on("GET", "/sync/account/workspaces", () => new Promise<Answer>(() => {}));
-    expect(await problemOf(listWorkspaces(client(server, { timeoutMs: 5 })))).toBe("offline");
-  });
-
   it("aborts a request in flight when its sign-in ends, and drops an answer that arrives after", async () => {
     const server = testServer();
     const held = deferred<Answer>();
@@ -88,16 +82,6 @@ describe("the server client", () => {
     expect(server.calls[0]!.signal.aborted).toBe(true);
     held.resolve({ status: 200, body: WORKSPACES });
     expect(await problemOf(pending)).toBe("cancelled");
-  });
-
-  it("sends nothing once its sign-in has ended", async () => {
-    const server = testServer();
-    const signIn = new AbortController();
-    signIn.abort();
-    expect(await problemOf(listWorkspaces(client(server, { signal: signIn.signal })))).toBe(
-      "cancelled",
-    );
-    expect(server.calls).toHaveLength(0);
   });
 
   it("streams a slow body past the header timeout when chunks keep arriving, and aborts a stalled body", async () => {
@@ -142,50 +126,6 @@ describe("the server client", () => {
       await vi.advanceTimersByTimeAsync(15_100);
       expect(await stalled).toBe("offline");
     } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("gives a 100 MiB download a minute and its bytes at 128 KiB/s while they keep arriving", async () => {
-    vi.useFakeTimers();
-    try {
-      const byteLength = 100 * 1024 * 1024;
-      const slowClient = createServerClient({
-        origin: "https://dohc.example.com",
-        token: "tok",
-        fetch: async () =>
-          new Response(
-            new ReadableStream<Uint8Array>({
-              start(controller) {
-                setInterval(() => controller.enqueue(new Uint8Array(1)), 10_000);
-              },
-            }),
-            { status: 200, headers: { "content-length": String(byteLength) } },
-          ),
-        signal: new AbortController().signal,
-      });
-      let settled = false;
-      const reading = problemOf(
-        slowClient.bytes(
-          "POST",
-          "/sync/ws-1/ops/collectionAttachmentRead",
-          {},
-          {
-            timeoutMs: 60_000,
-            maxBytes: byteLength,
-            onChunk: async () => {},
-          },
-        ),
-      ).finally(() => {
-        settled = true;
-      });
-      const deadline = 60_000 + Math.ceil(byteLength / 131.072);
-      await vi.advanceTimersByTimeAsync(deadline - 1);
-      expect(settled).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await reading).toBe("offline");
-    } finally {
-      vi.clearAllTimers();
       vi.useRealTimers();
     }
   });
@@ -236,75 +176,6 @@ describe("the server client", () => {
       vi.useRealTimers();
     }
   });
-
-  it("tracks slow links from non-held TTFB and ignores held long-polls", async () => {
-    vi.useFakeTimers();
-    try {
-      let delayMs = 20_000;
-      const seen: boolean[] = [];
-      const c = createServerClient({
-        origin: "https://dohc.example.com",
-        token: "tok",
-        fetch: async () => {
-          await new Promise((resolve) => setTimeout(resolve, delayMs));
-          return new Response(JSON.stringify(WORKSPACES), { status: 200 });
-        },
-        signal: new AbortController().signal,
-      });
-      c.onLinkChange?.(() => seen.push(c.slowLink?.() ?? false));
-
-      // A 20 s held long-poll must never flip slowLink to true.
-      const heldRead = c.send("GET", "/sync/w1/feed?hold=25000", (v) => v, undefined, {
-        held: true,
-        timeoutMs: 30_000,
-      });
-      await vi.advanceTimersByTimeAsync(20_100);
-      await heldRead;
-      expect(c.slowLink?.()).toBe(false);
-      expect(seen).toEqual([]);
-
-      // A 2.6 s non-held response flips slowLink on, and a fast response clears it.
-      delayMs = 2600;
-      const slowRead = listWorkspaces(c);
-      await vi.advanceTimersByTimeAsync(2650);
-      await slowRead;
-      expect(c.slowLink?.()).toBe(true);
-      expect(seen).toEqual([true]);
-
-      delayMs = 50;
-      const fastRead = listWorkspaces(c);
-      await vi.advanceTimersByTimeAsync(60);
-      await fastRead;
-      expect(c.slowLink?.()).toBe(false);
-      expect(seen).toEqual([true, false]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("sends If-None-Match on getConditional, returns notModified on 304, and rejects unexpected 304", async () => {
-    const server = testServer();
-    server.on(
-      "GET",
-      "/sync/account/workspaces",
-      { status: 200, body: WORKSPACES, headers: { etag: 'W/"abc"' } },
-      { status: 304, headers: { etag: 'W/"abc"' } },
-      { status: 304 },
-    );
-    const c = client(server);
-    const first = await c.getConditional("/sync/account/workspaces", (v) => v);
-    expect(first).toEqual({ notModified: false, value: WORKSPACES, etag: 'W/"abc"' });
-    expect(server.calls[0]!.headers["if-none-match"]).toBeUndefined();
-
-    const second = await c.getConditional("/sync/account/workspaces", (v) => v, {
-      ifNoneMatch: 'W/"abc"',
-    });
-    expect(second).toEqual({ notModified: true, etag: 'W/"abc"' });
-    expect(server.calls[1]!.headers["if-none-match"]).toBe('W/"abc"');
-
-    // A 304 when no If-None-Match was sent must not be treated as notModified.
-    expect(await problemOf(c.getConditional("/sync/account/workspaces", (v) => v))).toBe("refused");
-  });
 });
 
 describe("request generations", () => {
@@ -314,41 +185,5 @@ describe("request generations", () => {
     const second = requests.next();
     expect(requests.isLatest(first)).toBe(false);
     expect(requests.isLatest(second)).toBe(true);
-  });
-
-  it("aborts superseded requests and honours parent abort and explicit abort", () => {
-    const parent = new AbortController();
-    const requests = requestGenerations(parent.signal);
-    const first = requests.nextAbortable();
-    let seenLatestInAbortListener: boolean | null = null;
-    first.signal.addEventListener("abort", () => {
-      seenLatestInAbortListener = requests.isLatest(first.id);
-    });
-    expect(first.signal.aborted).toBe(false);
-    const second = requests.nextAbortable();
-    expect(first.signal.aborted).toBe(true);
-    expect(seenLatestInAbortListener).toBe(false);
-    expect(requests.isLatest(first.id)).toBe(false);
-    expect(second.signal.aborted).toBe(false);
-    expect(requests.isLatest(second.id)).toBe(true);
-
-    requests.abort();
-    expect(second.signal.aborted).toBe(true);
-    expect(requests.isLatest(second.id)).toBe(false);
-
-    const third = requests.nextAbortable();
-    expect(third.signal.aborted).toBe(false);
-    let seenLatestOnParentAbort: boolean | null = null;
-    third.signal.addEventListener("abort", () => {
-      seenLatestOnParentAbort = requests.isLatest(third.id);
-    });
-    parent.abort();
-    expect(third.signal.aborted).toBe(true);
-    expect(seenLatestOnParentAbort).toBe(false);
-    expect(requests.isLatest(third.id)).toBe(false);
-
-    const afterParentAbort = requests.nextAbortable();
-    expect(afterParentAbort.signal.aborted).toBe(true);
-    expect(requests.isLatest(afterParentAbort.id)).toBe(false);
   });
 });

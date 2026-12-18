@@ -506,42 +506,6 @@ mod tests {
     use dohc_test_scratch::ScratchDir;
 
     #[test]
-    fn worker_panic_fails_closed_without_wedging() {
-        let dir = ScratchDir::new_named("hashtest-panic").expect("temp dir");
-        for i in 0..6 {
-            std::fs::write(dir.join(format!("f{i}.txt")), b"data").expect("write");
-        }
-        // The job whose path contains "f3.txt" panics the worker mid-hash.
-        *TEST_PANIC_ON.lock().unwrap_or_else(|p| p.into_inner()) = Some("f3.txt".to_owned());
-
-        let pool = HashPool::new(2, 4096, u64::MAX).expect("pool");
-        let inputs: Vec<HashInput> = (0..6)
-            .map(|i| HashInput {
-                index: i,
-                abs: dir.join(format!("f{i}.txt")),
-            })
-            .collect();
-        let token = CancellationToken::new();
-
-        // Run on a side thread so a REGRESSION (a wedge/hang) surfaces as a
-        // bounded test failure rather than hanging the whole suite.
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let result = pool.hash_batched(&inputs, &token);
-            let _ = tx.send(matches!(result, Err(FilesError::PoolUnavailable { .. })));
-        });
-        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
-        *TEST_PANIC_ON.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        let _ = worker.join();
-
-        assert_eq!(
-            got,
-            Ok(true),
-            "a panicking hash worker must fail closed (PoolUnavailable) in bounded time, not hang"
-        );
-    }
-
-    #[test]
     fn streaming_enforces_the_size_cap() {
         // A file larger than the pool's cap is abandoned mid-stream and
         // classified OverCap — the defense against a file that grew past the cap

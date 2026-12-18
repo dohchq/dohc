@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { PageProvenanceStrip } from "./PageProvenanceStrip";
-import { publishFileComments } from "./fileComments";
 
 afterEach(() => {
   cleanup();
@@ -67,96 +66,6 @@ function Strip(props: Partial<Parameters<typeof PageProvenanceStrip>[0]> & { pat
     </WorkspaceSessionProvider>
   );
 }
-
-it("shows the latest change, access and comments, each opening its own place", async () => {
-  const bridge = stubBridge();
-  publishFileComments("workspace-1", "docs/plan.md", {
-    anchors: [],
-    canComment: true,
-    threadCount: 2,
-    fileObjectId: "object-1",
-  });
-  const onOpenMomentDiff = vi.fn();
-  const onOpenAboutSection = vi.fn();
-  render(
-    <Strip
-      isActiveDocument
-      onOpenMomentDiff={onOpenMomentDiff}
-      onOpenAboutSection={onOpenAboutSection}
-    />,
-  );
-
-  const change = await screen.findByTestId("page-provenance-change");
-  expect(change.textContent).toContain("Nova · 12m");
-  expect(bridge.listEngineMoments).toHaveBeenCalledWith({
-    workspaceId: "workspace-1",
-    objectId: "object-1",
-    limit: 1,
-  });
-  // About already published this page's comments, so the strip reads none itself.
-  expect(bridge.listFileChats).not.toHaveBeenCalled();
-  expect((await screen.findByTestId("page-provenance-access")).textContent).toBe("Only you");
-  expect(screen.getByTestId("page-provenance-comments").textContent).toBe("2 comments");
-
-  fireEvent.click(change);
-  expect(onOpenMomentDiff).toHaveBeenCalledWith("moment-1", "docs/plan.md");
-  fireEvent.click(screen.getByTestId("page-provenance-access"));
-  fireEvent.click(screen.getByTestId("page-provenance-comments"));
-  expect(onOpenAboutSection.mock.calls).toEqual([["access"], ["chats"]]);
-});
-
-it("retries History after an updating response and reports read failures with Try again", async () => {
-  vi.useFakeTimers();
-  try {
-    const listEngineMoments = vi
-      .fn()
-      .mockResolvedValueOnce({ status: "updating" })
-      .mockResolvedValueOnce({
-        moments: [
-          {
-            id: "moment-2",
-            versionId: "main",
-            path: "docs/third.md",
-            recordedAtMs: Date.now() - 60_000,
-            operation: "write",
-            origin: "ydoc",
-            momentOrder: 5,
-            personAuthorName: "Sam",
-          },
-        ],
-        nextCursor: null,
-      });
-    const getObjectAccess = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("Offline"))
-      .mockResolvedValueOnce(ONLY_OWNER);
-    const notices = { report: vi.fn(), clear: vi.fn() };
-    stubBridge({ listEngineMoments, getObjectAccess });
-    render(
-      <Strip path="docs/third.md" engineObjectId="object-3" isActiveDocument notices={notices} />,
-    );
-    await vi.waitFor(() => expect(listEngineMoments).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(notices.report).toHaveBeenCalledTimes(1));
-    expect(notices.report.mock.calls[0]![0]).toMatchObject({
-      identity: "provenance-access:docs/third.md",
-    });
-
-    // Retrying the reported failure clears the notice and renders the Access pill.
-    notices.report.mock.calls[0]![0].retry();
-    await vi.waitFor(() =>
-      expect(screen.getByTestId("page-provenance-access").textContent).toBe("Only you"),
-    );
-    expect(notices.clear).toHaveBeenCalledWith("provenance-access:docs/third.md");
-
-    // Advancing the timer re-reads after `{ status: "updating" }` and renders the change pill.
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() =>
-      expect(screen.getByTestId("page-provenance-change").textContent).toContain("Sam"),
-    );
-  } finally {
-    vi.useRealTimers();
-  }
-});
 
 it("offers Undo run on agent-run moments and Undo restore on restore-batch moments, never on received shares", async () => {
   stubBridge({

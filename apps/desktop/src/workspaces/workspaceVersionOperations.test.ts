@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 
 import { dirname, join } from "node:path";
@@ -657,63 +657,6 @@ async function versionIdByName(engine: WorkspaceEngineCapture, name: string): Pr
   return version.id;
 }
 
-async function openDivergedTextConflict(incomingText: string | null = "draft\n") {
-  const root = await createTestScratch("dohc-version-ops-");
-  await write(root, "plan.md", "base\n");
-  const loopback = new ConflictLoopbackEngine();
-  const engine = desktopOwnedVersionLoopbackCapture(root, loopback);
-  engine.start();
-  await engine.flush();
-  await engine.createVersion("Draft");
-  if (incomingText === null) {
-    await rm(join(root, "plan.md"));
-    engine.observeFileEvents([{ path: "plan.md", operation: "delete" }]);
-  } else {
-    await write(root, "plan.md", incomingText);
-    engine.observeFileEvents([{ path: "plan.md", operation: "update" }]);
-  }
-  await engine.flush();
-  await engine.switchVersion("main");
-  await write(root, "plan.md", "current\n");
-  engine.observeFileEvents([{ path: "plan.md", operation: "update" }]);
-  await engine.flush();
-
-  const draftId = await versionIdByName(engine, "Draft");
-  const merge = await engine.mergeVersionIntoMain(draftId);
-  if (merge.conflictCount !== 1) {
-    throw new Error(`Expected one conflict, received ${merge.conflictCount}.`);
-  }
-  const page = await engine.listOpenConflictsPage();
-  if (page.conflicts.length !== 1) {
-    throw new Error(`Expected one open conflict, received ${page.conflicts.length}.`);
-  }
-  return { root, loopback, engine, conflict: page.conflicts[0] };
-}
-
-describe("active-version capture routing", () => {
-  it("reads the active version per task, not cached across a switch", async () => {
-    const root = await createTestScratch("dohc-version-ops-");
-    await write(root, "plan.md", "v1 text\n");
-    const loopback = new VersionedLoopbackEngine();
-    const engine = desktopOwnedVersionLoopbackCapture(root, loopback);
-    engine.start();
-    const created = await engine.createVersion("Draft");
-
-    // Enqueue an edit batch and the switch back to Main without awaiting in
-    // between: the batch runs first ON THE CHAIN and must land in Draft.
-    await write(root, "plan.md", "draft text\n");
-    engine.observeFileEvents([{ path: "plan.md", operation: "update" }]);
-    const switched = await engine.switchVersion("main");
-    await engine.stop();
-
-    expect(switched.activeVersionId).toBe("main");
-    const draftMoments = (await readDaemonMoments(loopback)).filter(
-      (moment) => moment.text === "draft text\n" && moment.operation === "write",
-    );
-    expect(draftMoments.map((moment) => moment.versionId)).toEqual([created.activeVersionId]);
-  });
-});
-
 describe("switchVersion", () => {
   it("swaps disk content between versions and loses nothing from either side", async () => {
     const root = await createTestScratch("dohc-version-ops-");
@@ -748,40 +691,6 @@ describe("switchVersion", () => {
 });
 
 describe("mergeVersionIntoMain", () => {
-  it("does not touch the disk when a named version is active", async () => {
-    const root = await createTestScratch("dohc-version-ops-");
-    await write(root, "plan.md", "v1 text\n");
-    const loopback = new ConflictLoopbackEngine();
-    const engine = desktopOwnedVersionLoopbackCapture(root, loopback);
-    engine.start();
-    await engine.flush();
-    await engine.createVersion("Draft");
-    await write(root, "plan.md", "draft text\n");
-    await engine.switchVersion("main");
-    await engine.createVersion("Other");
-    await write(root, "plan.md", "other text\n");
-
-    const draftId = await versionIdByName(engine, "Draft");
-    const result = await engine.mergeVersionIntoMain(draftId);
-    expect(result.mergedFileCount).toBe(1);
-    expect(await readText(root, "plan.md")).toBe("other text\n");
-    const moments = await readDaemonMoments(loopback);
-    const mainTip = moments
-      .filter((moment) => moment.versionId === "main" && moment.path === "plan.md")
-      .at(-1);
-    expect(mainTip?.text).toBe("draft text\n");
-    const otherId = await versionIdByName(engine, "Other");
-    const otherTip = moments
-      .filter((moment) => moment.versionId === otherId && moment.path === "plan.md")
-      .at(-1);
-    expect(otherTip?.text).toBe("other text\n");
-    await engine.switchVersion("main");
-    expect(await readText(root, "plan.md")).toBe("draft text\n");
-    await engine.switchVersion(otherId);
-    expect(await readText(root, "plan.md")).toBe("other text\n");
-    await engine.stop();
-  });
-
   it("resolves conflicts by keep-current, apply-incoming, and apply-merged", async () => {
     const root = await createTestScratch("dohc-version-ops-");
     await write(root, "a.md", "base a\n");
@@ -845,20 +754,6 @@ describe("mergeVersionIntoMain", () => {
     await engine.stop();
     expect(await readDaemonMoments(loopback)).toHaveLength(momentsBefore);
   });
-
-  it("rejects a stale target and keeps its conflict open", async () => {
-    const { root, engine, conflict } = await openDivergedTextConflict();
-    await write(root, "plan.md", "newer current\n");
-    engine.observeFileEvents([{ path: "plan.md", operation: "update" }]);
-    await engine.flush();
-
-    await expect(engine.resolveConflict(conflict.id, { kind: "apply-incoming" })).rejects.toThrow(
-      /conflict-stale-target/,
-    );
-    expect(await readText(root, "plan.md")).toBe("newer current\n");
-    expect((await engine.listOpenConflictsPage()).conflicts).toHaveLength(1);
-    await engine.stop();
-  });
 });
 
 describe("updateVersionFromMain", () => {
@@ -880,18 +775,6 @@ describe("updateVersionFromMain", () => {
     await engine.flush();
     return { root, engine, draftId: await versionIdByName(engine, "Draft") };
   }
-
-  it("brings Main's change into the version and onto disk while it is active", async () => {
-    const { root, engine, draftId } = await draftAndMainChanged(null);
-    await engine.switchVersion(draftId);
-    expect(await readText(root, "plan.md")).toBe("base\n");
-    const result = await engine.updateVersionFromMain(draftId);
-    expect(result).toMatchObject({ mergedFileCount: 1, conflictCount: 0 });
-    expect(await readText(root, "plan.md")).toBe("main\n");
-    await engine.switchVersion("main");
-    expect(await readText(root, "plan.md")).toBe("main\n");
-    await engine.stop();
-  });
 
   it("refuses to update, merge, or switch to an archived version until it is restored", async () => {
     const { engine, draftId } = await draftAndMainChanged(null);

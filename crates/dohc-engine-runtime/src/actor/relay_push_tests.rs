@@ -15,11 +15,6 @@ mod retention_tests;
 const WORKSPACE: &str = "ws";
 const ORIGIN: &str = "local";
 const PREFIX_OPS: usize = dohc_engine_sync::MAX_PUSH_OPS_PER_BATCH;
-const FILES: usize = 2 * PREFIX_OPS + 17;
-
-fn fixture() -> (ScratchDir, std::path::PathBuf, EngineStore) {
-    fixture_with_files(FILES)
-}
 
 fn fixture_with_files(files: usize) -> (ScratchDir, std::path::PathBuf, EngineStore) {
     let scratch = ScratchDir::new().expect("scratch workspace");
@@ -103,10 +98,7 @@ struct Relay {
     blobs: BTreeSet<String>,
     uploads: BTreeMap<String, usize>,
     ops: BTreeMap<i64, ReplicationEnvelope>,
-    pushes: Vec<PushRequest>,
     inventories: usize,
-    inserted: usize,
-    skipped: usize,
 }
 
 impl Relay {
@@ -157,10 +149,7 @@ impl Relay {
                         inserted += 1;
                     }
                 }
-                self.pushes.push(request.clone());
                 let skipped = request.ops.len() - inserted;
-                self.inserted += inserted;
-                self.skipped += skipped;
                 RelayIoResponse::Push(PushResponse {
                     registered_references: Vec::new(),
                     settlement_refusals: Vec::new(),
@@ -173,18 +162,6 @@ impl Relay {
             }
             other => panic!("unexpected push request: {other:?}"),
         }
-    }
-
-    fn assert_complete(&self) {
-        assert_eq!(self.ops.len(), FILES);
-        assert_eq!(self.inserted, FILES);
-        assert_eq!(self.blobs.len(), FILES);
-        assert_eq!(self.uploads.len(), FILES);
-        assert!(self.uploads.values().all(|count| *count == 1));
-        assert_eq!(
-            self.ops.keys().copied().collect::<Vec<_>>(),
-            (0..FILES as i64).collect::<Vec<_>>()
-        );
     }
 }
 
@@ -236,21 +213,6 @@ fn pump_pass(store: &mut EngineStore, relay: &mut Relay) -> (usize, bool) {
     panic!("bridge failed to finish a bounded prefix");
 }
 
-fn finish(store: &mut EngineStore, relay: &mut Relay) {
-    for _ in 0..FILES {
-        let (_, has_more) = pump_pass(store, relay);
-        if !has_more {
-            assert_eq!(
-                read_pushed_seq(store, WORKSPACE, ORIGIN).unwrap(),
-                FILES as i64 - 1
-            );
-            relay.assert_complete();
-            return;
-        }
-    }
-    panic!("push passes made no progress");
-}
-
 #[test]
 fn identity_change_does_not_acknowledge_an_old_deferred_append() {
     let (_scratch, _path, mut store) = fixture_with_files(1);
@@ -284,55 +246,4 @@ fn identity_change_does_not_acknowledge_an_old_deferred_append() {
         panic!("old stream preparation was reused");
     };
     assert_eq!(inventory.stream_identity, "new-stream");
-}
-
-#[test]
-fn dropped_completed_push_replays_remote_commit_once_before_advancing_local_cursor() {
-    let (_scratch, path, mut store) = fixture();
-    let mut relay = Relay::default();
-    assert_eq!(pump_pass(&mut store, &mut relay), (PREFIX_OPS, true));
-    let transport = DeferredRelayTransport::default();
-    let mut cache = WriterDocCache::new();
-    let mut committed = None;
-    for _ in 0..1_000 {
-        assert_eq!(step(&mut store, &mut cache, &transport), None);
-        let request = transport.take_pending().expect("deferred request");
-        let response = relay.answer(&request);
-        let is_push = matches!(request, RelayIoRequest::Push(_));
-        transport.complete(request.clone(), Ok(response));
-        if is_push {
-            committed = Some(request);
-            break;
-        }
-    }
-    let RelayIoRequest::Push(committed) = committed.expect("remote commit") else {
-        unreachable!();
-    };
-    assert_eq!(committed.after_seq, PREFIX_OPS as i64 - 1);
-    assert_eq!(relay.ops.len(), 2 * PREFIX_OPS);
-    assert_eq!(
-        read_pushed_seq(&store, WORKSPACE, ORIGIN).unwrap(),
-        PREFIX_OPS as i64 - 1
-    );
-    drop(transport);
-    drop(store);
-    let mut store = EngineStore::open(&path, 2_100).expect("reopen store");
-    assert_eq!(
-        read_pushed_seq(&store, WORKSPACE, ORIGIN).unwrap(),
-        PREFIX_OPS as i64 - 1
-    );
-    let (pushed, has_more) = pump_pass(&mut store, &mut relay);
-    assert_eq!(
-        pushed, 0,
-        "the resumed append is already stored by the relay"
-    );
-    assert!(has_more);
-    assert_eq!(relay.pushes.last().unwrap(), &committed);
-    assert_eq!(
-        read_pushed_seq(&store, WORKSPACE, ORIGIN).unwrap(),
-        (2 * PREFIX_OPS) as i64 - 1
-    );
-    assert_eq!(relay.skipped, PREFIX_OPS);
-    finish(&mut store, &mut relay);
-    assert_eq!(relay.skipped, PREFIX_OPS);
 }

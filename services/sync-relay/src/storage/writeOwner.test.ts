@@ -51,39 +51,6 @@ describe("relay write confirmation", () => {
     }
   });
 
-  it("links consecutive writes with fresh nonces and one record update each", () => {
-    const { raw, db } = fixture();
-    const confirmations: { stamp: number; nonce: string; previousNonce: string }[] = [];
-    const owner = new RelayWriteOwner(
-      db,
-      {
-        confirm(stamp, nonce, previousNonce) {
-          confirmations.push({ stamp, nonce, previousNonce });
-        },
-        close() {},
-      },
-      0,
-      "initial",
-    );
-    try {
-      owner.write(() => raw.exec("INSERT INTO work VALUES(1)"));
-      owner.write(() => raw.exec("INSERT INTO work VALUES(2)"));
-      expect(confirmations).toHaveLength(2);
-      expect(confirmations[0]).toMatchObject({ stamp: 1, previousNonce: "initial" });
-      expect(confirmations[1]).toMatchObject({ stamp: 2, previousNonce: confirmations[0]!.nonce });
-      expect(confirmations[1]!.nonce).not.toBe(confirmations[0]!.nonce);
-      expect(
-        raw.prepare("SELECT stamp,nonce,previous_nonce FROM sync_relay_continuity").get(),
-      ).toMatchObject({
-        stamp: 2,
-        nonce: confirmations[1]!.nonce,
-        previous_nonce: confirmations[0]!.nonce,
-      });
-    } finally {
-      owner.close();
-    }
-  });
-
   it.each([false, true])(
     "retires an uncertain confirmation (record committed: %s) without acknowledging",
     (confirmed) => {

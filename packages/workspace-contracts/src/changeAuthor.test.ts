@@ -15,11 +15,13 @@ describe("storableChangeAuthor", () => {
     });
   });
 
-  it.each([
-    ["empty", ""],
-    ["too long", "x".repeat(65)],
-    ["a lone surrogate", "Planner \ud800"],
-  ])("leaves out a name that is %s", (_case, agentName) => {
-    expect(storableChangeAuthor({ ...agent, agentName })).toEqual(agent);
+  it("leaves out a name that is empty, too long or not well-formed", () => {
+    for (const [name, agentName] of [
+      ["empty", ""],
+      ["too long", "x".repeat(65)],
+      ["a lone surrogate", "Planner \ud800"],
+    ]) {
+      expect(storableChangeAuthor({ ...agent, agentName }), name).toEqual(agent);
+    }
   });
 });

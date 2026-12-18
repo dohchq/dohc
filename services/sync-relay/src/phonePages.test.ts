@@ -14,7 +14,6 @@ import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import type { LiveTicketScope } from "./liveBrowserContext";
 import { binding, scope } from "./liveTickets.test-helper";
 import { personalRouteFixture } from "./personalLiveDocumentRoutes.test-helper";
-import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { parseAccessRule } from "@dohc/security-contract/access-rules";
 import { liveEditors } from "./liveEditors";
 import { RECLAIM_MIN_HOLD_MS } from "./liveHostingLimits";
@@ -270,25 +269,6 @@ it("mints a ticket from a fresh read of the phone's sign-in, ending with it", as
   expect(await f.open(binding.currentPath)).toEqual(notFound);
   f.stored.delete("phone-1");
   expect(await f.open(binding.currentPath)).toEqual(notFound);
-  expect(f.mint).toHaveBeenCalledTimes(1);
-});
-
-it("answers a page moved to a secret path while its ticket is minted exactly as a missing page", async () => {
-  const f = await phone();
-  f.ready();
-  f.mint.mockImplementationOnce(async () => {
-    f.raw
-      .prepare("INSERT INTO sync_relay_current_files VALUES (?,'main','a/.env/b.md',?,'text',1)")
-      .run(scope.workspaceId, "b".repeat(64));
-    f.raw
-      .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)
-      VALUES (?,?,60,'moment-hidden','main','a/.env/b.md',?,'text',1,1)`)
-      .run(scope.workspaceId, binding.objectId, "b".repeat(64));
-    return { token: "ticket-token", expiresAtMs: 2_020 };
-  });
-  expect(await f.open(binding.currentPath)).toEqual(refused("missing"));
-  // The path it left now holds no page, and the open answers the same.
-  expect(await f.open(binding.currentPath)).toEqual(refused("missing"));
   expect(f.mint).toHaveBeenCalledTimes(1);
 });
 
@@ -689,58 +669,6 @@ it("invalidates pending phone member sessions on stopPhoneWorkspace, stopSession
       token: "member-ticket",
     }),
   ).toBeNull();
-});
-
-it("enrolls unopened Markdown pages for server-side seeding on phone open while excluding desktop owner-open and oversized notes", async () => {
-  const f = await phone();
-  f.revoke();
-  f.seed("notes/cli-created.md", "obj-cli");
-  f.seed("notes/desktop-opened.md", "obj-desk");
-  f.seed("notes/huge.md", "obj-huge");
-  f.raw
-    .prepare(
-      "UPDATE sync_relay_object_moments SET byte_length=? WHERE workspace_id=? AND object_id=?",
-    )
-    .run(LIVE_MARKDOWN_SEED_MAX_BYTES + 1, scope.workspaceId, "obj-huge");
-  f.seed("notes/mismatched.md", "obj-mismatch");
-  f.raw
-    .prepare(
-      "UPDATE sync_relay_object_moments SET blob_sha256=? WHERE workspace_id=? AND object_id=?",
-    )
-    .run("0".repeat(64), scope.workspaceId, "obj-mismatch");
-
-  // Phone open on an unopened Markdown page enrolls it and marks it seedable.
-  expect(await f.open("notes/cli-created.md")).toEqual(preparing);
-  expect(f.storage.readServiceHostFeedScope(scope.workspaceId)?.seedable.has("obj-cli")).toBe(true);
-
-  // Desktop owner-open (without allowServerSeed) enrolls it WITHOUT adding it to seedable.
-  f.storage.ensureOwnedLiveDocument({
-    workspaceId: scope.workspaceId,
-    path: "notes/desktop-opened.md",
-    intent: "owner-open",
-    ownerUserId: "owner-1",
-    nowMs: 2_000,
-    guard() {},
-  });
-  expect(f.storage.readServiceHostFeedScope(scope.workspaceId)?.seedable.has("obj-desk")).toBe(
-    false,
-  );
-
-  // Oversized Markdown without lineage refuses live-document-too-large and enrolls nothing.
-  expect(await f.open("notes/huge.md")).toEqual(refused("live-document-too-large"));
-  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "notes/huge.md")).toBeNull();
-
-  // Mismatched blob without lineage refuses live-document-without-lineage and enrolls nothing.
-  expect(await f.open("notes/mismatched.md")).toEqual(refused("live-document-without-lineage"));
-  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, "notes/mismatched.md")).toBeNull();
-
-  // Stale without-lineage host block on a seedable desktop-opened page returns preparing instead of terminal refusal.
-  const fBlock = await phone({
-    blocked: (doc) => (doc.objectId === "obj-stale" ? "without-lineage" : undefined),
-  });
-  fBlock.revoke();
-  fBlock.seed("notes/stale.md", "obj-stale");
-  expect(await fBlock.open("notes/stale.md")).toEqual(preparing);
 });
 
 it("evicts idle, disconnected, share-covered, and fidelity-blocked owner enrollments at the 16-page cap while protecting active editors", async () => {

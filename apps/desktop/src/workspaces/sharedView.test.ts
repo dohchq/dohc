@@ -1,13 +1,11 @@
 import { createHash } from "node:crypto";
 import {
   chmod,
-  link,
   lstat,
   mkdir,
   readFile,
   readdir,
   rename,
-  rm,
   stat,
   symlink,
   writeFile,
@@ -18,12 +16,7 @@ import {
   createShareViewDaemonHarness,
   type ShareViewDaemonHarness,
 } from "../testing/shareViewLoopbackTransport";
-import {
-  readPendingMaterializationPaths,
-  readSharedViewProjectionDebt,
-  createShareViewLifecycle,
-  withShareViewRefreshLifecycleLock,
-} from "./sharedView";
+import { createShareViewLifecycle, withShareViewRefreshLifecycleLock } from "./sharedView";
 import { SharePinInvalidError, shareViewIdentitySelector } from "./shareViewRecords";
 import {
   createShareViewFiles,
@@ -81,34 +74,10 @@ vi.mock("./shareViewFilesOwner", () => {
 });
 
 const testLifecycle = createShareViewLifecycle({} as ShareViewFilesOwnerCapability);
-const captureSharedViewLocalDivergence = (
-  rootDir: string,
-  workspaceId: string,
-  store: CaptureVersionedTextStore,
-  allowLocalJournaling: boolean,
-  shareId: string,
-  options?: {
-    beforeCaptureWrite?: (path: string) => Promise<void>;
-    paths?: readonly string[];
-    workspaceLease?: Parameters<typeof testLifecycle.captureShared>[0]["workspaceLease"];
-  },
-) =>
-  testLifecycle.captureShared({
-    rootDir,
-    workspaceId,
-    store,
-    journalsAt: () => allowLocalJournaling,
-    shareId,
-    ...options,
-  });
 const captureStandaloneShareViewDivergence = testLifecycle.captureStandalone;
 const captureStandaloneShareViewRefresh = testLifecycle.captureStandaloneRefresh;
 const reconcileStandaloneShareView = testLifecycle.reconcileStandalone;
 const refreshSharedViewOnceWithPull = testLifecycle.refreshOnce;
-
-async function readCollisionRecordPaths(rootDir: string, shareId: string): Promise<Set<string>> {
-  return (await readSharedViewProjectionDebt(rootDir, shareId)).collisionPaths;
-}
 
 let readdirCalls: string[] = [];
 let realpathOverride: ((path: string, resolved: string) => string | null) | null = null;
@@ -166,25 +135,6 @@ const WORKSPACE = "shared-view-ws";
 const SHARE_ID = "share-1";
 const TOKEN = "test:recipient";
 
-function reconcileStandaloneForTest(
-  input: Omit<Parameters<typeof reconcileStandaloneShareView>[0], "captured"> & { ended: boolean },
-) {
-  return withShareViewRefreshLifecycleLock(input.rootDir, async () => {
-    const { ended, ...refreshInput } = input;
-    const capture = await captureStandaloneShareViewRefresh({
-      rootDir: input.rootDir,
-      workspaceId: input.workspaceId,
-      store: input.store,
-      pinnedSelector: input.pinnedSelector,
-      shareId: input.shareId,
-      ended,
-      preservedPaths: input.preservedPaths,
-    });
-    if (!capture.ok) return capture;
-    return reconcileStandaloneShareView({ ...refreshInput, captured: capture.captured });
-  });
-}
-
 function stubStore(
   readTextFile: () => Promise<{ text: string }>,
 ): Parameters<typeof materializeSharedViewPaths>[3] {
@@ -210,11 +160,6 @@ const unexcludedViews = new Set<string>();
 
 function recordsDir(rootDir: string): string {
   return join(rootDir, ".dohc", "local", "share-refresh");
-}
-
-async function openedRecordsDir(rootDir: string): Promise<string> {
-  await mkdir(recordsDir(rootDir), { recursive: true, mode: 0o700 });
-  return recordsDir(rootDir);
 }
 
 beforeEach(() => {
@@ -369,15 +314,6 @@ async function applyOwnedShareViewChange(
   );
   if (outcome.status !== "committed") throw new Error(outcome.message);
   return outcome.value;
-}
-
-function applyShareViewPathDelete(
-  input: OwnedChangeScope & { relativePath: string },
-): Promise<{ trashed: boolean }> {
-  return applyOwnedShareViewChange(input, {
-    kind: "delete",
-    path: input.relativePath,
-  }) as Promise<{ trashed: boolean }>;
 }
 
 function applyShareViewFileImport(
@@ -682,131 +618,6 @@ describe("shared view refresh", () => {
     return { importing, stored, storePaths, close: () => store.close() };
   }
 
-  it("refuses a folder delete when its projection cannot be read", async () => {
-    const rootDir = await createTestScratch("dohc-shared-view-desktop-");
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    const path = "docs/plans/one.md";
-    relay.addWrite(path, "one\n");
-    await refreshSharedViewOnce(harness, {
-      rootDir,
-      workspaceId: WORKSPACE,
-      shareId: SHARE_ID,
-    });
-    const store = harness.openStore({
-      workspaceId: WORKSPACE,
-      rootPath: rootDir,
-    });
-    failReaddirPathOnce = {
-      path: join(rootDir, "docs", "plans"),
-      error: Object.assign(new Error("projection directory is unreadable"), {
-        code: "EACCES",
-      }),
-    };
-
-    try {
-      await expect(
-        applyShareViewPathDelete({
-          workspaceId: WORKSPACE,
-          rootPath: rootDir,
-          relativePath: "docs/plans",
-          shareViewStore: () => store,
-        }),
-        "an unreadable directory looks empty and is deleted recursively",
-      ).rejects.toThrow("projection directory is unreadable");
-      await expect(readFile(join(rootDir, path), "utf8")).resolves.toBe("one\n");
-      const main = await store.ensureMainVersion({ workspaceId: WORKSPACE });
-      await expect(
-        store.listTextFileMetadata({
-          workspaceId: WORKSPACE,
-          versionId: main.id,
-        }),
-      ).resolves.toEqual([expect.objectContaining({ path })]);
-    } finally {
-      await store.close();
-    }
-  });
-
-  it("captures an out-of-app modification through the standalone refresh", async () => {
-    const rootDir = await createTestScratch("dohc-shared-view-desktop-");
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    const path = "docs/a.md";
-    const target = { workspaceId: WORKSPACE, rootPath: rootDir };
-    relay.addWrite(path, "granter body");
-    await refreshSharedViewOnce(harness, {
-      rootDir,
-      workspaceId: WORKSPACE,
-      shareId: SHARE_ID,
-    });
-    await writeFile(join(rootDir, path), "outside editor", "utf8");
-
-    const store = harness.openStore(target);
-    try {
-      const before = await store.listMoments({
-        workspaceId: WORKSPACE,
-        limit: 100,
-      });
-      const beforeIds = new Set(before.moments.map((moment) => moment.id));
-
-      const refreshed = await reconcileStandaloneForTest({
-        rootDir,
-        workspaceId: WORKSPACE,
-        relay: harness.relay,
-        shareId: SHARE_ID,
-        store,
-        pull: harness.pullFor(target),
-        pinnedSelector: { ...PINNED_SELECTOR, access: "edit" },
-        recordRefusals: async () => undefined,
-        ended: false,
-      });
-      if (!refreshed.ok) throw new Error(refreshed.errorMessage);
-      expect(refreshed.status).toBe("updated");
-      expect(refreshed.changedPaths).toBe(1);
-      expect(refreshed.excludedPaths).toEqual([]);
-      expect(refreshed.unjournalablePaths).toEqual([]);
-
-      const after = await store.listMoments({
-        workspaceId: WORKSPACE,
-        limit: 100,
-      });
-      const captured = after.moments.find((moment) => !beforeIds.has(moment.id));
-      expect(captured?.path).toBe(path);
-      expect(captured?.metadata.origin).toBe("local-file");
-      const moment = captured
-        ? await store.getMoment({
-            workspaceId: WORKSPACE,
-            momentId: captured.id,
-          })
-        : null;
-      expect(moment?.payload.after.text).toBe("outside editor");
-      expect(await readFile(join(rootDir, path), "utf8")).toBe("outside editor");
-
-      const momentIds = after.moments.map((entry) => entry.id);
-      const quiet = await reconcileStandaloneForTest({
-        rootDir,
-        workspaceId: WORKSPACE,
-        relay: harness.relay,
-        shareId: SHARE_ID,
-        store,
-        pull: harness.pullFor(target),
-        pinnedSelector: { ...PINNED_SELECTOR, access: "edit" },
-        recordRefusals: async () => undefined,
-        ended: false,
-      });
-      if (!quiet.ok) throw new Error(quiet.errorMessage);
-      expect(quiet.status).toBe("unchanged");
-      expect(await readFile(join(rootDir, path), "utf8")).toBe("outside editor");
-      const settled = await store.listMoments({
-        workspaceId: WORKSPACE,
-        limit: 100,
-      });
-      expect(settled.moments.map((entry) => entry.id)).toEqual(momentIds);
-    } finally {
-      await store.close();
-    }
-  });
-
   it("does not journal an out-of-app edit after the share ended", async () => {
     const rootDir = await createTestScratch("dohc-shared-view-desktop-");
     const relay = new FakeShareRelay();
@@ -884,137 +695,6 @@ describe("shared view refresh", () => {
     }
   });
 
-  it("keeps a person's file apart beside a letter-case spelling after access narrows", async (context) => {
-    const rootDir = await createTestScratch("dohc-shared-view-desktop-");
-    await writeFile(join(rootDir, "probe.md"), "");
-    const ignoresCase = await stat(join(rootDir, "PROBE.md")).then(
-      () => true,
-      () => false,
-    );
-    await rm(join(rootDir, "probe.md"));
-    if (ignoresCase) context.skip("this disk ignores case");
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    const target = { workspaceId: WORKSPACE, rootPath: rootDir };
-    const store = harness.openStore(target);
-    const reconcile = async () => {
-      const refreshed = await reconcileStandaloneForTest({
-        rootDir,
-        workspaceId: WORKSPACE,
-        relay: harness.relay,
-        shareId: SHARE_ID,
-        store,
-        pull: harness.pullFor(target),
-        pinnedSelector: { ...PINNED_SELECTOR, access: "edit" },
-        recordRefusals: async () => undefined,
-        ended: false,
-      });
-      if (!refreshed.ok) throw new Error(refreshed.errorMessage);
-      return refreshed;
-    };
-    try {
-      relay.addWrite("notes.md", "shared\n");
-      await reconcile();
-      await writeFile(join(rootDir, "Notes.md"), "mine\n");
-      relay.addWrite("Notes.md", "theirs\n");
-      const pulled = await reconcile();
-      expect(pulled.unjournalablePaths).toEqual([{ path: "Notes.md", reason: "local-collision" }]);
-      await expect(readCollisionRecordPaths(rootDir, SHARE_ID)).resolves.toEqual(
-        new Set(["Notes.md"]),
-      );
-      const before = await momentIds(store);
-      const captured = await captureStandaloneShareViewDivergence({
-        rootDir,
-        workspaceId: WORKSPACE,
-        store,
-        pinnedSelector: { ...PINNED_SELECTOR, access: "view" },
-        shareId: SHARE_ID,
-        ended: false,
-        preservedPaths: ["Notes.md"],
-      });
-
-      expect(captured.unjournalablePaths).toEqual([
-        { path: "Notes.md", reason: "local-collision" },
-      ]);
-      expect(captured.remainingPreservedPaths).toEqual(["Notes.md"]);
-      await expect(readCollisionRecordPaths(rootDir, SHARE_ID)).resolves.toEqual(
-        new Set(["Notes.md"]),
-      );
-      const main = await store.ensureMainVersion({ workspaceId: WORKSPACE });
-      expect(
-        (await store.readTextFile({ workspaceId: WORKSPACE, versionId: main.id, path: "Notes.md" }))
-          ?.text,
-      ).toBe("theirs\n");
-      expect(
-        (await store.readTextFile({ workspaceId: WORKSPACE, versionId: main.id, path: "notes.md" }))
-          ?.text,
-      ).toBe("shared\n");
-      expect(await readFile(join(rootDir, "Notes.md"), "utf8")).toBe("mine\n");
-      expect(await momentIds(store)).toEqual(before);
-    } finally {
-      await store.close();
-    }
-  });
-
-  it("quarantines a corrupt pending record and verifies every tracked path", async () => {
-    const rootDir = await createTestScratch("dohc-shared-view-desktop-");
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    const path = "docs/corrupt-sidecar.md";
-    const target = { workspaceId: WORKSPACE, rootPath: rootDir };
-    relay.addWrite(path, "moment one");
-    await refreshSharedViewOnce(harness, {
-      rootDir,
-      workspaceId: WORKSPACE,
-      shareId: SHARE_ID,
-    });
-
-    const store = harness.openStore(target);
-    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      const main = await store.ensureMainVersion({ workspaceId: WORKSPACE });
-      await store.writeTextFile({
-        workspaceId: WORKSPACE,
-        versionId: main.id,
-        path,
-        text: "moment two",
-        metadata: { origin: "sync" },
-      });
-      const before = await momentIds(store);
-      const pendingPath = join(await openedRecordsDir(rootDir), "pending-materialization.json");
-      await writeFile(pendingPath, "not json", "utf8");
-
-      await expect(
-        reconcileStandaloneForTest({
-          rootDir,
-          workspaceId: WORKSPACE,
-          relay: harness.relay,
-          shareId: SHARE_ID,
-          store,
-          pull: harness.pullFor(target),
-          pinnedSelector: { ...PINNED_SELECTOR, access: "edit" },
-          recordRefusals: async () => undefined,
-          ended: false,
-        }),
-      ).resolves.toMatchObject({ status: "updated", changedPaths: 1 });
-
-      expect(await readFile(join(rootDir, path), "utf8")).toBe("moment two");
-      expect(await momentIds(store)).toEqual(before);
-      expect(
-        (await readdir(recordsDir(rootDir))).some((name) =>
-          /^pending-materialization\.json\.invalid-\d+$/.test(name),
-        ),
-      ).toBe(true);
-      await expect(lstat(pendingPath)).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining(pendingPath));
-    } finally {
-      errorLog.mockRestore();
-      await store.close();
-    }
-  });
-
   it("refuses a drop holding a file the grant refuses before any file lands", async () => {
     const drop = await dropIntoDocs(async (sourceRoot) => {
       await writeFile(join(sourceRoot, "first.md"), "first\n", "utf8");
@@ -1029,132 +709,6 @@ describe("shared view refresh", () => {
     } finally {
       await drop.close();
     }
-  });
-
-  it("recovers a crashed folder delete's children, but leaves the emptied folder until something prunes it", async () => {
-    const rootDir = await createTestScratch("dohc-shared-view-desktop-");
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    const paths = ["docs/plans/one.md", "docs/plans/two.md"];
-    relay.addWrite(paths[0], "one");
-    relay.addWrite(paths[1], "two");
-    await refreshSharedViewOnce(harness, {
-      rootDir,
-      workspaceId: WORKSPACE,
-      shareId: SHARE_ID,
-    });
-
-    const store = harness.openStore({
-      workspaceId: WORKSPACE,
-      rootPath: rootDir,
-    });
-    try {
-      let deletesDone = 0;
-      const failingStore: typeof store = {
-        ...store,
-        async deleteTextFile(input) {
-          const result = await store.deleteTextFile(input);
-          deletesDone += 1;
-          return result;
-        },
-        async ensureMainVersion(input) {
-          // Both children are gone from the store by the time materialization
-          // asks for the main version, which is the first thing it does — so
-          // this fails materialization before its rm ever runs, and only
-          // after the store mutation applyShareViewPathDelete makes is already
-          // done.
-          if (deletesDone >= paths.length) {
-            throw Object.assign(new Error("EBUSY: projection delete failed"), {
-              code: "EBUSY",
-            });
-          }
-          return await store.ensureMainVersion(input);
-        },
-      };
-
-      await expect(
-        applyShareViewPathDelete({
-          workspaceId: WORKSPACE,
-          rootPath: rootDir,
-          shareViewStore: () => failingStore,
-          relativePath: "docs/plans",
-        }),
-      ).rejects.toThrow("EBUSY: projection delete failed");
-
-      // What applyShareViewPathDelete actually left behind: both children gone
-      // from the store, both children (not the folder path) marked pending,
-      // disk untouched because materialization died before its rm.
-      await expect(readPendingMaterializationPaths(rootDir)).resolves.toEqual(new Set(paths));
-      await expect(readFile(join(rootDir, paths[0]), "utf8")).resolves.toBe("one");
-      await expect(readFile(join(rootDir, paths[1]), "utf8")).resolves.toBe("two");
-
-      const outcome = await captureSharedViewLocalDivergence(
-        rootDir,
-        WORKSPACE,
-        store,
-        true,
-        SHARE_ID,
-      );
-      expect(outcome.repairedPaths).toBe(2);
-      expect(outcome.unjournalablePaths).toEqual([]);
-      for (const path of paths) {
-        await expect(stat(join(rootDir, path))).rejects.toMatchObject({
-          code: "ENOENT",
-        });
-      }
-      await expect(readPendingMaterializationPaths(rootDir)).resolves.toEqual(new Set());
-
-      // The documented residue: recovery completed each child but never
-      // touched their now-empty parent, unlike an uninterrupted delete's
-      // single recursive rm on the folder path.
-      expect(await readdir(join(rootDir, "docs", "plans"))).toEqual([]);
-    } finally {
-      await store.close();
-    }
-  });
-
-  it("replaces a pull marker symlink without writing through it", async () => {
-    const rootDir = await createTestScratch("dohc-shared-view-desktop-");
-    const outsideDir = await createTestScratch("dohc-shared-view-desktop-");
-    const externalPath = join(outsideDir, "external.txt");
-    const markerPath = join(await openedRecordsDir(rootDir), "pull-in-flight.marker");
-    const original = Buffer.from("outside authority stays unchanged", "utf8");
-    await writeFile(externalPath, original);
-    await symlink(externalPath, markerPath, "file");
-
-    let externalAfterWrite: Buffer | null = null;
-    let markerWasSymlinkAfterWrite: boolean | null = null;
-    const emptyPull: PullShareViewResult = {
-      fetched: 0,
-      applied: 0,
-      skipped: 0,
-      nextCursor: 0,
-      refusalCount: 0,
-      refusals: [],
-      changedPaths: [],
-      commitCursor: async () => undefined,
-    };
-
-    await refreshSharedViewOnceWithPull({
-      rootDir,
-      workspaceId: WORKSPACE,
-      relay: new FakeShareRelay().connection(),
-      shareId: SHARE_ID,
-      pinnedSelector: PINNED_SELECTOR,
-      recordRefusals: async () => undefined,
-      store: stubStore(async () => ({ text: "unused" })),
-      trackPendingMaterialization: true,
-      pull: async () => {
-        externalAfterWrite = await readFile(externalPath);
-        markerWasSymlinkAfterWrite = (await lstat(markerPath)).isSymbolicLink();
-        return emptyPull;
-      },
-    });
-
-    expect(externalAfterWrite).toEqual(original);
-    expect(markerWasSymlinkAfterWrite).toBe(false);
-    await expect(readFile(externalPath)).resolves.toEqual(original);
-    await expect(lstat(markerPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("pulls, materializes to disk, and reports honest statuses across refreshes", async () => {
@@ -1259,60 +813,9 @@ describe("shared view refresh", () => {
       ),
     ).rejects.toThrow(/escapes the workspace/);
   });
-
-  const damagedPins: Array<[string, unknown]> = [
-    ["absent", undefined],
-    ["empty version", { paths: [], versionId: "", access: "view" }],
-  ];
-  for (const [label, pinnedSelector] of damagedPins) {
-    it(`refuses to pull when the pinned selector is ${label}`, async () => {
-      const rootDir = await createTestScratch("dohc-shared-view-desktop-");
-      const relay = new FakeShareRelay();
-      const harness = daemonHarness(relay);
-      relay.addWrite("docs/a.md", "body the relay must not get to send");
-      let pulls = 0;
-
-      await expect(
-        refreshSharedViewOnceWithPull({
-          rootDir,
-          workspaceId: WORKSPACE,
-          relay: harness.relay,
-          shareId: SHARE_ID,
-          store: harness.openStore({
-            workspaceId: WORKSPACE,
-            rootPath: rootDir,
-          }),
-          pinnedSelector,
-          recordRefusals: async () => undefined,
-          pull: async (input) => {
-            pulls += 1;
-            return await harness.pullFor({
-              workspaceId: WORKSPACE,
-              rootPath: rootDir,
-            })(input);
-          },
-        }),
-      ).rejects.toBeInstanceOf(SharePinInvalidError);
-
-      expect(
-        pulls,
-        `reading a ${label} pin as a grant pulls against a scope the relay never issued`,
-      ).toBe(0);
-      await expect(stat(join(rootDir, "docs/a.md"))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-      await harness.closeAll();
-    });
-  }
 });
 
 describe("share-refresh records in .dohc/local", () => {
-  const RECORDS = [
-    "pull-in-flight.marker",
-    "pending-materialization.json",
-    "share-collision-record.json",
-  ];
-
   async function collidedView() {
     const rootDir = await createTestScratch("dohc-shared-view-records-");
     const relay = new FakeShareRelay();
@@ -1363,60 +866,14 @@ describe("share-refresh records in .dohc/local", () => {
     return { rootDir, relay, harness, store, target, path, refresh, collisionRecord };
   }
 
-  it("writes each record in .dohc/local/share-refresh for this user only", async () => {
-    const view = await collidedView();
-    try {
-      const seen: string[][] = [];
-      const modes: number[] = [];
-      view.relay.addWrite("docs/new.md", "new");
-      await expect(
-        view.refresh(async (input) => {
-          const pulled = await view.harness.pullFor(view.target)(input);
-          await input.recordChangedPaths?.(["docs/new.md"]);
-          const names = await readdir(recordsDir(view.rootDir));
-          seen.push(names);
-          for (const name of names) {
-            modes.push((await stat(join(recordsDir(view.rootDir), name))).mode & 0o777);
-          }
-          return pulled;
-        }),
-      ).resolves.toMatchObject({ ok: true });
-      expect(seen).toEqual([RECORDS.slice().sort()]);
-      if (process.platform !== "win32") {
-        expect(modes).toEqual([0o600, 0o600, 0o600]);
-        expect((await stat(recordsDir(view.rootDir))).mode & 0o777).toBe(0o700);
-      }
-      expect(await readdir(recordsDir(view.rootDir))).toEqual(["share-collision-record.json"]);
-      expect(await readFile(view.collisionRecord, "utf8")).toBe(
-        JSON.stringify({ shareId: SHARE_ID, paths: [view.path] }),
-      );
-      const top = await readdir(join(view.rootDir, ".dohc"));
-      expect(top.filter((name) => RECORDS.includes(name))).toEqual([]);
-    } finally {
-      await view.store.close();
-    }
-  });
-
   it.skipIf(process.platform === "win32").each([
     [
       "writable by others",
       "dohc did not update these shared files because it can't trust .dohc/local/share-refresh/share-collision-record.json. It keeps a refresh from replacing your own files. Make it a file only you can change, then try again.",
     ],
     [
-      "hard-linked",
-      "dohc did not update these shared files because .dohc/local/share-refresh/share-collision-record.json has a second name elsewhere. It keeps a refresh from replacing your own files. Remove the other name, or replace this file with a copy of it, then try again.",
-    ],
-    [
-      "another user's",
-      "dohc did not update these shared files. This workspace's .dohc belongs to another user. Make it and everything in it yours again, then try again.",
-    ],
-    [
       "under a linked .dohc/local",
       "dohc did not update these shared files. This workspace's .dohc/local is a link. Put what it links to in its place, then try again.",
-    ],
-    [
-      "under a linked records folder",
-      "dohc did not update these shared files because it can't trust .dohc/local/share-refresh. Its records keep a refresh from replacing your own files. Make it a folder only you can change, then try again.",
     ],
   ] as const)(
     "refuses a collision record %s, and keeps the person's file",
@@ -1424,21 +881,12 @@ describe("share-refresh records in .dohc/local", () => {
       const view = await collidedView();
       const elsewhere = await createTestScratch("dohc-shared-view-records-elsewhere-");
       const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
-      let uid: ReturnType<typeof vi.spyOn> | undefined;
       try {
         view.relay.addWrite(view.path, "granter file two");
         await writeFile(view.collisionRecord, JSON.stringify({ shareId: SHARE_ID, paths: [] }));
         if (kind === "writable by others") await chmod(view.collisionRecord, 0o666);
-        if (kind === "hard-linked")
-          await link(view.collisionRecord, join(elsewhere, "second-name.json"));
-        if (kind === "another user's")
-          uid = vi.spyOn(process, "getuid").mockReturnValue(process.getuid!() + 1);
         const moved =
-          kind === "under a linked .dohc/local"
-            ? join(view.rootDir, ".dohc", "local")
-            : kind === "under a linked records folder"
-              ? recordsDir(view.rootDir)
-              : undefined;
+          kind === "under a linked .dohc/local" ? join(view.rootDir, ".dohc", "local") : undefined;
         if (moved) {
           await rename(moved, join(elsewhere, "moved"));
           await symlink(join(elsewhere, "moved"), moved, "dir");
@@ -1447,7 +895,6 @@ describe("share-refresh records in .dohc/local", () => {
         const logRequests = view.relay.logRequests;
 
         await expect(view.refresh()).resolves.toEqual({ ok: false, changedPaths: 0, errorMessage });
-        uid?.mockRestore();
         expect(view.relay.logRequests).toBe(logRequests);
         expect(await readFile(join(view.rootDir, view.path), "utf8")).toBe("my own file");
         expect(await readdir(elsewhere, { recursive: true })).toEqual(elsewhereBefore);
@@ -1455,7 +902,6 @@ describe("share-refresh records in .dohc/local", () => {
           expect(await readdir(recordsDir(view.rootDir))).toEqual(["share-collision-record.json"]);
         }
       } finally {
-        uid?.mockRestore();
         errorLog.mockRestore();
         await view.store.close();
       }

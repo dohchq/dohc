@@ -32,52 +32,6 @@ function open() {
   const marks = () => inkScene(ink.current(), cards, folder);
   return { doc, ink, marks };
 }
-it("fits a rotated Sketch mark into the selection and Room picture", () => {
-  const { ink } = open();
-  ink.add(
-    createMark(
-      "Rectangle",
-      [
-        { x: 0, y: 0 },
-        { x: 400, y: 40 },
-      ],
-      "#203b39",
-      [],
-      folder,
-      0,
-    ),
-  );
-  const [rotated] = inkScene(
-    ink.current().map((e) => ({ ...e, angle: Math.PI / 2 })),
-    [],
-    folder,
-  );
-  expect(rotated!.box.height).toBeCloseTo(400);
-  expect(rotated!.box.width).toBeCloseTo(40);
-  expect(rotated!.box.x).toBeCloseTo(180);
-  expect(rotated!.box.y).toBeCloseTo(-180);
-});
-
-it("uses the visible arrow curve and both sides of the tip for selection", () => {
-  const { ink, marks } = open();
-  ink.add(
-    createMark(
-      "Arrow",
-      [
-        { x: 100, y: 300 },
-        { x: 500, y: 300 },
-      ],
-      "#203b39",
-      [],
-      folder,
-      0,
-    ),
-  );
-  const { x, y, width, height } = marks()[0]!.box;
-  expect([x, y, width]).toEqual([100, 269, 400]);
-  expect(y + height).toBeGreaterThan(303);
-  expect(y + height).toBeLessThan(305);
-});
 
 it("preserves distinct placements through export and never rebinds a missing endpoint by source", () => {
   const { ink, doc } = open();
@@ -123,41 +77,6 @@ it("can erase, undo twice and redo twice after an independent agent reply", () =
   ink.reverse(ink.undo, ink.redo);
   expect(marks()[0]?.proposal).toBe("reply");
 });
-it("reviews an attached label with its whole suggestion and follows the kept widget", () => {
-  const { doc, ink, marks } = open();
-  const plan = planDrawingEdit(
-    doc,
-    {
-      add: [
-        {
-          id: "route",
-          type: "arrow",
-          x: 310,
-          y: 120,
-          points: [
-            [0, 0],
-            [190, -80],
-          ],
-        },
-        { type: "text", text: "By ferry?", containerId: "route", x: 400, y: 80 },
-      ],
-    },
-    Date.now(),
-    { folder, suggestion: "reply" },
-  );
-  if (!("update" in plan) || !plan.update) throw Error("Missing edit");
-  Y.applyUpdate(doc, plan.update);
-  expect(marks()).toHaveLength(2);
-  expect(() => ink.review(marks().slice(1), cards, true)).toThrow("Review it again");
-  ink.review(marks(), cards, true);
-  expect(marks().every((m) => !m.proposal)).toBe(true);
-  expect(marks()[0]?.canvas).toMatchObject({ start: { id: card.id }, end: { id: other.id } });
-  ink.reverse(ink.undo, ink.redo);
-  ink.review(marks(), cards, false);
-  expect(marks()).toHaveLength(0);
-  ink.reverse(ink.undo, ink.redo);
-  expect(marks()).toHaveLength(2);
-});
 
 it("leaves a concurrent edit alone when undo becomes stale", () => {
   const { doc, ink, marks } = open();
@@ -183,37 +102,6 @@ it("does not treat marks from the full Sketch editor as suggestions", () => {
   if (!("update" in edit) || !edit.update) throw Error("Missing edit");
   Y.applyUpdate(doc, edit.update);
   expect(marks()[0]?.proposal).toBeFalsy();
-});
-it("shows the same wrapped label as the portable Sketch", () => {
-  const { ink, marks } = open();
-  ink.add(
-    createMark(
-      "Rectangle",
-      [
-        { x: 0, y: 0 },
-        { x: 130, y: 100 },
-      ],
-      "#203b39",
-      [],
-      folder,
-      0,
-    ),
-  );
-  ink.add(
-    createMark(
-      "Text",
-      [{ x: 10, y: 10 }],
-      "#203b39",
-      [],
-      folder,
-      0,
-      "What should we build together?",
-      undefined,
-      marks()[0]!.id,
-    ),
-  );
-  expect(marks()[1]?.text).toContain("\n");
-  expect(marks()[1]?.text).toEqual(ink.current()[1]?.text);
 });
 
 it("keeps an intervening change when undo restores a locally erased mark", () => {

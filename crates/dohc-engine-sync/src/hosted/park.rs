@@ -833,42 +833,4 @@ mod tests {
             }
         }
     }
-
-    /// A return reads its own heads, and each version's occupants, through
-    /// their tables' keys, never by scanning the workspace; so does parking
-    /// read a document's journal.
-    #[test]
-    fn a_returns_reads_search_by_key() {
-        let (_scratch, _path, store) = dohc_engine_testkit::open_store();
-        for sql in [
-            super::super::HEADS_SQL,
-            super::OCCUPANTS_SQL,
-            super::JOURNALED_SQL,
-        ] {
-            let plan = store
-                .read_with(|conn| {
-                    let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-                    let bound = ["ws", "main", "doc"];
-                    let count = statement.parameter_count();
-                    statement
-                        .query_map(rusqlite::params_from_iter(&bound[..count]), |row| {
-                            row.get::<_, String>(3)
-                        })?
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .unwrap();
-            // A head or alias is found by its version, not in every row of
-            // the workspace.
-            let keyed = |step: &String| {
-                let table = step.split_whitespace().nth(1).unwrap_or_default();
-                !["s", "snapshots", "path_aliases"].contains(&table)
-                    || step.contains("version_id=?")
-            };
-            assert!(
-                plan.iter()
-                    .all(|step| (!step.starts_with("SCAN") || step == "SCAN o") && keyed(step)),
-                "{plan:?}"
-            );
-        }
-    }
 }

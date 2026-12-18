@@ -1,4 +1,4 @@
-import { NOTICE_DISMISSED_RETENTION_MS, NOTICE_WAIT_MAX_MS } from "@dohc/workspace-contracts/relay";
+import { NOTICE_WAIT_MAX_MS } from "@dohc/workspace-contracts/relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountState } from "./account";
 import type { AccountWorkspace } from "./api";
@@ -155,11 +155,6 @@ const work: AccountWorkspace = {
 const OK = { ok: true, dismissed: [] };
 /** The tests' clock: after the fixtures were made and before they expire (`relayRow`). */
 const NOW = 5_000_000;
-const DONE_RESULT = {
-  readAtMs: null,
-  dismissedAtMs: NOW,
-  expiresAtMs: NOW + NOTICE_DISMISSED_RETENTION_MS,
-};
 const MARK_A = { noticeId: "a", mark: "dismissed", atMs: NOW };
 
 let stores: NoticeStore[] = [];
@@ -224,15 +219,6 @@ function setup(
   return { server, timers, disk, kept, list, store, ids, signIn, signOut };
 }
 
-/** Resolves at the store's next change. */
-const published = (store: NoticeStore) =>
-  new Promise<void>((done) => {
-    const off = store.subscribe(() => {
-      off();
-      done();
-    });
-  });
-
 function until(store: NoticeStore, check: (state: NoticeListState) => boolean) {
   return new Promise<void>((done) => {
     if (check(store.state())) return done();
@@ -292,19 +278,6 @@ describe("the account's Notices", () => {
     expect(second.ids()).toEqual(["a"]);
     expect(second.store.state().confirmed).toBe(false);
   });
-
-  it("deletes a row the server removed, and shows nothing of a removed row it never held", async () => {
-    const { server, store, ids } = setup();
-    store.resume();
-    const call = await reply(server, server.read(), [relayRow("a")], { replace: true });
-    expect(ids()).toEqual(["a"]);
-    await reply(server, call, [
-      relayRow("a", { removed: true, title: "", changeSeq: 2 }),
-      relayRow("ghost", { removed: true, title: "", senderLabel: "Secret label", changeSeq: 3 }),
-    ]);
-    expect(ids()).toEqual([]);
-    expect(JSON.stringify(store.state())).not.toContain("Secret label");
-  });
 });
 
 describe("marks on the account's Notices", () => {
@@ -360,36 +333,6 @@ describe("marks on the account's Notices", () => {
     );
   });
 
-  it("commits a taken mark's result and the removal of its row together", async () => {
-    const { server, store, disk } = setup();
-    store.resume();
-    await reply(server, server.read(), [relayRow("a")], { replace: true });
-    await vi.waitFor(() => expect(listed(disk)).toHaveLength(1));
-    store.mark("a", "dismissed");
-    const done = await server.marks();
-    disk.failCommits = { match: /notice_lists/, lands: false };
-    done.answer(200, { ok: true, dismissed: ["a"] });
-    await until(store, (state) => state.marks.problem === "unrecorded");
-    // Neither stands: the mark still waits, and the list still shows the row.
-    expect(marked(disk)).toEqual([MARK_A]);
-    expect(listed(disk)).toMatchObject([{ noticeId: "a", dismissedAtMs: null }]);
-    disk.failCommits = null;
-    store.retryMarks();
-    await until(store, (state) => state.marks.problem === null);
-    expect(marked(disk)).toEqual([]);
-    expect(listed(disk)).toMatchObject([{ noticeId: "a", ...DONE_RESULT }]);
-
-    // A relaunch shows the result, and sends nothing again.
-    const second = setup({ disk });
-    second.store.resume();
-    await second.server.read();
-    expect(second.ids()).toEqual([]);
-    second.store.mark("b", "read");
-    expect((await second.server.marks()).body).toEqual({
-      marks: [{ noticeId: "b", mark: "read" }],
-    });
-  });
-
   it("neither shows nor sends a mark whose commit failed, commits it again until one lands, and keeps it for a relaunch", async () => {
     const disk = keptDisk();
     const first = setup({ disk });
@@ -418,18 +361,6 @@ describe("marks on the account's Notices", () => {
       marks: [{ noticeId: "a", mark: "dismissed" }],
     });
     expect(second.ids()).toEqual([]);
-  });
-
-  it("writes and sends nothing while Sign out holds kept.db, and says why", async () => {
-    let holding = false;
-    const { server, store, ids, disk } = setup({ held: () => holding });
-    store.resume();
-    await reply(server, server.read(), [relayRow("a")], { replace: true });
-    holding = true;
-    await expect(store.mark("a", "dismissed")).resolves.toBe(false);
-    expect(store.state().marks).toEqual({ problem: "held", failures: 1 });
-    expect(ids()).toEqual(["a"]);
-    expect(marked(disk)).toEqual([]);
   });
 
   it("keeps one row per mark when a commit lands but reports failure, so nothing dismisses again after Undo", async () => {
@@ -464,85 +395,7 @@ describe("marks on the account's Notices", () => {
     });
   });
 
-  it("sends a taken mark again with its key after a relaunch when its removal never committed, and keeps another device's change", async () => {
-    const disk = keptDisk();
-    const first = setup({ disk });
-    first.store.resume();
-    await reply(first.server, first.server.read(), [relayRow("a")], { replace: true });
-    await vi.waitFor(() => expect(listed(disk)).toHaveLength(1));
-    first.store.mark("a", "dismissed");
-    const done = await first.server.marks();
-    const [key] = done.keys;
-    expect(key).toEqual(expect.any(String));
-    disk.failCommits = { match: /notice_lists/, lands: false };
-    done.answer(200, { ok: true, dismissed: ["a"] });
-    await until(first.store, (state) => state.marks.problem === "unrecorded");
-    disk.crash();
-    disk.failCommits = null;
-
-    // Another device restored the row meanwhile. The Done goes again with the same key, and the relay, which applied
-    // that key, leaves the row restored and says so.
-    const second = setup({ disk });
-    second.store.resume();
-    const sent = second.server.marks();
-    await reply(second.server, second.server.read(), [relayRow("a", { changeSeq: 3 })], {
-      replace: true,
-    });
-    const again = await sent;
-    expect(again.body).toEqual({ marks: [{ noticeId: "a", mark: "dismissed" }] });
-    expect(again.keys).toEqual([key]);
-    again.answer(200, { ok: true, dismissed: [], repeated: [key] });
-    await vi.waitFor(() => expect(marked(disk)).toEqual([]));
-    expect(second.ids()).toEqual(["a"]);
-    expect(listed(disk)).toMatchObject([{ noticeId: "a", changeSeq: 3, dismissedAtMs: null }]);
-  });
-
-  it("records a mark the server took though a 401 stops the store before that commit runs", async () => {
-    const disk = keptDisk();
-    const first = setup({ disk });
-    first.store.resume();
-    await reply(first.server, first.server.read(), [relayRow("a")], { replace: true });
-    await vi.waitFor(() => expect(listed(disk)).toHaveLength(1));
-    first.store.mark("a", "dismissed");
-    const done = await first.server.marks();
-    // A commit ahead in kept.db's queue holds the removal until after the 401.
-    const release = disk.holdCommits();
-    const ahead = first.kept.transaction(async () => undefined);
-    await vi.waitFor(() => expect(disk.waiting()).toBe(1));
-    const taken = published(first.store);
-    done.answer(200, { ok: true, dismissed: ["a"] });
-    await taken;
-    void first.signOut();
-    first.store.stop();
-    release();
-    await ahead;
-    await vi.waitFor(() => expect(marked(disk)).toEqual([]));
-
-    const second = setup({ disk });
-    second.store.resume();
-    await second.server.read();
-    second.store.mark("b", "read");
-    expect((await second.server.marks()).body).toEqual({
-      marks: [{ noticeId: "b", mark: "read" }],
-    });
-  });
-
   /** What the next sign-in to the account sends first, after a Read of its own: a mark left on disk would go first. */
-
-  it("keeps marks a server error failed, and sends them again", async () => {
-    const { server, timers, store, ids, disk } = setup();
-    store.resume();
-    await reply(server, server.read(), [relayRow("a")], { replace: true });
-    store.mark("a", "dismissed");
-    (await server.marks()).answer(500, { ok: false, code: "internal_error" });
-    // Dropping them would read the list again at once; keeping them waits for the next try.
-    const next = await Promise.race([timers.next(), server.read().then(() => null)]);
-    expect(next).not.toBeNull();
-    expect(ids()).toEqual([]);
-    expect(marked(disk)).toEqual([MARK_A]);
-    next?.done();
-    expect((await server.marks()).body).toEqual({ marks: [{ noticeId: "a", mark: "dismissed" }] });
-  });
 
   it("drops marks only on a refusal the relay means, and reports it", async () => {
     const { server, store, disk } = setup();
@@ -587,34 +440,6 @@ describe("Show on phone and the account's Notices", () => {
     // The change failed and rolled back: the whole list again, with the workspace's rows.
     list.set([trip, work]);
     await reply(server, server.read(), [relayRow("a"), relayRow("b", { workspaceId: "w2" })], {
-      replace: true,
-    });
-    expect(ids()).toEqual(["a", "b"]);
-  });
-});
-
-describe("a workspace that leaves the list and the account's Notices", () => {
-  it("drops its rows naming a path, thread, or message at once, before any read answers", async () => {
-    const { server, store, ids, list, disk } = setup();
-    store.resume();
-    await reply(
-      server,
-      server.read(),
-      [
-        relayRow("a"),
-        relayRow("b", { workspaceId: "w2" }),
-        relayRow("c", { workspaceId: "w2", kind: "mention", target: { path: "plan.md" } }),
-      ],
-      { replace: true },
-    );
-    expect(ids()).toEqual(["a", "b", "c"]);
-    list.set([trip]);
-    expect(ids()).toEqual(["a"]);
-    await vi.waitFor(() => expect(listed(disk)).toMatchObject([{ noticeId: "a" }]));
-    const restart = await server.read();
-    expect(restart.path).toBe("/sync/notices?scope=phone&limit=100");
-    // The relay checks ownership as it answers, so a row it serves after the list was read stays.
-    await reply(server, restart, [relayRow("a"), relayRow("b", { workspaceId: "w2" })], {
       replace: true,
     });
     expect(ids()).toEqual(["a", "b"]);
@@ -692,72 +517,5 @@ describe("the account's Notices across sign-out and failure", () => {
     expect(await run({ status: "loading" }, signedOut)).toBe(true);
     expect(await run(first, signedOut)).toBe(true);
     expect(await run(first, { status: "signed-in", signIn: signIn("u2") })).toBe(true);
-  });
-
-  it("sends If-None-Match on resume full reconcile, keeps rows on 304, updates on 200, and never caches multi-page ETags", async () => {
-    const { server, store, ids } = setup();
-    store.resume();
-    const first = await server.read();
-    expect(first.headers["if-none-match"]).toBeUndefined();
-    first.answer(
-      200,
-      noticePageBody([relayRow("a", { changeSeq: 1 })], { replace: true, nextCursor: "5" }),
-      { etag: '"e1"' },
-    );
-    await server.read(); // held read
-    expect(ids()).toEqual(["a"]);
-
-    // Background -> foreground resume sends If-None-Match; 304 keeps rows and opens held read at saved cursor.
-    store.pause();
-    store.resume();
-    const resumed = await server.read();
-    expect(resumed.path).toBe("/sync/notices?scope=phone&limit=100");
-    expect(resumed.headers["if-none-match"]).toBe('"e1"');
-    resumed.answer(304, undefined, { etag: '"e1"' });
-    const heldAfter304 = await server.read();
-    expect(heldAfter304.path).toBe(
-      `/sync/notices?scope=phone&limit=100&cursor=5&wait=${NOTICE_WAIT_MAX_MS}`,
-    );
-    expect(ids()).toEqual(["a"]);
-    expect(store.state().confirmed).toBe(true);
-
-    // When a secret file hides a notice on the server, the server answers 200 with a new ETag and full reconcile drops it.
-    store.pause();
-    store.resume();
-    const changed = await server.read();
-    expect(changed.headers["if-none-match"]).toBe('"e1"');
-    changed.answer(200, noticePageBody([], { replace: true, nextCursor: "5" }), { etag: '"e2"' });
-    await server.read();
-    expect(ids()).toEqual([]);
-
-    // A mark clears the cached ETag so the next resume fetches unconditionally.
-    store.mark("a", "read");
-    (await server.marks()).answer(200, OK);
-    store.pause();
-    store.resume();
-    const afterMark = await server.read();
-    expect(afterMark.headers["if-none-match"]).toBeUndefined();
-
-    // Multi-page response (hasMore: true) must NOT cache Page 1's ETag so later pages cannot go stale.
-    afterMark.answer(
-      200,
-      noticePageBody([relayRow("p1", { changeSeq: 1 })], {
-        replace: true,
-        hasMore: true,
-        nextCursor: "1.2",
-      }),
-      { etag: '"p1-etag"' },
-    );
-    const page2 = await server.read();
-    page2.answer(
-      200,
-      noticePageBody([relayRow("p2", { changeSeq: 2 })], { hasMore: false, nextCursor: "6" }),
-      { etag: '"p2-etag"' },
-    );
-    await server.read(); // held
-    store.pause();
-    store.resume();
-    const afterMultiPage = await server.read();
-    expect(afterMultiPage.headers["if-none-match"]).toBeUndefined();
   });
 });

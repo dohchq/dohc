@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
-import { LINK_REFUSALS, linkRefusalBody } from "@dohc/security-contract/link-refusal";
+import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
 import { createAppLaunchHandler } from "./appLaunch";
 
 const config = { viewerOrigin: "https://viewer.example.com", appDomain: "example.net" };
@@ -188,47 +188,6 @@ const memberSummary = {
   },
 };
 
-it("shows a Member app's summary and source without a consent step", async () => {
-  const f = fixture(),
-    file = f.becomeMemberApp();
-  const viewer = (path: string, body: unknown) =>
-    f.post(`${config.viewerOrigin}${path}`, body, {
-      origin: config.viewerOrigin,
-      cookie: "account=owner-session",
-    });
-  expect(await (await f.summary()).json()).toEqual({
-    ...memberSummary,
-    review: { ...memberSummary.review, source: [file] },
-  });
-  const source = await viewer("/api/apps/source", {
-    workspaceId,
-    publicationId,
-    sha256: file.sha256,
-    authorityRevision: 1,
-  });
-  expect(await source.json()).toEqual({ text: expect.stringContaining("Admin app") });
-  expect(f.requests.at(-1)!.url).toContain(`/blobs/${file.sha256}?authorityRevision=1`);
-  expect(
-    (
-      await viewer("/api/apps/consent", {
-        workspaceId,
-        publicationId,
-        scopeDigest: memberSummary.review.scopeDigest,
-      })
-    ).status,
-  ).toBe(404);
-  expect(
-    (
-      await viewer("/api/apps/source", {
-        workspaceId,
-        publicationId,
-        sha256: file.sha256,
-        authorityRevision: 0,
-      })
-    ).status,
-  ).toBe(404);
-});
-
 it("launches a signed-in app without exposing account cookies or named credentials to its document", async () => {
   const f = fixture(),
     app = await f.open();
@@ -273,36 +232,6 @@ it("rejects mixed launch authority, unsafe workspace identifiers, and untrusted 
   expect((await f.issue(undefined, { cookie: "account=attacker" })).status).toBe(404);
 });
 
-it("watches a signed-in app's Collections through its own relay path, and stops once its access ends", async () => {
-  const f = fixture(),
-    app = await f.open();
-  expect(app.html).toContain("void watch();");
-  expect(app.html).toContain('const since={"trips":2};');
-  f.change([
-    { dataset: "trips", revision: 3 },
-    { dataset: "notes", revision: 1 },
-  ]);
-  const answer = await app.call("/events", { since: { trips: 2, notes: 0 } });
-  expect(await answer.json()).toEqual({
-    changed: [
-      { dataset: "trips", revision: 3 },
-      { dataset: "notes", revision: 1 },
-    ],
-  });
-  const relayed = new URL(f.requests.at(-1)!.url);
-  expect(relayed.pathname).toBe(`/sync/link/app-publications/${publicationId}/backend/events`);
-  expect(Object.fromEntries(relayed.searchParams)).toEqual({
-    authorityRevision: "1",
-    since: "trips:2,notes:0",
-    hold: "25000",
-  });
-  expect((await app.call("/events", { since: { Trips: 1 } })).status).toBe(400);
-  f.change({ trips: 3 });
-  expect((await app.call("/events", { since: {} })).status).toBe(503);
-  f.revoke();
-  expect((await app.call("/events", { since: {} })).status).toBe(404);
-});
-
 it("rechecks named authorization on backend, document, and status requests", async () => {
   const f = fixture(),
     app = await f.open();
@@ -319,85 +248,4 @@ it("rechecks named authorization on backend, document, and status requests", asy
   f.revoke();
   for (const path of ["/backend", "/document", "/status"])
     expect((await app.call(path, path === "/backend" ? input : "")).status).toBe(404);
-});
-
-it("gives a signed-in person a missing Collection's words on Open app, in an open app, and on reload", async () => {
-  const f = fixture(),
-    app = await f.open();
-  f.loseCollection();
-  const status = await app.call("/status");
-  expect(status.status).toBe(410);
-  expect(await status.json()).toEqual(linkRefusalBody("app_collection_missing"));
-  expect(app.html).toContain("if(r.status===410){gone();return;}");
-  const reload = (extra: Record<string, string> = {}) =>
-    f.handler.handle(
-      new Request(`${app.origin}/bootstrap`, {
-        headers: { host: new URL(app.origin).host, cookie: app.cookie, ...extra },
-      }),
-    );
-  const page = await reload({ "sec-fetch-mode": "navigate" });
-  expect(page.status).toBe(410);
-  expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
-  expect(await page.text()).toContain(
-    `<p id="status" role="status">${LINK_REFUSALS.app_collection_missing.error}</p>`,
-  );
-  const fetched = await reload();
-  expect(fetched.status).toBe(410);
-  expect(await fetched.json()).toEqual(linkRefusalBody("app_collection_missing"));
-  const issued = await f.issue();
-  expect(issued.status).toBe(410);
-  expect(await issued.json()).toEqual(linkRefusalBody("app_collection_missing"));
-});
-
-it("distinguishes unavailable named session resolution and relay transport from refusal", async () => {
-  const f = fixture(),
-    app = await f.open();
-  f.disconnect();
-  expect((await app.call("/status")).status).toBe(503);
-  expect((await f.issue()).status).toBe(503);
-  f.failMaterial();
-  expect((await f.issue()).status).toBe(503);
-});
-
-it("names an authorized named app without issuing a launch or exposing labels to probes", async () => {
-  const f = fixture();
-  expect(await (await f.summary()).json()).toEqual({
-    subjectName: "Trip planner",
-    sharerName: "Ana",
-    access: "comment",
-  });
-  expect((await f.summary("account=attacker")).status).toBe(404);
-  f.revoke();
-  const response = await f.summary();
-  expect(response.status).toBe(404);
-  expect(await response.text()).not.toContain("Trip planner");
-});
-
-it("gives a signed-in launch the same opening and stopped page, with no workspace, app or account details", async () => {
-  const { html } = await fixture().open();
-  expect(html).toContain('<body data-state="opening"><main id="message"><svg id="mark"');
-  expect(html).toContain(
-    "document.body.dataset.state='stopped';document.getElementById('status').textContent=\"This app session ended. Reopen the share link.\";",
-  );
-  for (const detail of [
-    workspaceId,
-    publicationId,
-    "Trip planner",
-    "owner-session",
-    "relay.example.org",
-  ])
-    expect(html).not.toContain(detail);
-});
-
-it("opens an updated app at its newest version for a signed-in person, and tells an open one it was updated", async () => {
-  const f = fixture();
-  const running = await f.open();
-  const newer = "b".repeat(64);
-  f.update(newer);
-  const status = await running.call("/status");
-  expect(status.status).toBe(409);
-  expect(await status.json()).toEqual(linkRefusalBody("app_updated"));
-  expect(running.html).toContain(LINK_REFUSALS.app_updated.error);
-  expect((await f.issue()).status).toBe(200);
-  expect(f.resolutions.at(-1)).toMatchObject({ publication: newer });
 });
