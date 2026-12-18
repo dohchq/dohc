@@ -318,17 +318,50 @@ test("a theme change repaints the canvas tabs and an open note in one frame", as
       (window as Window & { themedEditor?: Element }).themedEditor = element;
     });
     await editor.getByText("Line 40 of the plan.", { exact: true }).click();
-    await page.keyboard.press("Home");
-    await page.keyboard.press("Shift+End");
-    const editorState = () =>
-      page.evaluate(() => ({
+    // Select the line through the editor, which sets its own state and the
+    // page's together. A keyboard selection reaches the editor only when
+    // selectionchange arrives, and a redraw before then puts the old caret back.
+    type TiptapElement = Element & {
+      editor?: {
+        state: {
+          selection: { from: number; to: number };
+          doc: {
+            textBetween(from: number, to: number): string;
+            descendants(
+              visit: (node: { isTextblock: boolean; textContent: string }, pos: number) => void,
+            ): void;
+          };
+        };
+        commands: { setTextSelection(range: { from: number; to: number }): boolean };
+      };
+    };
+    await editor.evaluate((element, text) => {
+      const tiptap = (element as TiptapElement).editor;
+      if (!tiptap) throw new Error("the note has no editor");
+      let from = -1;
+      tiptap.state.doc.descendants((node, pos) => {
+        if (from < 0 && node.isTextblock && node.textContent === text) from = pos + 1;
+      });
+      if (from < 0) throw new Error(`no "${text}" in the note`);
+      tiptap.commands.setTextSelection({ from, to: from + text.length });
+    }, "Line 40 of the plan.");
+    const editorSelection = () =>
+      editor.evaluate((element) => {
+        const state = (element as TiptapElement).editor?.state;
+        return state ? state.doc.textBetween(state.selection.from, state.selection.to) : null;
+      });
+    await expect.poll(editorSelection).toBe("Line 40 of the plan.");
+    const editorState = async () => ({
+      ...(await page.evaluate(() => ({
         sameEditor:
           document.querySelector(
             '[data-testid="canvas-file-modal"] [data-testid="markdown-editor"][data-note-format="2"][contenteditable="true"]',
           ) === (window as Window & { themedEditor?: Element }).themedEditor,
         scrollTop: document.querySelector<HTMLElement>("[data-themed-scroller]")!.scrollTop,
         selection: getSelection()?.toString(),
-      }));
+      }))),
+      editorSelection: await editorSelection(),
+    });
     const before = await editorState();
     expect(before.sameEditor).toBe(true);
     expect(before.scrollTop).toBeGreaterThan(0);
