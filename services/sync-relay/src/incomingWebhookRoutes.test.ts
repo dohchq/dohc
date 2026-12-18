@@ -122,10 +122,29 @@ describe("incoming webhooks relay routes and drain", () => {
         "UPDATE sync_relay_incoming_webhooks SET collection_path = 'Inbox', collection_id = 'obj-old-inbox' WHERE webhook_id = ?",
       )
       .run(webhook.webhookId);
+    // A Data Collection that lives in a folder named Inbox keeps its webhook.
+    const action = (await (
+      await handler(
+        request("owner", "/sync/ws-1/webhooks", {
+          ...jsonBody({ name: "Data action", collectionPath: "Incoming" }),
+          method: "POST",
+        }),
+      )
+    ).json()) as { webhook: { webhookId: string } };
+    storage.db
+      .prepare(
+        "UPDATE sync_relay_incoming_webhooks SET collection_path = 'Inbox', dataset_target_json = '{}' WHERE webhook_id = ?",
+      )
+      .run(action.webhook.webhookId);
     storage.db.prepare("DELETE FROM sync_relay_migrations WHERE migration_id = ?").run(marker);
 
     initializeIncomingWebhookSchema(storage.db);
     expect(row()).toEqual({ collection_path: "Incoming", collection_id: null });
+    expect(
+      storage.db
+        .prepare("SELECT collection_path FROM sync_relay_incoming_webhooks WHERE webhook_id = ?")
+        .get(action.webhook.webhookId),
+    ).toEqual({ collection_path: "Inbox" });
 
     // Runs once: a webhook pointed at a folder named Inbox afterwards keeps it.
     storage.db

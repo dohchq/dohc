@@ -308,7 +308,7 @@ export function initializeIncomingWebhookSchema(db: SqliteDb): void {
     !db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(INCOMING_RENAME)
   ) {
     db.prepare(
-      "UPDATE sync_relay_incoming_webhooks SET collection_path = ?, collection_id = NULL WHERE collection_path = 'Inbox'",
+      "UPDATE sync_relay_incoming_webhooks SET collection_path = ?, collection_id = NULL WHERE collection_path = 'Inbox' AND dataset_target_json IS NULL",
     ).run(INBOX_COLLECTION_PATH);
     db.prepare(
       "INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)",

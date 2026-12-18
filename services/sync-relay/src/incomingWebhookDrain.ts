@@ -322,39 +322,21 @@ export async function drainIncomingWebhooksForWorkspace(
       });
       let boundCollectionId: string | null = null;
 
-      // A person's own folder that happens to share the name stays theirs.
-      const ownFolder =
-        schemaFile === null &&
-        collectionPath === INBOX_COLLECTION_PATH &&
-        authBeforeSchema.collectionId === null &&
-        (
-          await context.adapter.listTextFilePage({
-            workspaceId: context.workspaceId,
-            versionId: version.id,
-            under: INBOX_COLLECTION_PATH,
-            limit: 1,
-          })
-        ).files.length > 0;
-
       if (schemaFile === null) {
-        if (ownFolder) {
-          const reason = `Paused because a folder named ${INBOX_COLLECTION_PATH} already exists and is not a Collection. Rename it, then resume this webhook.`;
-          progressed = true;
-          context.storage.incomingWebhooks.settleDelivery({
-            workspaceId: context.workspaceId,
-            webhookId: claimed.webhookId,
-            deliveryId: claimed.deliveryId,
-            installId,
-            generation: claimed.acceptedGeneration,
-            leaseId: claimed.acceptedLeaseId,
-            state: "paused",
-            error: reason,
-            pauseWebhookReason: reason,
-            nowMs: context.nowMs(),
-          });
-          continue;
-        }
-        if (collectionPath === INBOX_COLLECTION_PATH && authBeforeSchema.collectionId === null) {
+        const createsIncoming =
+          collectionPath === INBOX_COLLECTION_PATH && authBeforeSchema.collectionId === null;
+        // A person's own folder that happens to share the name stays theirs.
+        const ownFolder =
+          createsIncoming &&
+          (
+            await context.adapter.listTextFilePage({
+              workspaceId: context.workspaceId,
+              versionId: version.id,
+              under: INBOX_COLLECTION_PATH,
+              limit: 1,
+            })
+          ).files.length > 0;
+        if (createsIncoming && !ownFolder) {
           const authBeforeInbox = context.storage.incomingWebhooks.verifyPublicationAuthority({
             workspaceId: context.workspaceId,
             ownerUserId: context.ownerUserId,
@@ -398,7 +380,9 @@ export async function drainIncomingWebhooksForWorkspace(
           }
           boundCollectionId = schemaFile.objectId;
         } else {
-          const reason = "Paused because the target Collection no longer exists.";
+          const reason = ownFolder
+            ? `Paused because a folder named ${INBOX_COLLECTION_PATH} already exists and is not a Collection. Rename it, then resume this webhook.`
+            : "Paused because the target Collection no longer exists.";
           progressed = true;
           context.storage.incomingWebhooks.settleDelivery({
             workspaceId: context.workspaceId,

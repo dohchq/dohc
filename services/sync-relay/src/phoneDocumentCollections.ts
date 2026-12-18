@@ -861,12 +861,13 @@ export async function runPhoneDocumentCollectionWrite(
       } else {
         if (
           (
-            await files.listTextFileMetadata({
+            await files.listTextFilePage({
               workspaceId,
               versionId: "main",
               under: INBOX_COLLECTION_PATH,
+              limit: 1,
             })
-          ).length > 0
+          ).files.length > 0
         )
           // A person's own folder that happens to share the name stays theirs.
           return occupied(
