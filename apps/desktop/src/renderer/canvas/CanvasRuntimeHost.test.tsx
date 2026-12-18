@@ -1115,6 +1115,10 @@ describe("CanvasRuntimeHost", () => {
       }),
     );
     await waitFor(() => expect(open!.getAttribute("aria-current")).toBe("true"));
+    // A half-typed reply survives the move.
+    fireEvent.change(within(open!).getByTestId("file-comment-reply-composer"), {
+      target: { value: "Half a thought" },
+    });
     fireEvent.click(within(open!).getByTestId("file-comment-resolve"));
     await waitFor(() =>
       expect(setChatReaction).toHaveBeenCalledWith({
@@ -1128,6 +1132,10 @@ describe("CanvasRuntimeHost", () => {
     // It moves under Resolved, which stays closed.
     await waitFor(() => expect(within(resolved).getByText("Resolved (3)")).toBeTruthy());
     expect((resolved as HTMLDetailsElement).open).toBe(false);
+    const moved = resolved.querySelector<HTMLElement>('[data-thread-id="thread-replied"]')!;
+    expect(
+      within(moved).getByTestId<HTMLTextAreaElement>("file-comment-reply-composer").value,
+    ).toBe("Half a thought");
     const [mine, , agent] = within(resolved).getAllByTestId("file-comment");
     expect(within(agent!).getByTestId("file-comment-resolved-by").textContent).toBe(
       "Resolved by Agent",

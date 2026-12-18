@@ -146,6 +146,8 @@ export function FileCommentsColumn(props: {
   const [scrollTo, setScrollTo] = useState<string | null>(null);
   // Opens Resolved for the comment a Notice or highlight asked for, not for any selection.
   const [requested, setRequested] = useState<string | null>(null);
+  // A card moves between the open list and Resolved, so its typed reply lives here.
+  const [replies, setReplies] = useState<Record<string, string>>({});
 
   // The Page asks to open a highlighted comment or to start one on a selection.
   const request = useFileCommentRequest(workspaceId, path);
@@ -219,6 +221,8 @@ export function FileCommentsColumn(props: {
       comment={comment}
       lost={comment.thread.quote !== undefined && places?.get(comment.thread.id) === null}
       selected={selected === comment.thread.id}
+      reply={replies[comment.thread.id] ?? ""}
+      onReply={(text) => setReplies((current) => ({ ...current, [comment.thread.id]: text }))}
       workspaceId={workspaceId}
       report={report}
       onOpenPath={props.onOpenPath}
@@ -362,6 +366,8 @@ function CommentCard(props: {
   comment: Comment;
   lost: boolean;
   selected: boolean;
+  reply: string;
+  onReply: (text: string) => void;
   workspaceId: string;
   report: Report;
   onOpenPath: (path: string) => void;
@@ -369,7 +375,7 @@ function CommentCard(props: {
   onSelect: () => void;
 }) {
   const { thread, messages } = props.comment;
-  const [reply, setReply] = useState("");
+  const { reply, onReply: setReply } = props;
   const [sending, setSending] = useState(false);
   const first = messages[0]!;
   const words = commentWords(thread, first.body);
