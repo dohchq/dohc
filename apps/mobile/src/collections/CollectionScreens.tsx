@@ -371,25 +371,36 @@ function Records({
           <Text numberOfLines={2} style={[styles.detail, { color: theme.muted }]}>
             {summary?.heading ?? description.name}
           </Text>
-          <View style={styles.criteria}>
-            {summary?.parts.length ? (
-              <ScrollView horizontal style={styles.tabsWrap} contentContainerStyle={{ gap: 8 }}>
-                {summary.parts.map((part, i) => (
-                  <Text
-                    numberOfLines={1}
-                    key={i}
-                    style={[
-                      styles.criterion,
-                      { backgroundColor: theme.panel, color: theme.ink, borderColor: theme.line },
-                    ]}
-                  >
-                    {part}
-                  </Text>
-                ))}
-              </ScrollView>
-            ) : null}
-            {changed ? <ActionPill label={collectionWords.resetView} onPress={clearQuery} /> : null}
-          </View>
+          {summary?.parts.length || changed ? (
+            <View style={styles.criteria}>
+              {summary?.parts.length ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ flexShrink: 1, flexGrow: 0 }}
+                  contentContainerStyle={{ gap: 8 }}
+                >
+                  {summary.parts.map((part, i) => (
+                    <Text
+                      numberOfLines={1}
+                      key={i}
+                      style={[
+                        styles.criterion,
+                        { backgroundColor: theme.panel, color: theme.ink, borderColor: theme.line },
+                      ]}
+                    >
+                      {part}
+                    </Text>
+                  ))}
+                </ScrollView>
+              ) : null}
+              {changed ? (
+                <View>
+                  <ActionPill label={collectionWords.resetView} onPress={clearQuery} />
+                </View>
+              ) : null}
+            </View>
+          ) : null}
         </View>
       ) : description.tables.length > 1 ? (
         <ScrollView
@@ -964,7 +975,7 @@ function RecordHeader({
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  widget: { paddingHorizontal: 16, paddingVertical: 8, gap: 6, alignItems: "flex-start" },
+  widget: { paddingHorizontal: 16, paddingVertical: 8, gap: 6 },
   criteria: { flexDirection: "row", alignItems: "center", gap: 8 },
   criterion: {
     fontSize: 15,

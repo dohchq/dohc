@@ -100,13 +100,14 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const labels = new Map<string, { presentation?: string; caption: string }>();
   const counts = new Map<string, number>();
   for (const card of cards.values()) {
-    if (!("view" in card) || !card.view) continue;
-    const { kind, search, filters } = card.view;
+    if ("browser" in card) continue;
+    const { kind, search, filters } = card.view ?? { kind: "table" };
     const key = card.reference + kind;
     const count = (counts.get(key) ?? 0) + 1;
     counts.set(key, count);
-    const presentation =
-      kind === "table" ? undefined : collectionWords[kind] + (count > 1 ? " " + count : "");
+    if (kind === "table" && count === 1 && !search && !filters?.length) continue;
+    const type = kind === "table" ? collectionWords.list : collectionWords[kind];
+    const presentation = count > 1 ? type + " " + count : kind === "table" ? undefined : type;
     const parts = [
       search && collectionWords.searchFor(search),
       filters?.length ? collectionWords.filterCount(filters.length) : null,

@@ -610,3 +610,66 @@ describe("a new record and a deletion", () => {
     expect(collections.changes().size).toBe(0);
   });
 });
+
+it("rechecks a filtered list when conflict reload moves a record out of it", async () => {
+  const { server, collections } = setup();
+  const filters = [{ fieldId: "f-paid", value: false }];
+  const row = (paid: boolean, version: number) =>
+    ok({
+      status: "ready",
+      rows: [{ id: "a0", version, values: { "f-paid": paid } }],
+      nextCursor: null,
+      files: {},
+      relations: {},
+    });
+  server.on("POST", OPS + "/collectionRecords", row(false, 1), row(true, 2), records([], null));
+  await collections.open(D, { tableId: "t-people", kind: "table", filters });
+  collections.openRecord(collections.view()!.rows[0]!);
+  expect(await collections.reloadRecord()).toBe(true);
+  while (collections.view()?.reading) await new Promise((done) => setImmediate(done));
+  expect(collections.view()?.opened?.record.values["f-paid"]).toBe(true);
+  expect(collections.view()?.rows).toEqual([]);
+  expect(server.calls.at(-1)?.body).toMatchObject({ filters });
+});
+
+it.each(["search", "more"])(
+  "does not show a board after its grouping field disappears on %s",
+  async (action) => {
+    const { server, collections } = setup();
+    pages(server);
+    await collections.open(D, { tableId: "t-people", kind: "board", field: "f-paid" });
+    const updated = table("t-people", "People");
+    updated.fields = updated.fields.filter((f) => f.fieldId !== "f-paid");
+    server.on(
+      "POST",
+      OPS + "/collection",
+      ok({
+        datasetId: D,
+        name: "Registrations",
+        revision: 4,
+        revisionSha256: SHA,
+        tables: [updated],
+      }),
+    );
+    if (action === "search") await collections.setQuery({ search: "a" });
+    else await collections.more();
+    expect(collections.view()).toMatchObject({ queryUnsupported: true, rows: [] });
+  },
+);
+
+it("clears temporary results when resetting a widget search offline", async () => {
+  const { server, collections } = setup();
+  server.on(
+    "POST",
+    OPS + "/collectionRecords",
+    records(["Porto"], null),
+    records(["Porto", "Belém"], null),
+    "offline",
+  );
+  await collections.open(D, { tableId: "t-people", kind: "table", search: "Porto" });
+  await collections.setQuery({ search: "" });
+  expect(names(collections.view()?.rows)).toEqual(["Porto", "Belém"]);
+  await collections.setQuery({ search: "Porto" });
+  expect(collections.view()?.problem).toBeTruthy();
+  expect(collections.view()).toMatchObject({ search: "Porto", rows: [] });
+});

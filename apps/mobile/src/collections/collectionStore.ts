@@ -464,7 +464,7 @@ export function createWorkspaceCollections(
         sameSort = true;
       } else {
         description =
-          describe || !now.description || described !== datasetId
+          describe || now.target?.kind || !now.description || described !== datasetId
             ? await operations.describe(datasetId)
             : now.description;
         if (!lands()) return;
@@ -713,7 +713,13 @@ export function createWorkspaceCollections(
         !view.queryUnsupported
       )
         return Promise.resolve();
-      update(view.datasetId, { search, sort, next: null, queryUnsupported: false });
+      update(view.datasetId, {
+        search,
+        sort,
+        next: null,
+        queryUnsupported: false,
+        ...(view.target?.kind ? { rows: [], files: {}, relations: {} } : {}),
+      });
       return read("first", false);
     },
     relationOptions(tableId, fieldId, search, after, signal) {
@@ -843,34 +849,36 @@ export function createWorkspaceCollections(
         const description = await operations.describe(datasetId);
         if (!lands()) return false;
         const table = description.tables.find((table) => table.tableId === tableId);
-        const read = table
+        const result = table
           ? await operations.record(datasetId, table, id)
           : { record: null, files: {}, relations: {} };
         if (!lands() || !view?.opened) return false;
         const held = view.opened.record;
-        const record = read.record && newest(read.record, held);
+        const record = result.record && newest(result.record, held);
         const shown = view.tableId === tableId;
+        const recheck = shown && queriedRows(view);
         // A record that's gone leaves its screen, which says so.
         update(datasetId, {
           description,
           rows: !shown
             ? view.rows
-            : record
+            : record && !recheck
               ? view.rows.map((row) => (row.id === id ? newest(record, row) : row))
               : view.rows.filter((row) => row.id !== id),
-          files: shown ? { ...view.files, ...read.files } : view.files,
-          relations: shown ? mergeRelations(view.relations, read.relations) : view.relations,
+          files: shown ? { ...view.files, ...result.files } : view.files,
+          relations: shown ? mergeRelations(view.relations, result.relations) : view.relations,
           problem: null,
           opened: record
             ? {
                 ...view.opened,
                 record,
-                files: record === held ? view.opened.files : read.files,
-                relations: record === held ? view.opened.relations : read.relations,
+                files: record === held ? view.opened.files : result.files,
+                relations: record === held ? view.opened.relations : result.relations,
               }
             : null,
         });
         if (asked && changes.get(key) === asked) setChange(key, null);
+        if (recheck) void read("refresh", false);
         return record !== null;
       } catch (error) {
         const cause = shownProblem(error);

@@ -463,3 +463,25 @@ it("checks the current canvas again after Android chooses a browser", async () =
   expect(s.browser.openBrowserAsync).not.toHaveBeenCalled();
   expect(s.browserFailure).not.toHaveBeenCalled();
 });
+
+it("distinguishes multiple placements of the same list switched to table", async () => {
+  const s = setup([
+    { id: "a", reference: ref(1) },
+    {
+      id: "b",
+      reference: ref(1),
+      view: { kind: "table", filters: [{ fieldId: "paid", value: true }] },
+    },
+    {
+      id: "c",
+      reference: ref(1),
+      view: { kind: "table", filters: [{ fieldId: "paid", value: false }] },
+    },
+  ]);
+  s.server.on("POST", path, reply({ [ref(1)]: list }));
+  const close = s.start();
+  await s.refresh();
+  expect(s.source("b")).not.toEqual(s.source("c"));
+  expect(s.source("b")).toMatchObject({ presentation: "List 2" });
+  close();
+});
