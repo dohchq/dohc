@@ -246,6 +246,7 @@ function authority(
     selector =
       parsed &&
       effectiveShareSelector(
+        // Read at most once, when this selector first judges a path in a canvas.
         () => storage.canvasListFolders(share.workspaceId),
         parsed,
         grant.access,

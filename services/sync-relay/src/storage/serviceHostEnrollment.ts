@@ -610,6 +610,7 @@ function assertShareCovers(
   const parsed = parseStoredAnyShareSelectorJson(share.selectorJson);
   const effective =
     parsed &&
+    // Read at most once, when this selector first judges a path in a canvas.
     effectiveShareSelector(() => storage.canvasListFolders(share.workspaceId), parsed, "edit");
   const granted =
     storage.db
@@ -2712,6 +2713,7 @@ export function enrolledPathCoverage(
   }
   const selector =
     parsed &&
+    // Read at most once, when this selector first judges a path in a canvas.
     effectiveShareSelector(() => storage.canvasListFolders(share.workspaceId), parsed, "edit");
   if (!selector || !isLiveEditShareSelector(selector) || !canonicalLiveSelector(share, selector))
     return () => false;

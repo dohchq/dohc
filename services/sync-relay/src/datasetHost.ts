@@ -916,6 +916,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     const selector =
       parsed &&
       effectiveShareSelector(
+        // Read at most once, when this selector first judges a path in a canvas.
         () => storage.canvasListFolders(share.workspaceId),
         parsed,
         grant.access,
@@ -959,6 +960,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       parsed &&
       namedGrant &&
       effectiveShareSelector(
+        // Read at most once, when this selector first judges a path in a canvas.
         () => storage.canvasListFolders(share.workspaceId),
         parsed,
         namedGrant.access,

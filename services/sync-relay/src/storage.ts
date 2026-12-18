@@ -2117,6 +2117,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     sha256: string;
     semantics: "historical-log" | "current-state";
     selectorPaths?: readonly string[];
+    outsideCanvasLists?: true;
   }): SyncRelayLogRow[] {
     return objectIndexStorage.listObjectMomentLogRowsByBlob(this, input);
   }
@@ -2414,6 +2415,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     selectorPaths: readonly string[];
     sha256: string;
     epochLogFloor: number;
+    outsideCanvasLists?: true;
   }): SyncRelayLogRow[] {
     return currentFilesStorage.listLinkRevisionLogRows(this, input);
   }

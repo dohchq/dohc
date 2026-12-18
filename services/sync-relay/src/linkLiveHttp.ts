@@ -1,3 +1,4 @@
+import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import type { BinaryLike } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { PublicEditRelease } from "@dohc/security-contract";
@@ -156,7 +157,9 @@ export function createLinkLiveHttp(options: {
           const path = createAccountlessPathProjection(authority.effectiveSelector).resolvePath(
             value.path,
           );
-          if (path === null) return null;
+          // A path the share leaves out answers as a missing one, before any level refusal.
+          if (path === null || visibleSharePath(authority.effectiveSelector, path) === null)
+            return null;
           const objectId = options.storage.objectIdAtPathInVersion({
             workspaceId: context.workspaceId,
             versionId: authority.effectiveSelector.versionId ?? "main",

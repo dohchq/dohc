@@ -7,6 +7,7 @@ import type {
 } from "./types";
 import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { SHARED_BLOB_CANDIDATE_LIMIT } from "./limits";
+import { outsideCanvasListFoldersSql } from "./canvasListFolders";
 import { rowToLogRow, rowToObjectMomentRow } from "./rows";
 import { asRecord } from "@dohc/workspace-core";
 import type { ChatMessage } from "@dohc/workspace-contracts/engine";
@@ -22,6 +23,8 @@ export function listObjectMomentLogRowsByBlob(
     sha256: string;
     semantics: "historical-log" | "current-state";
     selectorPaths?: readonly string[];
+    // Leave list folders out before the limit, for a share that leaves them out.
+    outsideCanvasLists?: true;
   },
 ): SyncRelayLogRow[] {
   if (input.selectorPaths?.length === 0) return [];
@@ -37,6 +40,9 @@ export function listObjectMomentLogRowsByBlob(
              WHERE candidate_moment.path = selected.path
                 OR substr(candidate_moment.path, 1, length(selected.path) + 1) = selected.path || '/'
            )`
+    : "";
+  const outsideListsCondition = input.outsideCanvasLists
+    ? `AND ${outsideCanvasListFoldersSql("candidate_moment.path", "candidate_moment.workspace_id")}`
     : "";
   const candidateCtes =
     input.semantics === "current-state"
@@ -67,6 +73,7 @@ export function listObjectMomentLogRowsByBlob(
               AND candidate_moment.relay_seq = latest.relay_seq
              WHERE candidate_moment.blob_sha256 = ?
                ${selectorPathsCondition}
+               ${outsideListsCondition}
              ORDER BY candidate_moment.relay_seq DESC
              LIMIT ?
            )`
@@ -77,6 +84,7 @@ export function listObjectMomentLogRowsByBlob(
                AND candidate_moment.version_id = ?
                AND candidate_moment.blob_sha256 = ?
                ${selectorPathsCondition}
+               ${outsideListsCondition}
              GROUP BY candidate_moment.object_id
              ORDER BY relay_seq DESC
              LIMIT ?

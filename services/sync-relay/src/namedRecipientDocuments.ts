@@ -100,11 +100,14 @@ export function createNamedRecipientDocuments(options: {
           authority.share.workspaceId !== context.workspaceId
         )
           return refuse();
+        const selector = authority.effectiveSelector;
         const snapshot = storage.readCurrentFileState({
           workspaceId: context.workspaceId,
           versionId: "main",
-          selectorPaths: authority.effectiveSelector.paths,
+          selectorPaths: selector.paths,
           limit: options.maxFiles,
+          // Only files the share shows count toward the limit.
+          visible: (path) => visibleSharePath(selector, path) !== null,
         });
         if (snapshot.tooMany) return refuse();
         const files: { objectId: string; path: string }[] = [];
@@ -112,7 +115,7 @@ export function createNamedRecipientDocuments(options: {
           if (
             file.contentKind !== "text" ||
             !/\.md$/i.test(file.path) ||
-            visibleSharePath(authority.effectiveSelector, file.path) === null
+            visibleSharePath(selector, file.path) === null
           )
             continue;
           const objectId = storage.objectIdAtPathInVersion({

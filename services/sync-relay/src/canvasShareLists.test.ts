@@ -4,6 +4,8 @@ import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 import { enrolledPathCoverage } from "./storage/serviceHostEnrollment";
 import { serviceHostSharePaths } from "./serviceHostEnrollmentRoutes";
+import { isCanvasLayoutPath } from "./canvasPaths";
+import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import { authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
 import { effectiveShareSelector, fileSideOf, pathLevel } from "./shareFilter";
 import {
@@ -19,10 +21,12 @@ import {
   linkSecret,
   moment,
   putBlob,
+  RELAY_EXCHANGE_KEY,
   reopenTestStorage,
   request,
   resetOpSeq,
   sha256,
+  SHARE_WEB_ORIGIN,
   storagePath,
   testHandler,
   testStorage,
@@ -362,6 +366,66 @@ describe("lists inside a shared canvas", () => {
     expect(await read.text()).toBe("blank");
   });
 
+  it("let Edit holders read a page's earlier bytes that many newer hidden records share", async () => {
+    const { storage } = await seedCanvas();
+    const h = testHandler(storage, {
+      relayExchangeKey: RELAY_EXCHANGE_KEY,
+      publicEditRelease: { version: 1 },
+      namedBrowserSessionLimits: {
+        maxSessions: 8,
+        retentionMs: 60_000,
+        maxPendingRequests: 4,
+        maxRequestBytes: 8192,
+        maxResponseBytes: 16384,
+        timeoutMs: 1000,
+      },
+    });
+    const shareId = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    const link = await json(
+      await h(
+        request(OWNER, `/sync/${WORKSPACE}/shares/${shareId}/links`, jsonBody({ access: "edit" })),
+      ),
+    );
+    const exchange = await json(
+      await h(
+        request(null, "/sync/link-exchange", {
+          ...jsonBody({ secret: linkSecret(link.url) }),
+          headers: {
+            "content-type": "application/json",
+            "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
+          },
+        }),
+      ),
+    );
+    const capability = String(exchange.capabilityToken);
+    // A page that was blank, then more records than one lookup holds, all blank.
+    for (const content of ["blank", "brief", "name: Drafts\n"])
+      await putBlob(h, OWNER, WORKSPACE, content);
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(`${CANVAS}/brief.md`, "blank", { objectId: "object-brief" }),
+      moment(`${CANVAS}/brief.md`, "brief", {
+        objectId: "object-brief",
+        beforePath: `${CANVAS}/brief.md`,
+        beforeContent: "blank",
+      }),
+      moment(`${CANVAS}/drafts/collection.yaml`, "name: Drafts\n"),
+      ...Array.from({ length: 64 }, (_, i) =>
+        moment(`${CANVAS}/drafts/r${String(i).padStart(2, "0")}.md`, "blank"),
+      ),
+    ]);
+
+    const named = await h(request(RECIPIENT, `/sync/shares/${shareId}/blobs/${sha256("blank")}`));
+    expect(named.status, await named.clone().text()).toBe(200);
+    expect(await named.text()).toBe("blank");
+    const linked = await h(linkRequest(capability, `/sync/link/blobs/${sha256("blank")}`));
+    expect(linked.status, await linked.clone().text()).toBe(200);
+    expect(await linked.text()).toBe("blank");
+  });
+
   it("leave a canvas's own pages for live hosting, however many records a list holds", async () => {
     const { storage, h } = await seedCanvas();
     const records = Array.from({ length: 64 }, (_, i) => `record ${i}`);
@@ -458,7 +522,7 @@ describe("lists inside a shared canvas", () => {
     expect(page.status, await page.clone().text()).toBe(200);
   });
 
-  it("match a list folder however a disk would spell it", () => {
+  it("match a list folder and the canvas layout however a disk would spell them", () => {
     const files = fileSideOf(
       effectiveShareSelector(
         () => [`${CANVAS}/Straße`],
@@ -469,5 +533,60 @@ describe("lists inside a shared canvas", () => {
     expect(pathLevel(files, `${CANVAS}/STRASSE/a.md`)).toBeNull();
     expect(pathLevel(files, `${CANVAS}/strasse/a.md`)).toBeNull();
     expect(pathLevel(files, `${CANVAS}/street/a.md`)).toBe("edit");
+    for (const name of ["Canvas.Dohc.Json", "canvas.dohc.json.", "ｃａｎｖａｓ.dohc.json"])
+      expect(isCanvasLayoutPath(`${CANVAS}/${name}`), name).toBe(true);
+    expect(isCanvasLayoutPath(`${CANVAS}/canvas.json`)).toBe(false);
   });
+
+  it("count only the files a share shows toward its file limits", async () => {
+    const { storage, h } = await seedCanvas();
+    await putBlob(h, OWNER, WORKSPACE, "name: Log\n");
+    await putBlob(h, OWNER, WORKSPACE, "blank");
+    await appendLog(h, OWNER, WORKSPACE, [moment(`${CANVAS}/log/collection.yaml`, "name: Log\n")]);
+    const records = Array.from({ length: 4_999 }, (_, i) =>
+      moment(`${CANVAS}/log/r${String(i).padStart(4, "0")}.md`, "blank"),
+    );
+    for (let at = 0; at < records.length; at += 500)
+      await appendLog(h, OWNER, WORKSPACE, records.slice(at, at + 500));
+    const shareId = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    // Live hosting holds up to 5,000 files; the list's records leave room for the page.
+    expect(
+      serviceHostSharePaths(storage, { workspaceId: WORKSPACE, ownerUserId: OWNER, shareId }),
+    ).toEqual([PAGE]);
+    // A recipient's page list in the browser holds as many files as the share shows.
+    const [grant] = storage.listActiveShareGrantsForRecipient(shareId, RECIPIENT);
+    const documents = createNamedRecipientDocuments({
+      storage,
+      resolveActor: async (_request, workspaceId) => ({ userId: RECIPIENT, workspaceId }),
+      publicOrigin: SHARE_WEB_ORIGIN,
+      exchangeKey: RELAY_EXCHANGE_KEY,
+      limits: {
+        maxSessions: 8,
+        retentionMs: 30_000,
+        maxPendingRequests: 4,
+        maxRequestBytes: 16_384,
+        maxResponseBytes: 16_384,
+        timeoutMs: 5_000,
+      },
+      maxFiles: 2,
+    });
+    const listed = await documents(
+      new Request(`${SHARE_WEB_ORIGIN}/sync/live/named-documents`, {
+        method: "POST",
+        headers: {
+          origin: SHARE_WEB_ORIGIN,
+          "content-type": "application/json",
+          "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
+          cookie: "session=recipient",
+        },
+        body: JSON.stringify({ grantId: grant!.grantId }),
+      }),
+    );
+    expect(listed.status, await listed.clone().text()).toBe(200);
+    expect(JSON.stringify(await listed.json())).toContain(PAGE);
+  }, 120_000);
 });

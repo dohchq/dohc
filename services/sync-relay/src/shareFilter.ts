@@ -187,14 +187,16 @@ function levelLeavingOut(
   return levelAt;
 }
 
+// Whether a selector leaves canvas list folders out, so storage can skip their
+// rows before a lookup's limit. The share filter still judges each row.
+export function leavesOutCanvasLists(selector: ShareSelector): boolean {
+  return selector.levelAt !== undefined && LEAVES_OUT_LISTS.has(selector.levelAt);
+}
+
 // A recipient whose share leaves canvas lists out can't start one either: a
 // list marker would take its folder out of their own share.
 function startsLeftOutList(selector: ShareSelector, path: string): boolean {
-  return (
-    selector.levelAt !== undefined &&
-    LEAVES_OUT_LISTS.has(selector.levelAt) &&
-    canvasListFolderOf(path) !== null
-  );
+  return leavesOutCanvasLists(selector) && canvasListFolderOf(path) !== null;
 }
 
 // A workspace share's selector needs the member's reach, which only share

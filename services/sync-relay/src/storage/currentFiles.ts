@@ -7,6 +7,7 @@ import type {
 } from "./types";
 import { LINK_REVISION_SCAN_LIMIT, SHARED_BLOB_CANDIDATE_LIMIT } from "./limits";
 import { rowToLogRow } from "./rows";
+import { outsideCanvasListFoldersSql } from "./canvasListFolders";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import type { StorageContext } from "./context";
 import { pathCollisionKey } from "../pathCollisionKey";
@@ -596,8 +597,13 @@ export function listLinkRevisionLogRows(
     selectorPaths: readonly string[];
     sha256: string;
     epochLogFloor: number;
+    // Leave list folders out before the limit, for a share that leaves them out.
+    outsideCanvasLists?: true;
   },
 ): SyncRelayLogRow[] {
+  const outsideLists = input.outsideCanvasLists
+    ? ` AND ${outsideCanvasListFoldersSql("current_file.path", "current_file.workspace_id")}`
+    : "";
   const revisionSelector = currentFileSelectorClause(input.selectorPaths, "scanned.path");
   const currentSelector = currentFileSelectorClause(input.selectorPaths, "current_file.path");
   const latest = (column: "path" | "relay_seq") =>
@@ -638,7 +644,7 @@ export function listLinkRevisionLogRows(
           AND current_file.path = placed.latest_path
           AND current_file.state_relay_seq = placed.latest_relay_seq
          JOIN sync_relay_log l ON l.relay_seq = placed.relay_seq
-         WHERE current_file.state_relay_seq > ?${currentSelector.sql}
+         WHERE current_file.state_relay_seq > ?${currentSelector.sql}${outsideLists}
          ORDER BY placed.relay_seq DESC
          LIMIT ?`,
     )

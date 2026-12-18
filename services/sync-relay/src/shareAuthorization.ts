@@ -305,6 +305,7 @@ function validateCurrentShareGrant(
     };
   }
   const effectiveSelector = effectiveShareSelector(
+    // Read at most once, when this selector first judges a path in a canvas.
     () => storage.canvasListFolders(share.workspaceId),
     storedSelector,
     grant.access,

@@ -312,3 +312,30 @@ it("refuses a full link and a stopped note before it reads a state", async () =>
   ]);
   expect(stopped.reads).toEqual([]);
 });
+
+it("a link answers not found for a page in a list folder, as for a missing page", async () => {
+  const canvas = "canvas-11111111-2222-4333-8444-555555555555";
+  const listed = `${canvas}/notes/a.md`;
+  // With and without a note to wake: a page with no current live document answers before its binding is checked.
+  for (const state of [undefined, { liveNote: () => "starting" as const }]) {
+    const f = await fixture(undefined, state);
+    f.raw.exec(`UPDATE sync_relay_object_moments SET path='${listed}';
+      DELETE FROM sync_relay_live_documents;
+      UPDATE sync_relay_shares SET selector_json='{"paths":["${canvas}"],"versionId":null}';`);
+    f.raw
+      .prepare(`INSERT INTO sync_relay_canvas_list_folders(workspace_id,folder) VALUES(?,?)`)
+      .run(scope.workspaceId, `${canvas}/notes`);
+    const answer = async (path: string, route: string) => {
+      const response = await f.handle(request({ discriminator, path }, route));
+      return { status: response.status, body: await response.text() };
+    };
+    for (const access of ["edit", "comment", "view"]) {
+      f.raw.exec(`UPDATE sync_relay_share_grants SET access='${access}'`);
+      for (const route of ["/sync/live/link-document", "/sync/live/link-document-state"]) {
+        const missing = await answer(`${canvas}/notes/missing.md`, route);
+        expect(missing.status, `${access} ${route}`).toBe(404);
+        expect(await answer(listed, route), `${access} ${route}`).toEqual(missing);
+      }
+    }
+  }
+});

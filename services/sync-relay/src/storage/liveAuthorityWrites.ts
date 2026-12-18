@@ -34,6 +34,8 @@ export const LIVE_AUTHORITY_TABLES = [
   "sync_relay_log",
   "sync_relay_folder_rules",
   "sync_relay_folder_rule_bindings",
+  // A new list folder leaves its files out of a share of the canvas.
+  "sync_relay_canvas_list_folders",
 ] as const;
 
 const WRITES = "sync_relay_live_authority_writes";
@@ -56,6 +58,7 @@ const READINESS_WRITES: ReadonlyArray<readonly [table: string, key: string, colu
   ["sync_relay_workspace_memberships", "SELECT 'share', $.share_id"],
   ["sync_relay_workspace_members", "SELECT 'workspace', $.workspace_id"],
   ["sync_relay_access_rules", "SELECT 'workspace', $.workspace_id"],
+  ["sync_relay_canvas_list_folders", "SELECT 'workspace', $.workspace_id"],
   ["sync_relay_workspaces", "SELECT 'workspace', $.workspace_id", "workspace_id, owner_user_id"],
   // A rule's person entries match the verified email.
   [

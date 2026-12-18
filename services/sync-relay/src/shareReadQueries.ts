@@ -16,6 +16,7 @@ import {
   hasValidShareMomentShape,
   fileSideOf,
   isGroupSelector,
+  leavesOutCanvasLists,
   parseShareOpPayloadWithReferencedPaths,
   pathLevel,
   pathVisibleThroughShare,
@@ -543,6 +544,7 @@ export function createShareReadQueries(
         sha256,
         semantics: "historical-log",
         ...(selector.paths.length > 0 ? { selectorPaths: selector.paths } : {}),
+        ...(leavesOutCanvasLists(selector) ? { outsideCanvasLists: true as const } : {}),
       }),
       ...storage.listVersionCreateLogRowsByBlob({ workspaceId, versionId, sha256 }),
     ]
@@ -585,6 +587,7 @@ export function createShareReadQueries(
         selectorPaths: selector.paths,
         sha256,
         epochLogFloor,
+        ...(leavesOutCanvasLists(selector) ? { outsideCanvasLists: true as const } : {}),
       }),
       ...storage.listVersionCreateLogRowsByBlob({
         workspaceId,

@@ -139,6 +139,7 @@ export function serviceHostSharePaths(
   const selector =
     share &&
     parsed &&
+    // Read at most once, when this selector first judges a path in a canvas.
     effectiveShareSelector(() => storage.canvasListFolders(share.workspaceId), parsed, "edit");
   if (
     !share ||
@@ -155,6 +156,8 @@ export function serviceHostSharePaths(
     versionId: "main",
     selectorPaths: selector.paths,
     limit: 5_000,
+    // Only files the share shows count toward the limit.
+    visible: (path) => visibleSharePath(selector, path) === path,
   });
   if (files.tooMany) throw badRequest("This share has too many files for live editing.");
   const paths = files.files
