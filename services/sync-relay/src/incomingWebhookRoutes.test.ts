@@ -24,6 +24,7 @@ import {
   purgeAccountRows,
 } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
+import { initializeIncomingWebhookSchema } from "./storage/incomingWebhooks";
 import {
   resealWorkspaceSecrets,
   workspaceSecretKeyring,
@@ -99,6 +100,43 @@ function publicHookRequest(token: string, init: RequestInit = {}): Request {
 }
 
 describe("incoming webhooks relay routes and drain", () => {
+  it("moves webhooks that sent to the old Inbox default to Incoming once", async () => {
+    const { storage, handler } = await setup();
+    const created = await handler(
+      request("owner", "/sync/ws-1/webhooks", {
+        ...jsonBody({ name: "Old default", collectionPath: "Incoming" }),
+        method: "POST",
+      }),
+    );
+    const { webhook } = (await created.json()) as { webhook: { webhookId: string } };
+    const row = () =>
+      storage.db
+        .prepare(
+          "SELECT collection_path, collection_id FROM sync_relay_incoming_webhooks WHERE webhook_id = ?",
+        )
+        .get(webhook.webhookId);
+    const marker = "incoming-webhook-inbox-renamed-incoming-v1";
+    // As a relay from before the rename left it: sending to Inbox/, bound to that Collection.
+    storage.db
+      .prepare(
+        "UPDATE sync_relay_incoming_webhooks SET collection_path = 'Inbox', collection_id = 'obj-old-inbox' WHERE webhook_id = ?",
+      )
+      .run(webhook.webhookId);
+    storage.db.prepare("DELETE FROM sync_relay_migrations WHERE migration_id = ?").run(marker);
+
+    initializeIncomingWebhookSchema(storage.db);
+    expect(row()).toEqual({ collection_path: "Incoming", collection_id: null });
+
+    // Runs once: a webhook pointed at a folder named Inbox afterwards keeps it.
+    storage.db
+      .prepare(
+        "UPDATE sync_relay_incoming_webhooks SET collection_path = 'Inbox' WHERE webhook_id = ?",
+      )
+      .run(webhook.webhookId);
+    initializeIncomingWebhookSchema(storage.db);
+    expect(row()).toEqual({ collection_path: "Inbox", collection_id: null });
+  });
+
   it("enforces desktop-only owner auth, CRUD, one-time token reveal, rotation, and 20-webhook limit", async () => {
     const { storage, handler } = await setup();
 
@@ -142,7 +180,7 @@ describe("incoming webhooks relay routes and drain", () => {
     // Create returns token once; GET never returns raw token or token_hash.
     const created = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "iPhone Shortcut", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "iPhone Shortcut", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -231,7 +269,7 @@ describe("incoming webhooks relay routes and drain", () => {
     for (let i = 1; i < MAX_INCOMING_WEBHOOKS_PER_WORKSPACE; i += 1) {
       const res = await handler(
         request("owner", "/sync/ws-1/webhooks", {
-          ...jsonBody({ name: `Hook ${i}`, collectionPath: "Inbox" }),
+          ...jsonBody({ name: `Hook ${i}`, collectionPath: "Incoming" }),
           method: "POST",
         }),
       );
@@ -239,7 +277,7 @@ describe("incoming webhooks relay routes and drain", () => {
     }
     const overLimit = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Hook 21", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Hook 21", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -266,7 +304,7 @@ describe("incoming webhooks relay routes and drain", () => {
     const { handler } = await setup();
     const created = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Waitlist", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Waitlist", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -306,7 +344,7 @@ describe("incoming webhooks relay routes and drain", () => {
 
     const created = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Ingest", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Ingest", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -465,7 +503,7 @@ describe("incoming webhooks relay routes and drain", () => {
 
     const created = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Budget Hook", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Budget Hook", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -532,7 +570,7 @@ describe("incoming webhooks relay routes and drain", () => {
     });
     const created2 = await cappedHandler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Daily Cap Hook", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Daily Cap Hook", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -599,12 +637,12 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(capNotices).toHaveLength(1);
   });
 
-  it("drains deliveries under host generation fence, lazily initializes Inbox, quarantines payload, survives handover crash idempotently, releases usage bytes, auto-pauses on View share, and purges on account deletion", async () => {
+  it("drains deliveries under host generation fence, lazily initializes Incoming, quarantines payload, survives handover crash idempotently, releases usage bytes, auto-pauses on View share, and purges on account deletion", async () => {
     const { storage, handler } = await setup({ automationServerEnabled: true });
 
     const created = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Phone Capture", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Phone Capture", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -655,6 +693,12 @@ describe("incoming webhooks relay routes and drain", () => {
       simulateCrashAfterWrite?: boolean;
     }): IncomingWebhookDrainAdapter => ({
       getActiveVersion: async () => ({ id: "ver-main" }),
+      listTextFilePage: async ({ under, limit }) => ({
+        files: [...files.keys()]
+          .filter((path) => path.startsWith(`${under}/`))
+          .slice(0, limit)
+          .map((path) => ({ path })),
+      }),
       readTextFile: async ({ path }) => files.get(path) ?? null,
       writeTextFile: async ({ path, text, author, requestId }) => {
         writeCalls.push({ path, author, ...(requestId ? { requestId } : {}) });
@@ -778,7 +822,7 @@ describe("incoming webhooks relay routes and drain", () => {
 
     await createShare(handler, "owner", "ws-1", {
       recipientUserId: "viewer-1",
-      paths: ["Inbox"],
+      paths: ["Incoming"],
       access: "view",
     });
 
@@ -815,11 +859,68 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(countRows(storagePath(storage), "sync_relay_webhook_deliveries")).toBe(0);
   });
 
+  it("pauses instead of turning a person's own Incoming folder into a Collection", async () => {
+    const { storage, handler } = await setup();
+    const created = await handler(
+      request("owner", "/sync/ws-1/webhooks", {
+        ...jsonBody({ name: "Shortcut", collectionPath: "Incoming" }),
+        method: "POST",
+      }),
+    );
+    expect(created.status).toBe(201);
+    const { token } = (await created.json()) as { token: string };
+    const host = storage.readAutomationHost({
+      workspaceId: "ws-1",
+      ownerUserId: "owner",
+      server: { label: "dohc server" },
+      nowMs: 1_760_000_000_000,
+    }).host!;
+    const post = await handler(
+      publicHookRequest(token, { headers: { "content-type": "text/plain" }, body: "hello" }),
+    );
+    expect(post.status).toBe(202);
+
+    const writes: string[] = [];
+    const adapter: IncomingWebhookDrainAdapter = {
+      getActiveVersion: async () => ({ id: "main" }),
+      listTextFilePage: async ({ under }) => ({
+        files: under === "Incoming" ? [{ path: "Incoming/my-notes.md" }] : [],
+      }),
+      readTextFile: async () => null,
+      writeTextFile: async ({ path }) => {
+        writes.push(path);
+        return { objectId: "obj" };
+      },
+      getCollectionRecord: async () => {
+        throw new Error("not_found");
+      },
+    };
+    await drainIncomingWebhooksForWorkspace({
+      storage,
+      workspaceId: "ws-1",
+      ownerUserId: "owner",
+      leaseId: "lease-own-folder",
+      adapter,
+      currentGeneration: () => host.generation,
+      nowMs: () => 1_760_000_001_000,
+      hold: () => () => undefined,
+      onWritten: () => undefined,
+      onError: () => undefined,
+    });
+
+    expect(writes).toEqual([]);
+    const [listed] = storage.incomingWebhooks.list("ws-1");
+    expect(listed?.paused).toBe(true);
+    expect(listed?.pauseReason).toBe(
+      "Paused because a folder named Incoming already exists and is not a Collection. Rename it, then resume this webhook.",
+    );
+  });
+
   it("refuses in-flight webhook ops atomically at log admission when a concurrent View share arrives", async () => {
     const { storage, handler } = await setup();
     const created = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Race Hook", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Race Hook", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -851,6 +952,7 @@ describe("incoming webhooks relay routes and drain", () => {
     const onWritten = vi.fn();
     const adapter: IncomingWebhookDrainAdapter = {
       getActiveVersion: async () => ({ id: "main" }),
+      listTextFilePage: async () => ({ files: [] }),
       readTextFile: async ({ path }) =>
         path === INBOX_SCHEMA_PATH ? { objectId: "obj_inbox", text: INBOX_COLLECTION_YAML } : null,
       writeTextFile: async ({ path, text }) => {
@@ -858,7 +960,7 @@ describe("incoming webhooks relay routes and drain", () => {
         writtenMarkdown = text;
         viewerShareId = await createShare(handler, "owner", "ws-1", {
           recipientUserId: "viewer-race",
-          paths: ["Inbox"],
+          paths: ["Incoming"],
           access: "view",
         });
         return { objectId: "obj_record_1" };
@@ -1013,7 +1115,7 @@ describe("incoming webhooks relay routes and drain", () => {
     const { storage: storage2, handler: handler2 } = await setup();
     const created2 = await handler2(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Pre-Sync Race Hook", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Pre-Sync Race Hook", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -1038,6 +1140,7 @@ describe("incoming webhooks relay routes and drain", () => {
     let text2 = "";
     const adapter2: IncomingWebhookDrainAdapter = {
       getActiveVersion: async () => ({ id: "main" }),
+      listTextFilePage: async () => ({ files: [] }),
       readTextFile: async ({ path }) =>
         path === INBOX_SCHEMA_PATH
           ? { objectId: "obj_inbox_2", text: INBOX_COLLECTION_YAML }
@@ -1064,7 +1167,7 @@ describe("incoming webhooks relay routes and drain", () => {
         // View share commits RIGHT BEFORE replica push arrives at POST /log!
         await createShare(handler2, "owner", "ws-1", {
           recipientUserId: "viewer-presync",
-          paths: ["Inbox"],
+          paths: ["Incoming"],
           access: "view",
         });
         const bytes = new TextEncoder().encode(text2);
@@ -1155,7 +1258,7 @@ describe("incoming webhooks relay routes and drain", () => {
     const { storage, handler } = await setup();
     const created = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Restart Hook", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Restart Hook", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -1193,11 +1296,12 @@ describe("incoming webhooks relay routes and drain", () => {
     });
     expect(claimed1?.deliveryId).toBe(deliveryId);
     const recordId = derivedRecordId(`webhook:${deliveryId}`);
-    recordsById.set(recordId, "Inbox/2026-11-23-existing.md");
+    recordsById.set(recordId, "Incoming/2026-11-23-existing.md");
 
     // Process 2 starts at the EXACT SAME generation (no generation bump!) with a new leaseId.
     const adapter: IncomingWebhookDrainAdapter = {
       getActiveVersion: async () => ({ id: "main" }),
+      listTextFilePage: async () => ({ files: [] }),
       readTextFile: async ({ path }) => files.get(path) ?? null,
       writeTextFile: async ({ path, text }) => {
         writes += 1;
@@ -1264,7 +1368,7 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(getDisabled.status).toBe(503);
     const createDisabled = await disabled.handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "No Server", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "No Server", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -1283,7 +1387,7 @@ describe("incoming webhooks relay routes and drain", () => {
     });
     const createOnComputer = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Computer Hosted", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Computer Hosted", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -1312,7 +1416,7 @@ describe("incoming webhooks relay routes and drain", () => {
     });
     const createDuringHandover = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Mid-Handover", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Mid-Handover", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -1324,7 +1428,7 @@ describe("incoming webhooks relay routes and drain", () => {
       .run("ws-1");
     const created = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Server Hosted", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Server Hosted", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -1410,7 +1514,7 @@ describe("incoming webhooks relay routes and drain", () => {
     }
     const createWhenFull = await full.handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Over Capacity", collectionPath: "Inbox" }),
+        ...jsonBody({ name: "Over Capacity", collectionPath: "Incoming" }),
         method: "POST",
       }),
     );
@@ -1452,7 +1556,7 @@ describe("signed incoming webhooks", () => {
   ) {
     const created = await handler(
       request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Payments", collectionPath: "Inbox", ...patch }),
+        ...jsonBody({ name: "Payments", collectionPath: "Incoming", ...patch }),
         method: "POST",
       }),
     );

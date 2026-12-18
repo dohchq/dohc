@@ -166,7 +166,7 @@ function CreateWebhookDialog(props: {
       setNameError(null);
     }
     if (!trimmedCollection) {
-      setCollectionError("Choose a private Collection folder, such as Inbox.");
+      setCollectionError("Choose a private Collection folder, such as Incoming.");
       invalid = true;
     } else {
       setCollectionError(null);
@@ -287,7 +287,7 @@ function CreateWebhookDialog(props: {
               </FieldError>
             ) : (
               <p id={`${id}-collection-help`} className="m-0 text-[12px] text-subtle">
-                Private Collection folder only. Inbox is created automatically on first delivery.
+                Private Collection folder only. Incoming is created automatically on first delivery.
               </p>
             )}
           </div>

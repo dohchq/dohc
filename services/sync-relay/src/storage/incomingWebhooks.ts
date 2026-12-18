@@ -301,7 +301,21 @@ export function initializeIncomingWebhookSchema(db: SqliteDb): void {
   addColumnsOnce(db, FORM_MIGRATION_ID, [FORM_COLUMN]);
   addColumnsOnce(db, SIGNING_MIGRATION_ID, [SIGNING_COLUMN, EVENT_TYPES_COLUMN]);
   addColumnsOnce(db, "incoming-webhook-dataset-target-v1", [DATASET_COLUMN]);
+  // Inbox/ was renamed Incoming/. A webhook that sent to the old default now
+  // sends to the new one, which it creates and binds on its next delivery as a
+  // new webhook does. The old Inbox/ stays as an ordinary folder.
+  if (
+    !db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(INCOMING_RENAME)
+  ) {
+    db.prepare(
+      "UPDATE sync_relay_incoming_webhooks SET collection_path = ?, collection_id = NULL WHERE collection_path = 'Inbox'",
+    ).run(INBOX_COLLECTION_PATH);
+    db.prepare(
+      "INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)",
+    ).run(INCOMING_RENAME, Date.now());
+  }
 }
+const INCOMING_RENAME = "incoming-webhook-inbox-renamed-incoming-v1";
 
 function addColumnsOnce(db: SqliteDb, migrationId: string, definitions: readonly string[]): void {
   if (db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(migrationId)) {

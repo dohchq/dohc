@@ -2499,7 +2499,8 @@ const DECLARED_WRITERS: {
     }
   },
   inboxAdd: async (request, context, options) => {
-    if (!context.inbox) return { ok: false as const, reason: "Workspace Inbox is unavailable." };
+    if (!context.inbox)
+      return { ok: false as const, reason: "The Incoming folder is unavailable." };
     try {
       const isAgent = request.args.actor === "agent";
       const origin = isAgent ? editOrigin(context.writer) : null;
@@ -2516,11 +2517,12 @@ const DECLARED_WRITERS: {
       await notifyWrite(options, context);
       return { ok: true as const, ...result };
     } catch (error) {
-      return pathFreeFailure(error, "dohc could not capture this item into Inbox.");
+      return pathFreeFailure(error, "dohc could not add this item to Incoming.");
     }
   },
   inboxArchive: async (request, context, options) => {
-    if (!context.inbox) return { ok: false as const, reason: "Workspace Inbox is unavailable." };
+    if (!context.inbox)
+      return { ok: false as const, reason: "The Incoming folder is unavailable." };
     try {
       refusePathColon(request.args.item);
       const origin = request.args.actor === "agent" ? editOrigin(context.writer) : null;
@@ -2528,11 +2530,12 @@ const DECLARED_WRITERS: {
       await notifyWrite(options, context);
       return { ok: true as const, ...result };
     } catch (error) {
-      return pathFreeFailure(error, "dohc could not archive this Inbox item.");
+      return pathFreeFailure(error, "dohc could not archive this Incoming item.");
     }
   },
   inboxMove: async (request, context, options) => {
-    if (!context.inbox) return { ok: false as const, reason: "Workspace Inbox is unavailable." };
+    if (!context.inbox)
+      return { ok: false as const, reason: "The Incoming folder is unavailable." };
     try {
       refusePathColon(request.args.item);
       refusePathColon(request.args.targetFolder);
@@ -2544,7 +2547,7 @@ const DECLARED_WRITERS: {
       await notifyWrite(options, context);
       return { ok: true as const, ...result };
     } catch (error) {
-      return pathFreeFailure(error, "dohc could not move this Inbox item.");
+      return pathFreeFailure(error, "dohc could not move this Incoming item.");
     }
   },
   automationUseServer: async (request, context, options) => {

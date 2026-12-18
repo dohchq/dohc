@@ -122,7 +122,7 @@ async function makeWorkspace(overrides?: Partial<InboxOperationLike["workspace"]
 }
 
 describe("workspaceInbox", () => {
-  it("lazily creates Inbox/collection.yaml on first add and lists captured items", async () => {
+  it("lazily creates Incoming/collection.yaml on first add and lists captured items", async () => {
     const { rootPath, operation, host } = await makeWorkspace();
     const added = await addInboxItem(
       operation,
@@ -136,11 +136,11 @@ describe("workspaceInbox", () => {
       host,
     );
     expect(added.createdInbox).toBe(true);
-    expect(added.path).toMatch(/^Inbox\/\d{4}-\d{2}-\d{2}-read-spec\.md$/);
+    expect(added.path).toMatch(/^Incoming\/\d{4}-\d{2}-\d{2}-read-spec\.md$/);
     expect(added.recordId).toMatch(/^rec_[a-z2-7]{26}$/);
 
     const schema = await readFile(join(rootPath, INBOX_SCHEMA_PATH), "utf8");
-    expect(schema).toContain("name: Inbox");
+    expect(schema).toContain("name: Incoming");
 
     const listed = await listInboxItems(operation.workspace, { status: "New" }, host);
     expect(listed.exists).toBe(true);
@@ -166,7 +166,39 @@ describe("workspaceInbox", () => {
     expect(second.path).not.toBe(added.path);
   });
 
-  it("refuses .env files, secret ancestor directories, and nested .env.* before copying bytes or creating Inbox", async () => {
+  it("leaves an Inbox folder from before the rename alone and adds to Incoming", async () => {
+    const { rootPath, operation, host } = await makeWorkspace();
+    const oldSchema = "version: 1\nname: Inbox\nfields:\n  Title:\n    type: text\n";
+    await mkdir(join(rootPath, "Inbox"), { recursive: true });
+    await writeFile(join(rootPath, "Inbox", "collection.yaml"), oldSchema);
+    await writeFile(join(rootPath, "Inbox", "old.md"), "---\nTitle: Old\nStatus: New\n---\n");
+
+    const added = await addInboxItem(operation, { title: "New note" }, personAuthor, "cli", host);
+
+    expect(added.path).toMatch(/^Incoming\/\d{4}-\d{2}-\d{2}-new-note\.md$/);
+    expect(await readFile(join(rootPath, "Incoming", "collection.yaml"), "utf8")).toContain(
+      "name: Incoming",
+    );
+    expect(await readFile(join(rootPath, "Inbox", "collection.yaml"), "utf8")).toBe(oldSchema);
+    expect(await readFile(join(rootPath, "Inbox", "old.md"), "utf8")).toContain("Title: Old");
+    const listed = await listInboxItems(operation.workspace, {}, host);
+    expect(listed.items.map((item) => item.path)).toEqual([added.path]);
+  });
+
+  it("refuses to turn a person's own Incoming folder into a Collection", async () => {
+    const { rootPath, operation, host } = await makeWorkspace();
+    await mkdir(join(rootPath, "Incoming"), { recursive: true });
+    await writeFile(join(rootPath, "Incoming", "scan.txt"), "mine");
+
+    await expect(
+      addInboxItem(operation, { title: "New note" }, personAuthor, "cli", host),
+    ).rejects.toThrow(
+      "A folder named Incoming already exists and is not a Collection. Rename it, then try again.",
+    );
+    await expect(readFile(join(rootPath, "Incoming", "collection.yaml"), "utf8")).rejects.toThrow();
+  });
+
+  it("refuses .env files, secret ancestor directories, and nested .env.* before copying bytes or creating Incoming", async () => {
     const { rootPath, operation, host } = await makeWorkspace();
     const externalDir = await mkdtemp(join(tmpdir(), "dohc-drop-src-"));
     tempDirs.push(externalDir);
@@ -235,7 +267,7 @@ describe("workspaceInbox", () => {
     await expect(readFile(join(rootPath, INBOX_FILES_DIR, "inner.txt"), "utf8")).rejects.toThrow();
   });
 
-  it("refuses in-workspace symlinks at Inbox or Inbox/files across capture and move", async () => {
+  it("refuses in-workspace symlinks at Incoming or Incoming/files across capture and move", async () => {
     const { rootPath, operation, host } = await makeWorkspace();
     await mkdir(join(rootPath, "Projects"), { recursive: true });
     await writeFile(join(rootPath, "Projects", "important.txt"), "Do not steal\n", "utf8");
@@ -270,13 +302,13 @@ describe("workspaceInbox", () => {
 
     await writeFile(
       join(rootPath, INBOX_COLLECTION_PATH, "trick.md"),
-      "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nTitle: Trick\nStatus: New\nAttachment: Inbox/files/important.txt\n---\n\n[important](files/important.txt)\n",
+      "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nTitle: Trick\nStatus: New\nAttachment: Incoming/files/important.txt\n---\n\n[important](files/important.txt)\n",
       "utf8",
     );
     await expect(
       moveInboxItem(
         operation,
-        { item: "Inbox/trick.md", targetFolder: "Projects" },
+        { item: "Incoming/trick.md", targetFolder: "Projects" },
         personAuthor,
         host,
       ),
@@ -303,7 +335,7 @@ describe("workspaceInbox", () => {
     await expect(
       archiveInboxItem(
         readOnly.operation,
-        { item: "Inbox/a.md" },
+        { item: "Incoming/a.md" },
         personAuthor,
         personAuthor,
         readOnly.host,
@@ -312,7 +344,7 @@ describe("workspaceInbox", () => {
     await expect(
       moveInboxItem(
         readOnly.operation,
-        { item: "Inbox/a.md", targetFolder: "" },
+        { item: "Incoming/a.md", targetFolder: "" },
         personAuthor,
         readOnly.host,
       ),
@@ -328,7 +360,7 @@ describe("workspaceInbox", () => {
     await expect(
       archiveInboxItem(
         shared.operation,
-        { item: "Inbox/a.md" },
+        { item: "Incoming/a.md" },
         personAuthor,
         personAuthor,
         shared.host,
@@ -337,7 +369,7 @@ describe("workspaceInbox", () => {
     await expect(
       moveInboxItem(
         shared.operation,
-        { item: "Inbox/a.md", targetFolder: "" },
+        { item: "Incoming/a.md", targetFolder: "" },
         personAuthor,
         shared.host,
       ),

@@ -16,7 +16,7 @@ Agents and developers use this page to work with dohc from outside the app. It l
 
 Agent prompts and scripts depend on these names. During early alpha, a rename replaces the old name outright, with no alias.
 
-- The desktop MCP server reports its version as `0.3.0`. A rename or removal of a tool, argument, or result field raises it.
+- The desktop MCP server reports its version as `0.4.0`. A rename or removal of a tool, argument, or result field raises it.
 - `--json` output carries `schemaVersion: 3`. A change to the shape of that output raises it.
 - The CLI and the app must be the same build. Otherwise the CLI stops with `CLI/app version mismatch — restart the app`.
 
@@ -34,7 +34,7 @@ When an agent connects, the server sends short instructions and serves the skill
 
 | Category | Tools |
 | --- | --- |
-| **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_inbox_list`](#dohc_inbox_list), [`dohc_inbox_add`](#dohc_inbox_add), [`dohc_inbox_archive`](#dohc_inbox_archive), [`dohc_inbox_move`](#dohc_inbox_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
+| **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_incoming_list`](#dohc_incoming_list), [`dohc_incoming_add`](#dohc_incoming_add), [`dohc_incoming_archive`](#dohc_incoming_archive), [`dohc_incoming_move`](#dohc_incoming_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
 | **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_browser_open`](#dohc_browser_open), [`dohc_browser_status`](#dohc_browser_status), [`dohc_browser_navigate`](#dohc_browser_navigate), [`dohc_browser_snapshot`](#dohc_browser_snapshot), [`dohc_browser_act`](#dohc_browser_act), [`dohc_browser_wait`](#dohc_browser_wait), [`dohc_browser_close`](#dohc_browser_close), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_list_canvases`](#dohc_list_canvases), [`dohc_read_canvas`](#dohc_read_canvas) |
 | **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
 | **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_list_workspace_secrets`](#dohc_list_workspace_secrets), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
@@ -220,20 +220,20 @@ No arguments.
 
 Returns `{ notices: { kind, id, title, body, sender, createdAtMs, read, opens, note? }[] }`.
 
-### `dohc_inbox_list`
+### `dohc_incoming_list`
 
-List items in the workspace's Inbox Collection (Inbox/). Returns exists: false without creating Inbox/ when none exists yet. Optionally filter by status (New, Filed, Archived).
+List items in the workspace's Incoming Collection (Incoming/), where agents and other tools leave things that have not been put anywhere yet. Returns exists: false without creating Incoming/ when none exists yet. Optionally filter by status (New, Filed, Archived).
 
-The workspace Inbox belongs to the owning workspace. Shared profiles do not offer this read.
+The Incoming folder belongs to the owning workspace. Shared profiles do not offer this read.
 
 - `status`: `"New" | "Filed" | "Archived"`
 - `limit`: `integer`
 
 Returns `{ exists, items: { kind, id, path, title, status, source, received, url?, attachment?, filedTo? }[], hasMore }`.
 
-### `dohc_inbox_add`
+### `dohc_incoming_add`
 
-Capture a note or link into the owning workspace's Inbox Collection (Inbox/). Creates Inbox/collection.yaml lazily on first capture and writes a Markdown record with safe YAML frontmatter.
+Add a note or link to the owning workspace's Incoming Collection (Incoming/), where agents and other tools leave things that have not been put anywhere yet. Creates Incoming/collection.yaml on first use and writes a Markdown record with safe YAML frontmatter.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -244,9 +244,9 @@ Changes the workspace, so a shared view does not offer it.
 
 Returns `{ ok: true, path, recordId, title, createdInbox } | { ok: false, reason }`.
 
-### `dohc_inbox_archive`
+### `dohc_incoming_archive`
 
-Mark a record in Inbox/ as Archived by updating its Status field through its live document session. Returns the previous Status so the change can be reversed.
+Mark a record in Incoming/ as Archived by updating its Status field through its live document session. Returns the previous Status so the change can be reversed.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -254,9 +254,9 @@ Changes the workspace, so a shared view does not offer it.
 
 Returns `{ ok: true, path, previousStatus, changed } | { ok: false, reason }`.
 
-### `dohc_inbox_move`
+### `dohc_incoming_move`
 
-Move an Inbox Markdown record (and any linked attachments under Inbox/files/) into an owned workspace folder outside Inbox/. Rewrites workspace links and returns History operation id(s) that can be undone.
+Move a Markdown record in Incoming/ (and any linked attachments under Incoming/files/) into an owned workspace folder outside Incoming/. Rewrites workspace links and returns History operation id(s) that can be undone.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -1714,59 +1714,59 @@ List this workspace's Notices, newest first: each row's title, text, sender, tim
 
 With `--json`, prints `{ schemaVersion, notices: { kind, id, title, body, sender, createdAtMs, read, opens, note? }[] }`.
 
-### `dohc inbox`
+### `dohc incoming`
 
-Capture notes and links into the workspace Inbox and triage them.
+Add notes and links to the workspace's Incoming folder, where agents and other tools leave things that have not been put anywhere yet, and sort them.
 
-Creates Inbox/ lazily on first capture. Listing does not create Inbox/.
+Creates Incoming/ on first use. Listing does not create Incoming/.
 
-#### `dohc inbox add`
+#### `dohc incoming add`
 
 ```sh
-dohc inbox add [body] [options]
+dohc incoming add [body] [options]
 ```
 
-Capture a note or link into the workspace Inbox.
+Add a note or link to the workspace's Incoming folder.
 
-Creates Inbox/ lazily on first capture.
+Creates Incoming/ on first use.
 
-- `--title <<text>>`: Title for the Inbox item.
+- `--title <<text>>`: Title for the item.
 - `--url <<https://...>>`: Optional http or https link to capture.
 - `--kind <<note|file|image|link|webhook>>`: Item kind (defaults to link when --url is set, otherwise note).
 
 With `--json`, prints `{ schemaVersion, ok: true, path, recordId, title, createdInbox }` or `{ schemaVersion, ok: false, reason }`.
 
-#### `dohc inbox archive`
+#### `dohc incoming archive`
 
 ```sh
-dohc inbox archive <path> [options]
+dohc incoming archive <path> [options]
 ```
 
-Mark an Inbox item as Archived.
+Mark an item in Incoming as Archived.
 
 Updates Status to Archived through the item's live document session.
 
 With `--json`, prints `{ schemaVersion, ok: true, path, previousStatus, changed }` or `{ schemaVersion, ok: false, reason }`.
 
-#### `dohc inbox move`
+#### `dohc incoming move`
 
 ```sh
-dohc inbox move <path> <folder> [options]
+dohc incoming move <path> <folder> [options]
 ```
 
-Move an Inbox item (and any linked Inbox attachments) into an owned folder.
+Move an item in Incoming (and any attachments it links in Incoming) into an owned folder.
 
 Rewrites workspace links and returns History operation id(s) for Undo. Use "" or "." as <folder> to move into the workspace root.
 
 With `--json`, prints `{ schemaVersion, ok: true, fromPath, toPath, operationId?, attachments: { fromPath, toPath, operationId? }[] }` or `{ schemaVersion, ok: false, reason }`.
 
-#### `dohc inbox list`
+#### `dohc incoming list`
 
 ```sh
-dohc inbox list [options]
+dohc incoming list [options]
 ```
 
-List items waiting in the workspace Inbox.
+List items waiting in the workspace's Incoming folder.
 
 - `--status <<New|Filed|Archived>>`: Filter items by status.
 - `--limit <<n>>`: Show at most this many items (default 50, max 100).

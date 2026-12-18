@@ -16,11 +16,11 @@ import {
 } from "./inbox";
 
 describe("inbox contracts", () => {
-  it("defines a valid Inbox collection.yaml schema", () => {
+  it("defines a valid Incoming collection.yaml schema", () => {
     const parsed = parseCollectionSchema(INBOX_COLLECTION_YAML);
     expect(parsed.status).toBe("valid");
     expect(parsed.reasons).toEqual([]);
-    expect(parsed.schema.name).toBe("Inbox");
+    expect(parsed.schema.name).toBe("Incoming");
     expect(parsed.schema.fields.map((field) => field.name)).toEqual([
       "Title",
       "Status",
@@ -82,14 +82,15 @@ describe("inbox contracts", () => {
     expect(fenced.endsWith("\n```````")).toBe(true);
   });
 
-  it("validates Inbox record and attachment paths strictly", () => {
-    expect(isInboxRecordPath("Inbox/note.md")).toBe(true);
-    expect(isInboxRecordPath("Inbox/collection.yaml")).toBe(false);
-    expect(isInboxRecordPath("Inbox/files/note.md")).toBe(false);
+  it("validates Incoming record and attachment paths strictly", () => {
+    expect(isInboxRecordPath("Incoming/note.md")).toBe(true);
+    expect(isInboxRecordPath("Incoming/collection.yaml")).toBe(false);
+    expect(isInboxRecordPath("Incoming/files/note.md")).toBe(false);
     expect(isInboxRecordPath("Notes/note.md")).toBe(false);
-    expect(isInboxAttachmentPath("Inbox/files/receipt.pdf")).toBe(true);
-    expect(isInboxAttachmentPath("Inbox/files/sub/receipt.pdf")).toBe(true);
-    expect(isInboxAttachmentPath("Inbox/files/../secret.txt")).toBe(false);
+    expect(isInboxRecordPath("Inbox/note.md")).toBe(false);
+    expect(isInboxAttachmentPath("Incoming/files/receipt.pdf")).toBe(true);
+    expect(isInboxAttachmentPath("Incoming/files/sub/receipt.pdf")).toBe(true);
+    expect(isInboxAttachmentPath("Incoming/files/../secret.txt")).toBe(false);
     expect(isInboxAttachmentPath("Notes/receipt.pdf")).toBe(false);
     expect(sanitizeInboxSingleLine("a\u0000b\nc\td")).toBe("a b c d");
     expect(MAX_INBOX_IMAGE_BYTES).toBe(5 * 1024 * 1024);
@@ -104,8 +105,8 @@ describe("inbox contracts", () => {
       receivedIso: "2026-11-23T12:00:00Z",
       url: "https://en.wikipedia.org/wiki/Markdown_(markup)",
       attachments: [
-        { path: "Inbox/files/my receipt.txt", isImage: false, label: "my receipt.txt" },
-        { path: "Inbox/files/back-2.png", isImage: true, label: "back [2] `v1.png" },
+        { path: "Incoming/files/my receipt.txt", isImage: false, label: "my receipt.txt" },
+        { path: "Incoming/files/back-2.png", isImage: true, label: "back [2] `v1.png" },
       ],
       body: "Attached both files.",
     });
@@ -117,11 +118,11 @@ describe("inbox contracts", () => {
   it("keeps InboxMoveResult and InboxUndoMoveInput bounds aligned for large batches and long paths", () => {
     const longFolder = `Projects/${"a".repeat(250)}/${"b".repeat(250)}`;
     const attachments = Array.from({ length: 105 }, (_, i) => ({
-      fromPath: `Inbox/files/file-${i}.txt`,
+      fromPath: `Incoming/files/file-${i}.txt`,
       toPath: `${longFolder}/file-${i}.txt`,
     }));
     const payload = {
-      fromPath: "Inbox/2026-11-23-bundle.md",
+      fromPath: "Incoming/2026-11-23-bundle.md",
       toPath: `${longFolder}/2026-11-23-bundle.md`,
       attachments,
     };
@@ -130,7 +131,7 @@ describe("inbox contracts", () => {
     expect(InboxUndoMoveInput.parse(payload)).toEqual(payload);
   });
 
-  it("derives default Inbox capture titles from explicit title, URL, body, or fallback", () => {
+  it("derives default Incoming titles from explicit title, URL, body, or fallback", () => {
     expect(defaultInboxCaptureTitle({ title: "  My\nTitle  ", body: "ignored" })).toBe("My Title");
     expect(defaultInboxCaptureTitle({ url: "https://example.com/docs/intro/" })).toBe(
       "example.com/docs/intro",

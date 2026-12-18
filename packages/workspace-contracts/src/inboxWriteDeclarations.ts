@@ -12,7 +12,7 @@ import {
 import type { WriteFamily } from "./writeDeclaration";
 
 const OWNER_ONLY_REASON =
-  "Inbox belongs to the owning workspace. Shared profiles omit this write; socket read-only and received-share admission remain the gates.";
+  "Incoming belongs to the owning workspace. Shared profiles omit this write; socket read-only and received-share admission remain the gates.";
 
 export const INBOX_WRITE_DECLARATIONS = {
   inboxAdd: {
@@ -22,7 +22,7 @@ export const INBOX_WRITE_DECLARATIONS = {
       channel: "desktop:inbox-add",
       input: InboxAddInput,
       result: InboxAddResult,
-      inactiveMessage: "Inbox capture stopped because this window changed workspaces.",
+      inactiveMessage: "Adding to Incoming stopped because this window changed workspaces.",
     },
     socket: {
       verb: "inboxAdd",
@@ -36,11 +36,11 @@ export const INBOX_WRITE_DECLARATIONS = {
       },
     },
     cli: {
-      command: ["inbox", "add"],
-      summary: "Capture a note or link into the workspace Inbox.",
+      command: ["incoming", "add"],
+      summary: "Add a note or link to the workspace's Incoming folder.",
       operands: "[body]",
       flags: [
-        { name: "--title", value: "<text>", text: "Title for the Inbox item." },
+        { name: "--title", value: "<text>", text: "Title for the item." },
         { name: "--url", value: "<https://...>", text: "Optional http or https link to capture." },
         {
           name: "--kind",
@@ -48,13 +48,13 @@ export const INBOX_WRITE_DECLARATIONS = {
           text: "Item kind (defaults to link when --url is set, otherwise note).",
         },
       ],
-      notes: ["Creates Inbox/ lazily on first capture."],
+      notes: ["Creates Incoming/ on first use."],
       example: ["--title", "Follow up", "Remember to send receipt"],
     },
     mcp: {
-      tool: "dohc_inbox_add",
+      tool: "dohc_incoming_add",
       description:
-        "Capture a note or link into the owning workspace's Inbox Collection (Inbox/). Creates Inbox/collection.yaml lazily on first capture and writes a Markdown record with safe YAML frontmatter.",
+        "Add a note or link to the owning workspace's Incoming Collection (Incoming/), where agents and other tools leave things that have not been put anywhere yet. Creates Incoming/collection.yaml on first use and writes a Markdown record with safe YAML frontmatter.",
       levels: ["owner"],
       hints: "add",
       group: "core-building",
@@ -82,16 +82,16 @@ export const INBOX_WRITE_DECLARATIONS = {
       },
     },
     cli: {
-      command: ["inbox", "archive"],
-      summary: "Mark an Inbox item as Archived.",
+      command: ["incoming", "archive"],
+      summary: "Mark an item in Incoming as Archived.",
       operands: "<path>",
       notes: ["Updates Status to Archived through the item's live document session."],
-      example: ["Inbox/item.md"],
+      example: ["Incoming/item.md"],
     },
     mcp: {
-      tool: "dohc_inbox_archive",
+      tool: "dohc_incoming_archive",
       description:
-        "Mark a record in Inbox/ as Archived by updating its Status field through its live document session. Returns the previous Status so the change can be reversed.",
+        "Mark a record in Incoming/ as Archived by updating its Status field through its live document session. Returns the previous Status so the change can be reversed.",
       levels: ["owner"],
       hints: "change",
       group: "core-building",
@@ -119,19 +119,20 @@ export const INBOX_WRITE_DECLARATIONS = {
       },
     },
     cli: {
-      command: ["inbox", "move"],
-      summary: "Move an Inbox item (and any linked Inbox attachments) into an owned folder.",
+      command: ["incoming", "move"],
+      summary:
+        "Move an item in Incoming (and any attachments it links in Incoming) into an owned folder.",
       operands: "<path> <folder>",
       notes: [
         "Rewrites workspace links and returns History operation id(s) for Undo.",
         'Use "" or "." as <folder> to move into the workspace root.',
       ],
-      example: ["Inbox/item.md", "Projects"],
+      example: ["Incoming/item.md", "Projects"],
     },
     mcp: {
-      tool: "dohc_inbox_move",
+      tool: "dohc_incoming_move",
       description:
-        "Move an Inbox Markdown record (and any linked attachments under Inbox/files/) into an owned workspace folder outside Inbox/. Rewrites workspace links and returns History operation id(s) that can be undone.",
+        "Move a Markdown record in Incoming/ (and any linked attachments under Incoming/files/) into an owned workspace folder outside Incoming/. Rewrites workspace links and returns History operation id(s) that can be undone.",
       levels: ["owner"],
       hints: "change",
       group: "core-building",

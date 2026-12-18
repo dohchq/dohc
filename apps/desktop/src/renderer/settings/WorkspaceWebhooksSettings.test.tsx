@@ -72,7 +72,7 @@ describe("WorkspaceWebhooksSettings", () => {
     const activeHook = {
       webhookId,
       name: "iPhone Shortcut",
-      collectionPath: "Inbox",
+      collectionPath: "Incoming",
       collectionId: null,
       paused: false,
       pauseReason: null,
