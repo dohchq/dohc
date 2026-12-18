@@ -249,7 +249,6 @@ type CliCommandBody =
       server?: true;
     }
   | { verb: "automationList"; collectionPath: string }
-  | { verb: "automationHost" | "webhookList" | "secretList" }
   | {
       verb: "automationSwitch";
       collectionPath: string;
@@ -326,6 +325,31 @@ function declaredWrite<Verb extends DeclaredWriteVerb>(
   };
   declaredWriteSpecs.set(verb, spec);
   return spec;
+}
+
+// A declared read's command, from its declaration and DECLARED_PARSERS. A read
+// placed in its command's table with declaredRead keeps that place in help;
+// withDeclaredVerbs adds every other read at the end of its command.
+const placedReads = new Map<DeclaredVerb, CliVerbSpec>();
+function declaredRead(verb: DeclaredVerb): CliVerbSpec {
+  const spec = declaredReadSpec(verb);
+  placedReads.set(verb, spec);
+  return spec;
+}
+function declaredReadSpec(verb: DeclaredVerb): CliVerbSpec {
+  const { capabilityId, cli }: DeclaredOperation = DECLARED_VERBS[verb];
+  return {
+    verb,
+    capabilityId,
+    summary: cli.summary,
+    operands: cli.operands,
+    ...("flags" in cli ? { flags: cli.flags } : {}),
+    ...("notes" in cli ? { notes: cli.notes } : {}),
+    parse: (input) => {
+      const parse = DECLARED_PARSERS[verb] as (input: VerbInput, command: string) => object;
+      return { verb, ...parse(input, cli.command.join(" ")) } as CliCommandBody;
+    },
+  };
 }
 
 function jsonOperand(text: string, name: string): unknown {
@@ -1782,17 +1806,7 @@ const AUTOMATION_VERBS = {
       return { verb: "automationList", collectionPath };
     },
   },
-  host: {
-    verb: "automationHost",
-    capabilityId: "automation.host.read",
-    summary: "Read which computer, or the server, runs this workspace's automations.",
-    operands: "",
-    notes: ["Prints the generation that dohc automation use-server needs."],
-    parse: ({ operands }) => {
-      noExtraArgs(operands, "automation host");
-      return { verb: "automationHost" };
-    },
-  },
+  host: declaredRead("automationHost"),
   apply: declaredWrite("automationApply", ({ operands }) => {
     const [path, automation, run, recordId, field, ...extra] = operands;
     if (!path || !automation || !run || !recordId || !field)
@@ -2685,6 +2699,11 @@ const BROWSER_VERBS: Record<string, CliVerbSpec> = Object.fromEntries(
   }),
 );
 
+function noArguments(input: VerbInput, command: string) {
+  noExtraArgs(input.operands, command);
+  return {};
+}
+
 // How the CLI reads each declared verb's arguments. command names the verb in refusals.
 const DECLARED_PARSERS: {
   readonly [Verb in DeclaredVerb]: (
@@ -2692,10 +2711,10 @@ const DECLARED_PARSERS: {
     command: string,
   ) => DeclaredRequestInput<Verb>;
 } = {
-  canvasList: (input, command) => {
-    noExtraArgs(input.operands, command);
-    return {};
-  },
+  canvasList: noArguments,
+  automationHost: noArguments,
+  webhookList: noArguments,
+  secretList: noArguments,
   canvasRead: (input, command) => {
     noExtraArgs(input.operands, command);
     const canvas = lastValue(input, "--canvas");
@@ -2858,22 +2877,19 @@ function withDeclaredVerbs(
       { ...command, verbs: { ...command.verbs } },
     ]),
   );
-  for (const { capabilityId, cli } of Object.values<DeclaredOperation>(DECLARED_VERBS)) {
+  for (const { cli } of Object.values<DeclaredOperation>(DECLARED_VERBS)) {
     const [group, name] = cli.command;
     const command = lookup(joined, group);
     if (!command) throw new Error(`dohc ${group} ${name} names no command.`);
+    const placed = placedReads.get(cli.verb);
+    if (placed) {
+      if (command.verbs[name] !== placed)
+        throw new Error(`dohc ${group} ${name} is placed under another command.`);
+      continue;
+    }
     if (Object.hasOwn(command.verbs, name))
       throw new Error(`dohc ${group} ${name} is declared twice.`);
-    const parse = DECLARED_PARSERS[cli.verb] as (input: VerbInput, command: string) => object;
-    command.verbs[name] = {
-      verb: cli.verb,
-      capabilityId,
-      summary: cli.summary,
-      operands: cli.operands,
-      ...("flags" in cli ? { flags: cli.flags } : {}),
-      parse: (input) =>
-        ({ verb: cli.verb, ...parse(input, cli.command.join(" ")) }) as CliCommandBody,
-    };
+    command.verbs[name] = declaredReadSpec(cli.verb);
   }
   // A declared write that names a command has its parser in that command's table.
   for (const { cli, socket } of Object.values<DeclaredWrite>(DECLARED_WRITES)) {
@@ -3054,33 +3070,13 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       "Returns secret names, usages, allowed hosts, and automation uses. Never returns secret values.",
       "Only available in workspaces you own.",
     ],
-    verbs: {
-      list: {
-        verb: "secretList",
-        capabilityId: "workspace.secrets.list",
-        summary: "List this workspace's secret names, usages, allowed hosts, and automation uses.",
-        operands: "",
-        parse: ({ operands }) => {
-          noExtraArgs(operands, "secret list");
-          return { verb: "secretList" };
-        },
-      },
-    },
+    verbs: {},
   },
   webhook: {
     summary: "List, create, and manage incoming webhooks that add records to Collections.",
     notes: ["Only the owner's own agents can use them, in a synced workspace."],
     verbs: {
-      list: {
-        verb: "webhookList",
-        capabilityId: "workspace.webhooks.list",
-        summary: "List this workspace's incoming webhooks and their recent deliveries.",
-        operands: "",
-        parse: ({ operands }) => {
-          noExtraArgs(operands, "webhook list");
-          return { verb: "webhookList" };
-        },
-      },
+      list: declaredRead("webhookList"),
       create: declaredWrite("webhookCreate", (input) => {
         const [name, ...extra] = input.operands;
         noExtraArgs(extra, "webhook create");

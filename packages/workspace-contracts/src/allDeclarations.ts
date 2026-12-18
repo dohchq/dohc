@@ -1,4 +1,5 @@
 import { AGENT_RUN_HISTORY_DECLARATIONS } from "./agentRunHistoryDeclarations";
+import { AGENT_SETUP_DECLARATIONS } from "./agentSetupDeclarations";
 import { CANVAS_DECLARATIONS } from "./canvasDeclarations";
 import { CAPTURE_DECLARATIONS } from "./captureDeclarations";
 import { CHAT_DECLARATIONS } from "./chatDeclarations";
@@ -22,6 +23,7 @@ export const DECLARATION_FAMILIES = {
   memberApps: MEMBER_APPS_DECLARATIONS,
   drawing: DRAWING_DECLARATIONS,
   canvas: CANVAS_DECLARATIONS,
+  agentSetup: AGENT_SETUP_DECLARATIONS,
 } as const;
 
 // The type refuses these, but a cast can hide one from it.

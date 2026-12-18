@@ -967,6 +967,13 @@ function ownerSetupRefusal(context: CliWorkspaceContext, options: CliServerOptio
   return null;
 }
 
+// The owner's setup, or the refusal ownerSetupRefusal gives.
+function ownerSetup(context: CliWorkspaceContext, options: CliServerOptions) {
+  const refused = ownerSetupRefusal(context, options);
+  if (refused) throw new CliCommandError(refused);
+  return options.agentSetup!;
+}
+
 function collectionsUnavailable() {
   return {
     ok: false as const,
@@ -2815,28 +2822,6 @@ async function dispatchWorkspace(
         grantId: request.args.grantId,
         ...(request.args.cursor === undefined ? {} : { cursor: request.args.cursor }),
       });
-    case "automationHost":
-    case "webhookList": {
-      const refused = ownerSetupRefusal(context, options);
-      if (refused) throw new CliCommandError(refused);
-      return request.verb === "automationHost"
-        ? options.agentSetup!.readHost(context.workspaceId)
-        : options.agentSetup!.listWebhooks(context.workspaceId);
-    }
-    case "secretList": {
-      if (context.readOnly) {
-        throw new CliCommandError(
-          "Only the owner's own agents can list workspace secrets. Run it from your own workspace's folder.",
-        );
-      }
-      if (!options.agentSetup?.listSecrets) {
-        throw new CliCommandError("Workspace secrets are unavailable here.");
-      }
-      if (agentRunActive("ownerSetup", context, options)) {
-        throw new CliCommandError("Automation-chained agent runs can't list workspace secrets.");
-      }
-      return options.agentSetup.listSecrets(context.workspaceId);
-    }
     case "shareDisconnect":
       if (context.readOnly || !context.shareLinkAgents)
         throw new CliCommandError("Open the owning workspace to disconnect a link's agent.");
@@ -4689,6 +4674,22 @@ const SOCKET_READERS: {
   ) => Promise<z.input<(typeof DECLARED_VERBS)[Verb]["result"]>>;
 } = {
   canvasList: (_request, context, options) => listCanvases(context, options),
+  automationHost: (_request, context, options) =>
+    ownerSetup(context, options).readHost(context.workspaceId),
+  webhookList: (_request, context, options) =>
+    ownerSetup(context, options).listWebhooks(context.workspaceId),
+  secretList: async (_request, context, options) => {
+    if (context.readOnly) {
+      throw new CliCommandError(
+        "Only the owner's own agents can list workspace secrets. Run it from your own workspace's folder.",
+      );
+    }
+    if (!options.agentSetup) throw new CliCommandError("Workspace secrets are unavailable here.");
+    if (agentRunActive("ownerSetup", context, options)) {
+      throw new CliCommandError("Automation-chained agent runs can't list workspace secrets.");
+    }
+    return options.agentSetup.listSecrets(context.workspaceId);
+  },
   canvasRead: (request, context, options) =>
     roomCanvas(context, options, {
       ...(request.args.canvas !== undefined ? { canvas: request.args.canvas } : {}),

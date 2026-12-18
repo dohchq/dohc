@@ -421,9 +421,6 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_retry_automation_run: { cli: "automationRetry" },
     dohc_press_button: { cli: "automationPress" },
     dohc_inspect_buttons: { cli: "automationButtons" },
-    dohc_read_automation_host: { cli: "automationHost" },
-    dohc_list_incoming_webhooks: { cli: "webhookList" },
-    dohc_list_workspace_secrets: { cli: "secretList" },
   } as const,
 );
 
@@ -665,12 +662,6 @@ const NOT_SHARED_READS: Record<string, string> = {
   dohc_list_version_conflicts:
     "A shared view keeps no versions of its own, so it does not offer this tool.",
   dohc_read_held_change: "A shared view holds no saves of its own, so it does not offer this tool.",
-  dohc_read_automation_host:
-    "Only the owner's own agents set up the workspace. Shared profiles do not offer this read.",
-  dohc_list_incoming_webhooks:
-    "Only the owner's own agents set up the workspace. Shared profiles do not offer this read.",
-  dohc_list_workspace_secrets:
-    "Only the owner's own agents can inspect workspace secret metadata. Shared profiles do not offer this read.",
 };
 
 // Each group's tools that no declaration names. The declared tools follow them.
@@ -749,9 +740,6 @@ const HAND_TOOL_GROUPS = {
       "dohc_list_automation_runs",
       "dohc_read_automation_run",
       "dohc_retry_automation_run",
-      "dohc_read_automation_host",
-      "dohc_list_incoming_webhooks",
-      "dohc_list_workspace_secrets",
     ],
   },
   "versions-and-history": {
@@ -819,7 +807,10 @@ const HAND_TOOL_GROUPS = {
 >;
 
 // Each declared tool's door facts, family by family, a family's reads before its writes.
-const declaredByFamily = new Map<string, OperationDeclaration["mcp"][]>();
+const declaredByFamily = new Map<
+  string,
+  Pick<OperationDeclaration["mcp"], "tool" | "group" | "notShared">[]
+>();
 for (const [family, reads] of Object.entries<OperationFamily>(DECLARATION_FAMILIES))
   declaredByFamily.set(
     family,

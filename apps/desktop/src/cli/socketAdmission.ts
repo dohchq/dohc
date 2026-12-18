@@ -9,6 +9,7 @@ import {
   DECLARED_WRITES,
   isDeclaredVerb,
   isDeclaredWriteVerb,
+  isWindowReadVerb,
   parseCliResult,
   type CliRequest,
   type CliVerb,
@@ -200,6 +201,8 @@ const historyInOwner = {
 };
 // A Collection request with one of these names the Collection by its path.
 const DATASET_PATH_FIELDS = ["datasetPath", "descriptorPath", "definition"] as const;
+// Declare a new read or write in packages/workspace-contracts/src/*Declarations.ts
+// and run `pnpm write:operation-pins`; it then needs no row here.
 // The type refuses a declared verb here, so a record left behind cannot
 // replace the declared one.
 const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | DeclaredWriteVerb>> = {
@@ -259,9 +262,6 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   shareCopy: { share: "owner" },
   shareAgents: { share: "owner" },
   shareDisconnect: { share: "owner" },
-  automationHost: { share: "owner" },
-  webhookList: { share: "owner" },
-  secretList: { share: "owner" },
   members: { share: "owner" },
   keptCopies: { share: "owner" },
   saveKeptCopy: { share: "owner" },
@@ -424,8 +424,15 @@ export async function admitSocketCall(
   const found = workspace;
   if (isDeclaredRequest(request)) {
     // A read with a read-only rule is refused by that rule when it opens, after
-    // the caller's checks, as a workspace verb is.
-    if (found.readOnly && admission.share === "owner" && !admission.readOnly)
+    // the caller's checks, as a workspace verb is. A window read runs without
+    // opening the workspace, so an owner's one is refused here; the socket's
+    // own reader opens it first and decides.
+    if (
+      found.readOnly &&
+      admission.share === "owner" &&
+      !admission.readOnly &&
+      isWindowReadVerb(request.verb)
+    )
       throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
     return {
       at: "registry",
