@@ -3336,7 +3336,7 @@ pub fn admit_capture_in_tx(
         }
         return Ok(CaptureLineage::Fold);
     }
-    let Some(lineage) = marker.lineage_claim_id.as_deref() else {
+    let ordinary_capture = || {
         // New File can open its empty file before capture sees it. After a
         // restart, the first capture must not fold that empty file over the
         // edits the session journaled. A later truncation is an outside edit.
@@ -3345,7 +3345,7 @@ pub fn admit_capture_in_tx(
                 "SELECT EXISTS(SELECT 1 FROM ydoc_docs d
                     JOIN ydoc_files_seen USING(workspace_id,version_id,object_id)
                     WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.object_id=?3 AND d.path=?4
-                      AND d.content_kind IN ('plaintext','richdoc') AND d.regime='local-only'
+                      AND d.content_kind IN ('plaintext','richdoc')
                       AND d.last_settled_sha IS NULL AND d.seed_source_sha256 IS NULL AND d.settle_seq=0
                       AND d.last_local_update_seq>COALESCE(d.settled_update_seq,0)
                       AND NOT EXISTS (SELECT 1 FROM moments WHERE workspace_id=?1
@@ -3356,7 +3356,10 @@ pub fn admit_capture_in_tx(
         {
             return Ok(CaptureLineage::KeepTail);
         }
-        return Ok(CaptureLineage::Fold);
+        Ok(CaptureLineage::Fold)
+    };
+    let Some(lineage) = marker.lineage_claim_id.as_deref() else {
+        return ordinary_capture();
     };
     match released_capture(
         tx,
@@ -3367,7 +3370,7 @@ pub fn admit_capture_in_tx(
         head,
         RELEASED_CAPTURE_PROOF_BYTES,
     ) {
-        Ok(ReleasedCapture::Ordinary) => Ok(CaptureLineage::Fold),
+        Ok(ReleasedCapture::Ordinary) => ordinary_capture(),
         Ok(ReleasedCapture::Unchanged) => Ok(CaptureLineage::KeepTail),
         Err(ApplicationError::Storage(error)) => Err(SyncError::Storage(error)),
         Err(_) => Err(SyncError::RetryableState {

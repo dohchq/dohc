@@ -28,8 +28,8 @@ pub struct MarkdownRecoveryCandidate {
 // A failed root check can leave only the journaled edits. A failed file replace
 // can instead leave an advanced settlement marker with its write still pending.
 // A clean local close clears last_settled_sha but retains settle_seq. Trust
-// the next seed only if it agrees with that moment, never a stale seed left
-// behind when a conflicting file write withdrew its settlement.
+// a seed from that moment or a later capture. A seed predating a withdrawn
+// settlement is stale. Replay checks the current head and file again.
 // Never publish a different version, a relay owner's draft or a fenced restore.
 const UNWRITTEN_NOTES: &str = "
     SELECT d.version_id,d.object_id,d.path,COALESCE(d.lineage_claim_id,''),
@@ -37,7 +37,7 @@ const UNWRITTEN_NOTES: &str = "
            COALESCE(d.last_settled_sha,CASE WHEN d.settle_seq=0 OR EXISTS (
                SELECT 1 FROM moments m WHERE m.workspace_id=d.workspace_id
                  AND m.version_id=d.version_id AND m.object_id=d.object_id
-                 AND m.moment_order=d.settle_seq AND m.after_blob_sha256=d.seed_source_sha256
+                 AND m.moment_order>=d.settle_seq AND m.after_blob_sha256=d.seed_source_sha256
            ) THEN d.seed_source_sha256 END)
     FROM ydoc_docs d
     WHERE d.workspace_id=?1 AND d.path IS NOT NULL AND d.content_kind IN ('plaintext','richdoc')
