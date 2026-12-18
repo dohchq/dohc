@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import type {
@@ -1162,5 +1163,69 @@ describe("CanvasRuntimeHost", () => {
         path: "notes.md",
       }),
     );
+  });
+  it("opens a section link from a page at that section", async () => {
+    const texts: Record<string, string> = {
+      "a.md": "See [[b#Plan]] next.\n",
+      "b.md": "# B\n\nIntro.\n\n## Plan\n\nSteps.\n",
+    };
+    setupBridge({
+      listWorkspaceFiles: vi.fn(async () => ({
+        files: [
+          { path: "a.md", kind: "file" },
+          { path: "b.md", kind: "file" },
+        ],
+        folders: [],
+      })),
+      readWorkspaceText: vi.fn(async ({ path }: { path: string }) => ({
+        text: texts[path] ?? "",
+        truncated: false,
+        contentHash: "a".repeat(64),
+      })),
+      openEngineYDocSession: vi.fn(async ({ path }: { path: string }) => ({
+        available: true,
+        initialUpdate: Y.encodeStateAsUpdate(markdownToYDoc(texts[path] ?? "")),
+        lineageGeneration: 1,
+      })),
+      applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true })),
+      closeEngineYDocSession: vi.fn(async () => undefined),
+      linksResolve: vi.fn(async () => ({
+        results: [{ path: "b.md", create: "b.md", fragment: "plan" }],
+      })),
+    });
+    const scrolled: string[] = [];
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolled.push(this.textContent ?? "");
+      },
+    });
+    try {
+      let runtime: CanvasRuntimeHandle | undefined;
+      renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+      await waitFor(() => expect(runtime).toBeDefined());
+
+      act(() => runtime!.openHomeFile("a.md"));
+      const link = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-wikilink-target]");
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      // jsdom can't place a pointer, so hand the editor the click ProseMirror
+      // would after finding where it landed.
+      const { view } = (document.querySelector(".ProseMirror") as HTMLElement & { editor: Editor })
+        .editor;
+      act(() => {
+        const event = new MouseEvent("click", { bubbles: true });
+        link.dispatchEvent(event);
+        view.someProp("handleClick", (handle) => handle(view, view.posAtDOM(link, 0), event));
+      });
+      await screen.findByText("Steps.");
+      await waitFor(() => expect(scrolled).toContain("Plan"));
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
   });
 });

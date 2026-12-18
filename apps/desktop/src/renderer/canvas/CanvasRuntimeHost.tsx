@@ -45,6 +45,7 @@ import {
 } from "../documentVersionKey";
 import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
 import { FileViewHostProvider, liveEditingPausedEntries } from "../fileViewHost";
+import type { HeadingTarget } from "../MarkdownView";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { OpenSharedView, shareLevel } from "../OpenSharedView";
 import { dialogPanel, Overlay } from "../Overlay";
@@ -160,7 +161,7 @@ export interface CanvasRuntimeHandle {
   syncSettings?: { content: ReactNode; close: () => void; covered: boolean };
   openHomeHistory: (moment?: SelectedHistoryMoment) => void;
   openHomeFiles: (initialQuery?: string) => void;
-  openHomeFile: (path: string) => void;
+  openHomeFile: (path: string, heading?: HeadingTarget) => void;
   openSharePath: (path: string) => void;
   openConflicts: () => void;
   openRebuildEngineStore: () => void;
@@ -202,6 +203,8 @@ export function CanvasRuntimeHost(props: {
   // A Notice's automation, for the ⚡ panel of the Collection file it opened.
   const [automationFocus, setAutomationFocus] = useState<CanvasAutomationFocus | null>(null);
   const automationFocusSeq = useRef(0);
+  // Where a section link asked the open page to start. Each open replaces it.
+  const [homeFileHeading, setHomeFileHeading] = useState<HeadingTarget | null>(null);
   const [homeFilesModal, setHomeFilesModal] = useState<{ query: string } | null>(null);
   const [fileRevision, setFileRevision] = useState(0);
   // Only an open home file or Files modal reads fileRevision.
@@ -429,9 +432,10 @@ export function CanvasRuntimeHost(props: {
     if (stoppedRef.current) return;
     setHistoryModal(moment ?? "timeline");
   }, []);
-  const openHomeFile = useCallback((path: string) => {
+  const openHomeFile = useCallback((path: string, heading?: HeadingTarget) => {
     if (stoppedRef.current) return;
     setHomeFilesModal(null);
+    setHomeFileHeading(heading ?? null);
     setHomeFileModal(path);
   }, []);
   const openAutomation = useCallback(
@@ -779,6 +783,7 @@ export function CanvasRuntimeHost(props: {
             setHomeFileModal={setHomeFileModal}
             automationFocus={automationFocus}
             setAutomationFocus={setAutomationFocus}
+            homeFileHeading={homeFileHeading}
             homeFilesModal={homeFilesModal}
             setHomeFilesModal={setHomeFilesModal}
             fileRevision={fileRevision}
@@ -848,6 +853,7 @@ function RuntimeInner(props: {
   setHomeFileModal: (path: string | null) => void;
   automationFocus: CanvasAutomationFocus | null;
   setAutomationFocus: (focus: CanvasAutomationFocus | null) => void;
+  homeFileHeading: HeadingTarget | null;
   homeFilesModal: { query: string } | null;
   setHomeFilesModal: (next: { query: string } | null) => void;
   fileRevision: number;
@@ -863,7 +869,7 @@ function RuntimeInner(props: {
   openConflicts: () => void;
   openHomeHistory: (moment?: SelectedHistoryMoment) => void;
   openHomeFiles: (initialQuery?: string) => void;
-  openHomeFile: (path: string) => void;
+  openHomeFile: (path: string, heading?: HeadingTarget) => void;
   openRebuildEngineStore: () => void;
   openNoticeTarget: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
   onWorkspaceStateChanged?: () => void;
@@ -1566,6 +1572,7 @@ function RuntimeInner(props: {
           report={report}
           notice={notices.showSuccess}
           onOpenPath={props.openHomeFile}
+          {...(props.homeFileHeading ? { headingTarget: props.homeFileHeading } : {})}
           onRefreshFiles={() => props.deskRef.current?.refreshFiles()}
           onSharePath={openSharePath}
           onOpenToEdit={openToEditFor(props.homeFileModal)}
