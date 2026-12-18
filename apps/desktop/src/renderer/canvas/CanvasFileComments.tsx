@@ -66,15 +66,15 @@ export function useFileCommentThreads(props: {
     },
   });
   const { retry } = read;
-  useEffect(
-    () =>
-      bridge().onWorkspaceActivity((event) => {
-        if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
-        // A chat changed, the file did, or the batch was too broad to name its paths.
-        if (event.chatChanged || !event.paths || event.paths.includes(path)) void retry();
-      }),
-    [path, retry, workspaceId],
-  );
+  // A window without comments, such as a Collection's, never repaints for them.
+  useEffect(() => {
+    if (!enabled) return;
+    return bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+      // A chat changed, the file did, or the batch was too broad to name its paths.
+      if (event.chatChanged || !event.paths || event.paths.includes(path)) void retry();
+    });
+  }, [enabled, path, retry, workspaceId]);
   const updating = read.value?.kind === "updating";
   useEffect(() => {
     if (!updating) return;
