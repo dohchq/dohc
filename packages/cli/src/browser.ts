@@ -89,6 +89,18 @@ export const BROWSER_CAPABILITIES = {
   close: "browser.close",
 } as const satisfies Record<BrowserRequest["action"], CapabilityId>;
 
+// Whether each action only reads the page. Usage counting, the MCP tools' hints
+// and the reference all read this, so a new action decides here once.
+export const BROWSER_READS = {
+  open: false,
+  status: true,
+  navigate: false,
+  snapshot: true,
+  act: false,
+  wait: true,
+  close: false,
+} as const satisfies Record<BrowserRequest["action"], boolean>;
+
 const BrowserPage = z.strictObject({
   placementId: z.string(),
   viewId: z.string(),

@@ -26,7 +26,7 @@ import { MCP_TOOL_LEVELS } from "./mcpAdvertisement";
 import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { AgentMembersRequest } from "@dohc/cli/members";
 import { DATASET_CLI_BASE64_CHARS, DatasetAdminRequest, DatasetRequest } from "@dohc/cli/dataset";
-import { BrowserRequest } from "@dohc/cli/browser";
+import { BROWSER_READS, BrowserRequest } from "@dohc/cli/browser";
 import {
   chatWorkReportSchema,
   chatWatchInputSchema,
@@ -1288,7 +1288,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
   for (const option of BrowserRequest.options) {
     const action = option.shape.action.value;
     const { action: _action, ...inputSchema } = option.shape;
-    const reads = action === "status" || action === "snapshot" || action === "wait";
+    const reads = BROWSER_READS[action];
     register(
       `dohc_browser_${action}`,
       {
