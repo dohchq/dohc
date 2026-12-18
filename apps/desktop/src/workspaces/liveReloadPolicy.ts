@@ -1,4 +1,5 @@
 import type { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
+import { carriesAppGrant } from "@dohc/security-contract/app-grants";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import {
   looseKey,
@@ -18,10 +19,7 @@ type ListedApp = Extract<
 export function canAutoUpdateApp(app: ListedApp | AppPublicationCandidate): boolean {
   return (
     app.versionId === "main" &&
-    !app.agent &&
-    !app.signIn &&
-    !app.workSummary &&
-    !app.external &&
+    !carriesAppGrant(app) &&
     !("collectionCapability" in app) &&
     (!("capabilities" in app) || app.capabilities.every((cap) => cap.kind === "dataset"))
   );

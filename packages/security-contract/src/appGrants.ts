@@ -96,6 +96,15 @@ export function appGrantRefusal(
   return lane;
 }
 
+/**
+ * Whether the app carries any grant in the table, or sign-in. A door that lets an app through without its owner
+ * reviewing these grants refuses it: opening it as a canvas widget, building it live, and the form intake. A grant
+ * added to the table is refused there by default.
+ */
+export function carriesAppGrant(app: Partial<Record<AppGrant | "signIn", unknown>>): boolean {
+  return Boolean(app.signIn) || GRANTS.some((grant) => Boolean(app[grant]));
+}
+
 /** A copy of the app without the grants this door strips. */
 export function stripAppGrants<T extends Partial<Record<AppGrant, unknown>>>(
   door: AppGrantDoor,

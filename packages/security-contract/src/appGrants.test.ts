@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { APP_GRANTS, appGrantRefusal, stripAppGrants, type AppGrantDoor } from "./appGrants";
+import {
+  APP_GRANTS,
+  appGrantRefusal,
+  carriesAppGrant,
+  stripAppGrants,
+  type AppGrantDoor,
+} from "./appGrants";
 
 const external = [{ name: "count" }];
 const one = {
@@ -104,5 +110,16 @@ describe("app grant placement", () => {
     expect(stripAppGrants("ownerPhone", app)).toEqual({ appRoot: "app", external });
     expect(app).toEqual({ appRoot: "app", external, workSummary: true, agent: true });
     expect(stripAppGrants("share", app)).toEqual(app);
+  });
+
+  it("finds every table grant and sign-in, as the doors that skip review need", () => {
+    expect(carriesAppGrant({})).toBe(false);
+    expect(carriesAppGrant({ signIn: undefined, agent: undefined })).toBe(false);
+    for (const app of [...Object.values(one), { signIn: true }])
+      expect(carriesAppGrant(app)).toBe(true);
+    // A listed app shows the work summary as a switch; asking for it counts even while it is off.
+    expect(carriesAppGrant({ workSummary: { on: false } })).toBe(true);
+    // A future grant in the table is refused by default.
+    expect(Object.keys(one).sort()).toEqual(Object.keys(APP_GRANTS).sort());
   });
 });

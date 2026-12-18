@@ -232,6 +232,31 @@ describe("local app publication review", () => {
     await expect(inspect("b".repeat(64))).rejects.toThrow("changed");
     expect(h.activate).not.toHaveBeenCalled();
   });
+  it("sends an app with any grant beyond its lists to App access instead of opening it", async () => {
+    const h = harness();
+    for (const grant of [
+      { external: [{ name: "count" }] },
+      { workSummary: true },
+      { agent: true },
+      { signIn: true },
+    ]) {
+      vi.mocked(prepareLocalAppPublication).mockResolvedValueOnce({
+        candidate: { ...candidate, ...grant } as AppPublicationCandidate,
+        files: [],
+        likelySecrets: [],
+      });
+      await expect(
+        h.handler(
+          { action: "prepareLocal", workspaceId: "w", appRoot: "app", opening: "inspect" },
+          "caller",
+          h.operation,
+          null,
+          true,
+        ),
+      ).rejects.toThrow("Open App access to choose what this app can use.");
+    }
+    expect(h.activate).not.toHaveBeenCalled();
+  });
   it("captures before approval and activates the captured bundle without remote credentials", async () => {
     const h = harness();
     const review = await h.prepare();
