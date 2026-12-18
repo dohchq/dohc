@@ -6,6 +6,7 @@ import {
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
 import { createNamedRelayCalls } from "./namedRelayCalls";
+import { fromThisSite } from "./fetchSite";
 
 export const NAMED_COLLECTIONS_API = "/api/named/collections";
 export const NAMED_COLLECTIONS_REQUEST_BYTES = APP_BACKEND_REQUEST_BYTES;
@@ -63,7 +64,7 @@ export function createNamedCollectionsClient(options: {
       request.method !== "POST" ||
       request.signal.aborted ||
       request.headers.get("host") !== origin.host ||
-      request.headers.get("sec-fetch-site") === "cross-site" ||
+      !fromThisSite(request) ||
       request.headers.get("origin") !== options.publicOrigin ||
       request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
         "application/json"

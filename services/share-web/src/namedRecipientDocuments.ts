@@ -10,6 +10,7 @@ import {
   parseNamedLiveBrowserLimits,
   type NamedLiveBrowserLimits,
 } from "@dohc/ydoc-projection/named-live-browser-transport";
+import { fromThisSite } from "./fetchSite";
 
 export function createNamedRecipientDocumentsClient(options: {
   relayUrl: string;
@@ -49,7 +50,7 @@ export function createNamedRecipientDocumentsClient(options: {
       request.signal.aborted ||
       request.headers.get("host") !== origin.host ||
       request.headers.get("origin") !== options.publicOrigin ||
-      request.headers.get("sec-fetch-site") === "cross-site" ||
+      !fromThisSite(request) ||
       request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
         "application/json" ||
       calls.full

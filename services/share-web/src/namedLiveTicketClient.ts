@@ -16,6 +16,7 @@ import {
 } from "./namedLiveBrowserClient";
 import { createNamedRelayCalls } from "./namedRelayCalls";
 import { isSessionDiscriminator } from "./sessionDiscriminator";
+import { fromThisSite } from "./fetchSite";
 
 export function createNamedLiveTicketClient(options: {
   relayUrl: string;
@@ -49,7 +50,7 @@ export function createNamedLiveTicketClient(options: {
       request.signal.aborted ||
       request.headers.get("host") !== origin.host ||
       request.headers.get("origin") !== options.publicOrigin ||
-      request.headers.get("sec-fetch-site") === "cross-site" ||
+      !fromThisSite(request) ||
       request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
         "application/json" ||
       calls.full

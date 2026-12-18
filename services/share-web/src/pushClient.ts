@@ -11,6 +11,7 @@ import {
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
 import { createNamedRelayCalls } from "./namedRelayCalls";
+import { fromThisSite } from "./fetchSite";
 
 const cacheHeaders = { "cache-control": "private, no-store" };
 
@@ -61,7 +62,7 @@ export function createPushClient(options: {
       url.search ||
       request.signal.aborted ||
       request.headers.get("host") !== origin.host ||
-      request.headers.get("sec-fetch-site") === "cross-site" ||
+      !fromThisSite(request) ||
       request.headers.get("origin") !== options.publicOrigin ||
       request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
         "application/json"

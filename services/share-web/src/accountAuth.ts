@@ -2,6 +2,7 @@ import { getCookies, parseSetCookieHeader, splitSetCookieHeader } from "better-a
 import { isIP } from "node:net";
 import { readBoundedJson } from "@dohc/service-http";
 import { selectAccountCookies } from "./namedAccountCookie";
+import { fromThisSite } from "./fetchSite";
 
 export interface AccountAuthConfig {
   upstreamUrl: string;
@@ -105,7 +106,7 @@ export function createAccountAuthHandler(options: AccountAuthOptions) {
       (operation !== "session" && !mutation) ||
       request.method !== (mutation ? "POST" : "GET") ||
       request.headers.get("host") !== origin.host ||
-      request.headers.get("sec-fetch-site") === "cross-site" ||
+      !fromThisSite(request) ||
       (mutation && request.headers.get("origin") !== options.publicOrigin) ||
       (!mutation &&
         request.headers.has("origin") &&

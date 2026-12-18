@@ -10,6 +10,7 @@ import {
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
 import { createNamedRelayCalls } from "./namedRelayCalls";
+import { fromThisSite } from "./fetchSite";
 
 const cacheHeaders = { "cache-control": "private, no-store" };
 
@@ -241,7 +242,7 @@ export function createNamedRecipientChatClient(options: {
       ((deleting || waking) && !write) ||
       request.signal.aborted ||
       request.headers.get("host") !== origin.host ||
-      request.headers.get("sec-fetch-site") === "cross-site" ||
+      !fromThisSite(request) ||
       (write &&
         (url.search ||
           request.headers.get("origin") !== options.publicOrigin ||
