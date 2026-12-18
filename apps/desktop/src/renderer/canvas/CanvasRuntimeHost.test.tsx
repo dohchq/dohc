@@ -1078,7 +1078,14 @@ describe("CanvasRuntimeHost", () => {
       attemptCount: 1,
       retryRequested: false,
     };
-    const retryHeldCapture = vi.fn(async () => undefined);
+    const retryHeldCapture = vi.fn(async () => ({
+      deferredWrites: [],
+      settled: true,
+      running: false,
+      degraded: false,
+      retried: true,
+      heldFiles: [],
+    }));
     const { api } = setupBridge({
       getSyncStatus: vi.fn(async () => ({ ...SYNCED, heldFiles: [hold] })),
       retryHeldCapture,
