@@ -587,15 +587,10 @@ describe("CanvasRuntimeHost", () => {
 
   it("covers a workspace whose folder dohc can't open, and lifts the cover once it opens", async () => {
     let unreadable = true;
-    let activity: ((event: { workspaceId?: string }) => void) | null = null;
-    const { api } = setupBridge({
+    const { api, emitActivity } = setupBridge({
       getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> =>
         unreadable ? { ...SYNCED, workspaceFolderUnreadable: true } : SYNCED,
       ),
-      onWorkspaceActivity: vi.fn((listener: (event: { workspaceId?: string }) => void) => {
-        activity = listener;
-        return () => undefined;
-      }),
     });
     renderHost();
 
@@ -614,7 +609,7 @@ describe("CanvasRuntimeHost", () => {
     expect(screen.getByTestId("canvas-body").parentElement?.hasAttribute("inert")).toBe(true);
 
     unreadable = false;
-    act(() => activity?.({ workspaceId: WORKSPACE.workspaceId }));
+    act(() => emitActivity([]));
     await waitFor(() => expect(screen.queryByTestId("workspace-folder-unreadable")).toBeNull());
     expect(screen.getByTestId("canvas-body").parentElement?.hasAttribute("inert")).toBe(false);
   });

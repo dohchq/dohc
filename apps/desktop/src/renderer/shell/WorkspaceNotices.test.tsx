@@ -26,7 +26,7 @@ import { reportInstallationFailure } from "./installationNotices";
 import { CAPTURE_RECOVERY_TITLE } from "./useCaptureRecoveryNotices";
 import type { SentNotices } from "./useSentNotices";
 import {
-  WorkspaceNotices,
+  useWorkspaceNotices,
   type WorkspaceNoticesHandle,
   type WorkspaceNoticesProps,
 } from "./WorkspaceNotices";
@@ -236,32 +236,31 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function Owner(
-  props: Partial<Omit<WorkspaceNoticesProps, "children">> & {
-    onHandle?: (handle: WorkspaceNoticesHandle) => void;
-  },
-) {
-  const { onHandle, ...rest } = props;
-  const workspace = rest.workspace ?? HOME_A;
+type OwnerProps = Partial<WorkspaceNoticesProps> & {
+  onHandle?: (handle: WorkspaceNoticesHandle) => void;
+};
+
+function Owner(props: OwnerProps) {
+  const workspace = props.workspace ?? HOME_A;
   // As CanvasShell mounts it: one session per visit, the same owner across a switch.
   return (
     <WorkspaceSessionProvider workspaceId={workspace.workspaceId}>
-      <WorkspaceNotices
-        userSettings={null}
-        syncStatus={SYNCED}
-        ready
-        refreshWorkspaceRegistry={async () => []}
-        onOpenTarget={async () => null}
-        {...rest}
-        workspace={workspace}
-      >
-        {(handle) => {
-          onHandle?.(handle);
-          return <p>Canvas</p>;
-        }}
-      </WorkspaceNotices>
+      <Canvas {...props} workspace={workspace} />
     </WorkspaceSessionProvider>
   );
+}
+
+function Canvas({ onHandle, ...rest }: OwnerProps & { workspace: WorkspaceSummary }) {
+  const notices = useWorkspaceNotices({
+    userSettings: null,
+    syncStatus: SYNCED,
+    ready: true,
+    refreshWorkspaceRegistry: async () => [],
+    onOpenTarget: async () => null,
+    ...rest,
+  });
+  onHandle?.(notices.handle);
+  return notices.render(<p>Canvas</p>);
 }
 
 async function openNotices(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
