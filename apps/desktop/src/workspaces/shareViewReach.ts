@@ -70,7 +70,7 @@ const MAX_LISTED = 100_000;
  * holds, so a pull under the listed one closes the copy for its rebuild. Its
  * `signature` is one the relay never serves, so a pull under the stored
  * visibility installs the listed levels again. One too large to store gives
- * no level.
+ * no file level and View in every Group.
  */
 export function narrowerReach(stored: ListedReach, listed: ListedReach): ListedReach {
   const signature = `narrowed:${stored.signature}`.slice(0, 512);

@@ -124,7 +124,7 @@ describe("a joined workspace's reach narrowed under a new visibility", () => {
     expect(levels.highest).toBe("comment");
   });
 
-  it("gives no level when the narrowed reach is too large to store", () => {
+  it("gives no file level when the narrowed reach is too large to store", () => {
     const many = (prefix: string) =>
       Array.from({ length: 60_000 }, (_, index) => ({
         path: `${prefix}${index}`,
