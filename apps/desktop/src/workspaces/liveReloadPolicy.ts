@@ -47,8 +47,11 @@ export function grantCanEditFiles(grant: OwnerRosterGrant): boolean {
 type Scope = readonly string[] | null;
 const filesScope = (files: FileScope): Scope =>
   files.memberReach || files.paths.length === 0 ? null : files.paths;
-const selectorScope = (selector: ListedGrant["selector"]): Scope =>
-  "paths" in selector && selector.paths.length > 0 ? selector.paths : null;
+// A chat grant serves no files, so it reaches no app. A missing selector reaches every app.
+const selectorScope = (selector: ListedGrant["selector"] | undefined): Scope => {
+  if (selector && "kind" in selector && selector.kind === "chat") return [];
+  return selector && "paths" in selector && selector.paths.length > 0 ? selector.paths : null;
+};
 
 /**
  * Whether a scope covers a path the build reads, or anything inside one. Paths
@@ -110,9 +113,8 @@ export function isSoloPersonalLiveReloadAllowed(input: {
       return false;
     }
     if (!rosterListing || rosterListing.grants === null) return false;
-    // The listing keeps no paths for an ended named grant, so it covers every app.
     if (
-      rosterListing.endedGrants.length > 0 ||
+      rosterListing.endedGrants.some((grant) => reachesAny(selectorScope(grant.selector), paths)) ||
       rosterListing.formerGrants.some(({ grant }) =>
         reachesAny(selectorScope(grant.selector), paths),
       ) ||

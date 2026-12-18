@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
-import type { RosterListing } from "@dohc/automation-executor/roster-listing";
+import type { EndedGrant, RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { RegistryEntry } from "./registryStore";
 import {
   checkLiveReloadSourceProvenance,
@@ -125,6 +125,33 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
         } as unknown as ReachRoster,
       }),
     ).toBe(false);
+  });
+
+  it("stops live reload only where an ended named share reached, and never for an ended Room", () => {
+    const ended = (selector?: EndedGrant["selector"]): EndedGrant => ({
+      shareId: "s-ended",
+      grantId: "g-ended",
+      generation: 1,
+      status: "revoked",
+      granterUserId: "u-owner",
+      granterEmail: "owner@example.com",
+      subjectName: null,
+      sharerName: null,
+      recipientUserId: "u-editor",
+      recipientEmail: "editor@example.com",
+      ...(selector ? { selector } : {}),
+    });
+    const withEnded = (grant: EndedGrant, paths: string[]) =>
+      allowed({ rosterListing: { ...emptyListing, endedGrants: [grant] }, paths });
+    const canvas = ended({ paths: ["canvas-shop"], versionId: null });
+    expect(withEnded(canvas, ["canvas-fair/stock-app"])).toBe(true);
+    expect(withEnded(canvas, ["canvas-shop/stock-app"])).toBe(false);
+    expect(withEnded(ended({ kind: "chat", channelWireId: "c-room" }), ["canvas-fair/app"])).toBe(
+      true,
+    );
+    // A listing that kept no paths, or a whole-home grant, still covers every app.
+    expect(withEnded(ended(), ["canvas-fair/stock-app"])).toBe(false);
+    expect(withEnded(ended({ kind: "workspace" }), ["canvas-fair/stock-app"])).toBe(false);
   });
 
   it("blocks joined homes, received shares, pending joins, and an unknown or shared-view roster", () => {

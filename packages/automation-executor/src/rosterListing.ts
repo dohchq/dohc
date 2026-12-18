@@ -152,10 +152,24 @@ const FormerGrantSchema = z
   .refine((former) => declaresFilePaths(former.grant));
 export type FormerGrant = z.infer<typeof FormerGrantSchema>;
 
-// A person's grant that was revoked without writing automations. Only
-// History reads it, to name who wrote through it; reach never does.
+// A person's grant that was revoked without writing automations. History reads
+// it to name who wrote through it, and Live Reload reads its selector to know
+// which files it could once reach. A missing or damaged selector reads as
+// absent, which reaches everything. Reach never reads it.
 const EndedGrantSchema = z
-  .object({ ...BASE, status: z.literal("revoked") })
+  .object({
+    ...BASE,
+    status: z.literal("revoked"),
+    selector: z
+      .union([
+        GroupGrant.shape.selector,
+        ChatGrant.shape.selector,
+        FileGrant.shape.selector,
+        WorkspaceGrant.shape.selector,
+      ])
+      .optional()
+      .catch(undefined),
+  })
   .refine((grant) => grant.recipientUserId !== null || grant.recipientEmail !== null);
 export type EndedGrant = z.infer<typeof EndedGrantSchema>;
 
