@@ -1,6 +1,5 @@
 import { jsonResponse } from "@dohc/service-http";
 import { MAX_SHARE_PROPOSAL_OPS } from "@dohc/security-contract/share-proposal-bound";
-import type { DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError } from "./errors";
 import { parseString, readJsonObject } from "./requestInputs";
 import type { AuthorizedShareAction } from "./shareAuthorization";
@@ -116,7 +115,6 @@ export function createProposalRoutes(
     action: "propose",
     workspaceId: string,
   ) => () => void,
-  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">,
 ) {
   // Whether a recipient may propose changes to the files this
   // selector shares. Edit and nothing else — and the refusal is the same
@@ -434,9 +432,6 @@ export function createProposalRoutes(
         nowMs: nowMs(),
         newId,
       });
-      if (result.inserted > 0) {
-        discussionActivity.wakeLog(route.workspaceId);
-      }
       return jsonResponse({
         ok: true,
         proposalId: route.proposalId,

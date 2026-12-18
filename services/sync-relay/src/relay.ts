@@ -281,7 +281,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   // A URL and a Host header put an IPv6 address in brackets.
   const urlHost = listenOn.host.includes(":") ? `[${listenOn.host}]` : listenOn.host;
 
-  // One wait hub for every route that writes the log, so a write any of them takes wakes every wait on it.
+  // One wait hub for every held read, which each committed log append wakes.
   const discussionActivity = new DiscussionActivityHub();
   const automationReplicaKey =
     options.automationReplication && deployment && linkKey

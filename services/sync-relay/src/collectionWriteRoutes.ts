@@ -2,7 +2,6 @@ import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract";
 import { createHash } from "node:crypto";
 import { jsonResponse, TokenBucketLimiter } from "@dohc/service-http";
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
-import type { DiscussionActivityHub } from "./discussionActivity";
 import {
   badRequest,
   errorResponse,
@@ -77,7 +76,6 @@ export function createCollectionWriteRoutes(input: {
   nowMs: () => number;
   newId: () => string;
   claimPendingShares: (userId: string) => Promise<void>;
-  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">;
   lookupUserDisplayName?: (userId: string) => Promise<string | null> | string | null;
 }) {
   const { storage } = input;
@@ -143,22 +141,17 @@ export function createCollectionWriteRoutes(input: {
       storage.memberFolders(share.workspaceId, actorUserId, grant.grantId),
     );
     if (!decision.allowed) throw relayError("share_op_rejected", decision.reason);
-    return commit(
-      storage,
-      {
-        shareId: share.shareId,
-        grantId: grant.grantId,
-        grantGeneration: grant.generation,
-        writer: { kind: "named", userId: actorUserId, humanName: await humanName },
-        submitId,
-        rawChanges: body.changes,
-        write: decision.write,
-        nowMs: input.nowMs(),
-        newId: input.newId,
-      },
-      share.workspaceId,
-      input.discussionActivity,
-    );
+    return commit(storage, {
+      shareId: share.shareId,
+      grantId: grant.grantId,
+      grantGeneration: grant.generation,
+      writer: { kind: "named", userId: actorUserId, humanName: await humanName },
+      submitId,
+      rawChanges: body.changes,
+      write: decision.write,
+      nowMs: input.nowMs(),
+      newId: input.newId,
+    });
   };
 }
 
@@ -167,24 +160,12 @@ export function createCollectionWriteRoutes(input: {
 function commit(
   storage: SyncRelayStorage,
   input: CommitCollectionWriteInput,
-  workspaceId: string,
-  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">,
   headers: Record<string, string> = {},
 ): Response {
-  return answer(
-    () => storage.commitCollectionWrite(input),
-    workspaceId,
-    discussionActivity,
-    headers,
-  );
+  return answer(() => storage.commitCollectionWrite(input), headers);
 }
 
-function answer(
-  write: () => CommittedCollectionWrite,
-  workspaceId: string,
-  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">,
-  headers: Record<string, string>,
-): Response {
+function answer(write: () => CommittedCollectionWrite, headers: Record<string, string>): Response {
   let committed: CommittedCollectionWrite;
   try {
     committed = write();
@@ -202,7 +183,6 @@ function answer(
       headers,
     );
   }
-  if (committed.created) discussionActivity.wakeLog(workspaceId);
   return jsonResponse({ ok: true, ...committed.receipt, created: committed.created }, 200, headers);
 }
 
@@ -244,7 +224,6 @@ export function createLinkCollectionWriteRoute(input: {
   linkAuthority: Pick<LinkAuthorityResolver, "resolve">;
   nowMs: () => number;
   newId: () => string;
-  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">;
 }) {
   const { storage } = input;
   return async function respondToLinkCollectionWrites(request: Request): Promise<Response> {
@@ -356,8 +335,6 @@ export function createLinkCollectionWriteRoute(input: {
           nowMs: input.nowMs(),
           newId: input.newId,
         },
-        share.workspaceId,
-        input.discussionActivity,
         NO_STORE,
       );
     } catch (error) {
@@ -394,7 +371,6 @@ export function createPersonalCollectionWriteRoute(input: {
   admission: LinkCollectionWriteAdmission;
   nowMs: () => number;
   newId: () => string;
-  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">;
   lookupUserDisplayName?: (userId: string) => Promise<string | null> | string | null;
 }) {
   return async function respondToPersonalCollectionWrite(
@@ -462,8 +438,6 @@ export function createPersonalCollectionWriteRoute(input: {
             now: input.nowMs,
             newId: input.newId,
           }),
-        workspaceId,
-        input.discussionActivity,
         NO_STORE,
       );
     } finally {

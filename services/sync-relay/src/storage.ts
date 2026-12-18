@@ -2257,15 +2257,16 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return this.write(run);
   }
 
-  /** Wakes readiness waits on the Shares and Workspaces a committed write touched. */
+  /** Wakes readiness waits on the Shares and Workspaces a committed write touched, and the readers of each log it grew. */
   private write<T>(run: () => T): T {
-    let touched: ReturnType<typeof drainReadinessWrites> = [];
+    let wakes: ReturnType<typeof drainCommitWakes> | undefined;
     const result = this.owner.write(() => {
       const value = run();
-      touched = drainReadinessWrites(this.db);
+      wakes = drainCommitWakes(this.db);
       return value;
     });
-    for (const scope of touched) notifyDesktopReadiness(this, scope);
+    for (const scope of wakes!.readiness) notifyDesktopReadiness(this, scope);
+    notifyLogAppends(this, wakes!.logs);
     return result;
   }
 
@@ -3052,13 +3053,14 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 import {
   hasRelayWriteObservers,
   NO_LIVE_AUTHORITY,
+  notifyLogAppends,
   notifyRelayWrite,
   observeRelayWrites,
   type RelayWriteObserver,
   type RelayWriteScope,
 } from "./relayWriteChanges";
 import {
-  drainReadinessWrites,
+  drainCommitWakes,
   LIVE_AUTHORITY_WRITE_COUNT,
   watchLiveAuthorityWrites,
 } from "./storage/liveAuthorityWrites";

@@ -156,7 +156,7 @@ export function createNamedShareTransportRoutes(
   ) => () => void,
   filteredLogPage: ReturnType<typeof createShareReadQueries>["filteredLogPage"],
   namedShareBlob: ReturnType<typeof createShareReadQueries>["namedShareBlob"],
-  discussionActivity: Pick<DiscussionActivityHub, "wakeLog" | "wait">,
+  discussionActivity: Pick<DiscussionActivityHub, "wait">,
   lookupUserDisplayName?: LogAuthorNameLookup,
   identityKey?: string | Uint8Array,
   refreshMentionAccountNames?: RefreshMentionAccountNames,
@@ -517,9 +517,6 @@ export function createNamedShareTransportRoutes(
           }
         },
       });
-      if (result.inserted > 0) {
-        discussionActivity.wakeLog(share.workspaceId);
-      }
       return jsonResponse({
         ok: true,
         accepted: ops.length,

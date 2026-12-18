@@ -45,7 +45,6 @@ import {
   runAccountOperation,
   withAccountReadDeadline,
 } from "./accountOperations";
-import type { DiscussionActivityHub } from "./discussionActivity";
 import { untilAborted } from "./namedLiveFrameHost";
 import { appendNamedChatMessage } from "./namedRecipientChat";
 import { COULD_NOT_SEND, FILE_CHANGED } from "./operationPublication";
@@ -242,7 +241,6 @@ export function createAccountOperationRoute(options: {
   feedWaits: AccountFeedWaits;
   /** The account's wake reads, which wake changes park in. */
   wakeWaits: Pick<ChatWakeWaits, "wait">;
-  activity?: Pick<DiscussionActivityHub, "wakeLog">;
   /** Reads the account's verified email again when it is old, so a folder or Group rule that names it reaches them. */
   refreshAccountEmail?(userId: string, signal: AbortSignal): Promise<void>;
   /** The account's name, which a write's author takes. */
@@ -851,7 +849,6 @@ export function createAccountOperationRoute(options: {
             signal: visitor.signal,
             lookupUserDisplayName: options.lookupUserDisplayName,
             refreshMentionAccountNames: options.refreshMentionAccountNames,
-            activity: options.activity,
             authorizeRetry: () => {
               authorizeMemberWrite("read");
             },

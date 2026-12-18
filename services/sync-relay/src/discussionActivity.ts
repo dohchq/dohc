@@ -1,4 +1,5 @@
 import { WaiterRegistry } from "@dohc/service-http";
+import { observeLogAppends } from "./relayWriteChanges";
 
 export interface DiscussionActivityWaitOptions {
   holdMs: number;
@@ -52,6 +53,7 @@ export function accountFeedWaitGroup(workspaceId: string): string {
 export class DiscussionActivityHub {
   private readonly waiters: WaiterRegistry;
   private readonly personal: WaiterRegistry;
+  private readonly followed = new WeakSet<object>();
 
   constructor(options: DiscussionActivityHubOptions = {}) {
     const perGroup = options.maxWaitersPerShare ?? 512;
@@ -83,6 +85,16 @@ export class DiscussionActivityHub {
 
   wake(shareId: string): void {
     this.waiters.wake(shareId, undefined);
+  }
+
+  /**
+   * Wakes every reader of a Workspace's log whenever a write to `storage`
+   * that appended to that log commits. Each storage is followed once.
+   */
+  followLog(storage: object): void {
+    if (this.followed.has(storage)) return;
+    this.followed.add(storage);
+    observeLogAppends(storage, (workspaceId) => this.wakeLog(workspaceId));
   }
 
   /** The workspace log changed: wakes its link readers, its browser chats, its owner's devices, its personal agents, and its account change feeds. */

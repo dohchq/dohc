@@ -67,6 +67,39 @@ export function notifyAcceptedLiveUpdate(storage: object, workspaceId: string): 
   });
 }
 
+const logObservers = new WeakMap<object, Set<(workspaceId: string) => void>>();
+
+/** Hears each Workspace whose log a committed write appended to. */
+export function observeLogAppends(
+  storage: object,
+  appended: (workspaceId: string) => void,
+): () => void {
+  let listeners = logObservers.get(storage);
+  if (!listeners) {
+    listeners = new Set();
+    logObservers.set(storage, listeners);
+  }
+  listeners.add(appended);
+  return () => {
+    listeners.delete(appended);
+    if (listeners.size === 0) logObservers.delete(storage);
+  };
+}
+
+/** Called by storage once a write that appended to these Workspaces' logs has committed. */
+export function notifyLogAppends(storage: object, workspaceIds: readonly string[]): void {
+  if (workspaceIds.length === 0) return;
+  for (const listener of [...(logObservers.get(storage) ?? [])]) {
+    for (const workspaceId of workspaceIds) {
+      try {
+        listener(workspaceId);
+      } catch {
+        /* One listener cannot suppress another's wake. */
+      }
+    }
+  }
+}
+
 const chatWakeObservers = new WeakMap<object, Set<(accountId: string) => void>>();
 
 /** Hears each change to an account's chat wakes, by the account. */

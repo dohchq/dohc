@@ -16,7 +16,6 @@ import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { badRequest, notFound, relayError } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 import type { createLinkResponseStreams } from "./linkResponseStreams";
-import type { DiscussionActivityHub } from "./discussionActivity";
 
 export type LinkAppCollectionRoute = { route: "link-app-collection"; publicationId: string };
 export interface AppCollectionPolicy {
@@ -43,7 +42,6 @@ export function createLinkAppCollectionRoutes(options: {
     ReturnType<typeof createLinkResponseStreams>,
     "admitLinkBlobBytes" | "respondWithLinkBytes"
   >;
-  discussionActivity: Pick<DiscussionActivityHub, "wakeLog">;
 }) {
   const limits = options.limits && { ...options.limits },
     policy = options.policy && { ...options.policy };
@@ -141,9 +139,6 @@ export function createLinkAppCollectionRoutes(options: {
           },
           policy,
         );
-        // The submission is a moment in the owner's log: wake the owner's devices.
-        const workspaceId = options.storage.getShare(admitted.shareId)?.workspaceId;
-        if (workspaceId !== undefined) options.discussionActivity.wakeLog(workspaceId);
       }
       const bytes = new TextEncoder().encode(JSON.stringify(result));
       if (bytes.byteLength > RESPONSE_BYTES)

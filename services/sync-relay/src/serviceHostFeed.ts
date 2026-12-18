@@ -353,14 +353,15 @@ function createBlobReach(
  */
 export function createServiceHostFeed(
   storage: SyncRelayStorage,
-  activity: Pick<DiscussionActivityHub, "wakeLog">,
+  activity: Pick<DiscussionActivityHub, "followLog">,
   lookupUserDisplayName?: LogAuthorNameLookup,
 ) {
+  activity.followLog(storage);
   // It passes no session reauthentication, so a held log read answers at once.
   const replication = createWorkspaceReplicationRoutes(
     storage,
     Date.now,
-    { wakeLog: (workspaceId) => activity.wakeLog(workspaceId), wait: async () => {} },
+    { wait: async () => {} },
     { watched: () => false },
     lookupUserDisplayName,
   );
