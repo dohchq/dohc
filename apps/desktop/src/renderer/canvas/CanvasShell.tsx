@@ -141,6 +141,7 @@ import {
   workReferences,
   type CanvasRecord,
 } from "./canvasStore";
+import { starterTitle } from "@dohc/workspace-contracts/canvas";
 import { browserCardSource, type Card, type WorkCard } from "../../canvasLayout";
 import type { CanvasContext, Camera, Placement, Point, Source } from "./types";
 import {
@@ -205,17 +206,10 @@ const toggle = (ids: string[], id: string) =>
   ids.includes(id) ? ids.filter((i) => i !== id) : [id, ...ids];
 const blankCamera = { x: 0, y: 0, zoom: 1 };
 function starterLayout(records: CanvasRecord[], source?: Layout) {
-  const used = new Set(records.map(({ layout }) => layout.title.toLowerCase()));
-  let title = "";
-  for (let n = 1; ; n++) {
-    const suffix = (source ? " copy" : "") + (n === 1 ? "" : " " + n);
-    title =
-      (source?.title ?? "Canvas")
-        .slice(0, 64 - suffix.length)
-        .toWellFormed()
-        .trimEnd() + suffix;
-    if (!used.has(title.toLowerCase())) break;
-  }
+  const title = starterTitle(
+    records.map(({ layout }) => layout.title),
+    source?.title,
+  );
   if (source)
     return {
       ...newCanvas("Canvas"),

@@ -1,4 +1,12 @@
-import { canvasFolder, Layout, marker } from "@dohc/workspace-contracts/canvas";
+import {
+  canvasFolder,
+  CreateCanvas,
+  createdRoomId,
+  Layout,
+  marker,
+  newCanvas,
+  roomSize,
+} from "@dohc/workspace-contracts/canvas";
 import { LIVE_PAGE, OBJECT_ID } from "../pages/sample";
 import type { SampleOps } from "../server/sample";
 
@@ -76,7 +84,7 @@ const weekend = Layout.parse({
   ],
 });
 
-export const sampleCanvases = [plans, weekend].map((layout) => ({
+const sampleCanvas = (layout: Layout) => ({
   layout,
   markerFile: { path: marker(layout.id), objectId: "sample-" + layout.id, page: false },
   group: {
@@ -87,12 +95,24 @@ export const sampleCanvases = [plans, weekend].map((layout) => ({
     channelWireId: layout.roomId!,
     fileFolder: canvasFolder(layout.id),
   },
-}));
+});
 
-export const sampleFiles = [
-  ...sampleCanvases.map((c) => c.markerFile),
-  ...Array.from(files.values(), (file) => ({ ...file, page: true })),
-];
+export const sampleCanvases = [plans, weekend].map(sampleCanvas);
+export const samplePages = Array.from(files.values(), (file) => ({ ...file, page: true }));
+export const sampleFiles = [...sampleCanvases.map((c) => c.markerFile), ...samplePages];
+
+export function newSampleCanvas(args: unknown) {
+  const { requestId: id, title, autoTitle } = CreateCanvas.parse(args);
+  const [width, height] = roomSize;
+  return sampleCanvas({
+    ...newCanvas(title, id),
+    autoTitle,
+    roomId: createdRoomId(id),
+    cards: [
+      { id, reference: "room", z: 1, bounds: { x: -width / 2, y: -height / 2, width, height } },
+    ],
+  });
+}
 
 export const sampleCanvasOps: SampleOps = (name, args) => {
   if (name !== "workReferences" || !Array.isArray(args.references)) return undefined;

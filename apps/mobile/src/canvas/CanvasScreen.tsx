@@ -21,6 +21,8 @@ import { useNoticesUnread } from "../notices/NoticesState";
 import { OfflineBand } from "../notices/OfflineBand";
 import { SetToastDock } from "../notices/Toast";
 import { sampleBuild } from "../sampleBuild";
+import { canWriteFiles } from "../server/fileWrites";
+import { writesIn } from "../server/phoneWrites";
 import { markLaunch } from "../startup";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
@@ -31,6 +33,7 @@ import { shownCards, type ConnectedCanvas } from "./connected";
 import { canvasRows, gap, selectedCanvas } from "./overview";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
+import { useNewCanvas } from "./useNewCanvas";
 import { Widget } from "./Widget";
 
 function Paper() {
@@ -109,6 +112,7 @@ function Menu() {
 }
 
 function nameOf(entry: ConnectedCanvas, index: number) {
+  if (entry.status === "unfinished") return entry.title;
   return entry.status === "ready"
     ? entry.layout.title
     : entry.status === "loading"
@@ -205,6 +209,7 @@ function Overview() {
         instance,
         canvasId: canvas.id,
         channelName: canvas.layout.channelName,
+        canvasTitle: canvas.layout.title,
         roomId: canvas.roomId,
         groupId: canvas.groupId,
       });
@@ -214,9 +219,14 @@ function Overview() {
     [cards, width, insets.left, insets.right, fontScale],
   );
   const colors = { backgroundColor: theme.raised, borderColor: theme.line };
-  const more = entries.length > 1;
+  const writable = Boolean(current && (sampleBuild ? writesIn(data) : canWriteFiles(data, active)));
+  const create = useNewCanvas(writable, home, setSheet, setSelection);
+  const unfinished = selected?.status === "unfinished" ? selected : null;
+  const canCreate = create.canStart;
+  const more = entries.length > 1 || canCreate;
   const title = selected ? nameOf(selected, entries.indexOf(selected)) : null;
   const loading =
+    create.saving ||
     choosingWorkspace ||
     workspaces.status === "loading" ||
     home.status === "loading" ||
@@ -282,9 +292,16 @@ function Overview() {
             {currentWorkspaceId === null ? (
               <NoWorkspace />
             ) : (
-              <Text style={[styles.message, { color: theme.muted }]}>{empty}</Text>
+              <Text style={[styles.message, { color: theme.muted }]}>
+                {unfinished ? words.unfinished(unfinished.title) : empty}
+              </Text>
             )}
-            {currentWorkspaceId && !data?.joined ? (
+            {writable && unfinished ? (
+              <ActionPill label={words.finish} onPress={() => create.finish(unfinished)} />
+            ) : canCreate && !selected ? (
+              <ActionPill label={words.newCanvas} onPress={create.start} />
+            ) : null}
+            {currentWorkspaceId && !data?.joined && (selected || !canCreate) ? (
               <ActionPill label={noticesWords.tryAgain} onPress={retry} />
             ) : null}
             {!sampleBuild && data ? (
@@ -326,7 +343,7 @@ function Overview() {
           </View>
         )}
       </ScrollView>
-      {title || !sampleBuild ? (
+      {!create.saving && (title || !sampleBuild) ? (
         <View
           onLayout={(e) => setDock(e.nativeEvent.layout.height)}
           style={[styles.bar, side, { paddingBottom: insets.bottom + 12 }]}
@@ -380,23 +397,36 @@ function Overview() {
       >
         <ScrollView contentContainerStyle={styles.list}>
           {sheet === "canvases" ? (
-            entries.map((entry, i) => (
-              <Pressable
-                key={entry.id}
-                accessibilityRole="button"
-                accessibilityState={{ selected: entry === selected }}
-                onPress={() => {
-                  haptics.tick();
-                  setSelection(entry.id);
-                  setSheet(null);
-                }}
-                android_ripple={ripple(theme)}
-                style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
-              >
-                <Text style={[styles.label, { color: theme.ink }]}>{nameOf(entry, i)}</Text>
-                {entry === selected ? <Check size={22} color={theme.ink} /> : null}
-              </Pressable>
-            ))
+            <>
+              {canCreate ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={create.start}
+                  android_ripple={ripple(theme)}
+                  style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
+                >
+                  <Text style={[styles.label, { color: theme.ink }]}>{words.newCanvas}</Text>
+                  <Plus size={22} color={theme.ink} />
+                </Pressable>
+              ) : null}
+              {entries.map((entry, i) => (
+                <Pressable
+                  key={entry.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: entry === selected }}
+                  onPress={() => {
+                    haptics.tick();
+                    setSelection(entry.id);
+                    setSheet(null);
+                  }}
+                  android_ripple={ripple(theme)}
+                  style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
+                >
+                  <Text style={[styles.label, { color: theme.ink }]}>{nameOf(entry, i)}</Text>
+                  {entry === selected ? <Check size={22} color={theme.ink} /> : null}
+                </Pressable>
+              ))}
+            </>
           ) : (
             <>
               {layout ? (

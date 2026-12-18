@@ -29,7 +29,10 @@ import { documentEditUpdate } from "@dohc/ydoc-projection";
 
 import { fileWriteOperations } from "../../../apps/mobile/src/server/fileWrites";
 import { canvasCreation } from "../../../apps/mobile/src/canvas/connected/create";
-import { connectedCanvases } from "../../../apps/mobile/src/canvas/connected/model";
+import {
+  connectedCanvases,
+  nextCanvasTitle,
+} from "../../../apps/mobile/src/canvas/connected/model";
 import { createServerClient } from "../../../apps/mobile/src/server/client";
 import {
   createReadCache,
@@ -47,6 +50,7 @@ import {
   createBackgroundLiveStart,
   syncedNotePaths,
 } from "../../../apps/desktop/src/workspaces/backgroundLiveStart";
+import { awaitingTitle } from "../../../apps/desktop/src/workspaces/roomLayout";
 import { probeRelayWorkspace } from "../../../apps/desktop/src/workspaces/relayWorkspaceProbe";
 import { createRelaySyncEngine } from "../../../apps/desktop/src/workspaces/relaySyncEngine";
 import {
@@ -578,6 +582,29 @@ async function startRealStack(
   };
 }
 
+function openPhoneCanvases(stack: Awaited<ReturnType<typeof startRealStack>>) {
+  const client = createServerClient({
+    origin: stack.origin,
+    token: `session:${OWNER}:phone-1`,
+    fetch,
+    signal: new AbortController().signal,
+  });
+  const signIn = { origin: stack.origin, userId: OWNER, client, isCurrent: () => true };
+  const data = createWorkspaceData({
+    workspaceId: WORKSPACE,
+    signIn,
+    role: "owner",
+    cache: createReadCache(),
+  });
+  const model = connectedCanvases(data, signIn);
+  const stop = model.subscribe(() => {});
+  cleanup.push(() => {
+    stop();
+    data.stop();
+  });
+  return { data, signIn, model };
+}
+
 async function openDesktop(stack: Awaited<ReturnType<typeof startRealStack>>) {
   const desktopRoot = join(stack.root, "desktop");
   await mkdir(desktopRoot, { recursive: true });
@@ -650,9 +677,26 @@ describe.skipIf(engine.missing)(
           show(true);
         }
         await stack.restartCopies();
+        const { data, signIn, model } = openPhoneCanvases(stack);
+        await expect
+          .poll(() => model.snapshot().canvases[0]?.status, { timeout: 5000 })
+          .toBe("unfinished");
+        const entry = model.snapshot().canvases[0]!;
+        if (entry.status !== "unfinished") throw new Error("No canvas to finish");
+        expect(
+          await canvasCreation(data, signIn, { requestId: entry.id, title: entry.title })(),
+        ).toBe("ready");
         const result = await stack.phoneOp("createCanvas", args);
         expect(result).toMatchObject({ ok: true, path: marker(requestId), objectId: reserved });
         expect(await stack.phoneOp("createCanvas", args)).toEqual(result);
+        const explicit = { requestId: randomUUID(), title: "a".repeat(62) + "🎨" };
+        expect(await canvasCreation(data, signIn, explicit)()).toBe("ready");
+        expect(model.snapshot().canvases).toContainEqual(
+          expect.objectContaining({
+            id: explicit.requestId,
+            layout: expect.objectContaining({ title: explicit.title }),
+          }),
+        );
       },
       2 * REAL_DAEMON_DEADLINE_MS,
     );
@@ -662,30 +706,13 @@ describe.skipIf(engine.missing)(
       async () => {
         const stack = await startRealStack();
         const requestId = randomUUID();
-        const args = { requestId, title: "a".repeat(62) + "🎨" };
+        const args = { requestId, title: "Canvas", autoTitle: "available" as const };
         const path = marker(requestId);
         const create = () =>
           stack.phoneOp<{ ok: true; path: string; objectId: string }>("createCanvas", args);
-        const client = createServerClient({
-          origin: stack.origin,
-          token: `session:${OWNER}:phone-1`,
-          fetch,
-          signal: new AbortController().signal,
-        });
-        const signIn = { origin: stack.origin, userId: OWNER, client, isCurrent: () => true };
-        const data = createWorkspaceData({
-          workspaceId: WORKSPACE,
-          signIn,
-          role: "owner",
-          cache: createReadCache(),
-        });
-        const model = connectedCanvases(data, signIn);
-        const stop = model.subscribe(() => {});
-        cleanup.push(() => {
-          stop();
-          data.stop();
-        });
-        expect(await canvasCreation(data, signIn, args)()).toBe("ready");
+        const { data, signIn, model } = openPhoneCanvases(stack);
+        const openOnPhone = canvasCreation(data, signIn, args);
+        expect(await openOnPhone()).toBe("ready");
         expect(model.snapshot().canvases).toMatchObject([
           { id: requestId, status: "ready", layout: { title: args.title } },
         ]);
@@ -694,7 +721,7 @@ describe.skipIf(engine.missing)(
         await stack.restartCopies();
         expect(await create()).toEqual(first);
         expect(
-          await stack.phoneOp("createCanvas", { ...args, title: "Another trip" }),
+          await stack.phoneOp("createCanvas", { requestId, title: "Another trip" }),
         ).toMatchObject({ ok: false });
         const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
         await relay.pull((apply) => desktopCapture.runRelaySync(apply));
@@ -704,6 +731,7 @@ describe.skipIf(engine.missing)(
           title: args.title,
           cards: [{ reference: "room" }],
         });
+        expect(awaitingTitle(layout)).toBe(true);
         const workspaceId = WORKSPACE;
         await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
           const chats = new ChatsLiveAdapter(client, workspace, { workspaceId });
@@ -738,11 +766,13 @@ describe.skipIf(engine.missing)(
           reference: "future",
           extra: { color: "green" },
         };
-        await writeLayout(JSON.stringify({ ...layout, title: "Revised", cards: [before, other] }));
+        const named = { ...layout, title: "Revised", autoTitle: "generated" as const };
+        expect(awaitingTitle(named)).toBe(false);
+        await writeLayout(JSON.stringify({ ...named, cards: [before, other] }));
         expect(await create()).toEqual(first);
         await model.refresh();
         expect(model.snapshot().canvases).toMatchObject([
-          { id: requestId, status: "ready", layout: { title: "Revised" } },
+          { id: requestId, status: "ready", layout: { title: "Revised", autoTitle: "generated" } },
         ]);
         const moves = {
           requestId: randomUUID(),
@@ -766,7 +796,7 @@ describe.skipIf(engine.missing)(
           { channelName: "different" },
         ])
           expect(await arrange({ ...moves, ...invalid })).toMatchObject(stale);
-        const phone = fileWriteOperations(client, WORKSPACE);
+        const phone = fileWriteOperations(signIn.client, WORKSPACE);
         expect(await phone.arrangeCanvas(moves)).toMatchObject(first);
         await stack.restartCopies();
         expect(await phone.arrangeCanvas(moves)).toMatchObject(first);
@@ -774,7 +804,7 @@ describe.skipIf(engine.missing)(
         const moved = { ...before, bounds: { ...before.bounds, ...moves.changes[0]!.to } };
         const readDisk = async () =>
           Layout.parse(JSON.parse(await readFile(join(desktopRoot, path), "utf8")));
-        expect(await readDisk()).toEqual({ ...layout, title: "Revised", cards: [moved, other] });
+        expect(await readDisk()).toEqual({ ...named, cards: [moved, other] });
         expect(
           await arrange({ ...moves, requestId: randomUUID(), changes: [{ before, to: null }] }),
         ).toMatchObject(stale);
@@ -794,8 +824,9 @@ describe.skipIf(engine.missing)(
         await writeLayout(JSON.stringify({ ...layout, deleted: true }));
         expect(await create()).toMatchObject({ ok: false });
         expect(await arrange(moves)).toMatchObject(stale);
-        await model.refresh();
+        expect(await openOnPhone()).toBe("occupied");
         expect(model.snapshot().canvases).toEqual([]);
+        expect(nextCanvasTitle(model.snapshot())).toBe("Canvas 2");
       },
       2 * REAL_DAEMON_DEADLINE_MS,
     );

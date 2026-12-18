@@ -35,12 +35,16 @@ export function canvasCreation(
       await data.refresh(views.canvas(id, objectId));
       if (!current()) return "closed";
       const home = connectedCanvases(data, signIn).snapshot();
-      return data
-        .state(views.files)
-        .value?.some((entry) => entry.path === file.path && entry.objectId === objectId) &&
-        home.canvases.some(
-          (c) => c.id === id && c.status === "ready" && c.roomId === createdRoomId(id),
-        )
+      if (
+        !data
+          .state(views.files)
+          .value?.some((entry) => entry.path === file.path && entry.objectId === objectId)
+      )
+        return "waiting";
+      if (home.deleted.some((entry) => entry.id === id)) return "occupied";
+      return home.canvases.some(
+        (c) => c.id === id && c.status === "ready" && c.roomId === createdRoomId(id),
+      )
         ? "ready"
         : "waiting";
     } catch {

@@ -157,6 +157,21 @@ export type Layout = z.infer<typeof Layout>;
 
 export const print = (layout: Layout) => JSON.stringify(Layout.parse(layout), null, 2) + "\n";
 
+export function starterTitle(titles: readonly string[], source?: string) {
+  const used = new Set(titles.map((title) => title.toLowerCase()));
+  for (let n = 1; ; n++) {
+    const suffix = (source ? " copy" : "") + (n === 1 ? "" : " " + n);
+    const title =
+      (source
+        ? source
+            .slice(0, 64 - suffix.length)
+            .replace(/\p{Cs}/gu, "\uFFFD")
+            .trimEnd()
+        : "Canvas") + suffix;
+    if (!used.has(title.toLowerCase())) return title;
+  }
+}
+
 export function newCanvas(title: string, id: string = crypto.randomUUID()): Layout {
   return Layout.parse({
     version: 1,
@@ -173,13 +188,16 @@ export const roomSize = [434, 610] as const;
 /** Only for a fresh phone creation. Read existing Room IDs from the layout. */
 export const createdRoomId = (requestId: string) => "channel-" + requestId;
 
-export const CreateCanvas = z.strictObject({
-  requestId: z.uuidv4().lowercase(),
-  title: Layout.shape.title
-    .normalize()
-    .max(64)
-    .refine((value) => !/[\p{Cc}\p{Cs}]/u.test(value)),
-});
+export const CreateCanvas = z
+  .strictObject({
+    autoTitle: z.literal("available").optional(),
+    requestId: z.uuidv4().lowercase(),
+    title: Layout.shape.title
+      .normalize()
+      .max(64)
+      .refine((value) => !/[\p{Cc}\p{Cs}]/u.test(value)),
+  })
+  .refine(({ autoTitle, title }) => !autoTitle || /^Canvas(?: \d+)?$/.test(title));
 export type CreateCanvas = z.infer<typeof CreateCanvas>;
 
 export const CanvasFolder = z.string().regex(/^canvas-[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu);

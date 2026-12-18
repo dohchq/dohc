@@ -54,7 +54,7 @@ const postOp = (
   });
 
 describe("owner file write path allowlist & argument validation", () => {
-  it("only accepts a new canvas name and UUID, and reserves the layout against uploads", () => {
+  it("validates a new canvas and reserves the layout against uploads", () => {
     const requestId = "0715ae67-adaa-4454-bcbf-a1e7112d65b2";
     const args = { title: "  Plan  ", requestId };
     expect(parseAccountFileWrite("createCanvas", args)).toMatchObject({ title: "Plan", requestId });

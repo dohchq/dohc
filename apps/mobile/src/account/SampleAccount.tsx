@@ -7,7 +7,6 @@ import {
   createSampleOutbox,
   createSampleWakes,
   createSampleWorkspace,
-  sampleChatOps,
   sampleScope,
 } from "../conversation/sample";
 import { createDraftStore } from "../conversation/drafts";
@@ -39,7 +38,7 @@ const inert = <T extends object>(name: string, fields: Partial<T> = {}): T =>
 
 const nothing = () => undefined;
 
-const chats = sampleChatOps(demoMode);
+const data = createSampleWorkspace(demoMode);
 const pages = samplePageOps(demoMode);
 const signIn: SignIn = {
   origin: sampleScope.origin,
@@ -47,7 +46,7 @@ const signIn: SignIn = {
   email: "you@sample.dohc.invalid",
   client: createSampleClient(
     sampleScope.origin,
-    (name, args) => chats(name, args) ?? pages(name, args) ?? sampleCanvasOps(name, args),
+    (name, args) => data.ops(name, args) ?? pages(name, args) ?? sampleCanvasOps(name, args),
     createSampleRelay(sampleScope.workspaceId),
   ),
   accountName: () => Promise.resolve(chatWords.you),
@@ -81,7 +80,7 @@ const sampleStores = (): AccountStores => ({
   // A read never shows the sample outbox's messages, so there's nothing to hand off.
   outbox: inert<Outbox>("outbox", { ...createSampleOutbox(demoMode), handoff: nothing }),
   captureQueue: inert("capture queue"),
-  data: createSampleWorkspace(demoMode),
+  data,
   notices: createSampleNoticeStore(demoMode),
   wakes: createSampleWakes(demoMode),
   runner: inert("app runner"),

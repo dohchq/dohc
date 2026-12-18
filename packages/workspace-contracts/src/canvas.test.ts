@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import {
   ArrangeCanvas,
+  CreateCanvas,
+  starterTitle,
   arrangeCanvas,
   LayoutConflict,
   isBrowserCard,
@@ -9,6 +11,19 @@ import {
   Layout,
   workReferences,
 } from "./canvas";
+
+it("chooses the first free canvas name and reserves automatic titles for placeholders", () => {
+  expect(starterTitle([])).toBe("Canvas");
+  expect(starterTitle(["CANVAS", "Canvas 3"])).toBe("Canvas 2");
+  expect(starterTitle(["Trip copy"], "Trip")).toBe("Trip copy 2");
+  expect(starterTitle([], "a".repeat(58) + "🎨")).toBe("a".repeat(58) + "\uFFFD copy");
+  const input = { requestId: crypto.randomUUID(), autoTitle: "available" };
+  expect(CreateCanvas.safeParse({ ...input, title: "Canvas 2" }).success).toBe(true);
+  expect(CreateCanvas.safeParse({ ...input, title: "Porto" }).success).toBe(false);
+  expect(
+    CreateCanvas.safeParse({ ...input, title: "Canvas", autoTitle: "generated" }).success,
+  ).toBe(false);
+});
 
 const bounds = { x: 0, y: 0, width: 400, height: 300 };
 const room = { id: crypto.randomUUID(), reference: "room", z: 1, bounds };

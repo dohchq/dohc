@@ -12,6 +12,7 @@ export interface RoomBinding {
   readonly roomId: string;
   readonly groupId: string;
   readonly channelName?: string;
+  readonly canvasTitle?: string;
 }
 
 /** Display only. A renamed Group keeps its exact name, even if it ends in the canvas suffix. */
@@ -20,7 +21,7 @@ export function roomName(room: RoomBinding, name: string) {
   if (name !== room.channelName || !name.endsWith(suffix)) return name;
   if (!z.uuidv4().safeParse(room.canvasId).success) return name;
   const title = name.slice(0, -suffix.length);
-  return title && title.length <= 64 && title.trim() === title ? title : name;
+  return title && title.length <= 64 && title.trim() === title ? (room.canvasTitle ?? title) : name;
 }
 
 export function currentHome(

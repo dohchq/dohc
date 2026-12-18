@@ -1,15 +1,60 @@
-import { marker } from "@dohc/workspace-contracts/canvas";
+import { createdRoomId, marker } from "@dohc/workspace-contracts/canvas";
 import { describe, expect, it, vi } from "vitest";
 import { createSampleWorkspace, sampleChatOps, sampleScope } from "../conversation/sample";
 import { LIVE_PAGE, OBJECT_ID } from "../pages/sample";
 import { createSampleClient } from "../server/sample";
 import { views } from "../server/workspaceData";
 import { readChats, readWorkReferences } from "../server/workspaceReads";
+import { canvasCreation } from "./connected/create";
 import { connectedCanvases, shownCards } from "./connected/model";
 import { canvasSources } from "./sources/sources";
 import { sampleCanvases, sampleCanvasOps } from "./sample";
 
 describe("sample canvas launch", () => {
+  it.each([null, "canvas-empty"])(
+    "creates and reopens the same canvas and Room in %s",
+    async (demo) => {
+      const data = createSampleWorkspace(demo);
+      const client = createSampleClient(sampleScope.origin, data.ops);
+      const signIn = { client, isCurrent: () => true };
+      const inventory = connectedCanvases(data, signIn);
+      const changed = vi.fn();
+      const stop = inventory.subscribe(changed);
+      const count = demo ? 0 : sampleCanvases.length;
+      expect(inventory.snapshot().canvases).toHaveLength(count);
+      changed.mockClear();
+      const requestId = crypto.randomUUID();
+      const input = { requestId, title: "Canvas", autoTitle: "available" as const };
+      expect(await canvasCreation(data, signIn, input)()).toBe("ready");
+      expect(changed).toHaveBeenCalled();
+      expect(await canvasCreation(data, signIn, input)()).toBe("ready");
+      const entries = inventory.snapshot().canvases;
+      expect(entries).toHaveLength(count + 1);
+      const saved = entries.at(-1)!;
+      if (saved.status !== "ready") throw new Error("Missing canvas");
+      expect(saved.layout).toMatchObject({
+        title: "Canvas",
+        autoTitle: "available",
+        id: requestId,
+        cards: [{ reference: "room" }],
+      });
+      expect(saved.roomId).toBe(createdRoomId(requestId));
+      const groups = await readChats(client, data.workspaceId, new AbortController().signal);
+      expect(groups.value.filter((g) => g.channelWireId === saved.roomId)).toMatchObject([
+        { id: saved.groupId },
+      ]);
+      expect(data.state(views.stream(saved.groupId)).value).toMatchObject({
+        kind: "stream",
+        items: [],
+      });
+      expect(data.state(views.lanes(saved.groupId)).value).toMatchObject({
+        canSend: true,
+        canPost: false,
+      });
+      stop();
+    },
+  );
+
   it("opens separate chat-only Rooms through the same Group identities as the server", async () => {
     const data = createSampleWorkspace(null);
     const server = createSampleClient(sampleScope.origin, sampleChatOps(null));

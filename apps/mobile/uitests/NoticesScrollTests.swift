@@ -100,6 +100,24 @@ final class NoticesScrollTests: XCTestCase {
     XCTAssertTrue(waitUntil(5) { self.folded(app, from: open) }, "The title should fold after opening Notices later")
   }
 
+  @MainActor
+  func testNewCanvasOpensItsOwnRoom() {
+    let app = launchOnCanvas()
+    let picker = app.buttons["Switch canvas, Travel plans"]
+    XCTAssertTrue(picker.waitForExistence(timeout: 15))
+    picker.tap()
+    let newCanvas = app.buttons["New canvas"]
+    XCTAssertTrue(newCanvas.waitForExistence(timeout: 10))
+    keep(app, "new-canvas")
+    newCanvas.tap()
+    XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
+    let room = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Room")).firstMatch
+    XCTAssertTrue(room.waitForExistence(timeout: 10) && room.isHittable)
+    keep(app, "created-canvas")
+    room.tap()
+    XCTAssertTrue(app.navigationBars["Room · #Canvas"].waitForExistence(timeout: 15))
+  }
+
   // The sample canvas has one Room widget. It opens the Room on its own screen, and the visible Back returns to the
   // canvas's overview, with Library at hand.
   @MainActor
