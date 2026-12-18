@@ -378,3 +378,288 @@ fn ydoc_update_before_base_is_parked_then_drained_when_lineage_arrives() {
     assert_eq!(updates, 1, "the dependent update reaches the lineage");
     assert_eq!(head, "before base");
 }
+
+/// A base from elsewhere waits in the queue while this computer still holds
+/// a lineage it never published: a local-only cache with no relay claim. The
+/// drain keeps that local text as the file and the base's text as the other
+/// side of a conflict, starts the winning lineage clean, and counts the base
+/// as a change from elsewhere.
+///
+/// Mutation checks: skip the local-unpublished reset in `apply_deferred_base`
+/// and the local rows and seed witness survive into the winner. Drop the
+/// drain's remote-change count and the share roster cannot tell that the
+/// document changed. Skip `preserve_base_sides_in_tx` and no conflict opens.
+#[test]
+fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
+    let (_scratch, _path, mut engine) = open_store();
+    VersionedTextStore::new(&mut engine)
+        .ensure_main_version("ws", "main", 1_300, &NoFaults)
+        .expect("main version");
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
+                 VALUES ('ws','object-deferred-promote',1_400)",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        })
+        .expect("file object");
+    let key =
+        dohc_engine_collab::DocKey::new("ws", "main", "object-deferred-promote").expect("key");
+    dohc_engine_collab::ensure_marker(
+        &mut engine,
+        &key,
+        dohc_engine_collab::ContentKind::Plaintext,
+        dohc_engine_collab::Regime::Replicated,
+        &NoFaults,
+        1_450,
+    )
+    .expect("unclaimed replicated marker");
+    let local_update = dohc_engine_collab::Ydoc::wire().plaintext_insert(0, "local-part ");
+    dohc_engine_collab::record_local_update(
+        &mut engine,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        &key,
+        &local_update,
+        dohc_engine_collab::LocalAppend::default(),
+        &NoFaults,
+        1_460,
+        |_tx, _outcome, _update_sha| Ok(()),
+    )
+    .expect("local row");
+    // The replacement must clear the seed witness with the rows it described.
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "UPDATE ydoc_docs SET seed_source_sha256='caffee00' \
+                 WHERE workspace_id='ws' AND version_id='main' \
+                   AND object_id='object-deferred-promote'",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        })
+        .expect("seed source stamp");
+
+    let base_doc = dohc_engine_collab::Ydoc::wire();
+    base_doc.plaintext_insert(0, "base-part");
+    let base_bytes = base_doc.encode_full_state();
+    let base_sha = engine.put_binary_blob(&base_bytes).expect("base blob");
+    let payload = json!({
+        "versionId": "main",
+        "objectId": "object-deferred-promote",
+        "path": "notes/deferred-promoted.md",
+        "contentKind": "plaintext",
+        "updateBlobSha256": base_sha,
+        "lineageClaimId": base_sha,
+        "isBaseState": true
+    });
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO replication_log \
+                 (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported,apply_disposition) \
+                 VALUES ('ws','deferred-base-peer',0,'ydoc.update',?1,2_000,1,'applied')",
+                [payload.to_string()],
+            )
+            .map_err(SyncError::persist)?;
+            tx.execute(
+                "INSERT INTO ydoc_deferred_updates \
+                 (workspace_id,version_id,object_id,origin_id,origin_seq,recorded_at_ms,lineage_claim_id,relay_seq) \
+                 VALUES ('ws','main','object-deferred-promote','deferred-base-peer',0,2_000,?1,10)",
+                [&base_sha],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        })
+        .expect("deferred base row");
+
+    let drained = drain_deferred_ydoc_for_key(
+        &mut engine,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        &key,
+        &NoFaults,
+    )
+    .expect("drain deferred base");
+    assert_eq!((drained.drained, drained.conflicts_opened), (1, 1));
+    assert_eq!(
+        engine
+            .read_with(|conn| dohc_engine_storage::remote_changes_applied_in(conn, "ws"))
+            .expect("read the count"),
+        1,
+        "the drained base replaces this computer's lineage with one from elsewhere"
+    );
+    let replacement = drained
+        .lineage_replacements
+        .first()
+        .expect("local-only lineage replacement");
+    assert_eq!(replacement.winner_lineage_claim_id, base_sha);
+    assert!(replacement.recovered_paths.is_empty());
+    let (head, incoming, update_rows, seed_source): (String, String, i64, Option<String>) = engine
+        .read_with(|conn| {
+            Ok::<_, rusqlite::Error>((
+                conn.query_row(
+                    "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
+                     WHERE s.workspace_id='ws' AND s.version_id='main' \
+                       AND s.object_id='object-deferred-promote'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT b.text FROM conflicts c JOIN blobs b ON b.sha256=c.incoming_blob_sha256 \
+                     WHERE c.status='open'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT COUNT(*) FROM ydoc_updates \
+                     WHERE workspace_id='ws' AND version_id='main' \
+                       AND object_id='object-deferred-promote'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT seed_source_sha256 FROM ydoc_docs \
+                     WHERE workspace_id='ws' AND version_id='main' \
+                       AND object_id='object-deferred-promote'",
+                    [],
+                    |row| row.get(0),
+                )?,
+            ))
+        })
+        .expect("deferred replacement state");
+    assert_eq!(head, "local-part ");
+    assert_eq!(incoming, "base-part");
+    assert_eq!(
+        update_rows, 0,
+        "the local lineage must not remain in the winner"
+    );
+    assert_eq!(
+        seed_source, None,
+        "the lineage replacement must clear the seed-source witness"
+    );
+    let marker = dohc_engine_collab::read_marker(&engine, &key)
+        .expect("marker read")
+        .expect("marker");
+    assert_eq!(
+        (marker.lineage_claim_status, marker.lineage_claim_id),
+        (
+            dohc_engine_collab::LineageClaimStatus::Exact,
+            Some(base_sha)
+        ),
+        "the base from elsewhere wins the lineage"
+    );
+}
+
+/// A base from elsewhere waits in the queue, but another base already holds
+/// the lineage at an earlier relay position. The drain removes the row and
+/// changes nothing: the winner stays, the file keeps its text, no conflict
+/// opens and nothing counts as a change from elsewhere. The device whose
+/// base lost opens the conflict, because only it holds its complete side.
+///
+/// Mutation checks: count a lost claim as a remote change, or treat it as a
+/// replacement, and the count or the lineage below changes.
+#[test]
+fn a_deferred_base_that_lost_the_lineage_changes_nothing() {
+    let (_scratch, _path, mut engine) = open_store();
+    VersionedTextStore::new(&mut engine)
+        .ensure_main_version("ws", "main", 1_300, &NoFaults)
+        .expect("main version");
+    let base = |text: &str| {
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.plaintext_insert(0, text);
+        doc.encode_full_state()
+    };
+    let payload = |sha: &str| {
+        json!({
+            "versionId": "main",
+            "objectId": "object-lost-base",
+            "path": "notes/lost-base.md",
+            "contentKind": "plaintext",
+            "updateBlobSha256": sha,
+            "lineageClaimId": sha,
+            "isBaseState": true
+        })
+    };
+    let winner_sha = engine
+        .put_binary_blob(&base("winner text"))
+        .expect("winner blob");
+    apply_ydoc_envelope(
+        &mut engine,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        &envelope("winner-peer", 0, "ydoc.update", payload(&winner_sha)),
+        &NoFaults,
+        &NoLiveLeases,
+    )
+    .expect("the winning base claims the lineage");
+    let remote_changes = |engine: &EngineStore| {
+        engine
+            .read_with(|conn| dohc_engine_storage::remote_changes_applied_in(conn, "ws"))
+            .expect("read the count")
+    };
+    let counted = remote_changes(&engine);
+
+    let loser_sha = engine
+        .put_binary_blob(&base("late text"))
+        .expect("late blob");
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO replication_log \
+                 (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported,apply_disposition) \
+                 VALUES ('ws','late-peer',0,'ydoc.update',?1,2_000,1,'applied')",
+                [payload(&loser_sha).to_string()],
+            )
+            .map_err(SyncError::persist)?;
+            tx.execute(
+                "INSERT INTO ydoc_deferred_updates \
+                 (workspace_id,version_id,object_id,origin_id,origin_seq,recorded_at_ms,lineage_claim_id,relay_seq) \
+                 VALUES ('ws','main','object-lost-base','late-peer',0,2_000,?1,10)",
+                [&loser_sha],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        })
+        .expect("deferred late base");
+
+    let key = dohc_engine_collab::DocKey::new("ws", "main", "object-lost-base").expect("key");
+    let drained = drain_deferred_ydoc_for_key(
+        &mut engine,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        &key,
+        &NoFaults,
+    )
+    .expect("drain the late base");
+    assert_eq!((drained.drained, drained.conflicts_opened), (1, 0));
+    assert!(drained.lineage_replacements.is_empty());
+    assert!(drained.refusals.is_empty());
+    assert_eq!(
+        remote_changes(&engine),
+        counted,
+        "a base that lost installs nothing from elsewhere"
+    );
+    let marker = dohc_engine_collab::read_marker(&engine, &key)
+        .expect("marker read")
+        .expect("marker");
+    assert_eq!(marker.lineage_claim_id, Some(winner_sha));
+    let (head, conflicts, parked): (String, i64, i64) = engine
+        .read_with(|conn| {
+            Ok::<_, rusqlite::Error>((
+                conn.query_row(
+                    "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
+                     WHERE s.workspace_id='ws' AND s.version_id='main' \
+                       AND s.object_id='object-lost-base'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                conn.query_row("SELECT COUNT(*) FROM conflicts", [], |row| row.get(0))?,
+                conn.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |row| {
+                    row.get(0)
+                })?,
+            ))
+        })
+        .expect("state after the drain");
+    assert_eq!((head.as_str(), conflicts, parked), ("winner text", 0, 0));
+}
