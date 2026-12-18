@@ -780,7 +780,7 @@ describe.skipIf(engine.missing)(
           { channelName: "different" },
         ])
           expect(await arrange({ ...moves, ...invalid })).toMatchObject(stale);
-        const phone = fileWriteOperations(client, WORKSPACE);
+        const phone = fileWriteOperations(signIn.client, WORKSPACE);
         expect(await phone.arrangeCanvas(moves)).toMatchObject(first);
         await stack.restartCopies();
         expect(await phone.arrangeCanvas(moves)).toMatchObject(first);
