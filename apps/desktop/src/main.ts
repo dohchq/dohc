@@ -268,7 +268,6 @@ import { collectBlockedDohcOrigins } from "./security/dohcOrigins";
 import { appNetworkTestSeam } from "./security/appNetworkGuard";
 import { prepareLocalAppPublication } from "./workspaces/ownerAppPublication";
 import type { LocalAppPrepared } from "./workspaces/localAppStore";
-import { diffAppCapabilities } from "@dohc/security-contract/app-publication";
 import { askAgentFromApp } from "./workspaces/appAskAgent";
 import { createDesktopAppRuntimeLauncher } from "./workspaces/localAppBackendRuntime";
 import {
@@ -633,7 +632,7 @@ import { createShareRosters, createHistoryLabels } from "./automations/shareRost
 import { listRosterGrants, lookupHistoryAccounts } from "@dohc/automation-executor/roster-listing";
 import {
   canAutoUpdateApp,
-  checkLiveReloadSourceProvenance,
+  decideLiveBuild,
   isSoloPersonalLiveReloadAllowed,
 } from "./workspaces/liveReloadPolicy";
 import {
@@ -12447,37 +12446,27 @@ function registerIpcHandlers(): AgentDoors {
     if (!prepared) throw new Error("dohc could not capture this app. Restart dohc and try again.");
     const afterCaptureRemoteChanges = await readRemoteChanges();
     current();
-    if (!diffAppCapabilities(approved, prepared.candidate).unchanged)
-      return { kind: "needs-review" };
-    const matchesApproved = prepared.candidate.sourceRevision === approved.sourceRevision;
     const currentEntry = findWorkspace(workspaceId);
-    if (
-      !currentEntry ||
-      checkLiveReloadSourceProvenance({
-        syncedOrPaused: Boolean(currentEntry.remote || currentEntry.pausedRemote),
-        matchesApproved,
-        baselineRemoteChanges,
-        beforeCaptureRemoteChanges,
-        afterCaptureRemoteChanges,
-      }) !== "allow"
-    ) {
-      return { kind: "needs-review", latch: true };
-    }
-    if (prepared.candidate.sourceRevision === (after ?? approved.sourceRevision))
+    const decision = await decideLiveBuild({
+      approved,
+      prepared,
+      appRoot,
+      automatic: input.automatic === true,
+      after,
+      syncedOrPaused: currentEntry
+        ? Boolean(currentEntry.remote || currentEntry.pausedRemote)
+        : null,
+      baselineRemoteChanges,
+      beforeCaptureRemoteChanges,
+      afterCaptureRemoteChanges,
+      history: () => apps.history(appRoot, "main"),
+      // Inputs may sit beside the app's folder, so every file the build read is checked.
+      soloAllowed: () => liveReloadAllowed(workspaceId, readPaths),
+      onMain: () => automaticSourceAllowed(workspaceId),
+    });
+    if (decision.kind === "needs-review") return decision;
+    if (decision.kind === "unchanged")
       return { kind: "unchanged", remoteChanges: afterCaptureRemoteChanges! };
-    // Inputs may sit beside the app's folder, so every file the build read is checked.
-    if (!(await liveReloadAllowed(workspaceId, readPaths))) return { kind: "needs-review" };
-    if (
-      input.automatic &&
-      (!canAutoUpdateApp(approved) ||
-        prepared.likelySecrets.length ||
-        prepared.candidate.inputs.some((input) => !input.path.startsWith(appRoot + "/")) ||
-        apps
-          .history(appRoot, "main")
-          .some((old) => old.sourceRevision === prepared.candidate.sourceRevision) ||
-        !(await automaticSourceAllowed(workspaceId)))
-    )
-      return { kind: "needs-review" };
     current();
     return {
       kind: "built",

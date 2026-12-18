@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
 import type { EndedGrant, RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
@@ -6,6 +6,7 @@ import type { RegistryEntry } from "./registryStore";
 import {
   canAutoUpdateApp,
   checkLiveReloadSourceProvenance,
+  decideLiveBuild,
   grantCanEditFiles,
   isSoloPersonalLiveReloadAllowed,
 } from "./liveReloadPolicy";
@@ -322,5 +323,118 @@ describe("checkLiveReloadSourceProvenance", () => {
     expect(check({ matchesApproved: true, beforeCaptureRemoteChanges: null })).toBe(
       "needs-review-latched",
     );
+  });
+});
+
+describe("decideLiveBuild", () => {
+  const approved = {
+    appRoot: "app",
+    versionId: "main",
+    sourceRevision: "a".repeat(64),
+    inputs: [{ path: "app/main.ts" }],
+    capabilities: [],
+  } as unknown as AppPublicationCandidate;
+  const edited = { ...approved, sourceRevision: "b".repeat(64) };
+  const decide = (
+    input: Partial<Parameters<typeof decideLiveBuild>[0]> & {
+      candidate?: Partial<AppPublicationCandidate>;
+      likelySecrets?: unknown[];
+    } = {},
+  ) => {
+    const soloAllowed = vi.fn(async () => true);
+    const onMain = vi.fn(async () => true);
+    const { candidate, likelySecrets = [], ...rest } = input;
+    const decision = decideLiveBuild({
+      approved,
+      prepared: { candidate: { ...edited, ...candidate }, likelySecrets },
+      appRoot: "app",
+      automatic: true,
+      after: undefined,
+      syncedOrPaused: false,
+      baselineRemoteChanges: undefined,
+      beforeCaptureRemoteChanges: 0,
+      afterCaptureRemoteChanges: 0,
+      history: () => [],
+      soloAllowed,
+      onMain,
+      ...rest,
+    });
+    return { decision, soloAllowed, onMain };
+  };
+  const review = { kind: "needs-review" };
+  const latched = { kind: "needs-review", latch: true };
+
+  it("builds a local edit that passes every gate", async () => {
+    const { decision, soloAllowed, onMain } = decide();
+    await expect(decision).resolves.toEqual({ kind: "build" });
+    expect(soloAllowed).toHaveBeenCalledOnce();
+    expect(onMain).toHaveBeenCalledOnce();
+  });
+
+  it("asks for review when the build needs different capabilities or grants, before anything else", async () => {
+    for (const candidate of [
+      { agent: true as const },
+      { signIn: true as const },
+      { capabilities: [{ kind: "collection-create" }] as AppPublicationCandidate["capabilities"] },
+    ]) {
+      // An unreviewed diff on a synced home would latch, but the capability change is reported first.
+      const { decision, soloAllowed } = decide({ candidate, syncedOrPaused: true });
+      await expect(decision).resolves.toEqual(review);
+      expect(soloAllowed).not.toHaveBeenCalled();
+    }
+  });
+
+  it("latches when the home closed or another person's change may be in the source", async () => {
+    for (const input of [
+      { syncedOrPaused: null },
+      { syncedOrPaused: true },
+      { beforeCaptureRemoteChanges: 1, afterCaptureRemoteChanges: 1 },
+      { beforeCaptureRemoteChanges: 0, afterCaptureRemoteChanges: 1 },
+      { afterCaptureRemoteChanges: null },
+      { baselineRemoteChanges: 2, beforeCaptureRemoteChanges: 3, afterCaptureRemoteChanges: 3 },
+    ]) {
+      const { decision, soloAllowed } = decide(input);
+      await expect(decision).resolves.toEqual(latched);
+      expect(soloAllowed).not.toHaveBeenCalled();
+    }
+  });
+
+  it("reports an unchanged build without checking the workspace gate", async () => {
+    for (const input of [
+      { candidate: { sourceRevision: approved.sourceRevision } },
+      { after: edited.sourceRevision },
+      { candidate: { sourceRevision: approved.sourceRevision }, syncedOrPaused: true },
+    ]) {
+      const { decision, soloAllowed } = decide(input);
+      await expect(decision).resolves.toEqual({ kind: "unchanged" });
+      expect(soloAllowed).not.toHaveBeenCalled();
+    }
+  });
+
+  it("asks for review when someone else can or could edit a file the build read", async () => {
+    const { decision, onMain } = decide({ soloAllowed: vi.fn(async () => false) });
+    await expect(decision).resolves.toEqual(review);
+    expect(onMain).not.toHaveBeenCalled();
+  });
+
+  it("holds an automatic update for each gate a person would otherwise review", async () => {
+    const refusals: Parameters<typeof decide>[0][] = [
+      { approved: { ...approved, agent: true }, candidate: { agent: true } },
+      { approved: { ...approved, versionId: "feature" } },
+      { likelySecrets: [{ path: "app/main.ts" }] },
+      {
+        candidate: { inputs: [{ path: "shared/rates.json" }] as AppPublicationCandidate["inputs"] },
+      },
+      { candidate: { inputs: [{ path: "app-other/x.ts" }] as AppPublicationCandidate["inputs"] } },
+      { history: () => [{ sourceRevision: edited.sourceRevision }] },
+      { onMain: vi.fn(async () => false) },
+    ];
+    for (const input of refusals) {
+      await expect(decide(input).decision).resolves.toEqual(review);
+      // Live reload a person turned on in the view skips these gates.
+      await expect(decide({ ...input, automatic: false }).decision).resolves.toEqual({
+        kind: "build",
+      });
+    }
   });
 });

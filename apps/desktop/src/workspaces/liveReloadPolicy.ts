@@ -1,6 +1,9 @@
 import type { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
 import { carriesAppGrant } from "@dohc/security-contract/app-grants";
-import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import {
+  diffAppCapabilities,
+  type AppPublicationCandidate,
+} from "@dohc/security-contract/app-publication";
 import {
   looseKey,
   type FileScope,
@@ -180,4 +183,61 @@ export function checkLiveReloadSourceProvenance(input: {
     return "needs-review-latched";
   }
   return "allow";
+}
+
+export type LiveBuildDecision =
+  | { kind: "needs-review"; latch?: true }
+  | { kind: "unchanged" }
+  | { kind: "build" };
+
+/**
+ * Whether a captured live build may run without review. Checks go in this order, and the first refusal wins:
+ * different capabilities or grants; source provenance, which latches; unchanged since the last build; the solo
+ * personal workspace gate over every file the build read; and, for an automatic update, the gates a person
+ * would otherwise review: grants, likely secrets, inputs outside the app folder, a revision in the app's
+ * history so a restore holds, and the home being on Main. `soloAllowed` and `onMain` run only when reached.
+ */
+export async function decideLiveBuild(input: {
+  approved: AppPublicationCandidate;
+  prepared: { candidate: AppPublicationCandidate; likelySecrets: readonly unknown[] };
+  appRoot: string;
+  automatic: boolean;
+  /** The revision this view built last, or undefined for the approved one. */
+  after: string | undefined;
+  /** Whether the home syncs or its sync is paused, or null once it is no longer open. */
+  syncedOrPaused: boolean | null;
+  baselineRemoteChanges: number | undefined;
+  beforeCaptureRemoteChanges: number | null;
+  afterCaptureRemoteChanges: number | null;
+  history(): readonly { sourceRevision: string }[];
+  soloAllowed(): Promise<boolean>;
+  onMain(): Promise<boolean>;
+}): Promise<LiveBuildDecision> {
+  const { approved, prepared, appRoot } = input;
+  const candidate = prepared.candidate;
+  if (!diffAppCapabilities(approved, candidate).unchanged) return { kind: "needs-review" };
+  if (
+    input.syncedOrPaused === null ||
+    checkLiveReloadSourceProvenance({
+      syncedOrPaused: input.syncedOrPaused,
+      matchesApproved: candidate.sourceRevision === approved.sourceRevision,
+      baselineRemoteChanges: input.baselineRemoteChanges,
+      beforeCaptureRemoteChanges: input.beforeCaptureRemoteChanges,
+      afterCaptureRemoteChanges: input.afterCaptureRemoteChanges,
+    }) !== "allow"
+  )
+    return { kind: "needs-review", latch: true };
+  if (candidate.sourceRevision === (input.after ?? approved.sourceRevision))
+    return { kind: "unchanged" };
+  if (!(await input.soloAllowed())) return { kind: "needs-review" };
+  if (
+    input.automatic &&
+    (!canAutoUpdateApp(approved) ||
+      prepared.likelySecrets.length ||
+      candidate.inputs.some((file) => !file.path.startsWith(appRoot + "/")) ||
+      input.history().some((old) => old.sourceRevision === candidate.sourceRevision) ||
+      !(await input.onMain()))
+  )
+    return { kind: "needs-review" };
+  return { kind: "build" };
 }
