@@ -957,6 +957,57 @@ describe("CanvasRuntimeHost", () => {
     },
   );
 
+  it("opens a comment's Notice in its file, at that comment", async () => {
+    const thread = { id: "thread-c", title: "Friday plan", createdAtMs: 1, updatedAtMs: 1 };
+    setupBridge({
+      listChatChannels: vi.fn(async () => ({
+        channels: [],
+        fileThreads: [{ ...thread, path: "Notes/plan.md" }],
+      })),
+      listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [thread] })),
+      listChatMessages: vi.fn(async () => ({
+        messages: [
+          {
+            id: "message-c",
+            threadId: "thread-c",
+            presentation: { group: "agent", hue: null, self: false },
+            authorKind: "agent",
+            authorDisplayName: "Agent",
+            body: "Dawn is 5:40.",
+            createdAtMs: 1,
+          },
+        ],
+      })),
+    });
+    const scrolled: Element[] = [];
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolled.push(this);
+      },
+    });
+    try {
+      const desk = { openChat: vi.fn(), openAgentSettings: vi.fn() };
+      let runtime: CanvasRuntimeHandle | null = null;
+      renderHost(vi.fn(), { ...desk, onRuntime: (next) => (runtime = next) });
+      await screen.findByTestId("canvas-body");
+
+      act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c" }));
+      expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain(
+        "Notes/plan.md",
+      );
+      const card = await screen.findByTestId("file-comment");
+      await waitFor(() => expect(card.getAttribute("aria-current")).toBe("true"));
+      expect(scrolled).toContain(card);
+      expect(screen.getByTestId("file-comments").parentElement!.hidden).toBe(false);
+      expect(desk.openChat).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it("opens an automation Notice in its Collection's ⚡ panel, at the run or at its switch", async () => {
     fileModalFocus.length = 0;
     const findAutomationCollection = vi.fn(async ({ automationId }: { automationId: string }) =>

@@ -132,6 +132,7 @@ export function FileCommentsColumn(props: {
   } | null>(null);
   const [posting, setPosting] = useState(false);
   const cards = useRef(new Map<string, HTMLElement>());
+  const [scrollTo, setScrollTo] = useState<string | null>(null);
 
   // The Page asks to open a highlighted comment or to start one on a selection.
   const request = useFileCommentRequest(workspaceId, path);
@@ -144,12 +145,16 @@ export function FileCommentsColumn(props: {
     else {
       const threadId = request.threadIds[0] ?? null;
       setSelected(threadId);
-      if (threadId)
-        requestAnimationFrame(() =>
-          cards.current.get(threadId)?.scrollIntoView({ block: "nearest" }),
-        );
+      setScrollTo(threadId);
     }
   }, [onOpen, path, request, workspaceId]);
+  // A Notice can open the window before its comments load, so scroll once the card is there.
+  useEffect(() => {
+    const card = scrollTo ? cards.current.get(scrollTo) : undefined;
+    if (!card) return;
+    card.scrollIntoView({ block: "nearest" });
+    setScrollTo(null);
+  }, [scrollTo, threads.ready]);
 
   // A new draft takes the typing at once, as the Page's Comment button promises.
   const drafting = draft !== null;
