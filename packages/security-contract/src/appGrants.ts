@@ -97,9 +97,9 @@ export function appGrantRefusal(
 }
 
 /**
- * Whether the app carries any grant in the table, or sign-in. A door that lets an app through without its owner
- * reviewing these grants refuses it: opening it as a canvas widget, building it live, and the form intake. A grant
- * added to the table is refused there by default.
+ * Whether the app carries any grant in the table, or sign-in. Each door that lets an app through without its owner
+ * reviewing these grants refuses it, so a grant added to the table is refused there by default. Any value counts,
+ * not only what `carried` counts: a listed app shows the work summary as `{ on }`, which counts even while it is off.
  */
 export function carriesAppGrant(app: Partial<Record<AppGrant | "signIn", unknown>>): boolean {
   return Boolean(app.signIn) || GRANTS.some((grant) => Boolean(app[grant]));
