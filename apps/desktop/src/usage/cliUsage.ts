@@ -145,6 +145,8 @@ type DynamicVerb =
   | "show";
 type StaticLegacyVerb = Exclude<CliVerb, DeclaredVerb | DynamicVerb>;
 
+// Declare a new read or write in packages/workspace-contracts/src/*Declarations.ts
+// and run `pnpm write:operation-pins`; it then needs no row here.
 const STATIC_LEGACY_WRITES: Readonly<Record<StaticLegacyVerb, boolean>> = {
   stopSync: true,
   canvasPlace: true,
@@ -214,9 +216,6 @@ const STATIC_LEGACY_WRITES: Readonly<Record<StaticLegacyVerb, boolean>> = {
   fileChatStart: true,
   automationRuns: false,
   automationList: false,
-  automationHost: false,
-  webhookList: false,
-  secretList: false,
   automationSwitch: true,
   automationRun: false,
   automationRetry: true,

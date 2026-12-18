@@ -48,6 +48,7 @@ interface ReadCommand {
     readonly value?: string;
     readonly text: string;
   }[];
+  readonly notes?: readonly string[];
   // Arguments after the command that reach the socket; the CLI inventory parses them.
   readonly example: readonly string[];
 }
@@ -78,6 +79,8 @@ export type OperationDeclaration = {
     readonly description: string;
     readonly levels: readonly McpAccessLevel[];
     readonly group: McpToolGroup;
+    // "read-server" when the read can reach a server, so MCP sets openWorldHint.
+    readonly hints?: "read-server";
     // The sentence the reference prints when a shared view does not offer the
     // tool. allDeclarations.ts requires it when levels omit "view".
     readonly notShared?: string;
@@ -99,6 +102,8 @@ export type OperationDeclaration = {
   | {
       // The window does not offer the read, and says why. For now such a read
       // is read in the socket as the caller it admitted, by the socket's own reader.
+      // The socket opens the workspace first, so under "handler-decides" that
+      // reader refuses a read-only shared view itself.
       readonly ipc: { readonly none: string };
       readonly cli: ReadCommand;
     }

@@ -1,4 +1,6 @@
-// A PR that adds a channel or command edits the main inventory directly. Do not add a delta file.
+// A PR that adds a hand-written channel or command edits the main inventory directly. Do not add
+// a delta file. A declared read or write (packages/workspace-contracts/src/*Declarations.ts) gets
+// its entries from `pnpm write:operation-pins`.
 import {
   APP_PUBLICATION_CAPABILITIES,
   CLI_CAPABILITIES,

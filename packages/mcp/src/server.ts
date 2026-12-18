@@ -68,7 +68,6 @@ import {
   resolveVersionConflict,
   getShareCopyDetails,
   listLinkAgents,
-  readOwnerSetup,
   disconnectLinkAgent,
   createDocument,
   createRecord,
@@ -498,36 +497,6 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     async (args) => text(await listAutomations(ctx, args)),
   );
   register(
-    "dohc_read_automation_host",
-    {
-      description:
-        "Read which of the owner's computers, or the dohc server, runs this workspace's automations and schedules. kind relay gives the generation that dohc_use_server_for_automations needs, the host's installId (server for the dohc server), and handoverFrom while a computer hands over.",
-      inputSchema: {},
-      annotations: READ_SERVER,
-    },
-    async () => text(await readOwnerSetup(ctx, "automationHost")),
-  );
-  register(
-    "dohc_list_incoming_webhooks",
-    {
-      description:
-        "List this workspace's incoming webhooks: each one's name, Collection, paused state, and recent deliveries. Never returns their addresses. List before you retry a create whose result you don't know.",
-      inputSchema: {},
-      annotations: READ_SERVER,
-    },
-    async () => text(await readOwnerSetup(ctx, "webhookList")),
-  );
-  register(
-    "dohc_list_workspace_secrets",
-    {
-      description:
-        "List read-only metadata for this workspace's sealed secrets: each secret's name, usage (http-header or http-url), allowed hosts, generation, and automation uses. Never returns secret values. Available only in workspaces you own.",
-      inputSchema: {},
-      annotations: READ_SERVER,
-    },
-    async () => text(await readOwnerSetup(ctx, "secretList")),
-  );
-  register(
     "dohc_switch_automation",
     {
       description:
@@ -634,7 +603,11 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
   for (const { mcp, input } of Object.values(DECLARED_TOOLS)) {
     register(
       mcp.tool,
-      { description: mcp.description, inputSchema: input.shape, annotations: READ },
+      {
+        description: mcp.description,
+        inputSchema: input.shape,
+        annotations: "hints" in mcp && mcp.hints === "read-server" ? READ_SERVER : READ,
+      },
       async (args) => text(await requestDeclaredTool(ctx, mcp.tool, args)),
     );
   }

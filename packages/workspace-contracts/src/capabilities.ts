@@ -511,9 +511,7 @@ const LISTED_CAPABILITIES = {
   "agent.personal.change": capability(
     "Rename, recolor, change the reach of, sign out, or remove a personal agent.",
   ),
-  "automation.host.read": capability("Read the computer that runs schedules.", {
-    mcp: { owner: ["dohc_read_automation_host"] },
-  }),
+  "automation.host.read": capability("Read the computer that runs schedules."),
   "automation.host.choose": capability("Choose the computer that runs schedules."),
   "automation.host.takeover": capability("Take over scheduled work."),
   "notice.list": capability("List Notices rows and where each opens.", {
@@ -1115,13 +1113,11 @@ const LISTED_CAPABILITIES = {
   ),
   "workspace.secrets.list": capability(
     "List the names, usages, and allowed hosts of this workspace's sealed secrets.",
-    { mcp: { owner: ["dohc_list_workspace_secrets"] } },
   ),
   "workspace.secrets.set": capability("Save or replace a sealed secret for this workspace."),
   "workspace.secrets.delete": capability("Delete a sealed secret from this workspace."),
   "workspace.webhooks.list": capability(
     "List incoming webhook metadata and recent deliveries for this workspace.",
-    { mcp: { owner: ["dohc_list_incoming_webhooks"] } },
   ),
   "workspace.webhooks.create": capability(
     "Create an incoming webhook URL for a private Collection in this workspace.",
