@@ -926,23 +926,10 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   fireEvent.pointerDown(grip, { pointerId: 3, button: 0, clientX: 10, clientY: 10 });
   fireEvent.doubleClick(grip);
   await waitFor(() => expect(widget("chart.html").hasAttribute("inert")).toBe(true));
-  layout.cards = layout.cards.filter((each) => each.reference !== ref("P"));
-  act(() => {
-    for (const listener of versionListeners)
-      listener({ kind: "begin", roundId: 1, workspaceId: ID });
-  });
-  await waitFor(() =>
-    expect(called("answerVersionRound")).toContainEqual([{ roundId: 1, ready: true }]),
-  );
-  act(() => {
-    for (const listener of versionListeners)
-      listener({ kind: "end", roundId: 1, changed: true, activeVersionId: "main" });
-  });
-  await waitFor(() => expect(within(canvas).queryByRole("article", { name: "Plan" })).toBeNull());
-  expect(widget("chart.html").hasAttribute("inert")).toBe(false);
-  // A Refresh reaches the canvas's files as it does in Files.
+  // A Refresh brings the owner's change and reaches the canvas's files as it does in Files.
   const share = () => within(widget("chart.html")).getByTestId("inspector").dataset.share;
   expect(share()).toBe("0");
+  layout.cards = layout.cards.filter((each) => each.reference !== ref("P"));
   refreshResult = () => ({
     ok: true,
     status: "updated",
@@ -953,6 +940,8 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
     refusedDetail: null,
   });
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(within(canvas).queryByRole("article", { name: "Plan" })).toBeNull());
+  expect(widget("chart.html").hasAttribute("inert")).toBe(false);
   await waitFor(() => expect(share()).toBe("1"));
 
   fireEvent.click(screen.getByRole("tab", { name: "Files" }));

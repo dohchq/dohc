@@ -994,7 +994,7 @@ function View(props: SharedWorkspaceViewProps) {
                 canvasId={canvasId}
                 files={allFiles}
                 folders={files.value?.folders ?? NO_FOLDERS}
-                revision={version + reopenKey + epoch}
+                revision={reopenKey + epoch}
                 refreshCauses={causes}
                 accessEnded={ended}
                 allowsFor={allowsFor}
