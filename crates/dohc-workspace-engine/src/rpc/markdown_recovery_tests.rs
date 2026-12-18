@@ -1206,6 +1206,25 @@ async fn markdown_recovery_writes_closed_edits_once_on_workspace_open() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_keeps_outside_replacements_and_truncations() {
+    for (base, outside) in [("", "written elsewhere"), ("before", "")] {
+        let scratch = interrupted_note(base, true).await;
+        let path = scratch.path().join("note.md");
+        std::fs::write(&path, outside).unwrap();
+        let home = Restart::open(&scratch, true).await;
+        assert_eq!(home.wait_for_recovery().await, None);
+        home.close().await;
+        assert_eq!(std::fs::read_to_string(path).unwrap(), outside);
+        let store = EngineStore::open_read_only(&engine_db_path(&scratch).unwrap()).unwrap();
+        let kept = store
+            .read_with(|conn| dohc_engine_domain::capture_recoveries_in(conn, "w"))
+            .unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path, "note.md");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn markdown_recovery_saves_edits_after_a_clean_close_and_reseed() {
     let scratch = ScratchDir::new().unwrap();
     let file = scratch.path().join("note.md");
