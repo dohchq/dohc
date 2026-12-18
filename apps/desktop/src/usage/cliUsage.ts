@@ -10,7 +10,7 @@ import {
 } from "@dohc/cli/protocol";
 import { DATASET_CAPABILITIES, type DatasetRequest } from "@dohc/cli/dataset";
 import { MEMBERS_CAPABILITIES } from "@dohc/cli/members";
-import { BROWSER_CAPABILITIES } from "@dohc/cli/browser";
+import { BROWSER_CAPABILITIES, BROWSER_READS } from "@dohc/cli/browser";
 import { CAPABILITIES, type CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import { USAGE_ACTION_IDS } from "@dohc/workspace-contracts/usage";
 import { RENDERER_USAGE_COVERAGE } from "./rendererUsage";
@@ -248,7 +248,7 @@ export function isCliWriteRequest(request: CliRequest): boolean {
     case "ownerAppResponses":
       return request.args.request.action !== "list";
     case "browser":
-      return !["status", "snapshot", "wait"].includes(request.args.request.action);
+      return !BROWSER_READS[request.args.request.action];
     case "heldNoteChange":
       return request.args.action !== "review";
     case "show":

@@ -17,7 +17,7 @@ import {
   type OwnerAppPublicationRequest,
 } from "@dohc/cli/app-publication";
 import { OwnerAppResponsesResult, type OwnerAppResponsesRequest } from "@dohc/cli/app-responses";
-import { BrowserResult } from "@dohc/cli/browser";
+import { BROWSER_READS, BrowserResult } from "@dohc/cli/browser";
 import {
   CLI_JSON_SCHEMA_VERSION,
   cliResultSchemas,
@@ -629,12 +629,18 @@ export async function mcpToolNames(shareAccess?: ShareAccess): Promise<string[]>
 // Why a shared view does not offer a tool that reads. A declared tool carries
 // its own as mcp.notShared. Every other tool it does not offer changes the workspace.
 const NOT_SHARED_READS: Record<string, string> = {
-  dohc_browser_status:
-    "Only the local agent running in the owning home's private Room can use its canvas web pages.",
-  dohc_browser_snapshot:
-    "Only the local agent running in the owning home's private Room can use its canvas web pages.",
-  dohc_browser_wait:
-    "Only the local agent running in the owning home's private Room can use its canvas web pages.",
+  ...Object.fromEntries(
+    Object.entries(BROWSER_READS).flatMap(([action, reads]) =>
+      reads
+        ? [
+            [
+              `dohc_browser_${action}`,
+              "Only the local agent running in the owning home's private Room can use its canvas web pages.",
+            ],
+          ]
+        : [],
+    ),
+  ),
   dohc_wait_for_messages:
     "The agent inbox belongs to the owning workspace. Shared profiles do not offer this read.",
   dohc_read_operation:
