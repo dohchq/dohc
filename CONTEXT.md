@@ -15,6 +15,7 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Room** | The canvas conversation. Open it through **+**. Reopening it brings back the same conversation and draft. The underlying chat uses a Group. |
 | **List** | A named set of records, such as Requests. Show the person's list name. Keep Collection setup out of the canvas. |
 | **Table / Board / Calendar** | Views of the same records. Choose **… → View as** on the widget. Board needs a grouping field and Calendar needs a date field. |
+| **Share a canvas** | Give a named person a canvas at View, Comment or Edit. They get its files, the lists the owner includes, and its Room with its history. A canvas shared by link gives its files only. Placing a widget shares nothing. |
 | **Settle / Reopen** | Put a canvas away or bring it back with its layout and Room. Settling leaves saved work and permissions intact. |
 
 ## Workspace and services
@@ -42,10 +43,10 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Agent thread** | Agent's own continuing conversation in its tool. Write "agent thread" vs "chat thread" in full when both appear. | session, native session |
 | **Forwarding** | Sending a chat message to wake an agent thread; the agent decides what to post back. | mirror, delivery, dispatch |
 | **Work link / Work reference** | Server URL (`/l/<ref>`) or durable `@[work:<ref>]` chip opening an item; carries no authority. | share link, message URL, chat link |
-| **Workspace role / Member** | Owner, Admin, or Member standing in a workspace; Member access uses member level plus folder/Group access rules. | guest, collaborator, teammate, ACL |
-| **Invite link** | URL allowing a signed-in server account to join a workspace as a Member. | share link, share code |
-| **Share / Grant / Share access** | Shared workspace scope; per-recipient or per-link authority at View, Comment, or Edit (or read-only/read-write for chat). | export, publish, permission level, role |
+| **Workspace role / Member** | Retired by [ADR 0023](docs/engineering/adr/0023-share-is-the-only-access-model.md). Owner, Admin, or Member standing from workspace membership. An ended membership's copy opens read-only. Give access with Share. | guest, collaborator, teammate, ACL |
+| **Invite link** | Retired with workspace membership. A URL that let a signed-in server account join a workspace as a Member. | share link, share code |
+| **Share / Grant / Share access** | The only way to give access. Shared scope; per-recipient or per-link authority at View, Comment, or Edit (or read-only/read-write for chat). | export, publish, permission level, role, membership |
 | **Share link / Link holder** | Credentialed URL usable without an account by a browser or MCP agent connection. | public link, web share, guest, anonymous user |
 | **Change proposal** | Bulk or file-tree changes submitted by a named Edit recipient for the owner to accept or decline. | pull request, patch, suggestion |
-| **App / Publication / Personal app / Member app** | Source-backed sandboxed web app; owner-approved bundle; local-only app; member-shared immutable app capped to both author's and viewer's reach. | site, dashboard, artifact, deploy, plugin |
+| **App / Publication / Personal app / Member app** | Source-backed sandboxed web app; owner-approved bundle; local-only app, including one built on a list someone shared with you; retired member-shared app. | site, dashboard, artifact, deploy, plugin |
 | **Dataset / Dataset operation** | Workspace-owned transactional data domain and its approved typed operations. | app backend, private app database |

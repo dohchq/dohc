@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded by 0023-share-is-the-only-access-model.md
 ---
 
 # The server keeps a folder's access rule, and a marker follows the folder
+
+> Note: Superseded by [ADR 0023](0023-share-is-the-only-access-model.md). Workspace membership is retired, and Share is the only way to give access.
 
 This records a design from the workspace members feature.
 

@@ -1,0 +1,68 @@
+---
+status: accepted
+supersedes:
+  - 0017-folder-access-rules-live-on-the-server.md
+  - 0018-member-apps-cap-every-viewer-to-both-reaches.md
+  - 0020-collection-workspace-defaults-live-on-the-server.md
+  - 0021-admin-collection-approvals-and-demotion-policy.md
+  - 0022-member-apps-open-without-viewer-consent.md
+---
+
+# Share is the only access model, and the canvas is the unit of sharing
+
+This records a decision the owner made on 2026-12-18. Most of it is not built yet. Built today: a share of a path by email or link at View, Comment or Edit, Collection operation grants keyed to any share grant, chat and Group grants, and the shared view for received shares.
+
+dohc had two ways to give access. Share grants a file or folder to a named person or a link. Workspace membership let a person join a whole home, with roles, one member level, folder and Group access rules, an invite link, and member apps. Membership lost its desktop screens with the workbench and works against the direction of one private home with many canvases. We keep Share and retire membership: the whole-home join, roles, member level, folder and Group access rules, invite links and member apps. A team space, a home made for a team where everyone sees everything, may come back later as its own design.
+
+People work together on a canvas, so the canvas is the unit of sharing. An owner shares a canvas with a named person by email at View, Comment or Edit. The person opens it in the isolated shared view and gets the canvas's own files, the lists the owner includes, and the canvas's Room. A canvas shared by link gets its files only, because data grants go only to named people.
+
+## The grant
+
+One share per recipient holds three parts:
+
+- A path grant on the canvas folder only, at the canvas's level.
+- A linked `kind: "chat"` grant on the Room's channel. View maps to read-only. Comment and Edit map to read-write.
+- One Collection operation grant for each included Data Collection, keyed to the canvas grant. A path grant's level already reaches a named Collection without its folder in the grant's paths.
+
+Sharing, ending and changing the level move all three parts together, in one relay operation that the UI, CLI and MCP call. Adding or removing a list later changes only its operation grant. The canvas grant's paths never change, so nothing is rebuilt and the recipient's copy never conflicts.
+
+Placing a widget grants nothing, and sharing a canvas alone never widens access to its sources. The Share sheet lists each list on the canvas that the owner owns. The owner includes a list by choosing its operations, and that choice is what grants. A list the owner doesn't own, such as another owner's connected list, can't be included.
+
+Lists come through operations, not their files. An Edit recipient can't rewrite a list's rules or automations, so including a list never stops the owner's automations.
+
+The person invited sees the Room's whole history, including messages that quote lists or files the owner didn't include. The Share sheet says so in one line. It is not a confirm step.
+
+A recipient can build a personal app on an included list. The app runs only the operations the owner granted. Building your own app on someone else's list moves from membership onto Share.
+
+An app's live reload stops only for shares that reach it: a grant, an ended grant or a link whose paths cover the app's folder. Sharing one canvas never stops live reload for the rest of the home.
+
+## Limits
+
+- A list on a canvas shared below Edit is read-only. Writes need Edit on the canvas grant.
+- Only Data Collections can be included. Document Collections, whose records are files, and apps wait.
+- Rows a list stamps with a grant's id belong to that grant. Ending a share and sharing again mints a new grant, and the recipient no longer reaches those rows.
+- The share operation grants the Room only once the owner's log names its channel as an ordinary channel. On its own, the chat lane accepts a channel the relay has not seen yet.
+- The recipient's agent uses the file, page and Collection commands that already work in a received share. Chat from the CLI stays refused there, so the agent doesn't take part in the Room.
+
+## Considered options
+
+- **Keep membership beside Share.** Rejected. Two permission models mean two sets of rules to explain, enforce and test, and membership no longer has a desktop screen.
+- **Turn each membership into a share of the whole home.** Rejected. Folder and Group rules have no equivalent in a path share, and it keeps the whole-home model alive under another name. Memberships end instead.
+- **Share the Room as a `kind: "group"` grant.** Rejected. A Group grant also grants its folder, at Edit when the chat is read-write, and a Room's folder is the canvas folder. A canvas shared at View with a Room the person can post in would then give Edit on the canvas files.
+- **Put each included list's folder in the canvas grant's paths.** Rejected. Adding a list would change the grant's paths and force a rebuild, and an Edit recipient could rewrite the list's rules and automations.
+- **Share a list automatically when its widget is on the canvas.** Rejected. Placing a widget grants no access, and an owner arranging a canvas would widen access without choosing to.
+
+## Consequences
+
+- Existing memberships end. Each copy opens read-only and says the membership ended. dohc keeps what it needs to open those copies until a person can remove them.
+- New invites, joins, level and role changes, and member app shares are refused. Publications for members are withdrawn.
+- [ADR 0017](0017-folder-access-rules-live-on-the-server.md), [ADR 0018](0018-member-apps-cap-every-viewer-to-both-reaches.md), [ADR 0020](0020-collection-workspace-defaults-live-on-the-server.md), [ADR 0021](0021-admin-collection-approvals-and-demotion-policy.md) and [ADR 0022](0022-member-apps-open-without-viewer-consent.md) are superseded. Existing `.dohc-access` markers stay in owners' folders as inert files. Approver records and the owner's confirm step for Collection rules stay.
+- [ADR 0019](0019-member-app-source-stays-off-the-synced-tree.md) still holds for personal apps on a shared list.
+- These wait for the first version and are accepted for now. [#5688](https://github.com/dohchq/dohc/issues/5688) tracks them.
+  - Opening a received share on the phone, which today reads received work only through membership.
+  - Apps on a shared canvas. Each needs a publication bound to each recipient's grant, republished at every level change.
+  - Lists on a canvas shared by link.
+  - Document Collections.
+  - The recipient's agent reaching shared work beyond file, page and Collection commands, including the Room.
+  - Sharing an app back to the owner. The nearest path today is a Change proposal of the app's folder.
+  - A way to remove or detach a copy whose share or membership ended.
