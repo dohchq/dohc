@@ -641,21 +641,6 @@ pub(crate) fn ydoc_conflict_coordinate_id(
     )
 }
 
-fn record_ydoc_conflicts_opened(
-    tx: &rusqlite::Transaction<'_>,
-    envelope: &ReplicationEnvelope,
-    conflicts_opened: i64,
-) -> Result<(), SyncError> {
-    record_ydoc_conflict_count(
-        tx,
-        &envelope.workspace_id,
-        &envelope.origin_id,
-        envelope.origin_seq,
-        envelope.recorded_at_ms,
-        conflicts_opened,
-    )
-}
-
 fn record_ydoc_conflict_count(
     tx: &rusqlite::Transaction<'_>,
     workspace_id: &str,
@@ -714,116 +699,35 @@ fn apply_deferred_base(
         if already_preserved {
             return Ok(None);
         }
-        let marker_before =
-            dohc_engine_collab::read_marker_in(tx, &key).map_err(map_collab_hard_error)?;
-        let last_settled_sha: Option<String> = tx.query_row(
-            "SELECT COALESCE(last_settled_sha,seed_source_sha256) FROM ydoc_docs WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id], |row| row.get(0),
-        ).optional().map_err(SyncError::corrupt)?.flatten();
-        let local_unpublished = marker_before.as_ref().is_some_and(|marker| {
-            marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Unclaimed
-                && (marker.head_update_seq > 0 || marker.head_snapshot_seq > 0)
-        });
-        let has_losing_lineage = local_unpublished
-            || marker_before.as_ref().is_some_and(|marker| {
-                marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
-                    && marker.lineage_claim_id.as_deref() != Some(payload.lineage_claim_id.as_str())
-            });
-        let losing_doc = if has_losing_lineage {
-            Some(dohc_engine_collab::load_doc_in(tx, &key).map_err(map_collab_hard_error)?)
-        } else {
-            None
-        };
-        let losing_projection = match (losing_doc.as_ref(), marker_before.as_ref()) {
-            (Some(doc), Some(marker)) => {
-                Some(project_ydoc_with_store(tx, &key, doc, marker.content_kind)?)
-            }
-            (None, _) => None,
-            (Some(_), None) => {
-                return Err(local_corruption(
-                    "parked losing Y.Doc lineage has no marker",
-                ));
-            }
-        };
-        if let Some(result) = preserve_incomplete_base_in_tx(
-            tx, &key, &payload, incoming_base, relay_seq, &origin_id, origin_seq,
-            recorded_at_ms, search_policy, resolver,
-        )? {
-            record_ydoc_conflict_count(tx, &key.workspace_id, &origin_id, origin_seq, recorded_at_ms, result.conflicts_opened)?;
-            dohc_engine_storage::count_remote_change_in_tx(tx, &key.workspace_id).map_err(SyncError::Storage)?;
-            return Ok(result.lineage_replacement);
-        }
-        let losing_authors = if losing_projection.is_some() {
-            dohc_engine_collab::author_coverage::reserved_in(tx, &key)
-                .map_err(map_collab_hard_error)?.moment_json()
-        } else {
-            None
-        };
-        let unpublished_claim_id = if local_unpublished {
-            let doc = losing_doc
-                .as_ref()
-                .ok_or_else(|| local_corruption("parked local Y.Doc lineage has no state"))?;
-            Some(
-                dohc_engine_storage::put_binary_blob(tx, &doc.encode_full_state())
-                    .map_err(SyncError::Storage)?,
-            )
-        } else {
-            None
-        };
-        if local_unpublished {
-            dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
-                .map_err(map_collab_hard_error)?;
-            tx.execute(
-                "DELETE FROM ydoc_updates \
-                 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "DELETE FROM ydoc_snapshots \
-                 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(SyncError::persist)?;
-            // `seed_source_sha256` clears with the rows it described: the
-            // winning base holds content the file does not, and the seed-only
-            // settle skip must never survive a lineage replacement on
-            // the base claim's snapshot insert alone.
-            tx.execute(
-                "UPDATE ydoc_docs SET head_update_seq=0,head_snapshot_seq=0, \
-                    settled_update_seq=NULL,seed_source_sha256=NULL, \
-                    lineage_claim_status='unclaimed',lineage_claim_id=NULL, \
-                    base_origin_id=NULL,base_origin_seq=NULL,base_relay_seq=NULL, \
-                    base_relay_confirmed_absent=0 \
-                 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(SyncError::persist)?;
-        }
-        let claim = dohc_engine_collab::claim_base_at_relay_in_tx(
+        let claim = claim_relay_base_in_tx(
             tx,
-            &key,
-            dohc_engine_collab::ContentKind::parse(&payload.content_kind)
-                .map_err(map_collab_hard_error)?,
-            incoming_base,
-            &dohc_engine_collab::BaseRelayCoordinate::new(origin_id.clone(), origin_seq, relay_seq)
-                .map_err(map_collab_hard_error)?,
-            recorded_at_ms,
-        )
-        .map_err(|error| map_base_error(error, "parked Y.Doc base could not be claimed"))?;
+            &RelayBase {
+                key: &key,
+                payload: &payload,
+                incoming: incoming_base,
+                origin_id: &origin_id,
+                origin_seq,
+                relay_seq,
+                recorded_at_ms,
+                search_policy,
+                resolver,
+                claim_failed: "parked Y.Doc base could not be claimed",
+                base_invalid: "parked Y.Doc base is invalid",
+            },
+        )?;
         // A base this drain installs is a document from elsewhere. A resumed
         // claim was installed by an earlier attempt, and one another base
         // already won installs nothing.
         if matches!(
             claim,
-            dohc_engine_collab::ClaimOutcome::Claimed { .. }
-                | dohc_engine_collab::ClaimOutcome::Replaced { .. }
+            RelayBaseClaim::Incomplete(_) | RelayBaseClaim::Installed { .. }
         ) {
             dohc_engine_storage::count_remote_change_in_tx(tx, &key.workspace_id)
                 .map_err(SyncError::Storage)?;
         }
-        let (winner, losing_claim_id) = match claim {
-            dohc_engine_collab::ClaimOutcome::AlreadyWon { winner } => {
+        match claim {
+            RelayBaseClaim::Incomplete(result) => Ok(result.lineage_replacement),
+            RelayBaseClaim::AlreadyWon(winner) => {
                 // The replaced peer owns the complete losing projection and
                 // opens its conflict. This receiver cannot know whether every
                 // dependent delta has arrived. The
@@ -844,74 +748,31 @@ fn apply_deferred_base(
                     recorded_at_ms,
                 )?;
                 let Some(recorded) = recorded else {
-                    return Ok::<Option<YdocLineageReplacement>, SyncError>(None);
+                    return Ok(None);
                 };
                 let winner_lineage_claim_id = winner.lineage_claim_id.ok_or_else(|| {
                     local_corruption("parked winning Y.Doc lineage has no claim identity")
                 })?;
-                return Ok(Some(YdocLineageReplacement {
+                Ok(Some(YdocLineageReplacement {
                     winner_lineage_claim_id,
                     recovered_paths: vec![recorded.path],
-                }));
+                }))
             }
-            dohc_engine_collab::ClaimOutcome::Replaced {
-                losing_lineage_claim_id,
-                winner,
-            } => (winner, Some(losing_lineage_claim_id)),
             // The lineage already holds this base, so its state and projection
             // are unchanged; the claim only recorded the base's relay position.
-            dohc_engine_collab::ClaimOutcome::Resumed => {
+            RelayBaseClaim::Resumed => {
                 clear_base_relay_candidates_in_tx(tx, &key)?;
-                return Ok(None);
+                Ok(None)
             }
-            dohc_engine_collab::ClaimOutcome::Claimed { .. } => {
-                let winner = dohc_engine_collab::read_marker_in(tx, &key)
-                    .map_err(map_collab_hard_error)?
-                    .ok_or_else(|| local_corruption("parked winning Y.Doc has no marker"))?;
-                (winner, unpublished_claim_id)
-            }
-        };
-        let winner_claim_id = winner.lineage_claim_id.clone().ok_or_else(|| {
-            local_corruption("parked winning Y.Doc lineage has no claim identity")
-        })?;
-        let incoming_doc = incoming_base
-            .doc()
-            .map_err(|error| map_base_error(error, "parked Y.Doc base is invalid"))?;
-        let projection = project_ydoc_with_store(tx, &key, incoming_doc, winner.content_kind)?;
-        let (conflict, recovered_paths) = preserve_base_sides_in_tx(
-            tx, &key, &payload.path,
-            crate::ydoc_recovery::RecoveryEnvelopeBinding {
-                content_kind: &payload.content_kind,
-                update_blob_sha256: &payload.update_blob_sha256,
-                lineage_claim_id: &payload.lineage_claim_id,
-                is_base_state: payload.is_base_state,
-            },
-            losing_claim_id.as_deref(), losing_doc.as_ref(), losing_projection.as_ref(), losing_authors.as_deref(), last_settled_sha.as_deref(),
-            &projection.content, &origin_id, origin_seq, recorded_at_ms, search_policy, resolver,
-        )?;
-        if let Some(opened) = conflict {
-            record_ydoc_conflict_count(tx, &key.workspace_id, &origin_id, origin_seq, recorded_at_ms, opened)?;
-            return Ok(Some(YdocLineageReplacement {
-                winner_lineage_claim_id: winner_claim_id,
-                recovered_paths,
-            }));
+            // A conflict reports the winner even when the base replaced no
+            // local history, unlike arrival.
+            RelayBaseClaim::Installed {
+                replacement,
+                replaced,
+                conflicts_opened,
+                held: _,
+            } => Ok((replaced || conflicts_opened.is_some()).then_some(replacement)),
         }
-        project_retaining_markdown_hold_in_tx(
-            tx,
-            &key,
-            &payload.path,
-            incoming_doc,
-            winner.content_kind,
-            &origin_id,
-            origin_seq,
-            recorded_at_ms,
-            search_policy,
-            resolver,
-        )?;
-        Ok(losing_claim_id.map(|_| YdocLineageReplacement {
-            winner_lineage_claim_id: winner_claim_id,
-            recovered_paths,
-        }))
         })()?;
         park_lineage_replacement(tx, &key.workspace_id, &origin_id, origin_seq, replacement)
     })?;
@@ -961,6 +822,269 @@ fn park_lineage_replacement(
                 .map_err(|_| local_corruption("a parked lineage replacement is malformed"))
         })
         .transpose()
+}
+
+/// A relay base on its way into its lineage, as both the arrival of an op and
+/// the drain of a queued one see it. `payload.path` is where the base lands.
+struct RelayBase<'a> {
+    key: &'a DocKey,
+    payload: &'a YdocUpdatePayload,
+    incoming: &'a dohc_engine_collab::IncomingBase<'a>,
+    origin_id: &'a str,
+    origin_seq: i64,
+    relay_seq: i64,
+    recorded_at_ms: i64,
+    search_policy: Option<&'a SearchPolicySnapshot>,
+    resolver: Option<&'a dohc_engine_collab::reader_resolver::ReaderResolver>,
+    /// What a failed claim and invalid base bytes are called on this route.
+    /// The drain retries an error unless the base is refused for its note;
+    /// arrival refuses the op and acknowledges it.
+    claim_failed: &'static str,
+    base_invalid: &'static str,
+}
+
+/// What claiming a relay base did. Each route reports it its own way.
+enum RelayBaseClaim {
+    /// The lineage waited on updates that never came. The base was installed
+    /// and the local edits were kept beside it.
+    Incomplete(YdocApplyResult),
+    /// Another base already holds the lineage. Nothing was installed.
+    AlreadyWon(dohc_engine_collab::Marker),
+    /// The lineage already holds this base. The claim recorded only its relay
+    /// position.
+    Resumed,
+    /// The base now holds the lineage. `replaced` says whether it replaced
+    /// local history, and `conflicts_opened` is set when both sides were kept
+    /// for review instead of writing the winner's projection.
+    Installed {
+        replacement: YdocLineageReplacement,
+        replaced: bool,
+        conflicts_opened: Option<i64>,
+        held: bool,
+    },
+}
+
+/// Claim a relay base's lineage in the order both routes share. Local edits
+/// that wait on missing updates are kept beside the base. Otherwise the losing
+/// side is captured before any of its rows go, an unpublished lineage starts
+/// over, the base claims the lineage, and either both sides open a conflict
+/// or the winner's projection is written. Every conflict this opens is
+/// recorded against the op's coordinate in the same transaction.
+fn claim_relay_base_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    base: &RelayBase<'_>,
+) -> Result<RelayBaseClaim, SyncError> {
+    let &RelayBase {
+        key,
+        payload,
+        incoming,
+        origin_id,
+        origin_seq,
+        relay_seq,
+        recorded_at_ms,
+        search_policy,
+        resolver,
+        claim_failed,
+        base_invalid,
+    } = base;
+    let marker_before =
+        dohc_engine_collab::read_marker_in(tx, key).map_err(map_collab_hard_error)?;
+    let last_settled_sha: Option<String> = tx
+        .query_row(
+            "SELECT COALESCE(last_settled_sha,seed_source_sha256) FROM ydoc_docs \
+             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+            params![key.workspace_id, key.version_id, key.object_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?
+        .flatten();
+    let local_unpublished = marker_before.as_ref().is_some_and(|marker| {
+        marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Unclaimed
+            && (marker.head_update_seq > 0 || marker.head_snapshot_seq > 0)
+    });
+    if let Some(result) = preserve_incomplete_base_in_tx(
+        tx,
+        key,
+        payload,
+        incoming,
+        relay_seq,
+        origin_id,
+        origin_seq,
+        recorded_at_ms,
+        search_policy,
+        resolver,
+    )? {
+        record_ydoc_conflict_count(
+            tx,
+            &key.workspace_id,
+            origin_id,
+            origin_seq,
+            recorded_at_ms,
+            result.conflicts_opened,
+        )?;
+        return Ok(RelayBaseClaim::Incomplete(result));
+    }
+    // Never union two independent lineages. The relay winner is installed as
+    // its own CRDT. A losing local projection is captured here, before any of
+    // its rows are purged, and is preserved for conflict review.
+    let losing = match marker_before.as_ref() {
+        Some(marker)
+            if local_unpublished
+                || (marker.lineage_claim_status
+                    == dohc_engine_collab::LineageClaimStatus::Exact
+                    && marker.lineage_claim_id.as_deref()
+                        != Some(payload.lineage_claim_id.as_str())) =>
+        {
+            let doc = dohc_engine_collab::load_doc_in(tx, key).map_err(map_collab_hard_error)?;
+            let projection = project_ydoc_with_store(tx, key, &doc, marker.content_kind)?;
+            Some((doc, projection))
+        }
+        _ => None,
+    };
+    let losing_authors = if losing.is_some() {
+        dohc_engine_collab::author_coverage::reserved_in(tx, key)
+            .map_err(map_collab_hard_error)?
+            .moment_json()
+    } else {
+        None
+    };
+    let unpublished_claim_id = match &losing {
+        Some((doc, _)) if local_unpublished => Some(
+            dohc_engine_storage::put_binary_blob(tx, &doc.encode_full_state())
+                .map_err(SyncError::Storage)?,
+        ),
+        _ => None,
+    };
+    // A local-only cache has no relay identity and cannot participate in
+    // arbitration. Its projection is kept above. Clear its rows so the
+    // winning base starts a clean causal lineage.
+    if local_unpublished {
+        dohc_engine_collab::author_coverage::reset_in(tx, key, false)
+            .map_err(map_collab_hard_error)?;
+        tx.execute(
+            "DELETE FROM ydoc_updates \
+             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+            params![key.workspace_id, key.version_id, key.object_id],
+        )
+        .map_err(SyncError::persist)?;
+        tx.execute(
+            "DELETE FROM ydoc_snapshots \
+             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+            params![key.workspace_id, key.version_id, key.object_id],
+        )
+        .map_err(SyncError::persist)?;
+        // `seed_source_sha256` clears with the rows it described: the
+        // winning base holds content the file does not, and the seed-only
+        // settle skip must never survive a lineage replacement on the base
+        // claim's snapshot insert alone.
+        tx.execute(
+            "UPDATE ydoc_docs SET head_update_seq=0,head_snapshot_seq=0, \
+                settled_update_seq=NULL,seed_source_sha256=NULL, \
+                lineage_claim_status='unclaimed',lineage_claim_id=NULL, \
+                base_origin_id=NULL,base_origin_seq=NULL,base_relay_seq=NULL, \
+                base_relay_confirmed_absent=0 \
+             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+            params![key.workspace_id, key.version_id, key.object_id],
+        )
+        .map_err(SyncError::persist)?;
+    }
+    let claim = dohc_engine_collab::claim_base_at_relay_in_tx(
+        tx,
+        key,
+        dohc_engine_collab::ContentKind::parse(&payload.content_kind)
+            .map_err(map_collab_hard_error)?,
+        incoming,
+        &dohc_engine_collab::BaseRelayCoordinate::new(origin_id.to_owned(), origin_seq, relay_seq)
+            .map_err(map_collab_hard_error)?,
+        recorded_at_ms,
+    )
+    .map_err(|error| map_base_error(error, claim_failed))?;
+    let (winner, losing_claim_id) = match claim {
+        dohc_engine_collab::ClaimOutcome::AlreadyWon { winner } => {
+            return Ok(RelayBaseClaim::AlreadyWon(winner));
+        }
+        dohc_engine_collab::ClaimOutcome::Resumed => return Ok(RelayBaseClaim::Resumed),
+        dohc_engine_collab::ClaimOutcome::Replaced {
+            losing_lineage_claim_id,
+            winner,
+        } => (winner, Some(losing_lineage_claim_id)),
+        dohc_engine_collab::ClaimOutcome::Claimed { .. } => {
+            let winner = dohc_engine_collab::read_marker_in(tx, key)
+                .map_err(map_collab_hard_error)?
+                .ok_or_else(|| local_corruption("claimed Y.Doc lineage has no marker"))?;
+            (winner, unpublished_claim_id)
+        }
+    };
+    let winner_lineage_claim_id = winner
+        .lineage_claim_id
+        .clone()
+        .ok_or_else(|| local_corruption("winning Y.Doc lineage has no claim identity"))?;
+    let incoming_doc = incoming
+        .doc()
+        .map_err(|error| map_base_error(error, base_invalid))?;
+    let projection = project_ydoc_with_store(tx, key, incoming_doc, winner.content_kind)?;
+    let (losing_doc, losing_projection) = losing
+        .as_ref()
+        .map(|(doc, projection)| (doc, projection))
+        .unzip();
+    let (conflicts_opened, recovered_paths) = preserve_base_sides_in_tx(
+        tx,
+        key,
+        &payload.path,
+        crate::ydoc_recovery::RecoveryEnvelopeBinding {
+            content_kind: &payload.content_kind,
+            update_blob_sha256: &payload.update_blob_sha256,
+            lineage_claim_id: &payload.lineage_claim_id,
+            is_base_state: payload.is_base_state,
+        },
+        losing_claim_id.as_deref(),
+        losing_doc,
+        losing_projection,
+        losing_authors.as_deref(),
+        last_settled_sha.as_deref(),
+        &projection.content,
+        origin_id,
+        origin_seq,
+        recorded_at_ms,
+        search_policy,
+        resolver,
+    )?;
+    let held = match conflicts_opened {
+        Some(opened) => {
+            record_ydoc_conflict_count(
+                tx,
+                &key.workspace_id,
+                origin_id,
+                origin_seq,
+                recorded_at_ms,
+                opened,
+            )?;
+            false
+        }
+        // A fresh base-only replica gets its FILE, not just CRDT rows.
+        None => project_retaining_markdown_hold_in_tx(
+            tx,
+            key,
+            &payload.path,
+            incoming_doc,
+            winner.content_kind,
+            origin_id,
+            origin_seq,
+            recorded_at_ms,
+            search_policy,
+            resolver,
+        )?,
+    };
+    Ok(RelayBaseClaim::Installed {
+        replacement: YdocLineageReplacement {
+            winner_lineage_claim_id,
+            recovered_paths,
+        },
+        replaced: losing_claim_id.is_some(),
+        conflicts_opened,
+        held,
+    })
 }
 
 /// Drain acked Y.Doc envelopes deferred while `key` was leased. The
@@ -8353,17 +8477,8 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
         let kind = dohc_engine_collab::ContentKind::parse(&payload.content_kind)
             .map_err(map_collab_hard_error)?;
         let claim_key = key.clone();
-        // Never union two independent lineages. The relay winner is installed
-        // as its own CRDT. A losing local projection is captured below before
-        // any of its rows are purged and is preserved for conflict review.
         let incoming_base = dohc_engine_collab::IncomingBase::new(&bytes);
         let base_path = payload.path.clone();
-        let incoming = crate::ydoc_recovery::RecoveryEnvelopeBinding {
-            content_kind: &payload.content_kind,
-            update_blob_sha256: &payload.update_blob_sha256,
-            lineage_claim_id: &payload.lineage_claim_id,
-            is_base_state: payload.is_base_state,
-        };
         let base_payload = &payload;
         let reader_resolver = cache.reader_resolver.clone();
         let unadmitted = unadmitted.get(&key);
@@ -8398,7 +8513,8 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 .map_err(map_collab_hard_error)?
                 .is_some_and(|marker| {
                     marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
-                        && marker.lineage_claim_id.as_deref() == Some(incoming.lineage_claim_id)
+                        && marker.lineage_claim_id.as_deref()
+                            == Some(base_payload.lineage_claim_id.as_str())
                 })
             {
                 let resumed = dohc_engine_collab::claim_base_at_relay_in_tx(
@@ -8465,36 +8581,19 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 ],
             )
             .map_err(SyncError::persist)?;
-            let marker_before = dohc_engine_collab::read_marker_in(tx, &claim_key)
-                .map_err(map_collab_hard_error)?;
-            let losing_last_settled_sha: Option<String> = tx
-                .query_row(
-                    "SELECT COALESCE(last_settled_sha,seed_source_sha256) FROM ydoc_docs \
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                    params![
-                        claim_key.workspace_id,
-                        claim_key.version_id,
-                        claim_key.object_id
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(SyncError::corrupt)?
-                .flatten();
-            let local_unpublished = marker_before.as_ref().is_some_and(|marker| {
-                marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Unclaimed
-                    && (marker.head_update_seq > 0 || marker.head_snapshot_seq > 0)
-            });
             // The relay admits the waiting local base only after this one.
             // Its absence is recorded only here, so it lasts only when the
             // claim below installs this base in the same transaction.
             if let Some(unadmitted) = unadmitted
-                && marker_before.as_ref().is_some_and(|marker| {
-                    marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
-                        && marker.lineage_claim_id.as_ref() == Some(&unadmitted.lineage_claim_id)
-                        && marker.base_relay_seq.is_none()
-                        && !marker.base_relay_confirmed_absent
-                })
+                && dohc_engine_collab::read_marker_in(tx, &claim_key)
+                    .map_err(map_collab_hard_error)?
+                    .is_some_and(|marker| {
+                        marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
+                            && marker.lineage_claim_id.as_ref()
+                                == Some(&unadmitted.lineage_claim_id)
+                            && marker.base_relay_seq.is_none()
+                            && !marker.base_relay_confirmed_absent
+                    })
             {
                 confirm_base_absent_in_tx(
                     tx,
@@ -8504,210 +8603,54 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     op.recorded_at_ms,
                 )?;
             }
-            if let Some(result) = preserve_incomplete_base_in_tx(
+            let claim = claim_relay_base_in_tx(
                 tx,
-                &claim_key,
-                base_payload,
-                &incoming_base,
-                relay_seq,
-                &op.origin_id,
-                op.origin_seq,
-                op.recorded_at_ms,
-                search_policy.as_ref(),
-                reader_resolver.as_deref(),
-            )? {
-                record_ydoc_conflicts_opened(tx, op, result.conflicts_opened)?;
-                return Ok(result);
-            }
-            let losing_doc = if local_unpublished
-                || marker_before.as_ref().is_some_and(|marker| {
-                    marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
-                        && marker.lineage_claim_id.as_deref() != Some(incoming.lineage_claim_id)
-                }) {
-                Some(
-                    dohc_engine_collab::load_doc_in(tx, &claim_key)
-                        .map_err(map_collab_hard_error)?,
-                )
-            } else {
-                None
-            };
-            let losing_projection = match losing_doc.as_ref() {
-                Some(doc) => {
-                    let marker = marker_before
-                        .as_ref()
-                        .ok_or_else(|| local_corruption("Y.Doc losing lineage has no marker"))?;
-                    Some(project_ydoc_with_store(
-                        tx,
-                        &claim_key,
-                        doc,
-                        marker.content_kind,
-                    )?)
-                }
-                None => None,
-            };
-            let losing_authors = if losing_projection.is_some() {
-                dohc_engine_collab::author_coverage::reserved_in(tx, &claim_key)
-                    .map_err(map_collab_hard_error)?
-                    .moment_json()
-            } else {
-                None
-            };
-            let unpublished_claim_id = if local_unpublished {
-                let doc = dohc_engine_collab::load_doc_in(tx, &claim_key)
-                    .map_err(map_collab_hard_error)?;
-                Some(
-                    dohc_engine_storage::put_binary_blob(tx, &doc.encode_full_state())
-                        .map_err(SyncError::Storage)?,
-                )
-            } else {
-                None
-            };
-            // A local-only cache has no relay identity and cannot participate
-            // in arbitration. Preserve its projection above, then clear its
-            // rows so the winning base starts a clean causal lineage.
-            if local_unpublished {
-                dohc_engine_collab::author_coverage::reset_in(tx, &claim_key, false)
-                    .map_err(map_collab_hard_error)?;
-                tx.execute(
-                    "DELETE FROM ydoc_updates
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                    params![
-                        claim_key.workspace_id,
-                        claim_key.version_id,
-                        claim_key.object_id
-                    ],
-                )
-                .map_err(SyncError::persist)?;
-                tx.execute(
-                    "DELETE FROM ydoc_snapshots
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                    params![
-                        claim_key.workspace_id,
-                        claim_key.version_id,
-                        claim_key.object_id
-                    ],
-                )
-                .map_err(SyncError::persist)?;
-                // `seed_source_sha256` clears with the rows it described:
-                // the winning base holds content the file does not, and the
-                // seed-only settle skip must never survive a lineage
-                // replacement on the base claim's snapshot insert alone.
-                tx.execute(
-                    "UPDATE ydoc_docs SET head_update_seq=0,head_snapshot_seq=0,
-                        settled_update_seq=NULL,seed_source_sha256=NULL,
-                        lineage_claim_status='unclaimed',lineage_claim_id=NULL,
-                        base_origin_id=NULL,base_origin_seq=NULL,base_relay_seq=NULL,
-                        base_relay_confirmed_absent=0
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                    params![
-                        claim_key.workspace_id,
-                        claim_key.version_id,
-                        claim_key.object_id
-                    ],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            let claim = dohc_engine_collab::claim_base_at_relay_in_tx(
-                tx,
-                &claim_key,
-                kind,
-                &incoming_base,
-                &coordinate,
-                op.recorded_at_ms,
-            )
-            .map_err(|error| map_base_error(error, BASE_BYTES_INVALID))?;
-            let (winner, losing_claim_id, replaced) = match claim {
-                dohc_engine_collab::ClaimOutcome::AlreadyWon { winner } => {
-                    // Only the replaced peer has its complete local projection.
-                    // It opens the conflict; the winner must not invent a side
-                    // from an incomplete incoming base.
-                    let _ = winner;
-                    return Ok(YdocApplyResult {
-                        deferred: false,
-                        reason: Some("ydoc-base-already-won"),
-                        conflicts_opened: 0,
-                        lineage_replacement: None,
-                        record_facts: Vec::new(),
-                    });
-                }
-                dohc_engine_collab::ClaimOutcome::Replaced {
-                    losing_lineage_claim_id,
-                    winner,
-                } => (winner, Some(losing_lineage_claim_id), true),
-                // The matching active claim resumed above, in this transaction.
-                dohc_engine_collab::ClaimOutcome::Resumed => {
-                    return Err(local_corruption(
-                        "a Y.Doc base matching the active claim was not resumed first",
-                    ));
-                }
-                dohc_engine_collab::ClaimOutcome::Claimed { .. } => {
-                    let winner = dohc_engine_collab::read_marker_in(tx, &claim_key)
-                        .map_err(map_collab_hard_error)?
-                        .ok_or_else(|| local_corruption("claimed Y.Doc lineage has no marker"))?;
-                    (winner, unpublished_claim_id, local_unpublished)
-                }
-            };
-            let winner_lineage_claim_id = winner
-                .lineage_claim_id
-                .clone()
-                .ok_or_else(|| local_corruption("winning Y.Doc lineage has no claim identity"))?;
-            let incoming_doc = incoming_base
-                .doc()
-                .map_err(|error| map_base_error(error, BASE_BYTES_INVALID))?;
-            let projection = project_ydoc_with_store(tx, &claim_key, incoming_doc, kind)?;
-            let (conflict, recovered_paths) = preserve_base_sides_in_tx(
-                tx,
-                &claim_key,
-                &base_path,
-                incoming.clone(),
-                losing_claim_id.as_deref(),
-                losing_doc.as_ref(),
-                losing_projection.as_ref(),
-                losing_authors.as_deref(),
-                losing_last_settled_sha.as_deref(),
-                &projection.content,
-                &op.origin_id,
-                op.origin_seq,
-                op.recorded_at_ms,
-                search_policy.as_ref(),
-                reader_resolver.as_deref(),
+                &RelayBase {
+                    key: &claim_key,
+                    payload: base_payload,
+                    incoming: &incoming_base,
+                    origin_id: &op.origin_id,
+                    origin_seq: op.origin_seq,
+                    relay_seq,
+                    recorded_at_ms: op.recorded_at_ms,
+                    search_policy: search_policy.as_ref(),
+                    resolver: reader_resolver.as_deref(),
+                    claim_failed: BASE_BYTES_INVALID,
+                    base_invalid: BASE_BYTES_INVALID,
+                },
             )?;
-            if let Some(conflicts_opened) = conflict {
-                record_ydoc_conflicts_opened(tx, op, conflicts_opened)?;
-                return Ok(YdocApplyResult {
+            match claim {
+                RelayBaseClaim::Incomplete(result) => Ok(result),
+                // Only the replaced peer has its complete local projection.
+                // It opens the conflict; the winner must not invent a side
+                // from an incomplete incoming base.
+                RelayBaseClaim::AlreadyWon(_) => Ok(YdocApplyResult {
                     deferred: false,
-                    reason: Some("ydoc-base-conflict"),
-                    conflicts_opened,
-                    lineage_replacement: replaced.then_some(YdocLineageReplacement {
-                        winner_lineage_claim_id,
-                        recovered_paths,
-                    }),
+                    reason: Some("ydoc-base-already-won"),
+                    conflicts_opened: 0,
+                    lineage_replacement: None,
                     record_facts: Vec::new(),
-                });
-            }
-            // A fresh base-only replica gets its FILE, not just CRDT rows.
-            let held = project_retaining_markdown_hold_in_tx(
-                tx,
-                &claim_key,
-                &base_path,
-                incoming_doc,
-                winner.content_kind,
-                &op.origin_id,
-                op.origin_seq,
-                op.recorded_at_ms,
-                search_policy.as_ref(),
-                reader_resolver.as_deref(),
-            )?;
-            Ok(YdocApplyResult {
-                deferred: false,
-                reason: held.then_some("markdown-write-held"),
-                conflicts_opened: 0,
-                lineage_replacement: replaced.then_some(YdocLineageReplacement {
-                    winner_lineage_claim_id,
-                    recovered_paths,
                 }),
-                record_facts: Vec::new(),
-            })
+                // The matching active claim resumed above, in this transaction.
+                RelayBaseClaim::Resumed => Err(local_corruption(
+                    "a Y.Doc base matching the active claim was not resumed first",
+                )),
+                RelayBaseClaim::Installed {
+                    replacement,
+                    replaced,
+                    conflicts_opened,
+                    held,
+                } => Ok(YdocApplyResult {
+                    deferred: false,
+                    reason: match conflicts_opened {
+                        Some(_) => Some("ydoc-base-conflict"),
+                        None => held.then_some("markdown-write-held"),
+                    },
+                    conflicts_opened: conflicts_opened.unwrap_or(0),
+                    lineage_replacement: replaced.then_some(replacement),
+                    record_facts: Vec::new(),
+                }),
+            }
         });
         let outcome = match outcome {
             Ok(outcome) => outcome,
