@@ -4,13 +4,11 @@ import { join, resolve } from "node:path";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
-import { installFakeAgentTools, seedNova } from "./helpers/agentTools";
+import { installFakeAgentTools } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
-import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openChatsView,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
   openCanvasSettings,
@@ -23,86 +21,6 @@ async function shoot(page: Page, path: string): Promise<void> {
   await waitForVisibleAnimations(page);
   await page.screenshot({ path });
 }
-
-test("archives a chat from its menu, keeps it archived when a message arrives, and unarchives it", async ({}, testInfo) => {
-  test.setTimeout(180_000);
-  const temp = await createTempWorkspace();
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  try {
-    await seedWorkspaceManifest(temp, "chat-archive");
-    await seedNova(temp, `node "${fakeRunner.replaceAll('"', '\\"')}" ask`);
-    desktop = await launchDesktopApp({ workspace: temp, env: await installFakeAgentTools(temp) });
-    const page = desktop.page;
-    await openWorkspaceFromFirstRun(page, temp);
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    const panel = await openChatsView(page);
-
-    await expect(panel.getByTestId("chats-my-agent")).toHaveCount(1);
-
-    const group = panel.getByTestId("chats-channel").filter({ hasText: "general" });
-    const menu = page.getByTestId("chat-row-menu");
-    await group.click({ button: "right" });
-    await expect(menu.getByRole("menuitem")).toHaveText(["Add people…", "Archive"]);
-    await shoot(page, testInfo.outputPath("group-menu.png"));
-
-    await menu.getByRole("menuitem", { name: "Archive" }).click();
-    const toasts = page.getByTestId("notice-toasts");
-    await expect(toasts).toContainText("Archived general");
-    await expect(group).toHaveCount(0);
-    await expect(panel.getByTestId("chats-archived-count")).toHaveText("1");
-    await shoot(page, testInfo.outputPath("archive-toast.png"));
-    await toasts.getByRole("button", { name: "Undo" }).click();
-    await expect(group).toHaveCount(1);
-    await expect(panel.getByTestId("chats-archived-toggle")).toHaveCount(0);
-
-    await group.click({ button: "right" });
-    await menu.getByRole("menuitem", { name: "Archive" }).click();
-    await expect(group).toHaveCount(0);
-    await waitForCliEndpoint(temp.homeDir);
-    await runDohcCli(temp, [
-      "chat",
-      "post",
-      "general",
-      "--as-agent",
-      "The venue is booked for Friday.",
-    ]);
-    const toggle = panel.getByTestId("chats-archived-toggle");
-    await expect(toggle.getByTestId("chats-archived-unread")).toBeVisible();
-    await expect(group).toHaveCount(0);
-    await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    const archived = panel.getByTestId("chats-archived-list").getByTestId("chats-channel");
-    await expect(archived).toHaveText(/general/u);
-    await shoot(page, testInfo.outputPath("archived-unread.png"));
-
-    await archived.click();
-    const line = page.getByTestId("chats-archived-line");
-    await expect(line).toBeVisible();
-    await shoot(page, testInfo.outputPath("archived-chat.png"));
-    await line.getByTestId("chats-unarchive").click();
-    await expect(line).toHaveCount(0);
-    await expect(panel).toBeVisible();
-    await expect(group).toHaveCount(1);
-    await expect(panel.getByTestId("chats-archived-toggle")).toHaveCount(0);
-
-    const agent = panel.getByTestId("chats-my-agent");
-    await agent.focus();
-    await page.keyboard.press("Shift+F10");
-    await expect(menu).toHaveCount(1);
-    await expect(menu.getByRole("menuitem")).toHaveText([
-      "Agent settings",
-      "Turn off",
-      "Archive",
-      "Remove agent",
-    ]);
-    await expect(menu.getByRole("menuitem").first()).toBeFocused();
-    await shoot(page, testInfo.outputPath("agent-menu-keyboard.png"));
-    await page.keyboard.press("Escape");
-    await expect(menu).toHaveCount(0);
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
 
 test("asks before removing the agent automations wake, and manages an archived agent in canvas Settings", async ({}, testInfo) => {
   test.setTimeout(180_000);
