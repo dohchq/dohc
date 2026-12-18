@@ -11,7 +11,7 @@ export function fromThisSite(request: Request): boolean {
 
 /**
  * Admits only this origin's own pages, or a client that sends no fetch metadata, such as an older browser. The link
- * viewer's writes and its app list use it, so a sibling host on the same site cannot reach them.
+ * exchange, the link viewer's writes and its app list use it, so a sibling host on the same site cannot reach them.
  */
 export function fromThisOrigin(request: Request): boolean {
   const site = request.headers.get("sec-fetch-site");
