@@ -32,7 +32,7 @@ export function toolsAt(pinned: readonly PinnedTool[], level: PinnedLevel): List
   return pinned.flatMap(({ levels, ...tool }) => (levels.includes(level) ? [tool] : []));
 }
 
-// Each level's tools/list, sorted by name, as toolsList.main.json stores it.
+// Folds each level's tools/list into the layout toolsList.main.json stores.
 export function pinTools(
   byLevel: Readonly<Record<PinnedLevel, readonly ListedTool[]>>,
 ): PinnedTool[] {
