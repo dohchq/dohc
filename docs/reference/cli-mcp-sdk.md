@@ -414,7 +414,7 @@ Returns `{ ok: true, operationId, undo, path, trashed, trashPath?, withoutHistor
 
 ### `dohc_place_widget`
 
-Place an existing app or list on a canvas in this home. A private Room run targets its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.
+Place an existing Markdown page, app or list on a canvas in this home. A private Room run targets its own canvas. External agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Give the reference from dohc_link for the Markdown file or the app or list folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -1439,9 +1439,9 @@ A private Room run targets its own canvas. External and owner agents can pass --
 dohc canvas place <reference> [options]
 ```
 
-Place an app or list without granting access.
+Place a Markdown page, app or list without granting access.
 
-Use the 43 characters inside the work link from dohc chat link --path <folder>. For a list, supply --table there if needed. Repeating a placement returns the existing widget.
+Run dohc chat link --path <path> on the Markdown file or the app or list folder. For a list, supply --table there if needed. Use the 43 characters inside the work link. Repeating a placement returns the existing widget.
 
 - `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
 

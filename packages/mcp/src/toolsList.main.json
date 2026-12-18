@@ -5414,7 +5414,7 @@
     },
     {
       "name": "dohc_place_widget",
-      "description": "Place an existing app or list on a canvas in this home. A private Room run targets its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Give the reference from dohc_link for its folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.",
+      "description": "Place an existing Markdown page, app or list on a canvas in this home. A private Room run targets its own canvas. External agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Give the reference from dohc_link for the Markdown file or the app or list folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.",
       "inputSchema": {
         "type": "object",
         "properties": {

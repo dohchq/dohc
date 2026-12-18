@@ -21,6 +21,7 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -954,11 +955,12 @@ describe("CLI socket server", () => {
       expect(wire).toBe(wireId);
       return () => {};
     };
-    serverOptions.reads = {
-      linksWork: async () => ({
-        links: [{ reference, kind: "app", label: "Form", open: { to: "app", path: "Form" } }],
-      }),
-    };
+    const page = "P".repeat(43);
+    const note = "Volunteer brief.md";
+    context.canvasLink = async (ref) =>
+      ref === page
+        ? { reference: page, kind: "file", label: note, open: { to: "file", path: note } }
+        : { reference, kind: "app", label: "Form", open: { to: "app", path: "Form" } };
     const written: unknown[] = [];
     context.writeFiles = async (files, origin, _id, guard) => {
       const file = files[0]!;
@@ -1034,7 +1036,7 @@ describe("CLI socket server", () => {
     await rm(join(workspaceRoot, drawing), { recursive: true });
     await expect(
       invokeAny("canvasPlace", { ...reader, reference: "B".repeat(43) }),
-    ).rejects.toThrow(/available app or list/);
+    ).rejects.toThrow(/available Markdown page/);
     const tool = vi.fn();
     serverOptions.onToolInvoked = tool;
     const placed = await placeWidget(mcp, { reference });
@@ -1126,6 +1128,24 @@ describe("CLI socket server", () => {
     await writeFile(target, JSON.stringify({ ...automatic, autoTitle: undefined }));
     expect(await suggest("New Name")).toMatchObject({ ok: true });
     expect(written).toHaveLength(3);
+    // A tracked file may have been deleted before the engine sees the change.
+    await expect(placeWidget(mcp, { reference: page })).resolves.toMatchObject({ ok: false });
+    await writeFile(join(workspaceRoot, note), "");
+    await truncate(join(workspaceRoot, note), 11 * 1024 * 1024);
+    await expect(placeWidget(mcp, { reference: page })).resolves.toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/11\.0 MB.*10 MB/),
+    });
+    expect(written).toHaveLength(3);
+    await writeFile(join(workspaceRoot, note), "Check-in starts at nine.");
+    const placedPage = await placeWidget(mcp, { reference: page });
+    expect(placedPage).toMatchObject({ status: "placed", link: "@[work:" + page + "]" });
+    await expect(invokeAny("canvasPlace", { ...reader, reference: page })).resolves.toEqual({
+      ...placedPage,
+      status: "already-present",
+    });
+    expect(written).toHaveLength(4);
+    expect(await readFile(join(workspaceRoot, note), "utf8")).toBe("Check-in starts at nine.");
     expect(await requestDeclaredTool(mcp, "dohc_read_canvas", {})).toMatchObject({
       title: "Canvas",
     });

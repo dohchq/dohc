@@ -122,6 +122,7 @@ const OPTIONAL_CONTEXT = new Set([
   "accountReadOwner",
   "admin",
   "makeWorkReference",
+  "canvasLink",
   "heldChange",
   "createGroup",
   "collections",

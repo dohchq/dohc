@@ -88,6 +88,7 @@ import type { ReceivedRecordDraft } from "../workspaces/receivedShareRecordCreat
 import type { CreateCollectionRecordPayload } from "../ipc/bridgeContract";
 import type { CreationPartial } from "@dohc/cli/creation";
 import { assertOriginalWorkspace } from "../ipc/ownerRelayShareHandler";
+import { createDescribeWorkReferencesHandler } from "../ipc/workLinksIpc";
 import type {
   OwnerLiveDocumentsResult,
   OwnerLiveQuarantine,
@@ -862,6 +863,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       readOnly: Boolean(sharedViewOf(workspace.workspaceId)),
       joined: sharedViewOf(workspace.workspaceId)?.membership === true,
       admin: () => memberRoleOf(workspace.workspaceId) === "admin",
+      canvasLink: (reference) =>
+        withAttachment(async (operation) => {
+          assertOriginalWorkspace(operation.workspace);
+          const { links } = await describeCanvasLinks(
+            { workspaceId: workspace.workspaceId, references: [reference] },
+            { operation, agent: "placement" },
+          );
+          return links[0];
+        }),
       makeWorkReference: async (target) => {
         const made = await withEngineAdapter(workspace, (adapter) =>
           adapter.makeWorkReference({
@@ -1554,6 +1564,11 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       },
     };
   }
+
+  const describeCanvasLinks = createDescribeWorkReferencesHandler<
+    RegistryEntry,
+    WorkspaceAuthorityOperation<RegistryEntry, State>
+  >({ withEngineAdapter });
 
   const readLinks = <T>(
     requested: CliRegistryWorkspace,

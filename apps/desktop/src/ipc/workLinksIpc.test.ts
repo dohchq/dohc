@@ -45,9 +45,43 @@ function workspace() {
   });
   const resolve = async (...references: string[]) =>
     (await describe({ workspaceId, references }, { operation, agent: true })).links;
-  return { files, active, link, resolve };
+  const placement = async (...references: string[]) =>
+    (await describe({ workspaceId, references }, { operation, agent: "placement" })).links;
+  return { files, active, link, resolve, placement };
 }
 afterEach(() => invalidateDatasetAddresses({ workspaceId }));
+
+it("resolves Markdown pages only for placement without disclosing file paths to agent lookups", async () => {
+  const { link, resolve, placement, active } = workspace();
+  const file = { ...app, kind: "file" as const };
+  const pages = ["Desk.md", "Event/Volunteer brief.MARKDOWN"];
+  const refs = pages.map((path) => link(file, { path }));
+  const restricted = [
+    link(file, { path: "contacts.csv" }),
+    link(file, { path: ".env/Notes.md" }),
+    link(file, { path: "shared-with-me/Event/Desk.md" }),
+    link(file, { path: ".dohc/internal.md" }),
+    link({ ...file, versionId: "draft" }, { path: "draft.md" }),
+    link(
+      { kind: "documentRecord", versionId: "main", recordId: "guest" },
+      { path: "Guests/Bea.md" },
+    ),
+    link({ kind: "chat", channelId: "private" }, { title: "Hidden" }),
+  ];
+  expect(await resolve(...refs)).toEqual(refs.map(hidden));
+  expect(await placement(...refs, ...restricted)).toEqual([
+    ...pages.map((path, i) => ({
+      reference: refs[i],
+      kind: "file",
+      label: path,
+      versionId: "main",
+      open: { to: "file", path },
+    })),
+    ...restricted.map(hidden),
+  ]);
+  active.mockResolvedValue(null);
+  expect(await placement(...refs)).toEqual(refs.map(hidden));
+});
 
 it("gives an owner helper the active app and typed address without revealing other work", async () => {
   const { link, resolve } = workspace();

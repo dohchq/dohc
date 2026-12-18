@@ -6,6 +6,11 @@ import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { isWorkCard, type Layout, marker, print, widgetSource } from "../canvasLayout";
 import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { placeCards, widgetSize } from "../canvasPlacement";
+import { resolveWorkspaceFile } from "../workspaces/workspaceAssets";
+import {
+  canvasFileTooLargeWords,
+  MAX_CANVAS_FILE_BYTES,
+} from "../workspaces/workspaceEngineCaptureLimits";
 import {
   awaitingTitle,
   listCanvasLayouts,
@@ -69,7 +74,7 @@ export function keepCanvasLayout(path: string) {
     (name === folder || name === marker(folder.slice("canvas-".length)))
   )
     throw new Error(
-      "Use canvas place to add an app or list. Leave the canvas folder and layout file in place.",
+      "Use canvas place to add a Markdown page, app or list. Leave the canvas folder and layout file in place.",
     );
 }
 
@@ -400,15 +405,21 @@ export async function roomCanvas(
         };
       }
 
-      const result = await options.reads?.linksWork?.(context, { references: [reference] });
-      const link = result?.links[0];
+      const link = await context.canvasLink?.(reference);
       const source =
         link?.reference === reference && link.open ? widgetSource(link.open) : undefined;
-      if (!source || (source.kind !== "app" && source.kind !== "table"))
-        throw new CliCommandError(
-          "Choose an available app or list. Make a work link to its folder first.",
-        );
-      if (source.kind === "table") {
+      const unavailable =
+        "Choose an available Markdown page, app or list. Make a work link to the page or folder first.";
+      if (!source) throw new CliCommandError(unavailable);
+      if (source.kind === "file") {
+        // The engine may still have a snapshot after an external change.
+        const file = await resolveWorkspaceFile(context.rootPath, source.path).catch(() => null);
+        if (!file || file.resolvedPath !== source.path) throw new CliCommandError(unavailable);
+        const info = await lstat(file.realTarget).catch(() => null);
+        if (!info?.isFile()) throw new CliCommandError(unavailable);
+        if (info.size > MAX_CANVAS_FILE_BYTES)
+          throw new CliCommandError(canvasFileTooLargeWords("This page", info.size));
+      } else if (source.kind === "table") {
         const described = await context.dataset?.(
           {
             action: "describe",
@@ -428,6 +439,8 @@ export async function roomCanvas(
           throw new CliCommandError(
             "This list is unavailable. Choose a current table with a read operation.",
           );
+      } else if (source.kind !== "app") {
+        throw new CliCommandError(unavailable);
       } else if (
         !(
           await lstat(join(context.rootPath, source.path, "app.publish.json")).catch(() => null)

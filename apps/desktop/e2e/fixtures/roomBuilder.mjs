@@ -175,6 +175,11 @@ async function sketch(canvas) {
   assert.equal(snapshot.drawing, path);
   assert.equal(canvas.widgets.length, 1);
   const [{ id, bounds, reference }] = canvas.widgets;
+  // The owner already placed Garden.md from the Library. Reuse that widget.
+  const page = await tool("dohc_link", { path: "Garden.md" });
+  const existing = await tool("dohc_place_widget", { reference: page.reference });
+  assert.equal(existing.status, "already-present");
+  assert.equal(existing.widgetId, id);
   assert.deepEqual(snapshot.widgets, [{ number: 1, id, bounds, reference }]);
   assert.ok(!JSON.stringify(snapshot).includes("Bring seedlings"));
   const x = bounds.x + bounds.width,
