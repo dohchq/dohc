@@ -16,7 +16,14 @@ import {
   type DeclaredWrite,
 } from "@dohc/cli/protocol";
 import { WRITE_DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-write-declarations";
-import { advertisedCapabilityTools } from "@dohc/mcp/capability-exposure-fixture";
+import {
+  advertisedCapabilityTools,
+  PINNED_LEVELS,
+  pinTools,
+  toolsAt,
+  type ListedTool,
+  type PinnedTool,
+} from "@dohc/mcp/capability-exposure-fixture";
 import { DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-declarations";
 import { declaredRows, declaredWriteRows, type OperationDefinition } from "./operationTable";
 
@@ -167,13 +174,16 @@ if (!fixture.includes(jsonVerbs))
 writeFileSync(fixturePath, fixture.replace(jsonVerbs, missing.join("") + jsonVerbs));
 
 const toolsPath = new URL("../../../../packages/mcp/src/toolsList.main.json", import.meta.url);
-const tools = readJson<Record<string, Json[]>>(toolsPath);
+const stored = readJson<PinnedTool[]>(toolsPath);
+const tools = Object.fromEntries(
+  PINNED_LEVELS.map((level) => [level, toolsAt(stored, level) as Json[]]),
+) as Record<(typeof PINNED_LEVELS)[number], Json[]>;
 const declaredTools = new Set<string>([
   ...operations.map(({ mcp }) => mcp.tool),
   ...writes.flatMap(({ mcp }) => ("none" in mcp ? [] : [mcp.tool])),
 ]);
 const nameOf = (tool: Json) => (tool as { name: string }).name;
-for (const level of ["owner", "view", "comment", "edit"] as const) {
+for (const level of PINNED_LEVELS) {
   const advertised = await advertisedCapabilityTools(level === "owner" ? undefined : level);
   const pinned = new Map(tools[level]!.map((tool) => [nameOf(tool), tool]));
   for (const name of declaredTools) pinned.delete(name);
@@ -186,4 +196,7 @@ for (const level of ["owner", "view", "comment", "edit"] as const) {
   }
   tools[level] = [...pinned.values()].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
 }
-writeJson(toolsPath, tools);
+writeJson(
+  toolsPath,
+  pinTools(tools as unknown as Record<(typeof PINNED_LEVELS)[number], ListedTool[]>),
+);

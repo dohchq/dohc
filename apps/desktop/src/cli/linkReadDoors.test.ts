@@ -469,8 +469,8 @@ const desktopRefusal =
 
 async function recordCli() {
   return {
+    // The top-level help is pinned in cliExposure.main.json.
     help: [
-      await cli(["--help"]),
       await cli(["links"]),
       await cli(["links", "--help"]),
       await cli(["links", "edges", "--help"]),

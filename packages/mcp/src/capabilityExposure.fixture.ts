@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createDohcMcpServer } from "./server";
@@ -18,4 +19,31 @@ export async function advertisedCapabilityTools(shareAccess?: "view" | "comment"
     await client.close();
     await server.close();
   }
+}
+
+export const PINNED_LEVELS = ["owner", "view", "comment", "edit"] as const;
+export type PinnedLevel = (typeof PINNED_LEVELS)[number];
+export type ListedTool = { readonly name: string } & Record<string, unknown>;
+export type PinnedTool = { readonly levels: readonly PinnedLevel[] } & ListedTool;
+
+// toolsList.main.json stores each tool once with the share levels that list
+// it, and once per form when the levels list it differently.
+export function toolsAt(pinned: readonly PinnedTool[], level: PinnedLevel): ListedTool[] {
+  return pinned.flatMap(({ levels, ...tool }) => (levels.includes(level) ? [tool] : []));
+}
+
+// Folds each level's tools/list into the layout toolsList.main.json stores.
+export function pinTools(
+  byLevel: Readonly<Record<PinnedLevel, readonly ListedTool[]>>,
+): PinnedTool[] {
+  const pinned: { levels: PinnedLevel[]; tool: ListedTool }[] = [];
+  for (const level of PINNED_LEVELS)
+    for (const tool of byLevel[level]) {
+      const same = pinned.find((entry) => isDeepStrictEqual(entry.tool, tool));
+      if (same) same.levels.push(level);
+      else pinned.push({ levels: [level], tool });
+    }
+  return pinned
+    .sort((a, b) => a.tool.name.localeCompare(b.tool.name))
+    .map(({ levels, tool }) => ({ levels, ...tool }));
 }
