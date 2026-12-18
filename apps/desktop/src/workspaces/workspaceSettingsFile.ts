@@ -19,6 +19,7 @@ import { moveIntoWorkspaceTrash } from "./workspaceFiles";
 import { WORKSPACE_TRASH } from "./workspaceTrash";
 import { readOwnedFile, type OwnedFileRead } from "@dohc/workspace-core/owned-file";
 import {
+  deniedWords,
   LOCAL_FOLDER_WORDS,
   localStateDir,
   LocalStateFolderError,
@@ -271,6 +272,7 @@ export async function writeWorkspaceSettingsFile(
 // What a save or a reset tells the person when the engine has not prepared
 // `.dohc/local` for this computer's settings. Nothing is written then.
 function notWritten(verb: "save" | "reset", refusal: LocalStateRefusal): string {
+  if (refusal === "denied") return deniedWords(`${verb} this workspace's settings`);
   return refusal === "not-opened"
     ? `dohc did not ${verb} this workspace's settings because the workspace has not finished opening. Try again when it opens.`
     : `dohc did not ${verb} this workspace's settings because it can't keep this computer's settings out of iCloud Drive. Restart dohc to try again.`;

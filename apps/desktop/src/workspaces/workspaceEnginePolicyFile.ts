@@ -205,7 +205,7 @@ export async function readWorkspaceVisibilityPolicy(
   try {
     const dir = await resolveWorkspaceMetadataDir(rootPath, { create: false });
     if (dir !== null) return readPolicyFile(dir, "visibility.toml", parseVisibilityPolicy);
-    // The metadata resolver tolerates failed stats. Verify absence before widening names.
+    // The resolver answers null for a missing root too. Verify absence before widening names.
     await realpath(rootPath);
     try {
       await lstat(join(rootPath, ".dohc"));

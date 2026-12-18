@@ -44,12 +44,20 @@ export interface LocalStateOpen {
   current(): boolean;
 }
 
-export type LocalStateRefusal = "not-opened" | "not-excluded";
+export type LocalStateRefusal = "not-opened" | "not-excluded" | "denied";
+
+// Why a "denied" refusal saved nothing, after "dohc" or "because it".
+const DENIED =
+  "doesn't have permission to read this workspace's .dohc folder. Check that you can open the workspace and its .dohc folder, then try again.";
+
+/** A writer's words for a "denied" refusal, naming what it did not do. */
+export const deniedWords = (what: string) => `dohc did not ${what} because it ${DENIED}`;
 
 const REFUSAL_WORDS: Record<LocalStateRefusal, string> = {
   "not-opened": "dohc has not finished opening this workspace. Try again when it opens.",
   "not-excluded":
     "dohc could not keep this workspace's .dohc/local out of iCloud Drive, so it saves nothing there. Restart dohc to try again.",
+  denied: `dohc ${DENIED}`,
 };
 
 /**
@@ -90,7 +98,10 @@ export async function localStateDir(workspace: LocalStateWorkspace): Promise<str
   const binding = currentBinding(workspace);
   if (binding === null) throw new LocalStateUnavailableError("not-opened");
   if (!binding.localStateReady) throw new LocalStateUnavailableError("not-excluded");
-  const dir = await existingLocalStateDir(workspace.rootPath);
+  const dir = await existingLocalStateDir(workspace.rootPath).catch((error: unknown) => {
+    if (currentBinding(workspace) === binding) throw error;
+    return null;
+  });
   // A close, a rebind or a new open while dohc looked ends this open's word.
   if (currentBinding(workspace) !== binding || dir === null) {
     throw new LocalStateUnavailableError("not-opened");
@@ -136,15 +147,23 @@ export async function localStateOpened(
 
 /**
  * The workspace's `.dohc/local` for a reader, or null when it is not a real
- * folder in the workspace. A read writes nothing, so it does not wait for
- * the engine.
+ * folder in the workspace. Throws LocalStateUnavailableError("denied") when
+ * dohc may not look. A read writes nothing, so it does not wait for the engine.
  */
 export async function existingLocalStateDir(rootPath: string): Promise<string | null> {
-  const metadata = await resolveWorkspaceMetadataDir(rootPath, { create: false }).catch(() => null);
+  const metadata = await resolveWorkspaceMetadataDir(rootPath, { create: false }).catch(
+    nullUnlessDenied,
+  );
   if (metadata === null) return null;
   const dir = join(metadata, "local");
-  const stats = await lstat(dir).catch(() => null);
+  const stats = await lstat(dir).catch(nullUnlessDenied);
   return stats?.isDirectory() ? dir : null;
+}
+
+function nullUnlessDenied(error: NodeJS.ErrnoException): null {
+  if (error.code === "EACCES" || error.code === "EPERM")
+    throw new LocalStateUnavailableError("denied");
+  return null;
 }
 
 /** What keeps dohc from trusting `.dohc` or `.dohc/local` itself. */
