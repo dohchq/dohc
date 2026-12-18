@@ -7,6 +7,7 @@ import type { LinkGrantTransitionResult, SyncRelayShareGrantRow } from "./types"
 import { revokeShareInTransaction, revokeShareGrantInTransaction } from "./shares";
 import { pauseIncomingWebhooksForWorkspaceSharesInTx } from "./incomingWebhooks";
 import { parseStoredAnyShareSelectorJson } from "../shareFilter";
+import { endCanvasRoom, leaveCanvasRoom, refuseRoomAlone, restoreCanvasRoom } from "./canvasShares";
 
 export const SHARE_REMOVAL_UNDO_MS = 10 * 60 * 1000;
 
@@ -69,6 +70,7 @@ export function removeShareAccess(
   return storage.tx(() => {
     input.guard?.();
     requireOwner(storage, input.shareId, input.actorUserId);
+    refuseRoomAlone(storage, input.shareId);
     const before = storage.db
       .prepare(`SELECT grant_id, generation FROM sync_relay_share_grants
       WHERE share_id = ? AND status = 'active'`)
@@ -133,6 +135,7 @@ export function removeShareAccess(
         ? { ok: true as const }
         : { ok: false as const };
     if (!result.ok) return result;
+    endCanvasRoom(storage, input.shareId, input.nowMs);
     const grants = before.flatMap((row) => {
       const current = storage.getShareGrant(row.grant_id);
       return current?.status === "revoked" && current.generation === row.generation + 1
@@ -275,6 +278,7 @@ export function undoShareRemoval(
         .prepare(`UPDATE sync_relay_share_grants
       SET status = 'active', revoked_at_ms = NULL, generation = generation + 1 WHERE grant_id = ?`)
         .run(grant.grantId);
+    restoreCanvasRoom(storage, input.shareId);
     const share = storage.getShare(input.shareId);
     if (share !== null) {
       const hasActiveNonOwnerGrant = grants.some((expected) => {
@@ -405,6 +409,7 @@ export function leaveShare(
          ON CONFLICT (share_id, recipient_user_id) DO UPDATE SET left_at_ms = excluded.left_at_ms`,
       )
       .run(input.shareId, input.userId, Math.max(Math.trunc(input.nowMs), removed.removedAtMs));
+    leaveCanvasRoom(storage, input.shareId, input.userId, input.nowMs);
     return { ok: true, left: true, workspaceId: held.length > 0 ? share.workspaceId : null };
   });
 }

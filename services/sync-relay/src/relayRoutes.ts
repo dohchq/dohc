@@ -29,6 +29,7 @@ import { parseRoute, type SyncRelayRoute } from "./relayRoute";
 import { isServiceHostEnrollmentPath } from "./serviceHostEnrollmentRoutes";
 import { MAX_BLOB_BYTES } from "./wireLimits";
 import { WORKSPACE_MEMBER_ROUTE_DECLARATIONS } from "./workspaceMemberRoutes";
+import { CANVAS_SHARE_ROUTE_DECLARATIONS } from "./canvasShareRoutes";
 import { WORKSPACE_SECRET_MAX_BODY_BYTES } from "./workspaceSecretRoutes";
 
 /**
@@ -383,6 +384,7 @@ export const RELAY_ROUTES = {
     pattern: "/sync/:workspaceId/proposals/:proposalId/:decision",
   },
   ...WORKSPACE_MEMBER_ROUTE_DECLARATIONS,
+  ...CANVAS_SHARE_ROUTE_DECLARATIONS,
 } as const satisfies RelayRouteDeclarations<SyncRelayRoute>;
 
 /** The declaration of a parsed route. Each entry takes its own route, so the parsed one fits it. */

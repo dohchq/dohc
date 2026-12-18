@@ -3018,6 +3018,45 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             : named(input.workspaceId, input.grantId, target.principalUserId).principalKey;
         host.setDataGrant(manager, { ...input, principalKey: key });
       },
+      /**
+       * A canvas share's list grants, with the share rows `commit` writes, in
+       * one transaction. Only the owner includes a list, and below Edit only
+       * operations that read.
+       */
+      setCanvasDataGrants(
+        auth: AppBackendAuth,
+        input: {
+          workspaceId: string;
+          principalKey: string;
+          access: ShareAccess;
+          lists: ReadonlyArray<{ datasetId: string; grant: DatasetDataGrant }>;
+        },
+        commit: () => void,
+      ): void {
+        owner(auth, input.workspaceId);
+        const entries = input.lists.map(({ datasetId, grant }) => {
+          const approved = host.approvedRevision(auth, {
+            workspaceId: input.workspaceId,
+            datasetId,
+          });
+          const writes = approved.definition.operations.some(
+            (operation) =>
+              !operation.readOnly && grant.operationIds.includes(operation.operationId),
+          );
+          if (writes && input.access !== "edit")
+            throw relayError(
+              "invalid_access",
+              "At View or Comment, a list can only be read. Share the canvas at Edit to let them change it.",
+            );
+          return {
+            workspaceId: input.workspaceId,
+            datasetId,
+            principalKey: input.principalKey,
+            grant,
+          };
+        });
+        host.setDataGrants(auth, entries, commit);
+      },
       removeDataGrant(
         auth: AppBackendAuth,
         input: { workspaceId: string; datasetId: string; principalKey: string },

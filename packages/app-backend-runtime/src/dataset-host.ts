@@ -2135,9 +2135,30 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       context: Context,
       raw: DatasetScope & { principalKey: string; grant: DatasetDataGrant | null },
     ): void {
-      const key = scope(raw),
-        principalKey = text(raw.principalKey);
+      host.setDataGrants(context, [raw]);
+    },
+    /** Sets each grant, then runs `commit`, in one transaction: all of them land or none do. */
+    setDataGrants(
+      context: Context,
+      entries: ReadonlyArray<
+        DatasetScope & { principalKey: string; grant: DatasetDataGrant | null }
+      >,
+      commit?: () => void,
+    ): void {
+      const scoped = entries.map((raw) => ({
+        raw,
+        key: scope(raw),
+        principalKey: text(raw.principalKey),
+      }));
       transaction(() => {
+        for (const { raw, key, principalKey } of scoped) setOne(raw, key, principalKey);
+        if (commit) synchronous(commit);
+      });
+      function setOne(
+        raw: (typeof entries)[number],
+        key: DatasetScope,
+        principalKey: string,
+      ): void {
         owner(context, key);
         if (raw.grant !== null) live(key);
         const approved = revision(key);
@@ -2208,7 +2229,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           ).run(key.workspaceId, key.datasetId, principalKey, json, randomUUID());
         }
         owner(context, key);
-      });
+      }
     },
     describe(
       context: Context,
