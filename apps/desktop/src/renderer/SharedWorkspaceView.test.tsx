@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   RefreshSharedViewPayload,
@@ -43,6 +43,7 @@ vi.mock("./FileInspector", () => ({
       data-testid="inspector"
       data-path={props.path}
       data-editable={String(props.allows?.editable)}
+      data-received={String(props.allows?.received)}
       data-share={props.refreshCauses?.share}
       data-heading={props.headingTarget?.anchor}
       data-level={props.levelMark?.label}
@@ -843,4 +844,84 @@ it("opens a Collection that a Refresh pulled in as a Collection", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   fireEvent.click(await screen.findByRole("button", { name: "Volunteers/dataset.json" }));
   expect((await screen.findByTestId("collection")).dataset.path).toBe("Volunteers/dataset.json");
+});
+
+it("shows a received canvas as arranged, runs none of the owner's content and writes nothing", async () => {
+  const canvasId = crypto.randomUUID();
+  const folder = `canvas-${canvasId}`;
+  const ref = (letter: string) => letter.repeat(43);
+  const card = (reference: string, x: number) => ({
+    id: crypto.randomUUID(),
+    reference,
+    z: 1,
+    bounds: { x, y: 0, width: 400, height: 300 },
+  });
+  const url = "https://example.com/stock";
+  const layout = {
+    version: 1,
+    id: canvasId,
+    title: "Print fair",
+    channelName: "Print fair room",
+    roomId: "room-1",
+    cards: [
+      card("room", 0),
+      card(ref("P"), 500),
+      card(ref("H"), 1000),
+      card(ref("A"), 1500),
+      card(ref("L"), 2000),
+      { ...card("browser", 2500), browser: { url } },
+    ],
+  };
+  files = ["Notes.md", `${folder}/canvas.dohc.json`, `${folder}/Plan.md`, `${folder}/chart.html`];
+  fake("readWorkspaceText").mockImplementation(async (input: { relativePath: string }) => {
+    expect(input).toEqual({ workspaceId: ID, relativePath: `${folder}/canvas.dohc.json` });
+    return { text: JSON.stringify(layout), truncated: false, contentHash: "h1" };
+  });
+  fake("describeWorkReferences").mockImplementation(
+    async (input: { workspaceId: string; references: string[] }) => {
+      expect(input.workspaceId).toBe(ID);
+      const open: Record<string, unknown> = {
+        [ref("P")]: { to: "file", path: `${folder}/Plan.md` },
+        [ref("H")]: { to: "file", path: `${folder}/chart.html` },
+        [ref("A")]: { to: "app", path: `${folder}/shop` },
+      };
+      return {
+        links: input.references.map((reference) => ({ reference, open: open[reference] ?? null })),
+      };
+    },
+  );
+  render(show(withShare({ access: "edit" })));
+
+  const canvas = await screen.findByRole("region", { name: "Print fair" });
+  expect(screen.getByRole("tab", { name: "Canvas" }).getAttribute("aria-selected")).toBe("true");
+  const widget = (name: string) => within(canvas).getByRole("article", { name });
+  const page = await within(canvas).findByRole("article", { name: "Plan" });
+  const pageInspector = within(page).getByTestId("inspector");
+  expect(pageInspector.dataset.path).toBe(`${folder}/Plan.md`);
+  expect(pageInspector.dataset.editable).toBe("true");
+  // A received HTML file is never trusted to run on its own.
+  expect(within(widget("chart.html")).getByTestId("inspector").dataset.received).toBe("true");
+  expect(widget("Room").textContent).toContain("isn't available in shared canvases");
+  expect(widget("shop").textContent).toContain("Apps don't run in shared canvases");
+  expect(widget("Not shared").textContent).toContain("isn't part of this share");
+  expect(widget("example.com").textContent).toContain(url);
+  expect(canvas.querySelector(".cv-edge")).toBeNull();
+  for (const name of [
+    "browserView",
+    "publishOwnerApp",
+    "getSitePackage",
+    "listSites",
+    "listChatChannels",
+    "makeWorkReference",
+    "writeWorkspaceText",
+    "createWorkspaceFile",
+    "createWorkspaceFolder",
+    "createChatChannel",
+  ])
+    expect(called(name)).toEqual([]);
+  expect(called("openWorkspace")).toEqual([[{ workspaceId: ID }]]);
+
+  fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+  fireEvent.click(await screen.findByRole("button", { name: `${folder}/Plan.md` }));
+  expect(inspector().dataset.path).toBe(`${folder}/Plan.md`);
 });

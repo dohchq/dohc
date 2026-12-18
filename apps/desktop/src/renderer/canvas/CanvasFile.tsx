@@ -10,15 +10,34 @@ import { basenameOf, extensionOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
 import { chatFileLook } from "../workbench/chatFileLook";
+import type { PathAllows } from "../shell/pathAllows";
 import { canvasPages } from "./canvasPages";
 import { DocumentPreview } from "./DocumentPreview";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import type { CanvasContext } from "./types";
 
+// What a file widget reads of its canvas. A received share's canvas has no Room or settings.
+export type FileContext = Pick<
+  CanvasContext,
+  | "workspaceId"
+  | "files"
+  | "folders"
+  | "canvasTitles"
+  | "open"
+  | "openToEditFor"
+  | "report"
+  | "notice"
+  | "sharePath"
+  | "mountContentEpoch"
+  | "versionEpoch"
+>;
+
 type Props = {
-  ctx: CanvasContext;
+  ctx: FileContext;
   path: string;
   revision: number;
+  // What this window may do with the file. Left out: the home's own file.
+  allows?: PathAllows;
   onEditorReady?: (page: PageEditor | null) => void;
 };
 
@@ -45,6 +64,7 @@ const sameFolders = (a: readonly string[], b: readonly string[]) =>
 const sameFile = (a: Props, b: Props) =>
   a.path === b.path &&
   a.revision === b.revision &&
+  a.allows === b.allows &&
   a.onEditorReady === b.onEditorReady &&
   (
     [
@@ -63,7 +83,13 @@ const sameFile = (a: Props, b: Props) =>
     a.ctx.canvasTitles === b.ctx.canvasTitles) ||
     fileKindForPath(b.path).displayKind !== "markdown");
 
-export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEditorReady }: Props) {
+export const CanvasFile = memo(function CanvasFile({
+  ctx,
+  path,
+  revision,
+  allows,
+  onEditorReady,
+}: Props) {
   const { workspaceId, files, open, openToEditFor } = ctx;
   const kind = fileKindForPath(path).displayKind;
   const mount = ctx.mountContentEpoch ?? 0;
@@ -100,6 +126,7 @@ export const CanvasFile = memo(function CanvasFile({ ctx, path, revision, onEdit
       knownMarkdownFiles={pages}
       refreshCauses={causes}
       onOpenPath={onOpenPath}
+      {...(allows ? { allows } : {})}
       {...(ctx.sharePath ? { onSharePath: ctx.sharePath } : {})}
       {...(onOpenToEdit ? { onOpenToEdit } : {})}
     />

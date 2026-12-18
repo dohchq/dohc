@@ -1,4 +1,5 @@
-.cv-shell {
+/* The desktop canvas, and a received canvas inside the shared view (.cv-shared). */
+.cv-shell, .cv-shared {
   --cv-ink: light-dark(#252722,#fffdf5);
   --cv-muted: light-dark(#63665e,#c1beb5);
   --cv-line: light-dark(#38352820,#edeae321);
@@ -17,6 +18,8 @@
   font-size:13px; line-height:1.45; user-select:none;
   -webkit-font-smoothing: antialiased;
 }
+.cv-shared {position:relative;inset:auto;flex:1;min-height:0}
+.cv-shared-title {position:absolute;z-index:2;top:12px;left:16px;margin:0;max-width:calc(100% - 32px);font-size:15px;font-weight:600;pointer-events:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 [data-theme=dark] .cv-shell:has(> .cv-desk[data-cv-paper=Paper]) {
   --cv-ink: #f4f4f6;
   --cv-muted: #bcbdc5;

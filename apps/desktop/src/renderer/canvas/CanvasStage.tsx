@@ -60,10 +60,12 @@ interface Props {
   expandedId: string | null;
   onCamera(camera: Camera, position: CanvasPosition | null): void;
   onFocus(id: string): void;
-  onMove(id: string, bounds: Bounds): void;
+  // Without these, the stage only shows the arrangement: nothing moves,
+  // resizes, leaves or lands on it.
+  onMove?(id: string, bounds: Bounds): void;
   onExpand(id: string): void;
-  onRemove(id: string): void;
-  onDropFiles(files: File[], at: Point): void;
+  onRemove?(id: string): void;
+  onDropFiles?(files: File[], at: Point): void;
   dropLabel?: string;
   renderBody(placement: Placement): ReactNode;
   renderTitle(placement: Placement): ReactNode;
@@ -355,7 +357,7 @@ export function CanvasStage(props: Props) {
       else if (hadPanDraft) paint(live.current);
     }
     if (g.placement && next.bounds && !same(g.placement.bounds, next.bounds))
-      props.onMove(g.placement.id, next.bounds);
+      props.onMove?.(g.placement.id, next.bounds);
   }
 
   useLayoutEffect(() => {
@@ -391,7 +393,7 @@ export function CanvasStage(props: Props) {
     if (!hand && event.button === 0 && p && target !== card && p.id !== activeId)
       props.onFocus(p.id);
     if (expandedId || (event.button !== 0 && event.button !== 1)) return;
-    const grip = target.closest<HTMLElement>(".cv-grip");
+    const grip = props.onMove && target.closest<HTMLElement>(".cv-grip");
     const edge = target.closest<HTMLElement>("[data-cv-edge]")?.dataset.cvEdge as Edge | undefined;
     // The paper showing between a card's header and body pans like the canvas around it.
     const pan = hand || event.button === 1 || !p || target === card;
@@ -604,7 +606,7 @@ export function CanvasStage(props: Props) {
       const [x, y] = dir;
       if (p) {
         const step = event.shiftKey ? 1 : 8;
-        props.onMove(p.id, adjust(p.bounds, event.altKey ? "se" : undefined, x * step, y * step));
+        props.onMove?.(p.id, adjust(p.bounds, event.altKey ? "se" : undefined, x * step, y * step));
       } else {
         const c = live.current;
         change({ ...c, x: c.x - x * 48, y: c.y - y * 48 });
@@ -619,7 +621,9 @@ export function CanvasStage(props: Props) {
 
   function files(event: DragEvent<HTMLDivElement>) {
     if (event.type === "drop") setDrop(null);
+    const onDropFiles = props.onDropFiles;
     if (
+      !onDropFiles ||
       expandedId ||
       gesture.current ||
       event.defaultPrevented ||
@@ -638,7 +642,7 @@ export function CanvasStage(props: Props) {
     const at = local(client(event));
     if (event.type !== "drop") return setDrop(at);
     const list = Array.from(event.dataTransfer.files);
-    if (list.length) props.onDropFiles(list, world(live.current, at));
+    if (list.length) onDropFiles(list, world(live.current, at));
   }
 
   const surface = (
@@ -714,20 +718,22 @@ export function CanvasStage(props: Props) {
               onSelect: () => fitWidget(p),
             });
           // An unavailable widget has no kind to size to until its source opens again.
-          if (!expanded && source)
+          const { onMove, onRemove } = props;
+          if (!expanded && source && onMove)
             actions.push({
               id: "reset",
               label: "Reset size",
               icon: <RotateCcw size={15} />,
-              onSelect: () => props.onMove(p.id, { ...p.bounds, ...widgetSize(source) }),
+              onSelect: () => onMove(p.id, { ...p.bounds, ...widgetSize(source) }),
             });
-          if (actions.length) actions.push("separator");
-          actions.push({
-            id: "remove",
-            label: "Remove from canvas",
-            icon: <X size={15} />,
-            onSelect: () => props.onRemove(p.id),
-          });
+          if (onRemove && actions.length) actions.push("separator");
+          if (onRemove)
+            actions.push({
+              id: "remove",
+              label: "Remove from canvas",
+              icon: <X size={15} />,
+              onSelect: () => onRemove(p.id),
+            });
           return (
             <article
               key={p.id}
@@ -769,7 +775,9 @@ export function CanvasStage(props: Props) {
                     title={
                       expanded
                         ? "Double-click or press Enter to restore"
-                        : "Drag or use arrows to move · Alt + arrows to resize · Double-click or press Enter to expand"
+                        : props.onMove
+                          ? "Drag or use arrows to move · Alt + arrows to resize · Double-click or press Enter to expand"
+                          : "Double-click or press Enter to expand"
                     }
                     onDoubleClick={() => {
                       if (expanded || travel.current <= 4) props.onExpand(p.id);
@@ -785,6 +793,7 @@ export function CanvasStage(props: Props) {
                 <ToastClearanceEnabled value={expanded}>{body}</ToastClearanceEnabled>
               </WidgetFrame>
               {!expanded &&
+                props.onMove &&
                 edges.map((edge) => (
                   <div
                     key={edge}

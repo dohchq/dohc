@@ -36,9 +36,13 @@ function HtmlCanvasFileInspector({ siteRevision = 0, ...props }: CanvasFileInspe
   return <FileInspector {...props} appLookup={appLookup} inAppFolder={inAppFolder} />;
 }
 
-/** Classifies `.html` files against workspace app folders so private standalone HTML auto-runs. */
+/**
+ * Classifies `.html` files against workspace app folders so private standalone HTML auto-runs.
+ * A received share's HTML never auto-runs, so it needs no lookup in the owner's apps.
+ */
 export function CanvasFileInspector(props: CanvasFileInspectorProps) {
-  if (isHtmlPath(props.path)) return <HtmlCanvasFileInspector {...props} />;
+  if (isHtmlPath(props.path) && !props.allows?.received)
+    return <HtmlCanvasFileInspector {...props} />;
   const { siteRevision: _, ...inspectorProps } = props;
   return <FileInspector {...inspectorProps} appLookup="known" />;
 }
