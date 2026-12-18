@@ -2,6 +2,7 @@ import { accountWords } from "@dohc/interface-words/account";
 import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { canvasWords as words, workspaceWords } from "@dohc/interface-words/workspace";
+import { canvasFolder, inkPath } from "@dohc/workspace-contracts/canvas";
 import { useIsFocused, useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -23,6 +24,7 @@ import { SetToastDock } from "../notices/Toast";
 import { sampleBuild } from "../sampleBuild";
 import { canWriteFiles } from "../server/fileWrites";
 import { writesIn } from "../server/phoneWrites";
+import { views } from "../server/workspaceData";
 import { markLaunch } from "../startup";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
@@ -366,6 +368,12 @@ function Overview() {
           ))
         ) : (
           <View style={styles.empty}>
+            {writable &&
+            data
+              ?.state(views.files)
+              .value?.some((f) => f.path === inkPath(canvasFolder(canvas.id))) ? (
+              <ActionPill label={words.drawing} onPress={() => edit({ canvas, adding: false })} />
+            ) : null}
             <ActionPill label={words.room} onPress={() => open()} />
           </View>
         )}

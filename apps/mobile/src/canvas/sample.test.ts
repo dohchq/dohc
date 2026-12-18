@@ -57,6 +57,62 @@ describe("sample canvas launch", () => {
     },
   );
 
+  it("saves a first drawing without widgets and keeps one copy on retry", async () => {
+    const data = createSampleWorkspace("canvas-empty");
+    const client = createSampleClient(sampleScope.origin, data.ops);
+    const signIn = { client, isCurrent: () => true };
+    const id = crypto.randomUUID();
+    await canvasCreation(data, signIn, { requestId: id, title: "Route" })();
+    const ready = connectedCanvases(data, signIn).snapshot().canvases[0]!;
+    if (ready.status !== "ready") throw Error(ready.status);
+    const target = {
+      id,
+      roomId: ready.roomId,
+      objectId: ready.objectId,
+      channelName: ready.layout.channelName,
+    };
+    const phone = fileWriteOperations(client, data.workspaceId);
+    expect(
+      await phone.arrangeCanvas({
+        ...target,
+        requestId: crypto.randomUUID(),
+        changes: shownCards(ready.layout).map((before) => ({ before, to: null })),
+      }),
+    ).toMatchObject({ ok: true });
+    const input = {
+      ...target,
+      requestId: crypto.randomUUID(),
+      drawingId: null,
+      strokes: [
+        {
+          id: crypto.randomUUID(),
+          points: [
+            { x: -3, y: 10 },
+            { x: 2, y: 8 },
+          ],
+        },
+      ],
+    };
+    const saved = await phone.drawCanvas(input);
+    if (!saved.ok) throw Error(saved.reason);
+    expect(await phone.drawCanvas(input)).toEqual(saved);
+    expect(data.state(views.files).value?.filter((f) => f.path === saved.path)).toHaveLength(1);
+    expect(data.state(views.sketch(saved.path)).value).toMatchObject({
+      objectId: saved.objectId,
+      elements: [
+        {
+          type: "line",
+          x: -3,
+          y: 10,
+          points: [
+            [0, 0],
+            [5, -2],
+          ],
+        },
+      ],
+    });
+  });
+
   it("adds, moves, reopens and removes a widget without removing its file", async () => {
     const data = createSampleWorkspace("canvas-empty");
     const client = createSampleClient(sampleScope.origin, data.ops);

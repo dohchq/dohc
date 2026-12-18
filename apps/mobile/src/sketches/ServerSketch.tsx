@@ -1,3 +1,4 @@
+import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
 import type { ElementSnapshot } from "@dohc/excalidraw-scene";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
@@ -121,7 +122,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     viewState.value && viewState.value.kind !== "sketch" ? viewState.value.kind : null;
   const remoteGone = activeScene !== null && refusal !== null;
   const conflictReadOnly = activeScene?.readOnly === true;
-  const editable = writesIn(data) && !conflictReadOnly && !mutating;
+  const writable = writesIn(data) && !isCanvasFile(path);
+  const editable = writable && !conflictReadOnly && !mutating;
 
   const sceneRef = useRef<SketchScene | null>(null);
   const loadedIntoWeb = useRef(false);
@@ -176,11 +178,11 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         elements: scene.elements,
         appState: scene.appState,
         files: scene.files,
-        readOnly: !writesIn(data) || scene.readOnly === true || mutatingRef.current,
+        readOnly: !writable || scene.readOnly === true || mutatingRef.current,
         theme: scheme,
         ...(preserved?.length ? { preserved } : {}),
       }),
-    [data, scheme],
+    [writable, scheme],
   );
 
   const sendScene = useCallback(
@@ -602,7 +604,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       });
   };
 
-  const canShareLink = writesIn(data) && !remoteGone && objectId !== null;
+  const canShareLink = writable && !remoteGone && objectId !== null;
   const shareLink = () => {
     if (!data || !canShareLink) return;
     void offerFileShareLink({

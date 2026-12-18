@@ -34,6 +34,7 @@ import {
 import { isOperationId } from "./accountChatWrites";
 import { currentAccountFeedCursor, hiddenFile } from "./accountFeed";
 import type { AutomationReplica } from "./automationReplicas";
+import { isCanvasDrawing } from "./canvasPaths";
 import { badRequest, notFound } from "./errors";
 import { untilAborted } from "./namedLiveFrameHost";
 import { pathShown, type PhoneMember } from "./phoneMember";
@@ -154,6 +155,7 @@ function parseSketchRequest(operation: PhoneSketchOperation, args: unknown): Par
     throw badRequest(`the arguments do not fit ${operation}`);
   }
   if (operation === "readSketch") return { operation, path: r.path };
+  if (isCanvasDrawing(r.path)) throw badRequest("Use the canvas to edit this drawing.");
   if (!isOperationId(r.requestId)) throw badRequest(`the arguments do not fit ${operation}`);
   if (operation === "createSketch") {
     const bytes = Buffer.byteLength(r.path, "utf8");
@@ -407,7 +409,7 @@ function parsePortableSketch(
   };
 }
 
-const isFileExistsError = (e: unknown) =>
+export const isFileExistsError = (e: unknown) =>
   (e instanceof VersionedTextStoreError && e.code === "target-path-exists") ||
   (e instanceof DaemonRefusalError &&
     (e.wireCode === "CONFLICT" ||
@@ -565,7 +567,7 @@ async function readSketchInCopy(
   return conflicted ? { ...fallback, readOnly: true } : fallback;
 }
 
-const EMPTY_SKETCH_DOCUMENT = JSON.stringify(
+export const EMPTY_SKETCH_DOCUMENT = JSON.stringify(
   {
     type: "excalidraw",
     version: 2,
@@ -679,10 +681,13 @@ async function applyDeltaInSession(
   elements: readonly unknown[],
   requestId: string,
   summary: string,
+  append?: AppendStrokes,
 ): Promise<ElementSnapshot[]> {
   let released = false;
   try {
-    validateDeltaInput(elements, new Set(Object.keys(foldScene(provider.doc).assets)));
+    const scene = foldScene(provider.doc);
+    if (append) elements = await append(scene.elements);
+    validateDeltaInput(elements, new Set(Object.keys(scene.assets)));
     const delta = applySceneDelta(provider.doc, elements);
     const wasUnsettled = provider.unsettled;
     if (wasUnsettled) await provider.settleNow({ summary });
@@ -729,19 +734,23 @@ function buildLostVersions(
   return versions;
 }
 
-async function saveSketchInCopy(
+type AppendStrokes = (scene: readonly ElementSnapshot[]) => Promise<ElementSnapshot[]>;
+
+export async function saveSketchInCopy(
   replica: AutomationReplica,
   workspaceId: string,
   input: Extract<ParsedRequest, { operation: "saveSketch" }>,
   signal: AbortSignal,
   authorize: () => Promise<void>,
+  append?: AppendStrokes,
 ): Promise<SketchSaveResult> {
   const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
   const version = await files.getActiveVersion({ workspaceId });
   const currentObjectId = version
     ? await resolveObjectId(files, workspaceId, input.path, signal)
     : null;
-  if (!version || !currentObjectId) return missingSketch(input.path);
+  if (!version || (append && version.id !== "main") || !currentObjectId)
+    return missingSketch(input.path);
   if (currentObjectId !== input.objectId)
     return { ok: false, refusal: "object-changed", reason: `${input.path} was replaced.` };
   const openOpts = {
@@ -766,6 +775,7 @@ async function saveSketchInCopy(
       input.elements,
       input.requestId,
       summary,
+      append,
     );
   } else {
     const existingAssets =
@@ -789,7 +799,7 @@ async function saveSketchInCopy(
       }
       if (portable.unseedableAsset) return invalidSketch(input.path);
       validateDeltaInput(input.elements, portable.assetIds);
-      if (input.elements.length === 0) return { ...portable.result, lostElementIds: [] };
+      if (!append && input.elements.length === 0) return { ...portable.result, lostElementIds: [] };
     } else {
       validateDeltaInput(input.elements, existingAssets);
     }
@@ -812,6 +822,7 @@ async function saveSketchInCopy(
       input.elements,
       input.requestId,
       summary,
+      append,
     );
   }
 

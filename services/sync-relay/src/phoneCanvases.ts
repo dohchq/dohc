@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { drawingRevisions } from "@dohc/excalidraw-scene/agent";
+import { penLine } from "@dohc/excalidraw-scene/canvas";
 import {
   type ArrangeCanvas,
+  type DrawCanvas,
+  inkPath,
   arrangeCanvas,
   LayoutConflict,
   sameCanvas,
@@ -23,6 +27,7 @@ import {
 } from "@dohc/workspace-engine-client";
 import type { AutomationReplica } from "./automationReplicas";
 import { RelayError } from "./errors";
+import { EMPTY_SKETCH_DOCUMENT, isFileExistsError, saveSketchInCopy } from "./phoneSketches";
 import { canvasReferences, type CanvasLibrary } from "./phoneWorkReferences";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
@@ -172,11 +177,107 @@ export async function createPhoneCanvas(
   return { ok: true, path, objectId } as const;
 }
 
-export async function arrangePhoneCanvas(
+async function drawOnCanvas(
+  replica: AutomationReplica,
+  files: VersionedLiveAdapter,
+  storage: SyncRelayStorage,
+  input: DrawCanvas,
+  authorize: () => Promise<void>,
+  signal: AbortSignal,
+) {
+  const { workspaceId } = replica;
+  const folder = canvasFolder(input.id);
+  const path = inkPath(folder);
+  const target = { workspaceId, versionId: "main", path };
+  const requestId = "canvas-ink-" + input.requestId;
+  const current = () => storage.objectIdAtPathInVersion(target);
+  let objectId = input.drawingId;
+  if (await hasConflict(files, workspaceId, path)) return null;
+  if (!objectId) {
+    const momentId = "moment-phone-" + requestId;
+    const receipt = await files.getMoment({ workspaceId, momentId });
+    if (receipt) {
+      if (
+        receipt.path !== path ||
+        receipt.metadataCorrelationId !== requestId ||
+        receipt.versionId !== "main" ||
+        !receipt.objectId
+      )
+        return null;
+      objectId = receipt.objectId;
+    } else {
+      if (current()) return null;
+      await authorize();
+      const created = await files.writeTextFile({
+        ...target,
+        requestId,
+        momentId,
+        createOnly: true,
+        publish: true,
+        text: EMPTY_SKETCH_DOCUMENT,
+        author: { kind: "human", humanId: replica.ownerUserId },
+        metadata: { origin: "api", correlationId: requestId },
+      });
+      objectId = created.object.id;
+      await replica.sync(signal);
+    }
+  }
+  if (current() !== objectId) return null;
+  const result = await saveSketchInCopy(
+    replica,
+    workspaceId,
+    {
+      operation: "saveSketch",
+      requestId,
+      objectId,
+      path,
+      elements: [],
+    },
+    signal,
+    authorize,
+    async (scene) => {
+      const byId = new Map(scene.map((e) => [e.id, e]));
+      const add = input.strokes.flatMap(({ id, points }) => {
+        const old = byId.get(id);
+        const line = penLine(points);
+        if (!old) return [{ ...line, id, strokeColor: "#203b39" }];
+        if (
+          old.isDeleted ||
+          old.type !== "line" ||
+          old.x !== line.x ||
+          old.y !== line.y ||
+          JSON.stringify(old.points) !== JSON.stringify(line.points)
+        )
+          throw new LayoutConflict();
+        return [];
+      });
+      await authorize();
+      if (current() !== objectId) throw new LayoutConflict();
+      return drawingRevisions(scene, { add }, Date.now())
+        .filter((e) => !byId.has(e.id))
+        .map((e) => ({
+          ...e,
+          customData: { dohc: { version: 1, folder } },
+        }));
+    },
+  );
+  if (
+    !result.ok ||
+    result.lostElementIds.length ||
+    current() !== objectId ||
+    (await hasConflict(files, workspaceId, path))
+  )
+    return null;
+  const visible = new Set(result.elements.map((e) => e.id));
+  if (!input.strokes.every((s) => visible.has(s.id))) return null;
+  return { ok: true, path, objectId } as const;
+}
+
+export async function editPhoneCanvas(
   replica: AutomationReplica,
   files: VersionedLiveAdapter,
   library: CanvasLibrary,
-  input: ArrangeCanvas & { path: string },
+  input: (ArrangeCanvas | DrawCanvas) & { path: string },
   authorize: () => Promise<void>,
   signal: AbortSignal,
 ) {
@@ -216,6 +317,7 @@ export async function arrangePhoneCanvas(
     if (!matched) return null;
     const layout = readLayout(file.text);
     if (!layout || layout.deleted || !sameCanvas(layout, input)) return null;
+    if ("strokes" in input) return file.sha256;
     const removed = new Set(input.changes.filter((c) => !c.to).map((c) => c.before.id));
     const added = await canvasReferences(
       library,
@@ -257,12 +359,22 @@ export async function arrangePhoneCanvas(
   try {
     const hash = await (replica.withSyncPaused ? replica.withSyncPaused(save, signal) : save());
     if (!hash) return null;
+    if ("strokes" in input) {
+      const check = async () => {
+        await authorize();
+        if (!current(hash)) throw new LayoutConflict();
+      };
+      await check();
+      const result = await drawOnCanvas(replica, files, storage, input, check, signal);
+      return current(hash) && !(await hasConflict(files, workspaceId, path)) ? result : null;
+    }
     await replica.sync(signal);
     if ((await hasConflict(files, workspaceId, path)) || !current(hash)) return null;
     return { ok: true, path, objectId } as const;
   } catch (error) {
     if (
       error instanceof LayoutConflict ||
+      ("strokes" in input && isFileExistsError(error)) ||
       isIdempotencyKeyReuseRefusal(error) ||
       (error instanceof DaemonRefusalError && error.message === "write-precondition-failed")
     )

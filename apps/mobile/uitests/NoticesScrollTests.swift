@@ -142,6 +142,35 @@ final class NoticesScrollTests: XCTestCase {
     XCTAssertTrue(app.buttons["packing-list"].waitForExistence(timeout: 10))
   }
 
+  @MainActor
+  func testDrawAndUndoOnAnEmptyCanvas() {
+    let app = launchOnCanvas()
+    func tap(_ label: String) {
+      let button = app.buttons[label].firstMatch
+      XCTAssertTrue(button.waitForExistence(timeout: 15) && button.isEnabled, label)
+      button.tap()
+    }
+    tap("Switch canvas, Travel plans")
+    tap("New canvas")
+    XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
+    tap("Arrange widgets")
+    let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    middle.tap()
+    tap("Remove from canvas")
+    tap("Save")
+    tap("Arrange widgets")
+    tap("Draw on canvas")
+    let end = middle.withOffset(CGVector(dx: 80, dy: -90))
+    middle.press(forDuration: 0.2, thenDragTo: end)
+    tap("Undo")
+    XCTAssertFalse(app.buttons["Save"].isEnabled)
+    middle.press(forDuration: 0.2, thenDragTo: end)
+    tap("Save")
+    tap("Drawing")
+    XCTAssertTrue(app.buttons["Draw on canvas"].waitForExistence(timeout: 10))
+    keep(app, "canvas-drawing")
+  }
+
   // The sample canvas has one Room widget. It opens the Room on its own screen, and the visible Back returns to the
   // canvas's overview, with Library at hand.
   @MainActor

@@ -1,5 +1,6 @@
 import {
   ArrangeCanvas,
+  DrawCanvas,
   arrangeCanvas,
   canvasFolder,
   CreateCanvas,
@@ -10,6 +11,8 @@ import {
   newCanvas,
   roomSize,
 } from "@dohc/workspace-contracts/canvas";
+import { penLine } from "@dohc/excalidraw-scene/canvas";
+import type { SketchScene } from "../server/phoneSketches";
 import { LIVE_PAGE, OBJECT_ID } from "../pages/sample";
 import type { SampleOps } from "../server/sample";
 
@@ -157,6 +160,37 @@ export const sampleCanvasOps: SampleOps = (name, args) => {
     ),
   };
 };
+
+export function drawSampleCanvas(args: unknown, reads: Map<string, unknown>) {
+  const { id, strokes } = DrawCanvas.parse(args);
+  const folder = canvasFolder(id);
+  const path = inkPath(folder);
+  const key = "sketch:" + path;
+  const prior = reads.get(key) as SketchScene | undefined;
+  const objectId = prior?.objectId ?? "ink-" + id;
+  const elements = [...(prior?.elements ?? [])];
+  for (const stroke of strokes) {
+    if (elements.some((e) => e.id === stroke.id)) continue;
+    elements.push({
+      ...penLine(stroke.points),
+      id: stroke.id,
+      version: 1,
+      versionNonce: 1,
+      isDeleted: false,
+      customData: { dohc: { version: 1, folder } },
+    });
+  }
+  reads.set(key, {
+    kind: "sketch",
+    path,
+    objectId,
+    elements,
+    appState: {},
+    files: {},
+    missingAssets: 0,
+  });
+  return { key, path, objectId };
+}
 
 export function arrangeSampleCanvas(args: unknown, reads: Map<string, unknown>) {
   const edit = ArrangeCanvas.parse(args);

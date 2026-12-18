@@ -2,6 +2,7 @@ import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contr
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import {
   arrangeSampleCanvas,
+  drawSampleCanvas,
   newSampleCanvas,
   sampleCanvases,
   sampleFiles,
@@ -573,8 +574,14 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
       return state as ViewState<T>;
     },
     ops(name, args) {
-      if (name === "arrangeCanvas" && !joined) {
-        const { key, path, objectId } = arrangeSampleCanvas(args, reads);
+      if ((name === "arrangeCanvas" || name === "drawCanvas") && !joined) {
+        const { key, path, objectId } =
+          name === "drawCanvas" ? drawSampleCanvas(args, reads) : arrangeSampleCanvas(args, reads);
+        if (name === "drawCanvas" && !files.some((f) => f.path === path)) {
+          files = [...files, { path, objectId, page: false }];
+          reads.set(views.files.id, files);
+          states.delete(views.files.id);
+        }
         states.delete(key);
         for (const notify of listeners) notify();
         return { ok: true, path, objectId };

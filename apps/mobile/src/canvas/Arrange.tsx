@@ -2,7 +2,7 @@ import { inkBounds, inkPathData, inkScene } from "@dohc/excalidraw-scene/canvas"
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { canvasWords as words } from "@dohc/interface-words/workspace";
-import { canvasFolder, inkPath, marker } from "@dohc/workspace-contracts/canvas";
+import { canvasFolder, inkPath, marker, type CanvasStroke } from "@dohc/workspace-contracts/canvas";
 import { randomUUID } from "expo-crypto";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -68,10 +68,31 @@ export default function Arrange(props: Props) {
   const [view, look] = useState<Camera>();
   const folder = canvasFolder(id);
   const drawing = inkPath(folder);
-  const file = useView(views.files).state.value?.find((f) => f.path === drawing);
+  const files = useView(views.files).state;
+  const file = files.value?.find((f) => f.path === drawing);
   const sketch = useView(useMemo(() => (file ? views.sketch(drawing) : null), [file, drawing]));
   useFailureNotice("canvas-ink-" + id, words.drawingFailed, sketch.state, sketch.retry);
   const scene = sketch.state.value;
+  const [pen, setPen] = useState(false);
+  const [strokes, setStrokes] = useState<CanvasStroke[]>([]);
+  const [trace, setTrace] = useState<arrangement.Point[]>([]);
+  const drawn = useMemo(
+    () => strokes.map((s) => <Path key={s.id} d={arrangement.penPath(s.points)} />),
+    [strokes],
+  );
+  const drawingId = useRef<string | null>(null);
+  const drawingDraft = strokes.length > 0;
+  const drawingMode = pen || drawingDraft;
+  const canDraw =
+    !!files.value &&
+    !files.stale &&
+    !files.problem &&
+    (!file ||
+      (scene?.kind === "sketch" &&
+        scene.objectId === file.objectId &&
+        !scene.readOnly &&
+        !sketch.state.stale &&
+        !sketch.state.problem));
   const marks = useMemo(
     () =>
       scene?.kind === "sketch" && scene.objectId === file?.objectId
@@ -81,18 +102,28 @@ export default function Arrange(props: Props) {
   );
   const camera =
     view ??
-    arrangement.fit(frame, inkBounds([...cards.map((c) => c.bounds), ...marks.map((m) => m.box)]));
+    arrangement.fit(
+      frame,
+      inkBounds([
+        ...cards.map((c) => c.bounds),
+        ...marks.map((m) => m.box),
+        ...strokes.flatMap((s) => s.points.map((p) => ({ ...p, width: 0, height: 0 }))),
+      ]),
+    );
   const { zoom } = camera;
   const [saving, setSaving] = useState(false);
   const [refused, setStale] = useState(false);
   const stale = refused || (!writable && !checking);
   const pending = useRef<string | null>(null);
+  // A lost reply can mean the first save already created the file. Retry that request intact.
+  const retryDrawing = drawingDraft && !!pending.current && !refused && !saving;
   const busy = useRef(false);
   const alive = useRef(false);
   const canSave = useLatest(writable);
   const delta = useMemo(() => arrangement.changes(original, draft), [original, draft]);
   const added = useMemo(() => arrangement.additions(draft), [draft]);
-  const dirty = delta.length + added.length > 0;
+  const moved = delta.length + added.length > 0;
+  const dirty = moved || drawingDraft;
   const notice = "canvas-save-" + id;
   useLayoutEffect(() => {
     alive.current = true;
@@ -114,6 +145,7 @@ export default function Arrange(props: Props) {
     if (!alive.current || busy.current) return;
     if (dirty && !(await askDiscardEdits())) return;
     if (!alive.current || busy.current) return;
+    if (reload || refused) data?.invalidate(views.sketch(drawing));
     if (reload) void refresh();
     close();
   }
@@ -128,19 +160,28 @@ export default function Arrange(props: Props) {
     setSaving(true);
     clear(notice);
     try {
-      const result = await fileWriteOperations(signIn.client, data.workspaceId).arrangeCanvas({
-        requestId,
-        id,
-        objectId,
-        roomId,
-        channelName: layout.channelName,
-        changes: delta,
-        ...(added.length ? { additions: added } : {}),
-      });
+      const ops = fileWriteOperations(signIn.client, data.workspaceId);
+      const target = { requestId, id, objectId, roomId, channelName: layout.channelName };
+      const result = drawingDraft
+        ? await ops.drawCanvas({ ...target, drawingId: drawingId.current, strokes })
+        : await ops.arrangeCanvas({
+            ...target,
+            changes: delta,
+            ...(added.length ? { additions: added } : {}),
+          });
       if (!valid()) return;
       if (!result.ok) {
         setStale(true);
         report(notice, words.outdated, undefined, () => void leave(true));
+        return;
+      }
+      if (drawingDraft) {
+        if (result.path !== drawing || (drawingId.current && result.objectId !== drawingId.current))
+          throw Error();
+        await Promise.all([data.refresh(views.files), data.refresh(views.sketch(drawing))]);
+        if (!valid()) return;
+        haptics.tick();
+        close();
         return;
       }
       if (result.objectId !== objectId || result.path !== marker(id)) throw Error();
@@ -174,8 +215,26 @@ export default function Arrange(props: Props) {
     card?: string;
     camera: Camera;
     distance?: number;
+    points?: arrangement.Point[];
   } | null>(null);
   function start({ nativeEvent: e }: GestureResponderEvent) {
+    if (retryDrawing) {
+      report(notice, words.saveFailed, undefined, () => void save());
+      return;
+    }
+    if (drawingMode) {
+      if (pen && !stale) {
+        if (strokes.length >= 100 || strokes.reduce((n, s) => n + s.points.length, 0) > 78000) {
+          report(notice, words.strokeLimit, undefined);
+          return;
+        }
+        look(camera);
+        const points = [arrangement.penPoint(camera, e.locationX, e.locationY)];
+        drag.current = { x: e.pageX, y: e.pageY, camera, points };
+        setTrace(points);
+      } else drag.current = { x: e.pageX, y: e.pageY, camera };
+      return;
+    }
     const x = (e.locationX - camera.x) / zoom,
       y = (e.locationY - camera.y) / zoom;
     const card = [...ordered]
@@ -190,6 +249,8 @@ export default function Arrange(props: Props) {
     const [a, b] = e.touches;
     if (a && b) {
       const distance = Math.hypot(a.pageX - b.pageX, a.pageY - b.pageY);
+      d.points = undefined;
+      setTrace([]);
       d.distance ??= Math.max(1, distance);
       setPreview(null);
       look(
@@ -201,6 +262,15 @@ export default function Arrange(props: Props) {
       return;
     }
     if (d.distance) return;
+    if (d.points) {
+      arrangement.sampleStroke(
+        d.points,
+        arrangement.penPoint(d.camera, e.locationX, e.locationY),
+        d.camera.zoom,
+      );
+      setTrace([...d.points]);
+      return;
+    }
     const dx = e.pageX - d.x,
       dy = e.pageY - d.y;
     if (Math.hypot(dx, dy) < 4 && !preview) return;
@@ -217,20 +287,39 @@ export default function Arrange(props: Props) {
     } else look({ ...d.camera, x: d.camera.x + dx, y: d.camera.y + dy });
   }
   function finish(apply: boolean) {
+    const points = drag.current?.points;
+    if (apply && points && points.length > 1) {
+      const stroke = { id: randomUUID(), points };
+      pending.current = null;
+      clear(notice);
+      setStrokes((s) => [...s, stroke]);
+    }
+    setTrace([]);
     if (apply && preview) commit(preview);
     setPreview(null);
     drag.current = null;
   }
-  const action = (Icon: Icons.LucideIcon, label: string, run: () => void, disabled = false) => (
+  const action = (
+    Icon: Icons.LucideIcon,
+    label: string,
+    run: () => void,
+    disabled = false,
+    active = false,
+  ) => (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={active ? { selected: true } : undefined}
       disabled={disabled || saving}
       onPress={run}
       android_ripple={ripple(theme)}
-      style={({ pressed }) => [styles.button, pressOpacity(pressed)]}
+      style={({ pressed }) => [
+        styles.button,
+        active && { backgroundColor: theme.accent },
+        pressOpacity(pressed),
+      ]}
     >
-      <Icon size={21} color={disabled ? theme.outline : theme.ink} />
+      <Icon size={21} color={active ? theme.bg : disabled ? theme.outline : theme.ink} />
     </Pressable>
   );
   const nudge = (x: number, y: number) => {
@@ -285,10 +374,12 @@ export default function Arrange(props: Props) {
           label={stale ? words.reload : documentWords.save}
           onPress={() => (stale ? void leave(true) : void save())}
           busy={saving}
-          disabled={!stale && (!writable || !dirty || !!preview)}
+          disabled={!stale && (!writable || !dirty || !!preview || trace.length > 0)}
         />
       </View>
-      {file && scene && scene.kind !== "sketch" ? (
+      {scene?.kind === "sketch" && scene.readOnly ? (
+        <Text style={{ color: theme.ink, textAlign: "center" }}>{words.drawingConflict}</Text>
+      ) : file && scene && scene.kind !== "sketch" ? (
         <ActionPill label={words.drawingFailed} onPress={sketch.retry} />
       ) : null}
       <View
@@ -337,7 +428,7 @@ export default function Arrange(props: Props) {
               </View>
             );
           })}
-          {marks.length ? (
+          {marks.length || drawingMode ? (
             <Svg width="100%" height="100%">
               <G transform={`translate(${camera.x} ${camera.y}) scale(${zoom})`}>
                 {marks.map((m) => {
@@ -374,13 +465,38 @@ export default function Arrange(props: Props) {
                     </G>
                   );
                 })}
+                <G fill="none" stroke={theme.ink} strokeWidth={3} strokeLinecap="round">
+                  {drawn}
+                  {trace.length > 1 ? <Path d={arrangement.penPath(trace)} /> : null}
+                </G>
               </G>
             </Svg>
           ) : null}
         </View>
       </View>
-      <View style={[styles.bar, styles.tools, bar]} pointerEvents={preview ? "none" : "auto"}>
-        {action(Icons.Plus, words.add, () => showLibrary(true), stale || added.length >= 32)}
+      <View
+        style={[styles.bar, styles.tools, bar]}
+        pointerEvents={preview || trace.length ? "none" : "auto"}
+      >
+        {drawingDraft
+          ? action(Icons.Move, words.pan, () => setPen(false), retryDrawing, !pen)
+          : action(
+              Icons.Plus,
+              words.add,
+              () => showLibrary(true),
+              stale || pen || added.length >= 32,
+            )}
+        {action(
+          Icons.Pencil,
+          words.draw,
+          () => {
+            if (!pen && !drawingDraft) drawingId.current = file?.objectId ?? null;
+            select(undefined);
+            setPen(drawingDraft || !pen);
+          },
+          retryDrawing || (!pen && (moved || stale || !canDraw)),
+          pen,
+        )}
         {action(Icons.ZoomOut, words.zoomOut, () => look(arrangement.magnify(camera, 0.7, center)))}
         {action(Icons.Maximize, words.fit, () => look(undefined))}
         {action(Icons.ZoomIn, words.zoomIn, () => look(arrangement.magnify(camera, 1.4, center)))}
@@ -390,27 +506,32 @@ export default function Arrange(props: Props) {
           () => {
             clear(notice);
             pending.current = null;
-            setHistory((h) => h.slice(0, -1));
+            if (drawingDraft) setStrokes((s) => s.slice(0, -1));
+            else setHistory((h) => h.slice(0, -1));
           },
-          history.length < 2,
+          retryDrawing || (!drawingDraft && (pen || history.length < 2)),
         )}
       </View>
       <View
         style={[styles.bar, { paddingHorizontal: 12 }]}
-        pointerEvents={preview ? "none" : "auto"}
+        pointerEvents={preview || trace.length ? "none" : "auto"}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={selected ? info(selected).name : words.select}
-          disabled={!cards.length || saving}
-          onPress={() => void pick()}
-          style={[styles.bar, { flex: 1 }]}
-        >
-          <Text numberOfLines={1} style={[styles.name, { color: theme.ink }]}>
-            {selected ? info(selected).name : words.select}
-          </Text>
-          <Icons.ChevronDown size={16} color={theme.muted} />
-        </Pressable>
+        {drawingMode ? (
+          <Text style={[styles.name, { color: theme.ink }]}>{pen ? words.pen : words.pan}</Text>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={selected ? info(selected).name : words.select}
+            disabled={!cards.length || saving}
+            onPress={() => void pick()}
+            style={[styles.bar, { flex: 1 }]}
+          >
+            <Text numberOfLines={1} style={[styles.name, { color: theme.ink }]}>
+              {selected ? info(selected).name : words.select}
+            </Text>
+            <Icons.ChevronDown size={16} color={theme.muted} />
+          </Pressable>
+        )}
         {selected && !stale ? (
           <>
             {action(Icons.ArrowLeft, words.left, () => nudge(-1, 0))}
@@ -443,7 +564,8 @@ const styles = StyleSheet.create({
   tools: {
     alignSelf: "center",
     borderRadius: 32,
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
+    gap: 0,
     borderWidth: StyleSheet.hairlineWidth,
   },
   card: {

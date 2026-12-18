@@ -139,6 +139,12 @@ export const canvasWords = {
   canvases: "Canvases",
   newCanvas: "New canvas",
   arrange: "Arrange widgets",
+  drawing: "Drawing",
+  draw: "Draw on canvas",
+  pen: "Pen",
+  pan: "Pan",
+  strokeLimit: "Save the drawing before adding more strokes.",
+  drawingConflict: "Open this drawing on desktop to resolve the conflict.",
   checkPlacement:
     "dohc could not confirm a new widget’s position. Check Arrange widgets before adding it again.",
   add: "Add widget",

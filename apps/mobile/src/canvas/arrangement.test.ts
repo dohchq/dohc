@@ -8,12 +8,26 @@ import {
   magnify,
   place,
   shifted,
+  penPoint,
+  sampleStroke,
+  penPath,
   tableChoices,
   webChoice,
   widgetKey,
 } from "./arrangement";
 import { shownCards } from "./connected/model";
 import { sampleCanvases, sampleInk } from "./sample";
+
+it("keeps the ends of a long pen stroke in canvas coordinates", () => {
+  const camera = { x: 20, y: 100, zoom: 2 };
+  const points = [penPoint(camera, 0, 0)];
+  expect(points[0]).toEqual({ x: -10, y: -50 });
+  sampleStroke(points, penPoint(camera, 0.1, 0), 2);
+  expect(points).toHaveLength(1);
+  for (let n = 1; n <= 5100; n++) sampleStroke(points, penPoint(camera, n, n * 2), 2);
+  expect(points.length).toBeLessThanOrEqual(2000);
+  expect(penPath(points)).toMatch(/^M-10 -50 .* L2540 5050$/);
+});
 
 const home = "https://home.example.com";
 const { layout, markerFile } = sampleCanvases[0]!;
