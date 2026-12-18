@@ -1271,6 +1271,10 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
         .getByTestId("workspace-shell-notice")
         .filter({ hasText: changed }),
     ).toBeVisible({ timeout: 30_000 });
+    // Sam's agent follows the same level as Sam's window, as soon as it shows.
+    expect(
+      await refusal(samCli, ["document", "create", "notes/AtComment.md", "--text", "# Late\n"]),
+    ).toContain("Adding a page needs Edit.");
     await sharedViewTheme(mine, "dark");
     await mine.screenshot({ path: shot("level-toast-dark") });
     await sharedFile(mine, "notes/plan.md").click();
@@ -1329,6 +1333,19 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
     await mine.keyboard.press("Escape");
     expect(
       await readFile(join(ownerTemp.rootPath, "notes/Budget.md"), "utf8").catch(() => ""),
+    ).toBe("");
+
+    // --- Back at Edit, the waiting page goes on its own --------------------
+    await setLevel("edit");
+    await expect(band).toHaveAttribute("data-access", "edit", { timeout: 120_000 });
+    await expect
+      .poll(() => ownerFile("notes/Budget.md"), { timeout: 120_000, intervals: [2_000] })
+      .toContain("# Budget");
+    expect(await readFile(join(ownerTemp.rootPath, "notes/Budget.md"), "utf8")).toContain(
+      "# Budget",
+    );
+    expect(
+      await readFile(join(ownerTemp.rootPath, "notes/AtComment.md"), "utf8").catch(() => ""),
     ).toBe("");
 
     expect(member.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);

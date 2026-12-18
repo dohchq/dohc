@@ -37,7 +37,7 @@ import {
   type probeShareViewLog,
   type ShareViewSelector,
 } from "../workspaces/shareViewInfo";
-import { storedShareViewReach } from "../workspaces/shareViewReach";
+import { narrowerReach, storedShareViewReach } from "../workspaces/shareViewReach";
 import type { ListedReach } from "@dohc/security-contract/listed-reach";
 import type { RendererWorkspaceOperationSession } from "../window/rendererWorkspaceOperation";
 import {
@@ -285,7 +285,7 @@ export function registerSharedViewsIpcHandlers<
     access: ShareAccess;
     editingNotReady?: true;
     levelReadOvertaken?(): boolean;
-    // A membership's listed reach, under the visibility the copy already has.
+    // The reach a membership's write gates take with the new level.
     reachFor?(current: unknown): { reach: ListedReach } | null;
     currentShareView(): ShareViewIdentity | undefined;
     assertCurrent(): void;
@@ -1576,6 +1576,15 @@ export function registerSharedViewsIpcHandlers<
                   ? { reach: listed }
                   : null;
               };
+              // A drop goes in at once, so every write gate follows the level
+              // the window shows. Under a new visibility no stored level stays
+              // above the listed one until the rebuild installs it.
+              const narrowedReachFor = (current: unknown) => {
+                const stored = storedShareViewReach(current);
+                return listed && stored && stored.visibilitySignature !== listed.visibilitySignature
+                  ? { reach: narrowerReach(stored, listed) }
+                  : reachFor(current);
+              };
               // Preserve the file/version pin. A metadata read can narrow access,
               // but cannot expand the scope this local copy was admitted with.
               // A membership's level is the owner's member level now, so it also
@@ -1639,7 +1648,7 @@ export function registerSharedViewsIpcHandlers<
                   shareId: view.shareId,
                   from: currentPin.access,
                   access: statedAccess,
-                  reachFor,
+                  reachFor: narrowedReachFor,
                   currentShareView: () => operation.workspace.shareView,
                   assertCurrent: scoped.assertCurrent,
                 });
