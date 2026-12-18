@@ -2324,6 +2324,7 @@ const relayShareResponses = createRelayShareResponses({
 });
 const relayShareJsonTransport = createRelayShareJson({
   fetch: relayShareFetch,
+  sessionEnded: () => sessionEndedByServer,
   unauthorized: relayShareUnauthorized,
 });
 function relayShareResponseWithCredentials(

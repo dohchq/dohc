@@ -43,6 +43,7 @@ it("stages an app whose Collections are new in a connected home", async () => {
     const relayJson = createRelayShareJson({
       fetch: async (input, init) => relay(new Request(input, init)),
       unauthorized: async () => true,
+      sessionEnded: () => false,
     });
     const data = createRemoteDatasetData({
       workspaceId: "w",
