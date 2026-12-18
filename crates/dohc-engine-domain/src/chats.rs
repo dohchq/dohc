@@ -8110,6 +8110,48 @@ pub(crate) fn account_read_scope_for_channel(
     Ok((!channel_is_joined(conn, workspace_id, channel_id)?).then_some(account))
 }
 
+/// A message from the person's other computer is read here too, as the send
+/// made it read there. Only a joined Group's thread needs this: elsewhere the
+/// account's read mark from that computer already covers it. The cursor stops
+/// at the first other person's message still unread here: nothing says the
+/// other computer had received it, whatever the two messages' times. A
+/// deleted message is never unread, so the cursor moves past it.
+pub fn read_own_replicated_message(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    thread_id: &str,
+    author_kind: &str,
+    author_user_id: Option<&str>,
+    message_order: i64,
+    now_ms: i64,
+) -> Result<(), DomainError> {
+    if author_kind != "human" {
+        return Ok(());
+    }
+    let Some(author) = author_user_id else {
+        return Ok(());
+    };
+    if account_read_scope(tx, workspace_id)?.as_deref() != Some(author)
+        || account_read_scope_for_thread(tx, workspace_id, thread_id)?.is_some()
+    {
+        return Ok(());
+    }
+    let read = read_state_for_thread(tx, workspace_id, thread_id)?.last_read_sequence;
+    let unread: Option<i64> = tx
+        .query_row(
+            "SELECT MIN(message_order) FROM chat_messages \
+             WHERE workspace_id = ?1 AND thread_id = ?2 \
+               AND message_order >= ?3 AND message_order < ?4 \
+               AND deleted_at_ms IS NULL \
+               AND NOT (author_kind = 'human' AND author_user_id IS ?5)",
+            params![workspace_id, thread_id, read, message_order, author],
+            |row| row.get(0),
+        )
+        .map_err(DomainError::sql_corrupt)?;
+    let up_to = unread.unwrap_or_else(|| message_order.saturating_add(1));
+    advance_read_cursor(tx, workspace_id, thread_id, up_to, now_ms, None).map(|_| ())
+}
+
 /// The account whose marks decide one thread's reads. Every reader and writer
 /// of a single thread asks here, so a joined Group's thread never takes or
 /// shows an account mark.
