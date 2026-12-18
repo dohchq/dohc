@@ -618,11 +618,7 @@ export function MarkdownView(props: {
     },
   });
   // What the header chip shows: a real pending/failed save wins; otherwise an
-  // unresolved set-aside draft gets its own state. The
-  // set-aside edit is not in the file, but it is not savable-dirty either —
-  // only the real save state is lifted to the shell, so the version-switch
-  // save-first prompt never promises to save a draft the pipeline cannot
-  // write. The shell reads the store itself for the tab dot.
+  // unresolved set-aside draft gets its own state.
   const chipState =
     editor.saveState.kind !== "saved-here"
       ? editor.saveState

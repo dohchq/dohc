@@ -20,8 +20,7 @@ const HTML_MODES: ReadonlyArray<SegmentedOption<HtmlMode>> = [
 ];
 
 // An .html file shows as its page or its source. A file in an app's folder
-// opens on its source; its entry sits beside Run app. A file someone shared
-// waits for Run preview.
+// opens on its source. A file someone shared waits for Run preview.
 export function HtmlPreviewView(
   props: ComponentProps<typeof TextEditorView> & {
     inApp?: boolean;
