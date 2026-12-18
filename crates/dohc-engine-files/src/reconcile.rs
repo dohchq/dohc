@@ -885,13 +885,37 @@ impl ReconcileController {
             .iter()
             .map(|c| (c.path.as_str(), (c.size, c.sha256.as_str())))
             .collect();
-        let mut next = self.manifest.clone();
-        let mut retire_candidates = self.retire_candidates.clone();
         let held: std::collections::BTreeMap<_, _> = result
             .held_observations
             .iter()
             .map(|held| (held.path.as_str(), held))
             .collect();
+        // Every receipt error is found before the manifest changes, so a
+        // refused receipt leaves it whole. The checks follow the precedence
+        // of the loop below: a held observation needs an ingest, and an
+        // applied ingest that was neither not owned nor deferred needs its
+        // captured identity. A receipt claiming an applied ingest without that
+        // identity is malformed: falling back to the scan hash would recreate
+        // the lost-capture bug the identity exists to prevent.
+        for op in &plan.ops {
+            let path = op.path();
+            let invalid = if held.contains_key(path) {
+                !matches!(op, CaptureOp::Ingest { .. })
+            } else {
+                matches!(op, CaptureOp::Ingest { .. })
+                    && !not_owned.contains(path)
+                    && !deferred.contains(path)
+                    && applied.contains(path)
+                    && !captured.contains_key(path)
+            };
+            if invalid {
+                return Err(FilesError::InvalidCaptureReceipt {
+                    path: path.to_owned(),
+                });
+            }
+        }
+        let next = &mut self.manifest;
+        let retire_candidates = &mut self.retire_candidates;
         for op in &plan.ops {
             if let Some(held) = held.get(op.path()) {
                 let CaptureOp::Ingest {
@@ -901,9 +925,8 @@ impl ReconcileController {
                     ..
                 } = op
                 else {
-                    return Err(FilesError::InvalidCaptureReceipt {
-                        path: held.path.clone(),
-                    });
+                    // Refused above.
+                    continue;
                 };
                 let mtime_ms = if *size == held.size && sha256 == &held.sha256 {
                     *mtime_ms
@@ -955,12 +978,9 @@ impl ReconcileController {
                     // A re-reading sink can persist newer bytes than the scan
                     // hashed; record what was actually captured so a later
                     // revert to the scan-time bytes still diffs as a change.
-                    // A receipt claiming an applied ingest without its captured
-                    // identity is malformed — falling back to the scan hash
-                    // would recreate the exact lost-capture bug this exists to
-                    // prevent, so it fails closed before any state advances.
                     let Some((size, sha)) = captured.get(path.as_str()) else {
-                        return Err(FilesError::InvalidCaptureReceipt { path: path.clone() });
+                        // Refused above.
+                        continue;
                     };
                     // The scan-time mtime pairs only with the scan-time hash: a
                     // sink that persisted different bytes than the scan hashed
@@ -996,8 +1016,6 @@ impl ReconcileController {
         for path in &result.not_owned_paths {
             next.remove(path);
         }
-        self.retire_candidates = retire_candidates;
-        self.manifest = next;
         self.generation = plan.to_generation;
         self.outstanding = false;
         self.deferred_paths = result.deferred_paths.clone();
@@ -1136,6 +1154,119 @@ mod ack_receipt_tests {
         }
         assert!(!controller.dirty);
         assert_eq!(controller.quarantined_paths, vec!["unreadable.md"]);
+    }
+
+    /// A receipt refused partway through its ops leaves the manifest, the
+    /// retire candidates and the generation as they were, and the same plan
+    /// with a valid receipt then advances them.
+    #[test]
+    fn a_refused_receipt_changes_nothing_before_its_bad_op() {
+        let entry = |byte: char| ManifestEntry {
+            size: 1,
+            sha256: byte.to_string().repeat(64),
+            mtime_ms: 7,
+        };
+        let ingest = |path: &str| CaptureOp::Ingest {
+            path: path.to_owned(),
+            size: 1,
+            sha256: "n".repeat(64),
+            mtime_ms: 9,
+            media_type: "text/markdown",
+            reason: IngestReason::Changed,
+        };
+        let captured = |path: &str| crate::capture::CapturedIngest {
+            path: path.to_owned(),
+            size: 1,
+            sha256: "n".repeat(64),
+        };
+        let strings = |paths: &[&str]| -> Vec<String> {
+            paths.iter().map(|path| (*path).to_owned()).collect()
+        };
+        let mut controller = ReconcileController::new();
+        controller.manifest = ScanManifest::from_entries([
+            ("a.md".to_owned(), entry('a')),
+            ("b.md".to_owned(), entry('b')),
+            ("c.md".to_owned(), entry('c')),
+            ("gone.md".to_owned(), entry('g')),
+        ]);
+        controller.retire_candidates = BTreeSet::from(["gone.md".to_owned()]);
+        controller.outstanding = true;
+        let mut plan = empty_plan(&controller);
+        plan.ops = vec![
+            ingest("a.md"),
+            ingest("b.md"),
+            CaptureOp::Retire {
+                path: "gone.md".to_owned(),
+            },
+            ingest("c.md"),
+            CaptureOp::Retire {
+                path: "held.md".to_owned(),
+            },
+        ];
+        let manifest = controller.manifest.clone();
+        let retire_candidates = controller.retire_candidates.clone();
+        let generation = controller.generation;
+
+        // An applied ingest with no captured identity, after ops that apply.
+        let missing_identity = CaptureApplyResult {
+            applied_paths: strings(&["a.md", "b.md", "gone.md", "c.md"]),
+            captured: vec![captured("a.md"), captured("b.md")],
+            not_owned_paths: strings(&["b.md"]),
+            ..empty_receipt()
+        };
+        // A held observation for a retire, after ops that apply.
+        let held_retire = CaptureApplyResult {
+            applied_paths: strings(&["a.md", "gone.md", "c.md"]),
+            captured: vec![captured("a.md"), captured("c.md")],
+            held_observations: vec![crate::capture::HeldObservation {
+                path: "held.md".to_owned(),
+                size: 1,
+                sha256: "h".repeat(64),
+            }],
+            ..empty_receipt()
+        };
+        for (receipt, bad_path) in [(missing_identity, "c.md"), (held_retire, "held.md")] {
+            let refused = controller.acknowledge_capture(&plan, &receipt);
+            assert!(
+                matches!(&refused, Err(FilesError::InvalidCaptureReceipt { path }) if path == bad_path),
+                "{refused:?}"
+            );
+            assert_eq!(controller.manifest, manifest);
+            assert_eq!(controller.retire_candidates, retire_candidates);
+            assert_eq!(controller.generation, generation);
+            assert!(controller.outstanding);
+        }
+
+        let valid = CaptureApplyResult {
+            applied_paths: strings(&["a.md", "b.md", "gone.md", "c.md"]),
+            captured: vec![captured("a.md"), captured("c.md")],
+            not_owned_paths: strings(&["b.md"]),
+            ..empty_receipt()
+        };
+        controller.acknowledge_capture(&plan, &valid).unwrap();
+        assert_eq!(
+            controller.manifest,
+            ScanManifest::from_entries([
+                (
+                    "a.md".to_owned(),
+                    ManifestEntry {
+                        size: 1,
+                        sha256: "n".repeat(64),
+                        mtime_ms: 9,
+                    },
+                ),
+                (
+                    "c.md".to_owned(),
+                    ManifestEntry {
+                        size: 1,
+                        sha256: "n".repeat(64),
+                        mtime_ms: 9,
+                    },
+                ),
+            ])
+        );
+        assert!(controller.retire_candidates.is_empty());
+        assert_eq!(controller.generation, generation.next());
     }
 
     fn empty_plan(controller: &ReconcileController) -> ReconcilePlan {

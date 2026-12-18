@@ -12,6 +12,32 @@ import {
 } from "./chatsWireContract";
 
 describe("chats result decoder rejection", () => {
+  it("decodes a listed channel's wire id as a string, null, or absent, and rejects unknown keys", () => {
+    const channel = {
+      workspaceId: "workspace",
+      channelId: "general",
+      name: "General",
+      slug: "general",
+      kind: "channel",
+      type: "posts",
+      purpose: "",
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      threadCount: 0,
+      unreadCount: 0,
+    };
+    const listed = (entry: { [key: string]: JsonValue }) =>
+      decodeChatsResult(CHATS_METHOD.channelsList, { channels: [entry], nextCursor: null })
+        .channels[0];
+    expect(listed({ ...channel, wireId: "channel_wire_general_v1" })?.wireId).toBe(
+      "channel_wire_general_v1",
+    );
+    expect(listed({ ...channel, wireId: null })?.wireId).toBeNull();
+    expect(listed(channel)).not.toHaveProperty("wireId");
+    expect(() => listed({ ...channel, wireId: 1 })).toThrow(ProtocolShapeError);
+    expect(() => listed({ ...channel, wireIds: ["general"] })).toThrow(ProtocolShapeError);
+  });
+
   it("decodes each stream item's optional poll decision", () => {
     const item = {
       position: { createdAtMs: 1, lane: "posts", id: "post" },

@@ -1798,6 +1798,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
             const total = threadMessages(state, thread.id).length;
             return count + Math.max(0, total - (state.humanReads.get(thread.id) ?? 0));
           }, 0),
+          wireId: channel.wireId,
         };
       });
     const result = page(channels, params, `${workspace}\0channels`);

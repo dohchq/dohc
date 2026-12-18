@@ -892,11 +892,19 @@ export function registerChatsIpcHandlers<
     });
     operation.assertCurrent();
     // Wire identities let the renderer match channels against share grants.
-    const wireIds = await channelWireIdsFor(
-      scope,
-      channels.map((channel) => channel.id),
+    // The engine lists them; only channels from a store that does not (null
+    // counts as listed) cost a read each.
+    const unlisted = channels.flatMap((channel) =>
+      channel.wireId === undefined ? [channel.id] : [],
     );
+    const readWireIds = unlisted.length > 0 ? await channelWireIdsFor(scope, unlisted) : null;
     operation.assertCurrent();
+    const wireIds = new Map(
+      channels.map((channel) => [
+        channel.id,
+        channel.wireId !== undefined ? channel.wireId : (readWireIds?.get(channel.id) ?? null),
+      ]),
+    );
     // The "Files" grouping: file-linked Chats with their current path (the
     // stable object id resolved through the active version), falling back
     // to the captured hint when the engine no longer owns the file.

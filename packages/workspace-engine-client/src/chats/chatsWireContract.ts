@@ -798,6 +798,9 @@ const ChatChannelSummarySchema = mutableStruct({
   updatedAtMs: AnyInt,
   threadCount: NonnegativeInt,
   unreadCount: NonnegativeInt,
+  // The canonical wire id `chats.channels.getWireId` returns; null when the
+  // channel has none. Optional so an engine that predates it still decodes.
+  wireId: Schema.optional(NullableString),
 });
 const ChatThreadWireRecordSchema = mutableStruct({
   workspaceId: Schema.String,

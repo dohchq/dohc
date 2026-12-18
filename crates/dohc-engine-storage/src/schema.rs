@@ -488,6 +488,10 @@ fn open_engine_db_configured(
     )
     .map_err(StorageError::corrupt)?;
     apply_persistent_pragmas(&conn)?;
+    // The writer reads the hot pages of every request. A 16 MiB page cache
+    // (SQLite's default is 2 MiB) stays small for several open homes on a phone.
+    conn.pragma_update(None, "cache_size", WRITER_CACHE_SIZE_KIB)
+        .map_err(StorageError::corrupt)?;
     let checkpoints = if background_checkpoints && !passive {
         Some(crate::checkpoint::Checkpoints::start(path)?)
     } else {
@@ -670,7 +674,16 @@ pub(crate) fn reject_undersized_database(path: &Path) -> Result<(), StorageError
     Ok(())
 }
 
+/// The writer connection's page cache, as SQLite's negative KiB form.
+const WRITER_CACHE_SIZE_KIB: i64 = -16_000;
+
+/// Engine queries reuse a few hundred cached statements; rusqlite keeps 16 by
+/// default, so a busy connection kept re-preparing statements it had just
+/// evicted.
+const PREPARED_STATEMENT_CACHE_CAPACITY: usize = 256;
+
 pub(crate) fn apply_session_pragmas(conn: &Connection) -> Result<(), StorageError> {
+    conn.set_prepared_statement_cache_capacity(PREPARED_STATEMENT_CACHE_CAPACITY);
     conn.busy_timeout(std::time::Duration::from_millis(u64::from(
         ENGINE_SQLITE_BUSY_TIMEOUT_MS,
     )))
@@ -997,6 +1010,34 @@ mod tests {
         // The background checkpointer copies WAL pages too.
         let background = crate::checkpoint::Checkpoints::connection(&path).unwrap();
         assert_eq!(setting(&background).unwrap(), expected);
+    }
+
+    #[test]
+    fn writer_keeps_a_larger_page_and_statement_cache() {
+        let directory = dohc_test_scratch::ScratchDir::new_named("writer-cache").unwrap();
+        let path = directory.path().join("store.sqlite");
+        let store = crate::EngineStore::open(&path, 0).unwrap();
+        store
+            .read_with(|conn| {
+                let cache_size: i64 =
+                    conn.pragma_query_value(None, "cache_size", |row| row.get(0))?;
+                assert_eq!(cache_size, super::WRITER_CACHE_SIZE_KIB);
+                // A statement stays prepared after 32 others, twice rusqlite's
+                // default of 16: SQLite counts its runs across both uses.
+                conn.flush_prepared_statement_cache();
+                let run = |sql: &str| -> rusqlite::Result<i32> {
+                    let mut statement = conn.prepare_cached(sql)?;
+                    statement.query_row([], |row| row.get::<_, i64>(0))?;
+                    Ok(statement.get_status(rusqlite::StatementStatus::Run))
+                };
+                assert_eq!(run("SELECT 0")?, 1);
+                for index in 1..=32 {
+                    run(&format!("SELECT {index}"))?;
+                }
+                assert_eq!(run("SELECT 0")?, 2);
+                Ok::<_, rusqlite::Error>(())
+            })
+            .unwrap();
     }
 
     #[test]

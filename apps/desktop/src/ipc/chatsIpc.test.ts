@@ -991,4 +991,25 @@ describe("listChatChannels repeat cost", () => {
     await list(h);
     expect(h.storeMethods.getChannelWireId).toHaveBeenCalledTimes(1);
   });
+
+  it("uses the wire ids the engine lists and reads only channels listed without one", async () => {
+    const h = fixture();
+    h.storeMethods.listChannels.mockResolvedValue([
+      { ...group("general"), wireId: "channel_wire_general_v1" },
+      { ...group("drafts"), wireId: null },
+    ]);
+    expect(await list(h)).toEqual({ general: "channel_wire_general_v1", drafts: null });
+    expect(h.storeMethods.getChannelWireId).not.toHaveBeenCalled();
+
+    // A store that omits the field still gets its answer from getChannelWireId.
+    h.storeMethods.listChannels.mockResolvedValue([
+      { ...group("general"), wireId: "channel_wire_general_v1" },
+      group("design"),
+    ]);
+    h.storeMethods.getChannelWireId.mockImplementation(async () => "design-wire");
+    expect(await list(h)).toEqual({ general: "channel_wire_general_v1", design: "design-wire" });
+    expect(h.storeMethods.getChannelWireId.mock.calls.map(([input]) => input.channelId)).toEqual([
+      "design",
+    ]);
+  });
 });

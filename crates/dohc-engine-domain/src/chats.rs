@@ -322,6 +322,9 @@ pub struct ChatChannelSummary {
     pub channel: ChatChannel,
     pub thread_count: i64,
     pub unread_count: i64,
+    /// The channel's canonical wire id, the same value `get_channel_wire_id`
+    /// returns. `None` when the channel has no wire mapping.
+    pub wire_id: Option<String>,
 }
 
 /// Which lane a channel thread sits in. The posts lane is the feed; the
@@ -3267,7 +3270,8 @@ impl<'a> LinkedChatStore<'a> {
                      SELECT ch.workspace_id, ch.channel_id, ch.name, ch.slug, ch.kind, \
                             ch.created_at_ms, ch.updated_at_ms, \
                             ch.type, ch.purpose, ch.folder_path, ch.agent_id, \
-                            COALESCE(agg.thread_count, 0), COALESCE(agg.unread_count, 0) \
+                            COALESCE(agg.thread_count, 0), COALESCE(agg.unread_count, 0), \
+                            {canonical_wire_id} \
                      FROM page ch \
                      LEFT JOIN ( \
                        SELECT t.workspace_id, t.channel_id, COUNT(*) AS thread_count, \
@@ -3301,6 +3305,8 @@ impl<'a> LinkedChatStore<'a> {
                      ORDER BY ch.created_at_ms, ch.channel_id",
                 deleted_by_count = deleted_unread_by_count("COALESCE(rs.last_read_sequence, 0)"),
                 deleted_by_mark = deleted_unread_by_mark(),
+                canonical_wire_id =
+                    canonical_channel_wire_id_sql("ch.workspace_id", "ch.channel_id"),
             );
             let mut stmt = conn
                 .prepare_cached(&sql)
@@ -3310,10 +3316,12 @@ impl<'a> LinkedChatStore<'a> {
                     let channel = map_channel_row(row)?;
                     let thread_count = row.get(11)?;
                     let unread_count = row.get(12)?;
+                    let wire_id = row.get(13)?;
                     Ok(channel.map(|channel| ChatChannelSummary {
                         channel,
                         thread_count,
                         unread_count,
+                        wire_id,
                     }))
                 })
                 .map_err(DomainError::sql_corrupt)?;
@@ -7653,19 +7661,30 @@ fn record_channel_wire_id(
     Ok(())
 }
 
+/// Scalar subquery for a channel's canonical wire id: the lowest mapped wire
+/// id. `get_channel_wire_id` and `list_channels` share it so both return the
+/// same id for a channel with several mappings.
+fn canonical_channel_wire_id_sql(workspace_id: &str, channel_id: &str) -> String {
+    format!(
+        "(SELECT w.wire_id FROM chat_channel_wire_ids w \
+          WHERE w.workspace_id = {workspace_id} AND w.channel_id = {channel_id} \
+          ORDER BY w.wire_id LIMIT 1)"
+    )
+}
+
 fn wire_id_for_channel_id(
     conn: &Connection,
     workspace_id: &str,
     channel_id: &str,
 ) -> Result<Option<String>, DomainError> {
-    conn.query_row(
-        "SELECT wire_id FROM chat_channel_wire_ids \
-         WHERE workspace_id = ?1 AND channel_id = ?2 ORDER BY wire_id LIMIT 1",
-        params![workspace_id, channel_id],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(DomainError::sql_corrupt)
+    let sql = format!("SELECT {}", canonical_channel_wire_id_sql("?1", "?2"));
+    conn.prepare_cached(&sql)
+        .and_then(|mut stmt| {
+            stmt.query_row(params![workspace_id, channel_id], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+        })
+        .map_err(DomainError::sql_corrupt)
 }
 
 fn channel_by_id(
