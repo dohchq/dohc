@@ -28,7 +28,7 @@ Sharing, ending and changing the level move all three parts together, in one rel
 
 Placing a widget grants nothing, and sharing a canvas alone never widens access to its sources. The Share sheet lists each list on the canvas that the owner owns. The owner includes a list by choosing its operations, and that choice is what grants. A list the owner doesn't own, such as another owner's connected list, can't be included.
 
-Lists come through operations, not their files. An Edit recipient can't change a list's automations, so including a list never stops the owner's automations. A list whose folder sits inside the canvas folder, as in some older canvases, works the same way: the owner includes it by choosing operations, and dohc keeps its folder out of the canvas grant without moving it or asking the owner to.
+Lists come through operations, not their files. An Edit recipient can't change a list's automations, so including a list never stops the owner's automations. A list whose folder sits inside the canvas folder, as in some older canvases, works the same way: dohc leaves every list folder inside the canvas folder out of the canvas grant, whether or not the owner includes the list, without moving it or asking the owner to. The owner includes it by choosing operations, like any other list.
 
 The person invited sees the Room's whole history, including messages that quote lists or files the owner didn't include. The Share sheet says so in one line. It is not a confirm step.
 
@@ -41,6 +41,7 @@ An app's live reload stops only for shares that reach it: an editing grant, a fo
 ## Limits
 
 - A list on a canvas shared below Edit is read-only. The relay doesn't cap a named person's data grant by their level on its own, so the share operation offers only read operations below Edit, and lowering the level drops write operations in the same step.
+- A path grant can't leave out a subfolder today. Keeping list folders inside a canvas out of its grant needs a selector that leaves out paths, honored by the share filter, the recipient's copy and live reload. A list created in or moved into a shared canvas changes that list of left-out paths.
 - Only Data Collections can be included. Document Collections, whose records are files, and apps wait.
 - Rows a list stamps with a grant's id belong to that grant. Ending a share and sharing again mints a new grant, and operations that filter rows by the caller's grant no longer reach rows stamped with the old one.
 - The share operation grants only the canvas's own Room: a channel, not a direct message, whose folder is the canvas folder and which the owner's log names. On its own, the chat lane accepts direct messages and channels the relay hasn't seen yet.
