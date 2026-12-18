@@ -13,7 +13,7 @@ import {
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
-  openExplorerView,
+  openHomeFilesModal,
 } from "../helpers/workspace";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -107,7 +107,7 @@ async function tableSample(page: Page, initial: boolean) {
         const previous = region();
         const target = initial
           ? document.querySelector<HTMLElement>(
-              '[data-testid="tree-row"][data-path="performance"][data-collection="true"]',
+              '[data-testid="home-file-row"][data-path="performance/dataset.json"]',
             )
           : [...(previous?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
               (button) => button.textContent?.trim() === "Refresh",
@@ -343,11 +343,12 @@ globalThis.operations.count=(ctx)=>{if(ctx.caller.kind!=='owner')ctx.refuse('for
     desktop = await launchDesktopApp({ workspace });
     page = desktop.page;
     await openWorkspaceFromFirstRun(page, workspace);
-    await openExplorerView(page);
-    await expect(page.getByRole("treeitem", { name: "performance", exact: true })).toHaveAttribute(
-      "data-collection",
-      "true",
-    );
+    // The cold sample starts at the click that opens the Collection from the canvas Files list.
+    const homeFiles = await openHomeFilesModal(page);
+    await homeFiles.getByLabel("Filter files").fill("performance/dataset.json");
+    await expect(
+      homeFiles.locator('[data-testid="home-file-row"][data-path="performance/dataset.json"]'),
+    ).toBeVisible();
     const coldMs = await tableSample(page, true);
     const warm: number[] = [],
       input: number[] = [];

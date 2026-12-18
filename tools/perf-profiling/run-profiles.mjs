@@ -15,9 +15,6 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "../..");
 const desktopRoot = join(repoRoot, "apps", "desktop");
 const SCENARIOS = [
-  { artifact: "switch-profile", spec: "switch-profile.spec.ts" },
-  { artifact: "explorer-profile", spec: "explorer-profile.spec.ts" },
-  { artifact: "quickopen-graph", spec: "quickopen-graph.spec.ts" },
   { artifact: "excalidraw-profile", spec: "excalidraw-profile.spec.ts" },
   { artifact: "bigdoc-profile", spec: "bigdoc-profile.spec.ts" },
   { artifact: "bigdoc-read-profile", spec: "bigdoc-read-profile.spec.ts" },
@@ -27,7 +24,7 @@ function usage() {
   return [
     "Usage: node tools/perf-profiling/run-profiles.mjs --output <directory> [--seed <uint32>] [--tiny] [--headed]",
     "",
-    "--tiny seeds a 200-file large-flat fixture and shortens timed interactions for one plumbing smoke run.",
+    "--tiny seeds smaller fixtures and shortens timed interactions for one plumbing smoke run.",
   ].join("\n");
 }
 
@@ -167,23 +164,6 @@ async function sha256Tree(root) {
   return hash.digest("hex");
 }
 
-function percentile(values, fraction) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((left, right) => left - right);
-  return sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)];
-}
-
-function summarizeSeries(values) {
-  const finite = values.filter(Number.isFinite);
-  return {
-    count: finite.length,
-    median: percentile(finite, 0.5),
-    p95: percentile(finite, 0.95),
-    min: finite.length > 0 ? Math.min(...finite) : null,
-    max: finite.length > 0 ? Math.max(...finite) : null,
-  };
-}
-
 function topSelfTimeFunctions(profile) {
   if (!profile || !Array.isArray(profile.nodes)) return [];
   const selfTimeByNode = new Map();
@@ -236,65 +216,11 @@ function commonSummary(measurements) {
 }
 
 function summarizeArtifacts(artifacts) {
-  const switchMeasurements = artifacts["switch-profile"]?.measurements;
-  const explorer = artifacts["explorer-profile"]?.measurements;
-  const quickOpen = artifacts["quickopen-graph"]?.measurements;
   const excalidraw = artifacts["excalidraw-profile"]?.measurements;
   const bigDoc = artifacts["bigdoc-profile"]?.measurements;
   const bigDocRead = artifacts["bigdoc-read-profile"]?.measurements;
-  const phases = [
-    "switch-start",
-    "session-admitted",
-    "files-painted",
-    "files-revalidated",
-    "history-ready",
-    "restored-active-surface-ready",
-  ];
-  const phaseOffsetsMs = switchMeasurements
-    ? Object.fromEntries(
-        phases.map((phase) => [
-          phase,
-          summarizeSeries(
-            switchMeasurements.timeline.flatMap((entry) =>
-              Number.isFinite(entry.phases[phase]) ? [entry.phases[phase]] : [],
-            ),
-          ),
-        ]),
-      )
-    : null;
 
   return {
-    switch: switchMeasurements
-      ? {
-          ...commonSummary(switchMeasurements),
-          switches: switchMeasurements.switches,
-          elapsedMs: switchMeasurements.elapsedMs,
-          phaseOffsetsMs,
-        }
-      : null,
-    explorer: explorer
-      ? {
-          ...commonSummary(explorer),
-          mountedRows: explorer.mountedRows,
-          mountedRowsAfterExpand: explorer.mountedRowsAfterExpand,
-          expandToAriaMs: explorer.expandToAriaMs,
-          expandToFirstChildMs: explorer.expandToFirstChildMs,
-          expandToLastRowMs: explorer.expandToLastRowMs,
-          endNavigationToLastRowMs: explorer.endNavigationToLastRowMs,
-          interactionDurationMs: explorer.interactionDurationMs,
-          taskDurationSeconds: explorer.performance?.delta?.TaskDuration ?? null,
-          scriptDurationSeconds: explorer.performance?.delta?.ScriptDuration ?? null,
-        }
-      : null,
-    quickOpenGraph: quickOpen
-      ? {
-          ...commonSummary(quickOpen),
-          queryTimings: quickOpen.queryTimings,
-          graphOpenToReadyMs: quickOpen.graphOpenToReadyMs,
-          graphDocCount: quickOpen.graphDocCount,
-          graphLinkCount: quickOpen.graphLinkCount,
-        }
-      : null,
     excalidraw: excalidraw
       ? {
           ...commonSummary(excalidraw),
@@ -311,6 +237,7 @@ function summarizeArtifacts(artifacts) {
           bytes: artifacts["bigdoc-profile"].fixture?.bytes ?? null,
           typedCharacters: bigDoc.typedCharacters,
           typingDurationMs: bigDoc.typingDurationMs,
+          savedAfterTypingMs: bigDoc.savedAfterTypingMs ?? null,
           elapsedMs: bigDoc.elapsedMs,
           markdownOpenMs: bigDoc.rendererMarks?.after?.measures?.["markdown-open"] ?? null,
           taskDurationSeconds: bigDoc.performance?.delta?.TaskDuration ?? null,

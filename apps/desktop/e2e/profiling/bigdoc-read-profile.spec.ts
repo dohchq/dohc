@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { explorerRow, revealExplorerPath } from "../helpers/workspace";
+import { openHomeFile, openHomeFilesModal } from "../helpers/workspace";
 import { startCdpCapture } from "./cdpCapture";
 import {
   launchFixture,
@@ -13,12 +13,12 @@ test("profiles a settled read of the 3 MiB Markdown document", async () => {
   try {
     const { page, desktop, manifest } = context;
     const document = oversizedReadDoc(manifest);
-    await revealExplorerPath(page, document.path);
+    await openHomeFilesModal(page);
     const beforeMarks = await readRendererMarks(page);
     const capture = await startCdpCapture(desktop.app, page);
     const startedAt = performance.now();
 
-    await explorerRow(page, document.path).click();
+    await openHomeFile(page, document.path);
     const source = page.getByTestId("markdown-source-view");
     const content = source.locator(".cm-content");
     await expect(source).toBeVisible({ timeout: 240_000 });
