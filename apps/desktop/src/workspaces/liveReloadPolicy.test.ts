@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
 import type { EndedGrant, RosterListing } from "@dohc/automation-executor/roster-listing";
+import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { RegistryEntry } from "./registryStore";
 import {
+  canAutoUpdateApp,
   checkLiveReloadSourceProvenance,
   grantCanEditFiles,
   isSoloPersonalLiveReloadAllowed,
@@ -56,6 +58,28 @@ const allowed = (input: Partial<PolicyInput> = {}) =>
     paths: ["apps/shop"],
     ...input,
   });
+
+describe("canAutoUpdateApp", () => {
+  const app = { versionId: "main", capabilities: [{ kind: "dataset" }] } as AppPublicationCandidate;
+
+  it("follows saved changes only for a Main app with Collection capabilities and no other grant", () => {
+    expect(canAutoUpdateApp(app)).toBe(true);
+    expect(canAutoUpdateApp({ ...app, versionId: "feature" })).toBe(false);
+    expect(
+      canAutoUpdateApp({
+        ...app,
+        capabilities: [{ kind: "collection-create" }],
+      } as AppPublicationCandidate),
+    ).toBe(false);
+    for (const grant of [
+      { external: [{ name: "count" }] },
+      { workSummary: true },
+      { agent: true },
+      { signIn: true },
+    ])
+      expect(canAutoUpdateApp({ ...app, ...grant } as AppPublicationCandidate)).toBe(false);
+  });
+});
 
 describe("isSoloPersonalLiveReloadAllowed", () => {
   it("allows a never-synced home, and a synced or paused one whose signed-in owner shares no edit", () => {

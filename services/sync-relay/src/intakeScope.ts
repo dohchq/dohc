@@ -1,4 +1,5 @@
 import type { BinaryLike } from "node:crypto";
+import { carriesAppGrant } from "@dohc/security-contract/app-grants";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
@@ -143,10 +144,7 @@ export function isIntakeCandidate(pin: IntakePin, candidate: AppPublicationCandi
     others.length === 0 &&
     candidate.appRoot === "app" &&
     candidate.versionId === "main" &&
-    !candidate.external?.length &&
-    !candidate.signIn &&
-    !candidate.agent &&
-    !candidate.workSummary &&
+    !carriesAppGrant(candidate) &&
     dataset?.kind === "dataset" &&
     dataset.datasetId === pin.datasetId &&
     dataset.revisionSha256 === pin.revisionSha256 &&

@@ -3,11 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
+import { isIntakeCandidate } from "./intakeScope";
 import { hashLinkBearer } from "./linkSecurity";
 import { createSyncRelayHandler } from "./server";
 import { openSyncRelayStorage } from "./storage";
@@ -342,6 +344,15 @@ it("hosts one app on one View link, takes records from visitors, and keeps every
     });
   expect((await publish(candidateFor([owned], bytes))).status).toBe(409);
   expect((await publish(candidateFor([create], bytes, { signIn: true }))).status).toBe(409);
+  const plain = candidateFor([create], bytes) as AppPublicationCandidate;
+  expect(isIntakeCandidate(pin, plain)).toBe(true);
+  for (const grant of [
+    { external: [{ name: "count" }] },
+    { workSummary: true },
+    { agent: true },
+    { signIn: true },
+  ])
+    expect(isIntakeCandidate(pin, { ...plain, ...grant } as AppPublicationCandidate)).toBe(false);
   expect(
     (
       await publish(

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { carriesAppGrant } from "@dohc/security-contract/app-grants";
 import {
   parseAppPublicationCandidate,
   type AppPublicationCandidate,
@@ -147,10 +148,7 @@ export async function prepareIntake(
     capability.linkReads?.length ||
     capability.operationIds.length !== 1 ||
     capability.createFields?.length !== 1 ||
-    appCandidate.external ||
-    appCandidate.workSummary ||
-    appCandidate.agent ||
-    appCandidate.signIn
+    carriesAppGrant(appCandidate)
   )
     throw new Error(
       "A link app can only add records to one list. Remove its other lists, actions, sign-in, outside services and agent access.",

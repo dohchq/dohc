@@ -19,7 +19,7 @@ import {
   resolveAppDatasetCapability,
 } from "@dohc/security-contract/dataset-authorization";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
-import { appGrantRefusal } from "@dohc/security-contract/app-grants";
+import { appGrantRefusal, carriesAppGrant } from "@dohc/security-contract/app-grants";
 import {
   APP_PUBLICATION_LIMITS,
   prepareLocalAppPublication,
@@ -762,10 +762,7 @@ export function createLocalOwnerAppPublicationHandler<
       });
       if (opening) {
         if (
-          candidate.external ||
-          candidate.workSummary ||
-          candidate.agent ||
-          candidate.signIn ||
+          carriesAppGrant(candidate) ||
           prepared.likelySecrets.length ||
           candidate.capabilities.some((cap) => cap.kind !== "dataset")
         )
