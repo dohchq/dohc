@@ -40,6 +40,7 @@ import {
   watchLiveSessions,
 } from "../documentVersionKey";
 import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
+import { FileViewHostProvider, liveEditingPausedPaths } from "../fileViewHost";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { OpenSharedView, shareLevel } from "../OpenSharedView";
 import { dialogPanel, Overlay } from "../Overlay";
@@ -1396,9 +1397,20 @@ function RuntimeInner(props: {
 
   const allFiles = props.deskFiles ?? props.initialFiles ?? NO_FILES;
   const allFolders = props.deskFolders ?? props.initialFolders ?? NO_FOLDERS;
+  // Rebuilt only when a status read changes the lists, so a file view looks
+  // its path up once per render.
+  const livePausedPaths = syncStatus?.ownerLivePausedPaths;
+  const liveQuarantines = syncStatus?.ownerLiveQuarantines;
+  const fileViewHost = useMemo(
+    () => ({
+      workspaceId,
+      liveEditingPaused: liveEditingPausedPaths(livePausedPaths, liveQuarantines),
+    }),
+    [workspaceId, livePausedPaths, liveQuarantines],
+  );
 
   return (
-    <>
+    <FileViewHostProvider value={fileViewHost}>
       <div
         inert={props.workspaceStopped || undefined}
         className="relative isolate z-0 h-full w-full"
@@ -1752,6 +1764,6 @@ function RuntimeInner(props: {
       ) : null}
 
       <ExternalLinkConfirm workspaceId={workspaceId} />
-    </>
+    </FileViewHostProvider>
   );
 }

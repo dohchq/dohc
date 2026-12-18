@@ -11,6 +11,7 @@ import {
   WYSIWYG_MARKDOWN_THRESHOLD_BYTES,
   exceedsUtf8Bytes,
 } from "../workspaces/workspaceTextLimits";
+import { useFileViewHost } from "./fileViewHost";
 import { DrawingView } from "./DrawingView";
 import { lossyNoteRefusal } from "@dohc/ydoc-projection/lossy-markdown";
 import {
@@ -347,8 +348,6 @@ type FileInspectorProps = {
   // a page shows this mark in place of its Edit toggle, since controls the level
   // does not allow are absent, not disabled.
   levelMark?: LevelMark | null;
-  // Live editing is paused for this note: the server refused its edits, or too many wait.
-  liveEditingPaused?: "refused" | "full";
   // A share shows this new note, and the server has no file for it yet.
   pendingShare?: boolean;
   onOpenLiveDocuments?: (path: string) => void;
@@ -410,6 +409,8 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   const allows = props.allows ?? pathAllows({ shareView: false }, props.path);
   const readOnly = !allows.editable;
   const receivedShare = allows.received;
+  // Live editing is paused for this note: the server refused its edits, or too many wait.
+  const liveEditingPaused = useFileViewHost(props.workspaceId)?.liveEditingPaused.get(props.path);
   const onSharePath = allows.shareable ? props.onSharePath : undefined;
   const localBufferSnapshot = useSyncExternalStore(
     localBuffer.subscribe,
@@ -1025,7 +1026,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             forceReadOnly={readOnly}
             readOnlyRefreshPending={awaitingReadOnlyRead}
             levelMark={props.levelMark}
-            liveEditingPaused={receivedShare ? undefined : props.liveEditingPaused}
+            liveEditingPaused={receivedShare ? undefined : liveEditingPaused}
             pendingShare={!receivedShare && props.pendingShare}
             onOpenLiveDocuments={props.onOpenLiveDocuments}
             reopenKey={engineVersionKey}
