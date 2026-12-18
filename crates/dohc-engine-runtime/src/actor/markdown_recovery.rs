@@ -32,8 +32,11 @@ const UNWRITTEN_NOTES: &str = "
     SELECT d.version_id,d.object_id,d.path,COALESCE(d.lineage_claim_id,''),
            d.last_local_update_seq,d.head_update_seq,
            COALESCE(d.last_settled_sha,CASE WHEN d.settle_seq=0 THEN d.seed_source_sha256 END)
-    FROM ydoc_docs d JOIN active_versions USING(workspace_id,version_id)
+    FROM ydoc_docs d
     WHERE d.workspace_id=?1 AND d.path IS NOT NULL AND d.content_kind IN ('plaintext','richdoc')
+      AND d.version_id=COALESCE(
+          (SELECT version_id FROM active_versions WHERE workspace_id=?1),
+          (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id=?1))
       AND d.last_local_update_seq>0
       AND (d.last_local_update_seq>COALESCE(d.settled_update_seq,0)
         OR (d.last_local_update_seq>d.settle_prior_update_seq AND EXISTS (

@@ -1067,6 +1067,10 @@ async fn interrupted_note(base: &str, edit: bool) -> ScratchDir {
     std::fs::write(&file, base).unwrap();
     let first = Restart::open(&scratch, false).await;
     let open = first.service.open(Some(&first.handle)).unwrap();
+    open.actor
+        .ensure_main_version("w".into(), 1, Arc::new(NoFaults), CancellationToken::new())
+        .await
+        .unwrap();
     if !base.is_empty() {
         open.actor
             .capture_ingest(
@@ -1137,6 +1141,18 @@ async fn interrupted_note(base: &str, edit: bool) -> ScratchDir {
     );
     drop(open);
     first.close().await;
+    // A fresh desktop home uses main without ever selecting a version.
+    let store = EngineStore::open_read_only(&engine_db_path(&scratch).unwrap()).unwrap();
+    let explicit = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM active_versions WHERE workspace_id='w')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+        })
+        .unwrap();
+    assert!(!explicit);
     assert_eq!(std::fs::read_to_string(file).unwrap(), base);
     scratch
 }
