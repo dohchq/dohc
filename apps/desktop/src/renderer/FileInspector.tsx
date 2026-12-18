@@ -66,7 +66,6 @@ import {
 } from "./sharedLocalDocument";
 import { documentVersionKey } from "./documentVersionKey";
 import { contentRevision, NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
-import type { AboutNotices } from "./workbench/AccessStatus";
 import { pathAllows, type PathAllows } from "./shell/pathAllows";
 
 // Builds the privileged URL the dohc-file protocol serves bytes from. The
@@ -360,10 +359,6 @@ type FileInspectorProps = {
   // A new page's file: its editor takes the keystrokes the page held, and
   // null says none will.
   onEditorReady?: (editor: PageEditor | null) => void;
-  // Inline change marks: a mark's popover opens the full change.
-  onOpenMomentDiff?: (momentId: string, path: string) => void;
-  provenanceNotices?: AboutNotices;
-  historyEnabled?: boolean;
 };
 
 function useRetainedLocalDocument(key: string): SharedLocalDocument {
@@ -1009,11 +1004,12 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             documentKey={key}
             truncated={truncated}
             truncatedNotice={truncatedNotice}
-            historyEnabled={props.historyEnabled ?? false}
+            historyEnabled={host?.historyEnabled ?? false}
             receivedShare={receivedShare}
             changeMarksRefreshKey={refreshKey}
-            provenanceNotices={props.provenanceNotices}
-            onOpenMomentDiff={props.onOpenMomentDiff}
+            {...(host
+              ? { provenanceNotices: host.markNotices, onOpenMomentDiff: host.openMomentDiff }
+              : {})}
             scrollTarget={props.scrollTarget}
             headingTarget={props.headingTarget}
             onOpenPath={props.onOpenPath}

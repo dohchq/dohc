@@ -1537,13 +1537,25 @@ function RuntimeInner(props: {
     held: (notices.heldFiles ?? [])
       .filter((file) => file.workspaceId === workspaceId)
       .map((file) => file.path),
+    // Main's answer to whether anything records here: a home whose History
+    // can't record or has paused marks no changes.
+    history:
+      syncStatus != null &&
+      !(
+        syncStatus.historyShareView ||
+        syncStatus.historyRecordingUnavailable ||
+        syncStatus.engineStoreRefused
+      ) &&
+      !isHistoryPaused(syncStatus),
   });
   const { retryHeldCapture } = notices;
+  const { openHomeHistory } = props;
   const fileViewHost = useMemo(() => {
     const facts = JSON.parse(fileViewFacts) as {
       paused: ReturnType<typeof liveEditingPausedEntries>;
       pendingShare: string[];
       held: string[];
+      history: boolean;
     };
     return {
       workspaceId,
@@ -1551,8 +1563,11 @@ function RuntimeInner(props: {
       pendingShare: new Set(facts.pendingShare),
       captureHeld: new Set(facts.held),
       retryHeldCapture: (path: string) => void retryHeldCapture(path),
+      historyEnabled: facts.history,
+      openMomentDiff: (momentId: string, path: string) => openHomeHistory({ momentId, path }),
+      markNotices: aboutNotices,
     };
-  }, [workspaceId, fileViewFacts, retryHeldCapture]);
+  }, [workspaceId, fileViewFacts, retryHeldCapture, openHomeHistory, aboutNotices]);
 
   return (
     <FileViewHostProvider value={fileViewHost}>
