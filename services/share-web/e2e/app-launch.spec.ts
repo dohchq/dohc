@@ -4,15 +4,13 @@ import { createHash } from "node:crypto";
 import { testCertificate } from "./testCertificate";
 import { createAppLaunchHandler } from "../src/appLaunch";
 
-test("real HTTPS top-level handoff keeps app authority outside its opaque child", async () => {
+async function serveApp(bundle: string) {
   const viewer = "https://viewer.example.com",
     publicationId = "a".repeat(64);
   let active = true;
   const events: Array<{ path: string; status: number; origin: string | null; cookie: boolean }> =
     [];
-  const bytes = Buffer.from(
-    `document.getElementById('root').textContent='App loaded';document.body.insertAdjacentHTML('beforeend','<a id="out" href="https://external.example.org/page">Outside</a><button id="own">Own window</button>');document.getElementById('own').addEventListener('click',()=>{window.ownOpen=window.open('https://external.example.org/page')});fetch('https://external.example.org/allowed',{method:'POST',body:'permitted'}).then(r=>r.text()).then(t=>document.body.dataset.external=t);`,
-  );
+  const bytes = Buffer.from(bundle);
   const file = {
     path: "bundle.js",
     sha256: createHash("sha256").update(bytes).digest("hex"),
@@ -94,6 +92,26 @@ test("real HTTPS top-level handoff keeps app authority outside its opaque child"
       "--no-proxy-server",
     ],
   });
+  const close = async () => {
+    await browser.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+  return {
+    viewer,
+    events,
+    browser,
+    close,
+    end: () => {
+      active = false;
+    },
+  };
+}
+
+test("real HTTPS top-level handoff keeps app authority outside its opaque child", async () => {
+  const { viewer, events, browser, close, end } = await serveApp(
+    `document.getElementById('root').textContent='App loaded';document.body.insertAdjacentHTML('beforeend','<a id="out" href="https://external.example.org/page">Outside</a><button id="own">Own window</button>');document.getElementById('own').addEventListener('click',()=>{window.ownOpen=window.open('https://external.example.org/page')});fetch('https://external.example.org/allowed',{method:'POST',body:'permitted'}).then(r=>r.text()).then(t=>document.body.dataset.external=t);`,
+  );
   try {
     const context = await browser.newContext(),
       page = await context.newPage();
@@ -151,15 +169,33 @@ test("real HTTPS top-level handoff keeps app authority outside its opaque child"
     await page.reload();
     await expect(page.frameLocator("iframe").locator("#root")).toHaveText("App loaded");
     expect(events.filter((e) => e.path === "/bootstrap" && e.status === 200)).toHaveLength(2);
-    active = false;
+    // Only the app's own frame can report that it stopped working, so the session below still ends normally.
+    await page.evaluate(() => postMessage({ kind: "dohc-app-error", message: "not the app" }, "*"));
+    end();
     await expect(page.getByRole("status")).toHaveText(
       "This app session ended. Reopen the share link.",
       { timeout: 20000 },
     );
     await expect(page.locator("iframe")).toHaveCount(0);
   } finally {
-    await browser.close();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await close();
+  }
+});
+
+test("an app whose error leaves it blank says it stopped working, without the error", async () => {
+  const { viewer, browser, close } = await serveApp(
+    `throw new Error("Orders failed to load with key sk-private-detail");`,
+  );
+  try {
+    const page = await (await browser.newContext()).newPage();
+    await page.goto(viewer);
+    await page.getByRole("button", { name: "Open app" }).click();
+    await expect(page.getByRole("status")).toHaveText(
+      "This app stopped working. Tell the person who shared it with you.",
+    );
+    await expect(page.locator("iframe")).toHaveCount(0);
+    expect(await page.content()).not.toContain("sk-private-detail");
+  } finally {
+    await close();
   }
 });

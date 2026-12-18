@@ -434,6 +434,7 @@ it("keeps the launch page policy strict and its words free of link and workspace
     "This app session ended. Reopen the share link.",
     "This app can't find its data. Ask the person who shared it with you.",
     "This app was updated. Reopen the share link to get the new version.",
+    "This app stopped working. Tell the person who shared it with you.",
     "",
   ]);
   for (const detail of [
