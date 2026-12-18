@@ -10,11 +10,11 @@ supersedes:
 
 # Share is the only access model, and the canvas is the unit of sharing
 
-This records a decision the owner made on 2026-12-18. Most of it is not built yet. Built today: a share of a path by email or link at View, Comment or Edit, Collection operation grants keyed to any share grant, chat and Group grants, and the shared view for received shares.
+This records a decision the owner made on 2026-12-18. Most of it is not built yet. Built today: a share of a path by email or link at View, Comment or Edit, Collection operation grants keyed to a named person's path share, chat and Group grants, and the shared view for received shares.
 
 dohc had two ways to give access. Share grants a file or folder to a named person or a link. Workspace membership let a person join a whole home, with roles, one member level, folder and Group access rules, an invite link, and member apps. Membership lost its desktop screens with the workbench and works against the direction of one private home with many canvases. We keep Share and retire membership: the whole-home join, roles, member level, folder and Group access rules, invite links and member apps. A team space, a home made for a team where everyone sees everything, may come back later as its own design.
 
-People work together on a canvas, so the canvas is the unit of sharing. An owner shares a canvas with a named person by email at View, Comment or Edit. The person opens it in the isolated shared view and gets the canvas's own files, the lists the owner includes, and the canvas's Room. A canvas shared by link gets its files only, because data grants go only to named people.
+People work together on a canvas, so the canvas is the unit of sharing. An owner shares a canvas with a named person by email at View, Comment or Edit. The person opens it in the isolated shared view and gets the canvas's own files, the lists the owner includes, and the canvas's Room. A canvas shared by link gets its files only, because data grants go only to named people and chat grants have no links.
 
 ## The grant
 
@@ -22,13 +22,13 @@ One share per recipient holds three parts:
 
 - A path grant on the canvas folder only, at the canvas's level.
 - A linked `kind: "chat"` grant on the Room's channel. View maps to read-only. Comment and Edit map to read-write.
-- One Collection operation grant for each included Data Collection, keyed to the canvas grant. A path grant's level already reaches a named Collection without its folder in the grant's paths.
+- One Collection operation grant for each included Data Collection, keyed to the canvas grant. A named path grant already reaches a Collection without its folder in the grant's paths. The operations granted decide what the person can do.
 
-Sharing, ending and changing the level move all three parts together, in one relay operation that the UI, CLI and MCP call. Adding or removing a list later changes only its operation grant. The canvas grant's paths never change, so nothing is rebuilt and the recipient's copy never conflicts.
+Sharing, ending and changing the level move all three parts together, in one relay operation that the UI, CLI and MCP call. Adding or removing a list later changes only its operation grant. The canvas grant's paths never change, so nothing is rebuilt and the recipient's copy keeps the same selector.
 
 Placing a widget grants nothing, and sharing a canvas alone never widens access to its sources. The Share sheet lists each list on the canvas that the owner owns. The owner includes a list by choosing its operations, and that choice is what grants. A list the owner doesn't own, such as another owner's connected list, can't be included.
 
-Lists come through operations, not their files. An Edit recipient can't rewrite a list's rules or automations, so including a list never stops the owner's automations.
+Lists come through operations, not their files. An Edit recipient can't change a list's automations, so including a list never stops the owner's automations. A list whose folder sits inside the canvas folder, as in some older canvases, works the same way: the owner includes it by choosing operations, and dohc keeps its folder out of the canvas grant without moving it or asking the owner to.
 
 The person invited sees the Room's whole history, including messages that quote lists or files the owner didn't include. The Share sheet says so in one line. It is not a confirm step.
 
@@ -36,22 +36,22 @@ The canvas's layout file comes with its folder as it is. It holds each widget's 
 
 A recipient can build a personal app on an included list. The app runs only the operations the owner granted. Building your own app on someone else's list moves from membership onto Share.
 
-An app's live reload stops only for shares that reach it: an editing grant, a former editor, an ended grant or an ended link whose paths cover the app's folder or a file its build reads. Sharing one canvas never stops live reload for the rest of the home.
+An app's live reload stops only for shares that reach it: an editing grant, a former editor, an ended grant or an ended link whose paths cover the app's folder or a file its build reads. Sharing one canvas never stops live reload for the rest of the home. A synced edit anywhere in the home still sends running live reloads to review until the engine counts changes per path ([#5719](https://github.com/dohchq/dohc/issues/5719)).
 
 ## Limits
 
-- A list on a canvas shared below Edit is read-only. Writes need Edit on the canvas grant.
+- A list on a canvas shared below Edit is read-only. The relay doesn't cap a named person's data grant by their level on its own, so the share operation offers only read operations below Edit, and lowering the level drops write operations in the same step.
 - Only Data Collections can be included. Document Collections, whose records are files, and apps wait.
-- Rows a list stamps with a grant's id belong to that grant. Ending a share and sharing again mints a new grant, and the recipient no longer reaches those rows.
-- The share operation grants the Room only once the owner's log names its channel as an ordinary channel. On its own, the chat lane accepts a channel the relay has not seen yet.
-- The recipient's agent uses the file, page and Collection commands that already work in a received share. Chat from the CLI stays refused there, so the agent doesn't take part in the Room.
+- Rows a list stamps with a grant's id belong to that grant. Ending a share and sharing again mints a new grant, and operations that filter rows by the caller's grant no longer reach rows stamped with the old one.
+- The share operation grants only the canvas's own Room: a channel, not a direct message, whose folder is the canvas folder and which the owner's log names. On its own, the chat lane accepts direct messages and channels the relay hasn't seen yet.
+- In a received share today, the recipient's agent can only read: Data Collection commands, file and page writes, and chat writes from the CLI are refused. Before membership is retired, the recipient's agent gets the list operations the owner granted and, at Edit, file and page writes, through the same operations as the shared view. It still doesn't post in the Room.
 
 ## Considered options
 
 - **Keep membership beside Share.** Rejected. Two permission models mean two sets of rules to explain, enforce and test, and membership no longer has a desktop screen.
 - **Turn each membership into a share of the whole home.** Rejected. Folder and Group rules have no equivalent in a path share, and it keeps the whole-home model alive under another name. Memberships end instead.
 - **Share the Room as a `kind: "group"` grant.** Rejected. A Group grant also grants its folder, at Edit when the chat is read-write, and a Room's folder is the canvas folder. A canvas shared at View with a Room the person can post in would then give Edit on the canvas files.
-- **Put each included list's folder in the canvas grant's paths.** Rejected. Adding a list would change the grant's paths and force a rebuild, and an Edit recipient could rewrite the list's rules and automations.
+- **Put each included list's folder in the canvas grant's paths.** Rejected. Adding a list would change the grant's paths and force a rebuild, and an Edit recipient could rewrite the list's automations.
 - **Share a list automatically when its widget is on the canvas.** Rejected. Placing a widget grants no access, and an owner arranging a canvas would widen access without choosing to.
 
 ## Consequences
