@@ -219,11 +219,17 @@ export async function arrangePhoneCanvas(
       replica.ownerUserId,
       workspaceId,
       input.additions,
+      layout.cards,
     );
     if (!added) return null;
     const next = arrangeCanvas(layout, input, added.references);
-    if (next === layout) return file.sha256;
-    const text = print(next);
+    const momentId = "moment-phone-arrange-" + requestId;
+    if (next === layout) {
+      // A skipped duplicate still needs a receipt so a retry cannot restore a removed widget.
+      const skipped = input.additions?.some((a) => !layout.cards.some((c) => c.id === a.id));
+      if (!skipped || (await files.getMoment({ workspaceId, momentId }))) return file.sha256;
+    }
+    const text = next === layout ? file.text : print(next);
     if (Buffer.byteLength(text) > LIVE_MARKDOWN_MAX_BYTES) return null;
     await authorize();
     if (!current(file.sha256) || !added.current()) return null;
@@ -233,6 +239,7 @@ export async function arrangePhoneCanvas(
       text,
       publish: true,
       expectedSha256: file.sha256,
+      momentId,
       requestId: correlationId,
       metadata: { origin: "api", correlationId },
       author: { kind: "human", humanId: replica.ownerUserId },

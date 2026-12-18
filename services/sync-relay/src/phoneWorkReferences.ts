@@ -1,5 +1,8 @@
 import {
   isCanvasFile,
+  isWorkCard,
+  sameWidget,
+  type Layout,
   type ArrangeCanvas,
   type CanvasSource,
 } from "@dohc/workspace-contracts/canvas";
@@ -172,6 +175,7 @@ export async function canvasReferences(
   userId: string,
   workspaceId: string,
   additions: ArrangeCanvas["additions"] = [],
+  cards: Layout["cards"] = [],
 ) {
   const { storage } = library;
   const objectAt = (path: string) =>
@@ -200,6 +204,7 @@ export async function canvasReferences(
     return objectId ? { kind: "app", versionId: "main", objectId } : null;
   }
   const references = new Map<string, string>();
+  const targets = new Map<string, WorkTarget>();
   const checks: Array<() => boolean> = [];
   for (const { id, source } of additions) {
     if (source.kind === "room") continue;
@@ -210,11 +215,21 @@ export async function canvasReferences(
     const selected = target(source);
     if (!selected) return null;
     checks.push(() => JSON.stringify(target(source)) === JSON.stringify(selected));
+    targets.set(id, selected);
+  }
+  // Desktop can give the same work another reference. Keep the one already on this widget.
+  const placed = targets.size ? cards.filter(isWorkCard) : [];
+  const defaults = placed
+    .filter((c) => sameWidget(c, { reference: c.reference }))
+    .map((c) => c.reference);
+  for (const [id, selected] of targets) {
+    const existing = placed.find((c) => c.id === id);
     try {
       const { reference } = await storage.makeWorkReference({
         workspaceId,
         reader: { kind: "user", userId },
         target: selected,
+        preferred: existing ? [existing.reference] : defaults,
         createdAtMs: Date.now(),
       });
       references.set(id, reference);

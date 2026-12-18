@@ -1263,7 +1263,6 @@ export function createPhoneCollections(options: {
   }
 
   return {
-    /** Called only for a live table reference already authorized for the workspace owner. */
     canvasTable(userId: string, workspaceId: string, datasetId: string, tableId: string) {
       if (!options.host) return null;
       try {

@@ -963,7 +963,8 @@ describe.skipIf(engine.missing)(
           bounds: { ...bounds, y: 400 },
           source: { kind: "browser", url: "https://example.com/map?q=Lisbon" },
         } as const;
-        const add = { ...edit, additions: [file, web, { ...web, id: randomUUID() }] };
+        const room = { id: randomUUID(), bounds, source: { kind: "room" } } as const;
+        const add = { ...edit, additions: [file, web, { ...web, id: randomUUID() }, room] };
         expect(await phone.arrangeCanvas(add)).toMatchObject(canvas);
         await stack.restartCopies();
         expect(await phone.arrangeCanvas(add)).toMatchObject(canvas);
@@ -996,6 +997,31 @@ describe.skipIf(engine.missing)(
             target: { kind: "file", objectId: page.objectId, versionId: "main" },
           });
         });
+        // A second desktop can publish a reference that sorts before the one on the canvas.
+        stack.storage.appendLogBatch({
+          workspaceId,
+          originId: "other-desktop",
+          ops: [],
+          workReferences: {
+            userId: OWNER,
+            references: [
+              {
+                reference: "-".repeat(43),
+                createdAtMs: 1,
+                target: { kind: "file", versionId: "main", objectId: page.objectId },
+              },
+            ],
+          },
+        });
+        expect(await phone.arrangeCanvas(add)).toMatchObject(canvas);
+        expect(
+          await phone.arrangeCanvas({
+            ...edit,
+            requestId: randomUUID(),
+            additions: [{ ...file, id: randomUUID() }],
+          }),
+        ).toMatchObject(canvas);
+        expect((await read()).cards).toHaveLength(4);
         const stale = { ok: false, refusal: "stale-object" };
         for (const invalid of [
           { ...source, objectId: canvas.objectId },
@@ -1031,6 +1057,19 @@ describe.skipIf(engine.missing)(
           }),
         ).toMatchObject(stale);
         expect(await read()).toEqual(saved);
+        const duplicate = { ...edit, requestId: randomUUID(), additions: [room] };
+        expect(await phone.arrangeCanvas(duplicate)).toMatchObject(canvas);
+        const before = KnownCard.parse(saved.cards[0]);
+        expect(
+          await phone.arrangeCanvas({
+            ...edit,
+            requestId: randomUUID(),
+            changes: [{ before, to: null }],
+          }),
+        ).toMatchObject(canvas);
+        await stack.restartCopies();
+        expect(await phone.arrangeCanvas(duplicate)).toMatchObject(stale);
+        expect((await read()).cards).toEqual(saved.cards.slice(1));
       },
       2 * REAL_DAEMON_DEADLINE_MS,
     );

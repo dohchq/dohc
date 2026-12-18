@@ -438,6 +438,7 @@ export async function makeWorkReference(
     reader: WorkReferenceReader;
     target: WorkTarget;
     createdAtMs: number;
+    preferred?: readonly string[];
     identityKey?: string | Uint8Array;
   },
 ): Promise<WorkReferenceMapping> {
@@ -485,10 +486,17 @@ export async function makeWorkReference(
         !grants.some((grant) => readable(storage, input.workspaceId, target, current, grant)))
     )
       throw notFound();
-    const existing = storage.db
-      .prepare(`SELECT reference,created_at_ms FROM sync_relay_work_references
-      WHERE workspace_id=? AND target_json=? ORDER BY reference LIMIT 1`)
-      .get(input.workspaceId, targetJson(target));
+    const query = `SELECT reference,created_at_ms FROM sync_relay_work_references
+      WHERE workspace_id=? AND target_json=?`;
+    const args = [input.workspaceId, targetJson(target)];
+    const preferred = input.preferred?.length
+      ? storage.db
+          .prepare(`${query} AND reference IN (SELECT value FROM json_each(?))
+          ORDER BY reference LIMIT 1`)
+          .get(...args, JSON.stringify(input.preferred))
+      : undefined;
+    const existing =
+      preferred ?? storage.db.prepare(`${query} ORDER BY reference LIMIT 1`).get(...args);
     const mapping = {
       reference: existing ? String(existing.reference) : randomBytes(32).toString("base64url"),
       target,
