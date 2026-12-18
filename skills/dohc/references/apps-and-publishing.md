@@ -181,6 +181,16 @@ Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 
 A share link URL is a bearer credential at its stated access level: anyone holding it can use it. An app for members returns no `appQuery`. Rotating a link stays in the desktop. `agentLabel` values are what the agent declares, shown as provenance.
 
+### One-step deploy and rollback (`dohc_publish_app` `deploy`, `rollback`)
+
+For an update whose access is unchanged, `deploy` does verify + prepare + approve in one call. A first `deploy` also creates the link once the owner confirms the review; it returns the bearer `appUrl` only on that first publish. Later updates and `rollback` never return the bearer URL.
+
+1. **Deploy an update**: `{ action: "deploy", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Returns `deployed` with `appQuery` when access is unchanged and the app has no likely secrets; returns `deployed` with `unchanged: true` when the candidate matches the live bundle; returns `deployReview` with its `reason` (`firstPublish`, `capabilitiesChanged`, `likelySecrets`, `collectionAuthorityChanged`) otherwise. Show the review to the owner; on their yes, call `deploy` again with the same `operationId`, the returned `approvalId`, and the returned `candidateDigest`. Reuse `operationId` on retry so the same link is reused on a first publish.
+2. **Roll back**: `{ action: "rollback", workspaceId, appRoot }` restores the newest earlier version the server operator did not disable. Pass `publicationId` from `list` to choose another. Always returns `deployReview` for `rollback` so the owner confirms before the stored bundle goes live again; confirm the same way with `approvalId` and `candidateDigest`.
+3. Pass `expectedCurrentPublicationId` from `list` to refuse the call if another device or agent changed the live version first. `linkReads` defaults to the live version's.
+
+A Room agent can only `deploy` what the owner already shares with unchanged access and no likely secrets, and it can never confirm a `deployReview`. `rollback` is unavailable to Room agents since every rollback needs owner review.
+
 ## Personal apps (only in a workspace you joined)
 
 "Personal app" means a private local app inside a workspace someone else owns (`role: "joined"` in `dohc_workspace_status` or `dohc workspace status`). It does not apply to a workspace you own (`role: "owner"`), even if that workspace is named "Personal".

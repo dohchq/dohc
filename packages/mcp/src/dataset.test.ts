@@ -297,7 +297,7 @@ describe("dataset MCP transport", () => {
       const badApp = await client.callTool({
         name: "dohc_publish_app",
         arguments: {
-          request: { action: "deploy", workspaceId: "workspace" },
+          request: { action: "launch", workspaceId: "workspace" },
         },
       });
       const appText = (badApp.content as Array<{ text?: string }>)

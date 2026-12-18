@@ -238,7 +238,12 @@ export function createOwnerAppPublicationRoutes(options: {
           ? ["expectedAuthorityRevision", "capability"]
           : ["expectedAuthorityRevision"],
         route.action === "reactivate"
-          ? ["agent", "movedFromPublicationId"]
+          ? [
+              "agent",
+              "movedFromPublicationId",
+              "expectedCurrentPublicationId",
+              "requireActiveBindingsFrom",
+            ]
           : route.action === "withdraw"
             ? ["expectedCreatedAtMs"]
             : [],
@@ -300,12 +305,32 @@ export function createOwnerAppPublicationRoutes(options: {
         if (launchHashes.length) options.endShareWebLaunches?.(launchHashes);
         return response(publication);
       }
+      const expectedCurrent = input.expectedCurrentPublicationId;
+      if (
+        expectedCurrent !== undefined &&
+        expectedCurrent !== null &&
+        (typeof expectedCurrent !== "string" || !/^[0-9a-f]{64}$/.test(expectedCurrent))
+      )
+        throw badRequest("Invalid current publication.");
+      const requireActiveBindingsFromRaw = input.requireActiveBindingsFrom;
+      if (
+        requireActiveBindingsFromRaw !== undefined &&
+        (typeof requireActiveBindingsFromRaw !== "string" ||
+          !/^[0-9a-f]{64}$/.test(requireActiveBindingsFromRaw))
+      )
+        throw badRequest("Invalid prior publication.");
       return response(
         storage.reactivateAppPublication({
           ...lookup!,
           expectedAuthorityRevision: Number(input.expectedAuthorityRevision),
           agent,
           movedFromPublicationId: movedFromPublicationId(input.movedFromPublicationId),
+          ...(expectedCurrent === undefined
+            ? {}
+            : { expectedCurrentPublicationId: expectedCurrent as string | null }),
+          ...(requireActiveBindingsFromRaw === undefined
+            ? {}
+            : { requireActiveBindingsFrom: requireActiveBindingsFromRaw }),
           nowMs: options.nowMs(),
         }),
       );
@@ -315,9 +340,17 @@ export function createOwnerAppPublicationRoutes(options: {
     const workspace = audience === "workspace",
       own = audience === "owner";
     const input = own
-      ? record(raw, ["audience", "candidate", "expectedCurrentPublicationId"], ["agent"])
+      ? record(
+          raw,
+          ["audience", "candidate", "expectedCurrentPublicationId"],
+          ["agent", "requireActiveBindingsFrom"],
+        )
       : workspace
-        ? record(raw, ["audience", "candidate", "expectedCurrentPublicationId"], ["agent"])
+        ? record(
+            raw,
+            ["audience", "candidate", "expectedCurrentPublicationId"],
+            ["agent", "requireActiveBindingsFrom"],
+          )
         : record(
             raw,
             [
@@ -327,13 +360,22 @@ export function createOwnerAppPublicationRoutes(options: {
               "candidate",
               "expectedCurrentPublicationId",
             ],
-            ["agent", "movedFromPublicationId"],
+            ["agent", "movedFromPublicationId", "requireActiveBindingsFrom"],
           );
     // The version the publisher reviewed against, so an update never silently replaces another one.
     const expected = input.expectedCurrentPublicationId;
     if (expected !== null && (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)))
       throw badRequest("Invalid current publication.");
     const expectedCurrentPublicationId = typeof expected === "string" ? expected : null;
+    const requireActiveBindingsFromRaw = input.requireActiveBindingsFrom;
+    if (
+      requireActiveBindingsFromRaw !== undefined &&
+      (typeof requireActiveBindingsFromRaw !== "string" ||
+        !/^[0-9a-f]{64}$/.test(requireActiveBindingsFromRaw))
+    )
+      throw badRequest("Invalid prior publication.");
+    const requireActiveBindingsFrom =
+      typeof requireActiveBindingsFromRaw === "string" ? requireActiveBindingsFromRaw : undefined;
     let owner;
     if (own) {
       owner = { workspaceId: route.workspaceId, ownerUserId };
@@ -415,6 +457,7 @@ export function createOwnerAppPublicationRoutes(options: {
       storage.publishAppPublication({
         ...owner,
         expectedCurrentPublicationId,
+        ...(requireActiveBindingsFrom === undefined ? {} : { requireActiveBindingsFrom }),
         agent,
         movedFromPublicationId: movedFromPublicationId(input.movedFromPublicationId),
         candidate,

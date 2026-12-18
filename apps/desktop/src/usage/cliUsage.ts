@@ -124,6 +124,8 @@ const APP_PUBLICATION_WRITE_ACTIONS: Readonly<
   list: false,
   prepare: true,
   approve: true,
+  deploy: true,
+  rollback: true,
   cancel: true,
   withdraw: true,
   revokeCollection: true,

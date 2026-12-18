@@ -2501,10 +2501,32 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
       agentLabelNote,
     ],
   },
+  deploy: {
+    summary: "Verify an app and publish it on its share link in one step.",
+    notes: [
+      "Runs verifyFrontend, then prepares the app. An update with the same access and no likely secrets publishes at once and returns appQuery. An unchanged app returns unchanged true.",
+      "Otherwise returns deployReview with its reason: firstPublish, capabilitiesChanged, likelySecrets, or collectionAuthorityChanged. Show the review to the owner. On their yes, call deploy again with the same operationId, the approvalId, and the candidateDigest.",
+      "A first publication creates the link only after that yes. Reuse operationId on a retry so it returns the same link. appUrl is a bearer credential, returned only when deploy creates the link.",
+      "Pass shareId and grantId when the app is live on more than one link. Pass expectedCurrentPublicationId from list to refuse if someone else updated the app first. linkReads defaults to the live version's.",
+      "needsSync means the workspace doesn't sync with a server. An app that calls outside services with a workspace secret is shared only from the dohc window.",
+      agentLabelNote,
+    ],
+  },
+  rollback: {
+    summary: "Put an app link's previous version back live.",
+    notes: [
+      "Defaults to the newest version the live one replaced, skipping versions the server operator disabled. Pass publicationId from list to choose another.",
+      "Always returns deployReview for owner confirmation, because the stored bundle was never scanned for likely secrets on this computer. Confirm it with rollback, the approvalId, and the candidateDigest. Unavailable to Room agents.",
+      "Refused while the server operator holds your app publishing, and when another device or agent changed the live version first.",
+      agentLabelNote,
+    ],
+  },
   cancel: {
     summary: "Discard a prepared app before approval.",
     take: [{ field: "approvalId", from: "prepare", path: "approvalId" }],
-    notes: ["Use approvalId from prepareLocal or reviewReactivation to cancel those preparations."],
+    notes: [
+      "Use approvalId from prepareLocal, reviewReactivation, or a deployReview to cancel those preparations.",
+    ],
   },
   withdraw: {
     summary: "Stop a shared publication.",

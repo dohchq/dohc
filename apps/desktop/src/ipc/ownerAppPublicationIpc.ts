@@ -21,6 +21,7 @@ import { appGrantRefusal } from "@dohc/security-contract/app-grants";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import { RelayShareLinkListResponse, type RelayShareLinkRow } from "./bridgeContract";
+import { WORKSPACE_NOT_SYNCED } from "./errorWords";
 import {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
@@ -62,6 +63,40 @@ export const publicationListUnavailable = (
   body: { ok?: unknown; code?: unknown } | null,
 ) => status === 404 && body?.ok === false && body.code === "not_found";
 
+const PENDING_MS = 10 * 60_000;
+const NOT_SYNCED =
+  "This home isn't connected to a server. Connect a server or turn on dohc Drive, then deploy again.";
+const NO_APP_SERVER =
+  "This home's server doesn't publish apps. Turn on dohc Drive or update the server, then deploy again.";
+type LinkReads = NonNullable<
+  Extract<OwnerAppPublicationRequest, { action: "approve" }>["linkReads"]
+>;
+type LinkVersion = Extract<
+  Extract<OwnerAppPublicationResult, { kind: "listed" }>["publications"][number],
+  { manifestUnavailable: false }
+>;
+/** What a deploy or rollback review binds, so its confirmation publishes exactly what was reviewed. */
+type DeployReview = {
+  action: "deploy" | "rollback";
+  digest: string;
+  /** The live version when reviewed, or null for a first publication. */
+  current: string | null;
+  /** The source revision the review was built from; a changed source refuses before createLink. */
+  sourceRevision?: string;
+  /** Preview-only for a first publication: no link exists yet, so confirmation creates it after rechecking. */
+  firstPublish?: true;
+  operationId?: string;
+  linkReads?: LinkReads;
+  verification?: Extract<OwnerAppPublicationResult, { kind: "deployed" }>["verification"];
+};
+const pick = (link: { shareId: string; grantId: string | null }) => {
+  if (link.grantId === null)
+    throw new Error("This app link is unavailable. Choose an active link.");
+  return { shareId: link.shareId, grantId: link.grantId };
+};
+const changesOf = ({ unchanged: _unchanged, ...changes }: ReturnType<typeof diffAppCapabilities>) =>
+  changes;
+
 export function createOwnerAppPublicationHandler<
   Caller,
   Workspace extends { workspaceId: string; shareView?: unknown },
@@ -75,6 +110,8 @@ export function createOwnerAppPublicationHandler<
   callerKey(caller: Caller): string;
   /** Set only by the window's registration: only the window approves an app that reads the work summary. */
   fromWindow?: true;
+  /** A Room agent's call, which deploys only what the owner already approved. */
+  inRoom?(caller: Caller): boolean;
   withWorkspaceOperation<Result>(
     caller: Caller,
     workspaceId: string,
@@ -152,10 +189,23 @@ export function createOwnerAppPublicationHandler<
       clear(): void;
       access: "view" | "comment" | "edit" | null;
       reactivation?: { publicationId: string; authorityRevision: number };
+      /**
+       * Set on a reviewReactivation entry whose bundle was never scanned for likely secrets on this
+       * computer. A rollback that would reactivate it therefore requires the owner's review.
+       */
+      likelySecretsUnknown?: true;
       /** The live version this one replaces, so another device's or agent's update is never silently replaced. */
-      expectedCurrentPublicationId: string | null;
+      expectedCurrentPublicationId: string | null | undefined;
+      /**
+       * Silent straight-through deploy against this prior publication: the relay refuses atomically
+       * if a dataset binding from that publication is revoked during approve.
+       */
+      requireActiveBindingsFrom?: string;
+      /** Set while deploy or rollback waits on review. Only that action confirms it. */
+      deploy?: DeployReview;
     }
   >();
+  type PendingEntry = typeof pending extends Map<string, infer Entry> ? Entry : never;
   const preparing = new Map<string, symbol>();
   const MAX_PENDING_PER_CALLER = 2;
   const pruneCallerPending = (
@@ -180,7 +230,7 @@ export function createOwnerAppPublicationHandler<
     `This URL is a bearer credential at ${access} access, usable by anyone who holds it.`;
   const clearExpired = () => {
     for (const entry of pending.values())
-      if (entry.signal.aborted || Date.now() - entry.createdAt > 10 * 60_000) entry.clear();
+      if (entry.signal.aborted || Date.now() - entry.createdAt > PENDING_MS) entry.clear();
   };
   const handle = async (
     caller: Caller,
@@ -195,9 +245,14 @@ export function createOwnerAppPublicationHandler<
     },
   ): Promise<OwnerAppPublicationResult> => {
     const agent = parseApprovalAgent(attribution);
-    const input = OwnerAppPublicationRequest.parse(raw);
+    const request = OwnerAppPublicationRequest.parse(raw);
     const callerKey = dependencies.callerKey(caller);
-    return dependencies.withWorkspaceOperation(caller, input.workspaceId, async (operation) => {
+    const room = dependencies.inRoom?.(caller) === true;
+    // deploy and rollback run the other actions through this, in the same operation.
+    const run = async (
+      operation: Operation,
+      input: OwnerAppPublicationRequest,
+    ): Promise<OwnerAppPublicationResult> => {
       operation.assertCurrent();
       if (shareViewIsPresent(operation.workspace.shareView)) {
         const personal = PERSONAL_APP_ACTIONS.has(input.action)
@@ -237,12 +292,20 @@ export function createOwnerAppPublicationHandler<
         input.action === "updateIsland"
       )
         throw new Error("Local apps are unavailable. Restart dohc and try again.");
-      const remote = await dependencies.remoteForWorkspace(
-        operation.workspace,
-        input.action === "withdraw" || input.action === "revokeCollection"
-          ? { allowPaused: true }
-          : undefined,
-      );
+      const deploying = input.action === "deploy" || input.action === "rollback";
+      const remote = await dependencies
+        .remoteForWorkspace(
+          operation.workspace,
+          input.action === "withdraw" || input.action === "revokeCollection"
+            ? { allowPaused: true }
+            : undefined,
+        )
+        .catch((error: unknown) => {
+          if (deploying && (error as { code?: unknown } | null)?.code === WORKSPACE_NOT_SYNCED)
+            return null;
+          throw error;
+        });
+      if (!remote) return { kind: "needsSync", reason: NOT_SYNCED };
       if (inherited && inherited.credentialGeneration !== remote.credentialGeneration)
         throw new Error("Your server session changed. Try again.");
       const session = credentialScopedOperation({
@@ -318,6 +381,43 @@ export function createOwnerAppPublicationHandler<
             ? dependencies.resolveDatasetRevision(operation.workspace, binding, operation.signal)
             : resolveRemoteDatasetRevision(remoteData, binding),
         );
+      /** The candidate approve publishes: each Collection checked against its approved rules, with the link reads chosen. */
+      const resolveApproval = async (
+        source: AppPublicationCandidate,
+        linkReads: LinkReads | undefined,
+        reactivation: boolean,
+      ) => {
+        const candidate = structuredClone(source);
+        const datasets = candidate.capabilities.filter((value) => value.kind === "dataset");
+        const grants = (dataset: (typeof datasets)[number], operationId: string) =>
+          dataset.operations.some((operation) => operation.operationId === operationId);
+        if (linkReads !== undefined) {
+          if (reactivation) throw new Error("Prepare the app again to change its link access.");
+          if (
+            !datasets.length ||
+            linkReads.some((read) => !datasets.some((dataset) => grants(dataset, read.operationId)))
+          )
+            throw new Error("This app has no Collection access to approve.");
+          if (
+            linkReads.some(
+              (read) => datasets.filter((dataset) => grants(dataset, read.operationId)).length > 1,
+            )
+          )
+            throw new Error(
+              "Two of this app's Collections share an action, so dohc can't tell which one a link read is for. Give people with the link no reads, or use one of those Collections.",
+            );
+        }
+        for (const dataset of datasets) {
+          const reads = (linkReads ?? []).filter((read) => grants(dataset, read.operationId));
+          if (reads.length) dataset.linkReads = reads;
+          const revision = await resolveRemoteDatasetRevision(remoteData, dataset);
+          const { operations: _operations, name: _name, ...binding } = dataset;
+          candidate.capabilities[candidate.capabilities.indexOf(dataset)] = reads.length
+            ? resolveAppDatasetCapability(binding, revision)
+            : verifyAppDatasetCapability(dataset, revision);
+        }
+        return candidate;
+      };
       const currentGrant = async (shareId: string, grantId: string) => {
         let grant;
         let cursor: string | undefined;
@@ -346,18 +446,21 @@ export function createOwnerAppPublicationHandler<
         selection: Extract<OwnerAppPublicationRequest, { action: "prepare" }>,
         generation: number | undefined,
         candidate: unknown,
-        expectedCurrentPublicationId: string | null,
-      ) =>
-        selection.audience === "workspace"
-          ? { audience: "workspace", candidate, expectedCurrentPublicationId, agent }
+        expectedCurrentPublicationId: string | null | undefined,
+      ) => {
+        const cas =
+          expectedCurrentPublicationId === undefined ? {} : { expectedCurrentPublicationId };
+        return selection.audience === "workspace"
+          ? { audience: "workspace", candidate, ...cas, agent }
           : {
               shareId: selection.shareId,
               grantId: selection.grantId,
               expectedGrantGeneration: generation,
               candidate,
-              expectedCurrentPublicationId,
+              ...cas,
               agent,
             };
+      };
       /** The app's live version for this audience, which a new version replaces once it is live. */
       const liveVersion = async (
         selection: Extract<OwnerAppPublicationRequest, { action: "prepare" }>,
@@ -461,7 +564,7 @@ export function createOwnerAppPublicationHandler<
               selector: { paths: string[]; versionId: string | null } | null;
             }
           | "workspace",
-        expectedCurrentPublicationId: string | null = null,
+        expectedCurrentPublicationId?: string | null,
       ) => {
         session.assertCurrent();
         operation.signal.throwIfAborted();
@@ -526,7 +629,7 @@ export function createOwnerAppPublicationHandler<
           operation.signal.removeEventListener("abort", clear);
           clearTimeout(expiry);
         };
-        const expiry = setTimeout(clear, 10 * 60_000);
+        const expiry = setTimeout(clear, PENDING_MS);
         expiry.unref();
         pending.set(approvalId, {
           prepared,
@@ -541,6 +644,9 @@ export function createOwnerAppPublicationHandler<
           reactivation,
           access: audience === "workspace" ? null : audience.access,
           expectedCurrentPublicationId,
+          // reviewReactivation produces an entry without source access, so secret state is unknown
+          // on this computer. A rollback confirmation flow routes through owner review for safety.
+          ...(reactivation ? { likelySecretsUnknown: true as const } : {}),
         });
         operation.signal.addEventListener("abort", clear, { once: true });
         return OwnerAppPublicationResult.parse({
@@ -630,12 +736,16 @@ export function createOwnerAppPublicationHandler<
             : { shareId: row.owner.shareId, grantId: row.owner.grantId }),
         });
         if (selection.action !== "prepare") throw new Error("Invalid publication selection.");
+        // Capture the actual live publication now, so a deploy or rollback review that confirms
+        // through approve names the right prior version to relay CAS.
+        const live = await liveVersion(selection);
         if (workspace)
           return await remember(
             { candidate, files: [], likelySecrets: [] },
             selection,
             reactivation,
             "workspace",
+            live,
           );
         const grant = await currentGrant(selection.shareId!, selection.grantId!);
         if (
@@ -648,6 +758,7 @@ export function createOwnerAppPublicationHandler<
           selection,
           reactivation,
           { access: grant.access as "view" | "comment" | "edit", selector: grant.selector },
+          live,
         );
       }
       if (input.action === "list") {
@@ -773,6 +884,444 @@ export function createOwnerAppPublicationHandler<
           authorityRevision: row.authorityRevision,
         });
       }
+      if (input.action === "deploy" || input.action === "rollback") {
+        const { action, appRoot } = input;
+        const sub = (request: object) =>
+          run(
+            operation,
+            OwnerAppPublicationRequest.parse({ ...request, workspaceId: input.workspaceId }),
+          );
+        const conflict = "Another device or agent changed this app's live version. Deploy again.";
+        // This app's versions on its link, newest first, and the one live now.
+        const versions = async () => {
+          const rows: LinkVersion[] = [];
+          const seen = new Set<string>();
+          let cursor: string | null = null;
+          do {
+            const page = await sub({ action: "list", appRoot, ...(cursor ? { cursor } : {}) });
+            if (page.kind === "listUnavailable") return null;
+            if (page.kind !== "listed" || (cursor && seen.has(cursor)))
+              throw new Error("The publication list changed. Try again.");
+            if (cursor) seen.add(cursor);
+            for (const row of page.publications)
+              if (
+                !row.manifestUnavailable &&
+                row.audience === "link" &&
+                row.appRoot === appRoot &&
+                !row.movedToRoot &&
+                (input.grantId === undefined ||
+                  (row.shareId === input.shareId && row.grantId === input.grantId))
+              )
+                rows.push(row);
+            cursor = page.nextCursor;
+          } while (cursor);
+          rows.sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+          const live = rows.filter((row) => row.active && row.linkCurrent && !row.operatorTakedown);
+          const links = [...new Set(live.map((row) => `${row.shareId}/${row.grantId}`))];
+          if (links.length > 1)
+            throw new Error(
+              `This app is live on ${links.length} links (${links.join(", ")}). Name one with shareId and grantId.`,
+            );
+          return { rows, current: live[0] ?? null };
+        };
+        const listed = await versions();
+        if (!listed) return { kind: "needsSync", reason: NO_APP_SERVER };
+        const { rows, current } = listed;
+        if (
+          input.expectedCurrentPublicationId !== undefined &&
+          input.expectedCurrentPublicationId !== current?.publicationId
+        )
+          throw new Error(conflict);
+        if (room && (input.approvalId !== undefined || !current))
+          throw new Error(
+            "A Room agent can only update an app its owner already shares, with no new access. Place the app on the canvas for its owner to review.",
+          );
+        if (action === "rollback" && !current)
+          throw new Error("This app has no live version to roll back.");
+        const finish = async (entry: PendingEntry, approvalId: string, review: DeployReview) => {
+          let digest = entry.candidateDigest;
+          let url: string | undefined;
+          if (entry.input.audience === "workspace") {
+            // First publish: verify the source still matches the reviewed candidate BEFORE createLink,
+            // so a source edit or dataset revision change between review and confirmation never
+            // leaves an orphaned link.
+            if (review.sourceRevision) {
+              const recheck = await sub({
+                action: "prepare",
+                appRoot,
+                audience: "workspace",
+              });
+              const recheckEntry =
+                recheck.kind === "prepared" ? pending.get(recheck.approvalId) : null;
+              if (recheckEntry) recheckEntry.clear();
+              if (recheck.kind !== "prepared" || recheck.candidateDigest !== digest) {
+                entry.clear();
+                throw new Error("The app changed since its review. Deploy again.");
+              }
+            }
+            // The owner confirmed the first publication, so its link is made now, once per operationId.
+            entry.clear();
+            const link = await sub({
+              action: "createLink",
+              appRoot,
+              operationId: review.operationId,
+            });
+            if (link.kind !== "linkCreated" && link.kind !== "urlUnavailable")
+              throw new Error("Invalid app link.");
+            const linked = await sub({ action: "prepare", appRoot, ...pick(link) });
+            if (linked.kind !== "prepared") throw new Error("Invalid app preparation.");
+            if (linked.candidateDigest !== digest) {
+              pending.get(linked.approvalId)?.clear();
+              throw new Error("The app changed since its review. Deploy again.");
+            }
+            ({ approvalId, candidateDigest: digest } = linked);
+            if (link.kind === "linkCreated") url = link.url;
+          } else {
+            // The relay enforces review.current atomically on reactivate, so no second versions() round-trip.
+            if (action === "rollback") entry.expectedCurrentPublicationId = review.current;
+            entry.deploy = undefined;
+          }
+          const published = await sub({
+            action: "approve",
+            approvalId,
+            candidateDigest: digest,
+            ...(review.linkReads ? { linkReads: review.linkReads } : {}),
+          });
+          if (published.kind !== "published" || !published.appQuery || !published.access)
+            throw new Error("Invalid publication result.");
+          const { publicationId, authorityRevision, appQuery } = published;
+          if (action === "rollback")
+            return OwnerAppPublicationResult.parse({
+              kind: "rolledBack",
+              ...{ publicationId, authorityRevision, appQuery },
+              replacedPublicationId: review.current,
+            });
+          return OwnerAppPublicationResult.parse({
+            kind: "deployed",
+            first: review.current === null,
+            ...{ publicationId, authorityRevision, appQuery, access: published.access },
+            previousPublicationId: review.current,
+            // A bearer link goes back only to the caller that created it, never to a Room.
+            ...(url && !room ? { appUrl: url, bearerWarning: published.bearerWarning } : {}),
+            verification: review.verification,
+          });
+        };
+        if (input.approvalId !== undefined) {
+          const entry = pending.get(input.approvalId);
+          if (
+            !entry?.deploy ||
+            entry.deploy.action !== action ||
+            entry.callerKey !== callerKey ||
+            entry.scope !== (operation.scope ?? callerKey) ||
+            entry.signal !== operation.signal ||
+            entry.input.workspaceId !== input.workspaceId ||
+            entry.prepared.candidate.appRoot !== appRoot ||
+            entry.generation !== remote.credentialGeneration
+          )
+            throw new Error(`This review expired. Run ${action} again.`);
+          if (
+            input.candidateDigest !== entry.deploy.digest ||
+            (input.action === "deploy" && input.operationId !== entry.deploy.operationId)
+          )
+            throw new Error("The app changed since its review. Review it again.");
+          if (input.action === "deploy" && input.linkReads !== undefined)
+            throw new Error(
+              "Choose linkReads when starting deploy, not when confirming it. Review the app again.",
+            );
+          // A confirmation can't retarget to another link, so a shareId or grantId mismatch refuses.
+          if (
+            entry.input.audience === "workspace"
+              ? input.shareId !== undefined || input.grantId !== undefined
+              : input.shareId !== undefined &&
+                (input.shareId !== entry.input.shareId || input.grantId !== entry.input.grantId)
+          )
+            throw new Error("The app link changed. Review it again.");
+          if ((current?.publicationId ?? null) !== entry.deploy.current) {
+            entry.clear();
+            throw new Error(conflict);
+          }
+          return await finish(entry, input.approvalId, entry.deploy);
+        }
+        let verification: DeployReview["verification"];
+        let verifiedSourceRevision: string | undefined;
+        if (input.action === "deploy") {
+          const verified = await sub({ action: "verifyFrontend", appRoot });
+          if (verified.kind !== "frontendVerified") throw new Error("Invalid app verification.");
+          const failed = verified.diagnostics.find((value) => value.severity === "error");
+          if (!verified.ok)
+            throw new Error(
+              `The app failed verifyFrontend at ${verified.stage}${failed ? `: ${failed.code}. ${failed.remedy}` : "."} Fix it and deploy again.`,
+            );
+          verification = { ok: true, diagnostics: verified.diagnostics };
+          if (verified.target.kind === "candidate" && verified.target.sourceRevision)
+            verifiedSourceRevision = verified.target.sourceRevision;
+        }
+        const link: { shareId: string; grantId: string } | null = current
+          ? current.grantId
+            ? { shareId: current.shareId, grantId: current.grantId }
+            : null
+          : input.shareId && input.grantId
+            ? { shareId: input.shareId, grantId: input.grantId }
+            : null;
+        const firstPublishPreview = input.action === "deploy" && !current && !link;
+        let reviewed: OwnerAppPublicationResult;
+        if (input.action === "deploy")
+          reviewed = await sub({
+            action: "prepare",
+            appRoot,
+            ...(link ? pick(link) : { audience: "workspace" }),
+          });
+        else {
+          // The newest version this link replaced, skipping operator takedowns and stale-generation
+          // rows left behind by a link reset (linkCurrent:false).
+          const target = rows.find(
+            (row) =>
+              row.linkCurrent &&
+              row.shareId === current!.shareId &&
+              row.grantId === current!.grantId &&
+              !row.active &&
+              !row.operatorTakedown &&
+              (input.publicationId === undefined
+                ? (row.createdAtMs ?? 0) <= (current!.createdAtMs ?? 0)
+                : row.publicationId === input.publicationId),
+          );
+          if (!target)
+            throw new Error("This link has no earlier version of the app that can go live again.");
+          reviewed = await sub({
+            action: "reviewReactivation",
+            publicationId: target.publicationId,
+          });
+        }
+        if (reviewed.kind !== "prepared") throw new Error("Invalid app preparation.");
+        const entry = pending.get(reviewed.approvalId)!;
+        try {
+          // Outside services with a workspace secret need the owner's window, whichever lane calls.
+          const refused = appGrantRefusal("share", entry.prepared.candidate, false);
+          if (refused) throw new Error(refused.reason);
+          // A first publication has no live link yet, so the workspace-audience preparation's
+          // expectedCurrentPublicationId tracks a workspace publication and never a link's current.
+          if (firstPublishPreview) entry.expectedCurrentPublicationId = null;
+          if (
+            input.action === "deploy" &&
+            !firstPublishPreview &&
+            entry.expectedCurrentPublicationId !== (current?.publicationId ?? null)
+          )
+            throw new Error(conflict);
+          // Confirm the prepared source matches what verifyFrontend ran against, so a stale verification
+          // can't ship the wrong bundle.
+          if (
+            verifiedSourceRevision !== undefined &&
+            entry.prepared.candidate.sourceRevision !== verifiedSourceRevision
+          )
+            throw new Error("The app changed between verification and publication. Deploy again.");
+          // A first-publish review becomes a link on confirm, so every captured file and every referenced
+          // Collection must be inside the app root the link will cover.
+          if (firstPublishPreview) {
+            const outside = entry.prepared.candidate.inputs
+              .map((file) => file.path)
+              .filter((path) => path !== appRoot && !path.startsWith(appRoot + "/"));
+            if (outside.length)
+              throw new Error(
+                `This app reads ${outside[0]}, outside ${appRoot}. Move it under the app folder, or share a link that covers it.`,
+              );
+            for (const cap of entry.prepared.candidate.capabilities) {
+              if (cap.kind !== "collection-create") continue;
+              const capPath = cap.collectionPath;
+              if (capPath && capPath !== appRoot && !capPath.startsWith(appRoot + "/"))
+                throw new Error(
+                  `This app uses ${capPath}, outside ${appRoot}. Move it under the app folder, or share a link that covers it.`,
+                );
+            }
+          }
+          const publicationPath = `/sync/${encodeURIComponent(input.workspaceId)}/app-publications/${current?.publicationId}`;
+          const live = current
+            ? parseAppPublicationCandidate(
+                (
+                  (await session.run(() =>
+                    dependencies.relayJson(remote.credentials, publicationPath, {
+                      signal: operation.signal,
+                    }),
+                  )) as { candidate?: unknown } | null
+                )?.candidate,
+                APP_PUBLICATION_LIMITS,
+              )
+            : null;
+          // An update keeps the reads link holders have unless the caller chooses others. Inherited
+          // reads are dropped gracefully for datasets or operations the new candidate no longer offers,
+          // so the owner is prompted to re-review rather than hitting a hard refusal.
+          const nextDatasetOps = new Map<string, Set<string>>();
+          for (const cap of entry.prepared.candidate.capabilities)
+            if (cap.kind === "dataset")
+              nextDatasetOps.set(
+                cap.datasetId,
+                new Set(cap.operations.map((op) => op.operationId)),
+              );
+          const inheritedLinkReads =
+            input.action === "deploy" && input.linkReads === undefined
+              ? live?.capabilities.flatMap((cap) =>
+                  cap.kind === "dataset"
+                    ? (cap.linkReads ?? []).filter((read) =>
+                        nextDatasetOps.get(cap.datasetId)?.has(read.operationId),
+                      )
+                    : [],
+                )
+              : undefined;
+          const linkReads =
+            input.action === "deploy" ? (input.linkReads ?? inheritedLinkReads) : undefined;
+          let reads = linkReads?.length ? linkReads : undefined;
+          // A dataset schema migration between live and candidate can invalidate inherited reads
+          // whose fields no longer exist. Drop them so diffAppCapabilities surfaces
+          // deployReview(capabilitiesChanged) instead of resolveApproval throwing.
+          const inheritingOnly =
+            input.action === "deploy" &&
+            input.linkReads === undefined &&
+            (inheritedLinkReads?.length ?? 0) > 0;
+          let next;
+          try {
+            next = await resolveApproval(
+              entry.prepared.candidate,
+              reads,
+              entry.reactivation !== undefined,
+            );
+          } catch (error) {
+            if (!inheritingOnly) throw error;
+            reads = undefined;
+            next = await resolveApproval(
+              entry.prepared.candidate,
+              undefined,
+              entry.reactivation !== undefined,
+            );
+          }
+          const changes = live && diffAppCapabilities(live, next);
+          // The owner can narrow or revoke a Collection approval without changing the app, and approval would restore it.
+          // Also check every candidate dataset still has an active effective binding, so a revoked or
+          // narrowed binding forces an owner review before a silent update. An older relay that omits
+          // datasetBindings is treated as unknown: for any dataset capability, fail closed into owner review.
+          const bindings = current?.datasetBindings;
+          const nextDatasets = next.capabilities.filter((cap) => cap.kind === "dataset");
+          const bindingNarrowed =
+            bindings === "unavailable" ||
+            (nextDatasets.length > 0 && (bindings === undefined || !Array.isArray(bindings))) ||
+            (Array.isArray(bindings) &&
+              nextDatasets.some((cap) => {
+                const binding = bindings.find((b) => b.datasetId === cap.datasetId);
+                return !binding || !binding.active;
+              }));
+          const narrowed =
+            current?.datasetCapabilities === "unavailable" ||
+            bindingNarrowed ||
+            (live?.capabilities[0]?.kind === "collection-create" &&
+              JSON.stringify(current!.collectionCapability) !==
+                JSON.stringify(live.capabilities[0]));
+          const reason = !current
+            ? "firstPublish"
+            : entry.prepared.likelySecrets.length ||
+                (input.action === "rollback" && entry.likelySecretsUnknown)
+              ? "likelySecrets"
+              : !changes!.unchanged
+                ? "capabilitiesChanged"
+                : narrowed
+                  ? "collectionAuthorityChanged"
+                  : null;
+          if (reason && room)
+            throw new Error(
+              `A Room agent can't publish this: ${reason}. Place the app on the canvas for its owner to review.`,
+            );
+          const review: DeployReview = {
+            action,
+            current: current?.publicationId ?? null,
+            digest: createHash("sha256")
+              .update(
+                JSON.stringify([
+                  action,
+                  input.action === "deploy" ? input.operationId : null,
+                  link && pick(link),
+                  current?.publicationId ?? null,
+                  entry.candidateDigest,
+                  next,
+                ]),
+              )
+              .digest("hex"),
+            ...(input.action === "deploy" ? { operationId: input.operationId } : {}),
+            ...(reads ? { linkReads: reads } : {}),
+            ...(verification ? { verification } : {}),
+            ...(firstPublishPreview
+              ? { firstPublish: true, sourceRevision: entry.prepared.candidate.sourceRevision }
+              : {}),
+          };
+          if (
+            !reason &&
+            input.action === "deploy" &&
+            JSON.stringify(next) === JSON.stringify(live)
+          ) {
+            entry.clear();
+            return OwnerAppPublicationResult.parse({
+              kind: "deployed",
+              first: false,
+              unchanged: true,
+              publicationId: current!.publicationId,
+              authorityRevision: current!.authorityRevision,
+              previousPublicationId: current!.publicationId,
+              appQuery: `?app=${current!.publicationId}`,
+              access: entry.access,
+              verification,
+            });
+          }
+          if (!reason) {
+            // Silent straight-through update over a live version: have the relay refuse atomically
+            // if any dataset binding from the prior publication is revoked while approve runs.
+            if (
+              input.action === "deploy" &&
+              review.current !== null &&
+              next.capabilities.some((cap) => cap.kind === "dataset")
+            )
+              entry.requireActiveBindingsFrom = review.current;
+            return await finish(entry, reviewed.approvalId, review);
+          }
+          entry.deploy = review;
+          const {
+            kind: _kind,
+            approvalId,
+            candidateDigest: _digest,
+            audience,
+            capabilities: reviewedCapabilities,
+            ...facts
+          } = reviewed;
+          // The review discloses every permission confirming would grant: the resolved linkReads are
+          // projected onto reviewedCapabilities so operation.display and selectable operation.fields
+          // from remember() stay intact, and signIn is projected on a first-publish review whose
+          // eventual audience is a link (not the workspace-shaped preparation this preview used).
+          const nextLinkReadsByDatasetId = new Map<string, LinkReads>();
+          for (const cap of next.capabilities)
+            if (cap.kind === "dataset" && cap.linkReads?.length)
+              nextLinkReadsByDatasetId.set(cap.datasetId, cap.linkReads);
+          const resolvedCapabilities = reviewedCapabilities.map((cap) => {
+            if (cap.kind !== "dataset") return cap;
+            const linkReads = nextLinkReadsByDatasetId.get(cap.datasetId);
+            return linkReads ? { ...cap, linkReads } : cap;
+          });
+          const previewSignIn =
+            firstPublishPreview && entry.prepared.candidate.signIn ? { signIn: true as const } : {};
+          return OwnerAppPublicationResult.parse({
+            kind: "deployReview",
+            reason,
+            approvalId,
+            candidateDigest: review.digest,
+            review: {
+              ...facts,
+              capabilities: resolvedCapabilities,
+              ...previewSignIn,
+              ...(link ? { audience } : {}),
+            },
+            ...(changes && !changes.unchanged ? { changes: changesOf(changes) } : {}),
+            ...(facts.likelySecrets.length ? { likelySecrets: facts.likelySecrets } : {}),
+            expiresAtMs: entry.createdAt + PENDING_MS,
+          });
+        } catch (error) {
+          entry.clear();
+          throw error;
+        }
+      }
       if (input.action !== "prepare") {
         const entry = pending.get(input.approvalId);
         if (
@@ -788,43 +1337,17 @@ export function createOwnerAppPublicationHandler<
           entry.clear();
           return OwnerAppPublicationResult.parse({ kind: "cancelled" });
         }
+        if (entry.deploy) throw new Error(`Confirm this review with ${entry.deploy.action}.`);
         if (input.candidateDigest !== entry.candidateDigest)
           throw new Error("The app candidate changed. Review it again.");
         // Consume before the first upload so duplicate approvals cannot race.
         entry.clear();
         const { prepared } = entry;
-        const candidate = structuredClone(prepared.candidate);
-        const datasets = candidate.capabilities.filter((value) => value.kind === "dataset");
-        const grants = (dataset: (typeof datasets)[number], operationId: string) =>
-          dataset.operations.some((operation) => operation.operationId === operationId);
-        if (input.linkReads !== undefined) {
-          if (entry.reactivation)
-            throw new Error("Prepare the app again to change its link access.");
-          if (
-            !datasets.length ||
-            input.linkReads.some(
-              (read) => !datasets.some((dataset) => grants(dataset, read.operationId)),
-            )
-          )
-            throw new Error("This app has no Collection access to approve.");
-          if (
-            input.linkReads.some(
-              (read) => datasets.filter((dataset) => grants(dataset, read.operationId)).length > 1,
-            )
-          )
-            throw new Error(
-              "Two of this app's Collections share an action, so dohc can't tell which one a link read is for. Give people with the link no reads, or use one of those Collections.",
-            );
-        }
-        for (const dataset of datasets) {
-          const reads = (input.linkReads ?? []).filter((read) => grants(dataset, read.operationId));
-          if (reads.length) dataset.linkReads = reads;
-          const revision = await resolveRemoteDatasetRevision(remoteData, dataset);
-          const { operations: _operations, name: _name, ...binding } = dataset;
-          candidate.capabilities[candidate.capabilities.indexOf(dataset)] = reads.length
-            ? resolveAppDatasetCapability(binding, revision)
-            : verifyAppDatasetCapability(dataset, revision);
-        }
+        const candidate = await resolveApproval(
+          prepared.candidate,
+          input.linkReads,
+          entry.reactivation !== undefined,
+        );
         if (
           inherited &&
           (prepared.generation !== inherited.generation ||
@@ -864,7 +1387,12 @@ export function createOwnerAppPublicationHandler<
                   {
                     method: "POST",
                     signal: operation.signal,
-                    body: JSON.stringify({ authorityRevision: published.authorityRevision }),
+                    body: JSON.stringify({
+                      authorityRevision: published.authorityRevision,
+                      ...(entry.requireActiveBindingsFrom
+                        ? { requireActiveBindingsFrom: entry.requireActiveBindingsFrom }
+                        : {}),
+                    }),
                   },
                 ),
               );
@@ -885,8 +1413,14 @@ export function createOwnerAppPublicationHandler<
               operation.signal.throwIfAborted();
               session.assertCurrent();
               if (error instanceof Error && error.name === "AbortError") throw error;
+              const detail =
+                error instanceof Error
+                  ? error.message
+                  : "Collection access could not be confirmed.";
               throw new Error(
-                `The app is published. ${error instanceof Error ? error.message : "Collection access could not be confirmed."} Reload the publications before trying again.`,
+                entry.requireActiveBindingsFrom
+                  ? detail
+                  : `The app is published. ${detail} Reload the publications before trying again.`,
                 { cause: error },
               );
             }
@@ -946,6 +1480,12 @@ export function createOwnerAppPublicationHandler<
                   ...(inherited && candidate.external
                     ? { movedFromPublicationId: inherited.publicationId }
                     : {}),
+                  ...(entry.expectedCurrentPublicationId !== undefined
+                    ? { expectedCurrentPublicationId: entry.expectedCurrentPublicationId }
+                    : {}),
+                  ...(entry.requireActiveBindingsFrom
+                    ? { requireActiveBindingsFrom: entry.requireActiveBindingsFrom }
+                    : {}),
                 }),
               },
             ),
@@ -953,6 +1493,7 @@ export function createOwnerAppPublicationHandler<
           const row = raw as {
             publicationId?: string;
             active?: boolean;
+            pendingActivation?: boolean;
             authorityRevision?: number;
             owner?: {
               workspaceId?: string;
@@ -964,7 +1505,7 @@ export function createOwnerAppPublicationHandler<
           if (
             !row ||
             row.publicationId !== target.publicationId ||
-            row.active !== true ||
+            (row.active !== true && row.pendingActivation !== true) ||
             row.owner?.workspaceId !== input.workspaceId ||
             (entry.input.audience === "workspace"
               ? row.owner.grantId !== undefined
@@ -1033,6 +1574,9 @@ export function createOwnerAppPublicationHandler<
                   candidate,
                   entry.expectedCurrentPublicationId,
                 ),
+                ...(entry.requireActiveBindingsFrom
+                  ? { requireActiveBindingsFrom: entry.requireActiveBindingsFrom }
+                  : {}),
                 ...(inherited && candidate.external
                   ? { movedFromPublicationId: inherited.publicationId }
                   : {}),
@@ -1059,7 +1603,7 @@ export function createOwnerAppPublicationHandler<
           throw new Error(
             "The server operator disabled this publication. Contact the server operator.",
           );
-        if (row.active !== true) {
+        if (row.active !== true && row.pendingActivation !== true) {
           // The same build as an earlier version, which it restores.
           if (typeof row.publicationId === "string" && typeof row.authorityRevision === "number")
             return reactivate({
@@ -1137,7 +1681,10 @@ export function createOwnerAppPublicationHandler<
       } finally {
         if (preparing.get(callerKey) === preparation) preparing.delete(callerKey);
       }
-    });
+    };
+    return dependencies.withWorkspaceOperation(caller, request.workspaceId, (operation) =>
+      run(operation, request),
+    );
   };
   const follow = async (
     caller: Caller,

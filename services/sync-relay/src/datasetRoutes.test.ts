@@ -34,6 +34,7 @@ import type { AppRuntimeLauncher } from "@dohc/app-backend-runtime";
 import { serveFetchHandler } from "@dohc/service-http";
 import { guardRelayResponses } from "./relayResponseStanding";
 import { hasRelayWriteObservers } from "./relayWriteChanges";
+import { readPublicationFeed, readPublicationFeedFile } from "./storage/publicationFeed";
 import { APP_BACKEND_PROFILE_HEADER } from "@dohc/security-contract/app-backend";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -3092,5 +3093,520 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
       message: "This dohc server can't sign people in to apps.",
     });
     expect((await code(f.publicHeaders)).status).toBe(404);
+  });
+});
+
+describe("guarded dataset deployment activation", () => {
+  const buildCandidate = (f: Awaited<ReturnType<typeof httpFixture>>, sourceRevision: string) => {
+    const previous = f.storage.readAppPublication({
+      workspaceId: "w",
+      publicationId: f.publicationId,
+      ownerUserId: "owner",
+      limits,
+    });
+    const capability = resolveAppDatasetCapability(
+      {
+        kind: "dataset",
+        datasetId: id(1),
+        revision: 1,
+        revisionSha256: revision.revisionSha256,
+        operationIds: [id(5), id(6), id(8)],
+      },
+      revision,
+    );
+    const candidate = {
+      ...previous.candidate,
+      sourceRevision,
+      files: previous.candidate.files.filter((file) => file.path === "bundle.js"),
+      capabilities: [capability],
+    };
+    const digest = (domain: string, value: unknown) =>
+      createHash("sha256")
+        .update(JSON.stringify([domain, value]))
+        .digest("hex");
+    candidate.bundleDigest = digest("dohc-app-bundle-v1", candidate.files);
+    candidate.buildDigest = digest("dohc-app-build-v1", {
+      sourceDigest: candidate.sourceDigest,
+      dependencyLockDigest: candidate.dependencyLockDigest,
+      compiler: candidate.compilerIdentity,
+      bundleDigest: candidate.bundleDigest,
+    });
+    return candidate;
+  };
+
+  it("keeps guarded candidates pending and inaccessible until activation commits, and leaves v1 live on binding revocation", async () => {
+    const f = await httpFixture();
+    expect((await f.activate()).status).toBe(200);
+    // Publish and activate v1 on the link.
+    const v1Resp = await f.http("w/app-publications", {
+      shareId: "s",
+      grantId: "g",
+      expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: f.publicationId,
+      candidate: buildCandidate(f, "1".repeat(64)),
+    });
+    expect(v1Resp.status).toBe(200);
+    const v1 = (await v1Resp.json()) as {
+      publicationId: string;
+      authorityRevision: number;
+      active: boolean;
+    };
+    expect(v1.active).toBe(true);
+    expect(
+      (
+        await f.http(`w/app-publications/${v1.publicationId}/backend/activate`, {
+          authorityRevision: v1.authorityRevision,
+        })
+      ).status,
+    ).toBe(200);
+    // Listing reports effective active dataset bindings.
+    const listedV1 = (await (await f.http("w/app-publications?appRoot=app")).json()) as {
+      publications: Array<{
+        publicationId: string;
+        active: boolean;
+        datasetBindings: Array<{ datasetId: string; active: boolean }>;
+      }>;
+    };
+    const v1Row = listedV1.publications.find((row) => row.publicationId === v1.publicationId);
+    expect(v1Row).toMatchObject({
+      active: true,
+      datasetBindings: [{ datasetId: id(1), active: true }],
+    });
+    const feedBeforeV2 = readPublicationFeed(f.storage, 0, 100);
+
+    // Guarded deploy of v2 starts pending and stays inaccessible until backend/activate commits.
+    const v2Candidate = buildCandidate(f, "2".repeat(64));
+    const v2Resp = await f.http("w/app-publications", {
+      shareId: "s",
+      grantId: "g",
+      expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: v1.publicationId,
+      requireActiveBindingsFrom: v1.publicationId,
+      candidate: v2Candidate,
+    });
+    expect(v2Resp.status).toBe(200);
+    const v2 = (await v2Resp.json()) as {
+      publicationId: string;
+      authorityRevision: number;
+      active: boolean;
+      pendingActivation?: boolean;
+    };
+    expect(v2.active).toBe(false);
+    expect(v2.pendingActivation).toBe(true);
+    // Pending v2 is 404 on link API, hidden from list, absent from publication feed, and cannot be reactivated.
+    expect(
+      (await f.http(`link/app-publications/${v2.publicationId}`, undefined, f.publicHeaders))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await f.http(
+          `link/app-publications/${v2.publicationId}/backend/invoke`,
+          {
+            authorityRevision: v2.authorityRevision,
+            operation: "submit",
+            input: { name: "pending" },
+            idempotencyKey: "pending-1",
+          },
+          f.publicHeaders,
+        )
+      ).status,
+    ).toBe(404);
+    const listedWhilePending = (await (await f.http("w/app-publications?appRoot=app")).json()) as {
+      publications: Array<{ publicationId: string }>;
+    };
+    expect(
+      listedWhilePending.publications.some((row) => row.publicationId === v2.publicationId),
+    ).toBe(false);
+    expect(readPublicationFeed(f.storage, feedBeforeV2.nextAfter, 100).items).toEqual([]);
+    expect(
+      (
+        await f.http(`w/app-publications/${v2.publicationId}/reactivate`, {
+          expectedAuthorityRevision: v2.authorityRevision,
+        })
+      ).status,
+    ).toBe(404);
+
+    // Revoke v1's dataset binding before v2 activates.
+    expect(
+      (await f.http(`${f.path}/binding`, { publicationId: v1.publicationId, enabled: false }))
+        .status,
+    ).toBe(200);
+    const listedUnbound = (await (await f.http("w/app-publications?appRoot=app")).json()) as {
+      publications: Array<{
+        publicationId: string;
+        datasetBindings: Array<{ datasetId: string; active: boolean }>;
+      }>;
+    };
+    expect(
+      listedUnbound.publications.find((row) => row.publicationId === v1.publicationId)
+        ?.datasetBindings,
+    ).toEqual([{ datasetId: id(1), active: false }]);
+
+    // Activation fails 409 both with and without requireActiveBindingsFrom (server remembers the guard).
+    expect(
+      (
+        await f.http(`w/app-publications/${v2.publicationId}/backend/activate`, {
+          authorityRevision: v2.authorityRevision,
+          requireActiveBindingsFrom: v1.publicationId,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await f.http(`w/app-publications/${v2.publicationId}/backend/activate`, {
+          authorityRevision: v2.authorityRevision,
+        })
+      ).status,
+    ).toBe(409);
+
+    // Rejected v2 remains 404 on link API, unbound, absent from list & feed; v1 remains live.
+    expect(
+      (await f.http(`link/app-publications/${v2.publicationId}`, undefined, f.publicHeaders))
+        .status,
+    ).toBe(404);
+    expect(
+      (await f.http(`link/app-publications/${v1.publicationId}`, undefined, f.publicHeaders))
+        .status,
+    ).toBe(200);
+    expect(
+      f.storage.db
+        .prepare("SELECT 1 FROM dohc_dataset_bindings WHERE workspace_id='w' AND app_id=?")
+        .get(v2.publicationId),
+    ).toBeUndefined();
+    expect(readPublicationFeed(f.storage, feedBeforeV2.nextAfter, 100).items).toEqual([]);
+
+    // A fresh guarded publish against v1 also returns 409 because v1 is unbound.
+    const guardedRetry = await f.http("w/app-publications", {
+      shareId: "s",
+      grantId: "g",
+      expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: v1.publicationId,
+      requireActiveBindingsFrom: v1.publicationId,
+      candidate: buildCandidate(f, "3".repeat(64)),
+    });
+    expect(guardedRetry.status).toBe(409);
+
+    // Owner explicitly confirms the same v2 bundle (no requireActiveBindingsFrom) against v1.
+    const confirmedResp = await f.http("w/app-publications", {
+      shareId: "s",
+      grantId: "g",
+      expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: v1.publicationId,
+      candidate: v2Candidate,
+    });
+    expect(confirmedResp.status).toBe(200);
+    const confirmed = (await confirmedResp.json()) as {
+      publicationId: string;
+      authorityRevision: number;
+      active: boolean;
+    };
+    expect(confirmed.publicationId).toBe(v2.publicationId);
+    expect(confirmed.active).toBe(true);
+    expect(confirmed.authorityRevision).toBe(2);
+    expect(
+      (
+        await f.http(`w/app-publications/${confirmed.publicationId}/backend/activate`, {
+          authorityRevision: confirmed.authorityRevision,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await f.http(`link/app-publications/${confirmed.publicationId}`, undefined, f.publicHeaders))
+        .status,
+    ).toBe(200);
+
+    // Happy-path guarded deploy from v2 -> v3 commits atomically when v2's binding stays active.
+    const feedBeforeV3 = readPublicationFeed(f.storage, 0, 100);
+    const v3Resp = await f.http("w/app-publications", {
+      shareId: "s",
+      grantId: "g",
+      expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: confirmed.publicationId,
+      requireActiveBindingsFrom: confirmed.publicationId,
+      candidate: buildCandidate(f, "4".repeat(64)),
+    });
+    expect(v3Resp.status).toBe(200);
+    const v3 = (await v3Resp.json()) as {
+      publicationId: string;
+      authorityRevision: number;
+      active: boolean;
+      pendingActivation?: boolean;
+    };
+    expect(v3.active).toBe(false);
+    expect(v3.pendingActivation).toBe(true);
+    expect(
+      (
+        await f.http(`w/app-publications/${v3.publicationId}/backend/activate`, {
+          authorityRevision: v3.authorityRevision,
+          requireActiveBindingsFrom: confirmed.publicationId,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await f.http(`link/app-publications/${v3.publicationId}`, undefined, f.publicHeaders))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await f.http(
+          `link/app-publications/${v3.publicationId}/backend/invoke`,
+          {
+            authorityRevision: v3.authorityRevision,
+            operation: "submit",
+            input: { name: "ok" },
+            idempotencyKey: "ok-v3",
+          },
+          f.publicHeaders,
+        )
+      ).status,
+    ).toBe(200);
+    const feedAfterV3 = readPublicationFeed(f.storage, feedBeforeV3.nextAfter, 100).items;
+    expect(feedAfterV3.map((item) => [item.publicationId, item.eventType])).toEqual([
+      [v3.publicationId, "published"],
+      [confirmed.publicationId, "withdrawn"],
+    ]);
+  });
+
+  it("cancels pending activation on withdrawal and preserves successor redirects until guarded reactivation commits", async () => {
+    const f = await httpFixture();
+    expect((await f.activate()).status).toBe(200);
+    const v1 = (await (
+      await f.http("w/app-publications", {
+        shareId: "s",
+        grantId: "g",
+        expectedGrantGeneration: 1,
+        expectedCurrentPublicationId: f.publicationId,
+        candidate: buildCandidate(f, "1".repeat(64)),
+      })
+    ).json()) as { publicationId: string; authorityRevision: number };
+    expect(
+      (
+        await f.http(`w/app-publications/${v1.publicationId}/backend/activate`, {
+          authorityRevision: v1.authorityRevision,
+        })
+      ).status,
+    ).toBe(200);
+
+    // Guarded v2 withdrawn before activation cancels its pending state, stays unreadable via the
+    // publication feed before and after withdrawal, and never enters rollback history.
+    const v2Candidate = buildCandidate(f, "2".repeat(64));
+    const v2FileSha = v2Candidate.files[0]!.sha256;
+    const v2 = (await (
+      await f.http("w/app-publications", {
+        shareId: "s",
+        grantId: "g",
+        expectedGrantGeneration: 1,
+        expectedCurrentPublicationId: v1.publicationId,
+        requireActiveBindingsFrom: v1.publicationId,
+        candidate: v2Candidate,
+      })
+    ).json()) as { publicationId: string; authorityRevision: number };
+    expect(readPublicationFeedFile(f.storage, v2.publicationId, v2FileSha)).toBeNull();
+    const withdrawn = await f.http(`w/app-publications/${v2.publicationId}/withdraw`, {
+      expectedAuthorityRevision: v2.authorityRevision,
+    });
+    expect(withdrawn.status).toBe(200);
+    expect(await withdrawn.json()).toMatchObject({
+      publicationId: v2.publicationId,
+      active: false,
+      authorityRevision: v2.authorityRevision + 1,
+    });
+    expect(readPublicationFeedFile(f.storage, v2.publicationId, v2FileSha)).toBeNull();
+    for (const rev of [v2.authorityRevision, v2.authorityRevision + 1]) {
+      expect(
+        (
+          await f.http(`w/app-publications/${v2.publicationId}/backend/activate`, {
+            authorityRevision: rev,
+            requireActiveBindingsFrom: v1.publicationId,
+          })
+        ).status,
+      ).toBe(404);
+    }
+
+    // Activate v3 to supersede v1 so v1 forwards to v3; cancelled v2 must not appear in rollback history.
+    const v3 = (await (
+      await f.http("w/app-publications", {
+        shareId: "s",
+        grantId: "g",
+        expectedGrantGeneration: 1,
+        expectedCurrentPublicationId: v1.publicationId,
+        candidate: buildCandidate(f, "3".repeat(64)),
+      })
+    ).json()) as { publicationId: string; authorityRevision: number };
+    // Self-referential requireActiveBindingsFrom cannot satisfy itself on an unbound candidate.
+    expect(
+      (
+        await f.http(`w/app-publications/${v3.publicationId}/backend/activate`, {
+          authorityRevision: v3.authorityRevision,
+          requireActiveBindingsFrom: v3.publicationId,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await f.http(`w/app-publications/${v3.publicationId}/backend/activate`, {
+          authorityRevision: v3.authorityRevision,
+        })
+      ).status,
+    ).toBe(200);
+    const listedAfterV3 = (await (await f.http("w/app-publications?appRoot=app")).json()) as {
+      publications: Array<{ publicationId: string; active: boolean; createdAtMs: number }>;
+    };
+    expect(listedAfterV3.publications.some((row) => row.publicationId === v2.publicationId)).toBe(
+      false,
+    );
+    const newestInactive = listedAfterV3.publications
+      .filter((row) => !row.active)
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+    expect(newestInactive?.publicationId).toBe(v1.publicationId);
+    const v1AfterReplace = (await (
+      await f.http(`w/app-publications/${v1.publicationId}`)
+    ).json()) as { authorityRevision: number };
+
+    // Guarded reactivation of v1 keeps its successor pointer to v3 intact while pending and after a 409 failure.
+    const reactivating = await f.http(`w/app-publications/${v1.publicationId}/reactivate`, {
+      expectedAuthorityRevision: v1AfterReplace.authorityRevision,
+      expectedCurrentPublicationId: v3.publicationId,
+      requireActiveBindingsFrom: v3.publicationId,
+    });
+    expect(reactivating.status).toBe(200);
+    const pendingV1 = (await reactivating.json()) as {
+      authorityRevision: number;
+      active: boolean;
+      pendingActivation?: boolean;
+    };
+    expect(pendingV1).toMatchObject({ active: false, pendingActivation: true });
+    const v1ForwardWhilePending = await f.http(
+      `link/app-publications/${v1.publicationId}`,
+      undefined,
+      f.publicHeaders,
+    );
+    expect(v1ForwardWhilePending.status).toBe(200);
+    expect((await v1ForwardWhilePending.json()).publicationId).toBe(v3.publicationId);
+
+    // Revoke v3's binding so activation returns 409; v1 still forwards to v3.
+    expect(
+      (await f.http(`${f.path}/binding`, { publicationId: v3.publicationId, enabled: false }))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await f.http(`w/app-publications/${v1.publicationId}/backend/activate`, {
+          authorityRevision: pendingV1.authorityRevision,
+          requireActiveBindingsFrom: v3.publicationId,
+        })
+      ).status,
+    ).toBe(409);
+    const v1ForwardAfter409 = await f.http(
+      `link/app-publications/${v1.publicationId}`,
+      undefined,
+      f.publicHeaders,
+    );
+    expect(v1ForwardAfter409.status).toBe(200);
+    expect((await v1ForwardAfter409.json()).publicationId).toBe(v3.publicationId);
+
+    // Redeploying cancelled v2 advances authorityRevision past 1 and 2 so a stale withdrawal cannot take it down.
+    const redeployedV2Resp = await f.http("w/app-publications", {
+      shareId: "s",
+      grantId: "g",
+      expectedGrantGeneration: 1,
+      expectedCurrentPublicationId: v3.publicationId,
+      candidate: v2Candidate,
+    });
+    expect(redeployedV2Resp.status).toBe(200);
+    const redeployedV2 = (await redeployedV2Resp.json()) as {
+      publicationId: string;
+      authorityRevision: number;
+      active: boolean;
+    };
+    expect(redeployedV2.publicationId).toBe(v2.publicationId);
+    expect(redeployedV2.authorityRevision).toBe(3);
+    expect(redeployedV2.active).toBe(true);
+    expect(
+      (
+        await f.http(`w/app-publications/${redeployedV2.publicationId}/backend/activate`, {
+          authorityRevision: redeployedV2.authorityRevision,
+        })
+      ).status,
+    ).toBe(200);
+    // Stale withdrawals at revision 1 (initial pending) or 2 (cancellation) must return 409 and keep v2 live.
+    for (const staleRev of [1, 2]) {
+      expect(
+        (
+          await f.http(`w/app-publications/${redeployedV2.publicationId}/withdraw`, {
+            expectedAuthorityRevision: staleRev,
+          })
+        ).status,
+      ).toBe(409);
+    }
+    expect(
+      (
+        await f.http(
+          `link/app-publications/${redeployedV2.publicationId}`,
+          undefined,
+          f.publicHeaders,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Guarded publish -> withdraw -> operator takedown preserves the cancellation tombstone so the
+    // never-activated build stays out of the owner's publication list and publication feed.
+    const v5Candidate = buildCandidate(f, "5".repeat(64));
+    const v5FileSha = v5Candidate.files[0]!.sha256;
+    const v5 = (await (
+      await f.http("w/app-publications", {
+        shareId: "s",
+        grantId: "g",
+        expectedGrantGeneration: 1,
+        expectedCurrentPublicationId: redeployedV2.publicationId,
+        requireActiveBindingsFrom: redeployedV2.publicationId,
+        candidate: v5Candidate,
+      })
+    ).json()) as { publicationId: string; authorityRevision: number };
+    expect(
+      (
+        await f.http(`w/app-publications/${v5.publicationId}/withdraw`, {
+          expectedAuthorityRevision: v5.authorityRevision,
+        })
+      ).status,
+    ).toBe(200);
+    f.storage.disableAppPublication({
+      publicationId: v5.publicationId,
+      reason: "Operator takedown after cancellation",
+      nowMs: 21,
+    });
+    expect(readPublicationFeedFile(f.storage, v5.publicationId, v5FileSha)).toBeNull();
+    const listedAfterCancelledTakedown = (await (
+      await f.http("w/app-publications?appRoot=app")
+    ).json()) as { publications: Array<{ publicationId: string }> };
+    expect(
+      listedAfterCancelledTakedown.publications.some(
+        (row) => row.publicationId === v5.publicationId,
+      ),
+    ).toBe(false);
+    // Lift hold so v4 takedown check below can publish cleanly.
+    f.storage.liftAppPublishingHold(v5.publicationId);
+
+    // Taking down a never-activated pending build must still leave its files unreadable via the publication feed.
+    const v4Candidate = buildCandidate(f, "4".repeat(64));
+    const v4FileSha = v4Candidate.files[0]!.sha256;
+    const v4 = (await (
+      await f.http("w/app-publications", {
+        shareId: "s",
+        grantId: "g",
+        expectedGrantGeneration: 1,
+        expectedCurrentPublicationId: redeployedV2.publicationId,
+        requireActiveBindingsFrom: redeployedV2.publicationId,
+        candidate: v4Candidate,
+      })
+    ).json()) as { publicationId: string; authorityRevision: number };
+    expect(readPublicationFeedFile(f.storage, v4.publicationId, v4FileSha)).toBeNull();
+    f.storage.disableAppPublication({
+      publicationId: v4.publicationId,
+      reason: "Operator test takedown",
+      nowMs: 20,
+    });
+    expect(readPublicationFeedFile(f.storage, v4.publicationId, v4FileSha)).toBeNull();
   });
 });

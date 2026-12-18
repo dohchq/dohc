@@ -976,6 +976,14 @@ const LISTED_CAPABILITIES = {
     mcp: publishAppTool,
   }),
   "app.publication.approve": capability("Publish a prepared app.", { mcp: publishAppTool }),
+  "app.publication.deploy": capability(
+    "Verify and publish an app on its share link in one step, asking for review when its access changes.",
+    { mcp: publishAppTool },
+  ),
+  "app.publication.rollback": capability(
+    "Put an app link's previous version back live, asking for review when its access changes.",
+    { mcp: publishAppTool },
+  ),
   "app.publication.cancel": capability("Discard a prepared app before approval.", {
     mcp: publishAppTool,
   }),

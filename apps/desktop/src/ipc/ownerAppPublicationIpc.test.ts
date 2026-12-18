@@ -827,3 +827,81 @@ it("lists all shared publications across a workspace when appRoot is omitted", a
     ],
   });
 });
+
+it("reviewReactivation captures the live publication id so approve passes it to relay CAS", async () => {
+  // Publish a baseline so we have a real candidate structure to reuse.
+  const baseline = harness();
+  const published = await baseline.approve(await baseline.prepare());
+  if (published.kind !== "published") throw new Error("not published");
+  const publishCall = baseline.relay.mock.calls.find(
+    (call) =>
+      call[1].endsWith("/app-publications") &&
+      call[2]?.method === "POST" &&
+      !call[1].includes("/reactivate"),
+  );
+  if (!publishCall) throw new Error("missing publish call");
+  const publishBody = JSON.parse(String(publishCall[2]!.body));
+  const storedPublicationId = "c".repeat(64);
+  const livePublicationId = "b".repeat(64);
+  const h = harness();
+  const original = h.relay.getMockImplementation()!;
+  let reactivateBody: Record<string, unknown> | undefined;
+  h.relay.mockImplementation(async (credentials, path, init) => {
+    if (path.endsWith(`/app-publications/${storedPublicationId}`) && init?.method !== "POST")
+      return {
+        publicationId: storedPublicationId,
+        candidate: publishBody.candidate,
+        active: false,
+        authorityRevision: 1,
+        owner: {
+          workspaceId: "w",
+          ownerUserId: "owner",
+          shareId: "s",
+          grantId: "g",
+          generation: 7,
+        },
+      };
+    if (path.includes("/app-publications?"))
+      return {
+        nextCursor: null,
+        publications: [
+          {
+            publicationId: livePublicationId,
+            authorityRevision: 1,
+            shareId: "s",
+            grantId: "g",
+            appRoot: "app",
+            sourceRevision: "d".repeat(64),
+            audience: "link",
+            active: true,
+            linkCurrent: true,
+            manifestUnavailable: false,
+            datasetCapabilities: [],
+            collectionCapability: null,
+            createdAtMs: 10,
+          },
+        ],
+      };
+    if (path.endsWith(`/app-publications/${storedPublicationId}/reactivate`)) {
+      reactivateBody = JSON.parse(String(init!.body));
+      // Simulate relay CAS refusing when a newer version is live.
+      throw Object.assign(new Error("Another version replaced this one."), { status: 409 });
+    }
+    return original(credentials, path, init);
+  });
+  const reviewed = await h.invoke({
+    action: "reviewReactivation",
+    workspaceId: "w",
+    publicationId: storedPublicationId,
+  });
+  if (reviewed.kind !== "prepared") throw new Error("expected prepared");
+  await expect(
+    h.invoke({
+      action: "approve",
+      workspaceId: "w",
+      approvalId: reviewed.approvalId,
+      candidateDigest: reviewed.candidateDigest,
+    }),
+  ).rejects.toThrow();
+  expect(reactivateBody).toMatchObject({ expectedCurrentPublicationId: livePublicationId });
+});

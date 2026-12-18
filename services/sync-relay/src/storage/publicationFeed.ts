@@ -30,10 +30,11 @@ const EVENTS_SQL = `CREATE TABLE sync_relay_publication_events (
   event_type TEXT NOT NULL CHECK (event_type IN ('published', 'withdrawn', 'reactivated', 'taken_down')),
   occurred_at_ms INTEGER NOT NULL CHECK (occurred_at_ms BETWEEN 0 AND 9007199254740991)
 ) STRICT`;
-// Only an app anyone with its link opens: never an Owner, Workspace, named-reader or member app.
+// Only an app anyone with its link opens: never an Owner, Workspace, named-reader, member, or unactivated/cancelled pending app.
 const PUBLIC = `p.audience='link'
   AND EXISTS (SELECT 1 FROM sync_relay_share_grants g WHERE g.grant_id=p.grant_id AND g.share_id=p.share_id AND g.principal_kind='link')
-  AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)`;
+  AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)
+  AND NOT EXISTS (SELECT 1 FROM sync_relay_pending_shared_publications ps WHERE ps.publication_id=p.publication_id AND ps.event_type IN ('published', 'cancelled'))`;
 const TAKEN_DOWN = `EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns t WHERE t.publication_id=p.publication_id)`;
 // A relay that published apps before the feed existed lists each live public app once.
 const BACKFILL = `INSERT INTO ${EVENTS}(publication_id,event_type,occurred_at_ms)
@@ -149,7 +150,12 @@ export function readPublicationFeedFile(
   return storage.readTx(() => {
     const row = storage.db
       .prepare(
-        `SELECT p.workspace_id,p.manifest_sha256 FROM sync_relay_app_publications p WHERE p.publication_id=? AND ${PUBLIC}`,
+        `SELECT p.workspace_id,p.manifest_sha256 FROM sync_relay_app_publications p
+        WHERE p.publication_id=? AND ${PUBLIC}
+          AND EXISTS (
+            SELECT 1 FROM ${EVENTS} e
+            WHERE e.publication_id=p.publication_id AND e.event_type IN ('published', 'reactivated')
+          )`,
       )
       .get(publicationId);
     if (!row) return null;

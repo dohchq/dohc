@@ -8,6 +8,7 @@ import {
   type AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
 import { openSyncRelayStorage, type SyncRelayStorage } from "../storage";
+import { RelayError } from "../errors";
 import type { StorageContext } from "./context";
 import { readAccountUsage } from "./accountPlans";
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
@@ -660,6 +661,7 @@ it("retains damaged owner rows for withdrawal and refuses their manifests generi
     active: true,
     collectionCapability: null,
     datasetCapabilities: "unavailable",
+    datasetBindings: "unavailable",
     linkCurrent: true,
     manifestUnavailable: true,
   });
@@ -1297,6 +1299,53 @@ it("gives a shared update a newer time than the version it replaces, even in the
   expect(v2.createdAtMs).toBeGreaterThan(v1.createdAtMs);
 });
 
+it("refuses reactivation atomically when the caller's expected current publication changed", async () => {
+  const f = linkFixture(),
+    version = linkVersions(f);
+  const v1 = f.published;
+  const v2 = version("v2", 11, v1.publicationId);
+  const v3 = version("v3", 12, v2.publicationId);
+  const replaced = f.storage.readAppPublication({
+    ...owner,
+    limits,
+    publicationId: v1.publicationId,
+  });
+  // Another device reactivates v2 before the slow caller's reactivate commits.
+  f.storage.reactivateAppPublication({
+    ...owner,
+    publicationId: v2.publicationId,
+    expectedAuthorityRevision: replaced.authorityRevision,
+    limits,
+    nowMs: 20,
+    expectedCurrentPublicationId: v3.publicationId,
+  });
+  // Slow caller still believes v3 is live.
+  expect(() =>
+    f.storage.reactivateAppPublication({
+      ...owner,
+      publicationId: v1.publicationId,
+      expectedAuthorityRevision: replaced.authorityRevision,
+      limits,
+      nowMs: 21,
+      expectedCurrentPublicationId: v3.publicationId,
+    }),
+  ).toThrow("Another device or agent changed this app's live version.");
+});
+
+it("surfaces effective dataset bindings on listed publications", () => {
+  const f = linkFixture();
+  const listed = f.storage.listAppPublications({
+    workspaceId: "w",
+    ownerUserId: "owner",
+    limits,
+    appRoot: "app",
+  }).publications;
+  expect(listed).toHaveLength(1);
+  const row = listed[0]!;
+  // No dataset capabilities in the test fixture, so bindings list is empty rather than unavailable.
+  if (!row.manifestUnavailable) expect(row.datasetBindings).toEqual([]);
+});
+
 it("stops an old app link when its newest version is unpublished or taken down", async () => {
   const f = linkFixture(),
     version = linkVersions(f);
@@ -1474,5 +1523,54 @@ describe("the account's publication limit", () => {
     });
     expect(ended.ok).toBe(true);
     expect(usage(f)).toBe(0);
+  });
+
+  it("returns 409 conflict when requireActiveBindingsFrom runs before dataset tables are initialized", () => {
+    const f = fixture();
+    const base = request("app");
+    const datasetCandidate = {
+      ...base.candidate,
+      capabilities: [
+        {
+          kind: "dataset",
+          datasetId: "00000000-0000-4000-8000-000000000001",
+          name: "Responses",
+          revision: 1,
+          revisionSha256: "a".repeat(64),
+          operationIds: ["00000000-0000-4000-8000-000000000005"],
+          operations: [
+            {
+              operationId: "00000000-0000-4000-8000-000000000005",
+              name: "submit",
+              access: "link",
+              readOnly: false,
+            },
+          ],
+        },
+      ],
+    };
+    expect(() =>
+      f.storage.publishAppPublication({
+        ...owner,
+        candidate: datasetCandidate,
+        blobs: base.blobs,
+        limits,
+        nowMs: 10,
+        requireActiveBindingsFrom: "b".repeat(64),
+      }),
+    ).toThrow(/Collection access changed while deploying/);
+    try {
+      f.storage.publishAppPublication({
+        ...owner,
+        candidate: datasetCandidate,
+        blobs: base.blobs,
+        limits,
+        nowMs: 10,
+        requireActiveBindingsFrom: "b".repeat(64),
+      });
+    } catch (error) {
+      expect(error).toBeInstanceOf(RelayError);
+      expect((error as RelayError).code).toBe("conflict");
+    }
   });
 });
