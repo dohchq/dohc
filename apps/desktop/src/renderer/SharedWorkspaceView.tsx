@@ -41,6 +41,8 @@ import { forwardEditHistory } from "./editHistory";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
 import { FileInspector } from "./FileInspector";
 import type { HeadingTarget } from "./MarkdownView";
+import { shareSenderParts } from "./ShareSender";
+import { levelMark } from "./workbench/membershipWords";
 import { loadLiveDraftRecovery, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { isDatasetDescriptor } from "./path";
 import { pathAllows } from "./shell/pathAllows";
@@ -803,6 +805,17 @@ function View(props: SharedWorkspaceViewProps) {
     ],
   );
   const selectedWritable = selected ? pathWritable(selected) : rootWritable;
+  // A joined workspace's page says its level where Edit would be, naming the
+  // sender as Sharing's row does. A folder rule sets the level for its pages.
+  // A received share's banner already says it.
+  const sender = shareSenderParts(view.sharerName, view.granterEmail);
+  const pageLevel =
+    selected && view.fileLevels && !learnedChangedAccess
+      ? levelAtPath(view.fileLevels, selected)
+      : access;
+  const mark = membership
+    ? levelMark(pageLevel, ended, sender.displayName ?? sender.full, otherAccount)
+    : null;
   const selectedRefusal =
     canSendChanges && !selectedWritable ? "This folder is view-only." : refusal;
   const allows = selected
@@ -1113,6 +1126,7 @@ function View(props: SharedWorkspaceViewProps) {
                           autoFocus={false}
                           onOpenPath={selectFile}
                           {...(heading ? { headingTarget: heading } : {})}
+                          levelMark={mark}
                           onButtonError={report}
                           onButtonNotice={showSuccessNotice}
                         />
@@ -1129,6 +1143,7 @@ function View(props: SharedWorkspaceViewProps) {
                       autoFocus={false}
                       onOpenPath={selectFile}
                       {...(heading ? { headingTarget: heading } : {})}
+                      levelMark={mark}
                       onButtonError={report}
                       onButtonNotice={showSuccessNotice}
                     />

@@ -13,6 +13,7 @@ import type { NewRecordOptions } from "./CollectionPage";
 import type { HeadingTarget } from "./MarkdownView";
 import { confirmExternalOpen } from "./ExternalLinkConfirm";
 import type { PathAllows } from "./shell/pathAllows";
+import type { LevelMark } from "./workbench/membershipWords";
 import type { RefreshCauses } from "./refreshCauses";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
 
@@ -39,6 +40,7 @@ vi.mock("./FileInspector", () => ({
     allows?: PathAllows;
     refreshCauses?: RefreshCauses;
     headingTarget?: HeadingTarget;
+    levelMark?: LevelMark | null;
     onOpenPath?: (path: string, heading?: HeadingTarget) => void;
   }) => (
     <div
@@ -47,6 +49,8 @@ vi.mock("./FileInspector", () => ({
       data-editable={String(props.allows?.editable)}
       data-share={props.refreshCauses?.share}
       data-heading={props.headingTarget?.anchor}
+      data-level={props.levelMark?.label}
+      title={props.levelMark?.title}
     >
       {/* A page's [[Steps#plan]] link, as the page reports it. */}
       <button
@@ -368,6 +372,41 @@ it("opens a section link at that section, and the next open at the top", async (
   expect(inspector().dataset.heading).toBeUndefined();
 });
 
+it("marks a joined workspace's pages with the level its owner set, and a received share's with none", async () => {
+  const cases: Array<[WorkspaceSummary, string | undefined, string | undefined]> = [
+    [withShare({ access: "view", membership: true }), "View only", "Grace lets members view only"],
+    [
+      withShare({ access: "comment", membership: true }),
+      "Can comment",
+      "Grace lets members comment",
+    ],
+    [
+      withShare({ access: "edit", membership: true, ended: true }),
+      "Read-only",
+      "Your membership ended. This copy stays on this computer.",
+    ],
+    [withShare({ access: "edit", membership: true }), undefined, undefined],
+    [withShare({ access: "view" }), undefined, undefined],
+  ];
+  for (const [workspace, label, title] of cases) {
+    const view = render(show(workspace));
+    fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+    await waitFor(() => expect(inspector().dataset.level).toBe(label));
+    expect(inspector().getAttribute("title") ?? undefined).toBe(title);
+    view.unmount();
+  }
+
+  fake("cloudStatus").mockResolvedValue({
+    connected: true,
+    email: "other@dohc.test",
+    joinedBySignedInAccount: false,
+  });
+  render(show(withShare({ access: "edit", membership: true })));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  await waitFor(() => expect(inspector().dataset.level).toBe("Read-only"));
+  expect(inspector().getAttribute("title")).toBe("Signed in as another account");
+});
+
 it("scopes cloudStatus to workspaceId for joined workspaces and enforces joinedBySignedInAccount", async () => {
   const joined = withShare({
     access: "edit",
@@ -476,10 +515,13 @@ it("shows Send changes for Edit workspace members and folder-rule Edit members, 
   await waitFor(() => expect(screen.getByTestId("shared-view-send-changes")).toBeTruthy());
   fireEvent.click(screen.getByRole("button", { name: "Notes.md" }));
   await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
+  expect(inspector().dataset.level).toBe("View only");
   // Selecting a read-only file must NOT cancel workspace-wide Collection field writes.
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
   fireEvent.click(screen.getByRole("button", { name: "Plan/Board.excalidraw" }));
   await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+  // A page its folder lets members edit says no level, so its Edit toggle stays.
+  expect(inspector().dataset.level).toBeUndefined();
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
 });
 
