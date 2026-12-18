@@ -429,7 +429,9 @@ async function materializeSharedViewPaths(
     if (!isInside(realRoot, realParent)) {
       throw new Error(`Shared view parent escapes the workspace: ${target}`);
     }
-    if (!(await lstat(target).catch(absentAsNull))?.isFile()) {
+    // Windows refuses to rename over a read-only file, so that one goes first.
+    const existing = await lstat(target).catch(absentAsNull);
+    if (!existing?.isFile() || (existing.mode & 0o200) === 0) {
       await rm(target, { recursive: true, force: true });
     }
     return target;

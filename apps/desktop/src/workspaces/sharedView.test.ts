@@ -828,6 +828,22 @@ describe("shared view refresh", () => {
     expect(await readFile(target, "utf8")).toBe("second body");
   });
 
+  // Windows refuses to rename over a read-only file.
+  it("rewrites a projected file someone made read-only", async () => {
+    const rootDir = await createTestScratch("dohc-shared-view-desktop-");
+    const relay = new FakeShareRelay();
+    const harness = daemonHarness(relay);
+    const target = join(rootDir, "docs", "a.md");
+    relay.addWrite("docs/a.md", "first body");
+    await refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID });
+    await chmod(target, 0o444);
+
+    relay.addWrite("docs/a.md", "second body");
+    await refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID });
+
+    expect(await readFile(target, "utf8")).toBe("second body");
+  });
+
   it("keeps the projected file when its rewrite fails", async () => {
     const rootDir = await createTestScratch("dohc-shared-view-desktop-");
     const relay = new FakeShareRelay();
