@@ -932,7 +932,15 @@ export function createAccountOperationRoute(options: {
     }
     if (isAccountFileWriteOperation(route.operation)) {
       const { result, cursor } = await runAccountFileWrite(
-        { storage, copies, liveHost: options.liveHost, liveRooms: options.liveRooms },
+        {
+          storage,
+          copies,
+          liveHost: options.liveHost,
+          liveRooms: options.liveRooms,
+          phoneApps: options.phoneApps,
+          phoneCollections: options.phoneCollections,
+          serverUrl: options.serverUrl,
+        },
         {
           workspaceId: route.workspaceId,
           owner,

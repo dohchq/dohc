@@ -1,3 +1,6 @@
+import { outsideLink } from "@dohc/workspace-contracts/browser-url";
+export { outsideLink };
+
 // What an app's WebView may load, and the only links it hands to the system browser.
 //
 // The WebView loads the exact bootstrap address once, at the top, as native code submits it. After that it loads only
@@ -103,10 +106,6 @@ export function createNavigationRule(bootstrap: string): (request: LoadRequest) 
   };
 }
 
-/** A host without the one trailing dot that names the same host. */
-const bare = (host: string) => host.replace(/\.$/, "");
-const within = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`);
-
 /**
  * The address to open in the system browser for a link the person tapped in the app, or null. Only an HTTPS address
  * opens, never one on the dohc server or the app domain, where it could act as the person. `bootstrap` is on a random
@@ -116,30 +115,6 @@ export function externalLink(url: string, bootstrap: string, serverOrigin: strin
   return outsideLink(
     url,
     serverOrigin,
-    bare(new URL(bootstrap).hostname).split(".").slice(1).join("."),
+    new URL(bootstrap).hostname.replace(/\.$/, "").split(".").slice(1).join("."),
   );
-}
-
-/**
- * The address to open in the system browser for a link the person tapped, or null: only HTTPS, never on the dohc
- * server or, when one is given, the app domain.
- */
-export function outsideLink(url: string, serverOrigin: string, appDomain = ""): string | null {
-  let target: URL;
-  try {
-    target = new URL(url);
-  } catch {
-    return null;
-  }
-  const host = bare(target.hostname);
-  if (
-    target.protocol !== "https:" ||
-    target.username ||
-    target.password ||
-    !host ||
-    (appDomain && within(host, appDomain)) ||
-    within(host, bare(new URL(serverOrigin).hostname))
-  )
-    return null;
-  return target.href;
 }

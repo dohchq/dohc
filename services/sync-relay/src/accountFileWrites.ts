@@ -28,6 +28,7 @@ import { badRequest, RelayError, relayError } from "./errors";
 import { liveEditors } from "./liveEditors";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { untilAborted } from "./namedLiveFrameHost";
+import type { CanvasLibrary } from "./phoneWorkReferences";
 import { arrangePhoneCanvas, createPhoneCanvas } from "./phoneCanvases";
 import { observeRelayWrites } from "./relayWriteChanges";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
@@ -535,8 +536,7 @@ export async function retireIdleLiveNote(
 }
 
 export async function runAccountFileWrite(
-  deps: {
-    storage: SyncRelayStorage;
+  deps: CanvasLibrary & {
     copies: ServerCopies;
     liveHost?: () => AccountFileWriteLiveHost | undefined;
     liveRooms?: () => Pick<LiveRooms, "saveFirst"> | undefined;
@@ -575,14 +575,7 @@ export async function runAccountFileWrite(
 
       if (parsed.operation === "arrangeCanvas") {
         await assertOutsideCollection(files, workspaceId, parsed.path);
-        const saved = await arrangePhoneCanvas(
-          replica,
-          files,
-          deps.storage,
-          parsed,
-          authorize,
-          signal,
-        );
+        const saved = await arrangePhoneCanvas(replica, files, deps, parsed, authorize, signal);
         return await complete(
           saved ?? refuse("stale-object", "This canvas has changed. Open it again."),
         );

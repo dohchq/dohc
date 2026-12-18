@@ -3,6 +3,7 @@ import {
   type ArrangeCanvas,
   arrangeCanvas,
   LayoutConflict,
+  sameCanvas,
   canvasFolder,
   createdRoomId,
   Layout,
@@ -22,7 +23,10 @@ import {
 } from "@dohc/workspace-engine-client";
 import type { AutomationReplica } from "./automationReplicas";
 import { RelayError } from "./errors";
+import { canvasReferences, type CanvasLibrary } from "./phoneWorkReferences";
 import type { SyncRelayStorage } from "./storage";
+import type { StorageContext } from "./storage/context";
+import { recordNoChange } from "./storage/operationRecords";
 
 function readLayout(text: string) {
   try {
@@ -171,12 +175,13 @@ export async function createPhoneCanvas(
 export async function arrangePhoneCanvas(
   replica: AutomationReplica,
   files: VersionedLiveAdapter,
-  storage: SyncRelayStorage,
+  library: CanvasLibrary,
   input: ArrangeCanvas & { path: string },
   authorize: () => Promise<void>,
   signal: AbortSignal,
 ) {
   const { workspaceId } = replica;
+  const { storage } = library;
   const { path, objectId, id, roomId, requestId } = input;
   const target = { workspaceId, versionId: "main", path };
   const folder = canvasFolder(id);
@@ -210,14 +215,34 @@ export async function arrangePhoneCanvas(
     }
     if (!matched) return null;
     const layout = readLayout(file.text);
-    if (!layout) return null;
-    const next = arrangeCanvas(layout, input);
-    if (next === layout) return file.sha256;
+    if (!layout || layout.deleted || !sameCanvas(layout, input)) return null;
+    const removed = new Set(input.changes.filter((c) => !c.to).map((c) => c.before.id));
+    const added = await canvasReferences(
+      library,
+      replica.ownerUserId,
+      workspaceId,
+      input.additions,
+      input.additions && layout.cards.filter((c) => !removed.has(c.id)),
+    );
+    if (!added) return null;
+    const next = arrangeCanvas(layout, input, added.references);
+    await authorize();
+    if (!current(file.sha256) || !added.current()) return null;
+    const correlationId = "phone-arrange:" + requestId;
+    const operation = {
+      accountId: replica.ownerUserId,
+      operationId: correlationId,
+      binding: { workspaceId, operation: "arrangeCanvas", args: input },
+    };
+    if (next === layout) {
+      // Retrying a skipped addition after a desktop removal must not restore the widget.
+      const skipped = input.additions?.some((a) => !layout.cards.some((c) => c.id === a.id));
+      if (skipped && !recordNoChange(storage as StorageContext, operation)) return null;
+      return file.sha256;
+    }
+    if (input.additions && storage.lookupAccountOperation(operation).kind !== "absent") return null;
     const text = print(next);
     if (Buffer.byteLength(text) > LIVE_MARKDOWN_MAX_BYTES) return null;
-    await authorize();
-    if (!current(file.sha256)) return null;
-    const correlationId = "phone-arrange:" + requestId;
     const saved = await files.writeTextFile({
       ...target,
       text,

@@ -6,7 +6,7 @@ import {
   type WorkCard,
 } from "@dohc/workspace-contracts/canvas";
 import { PHONE_WORK_REFERENCE_BATCH } from "@dohc/workspace-contracts/phone-reads";
-import { outsideLink } from "../../apps/appNavigation";
+import { phonePageUrl } from "@dohc/workspace-contracts/browser-url";
 import type { WorkspaceApps } from "../../apps/appStore";
 import { pageTitle } from "../../home/homeModel";
 import type { SignIn } from "../../server/account";
@@ -49,15 +49,9 @@ type Host = {
 // Expo decodes query values again in useLocalSearchParams.
 const param = (value: string) => value.replaceAll("%", "%25");
 
-// A desktop-local start page would point at a different machine on the phone.
 function startPage({ browser }: Web, origin: string) {
   const url = new URL(browser.url);
-  const host = url.hostname.toLowerCase().replace(/\.$/u, "");
-  const local =
-    !host.includes(".") ||
-    host.endsWith(".") ||
-    /(?:^|\.)(?:local|localhost|internal|home\.arpa|[0-9]+)$/u.test(host);
-  const address = local || browser.profile === "incognito" ? null : outsideLink(url.href, origin);
+  const address = browser.profile === "incognito" ? null : phonePageUrl(url, origin);
   const name = safeBrowserTitle(browser.title, url.href) || url.host;
   return { address, source: { kind: "browser", name, host: url.host, desktop: !address } as const };
 }

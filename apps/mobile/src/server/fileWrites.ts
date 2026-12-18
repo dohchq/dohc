@@ -2,7 +2,7 @@ import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import type { ArrangeCanvas, CreateCanvas } from "@dohc/workspace-contracts/canvas";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
-import { isFields, okAnswer, segment, text } from "./api";
+import { type Model, isFields, okAnswer, segment, text } from "./api";
 import type { ServerClient } from "./client";
 import { writesIn } from "./phoneWrites";
 import type { WorkspaceData } from "./workspaceData";
@@ -117,7 +117,7 @@ export function fileWriteOperations(client: ServerClient, workspaceId: string) {
       },
     );
   return {
-    arrangeCanvas: (input: ArrangeCanvas, signal?: AbortSignal) =>
+    arrangeCanvas: (input: Model<typeof ArrangeCanvas>, signal?: AbortSignal) =>
       run("arrangeCanvas", input, signal),
     createCanvas: (input: CreateCanvas, signal?: AbortSignal) => run("createCanvas", input, signal),
     createPage: (input: { path: string; requestId: string }, signal?: AbortSignal) =>

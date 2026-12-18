@@ -282,6 +282,28 @@ export function lookupOperation(
   );
 }
 
+/** A skipped operation has no command to publish. Keep only its key and binding, as for a settled write. */
+export function recordNoChange(
+  storage: StorageContext,
+  input: Parameters<typeof lookupOperation>[1],
+): boolean {
+  const { accountId, operationId, binding } = input;
+  const hash = bindingHash(binding);
+  return storage.tx(() => {
+    if (!storage.workspaces.isOwnedBy(binding.workspaceId, accountId)) return false;
+    const prior = readRow(storage, accountId, operationId);
+    if (prior) return prior.stage === "saved" && prior.binding_hash === hash;
+    if (retryUsesOperationIdInTransaction(storage, accountId, operationId)) return false;
+    storage.db
+      .prepare(
+        `INSERT INTO sync_relay_account_operations (account_id, operation_id, binding_hash, stage)
+       VALUES (?, ?, ?, 'saved')`,
+      )
+      .run(accountId, operationId, hash);
+    return true;
+  });
+}
+
 /**
  * Records a write before the engine is asked to change anything. The primary
  * key admits one row per key: a request that finds one already answers from

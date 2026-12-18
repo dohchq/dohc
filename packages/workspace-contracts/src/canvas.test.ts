@@ -146,3 +146,63 @@ it("moves and removes only the original widgets, preserving other desktop edits"
   ])
     expect(ArrangeCanvas.safeParse({ ...input, changes }).success).toBe(false);
 });
+
+it("restores the Room and matches desktop's duplicate rule for work and web pages", () => {
+  const saved = Layout.parse(layout([newer, work]));
+  const add = (source: unknown) => ({ id: crypto.randomUUID(), source, bounds });
+  const table = add({ kind: "table", datasetId: "dataset", tableId: "table" });
+  const web = { kind: "browser", url: "https://example.com/map?city=Porto" };
+  const additions = [add({ kind: "room" }), table, add(web), add(web)];
+  const input = {
+    id: saved.id,
+    objectId: "file",
+    roomId: saved.roomId,
+    channelName: saved.channelName,
+    requestId: crypto.randomUUID(),
+    changes: [],
+    additions,
+  };
+  const edit = ArrangeCanvas.parse(input);
+  const refs = new Map([[table.id, work.reference]]);
+  const next = arrangeCanvas(saved, edit, refs);
+  expect(next.cards).toEqual([
+    newer,
+    work,
+    { id: additions[0]!.id, reference: "room", bounds, z: 4 },
+    ...additions.slice(2).map(({ id }, index) => ({
+      id,
+      reference: "browser",
+      browser: { url: web.url },
+      bounds,
+      z: 5 + index,
+    })),
+  ]);
+  expect(arrangeCanvas(next, edit, refs)).toBe(next);
+  const board = Layout.parse(layout([{ ...work, view: { kind: "board" } }]));
+  expect(arrangeCanvas({ ...saved, cards: board.cards }, edit, refs).cards[2]).toMatchObject({
+    id: table.id,
+    reference: work.reference,
+  });
+  expect(() => arrangeCanvas(saved, edit)).toThrow(LayoutConflict);
+  expect(() =>
+    arrangeCanvas({ ...saved, cards: [{ ...newer, id: table.id }] }, edit, refs),
+  ).toThrow(LayoutConflict);
+  for (const invalid of [
+    [table, table],
+    [{ ...table, reference: work.reference }],
+    [{ ...table, z: 100 }],
+    [add({ kind: "file", path: "Plan.md" })],
+    [add({ kind: "thread", threadId: "any" })],
+    [add({ ...web, url: web.url + "&access_token=secret" })],
+    [add({ ...web, url: web.url + "#signIn" })],
+    [add({ ...web, profile: "incognito" })],
+    Array.from({ length: 33 }, () => add(web)),
+  ])
+    expect(ArrangeCanvas.safeParse({ ...input, additions: invalid }).success).toBe(false);
+  expect(
+    ArrangeCanvas.safeParse({
+      ...input,
+      changes: [{ before: { ...work, id: table.id }, to: null }],
+    }).success,
+  ).toBe(false);
+});

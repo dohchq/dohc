@@ -1,4 +1,9 @@
-import { roomSize, type CollectionTableView } from "@dohc/workspace-contracts/canvas";
+import {
+  sameWidget,
+  nextZ,
+  roomSize,
+  type CollectionTableView,
+} from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   isWorkCard,
@@ -8,10 +13,9 @@ import {
   type Layout,
   type Point,
   type Source,
-  type WorkCard,
 } from "./canvasLayout";
 
-type Shown = Pick<WorkCard, "reference" | "view">;
+export { sameWidget, nextZ };
 
 /** A Widget on the stage. `source` is null while its reference can't be opened. */
 export type Placement = Pick<Card, "id" | "bounds" | "z"> & { source: Source | null };
@@ -40,15 +44,6 @@ export function startView<View extends { key: string; canvas: string }>(
   if (victim === -1) victim = 0;
   return [...before.slice(0, victim), ...before.slice(victim + 1), target];
 }
-
-/**
- * Two cards are the same Widget when they show one source in the same kind of view, grouped or
- * dated by the same field. A missing view is a table. Saved search, filters and sort don't count.
- */
-export const sameWidget = (a: Shown, b: Shown) =>
-  a.reference === b.reference &&
-  (a.view?.kind ?? "table") === (b.view?.kind ?? "table") &&
-  a.view?.field === b.view?.field;
 
 /** The table's view of a card's saved view settings. */
 export function tableView(viewId: string, view: CanvasView | undefined): CollectionTableView {
@@ -123,9 +118,6 @@ export function widgetSize(source: Source) {
 
 type Size = Pick<Bounds, "width" | "height">;
 type Item = { source: Source; reference: string };
-
-export const nextZ = (cards: Layout["cards"]) =>
-  cards.reduce((top, c) => Math.max(top, c.z), 0) + 1;
 
 // Fill a row before starting the next. On a crowded canvas leave the earlier headings exposed.
 function position(
