@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -16,6 +16,18 @@ import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEd
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
+
+// The revision each render of the home file modal received.
+const fileModalRevisions = vi.hoisted(() => [] as number[]);
+vi.mock("./CanvasFileModal", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./CanvasFileModal")>();
+  return {
+    CanvasFileModal: (props: ComponentProps<typeof actual.CanvasFileModal>) => {
+      fileModalRevisions.push(props.revision);
+      return <actual.CanvasFileModal {...props} />;
+    },
+  };
+});
 
 const WORKSPACE: WorkspaceSummary = {
   workspaceId: "ws-canvas-1",
@@ -37,7 +49,8 @@ const SYNCED: SyncStatusResult = {
 function setupBridge(overrides: Record<string, unknown> = {}) {
   let versionRound: ((message: VersionRoundMessage) => void) | null = null;
   let menuCommand: ((command: string) => void) | null = null;
-  const activity = new Set<(event: { workspaceId?: string; paths?: string[] }) => void>();
+  type ActivityEvent = { workspaceId?: string; paths?: string[]; pathSetChanged?: boolean };
+  const activity = new Set<(event: ActivityEvent) => void>();
   const answerVersionRound = vi.fn(async () => undefined);
   const checkForUpdates = vi.fn(async () => ({
     status: "idle",
@@ -56,7 +69,7 @@ function setupBridge(overrides: Record<string, unknown> = {}) {
   const named: Record<string, unknown> = {
     platform: "win32",
     getSyncStatus,
-    onWorkspaceActivity: vi.fn((listener: (event: { paths?: string[] }) => void) => {
+    onWorkspaceActivity: vi.fn((listener: (event: ActivityEvent) => void) => {
       activity.add(listener);
       return () => activity.delete(listener);
     }),
@@ -116,8 +129,10 @@ function setupBridge(overrides: Record<string, unknown> = {}) {
     api: named,
     emitVersionRound: (message: VersionRoundMessage) => versionRound?.(message),
     emitMenuCommand: (command: string) => menuCommand?.(command),
-    emitActivity: (paths: string[]) => {
-      for (const listener of activity) listener({ workspaceId: WORKSPACE.workspaceId, paths });
+    emitActivity: (paths: string[], event: Omit<ActivityEvent, "paths"> = {}) => {
+      for (const listener of activity) {
+        listener({ workspaceId: WORKSPACE.workspaceId, paths, ...event });
+      }
     },
   };
 }
@@ -256,6 +271,7 @@ function renderHost(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fileModalRevisions.length = 0;
 });
 
 afterEach(() => {
@@ -769,5 +785,34 @@ describe("CanvasRuntimeHost", () => {
     await act(async () => new Promise((done) => setTimeout(done, 50)));
     expect(runtimes.at(-1)).toBe(settled);
     expect(api.onMenuCommand).toHaveBeenCalledTimes(1);
+  });
+  it("reads the open Files list again when a file is recreated without a path-set change", async () => {
+    const { api, emitActivity } = setupBridge();
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+
+    act(() => runtime!.openHomeFiles());
+    await screen.findByTestId("canvas-home-files-modal");
+    await waitFor(() => expect(api.listWorkspaceFiles).toHaveBeenCalled());
+    const reads = vi.mocked(api.listWorkspaceFiles as () => unknown).mock.calls.length;
+
+    // Deleted and recreated between engine scans: the path set looks unchanged.
+    act(() => emitActivity(["recreated.md"], { pathSetChanged: false }));
+    await waitFor(() => expect(api.listWorkspaceFiles).toHaveBeenCalledTimes(reads + 1));
+  });
+
+  it("refreshes the open home file when its path is touched without a path-set change", async () => {
+    const { api, emitActivity } = setupBridge();
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
+
+    act(() => runtime!.openHomeFile("recreated.md"));
+    await screen.findByTestId("canvas-file-modal");
+    const before = fileModalRevisions.at(-1)!;
+
+    act(() => emitActivity(["recreated.md"], { pathSetChanged: false }));
+    await waitFor(() => expect(fileModalRevisions.at(-1)).toBe(before + 1));
   });
 });

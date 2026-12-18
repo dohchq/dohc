@@ -58,6 +58,7 @@ import {
   type AwaitableAgentDispatchStore,
 } from "./awaitableAgentDispatchStore";
 import { buildRunnerThreadContext } from "./runnerThreadContext";
+import { signalChatWrite } from "../workspaces/chatWriteSignals";
 import { handleForName } from "@dohc/workspace-contracts/chat-mentions";
 
 type RunOutcome =
@@ -541,6 +542,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
   const budgetResetAtMs = new Map<string, number>();
   const workspaceChains = new Map<string, Promise<void>>();
   const sweptWorkspaces = new Set<string>();
+  // The chat each agent last had in each workspace, so a scan announces only
+  // a chat it created or found anew, not every repeat of the same one.
+  const agentChats = new Map<string, string>();
   const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const recoveryAttempts = new Map<string, number>();
   const pendingNoReplyChecks = new Map<
@@ -1706,11 +1710,18 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     for (const agent of await options.readDispatchAgents()) {
       if (agent.launch && !agent.enabled) continue;
       try {
-        await options.chatStoreFor(workspace).ensureAgentChannel({
+        const channel = await options.chatStoreFor(workspace).ensureAgentChannel({
           workspaceId: workspace.workspaceId,
           agentId: agent.id,
           name: agent.name,
         });
+        // Ensuring can give a chat another wire id, as a write would, so
+        // listings that keep wire ids read them again.
+        const key = workspace.workspaceId + "\n" + agent.id;
+        if (agentChats.get(key) !== channel.id) {
+          agentChats.set(key, channel.id);
+          signalChatWrite(workspace.workspaceId);
+        }
       } catch (error) {
         reportError(error);
         scheduleRecoveryScan(workspace);

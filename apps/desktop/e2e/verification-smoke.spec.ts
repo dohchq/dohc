@@ -206,14 +206,15 @@ test("@verification-smoke canvas tabs manage the chosen layout without switching
     await button("Add").click();
     await page.getByLabel("Search library").fill("proof.md");
     await page.getByRole("button", { name: /^Add proof\.md, file/ }).click();
-    await expect(page.getByTestId("markdown-editor")).toContainText("Shared note");
-    const draft = page.getByTestId("chats-lane-composer");
+    const currentCanvas = page.locator("[data-current-canvas]");
+    await expect(currentCanvas.getByTestId("markdown-editor")).toContainText("Shared note");
+    const draft = currentCanvas.getByTestId("chats-lane-composer");
     await draft.fill("Keep this here");
     await button("Workspace menu").click();
     await item("Duplicate layout").click();
     await expect(active).toHaveText("Canvas copy");
     await expect(draft).toHaveValue("");
-    await expect(page.getByTestId("markdown-editor")).toContainText("Shared note");
+    await expect(currentCanvas.getByTestId("markdown-editor")).toContainText("Shared note");
     await button("New canvas").click();
     await expect(active).toHaveText("Canvas 2");
     const original = tabs.getByRole("button", { name: "Canvas", exact: true });

@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { deferred } from "../../testing/deferred";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
 import {
   createCanvas,
@@ -6,6 +7,7 @@ import {
   OccupiedFolder,
   loadHome,
   openCanvas,
+  readCanvases,
   saveCanvas,
   saveChanges,
   newCanvas,
@@ -268,4 +270,80 @@ it("keeps the widgets a lookup answered when another batch of them fails", async
   expect((await resolveCards(home, references, kept)).get(references[64]!)).toBe(running);
   await expect(resolveCards(home, references.slice(64))).rejects.toThrow("could not read");
   describe.mockRestore();
+});
+it("reads canvases while the file walk runs and reports a marker without a Room as unavailable", async () => {
+  const roomed = await createCanvas(home, newCanvas("Shop"));
+  const lone = newCanvas("No room");
+  desk.folders.add("canvas-" + lone.id);
+  desk.files.set("canvas-" + lone.id + "/canvas.dohc.json", JSON.stringify(lone));
+  const walk = deferred<Awaited<ReturnType<typeof desk.listWorkspaceFiles>>>();
+  const real = desk.listWorkspaceFiles;
+  const listing = vi.spyOn(desk, "listWorkspaceFiles").mockImplementationOnce(() => walk.promise);
+  const reads = vi.spyOn(desk, "readWorkspaceText");
+  const loading = loadHome(home);
+  const roomedMarker = `canvas-${roomed.layout.id}/canvas.dohc.json`;
+  await vi.waitFor(() =>
+    expect(reads.mock.calls.some(([{ relativePath }]) => relativePath === roomedMarker)).toBe(true),
+  );
+  walk.resolve(await real());
+  const loaded = await loading;
+  listing.mockRestore();
+  reads.mockRestore();
+  expect(loaded.records.map((r) => r.layout.id)).toContain(roomed.layout.id);
+  expect(loaded.unavailable).toContain(lone.id);
+  expect(loaded.unavailable).not.toContain(roomed.layout.id);
+  expect(loaded.files.files.some(({ path }) => path.includes(lone.id))).toBe(true);
+});
+
+it("reads at most 16 canvases at once, reports each in order, and stops when cancelled", async () => {
+  const ids = Array.from({ length: 40 }, () => crypto.randomUUID());
+  let open = 0;
+  let most = 0;
+  const gates: (() => void)[] = [];
+  const reads = vi.spyOn(desk, "readWorkspaceText").mockImplementation(async () => {
+    open += 1;
+    most = Math.max(most, open);
+    await new Promise<void>((resolve) => gates.push(resolve));
+    open -= 1;
+    throw Error("missing");
+  });
+  const reading = readCanvases(home, ids, []);
+  await vi.waitFor(() => expect(gates).toHaveLength(16));
+  while (gates.length) {
+    gates.shift()!();
+    await new Promise((resolve) => setTimeout(resolve));
+  }
+  const read = await reading;
+  expect(most).toBe(16);
+  expect(read.unavailable).toEqual(ids);
+  expect(read.records).toEqual([]);
+
+  reads.mockClear();
+  const cancel = new AbortController();
+  const stopped = readCanvases(home, ids, [], cancel.signal);
+  await vi.waitFor(() => expect(gates).toHaveLength(16));
+  cancel.abort();
+  for (const release of gates.splice(0)) release();
+  await expect(stopped).rejects.toThrow();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(reads).toHaveBeenCalledTimes(16);
+  reads.mockRestore();
+});
+
+it("stops starting canvas reads once the home load is aborted", async () => {
+  for (let i = 0; i < 20; i += 1) await createCanvas(home, newCanvas(`Canvas ${i}`));
+  const gates: (() => void)[] = [];
+  const reads = vi.spyOn(desk, "readWorkspaceText").mockImplementation(async () => {
+    await new Promise<void>((resolve) => gates.push(resolve));
+    throw Error("missing");
+  });
+  const cancel = new AbortController();
+  const loading = loadHome(home, cancel.signal);
+  await vi.waitFor(() => expect(gates).toHaveLength(16));
+  cancel.abort();
+  for (const release of gates.splice(0)) release();
+  await expect(loading).rejects.toThrow();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(reads).toHaveBeenCalledTimes(16);
+  reads.mockRestore();
 });

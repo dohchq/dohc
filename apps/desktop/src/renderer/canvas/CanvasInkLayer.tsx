@@ -77,7 +77,35 @@ const empty = () => () => {};
 const safe = (color: string | undefined) =>
   color && /^#[a-f0-9]{6}$/i.test(color) ? color : undefined;
 
-const Shape = memo(function Shape({ m }: { m: Mark }) {
+// One hatch tile per fill color, shared by every filled mark on this drawing.
+// It uses userSpaceOnUse, so each mark still tiles it in its own coordinates.
+const hatchId = (prefix: string, fill: string) => prefix + "h" + fill.slice(1);
+function Hatches({ prefix, marks }: { prefix: string; marks: readonly Mark[] }) {
+  const used = new Set<string>();
+  for (const m of marks) {
+    const fill = m.type === "text" ? undefined : safe(m.backgroundColor);
+    if (fill) used.add(fill.toLowerCase());
+  }
+  if (!used.size) return null;
+  return (
+    <defs>
+      {[...used].map((fill) => (
+        <pattern
+          key={fill}
+          id={hatchId(prefix, fill)}
+          width="5"
+          height="5"
+          patternUnits="userSpaceOnUse"
+          patternTransform="rotate(34)"
+        >
+          <rect width="2.6" height="5" fill={fill} />
+        </pattern>
+      ))}
+    </defs>
+  );
+}
+
+const Shape = memo(function Shape({ m, hatch, hit }: { m: Mark; hatch: string; hit: boolean }) {
   const uid = useId();
   const { x, y, width, height } = m.localBox;
   const d = inkPathData(m.type, m.localBox, m.points);
@@ -89,7 +117,7 @@ const Shape = memo(function Shape({ m }: { m: Mark }) {
       data-suggestion={m.proposal || undefined}
       data-mark={m.id}
       data-ink={color}
-      style={{ "--mark": color } as React.CSSProperties}
+      color={color}
       transform={
         m.angle
           ? `rotate(${(m.angle * 180) / Math.PI} ${x + width / 2} ${y + height / 2})`
@@ -110,15 +138,6 @@ const Shape = memo(function Shape({ m }: { m: Mark }) {
           {fill && (
             <>
               <defs>
-                <pattern
-                  id={uid + "h"}
-                  width="5"
-                  height="5"
-                  patternUnits="userSpaceOnUse"
-                  patternTransform="rotate(34)"
-                >
-                  <rect width="2.6" height="5" fill={fill} />
-                </pattern>
                 <clipPath id={uid}>
                   <path d={d} />
                 </clipPath>
@@ -135,7 +154,7 @@ const Shape = memo(function Shape({ m }: { m: Mark }) {
                       m.points,
                     )
                   }
-                  fill={`url(#${uid}h)`}
+                  fill={`url(#${hatchId(hatch, fill.toLowerCase())})`}
                   stroke="none"
                   fillRule="evenodd"
                 />
@@ -143,13 +162,16 @@ const Shape = memo(function Shape({ m }: { m: Mark }) {
             </>
           )}
           <path d={d} stroke="currentColor" />
-          <path
-            d={d}
-            stroke="transparent"
-            strokeWidth="14"
-            className="cv-ink-hit"
-            vectorEffect="non-scaling-stroke"
-          />
+          {/* Only Draw mode hits marks. Without it the surface ignores the pointer. */}
+          {hit && (
+            <path
+              d={d}
+              stroke="transparent"
+              strokeWidth="14"
+              className="cv-ink-hit"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
           {m.type === "arrow" && m.bind?.start && m.points[0] && (
             <circle cx={m.points[0].x} cy={m.points[0].y} r={5} fill="currentColor" />
           )}
@@ -159,6 +181,32 @@ const Shape = memo(function Shape({ m }: { m: Mark }) {
   );
 });
 const noScene = () => undefined;
+
+// The drawing reads only each widget's id, frame and whether its source opens.
+function sameInkCards(a: readonly Placement[], b: readonly Placement[]) {
+  return (
+    a.length === b.length &&
+    a.every((p, i) => {
+      const q = b[i]!;
+      return (
+        p.id === q.id &&
+        p.bounds.x === q.bounds.x &&
+        p.bounds.y === q.bounds.y &&
+        p.bounds.width === q.bounds.width &&
+        p.bounds.height === q.bounds.height &&
+        !p.source === !q.source
+      );
+    })
+  );
+}
+// Retains the previous placements array while every widget's id, bounds and
+// source presence are unchanged, so a canvas re-render doesn't rebuild every mark.
+function useStableInkPlacements(placements: readonly Placement[]) {
+  const stable = useRef(placements);
+  if (stable.current !== placements && !sameInkCards(stable.current, placements))
+    stable.current = placements;
+  return stable.current;
+}
 
 export function CanvasInk(props: Props) {
   const { ctx, active, close, boundsRef, placements, cards } = props;
@@ -183,9 +231,10 @@ export function CanvasInk(props: Props) {
     [engine.doc, folder, initial],
   );
   const scene = useSyncExternalStore(session?.subscribe ?? empty, session?.current ?? noScene);
+  const inkCards = useStableInkPlacements(placements);
   const marks = useMemo(
-    () => inkScene(scene ?? initial?.after ?? [], placements, folder),
-    [scene, placements, folder, initial],
+    () => inkScene(scene ?? initial?.after ?? [], inkCards, folder),
+    [scene, inkCards, folder, initial],
   );
   const writable =
     !creating &&
@@ -237,6 +286,14 @@ export function CanvasInk(props: Props) {
   const gesture = useRef<{ id: number; points: Point[] } | null>(null);
   const surface = useRef<SVGSVGElement>(null);
   const group = useRef<SVGGElement>(null);
+  // Ink that mounts after a pan or zoom starts where the widgets already are.
+  // The stage moves it from then on.
+  useLayoutEffect(() => {
+    const plane = surface.current
+      ?.closest(".cv-stage")
+      ?.querySelector<HTMLElement>(":scope > .cv-plane");
+    if (plane && group.current) group.current.style.transform = plane.style.transform;
+  }, []);
   const request = useRequestSequence([session, active, props.canAsk, ctx.channel.id]);
   const ready = useEffectEvent(props.onReady);
   useLayoutEffect(() => {
@@ -473,6 +530,8 @@ export function CanvasInk(props: Props) {
   const highlight = tool === "Select" && box ? box : selected;
   const near =
     tool === "Arrow" && preview.length ? snap(preview.at(-1)!, placements, 14 / zoom()) : undefined;
+  const hatch = useId();
+  const hit = active && writable;
   const message = engine.changedOutside
     ? "The Sketch changed outside dohc. Reopen it to see the saved file."
     : creating || (initial && unavailable && retryKey < 4)
@@ -507,10 +566,11 @@ export function CanvasInk(props: Props) {
           strokeLinecap="round"
           strokeLinejoin="round"
         >
+          <Hatches prefix={hatch} marks={marks} />
           {marks
             .filter((m) => !m.proposal || m.proposal === batch)
             .map((m) => (
-              <Shape key={m.id} m={m} />
+              <Shape key={m.id} m={m} hatch={hatch} hit={hit} />
             ))}
           {near &&
             placements
@@ -520,7 +580,7 @@ export function CanvasInk(props: Props) {
             <path
               stroke="currentColor"
               data-ink={color}
-              style={{ "--mark": color } as React.CSSProperties}
+              color={color}
               d={inkPathData(tool.toLowerCase(), box, preview)}
             />
           )}

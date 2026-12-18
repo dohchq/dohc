@@ -167,6 +167,27 @@
   isolation: isolate;
 }
 
+/* Set on the edges only: an inherited property on the plane would restyle
+   every element in every card whenever the zoom crosses a step. */
+.cv-plane[data-cv-handle="1.25"] .cv-edge {
+  --cv-handle: 1.25;
+}
+.cv-plane[data-cv-handle="1.5"] .cv-edge {
+  --cv-handle: 1.5;
+}
+.cv-plane[data-cv-handle="1.75"] .cv-edge {
+  --cv-handle: 1.75;
+}
+.cv-plane[data-cv-handle="2"] .cv-edge {
+  --cv-handle: 2;
+}
+.cv-plane[data-cv-handle="2.25"] .cv-edge {
+  --cv-handle: 2.25;
+}
+.cv-plane[data-cv-handle="2.5"] .cv-edge {
+  --cv-handle: 2.5;
+}
+
 .cv-edge {
   --size: calc(8px * var(--cv-handle, 1));
   --outside: calc(2px - var(--size));

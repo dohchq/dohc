@@ -18,6 +18,7 @@ import {
 import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import type { AgentDispatchClaim, LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { subscribeChatWrites } from "../workspaces/chatWriteSignals";
 import { launchFromCommand, type AgentLaunchProfile } from "./agentToolCatalog";
 import { testAgent } from "../testing/agentSettings";
 import type { Agent } from "../settings/userSettings";
@@ -793,6 +794,26 @@ afterEach(async () => {
 // As main's trust operations do: change the record, then tell dispatch.
 
 describe("chatDispatchService", () => {
+  it("announces an agent's chat once it exists, not on every scan", async () => {
+    const fixture = await createFixture({
+      agents: [
+        { id: "codex", ...testAgent({ name: "Codex", launch: { command: "node codex.mjs" } }) },
+      ],
+    });
+    let writes = 0;
+    const stop = subscribeChatWrites(WORKSPACE_ID, () => writes++);
+    try {
+      await activate(fixture);
+      // Each new agent chat can carry a wire id that open listings have not read.
+      expect(writes).toBe(2);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(writes).toBe(2);
+    } finally {
+      stop();
+    }
+  });
+
   it("runs each agent a message names in turn, with that agent's command and id", async () => {
     const fixture = await createFixture({
       agents: [

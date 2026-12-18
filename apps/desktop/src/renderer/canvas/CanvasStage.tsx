@@ -20,6 +20,7 @@ import {
 import type { AppViewEvent, BrowserViewEvent } from "../../ipc/bridgeContract";
 import { hasBlockingModal } from "../modalFocus";
 import { PortalOverlays } from "../Overlay";
+import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { ToastClearanceEnabled } from "../workbench/toastClearance";
 import { adjust, edges, fitCamera, viewport, world, zoomAt, type Edge } from "./stageGeometry";
 import type { Bounds, Camera, Placement, Point } from "./types";
@@ -53,6 +54,8 @@ interface Props {
   placements: readonly Placement[];
   camera: Camera;
   zoomLabel?: RefObject<HTMLButtonElement | null>;
+  // False on a hidden warm canvas: its editors stay, their popovers don't.
+  visible?: boolean;
   activeId: string | null;
   expandedId: string | null;
   onCamera(camera: Camera, position: CanvasPosition | null): void;
@@ -114,6 +117,14 @@ const directions: Record<string, [number, number]> = {
   ArrowUp: [0, -1],
   ArrowDown: [0, 1],
 };
+
+// The ink surface is a direct child of the stage, so this skips the cards.
+function inkWorld(stage: HTMLElement) {
+  for (const child of stage.children)
+    if (child.classList.contains("cv-ink-surface"))
+      return child.querySelector<SVGGElement>(":scope > .cv-ink-world");
+  return null;
+}
 
 const InkOverlay = memo(function InkOverlay(props: {
   ink: InkProps;
@@ -181,14 +192,19 @@ export function CanvasStage(props: Props) {
       const size = `${spacing}px ${spacing}px`;
       if (paper.backgroundSize !== size) paper.backgroundSize = size;
       paper.backgroundPosition = `${c.x - spacing / 2}px ${c.y - spacing / 2}px`;
-      plane.current!.style.transform = expandedId
-        ? "none"
-        : `translate(${c.x}px, ${c.y}px) scale(${c.zoom})`;
-      paper.setProperty("--cv-ink-transform", plane.current!.style.transform);
-      const handle = Math.min(2.5, Math.max(1, 1 / c.zoom)).toString();
+      const transform = expandedId ? "none" : `translate(${c.x}px, ${c.y}px) scale(${c.zoom})`;
+      plane.current!.style.transform = transform;
+      // Move only the ink layer. An inherited custom property on the stage
+      // would restyle every card and mark on each frame.
+      const ink = inkWorld(stage.current!);
+      if (ink) ink.style.transform = transform;
+      // Quarter steps keep a zoom from restyling every handle on each frame.
+      // An attribute, not an inherited custom property, so only the edges
+      // restyle and card contents never do.
+      const handle = (Math.round(Math.min(2.5, Math.max(1, 1 / c.zoom)) * 4) / 4).toString();
       if (lastHandle.current !== handle) {
         lastHandle.current = handle;
-        plane.current!.style.setProperty("--cv-handle", handle);
+        plane.current!.setAttribute("data-cv-handle", handle);
       }
       const label = zoomLabel?.current;
       const percent = `${Math.round(c.zoom * 100)}%`;
@@ -807,5 +823,9 @@ export function CanvasStage(props: Props) {
       )}
     </div>
   );
-  return <PortalOverlays.Provider value>{surface}</PortalOverlays.Provider>;
+  return (
+    <PortalOverlays.Provider value>
+      <CanvasVisible.Provider value={props.visible !== false}>{surface}</CanvasVisible.Provider>
+    </PortalOverlays.Provider>
+  );
 }

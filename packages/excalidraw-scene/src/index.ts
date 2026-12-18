@@ -102,17 +102,25 @@ export function parseRevisionKey(key: string): readonly [string, number, number]
 }
 
 export function insertElementRevision(doc: Y.Doc, input: unknown): boolean {
-  const element = validateElement(input);
-  const key = revisionKey(element.id, element.version, element.versionNonce);
+  const element = validateElementShape(input);
+  // Also the canonical-encoding check that validateElement would run.
   const encoded = stableJson(element);
+  const key = revisionKey(element.id, element.version, element.versionNonce);
   const revisions = declareSceneRoots(doc).revisions;
   const existing = revisions.get(key);
   if (existing === encoded) return false;
   if (existing !== undefined) {
     throw new SceneCodecError("The element revision tuple already has different content.");
   }
+  // Every key that parses to this element ID is canonical, so it starts with
+  // the canonical JSON of the ID. Other keys cannot be superseded by this
+  // write, so they skip the JSON parse.
+  const prefix = `[${JSON.stringify(element.id)},`;
   doc.transact(() => {
-    const observed = [...revisions.keys()];
+    const observed: string[] = [];
+    for (const observedKey of revisions.keys()) {
+      if (observedKey.startsWith(prefix)) observed.push(observedKey);
+    }
     revisions.set(key, encoded);
     for (const observedKey of observed) {
       try {
@@ -339,10 +347,13 @@ class RetainedSceneFold implements IncrementalSceneFold {
 function readElementRevision(key: string, encoded: unknown): ElementSnapshot | undefined {
   try {
     if (typeof encoded !== "string") return undefined;
-    parseRevisionKey(key);
     const parsed = parseStored(encoded, "element revision");
+    // This canonical-encoding check is the stableJson pass validateElement
+    // would repeat, so the shape check below skips it. The key comparison
+    // also rejects every key parseRevisionKey would reject, because
+    // revisionKey only produces canonical keys.
     if (stableJson(parsed) !== encoded) return undefined;
-    const element = validateElement(parsed);
+    const element = validateElementShape(parsed);
     if (revisionKey(element.id, element.version, element.versionNonce) !== key) {
       return undefined;
     }
@@ -793,6 +804,14 @@ export function assertRestorableElement(input: unknown): asserts input is JsonOb
 }
 
 function validateElement(input: unknown): ElementSnapshot {
+  const element = validateElementShape(input);
+  stableJson(element);
+  return element;
+}
+
+// validateElement without the canonical JSON pass, for callers that run
+// stableJson on the same value themselves.
+function validateElementShape(input: unknown): ElementSnapshot {
   assertRestorableElement(input);
   validateIdentity(input.id, input.version, input.versionNonce);
   if (input.type === "selection")
@@ -812,7 +831,6 @@ function validateElement(input: unknown): ElementSnapshot {
   }
   if ("index" in input && input.index !== null && typeof input.index !== "string")
     throw new SceneCodecError("The element index must be a string, null, or missing.");
-  stableJson(input);
   return input as ElementSnapshot;
 }
 

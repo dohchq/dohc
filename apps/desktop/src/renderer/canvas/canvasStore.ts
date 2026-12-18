@@ -78,25 +78,47 @@ export async function saveChanges(workspaceId: string, base: CanvasRecord, layou
   }
 }
 
+const isRoom = (c: ChatChannelRecord) => c.kind === "channel" && c.type === "chat";
+
 function matchingRoom(layout: Layout, channels: readonly ChatChannelRecord[]) {
   return channels.find(
     (c) =>
-      c.kind === "channel" &&
-      c.type === "chat" &&
+      isRoom(c) &&
       c.folderPath === canvasFolder(layout.id) &&
       (layout.roomId ? identity(c) === layout.roomId : c.name === layout.channelName),
   );
 }
 
-export async function openCanvas(
+// Rooms by folder, in their listed order, so a home with many canvases finds
+// each canvas's Room without scanning every channel.
+function roomsByFolder(channels: readonly ChatChannelRecord[]) {
+  const rooms = new Map<string, ChatChannelRecord[]>();
+  for (const c of channels) {
+    if (!isRoom(c) || !c.folderPath) continue;
+    const list = rooms.get(c.folderPath);
+    if (list) list.push(c);
+    else rooms.set(c.folderPath, [c]);
+  }
+  return rooms;
+}
+
+async function openIndexed(
+  workspaceId: string,
+  id: string,
+  rooms: ReadonlyMap<string, readonly ChatChannelRecord[]>,
+): Promise<CanvasRecord> {
+  const { layout, hash } = await readLayout(workspaceId, id);
+  const channel = matchingRoom(layout, rooms.get(canvasFolder(layout.id)) ?? []);
+  if (!channel || !layout.roomId) throw Error("The room for this canvas is unavailable.");
+  return { layout, hash, channel };
+}
+
+export function openCanvas(
   workspaceId: string,
   id: string,
   channels: readonly ChatChannelRecord[],
 ): Promise<CanvasRecord> {
-  const { layout, hash } = await readLayout(workspaceId, id);
-  const channel = matchingRoom(layout, channels);
-  if (!channel || !layout.roomId) throw Error("The room for this canvas is unavailable.");
-  return { layout, hash, channel };
+  return openIndexed(workspaceId, id, roomsByFolder(channels));
 }
 
 // Retrying a creation may finish its marker, but must never adopt an existing folder.
@@ -198,19 +220,54 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
   return { layout: finished, channel, hash: await saveCanvas(workspaceId, finished, hash) };
 }
 
-export async function loadHome(workspaceId: string) {
+// A canvas opens only with a Room in its own folder, so the Room list names
+// every canvas that can open. Read those markers while the file walk runs;
+// a marker without a Room can only be unavailable.
+// A caller that no longer wants the home aborts signal, which stops the canvas
+// reads still to start.
+export async function loadHome(workspaceId: string, signal?: AbortSignal) {
   await bridge().openWorkspace({ workspaceId });
-  const [files, { channels }] = await Promise.all([
-    bridge().listWorkspaceFiles({ workspaceId, allowCached: true }),
-    bridge().listChatChannels({ workspaceId, localOnly: true, omitFileThreads: true }),
-  ]);
-  const ids = new Set(files.files.flatMap(({ path }) => markerId(path) ?? []));
-  for (const c of channels) {
-    if (c.kind === "channel" && c.type === "chat" && c.folderPath && isCanvasFolder(c.folderPath))
-      ids.add(c.folderPath.slice("canvas-".length));
+  signal?.throwIfAborted();
+  const reading = new AbortController();
+  const onAbort = () => reading.abort(signal?.reason);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const canvases = bridge()
+    .listChatChannels({ workspaceId, localOnly: true, omitFileThreads: true })
+    .then(({ channels }) => {
+      const ids = new Set<string>();
+      for (const c of channels) {
+        if (isRoom(c) && c.folderPath && isCanvasFolder(c.folderPath))
+          ids.add(c.folderPath.slice("canvas-".length));
+      }
+      return readCanvases(workspaceId, [...ids], channels, reading.signal).then((read) => ({
+        ...read,
+        ids,
+      }));
+    });
+  const listing = bridge().listWorkspaceFiles({ workspaceId, allowCached: true });
+  try {
+    const [files, read] = await Promise.all([listing, canvases]);
+    // Report canvases in the order a full listing names them: markers, then Rooms.
+    const order = new Map<string, number>();
+    for (const { path } of files.files) {
+      const id = markerId(path);
+      if (id !== undefined && !order.has(id)) order.set(id, order.size);
+    }
+    for (const id of read.ids) if (!order.has(id)) order.set(id, order.size);
+    const failed = new Set(read.unavailable);
+    const unavailable = [...order.keys()].filter((id) => failed.has(id) || !read.ids.has(id));
+    const rank = (r: CanvasRecord) => order.get(r.layout.id)!;
+    const records = read.records.sort(
+      (a, b) => b.channel.createdAtMs - a.channel.createdAtMs || rank(a) - rank(b),
+    );
+    return { records, unavailable, files };
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    reading.abort();
   }
-  return { ...(await readCanvases(workspaceId, [...ids], channels)), files };
 }
+
+const CANVAS_READS = 16;
 
 export async function readCanvases(
   workspaceId: string,
@@ -218,18 +275,27 @@ export async function readCanvases(
   channels: readonly ChatChannelRecord[],
   signal?: AbortSignal,
 ) {
+  const rooms = roomsByFolder(channels);
+  const opened: (CanvasRecord | undefined)[] = Array.from({ length: ids.length });
+  let next = 0;
+  async function work() {
+    while (next < ids.length) {
+      signal?.throwIfAborted();
+      const index = next++;
+      try {
+        opened[index] = await openIndexed(workspaceId, ids[index]!, rooms);
+      } catch {
+        opened[index] = undefined;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CANVAS_READS, ids.length) }, work));
+  signal?.throwIfAborted();
   const records: CanvasRecord[] = [];
   const unavailable: string[] = [];
-  for (let i = 0; i < ids.length; i += 8) {
-    signal?.throwIfAborted();
-    const batch = ids.slice(i, i + 8);
-    const results = await Promise.allSettled(
-      batch.map((id) => openCanvas(workspaceId, id, channels)),
-    );
-    for (const [index, result] of results.entries()) {
-      if (result.status === "fulfilled") records.push(result.value);
-      else unavailable.push(batch[index]!);
-    }
+  for (const [index, record] of opened.entries()) {
+    if (record) records.push(record);
+    else unavailable.push(ids[index]!);
   }
   records.sort((a, b) => b.channel.createdAtMs - a.channel.createdAtMs);
   return { records, unavailable };

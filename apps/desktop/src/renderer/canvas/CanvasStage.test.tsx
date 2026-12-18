@@ -274,6 +274,56 @@ it("accepts gestures only from the mounted guest in the active canvas and hands 
   expect(screen.queryByText("Exit focus")).toBeNull();
 });
 
+it("previews pan and drag imperatively without re-rendering CanvasStage or rewriting the handle size on pointermove", () => {
+  const { stage, app, grip, move, onCamera, stageCommits } = setup();
+  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
+  const setProperty = vi.spyOn(plane.style, "setProperty");
+  const setAttribute = vi.spyOn(plane, "setAttribute");
+
+  // Pan gesture: 10 pointerMove events should update transform with zero React renders and zero handle-size writes.
+  fireEvent.pointerDown(stage, { ...press, clientX: 200, clientY: 200 });
+  stageCommits.mockClear();
+  setProperty.mockClear();
+  setAttribute.mockClear();
+  for (let i = 1; i <= 10; i++) {
+    fireEvent.pointerMove(stage, { ...press, clientX: 200 + i * 5, clientY: 200 - i * 3 });
+  }
+  expect(plane.style.transform).toBe(
+    `translate(${initial.x + 50}px, ${initial.y - 30}px) scale(${initial.zoom})`,
+  );
+  expect(stageCommits).not.toHaveBeenCalled();
+  expect(setProperty).not.toHaveBeenCalled();
+  expect(setAttribute).not.toHaveBeenCalled();
+  fireEvent.pointerUp(stage, { ...press, clientX: 250, clientY: 170 });
+  expect(onCamera).toHaveBeenCalledWith({ ...initial, x: initial.x + 50, y: initial.y - 30 });
+
+  // Card drag gesture: 10 pointerMove events should update card style directly with zero React renders.
+  const saved = app.style.transform;
+  fireEvent.pointerDown(grip, press);
+  stageCommits.mockClear();
+  for (let i = 1; i <= 10; i++) {
+    fireEvent.pointerMove(stage, {
+      ...press,
+      clientX: press.clientX + i * 4,
+      clientY: press.clientY + i * 2,
+    });
+  }
+  expect(app.style.transform).toBe(
+    `translate(${stock.x + 40 / initial.zoom}px, ${stock.y + 20 / initial.zoom}px)`,
+  );
+  expect(stageCommits).not.toHaveBeenCalled();
+  fireEvent.pointerUp(stage, {
+    ...press,
+    clientX: press.clientX + 40,
+    clientY: press.clientY + 20,
+  });
+  expect(move).toHaveBeenCalledWith("stock", {
+    ...stock,
+    x: stock.x + 40 / initial.zoom,
+    y: stock.y + 20 / initial.zoom,
+  });
+  expect(app.style.transform).toBe(saved);
+});
 it("keeps a dragged card at its committed drop position even when the parent re-renders mid-drag", () => {
   function ControlledSurface() {
     const [items, setItems] = useState(placements);
@@ -321,4 +371,74 @@ it("keeps a dragged card at its committed drop position even when the parent re-
   // Drop at the exact same point: DOM must stay at the committed drop bounds.
   fireEvent.pointerUp(stage, next);
   expect(app.style.transform).toBe("translate(20px, 108px)");
+});
+
+it("moves only the ink layer with the plane, without restyling the whole stage", () => {
+  vi.useFakeTimers();
+  const { stage, ref } = setup(undefined, false);
+  // Stand in for the ink layer CanvasInk renders as the stage's last child.
+  const surface = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  surface.classList.add("cv-ink-surface");
+  const world = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  world.classList.add("cv-ink-world");
+  surface.append(world);
+  stage.append(surface);
+  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
+  const stageStyle = vi.spyOn(stage.style, "setProperty");
+
+  fireEvent.pointerDown(stage, { ...press, clientX: 200, clientY: 200 });
+  fireEvent.pointerMove(stage, { ...press, clientX: 230, clientY: 180 });
+  expect(world.style.transform).toBe(plane.style.transform);
+  expect(plane.style.transform).toBe(
+    `translate(${initial.x + 30}px, ${initial.y - 20}px) scale(${initial.zoom})`,
+  );
+  fireEvent.pointerUp(stage, { ...press, clientX: 230, clientY: 180 });
+
+  fireEvent.wheel(stage, { deltaX: 40 });
+  act(() => {
+    vi.advanceTimersToNextFrame();
+  });
+  expect(world.style.transform).toBe(plane.style.transform);
+  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 2 }));
+  expect(world.style.transform).toBe(plane.style.transform);
+  expect(plane.style.transform).toContain("scale(2)");
+  expect(stage.style.getPropertyValue("--cv-ink-transform")).toBe("");
+  expect(stageStyle).not.toHaveBeenCalledWith("--cv-ink-transform", expect.anything());
+  surface.remove();
+});
+
+it("resizes handles in quarter steps between 1x and 2.5x as the zoom changes", () => {
+  const { stage, ref } = setup();
+  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
+  const handle = () => plane.getAttribute("data-cv-handle");
+  const zoomTo = (zoom: number) =>
+    act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom }));
+  zoomTo(0.6);
+  expect(handle()).toBe("1.75");
+  const setAttribute = vi.spyOn(plane, "setAttribute");
+  const setProperty = vi.spyOn(plane.style, "setProperty");
+  zoomTo(0.61);
+  expect(handle()).toBe("1.75");
+  expect(setAttribute).not.toHaveBeenCalledWith("data-cv-handle", expect.anything());
+  for (const [zoom, size] of [
+    [0.45, "2.25"],
+    [0.1, "2.5"],
+    [0.8, "1.25"],
+    [4, "1"],
+  ] as const) {
+    zoomTo(zoom);
+    expect(handle()).toBe(size);
+  }
+  // Zoom never writes an inherited custom property that would restyle card contents.
+  expect(plane.style.getPropertyValue("--cv-handle")).toBe("");
+  expect(setProperty).not.toHaveBeenCalledWith("--cv-handle", expect.anything());
+});
+
+it("sizes edges from the plane's handle step without setting it on the plane", async () => {
+  const css = (await import("./stage.css?raw")).default;
+  for (const step of ["1.25", "1.5", "1.75", "2", "2.25", "2.5"])
+    expect(css).toContain(
+      `.cv-plane[data-cv-handle="${step}"] .cv-edge {\n  --cv-handle: ${step};`,
+    );
+  expect(css).not.toMatch(/\.cv-plane\s*\{[^}]*--cv-handle/);
 });

@@ -14,7 +14,6 @@ import {
   ExportDocumentFileResult,
   ExportWorkspaceZipResult,
   ImportWorkspaceFilesResult,
-  ListWorkspaceFilesResult,
   type WorkspacePathListing,
   MAX_PICKED_IMAGES,
   PickImageFilesResult,
@@ -288,7 +287,9 @@ export function createWorkspaceFilesIpc<
                 load: async () => await listOwnedWorkspaceFilesFor(workspace),
               });
       const visibility = await readWorkspaceListingVisibility(workspace);
-      return ListWorkspaceFilesResult.parse({ ...listing, visibility });
+      // registerOperations parses this against the operation's result schema
+      // (ListWorkspaceFilesResult); a mature home lists thousands of entries.
+      return { ...listing, visibility };
     },
 
     createWorkspaceFile: (input, { event }) => workspaceFileMutations.createFile(event, input),

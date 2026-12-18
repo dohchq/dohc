@@ -27,13 +27,17 @@ it("validates every destination before writing any source", async () => {
 it("reports a file left by a failed write and completes remove-and-retry", async () => {
   const root = await createTestScratch("dohc-form-source-");
   const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-  vi.mocked(open).mockImplementationOnce(async (...args) => {
+  let injected = false;
+  vi.mocked(open).mockImplementation(async (...args) => {
     const handle = await actual.open(...args);
-    const write = handle.writeFile.bind(handle);
-    vi.spyOn(handle, "writeFile").mockImplementationOnce(async () => {
-      await write("TRUNCATED");
-      throw Error("disk full");
-    });
+    if (!injected && typeof args[1] === "string" && args[1].includes("w")) {
+      injected = true;
+      const write = handle.writeFile.bind(handle);
+      vi.spyOn(handle, "writeFile").mockImplementationOnce(async () => {
+        await write("TRUNCATED");
+        throw Error("disk full");
+      });
+    }
     return handle;
   });
   const progress: string[][] = [];

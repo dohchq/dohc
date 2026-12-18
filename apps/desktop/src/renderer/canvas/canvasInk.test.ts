@@ -120,3 +120,172 @@ it("keeps an intervening change when undo restores a locally erased mark", () =>
   expect(() => ink.reverse(ink.undo, ink.redo)).toThrow("changed elsewhere");
   expect(marks()[0]?.strokeColor).toBe("#bf4c34");
 });
+
+it("folds once when nothing changes before the first subscriber and catches up otherwise", () => {
+  const doc = new Y.Doc();
+  liveInk(doc, folder).add(arrow);
+  const quiet = liveInk(doc, folder);
+  const folded = quiet.current();
+  const stop = quiet.subscribe(() => {});
+  expect(quiet.current()).toBe(folded);
+  stop();
+
+  const late = liveInk(doc, folder);
+  liveInk(doc, folder).add(
+    createMark(
+      "Pen",
+      [
+        { x: 0, y: 0 },
+        { x: 9, y: 9 },
+      ],
+      "#203b39",
+      [],
+      folder,
+      0,
+    ),
+  );
+  expect(late.current()).toHaveLength(1);
+  let notified = 0;
+  const unsubscribe = late.subscribe(() => notified++);
+  expect(late.current()).toHaveLength(2);
+  // A change while nobody listens still reaches the next subscriber.
+  unsubscribe();
+  liveInk(doc, folder).add(
+    createMark(
+      "Pen",
+      [
+        { x: 5, y: 0 },
+        { x: 9, y: 9 },
+      ],
+      "#203b39",
+      [],
+      folder,
+      0,
+    ),
+  );
+  late.subscribe(() => notified++);
+  expect(late.current()).toHaveLength(3);
+  expect(notified).toBe(0);
+  late.add(
+    createMark(
+      "Pen",
+      [
+        { x: 7, y: 0 },
+        { x: 9, y: 9 },
+      ],
+      "#203b39",
+      [],
+      folder,
+      0,
+    ),
+  );
+  expect(late.current()).toHaveLength(4);
+  expect(notified).toBe(1);
+});
+
+it("keeps unchanged marks and redraws only arrows bound to a moved or removed widget", () => {
+  const { doc, ink } = open();
+  ink.add(arrow);
+  for (let i = 0; i < 4; i++)
+    ink.add(
+      createMark(
+        "Rectangle",
+        [
+          { x: i * 50, y: 400 },
+          { x: i * 50 + 40, y: 440 },
+        ],
+        "#203b39",
+        [],
+        folder,
+        0,
+      ),
+    );
+  const before = inkScene(ink.current(), cards, folder);
+  const [bound, first, second] = before;
+  const [change] = drawingRevisions(
+    ink.current(),
+    { update: [{ id: second!.id, expectedVersion: second!.version, strokeColor: "#bf4c34" }] },
+    Date.now(),
+  );
+  insertElementRevision(doc, change!);
+  const after = inkScene(ink.current(), cards, folder);
+  expect(after.filter((m, i) => m !== before[i]).map((m) => m.id)).toEqual([second!.id]);
+  expect(after[2]?.strokeColor).toBe("#bf4c34");
+
+  const moved = { ...other, bounds: { ...other.bounds, y: 300 } };
+  const followed = inkScene(ink.current(), [card, moved], folder);
+  expect(followed.filter((m, i) => m !== after[i]).map((m) => m.id)).toEqual([bound!.id]);
+  expect(followed[0]?.points.at(-1)).toEqual({ x: 500, y: 320 });
+  expect(followed[1]).toBe(first);
+
+  const removed = inkScene(ink.current(), [card], folder);
+  expect(removed[0]).toMatchObject({ detached: true });
+  expect(removed[0]?.points.at(-1)).toEqual({ x: 500, y: 40 });
+  expect(inkScene(ink.current(), cards, folder)[0]).toMatchObject({ detached: false });
+});
+
+it("moves a label with its container when the container changes", () => {
+  const { ink, marks } = open();
+  ink.add(
+    createMark(
+      "Rectangle",
+      [
+        { x: 0, y: 0 },
+        { x: 130, y: 100 },
+      ],
+      "#203b39",
+      [],
+      folder,
+      0,
+    ),
+  );
+  const box = marks()[0]!;
+  ink.add(
+    createMark("Text", [{ x: 10, y: 10 }], "#203b39", [], folder, 0, "Hi", undefined, box.id),
+  );
+  const label = marks()[1]!;
+  expect(marks()[1]).toBe(label);
+  const scene = inkScene(
+    ink.current().map((e) => (e.id === box.id ? { ...e, x: (e.x as number) + 200 } : e)),
+    [],
+    folder,
+  );
+  expect(scene[1]).not.toBe(label);
+  expect(scene[1]!.localBox.x - label.localBox.x).toBe(200);
+});
+
+it("holds no doc listener once its last subscriber leaves", () => {
+  const doc = new Y.Doc();
+  const held = new Set<unknown>();
+  const on = doc.on.bind(doc);
+  const off = doc.off.bind(doc);
+  doc.on = ((name: string, f: unknown) => {
+    if (name === "afterTransaction") held.add(f);
+    return on(name as "afterTransaction", f as never);
+  }) as typeof doc.on;
+  doc.off = ((name: string, f: unknown) => {
+    if (name === "afterTransaction") held.delete(f);
+    return off(name as "afterTransaction", f as never);
+  }) as typeof doc.off;
+  const ink = liveInk(doc, folder);
+  const stop = ink.subscribe(() => {});
+  ink.add(arrow);
+  stop();
+  expect(held.size).toBe(0);
+  // A change while nobody listens still reaches a later subscriber.
+  liveInk(doc, folder).add(
+    createMark(
+      "Pen",
+      [
+        { x: 0, y: 0 },
+        { x: 9, y: 9 },
+      ],
+      "#203b39",
+      [],
+      folder,
+      0,
+    ),
+  );
+  ink.subscribe(() => {});
+  expect(ink.current()).toHaveLength(2);
+});
