@@ -1392,82 +1392,21 @@ impl EngineService {
         // happens to this future (dropping a JoinHandle does not cancel).
         let now = now_ms()?;
         let sessions = self.sessions.clone();
-        let actor = open.actor.clone();
         let session_key = session.key.clone();
-        let close_root = open.root.clone();
-        let close_self_writes = Arc::new(self.self_writes.scoped(&open.root));
+        let self_writes = self.self_writes.scoped(&open.root);
         let taken = self.sessions.map().remove(&session_id);
-        let unfinished_closes = Arc::clone(&open.unfinished_closes);
         let close_task = tokio::spawn(async move {
             let _turn = turn;
-            let committed = actor
-                .ydoc_close_commit(
-                    session_key.clone(),
-                    Some(close_root.clone()),
-                    now,
-                    Arc::new(NoFaults),
-                    CancellationToken::new(),
-                )
-                .await;
-            let drains = match committed {
-                Ok((_, drains)) => drains,
-                // Reinsert only on a genuine close refusal (UnsettledClose
-                // and friends), which committed nothing — an
-                // ActorUnavailable/WorkerPanicked error means the workspace
-                // was torn down while this task ran, and resurrecting the
-                // entry would keep its embedded lease alive past the
-                // eviction, leaving the doc ydoc-session-busy for the next
-                // workspace open.
-                Err(error) => {
-                    if matches!(error, RuntimeError::Collab(_) | RuntimeError::Domain(_))
-                        && let Some(entry) = taken
-                    {
-                        sessions.map().insert(session_id, entry);
-                    }
-                    return Err(map_runtime(error));
-                }
-            };
-            if !drains {
-                return Ok(());
-            }
-            // The close committed, so the session stays closed whatever its
-            // drain answers. A failed drain is recorded instead, so a retried
-            // close reports it rather than finding no session.
-            let drained = actor
-                .ydoc_close_drain(
-                    session_key.clone(),
-                    Some(YdocCloseMaterialization {
-                        root_dir: close_root,
-                        self_writes: close_self_writes,
-                    }),
-                    now,
-                    Arc::new(NoFaults),
-                    CancellationToken::new(),
-                )
-                .await;
-            match drained {
-                Ok(_) => Ok(()),
-                Err(error) => {
-                    let failure = map_runtime(error);
-                    // Keep the record even without its head, so the retry
-                    // still reports the write rather than a missing session.
-                    let head = actor
-                        .ydoc_head_moment(session_key.clone())
-                        .await
-                        .ok()
-                        .flatten();
-                    lock(&unfinished_closes).insert(
-                        session_id,
-                        UnfinishedClose {
-                            key: session_key,
-                            head,
-                            failure: failure.clone(),
-                            reported: false,
-                        },
-                    );
-                    Err(failure)
-                }
-            }
+            close_taken_session(
+                &open,
+                &sessions,
+                self_writes,
+                session_id,
+                session_key,
+                taken,
+                now,
+            )
+            .await
         });
         close_task
             .await
@@ -1638,8 +1577,10 @@ pub(super) async fn settle_for_fence(
     }
 }
 
-/// Settle, then close, a session whose note a version fence moves. A refused
-/// close puts the session back.
+/// Settle, then close, a session whose note a version fence moves. It closes
+/// as `ydoc.close` does: a refused close puts the session back, and a close
+/// that committed but could not write the note's file leaves that to the
+/// next close of the same id.
 pub(super) async fn close_for_fence(
     sessions: &LiveSessions,
     self_writes: &SelfWriteSuppression,
@@ -1649,29 +1590,100 @@ pub(super) async fn close_for_fence(
 ) -> Result<(), WireError> {
     settle_for_fence(sessions, self_writes, turn, session_id, token).await?;
     let key = session_view(sessions, &turn.handle, session_id)?.key;
-    let open = &turn.open;
     let now = now_ms()?;
     let taken = sessions.map().remove(session_id);
-    let close = open
+    close_taken_session(
+        &turn.open,
+        sessions,
+        self_writes.scoped(&turn.open.root),
+        session_id.to_owned(),
+        key,
+        taken,
+        now,
+    )
+    .await
+}
+
+/// Close the lineage of a session already taken from the map, then drain
+/// what the close deferred.
+///
+/// A close refusal (`UnsettledClose` and friends) committed nothing, so the
+/// session goes back. Other errors before the commit mean the workspace was
+/// torn down meanwhile (`ActorUnavailable`, `WorkerPanicked`); putting the
+/// session back would keep its lease alive past the eviction, leaving the
+/// note `ydoc-session-busy` for the next open.
+///
+/// Once the close commits, the session stays closed whatever its drain
+/// answers. A failed drain is recorded, so the next close of the same id
+/// reports the unwritten file rather than finding no session.
+async fn close_taken_session(
+    open: &OpenWorkspace,
+    sessions: &LiveSessions,
+    self_writes: SelfWriteSuppression,
+    session_id: String,
+    key: DocKey,
+    taken: Option<YdocSession>,
+    now: i64,
+) -> Result<(), WireError> {
+    let committed = open
         .actor
-        .ydoc_close_session_materialized(
-            open.root.clone(),
-            key,
-            Arc::new(self_writes.scoped(&open.root)),
+        .ydoc_close_commit(
+            key.clone(),
+            Some(open.root.clone()),
             now,
             Arc::new(NoFaults),
             CancellationToken::new(),
         )
         .await;
-    if matches!(
-        close,
-        Err(RuntimeError::Collab(_)) | Err(RuntimeError::Domain(_))
-    ) && let Some(entry) = taken
-    {
-        sessions.map().insert(session_id.to_owned(), entry);
+    let drains = match committed {
+        Ok((_, drains)) => drains,
+        Err(error) => {
+            if matches!(error, RuntimeError::Collab(_) | RuntimeError::Domain(_))
+                && let Some(entry) = taken
+            {
+                sessions.map().insert(session_id, entry);
+            }
+            return Err(map_runtime(error));
+        }
+    };
+    if !drains {
+        return Ok(());
     }
-    close.map_err(map_runtime)?;
-    Ok(())
+    let drained = open
+        .actor
+        .ydoc_close_drain(
+            key.clone(),
+            Some(YdocCloseMaterialization {
+                root_dir: open.root.clone(),
+                self_writes: Arc::new(self_writes),
+            }),
+            now,
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await;
+    let Err(error) = drained else {
+        return Ok(());
+    };
+    let failure = map_runtime(error);
+    // Keep the record even without its head, so the retry still reports the
+    // write rather than a missing session.
+    let head = open
+        .actor
+        .ydoc_head_moment(key.clone())
+        .await
+        .ok()
+        .flatten();
+    lock(&open.unfinished_closes).insert(
+        session_id,
+        UnfinishedClose {
+            key,
+            head,
+            failure: failure.clone(),
+            reported: false,
+        },
+    );
+    Err(failure)
 }
 
 async fn settle_fence_once(

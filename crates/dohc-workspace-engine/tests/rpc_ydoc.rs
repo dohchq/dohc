@@ -1597,3 +1597,79 @@ async fn a_note_whose_write_met_an_outside_edit_keeps_its_text_as_a_copy_to_save
     );
     call(&transport, &handle, 15, "workspace.close", json!({})).await;
 }
+
+/// A version change closes the open note first. When that close commits and
+/// its file write then fails, the session stays closed, as after an ordinary
+/// close, and the editor's own close reports the unwritten file until it
+/// lands, instead of finding no session. The file is held open against
+/// writes, which a settle that only reads it passes.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_version_change_whose_close_cannot_write_the_file_leaves_the_close_to_report_it() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 1;
+
+    let QueuedWinner {
+        scratch,
+        transport,
+        handle,
+        session_id,
+    } = queue_winning_lineage_behind_session("loser from B").await;
+    let file = scratch.path().join(CLOSE_WINNER_PATH);
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&file)
+        .expect("hold the note's file against writes");
+    let reply = |id: u64, method: &str, params: Value| {
+        call_with_busy_retry(
+            &transport,
+            RequestContext::unbounded(),
+            request(id, method, Some(handle.clone()), params),
+        )
+    };
+
+    let fenced = reply(
+        5,
+        "versions.createNamed",
+        json!({
+            "workspaceId": CLOSE_WINNER_WORKSPACE_ID,
+            "name": "while the file is held",
+            "fromVersionId": "main",
+        }),
+    )
+    .await
+    .expect_err("the version change reports the close's unwritten file");
+    assert_eq!(fenced.message, "file-write-incomplete");
+
+    let edit = reply(
+        6,
+        "ydoc.recordUpdate",
+        json!({
+            "expectedLineageClaimId": null,
+            "sessionId": session_id,
+            "updateBase64": plaintext_update("after the close"),
+        }),
+    )
+    .await
+    .expect_err("the closed session takes no more edits");
+    assert_eq!(edit.message, "ydoc-session-not-found");
+
+    let close = json!({ "sessionId": session_id, "settle": false });
+    let owed = reply(7, "ydoc.close", close.clone())
+        .await
+        .expect_err("the editor's close reports the unwritten file");
+    assert_eq!(owed.message, "file-write-incomplete");
+
+    drop(held);
+    let closed = reply(8, "ydoc.close", close)
+        .await
+        .expect("the close finishes once the file can be written")
+        .result;
+    assert_eq!(closed, json!({ "closed": true }));
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("file"),
+        "loser from B plus remote edit"
+    );
+    call(&transport, &handle, 9, "workspace.close", json!({})).await;
+}
