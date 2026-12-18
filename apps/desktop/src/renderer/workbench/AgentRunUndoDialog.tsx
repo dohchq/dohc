@@ -7,6 +7,7 @@ import {
   type AgentRunUndoSkippedItem,
   type UndoAgentRunResult,
 } from "@dohc/workspace-contracts/agent-run-undo";
+import { isCanvasLayoutPath } from "../../canvasFolder";
 import { bridge } from "../bridge";
 import { withClosedCleanEngineDocSessions } from "../collab/engineDocLease";
 import { Overlay } from "../Overlay";
@@ -36,6 +37,8 @@ export interface AgentRunUndoDialogProps {
   agentRunId: string;
   kind?: AgentRunUndoKind;
   agentName: string | null;
+  // Canvas titles by folder, so a canvas's layout shows by its name.
+  canvasTitles?: ReadonlyMap<string, string> | undefined;
   // Settles typing in open documents and holds version changes until the undo ends.
   onBeforeRestore: () => Promise<() => void>;
   onRestored: () => void;
@@ -59,9 +62,17 @@ function comparePaths(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function PathLabel(props: { path: string }) {
-  const name = basenameOf(props.path);
-  const folder = dirnameOf(props.path);
+function PathLabel(props: {
+  path: string;
+  canvasTitles?: ReadonlyMap<string, string> | undefined;
+}) {
+  const title = isCanvasLayoutPath(props.path)
+    ? props.canvasTitles?.get(dirnameOf(props.path))
+    : undefined;
+  const name = title ?? basenameOf(props.path);
+  // A canvas shows as "Shop canvas", or just "Canvas 2" while it has a starter name.
+  const folder =
+    title === undefined ? dirnameOf(props.path) : /^Canvas(?: \d+)?$/.test(title) ? "" : "canvas";
   return (
     <span title={props.path} className="flex min-w-0 items-baseline gap-1.5">
       <span className="min-w-0 truncate text-[13px] font-medium text-ink">{name}</span>
@@ -105,6 +116,7 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
     onUndoRestore,
     onError,
     onClose,
+    canvasTitles,
   } = props;
   const isRestoreBatch = kind === "restore-batch";
   const session = useWorkspaceSession();
@@ -313,7 +325,7 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
                     key={item.path}
                     className="rounded-lg border border-line bg-panel-2 px-3 py-2"
                   >
-                    <PathLabel path={item.path} />
+                    <PathLabel path={item.path} canvasTitles={canvasTitles} />
                     <p className="m-0 mt-0.5 text-[12px] text-danger">{item.detail}</p>
                   </li>
                 ))}
@@ -431,13 +443,15 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
                         />
                       )}
                       <div className="min-w-0 flex-1">
-                        <PathLabel path={item.path} />
+                        <PathLabel path={item.path} canvasTitles={canvasTitles} />
                         <p className="m-0 mt-0.5 text-[12px] text-muted">
                           {item.action === "delete"
                             ? isRestoreBatch
                               ? "Remove restored file"
                               : "Remove created file"
-                            : "Restore earlier version"}
+                            : isCanvasLayoutPath(item.path)
+                              ? "Restore earlier layout"
+                              : "Restore earlier version"}
                           {item.momentCount > 1 ? ` (${item.momentCount} edits)` : ""}
                         </p>
                       </div>
@@ -465,7 +479,7 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
                     >
                       <SkipIcon reason={item.reason} />
                       <div className="min-w-0 flex-1">
-                        <PathLabel path={item.path} />
+                        <PathLabel path={item.path} canvasTitles={canvasTitles} />
                         <p className="m-0 mt-0.5 text-[12px] text-muted">{item.detail}</p>
                       </div>
                     </li>

@@ -31,10 +31,11 @@ const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
 const shotDir = process.env.UNDO_RUN_SHOT_DIR;
 
 // Nova, the Room's agent, writes each listed file through dohc as its run, then replies.
+// An entry with `place` puts that file on the Room's canvas instead.
 // With `gate`, the run writes `started` in that folder and waits for `go` before it writes.
 async function seedWritingAgent(
   temp: TempWorkspace,
-  writes: ReadonlyArray<{ path: string; content: string }>,
+  writes: ReadonlyArray<{ path: string; content: string } | { place: string }>,
   gate?: string,
 ): Promise<void> {
   const writesFile = join(temp.baseDir, "writes.json");
@@ -466,6 +467,74 @@ test("Undo run leaves out the person's own saves made just before and during the
     ]) {
       await expect(source(path, 0)).toContainText("Sam");
     }
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("Undo run takes a widget Nova placed back off the canvas and keeps its page", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await seedWorkspaceManifest(temp, "agent-run-undo-canvas-e2e");
+    await writeWorkspaceFiles(temp, [
+      { path: "notes/plan.txt", contents: "Initial plan\n" },
+      { path: "notes/brief.md", contents: "# Brief\n\nKit, one spot open.\n" },
+    ]);
+    await seedWritingAgent(temp, [
+      { path: "notes/plan.txt", content: "Nova plan update\n" },
+      { place: "notes/brief.md" },
+    ]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    const page = desktop.page;
+    const room = await openAgentRoom(page);
+    await waitForCliEndpoint(temp.homeDir);
+    const layout = await canvasLayoutPath(temp);
+    await expect
+      .poll(
+        async () =>
+          (
+            JSON.parse((await runDohcCli(temp, ["--json", "history", "list", layout])).stdout) as {
+              count: number;
+            }
+          ).count,
+        { timeout: 60_000 },
+      )
+      .toBeGreaterThan(0);
+    const readLayout = async () =>
+      JSON.parse(await readFile(join(temp.rootPath, layout), "utf8")) as {
+        title: string;
+        cards: unknown[];
+      };
+    const { title, cards } = await readLayout();
+
+    const reply = await askAndWaitForRun(room, "put the brief on the canvas");
+    await expect.poll(async () => (await readLayout()).cards.length).toBe(cards.length + 1);
+
+    // Undo run lists the canvas by its name and puts its layout back.
+    const details = await openRunDetails(page, reply);
+    await details.getByTestId("chats-run-undo").click();
+    const dialog = page.getByTestId("agent-run-undo-dialog");
+    const canvasRow = dialog.locator(
+      `[data-testid="agent-run-undo-restorable-item"][data-undo-path="${layout}"]`,
+    );
+    await expect(canvasRow).toContainText(title);
+    await expect(canvasRow).toContainText("Restore earlier layout");
+    const confirm = dialog.getByTestId("agent-run-undo-confirm");
+    await expect(confirm).toHaveText("Undo 2 files");
+    await shot(page, "undo-dialog-canvas");
+    await confirm.click();
+    await expect(dialog).toBeHidden();
+
+    await expect.poll(async () => (await readLayout()).cards).toEqual(cards);
+    await expect
+      .poll(async () => readFile(join(temp.rootPath, "notes/plan.txt"), "utf8"))
+      .toBe("Initial plan\n");
+    expect(await readFile(join(temp.rootPath, "notes/brief.md"), "utf8")).toBe(
+      "# Brief\n\nKit, one spot open.\n",
+    );
+    await shot(page, "undo-canvas-after");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
