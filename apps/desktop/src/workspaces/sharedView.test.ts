@@ -902,6 +902,41 @@ describe("shared view refresh", () => {
     expect(await readdir(join(rootDir, "docs"))).toEqual(["a.md"]);
   });
 
+  // A save or folder the recipient put at the path while the rewrite was
+  // staged is theirs: a failed rewrite must leave it.
+  it.each([
+    ["a save", async (file: string) => writeFile(file, "recipient save")],
+    [
+      "a folder",
+      async (file: string) => {
+        await rename(file, `${file}.moved`);
+        await mkdir(file);
+        await writeFile(join(file, "mine.txt"), "recipient save");
+      },
+    ],
+  ])("keeps %s made while a failed rewrite was staged", async (_name, act) => {
+    const rootDir = await createTestScratch("dohc-shared-view-desktop-");
+    const relay = new FakeShareRelay();
+    const harness = daemonHarness(relay);
+    const file = join(rootDir, "docs", "a.md");
+    relay.addWrite("docs/a.md", "first body");
+    await refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID });
+
+    beforeWriteFile = async (written) => {
+      if (!written.includes(".dohc-write-")) return;
+      beforeWriteFile = null;
+      await act(file);
+      throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+    };
+    relay.addWrite("docs/a.md", "second body");
+    await expect(
+      refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID }),
+    ).rejects.toMatchObject({ code: "ENOSPC" });
+
+    const saved = (await lstat(file)).isDirectory() ? join(file, "mine.txt") : file;
+    expect(await readFile(saved, "utf8")).toBe("recipient save");
+  });
+
   it("refuses to materialize a path that escapes the workspace root", async () => {
     const rootDir = await createTestScratch("dohc-shared-view-desktop-");
     await expect(

@@ -1,7 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { errorMessage } from "./workspaceError";
 import { atomicReplaceFile } from "../atomicReplaceFile";
-import { lstat, mkdir, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
@@ -414,8 +425,8 @@ async function materializeSharedViewPaths(
   // link at the target path) must never redirect relay-controlled bytes
   // outside the root. The parent is realpath-verified after mkdir. A link or
   // folder at the target is removed, never followed; a regular file stays
-  // until its replacement is renamed over it.
-  async function preparedTarget(target: string): Promise<string> {
+  // until its replacement is renamed over it. Returns that file's identity.
+  async function preparedTarget(target: string): Promise<BigIntStats | null> {
     // Containment before mkdir, not just after: a planted directory symlink
     // on the write path would otherwise have recursive mkdir create real
     // directories outside the projection before the post-check throws. The
@@ -430,11 +441,10 @@ async function materializeSharedViewPaths(
       throw new Error(`Shared view parent escapes the workspace: ${target}`);
     }
     // Windows refuses to rename over a read-only file, so that one goes first.
-    const existing = await lstat(target).catch(absentAsNull);
-    if (!existing?.isFile() || (existing.mode & 0o200) === 0) {
-      await rm(target, { recursive: true, force: true });
-    }
-    return target;
+    const existing = await lstat(target, { bigint: true }).catch(absentAsNull);
+    if (existing?.isFile() && (existing.mode & 0o200n) !== 0n) return existing;
+    await rm(target, { recursive: true, force: true });
+    return null;
   }
   const main = await store.ensureMainVersion({ workspaceId });
   // The view's live paths, grouped by how a disk that ignores case or Unicode
@@ -557,7 +567,7 @@ async function materializeSharedViewPaths(
               path: change.path,
             })
           )?.text ?? null);
-    await preparedTarget(resolvedTarget);
+    const before = await preparedTarget(resolvedTarget);
     if (content === null) {
       // Main no longer has this path, so neither does the projection.
       await rm(resolvedTarget, { recursive: true, force: true });
@@ -577,7 +587,12 @@ async function materializeSharedViewPaths(
     } catch (error) {
       // Stale bytes left in place could later be captured as the recipient's
       // edit and roll back newer writes. A missing file is replayed instead.
-      await rm(resolvedTarget, { recursive: true, force: true });
+      // Only the untouched old file goes: a save or folder put there since stays.
+      const now = await lstat(resolvedTarget, { bigint: true }).catch(() => null);
+      const same = (["dev", "ino", "size", "mtimeNs", "ctimeNs"] as const).every(
+        (key) => before !== null && now !== null && now[key] === before[key],
+      );
+      if (same && now?.isFile()) await unlink(resolvedTarget).catch(() => undefined);
       throw error;
     }
   }
