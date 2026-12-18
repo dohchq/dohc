@@ -1,4 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
+import { workspaceWords } from "@dohc/interface-words/workspace";
 import {
   canonicalTimeZoneName,
   isTimeZoneShape,
@@ -43,7 +44,8 @@ const PAUSE_OPTIONS = [
 ] as const;
 const CATEGORY_ROWS: readonly (readonly [PushNotificationCategory, string])[] = [
   ["mention", accountWords.alertsCategoryMention],
-  ["dm", accountWords.alertsCategoryDm],
+  // The same chats the Chats screen lists under People.
+  ["dm", workspaceWords.people],
   ["reply", accountWords.alertsCategoryReply],
   ["agent", accountWords.alertsCategoryAgent],
 ];

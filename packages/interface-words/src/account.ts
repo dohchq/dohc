@@ -143,7 +143,6 @@ export const accountWords = {
   alertsQuietSameTime: "Start and end times must be different.",
   alertsCategories: "Alert me for",
   alertsCategoryMention: "Mentions",
-  alertsCategoryDm: "Direct messages",
   alertsCategoryReply: "Replies",
   alertsCategoryAgent: "Agent answers",
   alertsDelivery: "Privacy and sound",
