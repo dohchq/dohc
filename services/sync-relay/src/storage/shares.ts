@@ -980,7 +980,7 @@ export function claimPendingSharesForEmail(
         .map((row) => String(row.workspace_id)),
     );
     claimWorkspaceInvitesInTransaction(storage, normalized, userId, nowMs);
-    claimCanvasDataGrants(storage, normalized, userId);
+    claimCanvasDataGrants(storage, normalized, userId, nowMs);
     const result = storage.db
       .prepare(
         `UPDATE sync_relay_share_grants

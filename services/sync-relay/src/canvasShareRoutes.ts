@@ -11,6 +11,7 @@ import { parseString, parseWorkspaceId, readJsonObject } from "./requestInputs";
 import {
   namedInvitationReply,
   namedShareRows,
+  parseRecipientUserId,
   resolveRecipientEmail,
   type NamedInvitations,
   type NamedShare,
@@ -22,7 +23,9 @@ import {
   validateShareSelector,
 } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
+import type { DiscussionActivityHub } from "./discussionActivity";
 import {
+  canvasShareOf,
   createCanvasShareInTransaction,
   pendingCanvasDataKey,
   roomAccessFor,
@@ -49,8 +52,24 @@ export function parseCanvasShareRoute(parts: readonly string[]): CanvasShareRout
   }
 }
 
+/** Wakes a canvas share's Room with the canvas share, so its readers and composers update. */
+export function canvasShareActivity(
+  storage: SyncRelayStorage,
+  activity: Pick<DiscussionActivityHub, "wake" | "wakeLog">,
+): Pick<DiscussionActivityHub, "wake" | "wakeLog"> {
+  return {
+    wake: (shareId) => {
+      activity.wake(shareId);
+      const link = canvasShareOf(storage as StorageContext, shareId);
+      if (link?.part === "canvas") activity.wake(link.roomShareId);
+    },
+    wakeLog: (workspaceId) => activity.wakeLog(workspaceId),
+  };
+}
+
 const MAX_LISTS = 64;
-const KEYS = ["canvasFolder", "channelWireId", "access", "recipientEmail", "subjectName", "lists"];
+const KEYS = ["canvasFolder", "channelWireId", "access", "subjectName", "lists"];
+const RECIPIENT = ["recipientUserId", "recipientEmail"];
 class RecipientFenced extends Error {}
 
 export function createCanvasShareRoutes(
@@ -72,8 +91,10 @@ export function createCanvasShareRoutes(
   ): Promise<Response> {
     if (request.method !== "POST") throw relayError("method_not_allowed");
     const input = await readJsonObject(request);
-    if (Object.keys(input).some((key) => !KEYS.includes(key)))
-      throw badRequest(`A canvas share accepts only ${KEYS.join(", ")}.`);
+    if (Object.keys(input).some((key) => !KEYS.includes(key) && !RECIPIENT.includes(key)))
+      throw badRequest(`A canvas share accepts only ${[...KEYS, ...RECIPIENT].join(", ")}.`);
+    if (RECIPIENT.filter((key) => input[key] !== undefined).length !== 1)
+      throw badRequest("Name the person by exactly one of recipientUserId or recipientEmail.");
     const { workspaceId } = route;
     const { access } = passed(validateFileShareAccess(input.access));
     if (
@@ -99,11 +120,11 @@ export function createCanvasShareRoutes(
     const roomSelector = { kind: "chat" as const, channelWireId: room.selector.channelWireId };
     const lists = parseLists(input.lists);
     if (lists.length && !datasetHost) throw notFound();
-    const { email, resolved } = await resolveRecipientEmail(
-      input.recipientEmail,
-      actor.userId,
-      options,
-    );
+    // The owner already knows an account id, so naming one reveals nothing; an address stays hidden.
+    const { email, resolved } =
+      input.recipientUserId !== undefined
+        ? { email: null, resolved: parseRecipientUserId(input.recipientUserId, actor.userId) }
+        : await resolveRecipientEmail(input.recipientEmail, actor.userId, options);
     // Checked after the lookups: the channel may have changed while they waited.
     if (selectorTargetsBlockedChannel(storage, workspaceId, roomSelector))
       throw relayError("invalid_chat", "chat is not shareable");
@@ -131,8 +152,7 @@ export function createCanvasShareRoutes(
         const created = createCanvasShareInTransaction(storage, {
           canvas: namedShareRows(canvas, userId, email),
           room: namedShareRows(roomShare, userId, email),
-          canvasFolder,
-          channelWireId: roomSelector.channelWireId,
+          email,
         });
         if (created) return;
         if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
@@ -157,7 +177,8 @@ export function createCanvasShareRoutes(
     };
     try {
       // An account being deleted counts as no account: its address gets a pending invite.
-      if (!((resolved && createFor(resolved)) || createFor(null))) throw notFound();
+      if (!((resolved && createFor(resolved)) || (email !== null && createFor(null))))
+        throw notFound();
     } catch (error) {
       if (error instanceof DatasetHostError)
         throw error.code === "not_authorized"
@@ -173,6 +194,7 @@ export function createCanvasShareRoutes(
       roomShareId: roomShare.shareId,
       roomGrantId: roomShare.grantId,
       access,
+      ...(email === null ? { recipientUserId: resolved } : {}),
       ...(await namedInvitationReply(options, canvas, email)),
     });
   };
@@ -189,7 +211,23 @@ function parseLists(value: unknown) {
     const datasetId = parseDatasetId(parseString(id, "datasetId", 64));
     if (seen.has(datasetId)) throw badRequest("Name each list once.");
     seen.add(datasetId);
+    const ids: unknown = grant.operationIds;
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      new Set(ids).size !== ids.length ||
+      !ids.every((id) => typeof id === "string" && isDatasetId(id))
+    )
+      throw badRequest("Each list names at least one operation by its id, each once.");
     // A list that comes with a canvas shows in it.
     return { datasetId, grant: parseDataGrant(grant, true) };
   });
+}
+
+function isDatasetId(id: string): boolean {
+  try {
+    return parseDatasetId(id) === id;
+  } catch {
+    return false;
+  }
 }

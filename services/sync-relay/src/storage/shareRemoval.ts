@@ -371,7 +371,9 @@ export function leaveShare(
       return cleared > 0 ? { ok: true, left: true, workspaceId: null } : { ok: false };
     }
     const selector = parseStoredAnyShareSelectorJson(share.selectorJson);
-    if (!selector) return { ok: false };
+    // A canvas share's Room comes off the list only with the canvas share.
+    const canvas = canvasShareOf(storage, input.shareId);
+    if (!selector || canvas?.part === "room") return { ok: false };
     const held = storage.db
       .prepare(
         `SELECT grant_id FROM sync_relay_share_grants
@@ -386,8 +388,7 @@ export function leaveShare(
     if (held.length > 0 && "kind" in selector) return { ok: false };
     if (!depart(storage, input.shareId, input)) throw notFound();
     // Leaving a canvas share leaves its Room too.
-    const canvas = canvasShareOf(storage, input.shareId);
-    if (canvas?.part === "canvas") depart(storage, canvas.roomShareId, input);
+    if (canvas) depart(storage, canvas.roomShareId, input);
     return { ok: true, left: true, workspaceId: held.length > 0 ? share.workspaceId : null };
   });
 }

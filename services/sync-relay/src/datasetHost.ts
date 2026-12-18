@@ -51,6 +51,7 @@ import {
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { StorageContext } from "./storage/context";
 import { assertContentQuota } from "./storage/accountPlans";
+import { canvasShareOf, isCanvasDataKey } from "./storage/canvasShares";
 import {
   activateOwnerPublication,
   activateSharedPublication,
@@ -3012,6 +3013,8 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         const manager = grantManager(auth, input.workspaceId);
         const target = storage.getShareGrant(input.grantId);
         if (!target || target.principalKind !== "user" || !target.principalUserId) throw notFound();
+        // Only the owner changes a canvas share's list grants, never an Admin for them.
+        if (canvasShareOf(storage, target.shareId)) owner(auth, input.workspaceId);
         const key =
           input.grant === null
             ? datasetPrincipalKey(input.workspaceId, input.grantId, target.principalUserId)
@@ -3037,10 +3040,16 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         const entries = input.lists.map(({ datasetId, grant }) => {
           const scope = { workspaceId: input.workspaceId, datasetId };
           const { operations } = host.approvedRevision(auth, scope).definition;
-          const writes = operations.some(
-            (operation) =>
-              !operation.readOnly && grant.operationIds.includes(operation.operationId),
+          const chosen = grant.operationIds.map((id) =>
+            operations.find((operation) => operation.operationId === id),
           );
+          if (chosen.some((operation) => !operation))
+            throw badRequest("A list has no such operation. Choose from its current operations.");
+          if (chosen.some((operation) => operation!.access === "owner"))
+            throw badRequest("Only the list's owner runs an owner-only operation.");
+          if (chosen.some((operation) => operation!.access === "webhook"))
+            throw badRequest("An incoming webhook operation runs only from its webhook.");
+          const writes = chosen.some((operation) => !operation!.readOnly);
           if (writes && input.access !== "edit")
             throw relayError(
               "invalid_access",
@@ -3054,7 +3063,10 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         auth: AppBackendAuth,
         input: { workspaceId: string; datasetId: string; principalKey: string },
       ): void {
-        host.setDataGrant(grantManager(auth, input.workspaceId), { ...input, grant: null });
+        const manager = grantManager(auth, input.workspaceId);
+        if (isCanvasDataKey(storage, input.workspaceId, input.principalKey))
+          owner(auth, input.workspaceId);
+        host.setDataGrant(manager, { ...input, grant: null });
       },
       /** A Collection's grants, with its workspace defaults, for its Owner or an Admin. */
       permissions(

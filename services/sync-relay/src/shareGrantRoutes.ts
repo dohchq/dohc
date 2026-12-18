@@ -18,6 +18,7 @@ import { parseShareId, parseString, parseWorkspaceId, readJsonObject } from "./r
 import {
   namedInvitationReply,
   namedShareRows,
+  parseRecipientUserId,
   resolveRecipientEmail,
   type NamedShare,
 } from "./namedShareRecipient";
@@ -40,7 +41,7 @@ import type {
   SyncRelayStorage,
 } from "./storage";
 import type { WorkspaceOwnerCheck, Workspaces } from "./storage/workspaces";
-import { MAX_ORIGIN_ID_CHARS, MAX_SHARE_ID_CHARS } from "./wireLimits";
+import { MAX_SHARE_ID_CHARS } from "./wireLimits";
 
 // A response that carries a link URL is a bearer secret: never cached.
 const NO_STORE = { "cache-control": "private, no-store" };
@@ -960,12 +961,7 @@ export function createShareGrantRoutes(
       // Sharing by explicit user id: the granter already knows the id, so
       // there is no account existence to leak — echo it back.
       if (input.recipientUserId !== undefined) {
-        const recipientUserId = parseString(
-          input.recipientUserId,
-          "recipientUserId",
-          MAX_ORIGIN_ID_CHARS,
-        );
-        if (recipientUserId === actor.userId) throw relayError("self_share");
+        const recipientUserId = parseRecipientUserId(input.recipientUserId, actor.userId);
         if (selectorTargetsBlockedChannel(storage, route.workspaceId, selector)) {
           throw relayError("invalid_chat", "chat is not shareable");
         }

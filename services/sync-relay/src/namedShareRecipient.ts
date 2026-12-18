@@ -1,5 +1,6 @@
 import { badRequest, relayError } from "./errors";
 import { parseString } from "./requestInputs";
+import { MAX_ORIGIN_ID_CHARS } from "./wireLimits";
 import type { StoredAnyShareSelector } from "./shareFilter";
 import type { createShareInvitationEmailer } from "./shareInvitationEmail";
 import type { createShareSummaries } from "./shareSummaries";
@@ -22,6 +23,13 @@ export type NamedInvitations = {
   namedBrowserInvitation: ReturnType<typeof createShareSummaries>["namedBrowserInvitation"];
   emailShareInvitation: ReturnType<typeof createShareInvitationEmailer>;
 };
+
+/** Reads `recipientUserId`, refusing a share with oneself. */
+export function parseRecipientUserId(raw: unknown, granterUserId: string): string {
+  const userId = parseString(raw, "recipientUserId", MAX_ORIGIN_ID_CHARS);
+  if (userId === granterUserId) throw relayError("self_share");
+  return userId;
+}
 
 /** Reads `recipientEmail` and finds its account, refusing a share with oneself. */
 export async function resolveRecipientEmail(

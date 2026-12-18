@@ -161,7 +161,7 @@ import {
 } from "./linkAuthority";
 import { createShareSummaries } from "./shareSummaries";
 import { createShareGrantRoutes, type ShareGrantTransitionRoute } from "./shareGrantRoutes";
-import { createCanvasShareRoutes } from "./canvasShareRoutes";
+import { canvasShareActivity, createCanvasShareRoutes } from "./canvasShareRoutes";
 import { createShareInvitationEmailer } from "./shareInvitationEmail";
 import { createShareInventoryRoutes } from "./shareInventoryRoutes";
 import {
@@ -1213,7 +1213,7 @@ export function createSyncRelayHandler({
     requireShareWorkspace,
     terminateLinkStreamsForGrant,
     terminateLinkStreamsForShare,
-    discussionActivity,
+    canvasShareActivity(storage, discussionActivity),
     linkGrantBody,
     namedGrantTransitionBody,
     dependentGrantSummary,
