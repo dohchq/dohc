@@ -77,7 +77,7 @@ const ShareDeliveryStatus = z.object({ state: z.enum(["accepted", "pending", "re
 // verbatim into the wire MESSAGE (`map_runtime`,
 // crates/dohc-workspace-engine/src/lib.rs), so recognising a refusal is a set
 // lookup, not a rename table.
-const VERSIONED_TEXT_STORE_ERROR_CODES = [
+export const VERSIONED_TEXT_STORE_ERROR_CODES = [
   "conflict-not-found",
   "conflict-stale-target",
   "duplicate-id",
@@ -87,11 +87,9 @@ const VERSIONED_TEXT_STORE_ERROR_CODES = [
   "fork-base-not-found",
   "invalid-input",
   "invalid-metadata",
-  "invalid-object",
   "invalid-path",
   "invalid-root",
   "invalid-version",
-  "invalid-timestamp",
   "invalid-version-name",
   "invalid-workspace",
   "payload-too-large",
