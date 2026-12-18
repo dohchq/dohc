@@ -6,6 +6,9 @@ Use this workload when comparing release startup, editing, workspace switches, a
 It launches the packaged executable with isolated local workspaces and a new profile.
 It does not rebuild the package, change Electron fuses, or enable a product test bridge.
 
+The default scenario, `canvas-smoke`, checks a private home on the canvas and compares no performance.
+The comparison scenarios still wait at startup for the workbench that the canvas replaced, so on current builds they fail at their first launch until they are ported.
+
 1. Install the checkout's pinned dependencies before the measurement slot.
 2. Prepare baseline and candidate packages with their build receipts.
 3. Reserve an idle Windows host and exclusive access to its desktop. Use Node 24.16 or newer and PowerShell 7.
