@@ -395,8 +395,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     publicationId: string,
     actions: AppLaunchActions,
   ): Promise<LocalAppLaunchSession>;
-  /** Whether the owner can turn on live reload in this workspace. */
-  liveReloadAllowed?(workspace: Workspace): boolean | Promise<boolean>;
+  /** Whether the owner can turn on live reload for the app in this folder. */
+  liveReloadAllowed?(workspace: Workspace, appRoot: string): boolean | Promise<boolean>;
   /** Establishes the initial approved baseline before live reload reports active on synced workspaces. */
   liveBaseline?(input: {
     workspaceId: string;
@@ -783,11 +783,11 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     },
     (ownerId) => issuedByOwner.get(ownerId)?.size ?? 0,
   );
-  // The owner's Main view (editor tab or Canvas widget), in a personal workspace no one else edits.
+  // The owner's Main view (editor tab or Canvas widget), in a personal workspace where no one else edits the app.
   const liveReloadable = async (entry: Entry, workspace: Workspace) =>
     entry.ownerMain &&
     !!dependencies.liveLaunch &&
-    !!(await dependencies.liveReloadAllowed?.(workspace));
+    !!(await dependencies.liveReloadAllowed?.(workspace, entry.appRoot));
   // An ended approval removes the page. Any other ending keeps it on screen until the tab reloads or closes. A session
   // live reload replaced ends quietly.
   const watchEnd = (entry: Entry, launch: LocalAppLaunchSession) => {

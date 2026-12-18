@@ -12347,8 +12347,11 @@ function registerIpcHandlers(): AgentDoors {
       return { deferredWrites: settled.unjournalablePaths.map((entry) => entry.path) };
     },
   });
-  // Only in the owner's own personal workspace without other editors, so no one else's change runs unreviewed with the owner's access.
-  const liveReloadAllowed = async (workspaceId: string): Promise<boolean> => {
+  // Only in the owner's own personal workspace where no one else can or could edit the paths a build reads, so no one else's change runs unreviewed with the owner's access.
+  const liveReloadAllowed = async (
+    workspaceId: string,
+    paths: readonly string[],
+  ): Promise<boolean> => {
     try {
       const initial = findWorkspace(workspaceId);
       if (!initial) return false;
@@ -12368,6 +12371,7 @@ function registerIpcHandlers(): AgentDoors {
         roster,
         rosterListing: listing,
         rosterFreshness: freshness,
+        paths,
       });
     } catch {
       return false;
@@ -12401,6 +12405,7 @@ function registerIpcHandlers(): AgentDoors {
     const { workspace, signal } = operation;
     const workspaceId = workspace.workspaceId;
     const current = () => operation.assertCurrent();
+    const readPaths = [appRoot];
     const readRemoteChanges = () =>
       withEngineAdapter(workspace, (adapter) => adapter.remoteChangesApplied()).catch(() => null);
     const beforeCaptureRemoteChanges = await readRemoteChanges();
@@ -12427,7 +12432,10 @@ function registerIpcHandlers(): AgentDoors {
             assertCurrent: current,
             compile: ownerPublicationDependencies.compile,
             deferredWrites,
-            onSelected,
+            onSelected: (paths) => {
+              readPaths.push(...paths);
+              onSelected(paths);
+            },
             resolveDatasetRevision: async ({ datasetId }) => {
               const data = await datasetDependencies.dataForWorkspace(workspace, signal);
               const found = await data.approvedArtifacts(datasetId);
@@ -12462,6 +12470,8 @@ function registerIpcHandlers(): AgentDoors {
     }
     if (prepared.candidate.sourceRevision === (after ?? approved.sourceRevision))
       return { kind: "unchanged", remoteChanges: afterCaptureRemoteChanges! };
+    // Inputs may sit beside the app's folder, so every file the build read is checked.
+    if (!(await liveReloadAllowed(workspaceId, readPaths))) return { kind: "needs-review" };
     if (
       input.automatic &&
       (!canAutoUpdateApp(approved) ||
@@ -12470,7 +12480,6 @@ function registerIpcHandlers(): AgentDoors {
         apps
           .history(appRoot, "main")
           .some((old) => old.sourceRevision === prepared.candidate.sourceRevision) ||
-        !(await liveReloadAllowed(workspaceId)) ||
         !(await automaticSourceAllowed(workspaceId)))
     )
       return { kind: "needs-review" };
@@ -12547,7 +12556,7 @@ function registerIpcHandlers(): AgentDoors {
         operation.signal,
         { keepAlive: true, ...actions },
       ),
-    liveReloadAllowed: (workspace) => liveReloadAllowed(workspace.workspaceId),
+    liveReloadAllowed: (workspace, appRoot) => liveReloadAllowed(workspace.workspaceId, [appRoot]),
     liveBaseline: ({ workspaceId, appRoot, publicationId }) =>
       workspaceAuthorities.withOperation(workspaceId, async (operation) => {
         const currentEntry = findWorkspace(workspaceId);
@@ -12600,7 +12609,7 @@ function registerIpcHandlers(): AgentDoors {
       workspaceAuthorities.withOperation(workspaceId, async (operation) => {
         const { workspace, signal } = operation;
         // Only a build runs unreviewed source. Going back to the approved app works even once the workspace syncs.
-        if (build && !(await liveReloadAllowed(workspaceId)))
+        if (build && !(await liveReloadAllowed(workspaceId, [appRoot])))
           throw new Error(LIVE_RELOAD_UNAVAILABLE);
         let built:
           | { files: LocalAppPrepared["files"]; sourceRevision: string; remoteChanges?: number }

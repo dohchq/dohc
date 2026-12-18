@@ -272,7 +272,7 @@ function within(path: string, folder: string): boolean {
 // One spelling for every way a filesystem may name the same path: Unicode
 // composed form, no Windows name endings, and case folded until it stops
 // changing, so "ſ" is "s" and "ẞ", "ß", and "ss" are one spelling.
-function looseKey(path: string): string {
+export function looseKey(path: string): string {
   return path
     .normalize("NFC")
     .split("/")
