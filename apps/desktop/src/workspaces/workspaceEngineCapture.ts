@@ -6610,12 +6610,8 @@ export function createWorkspaceEngineCapture(
         );
         continue;
       }
-      if (
-        earliest.payload.before === null &&
-        (path.toLowerCase().endsWith(".excalidraw") ||
-          (latest.payload.after.contentKind !== "binary" &&
-            /"type"\s*:\s*"excalidraw"/.test(latest.payload.after.text.slice(0, 512))))
-      ) {
+      // A drawing is a `.excalidraw` path: every surface keeps scenes at that extension.
+      if (earliest.payload.before === null && liveDocumentKindForPath(path) === "scene") {
         pushSkipped(
           path,
           "drawing",
