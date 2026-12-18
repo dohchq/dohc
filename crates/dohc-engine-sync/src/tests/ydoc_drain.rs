@@ -385,8 +385,9 @@ fn ydoc_update_before_base_is_parked_then_drained_when_lineage_arrives() {
 /// side of a conflict, starts the winning lineage clean, and counts the base
 /// as a change from elsewhere.
 ///
-/// Mutation checks: skip the local-unpublished reset in `apply_deferred_base`
-/// and the local rows and seed witness survive into the winner. Drop the
+/// Mutation checks: skip the local-unpublished reset in
+/// `claim_relay_base_in_tx` and the local rows and seed witness survive into
+/// the winner. Drop the
 /// drain's remote-change count and the share roster cannot tell that the
 /// document changed. Skip `preserve_base_sides_in_tx` and no conflict opens.
 #[test]
