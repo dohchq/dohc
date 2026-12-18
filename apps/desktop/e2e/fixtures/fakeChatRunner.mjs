@@ -489,13 +489,32 @@ if (profileTool) {
   );
 } else if (mode === "write-files") {
   // Write each file the JSON file named after the mode lists, as the run,
-  // then reply. With a gate folder after it, the run first writes `started`
+  // then reply. An entry with `place` puts that file on the Room's canvas
+  // instead. With a gate folder after it, the run first writes `started`
   // there and waits for `go`, so a test can act while the run holds the workspace.
-  const writes = JSON.parse(readFileSync(process.argv[3], "utf8"));
+  const entries = JSON.parse(readFileSync(process.argv[3], "utf8"));
+  const writes = entries.filter((entry) => entry.place === undefined);
   const gate = process.argv[4];
   if (gate) {
     writeFileSync(resolve(gate, "started"), String(process.pid));
     while (!existsSync(resolve(gate, "go"))) await new Promise((done) => setTimeout(done, 50));
+  }
+  const cliBin = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    "../../../../packages/cli/bin/dohc.js",
+  );
+  const cli = (args) => {
+    const out = spawnSync(process.execPath, [cliBin, "--json", ...args], {
+      cwd: process.cwd(),
+      env: process.env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    if (out.status !== 0) process.exit(out.status ?? 1);
+    return JSON.parse(out.stdout);
+  };
+  for (const { place } of entries.filter((entry) => entry.place !== undefined)) {
+    cli(["canvas", "place", "--", cli(["chat", "link", "--path", place]).reference]);
   }
   callMcpTools(
     {

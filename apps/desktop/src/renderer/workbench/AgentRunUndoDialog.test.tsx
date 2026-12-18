@@ -144,6 +144,36 @@ describe("AgentRunUndoDialog", () => {
     expect(props.onSuccessNotice).toHaveBeenCalledWith("Undid 2 files (1 skipped).");
   });
 
+  it.each([
+    ["Shop", "ShopcanvasRestore earlier layout"],
+    ["Canvas", "CanvasRestore earlier layout"],
+  ])("shows a canvas layout by the canvas's name, %s", async (title, shown) => {
+    const folder = "canvas-263c3c5b-1111-4222-8333-444455556666";
+    planUndoAgentRun.mockResolvedValueOnce({
+      agentRunId: "run-1",
+      agentName: "Rover",
+      planToken: "plan-token-1",
+      truncated: false,
+      scannedChanges: 1,
+      restorable: [
+        {
+          objectId: "obj-layout",
+          path: `${folder}/canvas.dohc.json`,
+          earliestMomentId: "m-1",
+          latestMomentId: "m-1",
+          momentCount: 1,
+          action: "restore",
+        },
+      ],
+      skipped: [],
+    } satisfies PlanUndoAgentRunResult);
+
+    renderDialog({ canvasTitles: new Map([[folder, title]]) });
+
+    const item = await screen.findByTestId("agent-run-undo-restorable-item");
+    expect(item.textContent).toBe(shown);
+  });
+
   it("reports partial per-file failures to Notices and keeps details visible in the dialog", async () => {
     planUndoAgentRun.mockResolvedValueOnce({
       agentRunId: "run-1",

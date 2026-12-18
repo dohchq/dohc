@@ -734,7 +734,32 @@ describe("planUndoAgentRun and undoAgentRun", () => {
     }
   });
 
-  it("leaves canvas layouts to the canvas, even when the run is credited with one", async () => {
+  it("puts back a canvas layout the run changed", async () => {
+    const root = await createTestScratch("dohc-agent-run-undo-canvas-");
+    const loopback = new VersionedLoopbackEngine();
+    const engine = createCapture(root, loopback);
+    const layout = "canvas-263c3c5b-1111-4222-8333-444455556666/canvas.dohc.json";
+    try {
+      await writeDisk(root, layout, '{"widgets":[]}\n');
+      await engine.flush();
+
+      const run = agentAuthor("run-canvas");
+      await engine.writeAuthoredFile(join(root, layout), '{"widgets":["budget"]}\n', run);
+
+      const plan = await engine.planUndoAgentRun("run-canvas");
+      expect(plan.restorable.map((item) => [item.path, item.action])).toEqual([
+        [layout, "restore"],
+      ]);
+      expect(plan.skipped).toEqual([]);
+
+      await engine.undoAgentRun("run-canvas", RESTORER, { expectedPlanToken: plan.planToken });
+      expect(await readDisk(root, layout)).toBe('{"widgets":[]}\n');
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("never removes a canvas the run created", async () => {
     const root = await createTestScratch("dohc-agent-run-undo-canvas-");
     const loopback = new VersionedLoopbackEngine();
     const engine = createCapture(root, loopback);
