@@ -40,6 +40,7 @@ import { advanceReopenKey, useReopenKey, watchLiveSessions } from "./documentVer
 import { forwardEditHistory } from "./editHistory";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
 import { FileInspector } from "./FileInspector";
+import type { HeadingTarget } from "./MarkdownView";
 import { loadLiveDraftRecovery, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { isDatasetDescriptor } from "./path";
 import { pathAllows } from "./shell/pathAllows";
@@ -681,8 +682,11 @@ function View(props: SharedWorkspaceViewProps) {
   const [selectedTables, setSelectedTables] = useState<Record<string, string>>({});
   const [showCollectionSchema, setShowCollectionSchema] = useState(false);
   const [collectionViews, setCollectionViews] = useState<Record<string, string | null>>({});
-  const selectFile = useCallback((path: string) => {
+  // Where a section link asked the open page to start. Each open replaces it.
+  const [heading, setHeading] = useState<HeadingTarget | null>(null);
+  const selectFile = useCallback((path: string, target?: HeadingTarget) => {
     setSelected(path);
+    setHeading(target ?? null);
     setShowCollectionSchema(false);
   }, []);
   useDocumentSaveNotices({
@@ -1108,6 +1112,7 @@ function View(props: SharedWorkspaceViewProps) {
                           accessEnded={ended}
                           autoFocus={false}
                           onOpenPath={selectFile}
+                          {...(heading ? { headingTarget: heading } : {})}
                           onButtonError={report}
                           onButtonNotice={showSuccessNotice}
                         />
@@ -1123,6 +1128,7 @@ function View(props: SharedWorkspaceViewProps) {
                       accessEnded={ended}
                       autoFocus={false}
                       onOpenPath={selectFile}
+                      {...(heading ? { headingTarget: heading } : {})}
                       onButtonError={report}
                       onButtonNotice={showSuccessNotice}
                     />

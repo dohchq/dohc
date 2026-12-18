@@ -13,6 +13,7 @@ import {
   useCreateCollectionRecord,
 } from "../collections/useCreateCollectionRecord";
 import { EditCopyNotice } from "../fileInspectorUi";
+import type { HeadingTarget } from "../MarkdownView";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf, isDatasetDescriptor } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
@@ -44,7 +45,9 @@ export function CanvasFileModal(props: {
   presence?: ExcalidrawPresenceFactory | null;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
-  onOpenPath: (path: string) => void;
+  onOpenPath: (path: string, heading?: HeadingTarget) => void;
+  // Where in the page to open, from a section link.
+  headingTarget?: HeadingTarget;
   onRefreshFiles?: () => unknown;
   onSharePath?: (path: string) => void;
   onOpenToEdit?: () => void;
@@ -224,6 +227,7 @@ export function CanvasFileModal(props: {
             refreshCauses={causes}
             drawingCollaboration={props.presence}
             onOpenPath={props.onOpenPath}
+            {...(props.headingTarget ? { headingTarget: props.headingTarget } : {})}
             {...(props.onSharePath ? { onSharePath: props.onSharePath } : {})}
             {...(props.onOpenToEdit ? { onOpenToEdit: props.onOpenToEdit } : {})}
           />

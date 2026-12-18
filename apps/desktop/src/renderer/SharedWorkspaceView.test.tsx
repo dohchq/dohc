@@ -10,6 +10,7 @@ import type {
 } from "../ipc/bridgeContract";
 import type { NoticeTarget } from "../notices/noticeTarget";
 import type { NewRecordOptions } from "./CollectionPage";
+import type { HeadingTarget } from "./MarkdownView";
 import { confirmExternalOpen } from "./ExternalLinkConfirm";
 import type { PathAllows } from "./shell/pathAllows";
 import type { RefreshCauses } from "./refreshCauses";
@@ -33,13 +34,28 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./FileInspector", () => ({
-  FileInspector: (props: { path: string; allows?: PathAllows; refreshCauses?: RefreshCauses }) => (
+  FileInspector: (props: {
+    path: string;
+    allows?: PathAllows;
+    refreshCauses?: RefreshCauses;
+    headingTarget?: HeadingTarget;
+    onOpenPath?: (path: string, heading?: HeadingTarget) => void;
+  }) => (
     <div
       data-testid="inspector"
       data-path={props.path}
       data-editable={String(props.allows?.editable)}
       data-share={props.refreshCauses?.share}
-    />
+      data-heading={props.headingTarget?.anchor}
+    >
+      {/* A page's [[Steps#plan]] link, as the page reports it. */}
+      <button
+        type="button"
+        onClick={() => props.onOpenPath?.("Steps.md", { anchor: "plan", nonce: 1 })}
+      >
+        Follow section link
+      </button>
+    </div>
   ),
 }));
 vi.mock("./shell/lazyViews", () => ({
@@ -337,6 +353,19 @@ it("selects the file an activation names", async () => {
   view.rerender(show(VIEW_SHARE, { id: 2, file: "Plan/Board.excalidraw" }, handled));
   await waitFor(() => expect(inspector().dataset.path).toBe("Plan/Board.excalidraw"));
   expect(handled).toHaveBeenCalledWith(2);
+});
+
+it("opens a section link at that section, and the next open at the top", async () => {
+  files = ["Notes.md", "Steps.md"];
+  render(show(VIEW_SHARE, { id: 1, file: "Notes.md" }));
+  await screen.findByRole("button", { name: "Notes.md" });
+  fireEvent.click(screen.getByRole("button", { name: "Follow section link" }));
+  await waitFor(() => expect(inspector().dataset.path).toBe("Steps.md"));
+  expect(inspector().dataset.heading).toBe("plan");
+  fireEvent.click(screen.getByRole("button", { name: "Notes.md" }));
+  fireEvent.click(screen.getByRole("button", { name: "Steps.md" }));
+  await waitFor(() => expect(inspector().dataset.path).toBe("Steps.md"));
+  expect(inspector().dataset.heading).toBeUndefined();
 });
 
 it("scopes cloudStatus to workspaceId for joined workspaces and enforces joinedBySignedInAccount", async () => {
