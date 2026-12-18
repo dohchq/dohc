@@ -46,10 +46,13 @@ const UNWRITTEN_NOTES: &str = "
       AND NOT EXISTS (SELECT 1 FROM live_restore_fences f WHERE f.workspace_id=d.workspace_id
           AND f.main_version_id=d.version_id AND f.object_id=d.object_id)";
 
-fn still_unwritten(store: &EngineStore, owed: &Obligation) -> Result<bool, RuntimeError> {
+fn unwritten_local_seq(
+    store: &EngineStore,
+    owed: &Obligation,
+) -> Result<Option<i64>, RuntimeError> {
     store.read_with(|conn| {
         if dohc_engine_collab::owner_outbox::owner_holds_live_in(conn, &owed.key)? {
-            return Ok(false);
+            return Ok(None);
         }
         Ok(conn
             .prepare_cached(&format!(
@@ -57,13 +60,18 @@ fn still_unwritten(store: &EngineStore, owed: &Obligation) -> Result<bool, Runti
             AND d.path=?4 AND COALESCE(d.lineage_claim_id,'')=?5"
             ))
             .and_then(|mut query| {
-                query.exists(params![
-                    owed.key.workspace_id,
-                    owed.key.version_id,
-                    owed.key.object_id,
-                    owed.path,
-                    owed.lineage_claim_id
-                ])
+                query
+                    .query_row(
+                        params![
+                            owed.key.workspace_id,
+                            owed.key.version_id,
+                            owed.key.object_id,
+                            owed.path,
+                            owed.lineage_claim_id
+                        ],
+                        |row| row.get("last_local_update_seq"),
+                    )
+                    .optional()
             })
             .map_err(StorageError::corrupt_public)?)
     })
@@ -167,21 +175,26 @@ impl ActorHandle {
         now_ms: i64,
     ) -> Result<(), RuntimeError> {
         self.run(move |store, _| {
-            if !still_unwritten(store, &owed)? {
+            let Some(local) = unwritten_local_seq(store, &owed)? else {
                 return Ok(());
-            }
+            };
+            // A later edit can fail under the same outstanding operation.
+            // Dismissing the first failure must not hide the second.
+            let checkpoint = hex_sha256(format!("{}:{local}", owed.operation_id).as_bytes());
             super::store_root::check_root()?;
             match store.write_with(&NoFaults, |tx| {
                 if let Some(current) = obligations::pending_in(tx, &owed.key.workspace_id)?
                     .into_iter()
                     .find(|row| row.order == owed.order)
                 {
-                    if current.notice_checkpoint().is_some() {
+                    if current.held_checkpoint_sha256.is_some()
+                        || current.notice_checkpoint() == Some(checkpoint.as_str())
+                    {
                         return Ok(());
                     }
                     owed = current;
                 }
-                owed.retry_inputs["failedSave"] = hex_sha256(owed.operation_id.as_bytes()).into();
+                owed.retry_inputs["failedSave"] = checkpoint.into();
                 obligations::record_in(tx, &owed, now_ms)
             })? {
                 TxnOutcome::Committed(()) => Ok(()),
@@ -378,7 +391,7 @@ impl ActorHandle {
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?,
                         row.get::<_, Option<String>>(2)?)))
                     .optional().map_err(dohc_engine_storage::StorageError::corrupt_public))?;
-                let resolved = obligation.is_reopen_save() && !still_unwritten(store, &obligation)?;
+                let resolved = obligation.is_reopen_save() && unwritten_local_seq(store, &obligation)?.is_none();
                 let restore = if resolved { None } else {
                     store.read_with(|conn| dohc_engine_collab::live_update_application::restore_generation(conn, key))?
                 };
@@ -388,10 +401,16 @@ impl ActorHandle {
                         store.read_with(|conn| super::ydoc::refresh_head_materialized_in(conn, key, &obligation.path, sha)))
                         .transpose()?
                 } else { None };
+                // Publishing the warning is not a reason to try the same save again.
+                let inputs = if obligation.is_reopen_save() {
+                    obligation.settle_retry()?.to_value()
+                } else {
+                    obligation.retry_inputs.clone()
+                };
                 let fingerprint = hex_sha256(serde_json::json!({
                     "head": head,
                     "marker": marker.map(|marker| (marker.lineage_claim_id, marker.path, marker.head_update_seq)),
-                    "restore": restore, "resolver": resolver, "inputs": obligation.retry_inputs,
+                    "restore": restore, "resolver": resolver, "inputs": inputs,
                     "refreshHead": obligation.settled_head_sha256,
                     "materialized": materialized, "resolved": resolved,
                 }).to_string().as_bytes());
@@ -439,7 +458,7 @@ impl ActorHandle {
                 }
             }
             let marker = marker.ok_or(CollabError::NoMarker)?;
-            if owed.is_reopen_save() && !still_unwritten(store, &owed)? {
+            if owed.is_reopen_save() && unwritten_local_seq(store, &owed)?.is_none() {
                 return Ok(false);
             }
             if marker.path.as_deref() != Some(owed.path.as_str()) {

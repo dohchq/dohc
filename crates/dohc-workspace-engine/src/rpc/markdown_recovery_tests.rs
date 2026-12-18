@@ -1059,6 +1059,50 @@ impl Restart {
     }
 }
 
+async fn edit_then_evict(home: &Restart, edit: bool) {
+    let ctx = RequestContext::unbounded();
+    let handle = Some(home.handle.clone());
+    let (session, egress) = home
+        .service
+        .ydoc_open(
+            &ctx,
+            handle.clone(),
+            json!({"versionId":"main","path":"note.md","contentKind":"plaintext"}),
+            1,
+        )
+        .await
+        .unwrap();
+    let doc = Ydoc::wire();
+    doc.apply(&egress.bytes).unwrap();
+    drop(egress);
+    let mut claim = session["lineageClaimId"].clone();
+    let base = session["seedContent"].as_str().unwrap_or_default();
+    for (seed, text) in [(true, base), (false, "typed ")] {
+        if (seed && base.is_empty()) || (!seed && !edit) {
+            continue;
+        }
+        let recorded = home
+            .service
+            .ydoc_record_update(
+                &ctx,
+                handle.clone(),
+                None,
+                json!({
+                    "sessionId":session["sessionId"], "seed":seed,
+                    "expectedLineageClaimId":claim,
+                    "updateBase64":STANDARD.encode(doc.plaintext_insert(0,text))
+                }),
+            )
+            .await
+            .unwrap();
+        claim = recorded["lineageClaimId"].clone();
+    }
+    home.service
+        .ydoc_evict(&ctx, handle, json!({"sessionId":session["sessionId"]}))
+        .await
+        .unwrap();
+}
+
 // The desktop evicts a session when quitting cannot settle it. Use the same
 // RPCs, leaving durable local updates but no live session or pending file job.
 async fn interrupted_note(base: &str, edit: bool) -> ScratchDir {
@@ -1094,44 +1138,7 @@ async fn interrupted_note(base: &str, edit: bool) -> ScratchDir {
             .await
             .unwrap();
     }
-    let ctx = RequestContext::unbounded();
-    let handle = Some(first.handle.clone());
-    let (session, egress) = first
-        .service
-        .ydoc_open(
-            &ctx,
-            handle.clone(),
-            json!({"versionId":"main","path":"note.md","contentKind":"plaintext"}),
-            1,
-        )
-        .await
-        .unwrap();
-    drop(egress);
-    let doc = Ydoc::wire();
-    for (seed, text) in [(true, base), (false, "typed ")] {
-        if (seed && base.is_empty()) || (!seed && !edit) {
-            continue;
-        }
-        first
-            .service
-            .ydoc_record_update(
-                &ctx,
-                handle.clone(),
-                None,
-                json!({
-                    "sessionId":session["sessionId"], "seed":seed,
-                    "expectedLineageClaimId":session["lineageClaimId"],
-                    "updateBase64":STANDARD.encode(doc.plaintext_insert(0,text))
-                }),
-            )
-            .await
-            .unwrap();
-    }
-    first
-        .service
-        .ydoc_evict(&ctx, handle, json!({"sessionId":session["sessionId"]}))
-        .await
-        .unwrap();
+    edit_then_evict(&first, edit).await;
     assert!(
         open.actor
             .markdown_recovery_candidates("w".into())
@@ -1186,6 +1193,38 @@ async fn markdown_recovery_writes_closed_edits_once_on_workspace_open() {
             prior = Some(modified());
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_dismissal_does_not_hide_a_later_edit() {
+    let scratch = interrupted_note("before", true).await;
+    let path = scratch.path().join("note.md");
+    std::fs::write(&path, "outside").unwrap();
+    let home = Restart::open(&scratch, false).await;
+    let first = home.wait_for_recovery().await.unwrap();
+    home.service
+        .sync_dismiss_refusal(
+            &RequestContext::unbounded(),
+            Some(home.handle.clone()),
+            json!({"workspaceId":"w", "noticeId":first["noticeId"],
+               "refusalCoordinates":first["refusalCoordinates"]}),
+        )
+        .await
+        .unwrap();
+    assert!(home.notices().await.is_empty());
+    home.close().await;
+
+    let home = Restart::open(&scratch, false).await;
+    assert_eq!(home.wait_for_recovery().await, None);
+    edit_then_evict(&home, true).await;
+    home.close().await;
+
+    let home = Restart::open(&scratch, false).await;
+    let next = home.wait_for_recovery().await.unwrap();
+    assert_eq!(first["noticeId"], next["noticeId"]);
+    assert_ne!(first["refusalCoordinates"], next["refusalCoordinates"]);
+    home.close().await;
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "outside");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
