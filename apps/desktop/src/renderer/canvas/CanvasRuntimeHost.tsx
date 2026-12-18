@@ -92,6 +92,8 @@ import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { CanvasFileModal, type CanvasAutomationFocus } from "./CanvasFileModal";
 import { CanvasHomeFilesModal } from "./CanvasHomeFilesModal";
 import { CanvasHomeHistoryModal, type SelectedHistoryMoment } from "./CanvasHomeHistoryModal";
+import type { AgentRunUndoKind } from "@dohc/workspace-contracts/agent-run-undo";
+import { AgentRunUndoDialog } from "../workbench/AgentRunUndoDialog";
 import { EngineStoreRefusedCover, WorkspaceFolderMissingCover } from "./CanvasStoppedCover";
 import { CanvasSyncSheet, type CanvasSyncTab } from "./CanvasSyncSheet";
 import type { Report } from "./types";
@@ -170,6 +172,7 @@ export interface CanvasRuntimeHandle {
   openRebuildEngineStore: () => void;
   openNoticeTarget: (target: NoticeTarget) => void;
   openToEditFor: (path: string) => (() => void) | undefined;
+  undoAgentRun: (target: { agentRunId: string; agentName: string | null }) => void;
   registerDesk: (desk: CanvasDeskCallbacks | null) => void;
   manageWorkspaces: () => void;
 }
@@ -888,6 +891,29 @@ export function CanvasRuntimeHost(props: {
     reloadProposals,
   ]);
 
+  // Undo run, opened from a Room's Run details, or from the Notice an undo
+  // left, to put that undo back. It lives here so the Notice's Undo still
+  // works after the Room closes.
+  const [agentRunUndo, setAgentRunUndo] = useState<{
+    agentRunId: string;
+    agentName: string | null;
+    kind?: AgentRunUndoKind;
+  } | null>(null);
+  const undoAgentRun = useCallback(
+    (target: { agentRunId: string; agentName: string | null; kind?: AgentRunUndoKind }) => {
+      if (!stoppedRef.current) setAgentRunUndo(target);
+    },
+    [stoppedRef],
+  );
+  const undoRestoreBatch = useCallback(
+    (correlationId: string) =>
+      undoAgentRun({ agentRunId: correlationId, agentName: null, kind: "restore-batch" }),
+    [undoAgentRun],
+  );
+  useEffect(() => {
+    if (workspaceStopped) setAgentRunUndo(null);
+  }, [workspaceStopped]);
+
   // Lineage gate + version rounds (CLI / MCP version switches).
   const beginLineageOperation = useCallback(async () => {
     const release = await beginCollectionLineageOperation(workspaceId, async () => {
@@ -1291,6 +1317,7 @@ export function CanvasRuntimeHost(props: {
           });
       },
       openToEditFor,
+      undoAgentRun,
       registerDesk,
       manageWorkspaces,
     }),
@@ -1311,6 +1338,7 @@ export function CanvasRuntimeHost(props: {
       openRebuildEngineStore,
       openNoticeTarget,
       openToEditFor,
+      undoAgentRun,
       registerDesk,
       manageWorkspaces,
     ],
@@ -1519,12 +1547,31 @@ export function CanvasRuntimeHost(props: {
           }}
           onOpenFile={openHomeFile}
           onStopAndRestore={stopAndRestore.open}
+          onUndoRestoreBatch={undoRestoreBatch}
           onError={(fallback, error, retry, identity, path) => {
             if (path && notices.onRestoreRefused(path, error)) return;
             notices.reportError(fallback, error, retry ?? null, undefined, identity);
           }}
           onSettled={notices.clearIdentity}
           onClose={() => setHistoryModal(null)}
+        />
+      ) : null}
+
+      {!workspaceStopped && agentRunUndo ? (
+        <AgentRunUndoDialog
+          key={`${agentRunUndo.kind ?? "agent-run"}:${agentRunUndo.agentRunId}`}
+          workspaceId={workspaceId}
+          agentRunId={agentRunUndo.agentRunId}
+          {...(agentRunUndo.kind ? { kind: agentRunUndo.kind } : {})}
+          agentName={agentRunUndo.agentName}
+          onBeforeRestore={beginLineageOperation}
+          onRestored={onWorkspaceStateChanged}
+          onSuccessNotice={notices.showSuccess}
+          onUndoRestore={undoRestoreBatch}
+          onError={(fallback, error, retry, identity) =>
+            notices.reportError(fallback, error, retry, undefined, identity)
+          }
+          onClose={() => setAgentRunUndo(null)}
         />
       ) : null}
 

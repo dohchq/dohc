@@ -804,6 +804,73 @@ describe("ChatLane", () => {
     await waitFor(() => expect(screen.getByTestId("chats-run-exit-code").textContent).toBe("0"));
   });
 
+  it("offers Undo run in Run details once the run ends, for the run and agent the reply came from", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [
+        message({ id: "ask", body: "Plan the trip" }),
+        message({
+          id: "reply",
+          body: "Here is a plan",
+          authorKind: "agent",
+          authorDisplayName: "Nova",
+        }),
+      ],
+    });
+    const run = {
+      runId: "run-1",
+      threadId: "thread-1",
+      triggerMessageId: "ask",
+      command: "nova reply",
+      startedAtMs: 1_000,
+    };
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({ runs: { reply: run } });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(working);
+    const onUndoRun = vi.fn();
+    render(lane("room-chat", "workspace-a", [], false, { onUndoRun }));
+    await screen.findByText("Here is a plan");
+    fireEvent.click(screen.getByTestId("chats-lane-more"));
+    fireEvent.click(await screen.findByTestId("chats-lane-more-run-details"));
+    await screen.findByTestId("chats-run-exit-code");
+    // While the agent still works, there is nothing settled to undo.
+    expect(screen.queryByTestId("chats-run-undo")).toBeNull();
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({
+      runs: { reply: { ...run, endedAtMs: 2_000, exitCode: 0 } },
+    });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(idle);
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    fireEvent.click(await screen.findByTestId("chats-run-undo"));
+    expect(onUndoRun).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1" }),
+      expect.objectContaining({ id: "reply", authorDisplayName: "Nova" }),
+    );
+  });
+
+  it("offers no Undo run where the host cannot undo", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ id: "reply", body: "Here is a plan", authorKind: "agent" })],
+    });
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({
+      runs: {
+        reply: {
+          runId: "run-1",
+          threadId: "thread-1",
+          triggerMessageId: "ask",
+          command: "nova reply",
+          startedAtMs: 1_000,
+          endedAtMs: 2_000,
+          exitCode: 0,
+        },
+      },
+    });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(idle);
+    render(lane("room-chat", "workspace-a"));
+    await screen.findByText("Here is a plan");
+    fireEvent.click(screen.getByTestId("chats-lane-more"));
+    fireEvent.click(await screen.findByTestId("chats-lane-more-run-details"));
+    expect((await screen.findByTestId("chats-run-exit-code")).textContent).toBe("0");
+    expect(screen.queryByTestId("chats-run-undo")).toBeNull();
+  });
+
   it("shows a run's exit code when the chat read it after the run ended but before its end was saved", async () => {
     bridgeMock.listChatMessages.mockResolvedValue({
       messages: [

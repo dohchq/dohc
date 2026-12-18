@@ -1,316 +1,272 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type {
   PlanUndoAgentRunResult,
   UndoAgentRunResult,
 } from "@dohc/workspace-contracts/agent-run-undo";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
-import { launchDesktopApp } from "./helpers/desktopApp";
+import { openAgentRoom } from "./helpers/agentTools";
+import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openHistoryView,
+  openHomeHistory,
   openWorkspaceFromFirstRun,
+  seedWorkspaceManifest,
+  type TempWorkspace,
   writeWorkspaceFiles,
-  openSettings,
 } from "./helpers/workspace";
 
-async function seedAgent(homeDir: string): Promise<string> {
+const REPORT = "done: checked the exports";
+const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
+// Screenshots for a PR, when set.
+const shotDir = process.env.UNDO_RUN_SHOT_DIR;
+
+// Nova, the Room's agent, writes each listed file through dohc as its run, then replies.
+async function seedWritingAgent(
+  temp: TempWorkspace,
+  writes: ReadonlyArray<{ path: string; content: string }>,
+): Promise<void> {
+  const writesFile = join(temp.baseDir, "writes.json");
+  await writeFile(writesFile, JSON.stringify(writes));
+  const quoted = (value: string) => `"${value.replaceAll('"', '\\"')}"`;
   const settings: DesktopUserSettings = {
     ...DEFAULT_USER_SETTINGS,
+    profile: { preferredName: "Sam" },
     agents: {
-      rover: { name: "Rover", hue: "olive", changesFiles: true, enabled: false, timeoutMinutes: 5 },
+      default: {
+        name: "Nova",
+        hue: "olive",
+        launch: { command: `node ${quoted(fakeRunner)} write-files ${quoted(writesFile)}` },
+        changesFiles: true,
+        enabled: true,
+        timeoutMinutes: 1,
+      },
     },
   };
-  await writeFile(join(homeDir, USER_SETTINGS_FILE), `${JSON.stringify(settings, null, 2)}\n`);
-  return "rover";
+  await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), `${JSON.stringify(settings, null, 2)}\n`);
 }
 
-async function startAgentRun(
-  page: import("@playwright/test").Page,
-  workspaceId: string,
-  agentId: string,
-): Promise<string> {
-  return page.evaluate(
-    async ({ id, agent }) => {
-      const api = (
-        window as unknown as {
-          dohcDesktop: {
-            startAgentRun(payload: {
-              workspaceId: string;
-              agentId: string;
-            }): Promise<{ id: string }>;
-          };
-        }
-      ).dohcDesktop;
-      const run = await api.startAgentRun({ workspaceId: id, agentId: agent });
-      return run.id;
-    },
-    { id: workspaceId, agent: agentId },
-  );
+// The canvas the Room sits on, as its layout file's path.
+async function canvasLayoutPath(temp: TempWorkspace): Promise<string> {
+  const folders = (await readdir(temp.rootPath)).filter((name) => name.startsWith("canvas-"));
+  expect(folders).toHaveLength(1);
+  return `${folders[0]}/canvas.dohc.json`;
 }
 
-async function endAgentRun(
-  page: import("@playwright/test").Page,
-  workspaceId: string,
-  runId: string,
-): Promise<void> {
-  await page.evaluate(
-    async ({ id, run }) => {
-      const api = (
-        window as unknown as {
-          dohcDesktop: {
-            endAgentRun(payload: { workspaceId: string; runId: string }): Promise<void>;
-          };
-        }
-      ).dohcDesktop;
-      await api.endAgentRun({ workspaceId: id, runId: run });
-    },
-    { id: workspaceId, run: runId },
-  );
+// Asks the Room's agent and returns its reply once the run has ended.
+async function askAndWaitForRun(room: Locator, ask: string): Promise<Locator> {
+  const composer = room.getByTestId("chats-lane-composer");
+  await composer.fill(ask);
+  await composer.press("Enter");
+  const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
+  await expect(reply).toHaveCount(1);
+  await expect(room.getByTestId("chats-lane-stop-agent-run")).toHaveCount(0);
+  return reply;
 }
 
-async function setTheme(page: import("@playwright/test").Page, theme: "light" | "dark") {
-  await openSettings(page);
-  await page.getByTestId("settings-nav-appearance").click();
-  await page
-    .getByRole("radiogroup", { name: "Theme" })
-    .getByRole("radio", { name: theme === "light" ? "Light" : "Dark" })
-    .click();
-  await page.getByRole("button", { name: "Close settings", exact: true }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  await openHistoryView(page);
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  );
+// Opens Run details from a Room message's More menu.
+async function openRunDetails(page: Page, message: Locator): Promise<Locator> {
+  await message.hover();
+  await message.getByTestId("chats-lane-more").click();
+  await page.getByTestId("chats-lane-more-run-details").click();
+  const details = message.getByTestId("chats-lane-run-details");
+  await expect(details).toBeVisible();
+  return details;
 }
 
-test("groups a multi-file agent run in History and undoes only safe files after confirmation", async () => {
-  test.fail(true, "Waits on Undo run in the Room's Run details.");
-  const shotDir = process.env.PR5_SHOT_DIR;
+async function closeHistory(modal: Locator): Promise<void> {
+  await modal.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(modal).toBeHidden();
+}
+
+async function shot(page: Page, name: string): Promise<void> {
+  if (shotDir)
+    await page.screenshot({ path: join(shotDir, `${name}.png`), animations: "disabled" });
+}
+
+test("Undo run in a Room run's details undoes only the files nothing changed since, and its Notice puts them back", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
-    const agentId = await seedAgent(temp.homeDir);
+    await seedWorkspaceManifest(temp, "agent-run-undo-e2e");
     await writeWorkspaceFiles(temp, [
-      { path: "notes/plan.md", contents: "Initial plan\n" },
-      { path: "notes/budget.md", contents: "Initial budget\n" },
+      { path: "notes/plan.txt", contents: "Initial plan\n" },
+      { path: "notes/budget.txt", contents: "Initial budget\n" },
+    ]);
+    await seedWritingAgent(temp, [
+      { path: "notes/plan.txt", content: "Nova plan update\n" },
+      { path: "notes/budget.txt", content: "Nova budget update\n" },
+      { path: "notes/checklist.txt", content: "Nova checklist\n" },
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
-    const workspace = await openWorkspaceFromFirstRun(desktop.page, temp);
+    await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
+    const room = await openAgentRoom(page);
+    // History has the new canvas before the ask, so the run holds only Nova's files.
+    await waitForCliEndpoint(temp.homeDir);
+    const layout = await canvasLayoutPath(temp);
+    const layoutChanges = async () =>
+      (
+        JSON.parse((await runDohcCli(temp, ["--json", "history", "list", layout])).stdout) as {
+          count: number;
+        }
+      ).count;
+    await expect.poll(layoutChanges, { timeout: 60_000 }).toBeGreaterThan(0);
+    const reply = await askAndWaitForRun(room, "update the notes");
+    expect(await readFile(join(temp.rootPath, "notes/plan.txt"), "utf8")).toBe(
+      "Nova plan update\n",
+    );
 
-    await openHistoryView(page);
-    await expect(
-      page
-        .locator('[data-testid="engine-moment-group"], [data-testid="engine-moment-open"]')
-        .first(),
-    ).toBeVisible();
-
-    const runId = await startAgentRun(page, workspace.workspaceId, agentId);
-    await writeWorkspaceFiles(temp, [{ path: "notes/plan.md", contents: "Rover plan update\n" }]);
-    await expect(
-      page
-        .locator('[data-testid="engine-moment-open"][data-moment-path="notes/plan.md"]')
-        .first()
-        .getByTestId("engine-moment-source"),
-    ).toHaveText("Rover");
-
+    // The person changes one of Nova's files after the run. History groups
+    // the run's three files and shows the person's change on its own.
     await writeWorkspaceFiles(temp, [
-      { path: "notes/budget.md", contents: "Rover budget update\n" },
+      { path: "notes/budget.txt", contents: "Person budget update\n" },
     ]);
-    const roverGroup = page
+    let history = await openHomeHistory(page);
+    const novaRun = history
       .getByTestId("engine-moment-group")
-      .filter({ has: page.getByTestId("engine-moment-group-source").filter({ hasText: "Rover" }) });
-    await expect(roverGroup).toBeVisible();
-    await expect(roverGroup.getByTestId("engine-moment-group-toggle")).toContainText("2 files");
-
-    await writeWorkspaceFiles(temp, [
-      { path: "notes/checklist.md", contents: "Rover checklist\n" },
-    ]);
-    await expect(roverGroup.getByTestId("engine-moment-group-toggle")).toContainText("3 files");
-    await expect(roverGroup.getByTestId("engine-moment-group-toggle")).toContainText("Agent run");
-    await endAgentRun(page, workspace.workspaceId, runId);
-
-    // A later edit by the user on budget.md must be skipped when undoing Rover's run.
-    await writeWorkspaceFiles(temp, [
-      { path: "notes/budget.md", contents: "User budget update\n" },
-    ]);
+      .filter({ has: page.getByTestId("engine-moment-group-source").filter({ hasText: "Nova" }) });
+    await expect(novaRun.getByTestId("engine-moment-group-toggle")).toContainText("3 files");
+    await expect(novaRun.getByTestId("engine-moment-group-toggle")).toContainText("Agent run");
     await expect(
-      page
-        .locator('[data-testid="engine-moment-open"][data-moment-path="notes/budget.md"]')
+      history
+        .locator('[data-testid="engine-moment-open"][data-moment-path="notes/budget.txt"]')
         .first()
         .getByTestId("engine-moment-source"),
     ).toHaveText("Changed on disk");
+    await closeHistory(history);
 
-    // Expand Rover's grouped run and verify Undo run… appears.
-    await roverGroup.getByTestId("engine-moment-group-toggle").click();
-    await expect(roverGroup.getByTestId("engine-moment-undo-run")).toBeVisible();
-
-    if (shotDir) {
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      for (const theme of ["light", "dark"] as const) {
-        await setTheme(page, theme);
-        const toggle = roverGroup.getByTestId("engine-moment-group-toggle");
-        if ((await toggle.getAttribute("aria-expanded")) !== "true") {
-          await toggle.click();
-        }
-        await expect(roverGroup.getByTestId("engine-moment-undo-run")).toBeVisible();
-        await page.screenshot({ path: join(shotDir, `history-group-${theme}.png`) });
-
-        await roverGroup.getByTestId("engine-moment-undo-run").click();
-        const dialog = page.getByTestId("agent-run-undo-dialog");
-        await expect(dialog).toBeVisible();
-        await expect(dialog.getByTestId("agent-run-undo-confirm")).toBeVisible();
-        await page.screenshot({ path: join(shotDir, `undo-dialog-${theme}.png`) });
-        await dialog.getByRole("button", { name: "Cancel" }).click();
-        await expect(dialog).toBeHidden();
-      }
-      await setTheme(page, "light");
-      const toggle = roverGroup.getByTestId("engine-moment-group-toggle");
-      if ((await toggle.getAttribute("aria-expanded")) !== "true") {
-        await toggle.click();
-      }
-    }
-
-    await roverGroup.getByTestId("engine-moment-undo-run").click();
+    const details = await openRunDetails(page, reply);
+    await shot(page, "run-details");
+    await details.getByTestId("chats-run-undo").click();
     const dialog = page.getByTestId("agent-run-undo-dialog");
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText("Undo changes from Rover");
-    await expect(dialog).toContainText(
-      "Files saved while Rover was running on the active version.",
-    );
+    await expect(dialog).toContainText("Undo changes from Nova");
+    await expect(dialog).toContainText("Files saved while Nova was running on the active version.");
     await expect(
       dialog.locator(
-        '[data-testid="agent-run-undo-restorable-item"][data-undo-path="notes/plan.md"]',
+        '[data-testid="agent-run-undo-restorable-item"][data-undo-path="notes/plan.txt"]',
       ),
     ).toContainText("Restore earlier version");
     await expect(
       dialog.locator(
-        '[data-testid="agent-run-undo-restorable-item"][data-undo-path="notes/checklist.md"]',
+        '[data-testid="agent-run-undo-restorable-item"][data-undo-path="notes/checklist.txt"]',
       ),
     ).toContainText("Remove created file");
     await expect(
       dialog.locator(
-        '[data-testid="agent-run-undo-skipped-item"][data-skip-path="notes/budget.md"]',
+        '[data-testid="agent-run-undo-skipped-item"][data-skip-path="notes/budget.txt"]',
       ),
     ).toContainText("Changed again after this agent run.");
-
     const confirm = dialog.getByTestId("agent-run-undo-confirm");
     await expect(confirm).toHaveText("Undo 2 files");
+    await shot(page, "undo-dialog");
     await confirm.click();
     await expect(dialog).toBeHidden();
 
-    // Verify disk state: plan.md restored, checklist.md removed, budget.md preserved.
     await expect
-      .poll(async () => readFile(join(temp.rootPath, "notes/plan.md"), "utf8"))
+      .poll(async () => readFile(join(temp.rootPath, "notes/plan.txt"), "utf8"))
       .toBe("Initial plan\n");
-    await expect.poll(() => existsSync(join(temp.rootPath, "notes/checklist.md"))).toBe(false);
-    expect(await readFile(join(temp.rootPath, "notes/budget.md"), "utf8")).toBe(
-      "User budget update\n",
+    await expect.poll(() => existsSync(join(temp.rootPath, "notes/checklist.txt"))).toBe(false);
+    expect(await readFile(join(temp.rootPath, "notes/budget.txt"), "utf8")).toBe(
+      "Person budget update\n",
     );
+    const notice = page.getByTestId("workspace-shell-notice");
+    await expect(notice).toContainText("Undid 2 files (1 skipped).");
+    await shot(page, "undo-notice");
 
-    // Verify History records the grouped restore pass.
-    const restoreGroup = page
+    // The Notice's Undo shows what goes back before it puts Nova's changes back.
+    await notice.getByRole("button", { name: "Undo" }).click();
+    const reverse = page.getByTestId("agent-run-undo-dialog");
+    await expect(reverse).toContainText("Undo restore");
+    await expect(reverse.getByTestId("agent-run-undo-restorable-item")).toHaveCount(2);
+    await reverse.getByTestId("agent-run-undo-confirm").click();
+    await expect(reverse).toBeHidden();
+    await expect
+      .poll(async () => readFile(join(temp.rootPath, "notes/plan.txt"), "utf8"))
+      .toBe("Nova plan update\n");
+    await expect
+      .poll(async () =>
+        readFile(join(temp.rootPath, "notes/checklist.txt"), "utf8").catch(() => ""),
+      )
+      .toBe("Nova checklist\n");
+
+    // History keeps each pass as one group, which can be undone from there too.
+    history = await openHomeHistory(page);
+    const undid = history
       .getByTestId("engine-moment-group")
-      .filter({ hasText: "Undid agent run" });
-    await expect(restoreGroup).toBeVisible();
-    await expect(restoreGroup.getByTestId("engine-moment-group-toggle")).toContainText("2 files");
-
-    if (shotDir) {
-      for (const theme of ["light", "dark"] as const) {
-        await setTheme(page, theme);
-        await expect(restoreGroup).toBeVisible();
-        await page.screenshot({ path: join(shotDir, `history-restored-${theme}.png`) });
-      }
-    }
+      .filter({ hasText: "Undid agent run" })
+      .first();
+    await expect(undid).toContainText("2 files");
+    await undid.getByTestId("engine-moment-group-toggle").click();
+    await expect(undid.getByTestId("engine-moment-undo-restore-batch")).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
 
-test("offers Undo run on an agent run that made one change and restores that file", async () => {
-  test.fail(true, "Waits on Undo run in the Room's Run details.");
-  const shotDir = process.env.PR5_SHOT_DIR;
+test("Undo run restores a one-file run that an agent's undo left to the person at the window", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
-    const agentId = await seedAgent(temp.homeDir);
-    await writeWorkspaceFiles(temp, [{ path: "notes/plan.md", contents: "Initial plan\n" }]);
+    await seedWorkspaceManifest(temp, "agent-run-undo-single-e2e");
+    await writeWorkspaceFiles(temp, [{ path: "notes/plan.txt", contents: "Initial plan\n" }]);
+    await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }]);
     desktop = await launchDesktopApp({ workspace: temp });
-    const workspace = await openWorkspaceFromFirstRun(desktop.page, temp);
+    await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-
-    await openHistoryView(page);
-    await expect(page.getByTestId("engine-moment-open").first()).toBeVisible();
-
-    const runId = await startAgentRun(page, workspace.workspaceId, agentId);
-    await writeWorkspaceFiles(temp, [{ path: "notes/plan.md", contents: "Rover plan update\n" }]);
-    const roverRun = page.getByTestId("engine-moment-run").filter({
-      has: page.getByTestId("engine-moment-source").filter({ hasText: "Rover" }),
-    });
-    await expect(roverRun.getByTestId("engine-moment-run-toggle")).toHaveText("1 change");
-    await endAgentRun(page, workspace.workspaceId, runId);
+    const room = await openAgentRoom(page);
+    // Asked right after the canvas is made, as a person would on first use.
+    const reply = await askAndWaitForRun(room, "update the plan");
+    const layout = await canvasLayoutPath(temp);
+    const details = await openRunDetails(page, reply);
+    const runId = (await details.getByTestId("chats-run-id").textContent())!;
 
     // An agent plans and undoes the same run through the CLI. This window shows
-    // the workspace, so the engine leaves the file to the person here.
+    // the workspace, so the operation leaves the file to the person here.
     await waitForCliEndpoint(temp.homeDir);
     const plan = JSON.parse(
       (await runDohcCli(temp, ["history", "agent-run-plan", runId, "--json"])).stdout,
     ) as PlanUndoAgentRunResult;
-    expect(plan.agentName).toBe("Rover");
+    expect(plan.agentName).toBe("Nova");
+    expect(plan.restorable).toEqual([]);
     expect(plan.skipped).toContainEqual(
-      expect.objectContaining({ path: "notes/plan.md", reason: "other-window" }),
+      expect.objectContaining({ path: "notes/plan.txt", reason: "other-window" }),
     );
     const agentUndo = JSON.parse(
       (await runDohcCli(temp, ["history", "undo-agent-run", runId, plan.planToken, "--json"]))
         .stdout,
     ) as UndoAgentRunResult;
     expect(agentUndo.restored).toEqual([]);
-    expect(await readFile(join(temp.rootPath, "notes/plan.md"), "utf8")).toBe(
-      "Rover plan update\n",
+    expect(await readFile(join(temp.rootPath, "notes/plan.txt"), "utf8")).toBe(
+      "Nova plan update\n",
     );
 
-    await roverRun.getByTestId("engine-moment-run-toggle").click();
-    await expect(roverRun.getByTestId("engine-moment-undo-run")).toBeVisible();
-    if (shotDir) {
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      for (const theme of ["light", "dark"] as const) {
-        await setTheme(page, theme);
-        const toggle = roverRun.getByTestId("engine-moment-run-toggle");
-        if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
-        await expect(roverRun.getByTestId("engine-moment-undo-run")).toBeVisible();
-        await page.screenshot({ path: join(shotDir, `history-single-run-${theme}.png`) });
-      }
-      await setTheme(page, "light");
-      const toggle = roverRun.getByTestId("engine-moment-run-toggle");
-      if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
-    }
-
-    await roverRun.getByTestId("engine-moment-undo-run").click();
+    await details.getByTestId("chats-run-undo").click();
     const dialog = page.getByTestId("agent-run-undo-dialog");
-    await expect(dialog).toContainText("Undo changes from Rover");
+    await expect(dialog).toContainText("Undo changes from Nova");
     await expect(
       dialog.locator(
-        '[data-testid="agent-run-undo-restorable-item"][data-undo-path="notes/plan.md"]',
+        '[data-testid="agent-run-undo-restorable-item"][data-undo-path="notes/plan.txt"]',
       ),
     ).toContainText("Restore earlier version");
+    // Capture may credit the run with the new canvas. Undo run never offers it.
+    await expect(dialog.getByTestId("agent-run-undo-restorable-item")).toHaveCount(1);
     const confirm = dialog.getByTestId("agent-run-undo-confirm");
     await expect(confirm).toHaveText("Undo 1 file");
     await confirm.click();
     await expect(dialog).toBeHidden();
 
     await expect
-      .poll(async () => readFile(join(temp.rootPath, "notes/plan.md"), "utf8"))
+      .poll(async () => readFile(join(temp.rootPath, "notes/plan.txt"), "utf8"))
       .toBe("Initial plan\n");
-    await expect(page.getByText("Undid agent run").first()).toBeVisible();
+    await expect(page.getByTestId("workspace-shell-notice")).toContainText(/Undid 1 file\b/);
+    expect(existsSync(join(temp.rootPath, layout))).toBe(true);
+    await expect(room.getByTestId("chats-lane-composer")).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

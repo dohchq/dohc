@@ -28,6 +28,8 @@ export function CanvasHomeHistoryModal(props: {
   onRestored: (momentId?: string) => void;
   onOpenFile: (path: string) => void;
   onStopAndRestore: (target: StopTarget) => void;
+  // Opens Undo restore for an agent run's undo that History shows.
+  onUndoRestoreBatch?: (correlationId: string) => void;
   onError: (
     fallback: string,
     error: unknown,
@@ -231,6 +233,7 @@ export function CanvasHomeHistoryModal(props: {
             restoreRequested={selected.restoreRequested === true}
             onRestoreRequestTaken={handleRestoreRequestTaken}
             onOpenMoment={handleOpenMoment}
+            onUndoRestoreBatch={props.onUndoRestoreBatch}
           />
         ) : history.policyError ? (
           <div className="flex flex-1 items-center justify-center p-6">
@@ -252,6 +255,7 @@ export function CanvasHomeHistoryModal(props: {
               });
             }}
             onOpenMoment={handleOpenMoment}
+            {...(props.onUndoRestoreBatch ? { onUndoRestoreBatch: props.onUndoRestoreBatch } : {})}
             unavailableSources={history.page.unavailableSources}
             omittedSources={history.page.omittedSources}
             onRetry={refresh}

@@ -106,6 +106,8 @@ export function ThreadedChat(props: {
   ) => ReactNode;
   // The run behind each agent reply, by message, for its Run details.
   runs?: Readonly<Record<string, ChatRunRecord>>;
+  // Undo run in an ended run's details, where the host can undo it.
+  onUndoRun?: (run: ChatRunRecord, message: ChatMessageRecord) => void;
   // An agent at work, and the message it answers.
   working?: ChatWorking | null;
   workingMessageId?: string | null;
@@ -317,7 +319,7 @@ export function ThreadedChat(props: {
     : null;
   const working = props.working ?? null;
 
-  const { renderMessageFooter, mentionCandidates, runs } = props;
+  const { renderMessageFooter, mentionCandidates, runs, onUndoRun } = props;
   const runDetails = useCallback(
     (message: ChatMessageRecord) => {
       const run = detailsId === message.id ? runs?.[message.id] : undefined;
@@ -328,11 +330,15 @@ export function ThreadedChat(props: {
           data-testid={`${prefix}-run-details`}
           className="mt-1.5 grid max-w-sm gap-2 rounded-lg border border-line bg-panel p-3"
         >
-          <RunDetails run={run} reported={message.authorReported} />
+          <RunDetails
+            run={run}
+            reported={message.authorReported}
+            {...(onUndoRun ? { onUndoRun: () => onUndoRun(run, message) } : {})}
+          />
         </div>
       ) : null;
     },
-    [detailsId, prefix, runs],
+    [detailsId, onUndoRun, prefix, runs],
   );
   const moreAction = useCallback(
     (message: ChatMessageRecord, testId: string) =>

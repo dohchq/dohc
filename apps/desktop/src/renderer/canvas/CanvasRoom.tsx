@@ -10,7 +10,11 @@ import {
 import { ArrowRight, Bot, ChevronDown, MessageCircle, Settings2 } from "lucide-react";
 import { z } from "zod";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
-import { CHAT_FILE_REFERENCES_MAX } from "../../ipc/bridgeContract";
+import {
+  CHAT_FILE_REFERENCES_MAX,
+  type ChatMessageRecord,
+  type ChatRunRecord,
+} from "../../ipc/bridgeContract";
 import {
   extractChatFileReferences,
   formatChatFileReferenceToken,
@@ -348,6 +352,14 @@ function Room({
     (id: string) => roomDraft(scope + ":reply:" + id, report),
     [scope, report],
   );
+  const { undoAgentRun } = ctx;
+  const undoRun = useMemo(
+    () =>
+      undoAgentRun &&
+      ((run: ChatRunRecord, message: ChatMessageRecord) =>
+        undoAgentRun({ agentRunId: run.runId, agentName: message.authorDisplayName })),
+    [undoAgentRun],
+  );
   const [poll, setPoll] = useState(() => readPoll(scope + ":poll"));
   const [choice, setChoice] = useState(() => read(scope + ":agent"));
   const choose = useCallback(
@@ -468,6 +480,7 @@ function Room({
           onError={report}
           onNotice={ctx.notice}
           onOpenAgentSettings={ctx.openSettings}
+          {...(undoRun ? { onUndoRun: undoRun } : {})}
           focusMessageId={focusMessageId}
           focusThreadId={focusThreadId}
           onFocusLanded={onFocusLanded}

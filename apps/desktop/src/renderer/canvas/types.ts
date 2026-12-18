@@ -45,6 +45,8 @@ export interface CanvasContext {
   openChat?: (target: { channelId: string }) => void;
   sharePath?: (path: string) => void;
   openToEditFor?: (path: string) => (() => void) | undefined;
+  // Opens Undo run for an agent run in this home.
+  undoAgentRun?: (target: { agentRunId: string; agentName: string | null }) => void;
   mountContentEpoch?: number;
   versionEpoch?: number;
 }

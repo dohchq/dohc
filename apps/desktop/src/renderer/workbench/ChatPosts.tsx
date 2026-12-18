@@ -9,6 +9,7 @@ import {
   FileText,
   MessageSquare,
   Reply,
+  RotateCcw,
   Zap,
 } from "lucide-react";
 import { memo, type ReactNode, useEffect, useId, useRef, useState } from "react";
@@ -694,8 +695,13 @@ function RunChip(props: { run: ChatRunRecord; reported?: ChatReportedAgentRecord
 }
 
 // What ran for an agent's reply: its command and id, the product and model
-// the agent reported, when it started, how it ended, and its log.
-export function RunDetails(props: { run: ChatRunRecord; reported?: ChatReportedAgentRecord }) {
+// the agent reported, when it started, how it ended, and its log. Once the run
+// has ended, `onUndoRun` offers to put back the files it changed.
+export function RunDetails(props: {
+  run: ChatRunRecord;
+  reported?: ChatReportedAgentRecord;
+  onUndoRun?: () => void;
+}) {
   const started = formatChatTime(props.run.startedAtMs);
   const product = reportedProduct(props.reported);
   const model = props.reported?.model;
@@ -786,6 +792,14 @@ export function RunDetails(props: { run: ChatRunRecord; reported?: ChatReportedA
           </span>
         )}
       </span>
+      {props.onUndoRun && props.run.endedAtMs !== undefined ? (
+        <span>
+          <SecondaryButton size="row" data-testid="chats-run-undo" onClick={props.onUndoRun}>
+            <RotateCcw size={12} strokeWidth={1.9} aria-hidden />
+            Undo run…
+          </SecondaryButton>
+        </span>
+      ) : null}
     </>
   );
 }

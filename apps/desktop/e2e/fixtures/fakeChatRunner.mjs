@@ -487,6 +487,36 @@ if (profileTool) {
     ],
     true,
   );
+} else if (mode === "write-files") {
+  // Write each file the JSON file named after the mode lists, as the run,
+  // then reply.
+  const writes = JSON.parse(readFileSync(process.argv[3], "utf8"));
+  callMcpTools(
+    {
+      args: [
+        "--workspace",
+        process.cwd(),
+        "--home",
+        process.env.DOHC_STATE_DIR,
+        "--tool",
+        "dohc_write_file",
+        "--tool",
+        "dohc_reply_to_chat",
+      ],
+      cwd: process.cwd(),
+    },
+    (names) =>
+      names.length === 2 &&
+      names.includes("dohc_write_file") &&
+      names.includes("dohc_reply_to_chat"),
+    [
+      ...writes.map((write) => ({ name: "dohc_write_file", arguments: write })),
+      {
+        name: "dohc_reply_to_chat",
+        arguments: { threadId, runId, body: "done: checked the exports" },
+      },
+    ],
+  );
 } else if (mode === "multi-ask") {
   const fixtureDir = dirname(fileURLToPath(import.meta.url));
   const repoRoot = resolve(fixtureDir, "../../../..");
