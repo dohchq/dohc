@@ -338,12 +338,8 @@ const shownBody = () => within(panel()).getByTestId("record-body");
 describe("a document record's panel", () => {
   it("opens a record beside the table from its row and from Ctrl+Enter on a selected cell, marks its row, and leaves the table in use and its rows as they were", async () => {
     const doc = liveDoc();
-    const onOpenRecord = vi.fn(),
-      onOpenRecordChange = vi.fn();
-    renderPage(makeBridge([task("rec-1", "Plan"), task("rec-2", "Socks")]), {
-      onOpenRecord,
-      onOpenRecordChange,
-    });
+    const onOpenRecord = vi.fn();
+    renderPage(makeBridge([task("rec-1", "Plan"), task("rec-2", "Socks")]), { onOpenRecord });
     await screen.findByRole("button", { name: "Open Plan" });
     const row = rowAt(0),
       tick = within(row).getByRole("checkbox");
@@ -353,7 +349,6 @@ describe("a document record's panel", () => {
     expect(document.activeElement).toBe(record);
     expect(within(record).getByRole("heading", { name: "Plan" })).toBeTruthy();
     expect(onOpenRecord).not.toHaveBeenCalled();
-    expect(onOpenRecordChange).toHaveBeenLastCalledWith("rec-1");
     expect(marked()).toEqual(["0"]);
 
     fireEvent.keyDown(within(record).getByRole("separator", { name: "Resize record" }), {
@@ -365,14 +360,12 @@ describe("a document record's panel", () => {
     fireEvent.click(cell("done", 1));
     fireEvent.keyDown(grid(), { key: "Enter", ctrlKey: true });
     expect(sides()).toEqual(["Socks"]);
-    expect(onOpenRecordChange).toHaveBeenLastCalledWith("rec-2");
     expect(marked()).toEqual(["1"]);
     fireEvent.click(within(rowAt(0)).getByRole("checkbox"));
     await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBe(true));
 
     fireEvent.click(within(panel()).getByRole("button", { name: "Close record" }));
     expect(sides()).toEqual([]);
-    expect(onOpenRecordChange).toHaveBeenLastCalledWith(null);
     expect(marked()).toEqual([]);
     expect(rowAt(0)).toBe(row);
   });

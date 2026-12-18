@@ -10,7 +10,6 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { useSidePanelHidden } from "./collections/sidePanelHidden";
 import { useFocusReturn } from "./ui/focusReturn";
 import { focusedElementIn } from "./ui/focusedElement";
 import { isTopOverlay, pressTopBackdrop, pushOverlay, removeOverlay } from "./overlayStack";
@@ -183,7 +182,6 @@ export function Overlay(props: {
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
-  const hiddenParent = useSidePanelHidden();
   const portal = useContext(PortalOverlays);
   const frame = (
     <OverlayFrame
@@ -196,7 +194,5 @@ export function Overlay(props: {
       {props.children}
     </OverlayFrame>
   );
-  return (hiddenParent || portal) && typeof document !== "undefined"
-    ? createPortal(frame, document.body)
-    : frame;
+  return portal && typeof document !== "undefined" ? createPortal(frame, document.body) : frame;
 }

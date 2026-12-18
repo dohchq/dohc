@@ -40,10 +40,6 @@ export function useDatasetAutomations(props: {
   onOpenScheduleSettings: () => void;
   /** Opens the dialog that adds fields, such as a Button field; undefined where this person cannot. */
   onOpenFields?: () => void;
-  /** The page's side panel is out of sight, as while About shows. The button shows the panel again rather than closing it. */
-  suppressRightPanel?: boolean;
-  /** A person opened the panel, or showed it again: the host gives the right of the page back. */
-  onOpenRightPanel?: () => void;
 }): {
   /**
    * What the page's Automations button and menu row show and do. `close` asks
@@ -110,8 +106,6 @@ export function useDatasetAutomations(props: {
   const state = useAutomationsPanelState({
     reload: automations.reload,
     asksToClose: full,
-    suppressRightPanel: props.suppressRightPanel,
-    onOpenRightPanel: props.onOpenRightPanel,
   });
   const panel = !state.toggle.open ? null : full ? (
     <AutomationsPanel

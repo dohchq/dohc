@@ -80,7 +80,6 @@ export function useCollectionTableViews(props: {
   workspaceId: string;
   dataset: DatasetDescription | null;
   tableId: string;
-  externalIcon?: string;
   onError(message: string, error: unknown, retry?: () => void): void;
   onNotice?(message: string, undo?: () => void): void;
 }): CollectionTableViewsState | null {
@@ -167,10 +166,6 @@ export function useCollectionTableViews(props: {
       controller.current.abort();
     };
   }, [workspaceId, dataset?.datasetId, dataset?.revisionSha256, tableId]);
-  useEffect(() => {
-    if (!dataset || !held.current || saving.current) return;
-    if (props.externalIcon !== held.current.document.icon) void refresh();
-  }, [dataset, props.externalIcon]);
   /** Writes the views and opens `selection`. Answers what went wrong, or null. A caller that shows the answer in place passes `report: false`. */
   async function save(
     views: CollectionTableView[],

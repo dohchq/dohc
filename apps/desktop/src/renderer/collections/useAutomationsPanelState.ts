@@ -11,10 +11,6 @@ export function useAutomationsPanelState(options: {
   reload: () => void;
   /** The open panel may hold a draft, so a close asks it first. False for a note that holds nothing. */
   asksToClose: boolean;
-  /** The page's side panel is out of sight, as while About shows. The toggle shows the panel again rather than closing it. */
-  suppressRightPanel?: boolean;
-  /** A person opened the panel, or showed it again: the host gives the right of the page back. */
-  onOpenRightPanel?: () => void;
   /** Runs `show` once the page can give the panel its place, as after an open record's body saved. Absent, at once. */
   beforeShow?: (show: () => void) => void;
 }) {
@@ -33,7 +29,6 @@ export function useAutomationsPanelState(options: {
     const then = () => {
       ask?.();
       setOpen(true);
-      latest.current.onOpenRightPanel?.();
     };
     const { beforeShow } = latest.current;
     if (beforeShow) beforeShow(then);
@@ -68,8 +63,7 @@ export function useAutomationsPanelState(options: {
      */
     toggle: {
       open,
-      onToggle: () =>
-        !open ? show() : options.suppressRightPanel ? options.onOpenRightPanel?.() : askToClose(),
+      onToggle: () => (!open ? show() : askToClose()),
       close: (then: () => void) => {
         if (!open) return then();
         afterClose.current = then;

@@ -22,7 +22,6 @@ import {
   type HistoryRevisionControls,
 } from "./CollectionHistoryRevisionDetails";
 import { useNarrowPanelOverlay } from "./collections/useNarrowPanelOverlay";
-import { useSidePanelHidden } from "./collections/sidePanelHidden";
 import { IconButton, RetryRow, SecondaryButton } from "./ui/controls";
 import { isComposingKey } from "./ui/keys";
 import { PendingState } from "./ui/PendingState";
@@ -161,7 +160,6 @@ function History(props: CollectionHistoryPanelProps) {
     panel = useRef<HTMLElement | null>(null),
     openedShown = useRef<number | null>(null);
   const over = useNarrowPanelOverlay(panel, RECORD_PANEL_DEFAULT_WIDTH);
-  const hidden = useSidePanelHidden();
   useLayoutEffect(() => {
     alive.current = true;
     return () => {
@@ -246,7 +244,6 @@ function History(props: CollectionHistoryPanelProps) {
   return (
     <aside
       ref={panel}
-      hidden={hidden || undefined}
       aria-label={`History of ${props.name}`}
       data-testid="collection-history-panel"
       tabIndex={-1}

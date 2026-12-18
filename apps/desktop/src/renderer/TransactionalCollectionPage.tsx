@@ -1,6 +1,5 @@
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { WidgetViews } from "./canvas/WidgetSettings";
-import type { CurrentWorkTarget } from "../ipc/bridgeContract";
 import type {
   OfflineCollectionWritesRead,
   PersistedOfflineWrite,
@@ -93,7 +92,7 @@ import {
   type NewCollectionView,
 } from "./collections/CollectionFrame";
 import { RecordPanel, type RecordPanelCommand } from "./collections/RecordPanel";
-import { useRecordPanel, type RecordPanelHost } from "./collections/useRecordPanel";
+import { useRecordPanel } from "./collections/useRecordPanel";
 import { invalidField } from "./CollectionResourceInputs";
 import {
   ResourceCell,
@@ -174,7 +173,7 @@ export interface TransactionalButtons {
   fields: readonly string[];
   render(field: string, row: TransactionalRow): ReactNode;
 }
-export interface TransactionalCollectionPageProps extends CollectionResources, RecordPanelHost {
+export interface TransactionalCollectionPageProps extends CollectionResources {
   buttons?: TransactionalButtons;
   /**
    * The ⚡ panel's button: whether the panel is open, how many automations the table has, and what a press does.
@@ -226,7 +225,6 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   dataset: TransactionalDatasetDescription;
   tableId: string;
   datasetPath?: string;
-  onCurrentData?: (target: Extract<CurrentWorkTarget, { kind: "data" }> | null) => void;
   onOpenRelatedTable?(target: { datasetPath: string; tableId: string; datasetId: string }): boolean;
   invoke(request: TransactionalInvoke, signal: AbortSignal): Promise<{ result: AppBackendJson }>;
   /** `identity` names one row in Notices, which a newer report with it replaces. */
@@ -1404,21 +1402,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (openRecordRead.current === abort) readingOpenKey.current = null;
     }
   }
-  // The open record's panel: which record it shows, by its key, where focus goes, and what the host keeps with the tab.
+  // The open record's panel: which record it shows, by its key, and where focus goes.
   // History or the ⚡ panel, whichever is open, has the side panel's place before a record takes it.
   const otherPanel = props.history?.open ? props.history : props.automations;
   const recordPanel = useRecordPanel({
-    initialOpenRecord: props.initialOpenRecord,
-    onOpenRecordChange: props.onOpenRecordChange
-      ? (record) => {
-          if (record !== null && record.startsWith(FIELD_LOOKUP_PREFIX)) return;
-          props.onOpenRecordChange!(record);
-        }
-      : undefined,
-    initialRecordPanelWidth: props.initialRecordPanelWidth,
-    onRecordPanelWidthChange: props.onRecordPanelWidthChange,
-    suppressRightPanel: props.suppressRightPanel,
-    onOpenRightPanel: props.onOpenRightPanel,
     otherPanel,
     onClose: () => {
       openRecordRead.current?.abort();
@@ -2504,11 +2491,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     recordPanel.element.current?.querySelector<HTMLElement>(fields)?.focus({ preventScroll: true });
   }, [editShown]);
 
-  const { datasetPath, onCurrentData } = props;
-  // Report the row this panel actually loaded, including when it is off the
-  // current page. A remembered tab key alone may still be loading or be gone.
+  // The row this panel actually loaded, including when it is off the current page.
   const recordId =
     openKey !== null && details && JSON.stringify(details.id) === openKey ? details.id : undefined;
+  // The view shows one settled set of records: the table's page or board, or the record open in the panel.
   const canLink =
     props.owner &&
     table &&
@@ -2517,21 +2503,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     !failure &&
     !editor &&
     !otherPanelOpen &&
-    !props.suppressRightPanel &&
     (openKey === null
       ? !!page || visual
       : recordId !== undefined && detailsUnavailable?.id !== openKey);
-  useLayoutEffect(() => {
-    if (!canLink || !datasetPath || !onCurrentData) return;
-    onCurrentData({
-      kind: "data",
-      datasetPath,
-      expectedDatasetId: dataset.datasetId,
-      tableId,
-      ...(recordId !== undefined ? { recordId } : {}),
-    });
-    return () => onCurrentData(null);
-  }, [onCurrentData, canLink, datasetPath, dataset.datasetId, tableId, recordId]);
 
   if (!table || !read)
     return (
@@ -2572,7 +2546,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setInvalid({});
       setFormRefusal(null);
       setEditor({ operation: create });
-      recordPanel.showRightPanel();
     };
     if (openKeyRef.current !== null) closePanel("none");
     // One side panel shows at a time. The other panel closes first, and Automations keeps its place if the person keeps a draft there.
@@ -2590,16 +2563,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   useLayoutEffect(() => {
     if (editor !== null && historyOpen) props.history?.close(() => {});
   }, [editor !== null, historyOpen]);
-  const focusDraftWhenShown = useRef(false);
-  useLayoutEffect(() => {
-    if (editor === null) {
-      focusDraftWhenShown.current = false;
-      return;
-    }
-    if (!focusDraftWhenShown.current || props.suppressRightPanel) return;
-    focusDraftWhenShown.current = false;
-    draftPanel.current?.focus();
-  }, [editor, props.suppressRightPanel]);
   // A record open from a board, a calendar or another page of records is not among the table's, and its fields change the same way.
   // The new record in the panel is no row either: its values are what the person gave it, and a new record's defaults.
   const liveRows = new Map(rows);
@@ -3322,18 +3285,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       // A new record in the panel holds the side panel until it is created or cancelled, so the ⚡ panel waits.
       automations={props.automations && { ...props.automations, disabled: editor !== null }}
       // In a table that takes a new row, the button starts it. Elsewhere the new record opens in the panel.
-      // A new record out of sight shows again, with what it holds.
       newRecord={
         canCreate
-          ? {
-              disabled: writeDisabled || (editor !== null && !props.suppressRightPanel),
-              onClick: (opener) => {
-                if (editor !== null) {
-                  focusDraftWhenShown.current = true;
-                  recordPanel.showRightPanel();
-                } else startRecord(opener);
-              },
-            }
+          ? { disabled: writeDisabled || editor !== null, onClick: (opener) => startRecord(opener) }
           : undefined
       }
       menuLabel={placement ? "Manage list" : "Manage Collection"}
@@ -3447,7 +3401,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         },
       ]}
       panel={draftPanelNode ?? shownPanel ?? props.panel?.({ tableId, fields, rows })}
-      panelHidden={props.suppressRightPanel}
       // The table starts at the tabs' line, as a document Collection's does. What stands above or in place of it keeps 12px under the tabs.
     >
       {widgetViews}
