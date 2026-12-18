@@ -325,8 +325,7 @@ function CommentCard(props: {
   const [sending, setSending] = useState(false);
   const first = messages[0]!;
   const words = commentWords(thread, first.body);
-  // An agent names its comment; a person's comment goes by its first words.
-  // The engine collapses that line's spaces and cuts it with "…".
+  // A person's comment goes by its first line, spaces collapsed and cut with "…".
   const named = thread.title.replace(/…$/, "");
   const title = words.replace(/\s+/g, " ").startsWith(named) ? null : thread.title;
   const send = async () => {

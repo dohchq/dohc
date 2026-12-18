@@ -16,6 +16,8 @@ describe("findQuote", () => {
       "- Fushimi Inari at **dawn**",
       "[Fushimi Inari](https://example.com) at dawn",
       "`Fushimi` Inari",
+      // The engine joins a quote's lines, so later lines' marks sit mid-line.
+      "## Friday 14 - Fushimi Inari at **dawn**",
     ])
       expect(findQuote(d, quote), quote).not.toBeNull();
     expect(findQuote(d, "## Friday 15")).toBeNull();

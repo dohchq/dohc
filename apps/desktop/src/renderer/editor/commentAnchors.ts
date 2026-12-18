@@ -69,8 +69,12 @@ export function quoteFinder(doc: ProseMirrorNode) {
     const at = index.text.indexOf(wanted);
     return at === -1 ? null : rangeOf(index, at, at + wanted.length);
   };
+  // The engine joins a quote's lines, so a later line's marker sits mid-line.
+  const joined = /(^|\s)(?:#{1,6}|[-*+]|\d+[.)]|>|\[[ xX]\])(?=\s)/g;
   return (quote: string): { from: number; to: number } | null =>
-    find(normalizeQuote(quote)) ?? find(withoutMarkdownMarks(quote));
+    find(normalizeQuote(quote)) ??
+    find(withoutMarkdownMarks(quote)) ??
+    find(withoutMarkdownMarks(quote.replace(joined, "$1")));
 }
 
 export function findQuote(doc: ProseMirrorNode, quote: string) {

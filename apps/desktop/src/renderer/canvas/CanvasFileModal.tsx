@@ -108,8 +108,7 @@ export function CanvasFileModal(props: {
   const commentable = !list && collectionFolder === null && !allows.mounted;
   const threads = useFileCommentThreads({ workspaceId, path, enabled: commentable });
   const commentCount = threads.ready?.comments.length ?? 0;
-  // Opens by itself when the file opens with comments, never later. The window
-  // remounts for each file.
+  // Opens by itself when the file opens with comments; the window remounts per file.
   const [commentsOpen, setCommentsOpen] = useState<boolean | null>(null);
   useEffect(() => {
     if (threads.ready && commentsOpen === null) setCommentsOpen(threads.ready.comments.length > 0);
