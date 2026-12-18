@@ -478,7 +478,12 @@ export function createLocalDatasetApps(options: {
           visitor,
           async (context, { capabilities }) => {
             const cap = selectDatasetCapability(capabilities, input.dataset);
-            if (!cap.operations.some((operation) => !operation.readOnly))
+            // A previewed visitor needs a write a link's visitor can run, as the share link does.
+            if (
+              !cap.operations.some(
+                (operation) => !operation.readOnly && (!visitor || operation.access === "link"),
+              )
+            )
               throw new Error("This app cannot upload files.");
             return options.upload(context, {
               datasetId: cap.datasetId,

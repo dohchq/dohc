@@ -162,9 +162,12 @@ async function fixture(
     datasetPath,
     resources,
     owned,
+    ownerWrite,
   }: {
     customRead?: boolean;
     owned?: boolean;
+    /** Adds `addOwned`, a create only the owner can run. */
+    ownerWrite?: boolean;
     schema?: string;
     external?: LocalAppExternal;
     firstTable?: DatasetDefinition["tables"][number];
@@ -188,7 +191,25 @@ async function fixture(
     ...(resources ? { resources } : {}),
   });
   hosts.push(host);
-  const base = owned ? ownedDefinition : definition;
+  const chosen = owned ? ownedDefinition : definition;
+  const base: DatasetDefinition = ownerWrite
+    ? {
+        ...chosen,
+        operations: [
+          ...chosen.operations,
+          {
+            operationId: id(12),
+            name: "addOwned",
+            label: "Add owned",
+            tableId: id(2),
+            kind: "create",
+            access: "owner",
+            readOnly: false,
+            fieldIds: [id(4)],
+          },
+        ],
+      }
+    : chosen;
   const generated = generateDatasetSources(
     firstTable ? { ...base, tables: [firstTable, ...base.tables] } : base,
   );
@@ -600,6 +621,43 @@ describe("local approved dataset apps", () => {
 });
 
 describe("an app the owner runs as a share link's visitor", () => {
+  it("takes a visitor's upload only when the app has an action a link's visitor can run", async () => {
+    const f = await fixture(undefined, undefined, { ownerWrite: true, customRead: false });
+    const ownerOnly = await f.host.apps.activate(
+      await f.prepareApp("owner-only", [id(12), id(7)], [id(4)]),
+      new AbortController().signal,
+    );
+    const visitor = { user: { appUserId: "preview-a", email: "visitor-a@example.com" } };
+    const bytes = Buffer.from("%PDF-");
+    const upload = (
+      app: { publicationId: string; authorityRevision: number },
+      caller: typeof visitor | undefined,
+      idempotencyKey: string,
+    ) =>
+      f.host.apps.request(
+        app.publicationId,
+        "upload",
+        {
+          name: "receipt.pdf",
+          contentType: "application/pdf",
+          authorityRevision: app.authorityRevision,
+          idempotencyKey,
+          byteLength: bytes.byteLength,
+          bytes,
+        },
+        undefined,
+        false,
+        caller,
+      );
+    // The share link refuses this visitor's upload: the app's only write is the owner's.
+    await expect(upload(ownerOnly, visitor, "visitor")).rejects.toThrow(
+      "This app cannot upload files.",
+    );
+    await expect(upload(ownerOnly, undefined, "owner")).resolves.toBeTruthy();
+    // `submit` is a create a link's visitor can run.
+    await expect(upload(f.published, visitor, "visitor")).resolves.toBeTruthy();
+  });
+
   it("reaches only what a link's visitor reaches, and each visitor only their own records", async () => {
     const f = await fixture(undefined, undefined, { owned: true, customRead: false });
     const app = await f.host.apps.activate(
