@@ -17,8 +17,7 @@ import {
   parseNamedLiveBrowserClientLimits,
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
-import { createNamedRelayCalls } from "./namedRelayCalls";
-import { fromThisSite } from "./fetchSite";
+import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 
 const ROUTES = {
   [JOIN_API.preview]: {
@@ -54,14 +53,7 @@ export function createWorkspaceJoinClient(options: {
   fetchRelay(request: Request): Promise<Response>;
 }) {
   const limits = parseNamedLiveBrowserClientLimits(options.limits);
-  const origin = new URL(options.publicOrigin);
-  if (
-    origin.protocol !== "https:" ||
-    origin.origin !== options.publicOrigin ||
-    options.exchangeKey.length < 32
-  ) {
-    throw new TypeError("Invalid workspace join configuration.");
-  }
+  const door = createAccountDoor(options, "Invalid workspace join configuration.");
   const refuse = () => Response.json({ ok: false, error: "not found" }, { status: 404, headers });
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
@@ -71,25 +63,18 @@ export function createWorkspaceJoinClient(options: {
     unavailable: () => refusal("unavailable"),
     fetchRelay: (input) => options.fetchRelay(input),
   });
-  const sameSite = (request: Request) =>
-    !request.signal.aborted && request.headers.get("host") === origin.host && fromThisSite(request);
-  const relayHeaders = (cookie: string) => ({
-    cookie,
-    origin: options.publicOrigin,
-    "x-dohc-relay-exchange-key": options.exchangeKey,
-  });
   const listWorkspaces = (request: Request): Promise<Response> | Response => {
-    if (request.method !== "GET" || new URL(request.url).search || !sameSite(request))
+    if (request.method !== "GET" || new URL(request.url).search || !door.admits(request))
       return refuse();
     if (calls.full) return refusal("unavailable");
     const cookie = namedAccountCookie(request.headers.get("cookie"), options.publicOrigin);
     if (!cookie) return refusal("signed_out");
     return calls.run(request, async (signal, relay) => {
       const response = await relay(
-        new Request(new URL(WORKSPACE_MEMBER_ROUTES.browserWorkspaces, options.relayUrl), {
-          redirect: "manual",
+        door.relayRequest(WORKSPACE_MEMBER_ROUTES.browserWorkspaces, {
+          method: "GET",
           signal,
-          headers: relayHeaders(cookie),
+          cookie,
         }),
       );
       if (response.redirected || response.headers.has("location")) return refusal("unavailable");
@@ -108,15 +93,7 @@ export function createWorkspaceJoinClient(options: {
     const route = (ROUTES as Record<string, (typeof ROUTES)[keyof typeof ROUTES] | undefined>)[
       url.pathname
     ];
-    if (
-      !route ||
-      url.search ||
-      request.method !== "POST" ||
-      !sameSite(request) ||
-      request.headers.get("origin") !== options.publicOrigin ||
-      contentType(request) !== "application/json"
-    )
-      return refuse();
+    if (!route || request.method !== "POST" || !door.admits(request)) return refuse();
     if (calls.full) return refusal("unavailable");
     const cookie = namedAccountCookie(request.headers.get("cookie"), options.publicOrigin);
     if (!cookie) return refusal("signed_out");
@@ -132,12 +109,11 @@ export function createWorkspaceJoinClient(options: {
       const token = (input as Record<string, unknown>).token;
       if (!isJoinToken(token)) return refuse();
       const response = await relay(
-        new Request(new URL(route.relay, options.relayUrl), {
+        door.relayRequest(route.relay, {
           method: "POST",
-          redirect: "manual",
           signal,
+          cookie,
           body: JSON.stringify({ token }),
-          headers: { "content-type": "application/json", ...relayHeaders(cookie) },
         }),
       );
       if (response.redirected || response.headers.has("location")) return refusal("unavailable");

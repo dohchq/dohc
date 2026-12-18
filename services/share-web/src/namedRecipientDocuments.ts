@@ -5,12 +5,11 @@ import {
   parseNamedLiveBrowserClientLimits,
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
-import { createNamedRelayCalls } from "./namedRelayCalls";
+import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 import {
   parseNamedLiveBrowserLimits,
   type NamedLiveBrowserLimits,
 } from "@dohc/ydoc-projection/named-live-browser-transport";
-import { fromThisSite } from "./fetchSite";
 
 export function createNamedRecipientDocumentsClient(options: {
   relayUrl: string;
@@ -22,13 +21,7 @@ export function createNamedRecipientDocumentsClient(options: {
 }) {
   const limits = parseNamedLiveBrowserClientLimits(options.limits),
     browserLimits = parseNamedLiveBrowserLimits(options.browserLimits);
-  const origin = new URL(options.publicOrigin);
-  if (
-    origin.protocol !== "https:" ||
-    origin.origin !== options.publicOrigin ||
-    options.exchangeKey.length < 32
-  )
-    throw new TypeError("Invalid named navigation configuration.");
+  const door = createAccountDoor(options, "Invalid named navigation configuration.");
   const refuse = () =>
     Response.json(
       { ok: false, error: "not found" },
@@ -45,14 +38,8 @@ export function createNamedRecipientDocumentsClient(options: {
     const url = new URL(request.url);
     if (
       url.pathname !== "/api/live/named-documents" ||
-      url.search ||
       request.method !== "POST" ||
-      request.signal.aborted ||
-      request.headers.get("host") !== origin.host ||
-      request.headers.get("origin") !== options.publicOrigin ||
-      !fromThisSite(request) ||
-      request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
-        "application/json" ||
+      !door.admits(request) ||
       calls.full
     )
       return refuse();
@@ -69,17 +56,11 @@ export function createNamedRecipientDocumentsClient(options: {
         return refuse();
       const grantId = parseLiveUpdateIdentifier((input as Record<string, unknown>).grantId);
       const response = await relay(
-        new Request(new URL("/sync/live/named-documents", options.relayUrl), {
+        door.relayRequest("/sync/live/named-documents", {
           method: "POST",
-          redirect: "manual",
           signal,
+          cookie,
           body: JSON.stringify({ grantId }),
-          headers: {
-            "content-type": "application/json",
-            cookie,
-            origin: options.publicOrigin,
-            "x-dohc-relay-exchange-key": options.exchangeKey,
-          },
         }),
       );
       if (response.status === 404 && !response.redirected && !response.headers.has("location")) {

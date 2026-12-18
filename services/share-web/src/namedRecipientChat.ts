@@ -9,8 +9,7 @@ import {
   parseNamedLiveBrowserClientLimits,
   type NamedLiveBrowserClientLimits,
 } from "./namedLiveBrowserClient";
-import { createNamedRelayCalls } from "./namedRelayCalls";
-import { fromThisSite } from "./fetchSite";
+import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 
 const cacheHeaders = { "cache-control": "private, no-store" };
 
@@ -191,14 +190,7 @@ export function createNamedRecipientChatClient(options: {
   fetchRelay(request: Request): Promise<Response>;
 }) {
   const limits = parseNamedLiveBrowserClientLimits(options.limits),
-    origin = new URL(options.publicOrigin);
-  if (
-    origin.protocol !== "https:" ||
-    origin.origin !== options.publicOrigin ||
-    options.exchangeKey.length < 32
-  ) {
-    throw new TypeError("Invalid named chat configuration.");
-  }
+    door = createAccountDoor(options, "Invalid named chat configuration.");
   const refuse = () =>
     Response.json({ ok: false, error: "not found" }, { status: 404, headers: cacheHeaders });
   const unavailable = () => new Response(null, { status: 503, headers: cacheHeaders });
@@ -240,14 +232,7 @@ export function createNamedRecipientChatClient(options: {
       ].includes(url.pathname) ||
       (request.method !== "GET" && (!write || url.pathname === "/api/named-chat/channels")) ||
       ((deleting || waking) && !write) ||
-      request.signal.aborted ||
-      request.headers.get("host") !== origin.host ||
-      !fromThisSite(request) ||
-      (write &&
-        (url.search ||
-          request.headers.get("origin") !== options.publicOrigin ||
-          request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
-            "application/json")) ||
+      !door.admits(request) ||
       (!write &&
         request.headers.has("origin") &&
         request.headers.get("origin") !== options.publicOrigin)
@@ -297,21 +282,13 @@ export function createNamedRecipientChatClient(options: {
           if (owned !== null && !/^[A-Za-z0-9_.:-]{1,256}$/u.test(owned)) return refuse();
           // Wake status is the owner's alone: a member's or link holder's page never reaches the relay for it.
           if (waking && owned === null) return refuse();
-          const relayUrl = new URL(url.pathname.replace("/api/", "/sync/"), options.relayUrl);
-          relayUrl.search = url.search;
           const response = await relay(
-            new Request(relayUrl, {
-              method: request.method,
-              redirect: "manual",
+            door.relayRequest(url.pathname.replace("/api/", "/sync/") + url.search, {
+              method: write ? "POST" : "GET",
               signal,
+              cookie,
               ...(body === undefined ? {} : { body }),
-              headers: {
-                cookie,
-                origin: options.publicOrigin,
-                "x-dohc-relay-exchange-key": options.exchangeKey,
-                ...(owned === null ? {} : { authorization: `DohcOwner ${owned}` }),
-                ...(write ? { "content-type": "application/json" } : {}),
-              },
+              ...(owned === null ? {} : { headers: { authorization: `DohcOwner ${owned}` } }),
             }),
           );
           if (response.redirected || response.headers.has("location")) return refuse();
