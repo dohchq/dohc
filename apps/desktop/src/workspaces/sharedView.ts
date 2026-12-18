@@ -1,6 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { errorMessage } from "./workspaceError";
 import { atomicReplaceFile } from "../atomicReplaceFile";
-import { lstat, mkdir, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
@@ -411,10 +423,10 @@ async function materializeSharedViewPaths(
   // Real containment for the write, not just the lexical check above: a
   // symlink planted inside the materialized tree (a linked directory or a
   // link at the target path) must never redirect relay-controlled bytes
-  // outside the root. The parent is realpath-verified after mkdir, and the
-  // target itself is removed then recreated exclusively so a final-component
-  // link is deleted, never followed.
-  async function preparedTarget(target: string): Promise<string> {
+  // outside the root. The parent is realpath-verified after mkdir. A link or
+  // folder at the target is removed, never followed; a regular file stays
+  // until its replacement is renamed over it. Returns that file's identity.
+  async function preparedTarget(target: string): Promise<BigIntStats | null> {
     // Containment before mkdir, not just after: a planted directory symlink
     // on the write path would otherwise have recursive mkdir create real
     // directories outside the projection before the post-check throws. The
@@ -428,8 +440,11 @@ async function materializeSharedViewPaths(
     if (!isInside(realRoot, realParent)) {
       throw new Error(`Shared view parent escapes the workspace: ${target}`);
     }
+    // Windows refuses to rename over a read-only file, so that one goes first.
+    const existing = await lstat(target, { bigint: true }).catch(absentAsNull);
+    if (existing?.isFile() && (existing.mode & 0o200n) !== 0n) return existing;
     await rm(target, { recursive: true, force: true });
-    return target;
+    return null;
   }
   const main = await store.ensureMainVersion({ workspaceId });
   // The view's live paths, grouped by how a disk that ignores case or Unicode
@@ -483,7 +498,7 @@ async function materializeSharedViewPaths(
     // the MOUNT root, which is what `.dohc` means here.
     //
     // "entry" for both operations, because neither follows the leaf: a delete
-    // is `rm`, and a write removes the target and recreates it with `wx`. So
+    // is `rm`, and a write renames a new file over the target. So
     // the leaf is never a path this code reads or writes through, and a
     // tampered one is the thing being repaired. Following it here would refuse
     // a projected file someone replaced with a dangling, escaping, or
@@ -536,10 +551,8 @@ async function materializeSharedViewPaths(
       await rm(resolvedTarget, { recursive: true, force: true });
       continue;
     }
-    // Read the content before touching the projection. `preparedTarget`
-    // removes the existing file, so a read that throws after it would leave a
-    // hole where a good file was — and with the cursor uncommitted, every
-    // later refresh would replay into the same hole.
+    // Read the content before touching the projection, so a read that throws
+    // leaves the current file in place for the next refresh to replay over.
     const content =
       change.contentKind === "binary"
         ? await store.readBinaryFile({
@@ -554,13 +567,34 @@ async function materializeSharedViewPaths(
               path: change.path,
             })
           )?.text ?? null);
-    await preparedTarget(resolvedTarget);
-    if (content === null) continue;
-    await writeFile(
-      resolvedTarget,
-      content,
-      typeof content === "string" ? { encoding: "utf8", flag: "wx" } : { flag: "wx" },
-    );
+    const before = await preparedTarget(resolvedTarget);
+    if (content === null) {
+      // Main no longer has this path, so neither does the projection.
+      await rm(resolvedTarget, { recursive: true, force: true });
+      continue;
+    }
+    // The file stays readable until the new bytes replace it (#5679). The
+    // staged sibling is a `.dohc-write-` name, which capture ignores, so one a
+    // crash leaves behind is never sent as someone's file.
+    const staged = join(dirname(resolvedTarget), `.dohc-write-${process.pid}-${randomUUID()}.tmp`);
+    try {
+      // Strings are written as UTF-8, the `writeFile` default.
+      await atomicReplaceFile(
+        resolvedTarget,
+        (temporary) => writeFile(temporary, content, { flag: "wx" }),
+        { temporary: staged },
+      );
+    } catch (error) {
+      // Stale bytes left in place could later be captured as the recipient's
+      // edit and roll back newer writes. A missing file is replayed instead.
+      // Only the untouched old file goes: a save or folder put there since stays.
+      const now = await lstat(resolvedTarget, { bigint: true }).catch(() => null);
+      const same = (["dev", "ino", "size", "mtimeNs", "ctimeNs"] as const).every(
+        (key) => before !== null && now !== null && now[key] === before[key],
+      );
+      if (same && now?.isFile()) await unlink(resolvedTarget).catch(() => undefined);
+      throw error;
+    }
   }
   return { kept, owners };
 }
