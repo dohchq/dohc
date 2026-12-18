@@ -523,11 +523,11 @@ const sameItem = (before: HomeItem, item: HomeItem) =>
       sameFields(before.row, item.row)
     : sameFields(before, item);
 
-// Renaming, archiving or restoring a Collection changes no file, so no change feed reports it: Home reads the list
-// again when it shows, at most this often.
+// Renaming, archiving or restoring a Collection changes no file, so no change feed reports it: Home, and a chat's chip
+// for a Collection, read the list again when they show, at most this often.
 export const COLLECTIONS_RECHECK_MS = 30_000;
 /**
- * Home's check of the Collections list as it shows: it reads the list again unless the server gave it in the last
+ * The check of the Collections list that Home and a Collection's chat chip make as they show: it reads the list again unless the server gave it in the last
  * `COLLECTIONS_RECHECK_MS`. It never reads over a read on its way, which would drop that read's answer, nor after a
  * failed read, which the list's failure notice offers to try again.
  */

@@ -83,6 +83,22 @@ it("shows loading before the first lookup returns, including on return to the ca
   }
 });
 
+it("names a Collection as the server names it now on each return to the canvas, after a rename elsewhere", async () => {
+  const s = setup();
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: list }),
+    reply({ [ref(1)]: { ...list, name: "Shelf" } }),
+  );
+  let close = s.start();
+  await vi.waitFor(() => expect(s.source("one")).toEqual({ kind: "list", name: "Stock" }));
+  close();
+  close = s.start();
+  await vi.waitFor(() => expect(s.source("one")).toEqual({ kind: "list", name: "Shelf" }));
+  close();
+});
+
 it("reads unique work references by key, skipping Room and malformed cards across batches", async () => {
   const cards = Array.from({ length: 65 }, (_, i) => ({ id: String(i), reference: ref(i) }));
   const s = setup([
