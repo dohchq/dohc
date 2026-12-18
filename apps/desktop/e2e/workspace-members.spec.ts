@@ -1279,14 +1279,11 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
     await mine.screenshot({ path: shot("level-toast-dark") });
     await sharedFile(mine, "notes/plan.md").click();
     await expect(mine.getByText("Read this first.")).toBeVisible({ timeout: 60_000 });
-    // Disabled once the page has opened, not only while it opens.
-    const editToggle = mine.getByTestId("markdown-edit-toggle");
-    await expect(editToggle).not.toHaveAttribute(
-      "title",
-      "You can edit this page when it finishes opening.",
-      { timeout: 60_000 },
-    );
-    await expect(editToggle).toBeDisabled();
+    // The page says why it can't be edited where its Edit toggle would be.
+    const levelMark = mine.getByTestId("level-mark");
+    await expect(levelMark).toHaveText("Can comment");
+    await expect(levelMark).toHaveAttribute("title", /lets members comment$/u);
+    await expect(mine.getByTestId("markdown-edit-toggle")).toHaveCount(0);
     await expect(mine.getByTestId("markdown-editor")).toHaveCount(0);
     for (const theme of ["light", "dark"] as const) {
       await sharedViewTheme(mine, theme);
