@@ -108,6 +108,11 @@ export interface View<T> {
   readonly ownerOnly?: true;
   /** A live binding must be confirmed again after a change or reopening the workspace. */
   readonly liveOnly?: true;
+  /**
+   * For a view the change feed can't report every change to: once its last read is this old, it reads again when a
+   * screen starts showing it or the app comes back to the front.
+   */
+  readonly readsAgainMs?: number;
   /** The value cache.db keeps for it. A restored value that fails it, as one an earlier build saved, reads as absent. */
   readonly codec: { safeParse(value: unknown): { success: true; data: T } | { success: false } };
   read(
@@ -249,8 +254,10 @@ export const views = {
         .list()
         .then((value) => ({ value, cursor: null })),
     // The list shows a Collection whose dataset.json is on main, so a file change can add one or take one away. A
-    // rename, an archive or a restore changes no file: Home and a Collection's chat chip read the list again when
-    // they show (checkCollections).
+    // rename, an archive or a restore changes no file, so no feed reports it: the list reads again as a screen starts
+    // showing it or the app comes back to the front, and as Home and a Collection's chat chip show (checkCollections),
+    // each at most this often.
+    readsAgainMs: 30_000,
     affectedBy: (changes) => changes.files !== undefined,
   } satisfies View<readonly PhoneCollection[]>,
   documentCollections: {
@@ -1154,7 +1161,14 @@ export function createWorkspaceData(options: {
     !(target.view.ownerOnly && role !== "owner") &&
     !target.state.loading &&
     !target.hydrating &&
-    (target.state.value === null || target.stale);
+    (target.state.value === null || target.stale || aged(target));
+  // A value from the cache has no time it was read, so it reads again too.
+  const aged = (target: Entry) =>
+    target.view.readsAgainMs !== undefined &&
+    target.state.value !== null &&
+    target.state.problem === null &&
+    (target.state.readAt === undefined ||
+      Date.now() - target.state.readAt >= target.view.readsAgainMs);
 
   function set(target: Entry, state: ViewState<unknown>) {
     target.state = state;
@@ -1662,6 +1676,8 @@ export function createWorkspaceData(options: {
       if (options.probes && cursor !== null && recovering) probe();
       else startFeed();
       for (const target of failed) void read(target);
+      for (const target of entries.values())
+        if (target.listeners.size > 0 && aged(target) && due(target)) void read(target);
       drain();
     },
     pause() {
