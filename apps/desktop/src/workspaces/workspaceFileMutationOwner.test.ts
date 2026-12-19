@@ -13,6 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
+import { EngineDaemonUnavailableError } from "@dohc/workspace-engine-client/daemon";
+import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -24,6 +26,7 @@ import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import {
   AuthoredTextChangedError,
   CaptureNotReadyError,
+  createWorkspaceEngineCapture,
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
 import {
@@ -32,6 +35,7 @@ import {
 } from "./workspaceFileMutationOwner";
 import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import { waitForRecoveryPrune } from "./workspaceDeleteRecovery";
+import { mockDaemonSessions } from "../testing/liveEngineSessions";
 import { openedLocalState } from "../testing/preparedLocalState";
 
 interface TestEvent {
@@ -834,6 +838,62 @@ describe("a person's own file writes", () => {
     expect(await readFile(join(test.rootPath, "plan.txt"), "utf8")).toBe("second\n");
     expect(await readFile(join(test.rootPath, "new.txt"), "utf8")).toBe("new\n");
     expect(await readFile(join(test.rootPath, ".env"), "utf8")).toBe("KEY=1\n");
+  });
+
+  it("writes the disk itself while History's engine is down", async () => {
+    const test = await harness();
+    const workspaceId = test.workspace.workspaceId;
+    let down = true;
+    const engine = createWorkspaceEngineCapture({
+      workspaceId,
+      rootPath: test.rootPath,
+      attachmentId: Symbol(workspaceId),
+      rustEngineSessions: mockDaemonSessions({
+        rootPath: test.rootPath,
+        workspaceId,
+        loopback: new VersionedLoopbackEngine(),
+        beforeRequest: () => {
+          if (down) throw new EngineDaemonUnavailableError("The engine stopped.");
+        },
+      }),
+    });
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: engine.writeAuthoredFile,
+    });
+    try {
+      await writeFile(join(test.rootPath, "plan.txt"), "first\n");
+      await expect(
+        test.owner.writeText(trustedEvent, {
+          workspaceId,
+          relativePath: "plan.txt",
+          text: "second\n",
+          expectedContentHash: hash("first\n"),
+        }),
+      ).resolves.toEqual({ status: "written", contentHash: hash("second\n") });
+      await expect(
+        test.owner.createFile(trustedEvent, {
+          workspaceId,
+          relativePath: "notes/new.txt",
+          initialText: "new\n",
+          exclusive: true,
+        }),
+      ).resolves.toEqual({ path: "notes/new.txt" });
+      await expect(
+        test.owner.writeAsset(trustedEvent, {
+          workspaceId,
+          relativePath: "assets/pixel.png",
+          bytes: new Uint8Array([1, 2, 3]),
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(await readFile(join(test.rootPath, "plan.txt"), "utf8")).toBe("second\n");
+      expect(await readFile(join(test.rootPath, "notes/new.txt"), "utf8")).toBe("new\n");
+      expect([...(await readFile(join(test.rootPath, "assets/pixel.png")))]).toEqual([1, 2, 3]);
+    } finally {
+      down = false;
+      await engine.stop();
+    }
   });
 
   it("answers a conflict for a changed file and keeps create's handling of a file already there", async () => {
