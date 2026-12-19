@@ -1569,6 +1569,7 @@ export function CanvasRuntimeHost(props: {
           onRestored={onWorkspaceStateChanged}
           onSuccessNotice={notices.showSuccess}
           onUndoRestore={undoRestoreBatch}
+          onReopen={() => undoAgentRun(agentRunUndo)}
           onError={(fallback, error, retry, identity) =>
             notices.reportError(fallback, error, retry, undefined, identity)
           }
