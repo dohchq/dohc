@@ -6,6 +6,11 @@ import { openHomeFile, openHomeFilesModal } from "../helpers/workspace";
 import { startCdpCapture } from "./cdpCapture";
 import { launchFixture, editableBigDoc, readRendererMarks, writeProfileArtifact } from "./harness";
 
+// The debug engine re-proves its note cache against a fresh rebuild after every edit.
+// With the crates that do that work optimized in Cargo.toml, this save took 7 to 9 s
+// on a 16-core desktop. Unoptimized, it took about a minute. Release engines skip the checks.
+const SAVED_AFTER_TYPING_LIMIT_MS = 30_000;
+
 test("profiles opening, typing in, and saving the 250 KiB document", async () => {
   const context = await launchFixture("big-docs", "profile-bigdoc");
   try {
@@ -27,7 +32,7 @@ test("profiles opening, typing in, and saving the 250 KiB document", async () =>
     const typingStartedAt = performance.now();
     await page.keyboard.type(typedText);
     const typingDurationMs = performance.now() - typingStartedAt;
-    // Measure the save rather than cap it: a 250 KiB note can take over a minute to reach disk.
+    // Wait past the limit so a slow save is still measured and recorded before the check fails.
     await expect(page.getByTestId("markdown-save-state")).toHaveAttribute("data-state", "saved", {
       timeout: 240_000,
     });
@@ -61,6 +66,10 @@ test("profiles opening, typing in, and saving the 250 KiB document", async () =>
         reactCommitCountSource: "unavailable",
       },
     });
+    expect(
+      savedAfterTypingMs,
+      `The ${document.bytes}-byte note saved ${Math.round(savedAfterTypingMs)} ms after typing. The limit is ${SAVED_AFTER_TYPING_LIMIT_MS} ms.`,
+    ).toBeLessThanOrEqual(SAVED_AFTER_TYPING_LIMIT_MS);
   } finally {
     await context.close();
   }

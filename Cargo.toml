@@ -87,6 +87,19 @@ debug = false
 [profile.dev.package.sha2]
 opt-level = 2
 
+# Debug engines re-prove the note cache against a fresh rebuild of the note
+# after every edit. Unoptimized, a 250 KiB note took about a minute to save
+# after 30 keys. With these crates optimized it takes 7 to 9 s. The checks still
+# run, because debug assertions stay on.
+[profile.dev.package.dohc-engine-collab]
+opt-level = 2
+
+[profile.dev.package.dohc-engine-storage]
+opt-level = 2
+
+[profile.dev.package.yrs]
+opt-level = 2
+
 # Large-history tests parse, hash, and validate real persisted proofs.
 # Optimize these paths while retaining the test profile's assertions and
 # overflow checks.

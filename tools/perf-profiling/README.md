@@ -300,6 +300,10 @@ opens its file from the canvas Files list, and measures:
 - `bigdoc-profile`: opening, typing in, and saving the 250 KiB document.
 - `bigdoc-read-profile`: a settled read of the 3 MiB Markdown document.
 
+`bigdoc-profile` fails when `savedAfterTypingMs` exceeds 30,000 ms, after it writes its artifact.
+The engine is a debug build that re-proves its note cache after every edit, so its save time is not a product number.
+Cargo.toml optimizes the crates that do that work. Without them, this save takes about a minute.
+
 The reader is the next agent preparing a scheduled profiling run.
 
 ## Measure document-size limits
