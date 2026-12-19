@@ -6,6 +6,7 @@ import type {
   PlanUndoAgentRunResult,
   UndoAgentRunResult,
 } from "@dohc/workspace-contracts/agent-run-undo";
+import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { openAgentRoom } from "./helpers/agentTools";
@@ -561,6 +562,77 @@ test("Undo run leaves out files the person imports during the run", async () => 
           .getByTestId("engine-moment-source"),
       ).toContainText("Sam");
     }
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("Undo run leaves out a Collection the person makes during the run", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await seedWorkspaceManifest(temp, "agent-run-undo-collection-e2e");
+    await writeWorkspaceFiles(temp, [{ path: "notes/plan.txt", contents: "Initial plan\n" }]);
+    const gate = join(temp.baseDir, "run-gate");
+    await mkdir(gate, { recursive: true });
+    await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }], gate);
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    const page = desktop.page;
+    const room = await openAgentRoom(page);
+    await waitForCliEndpoint(temp.homeDir);
+    const layout = await canvasLayoutPath(temp);
+    const recorded = async (path: string) =>
+      (
+        JSON.parse((await runDohcCli(temp, ["--json", "history", "list", path])).stdout) as {
+          count: number;
+        }
+      ).count;
+    await expect.poll(() => recorded(layout), { timeout: 60_000 }).toBeGreaterThan(0);
+    const composer = room.getByTestId("chats-lane-composer");
+    await composer.fill("update the plan");
+    await composer.press("Enter");
+
+    // While Nova is running, the person makes a Collection, as New Collection does.
+    await expect.poll(() => existsSync(join(gate, "started")), { timeout: 60_000 }).toBe(true);
+    const guests = datasetDefinitionFromDrafts({
+      name: "Guests",
+      schemaPath: "Guests/schema.sql",
+      operationsPath: "Guests/operations.js",
+      fields: [{ name: "Name", type: "text", required: false, unique: false }],
+    });
+    await page.evaluate(
+      async (request) => {
+        type Api = {
+          getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+          dataset(input: unknown): Promise<unknown>;
+          keepCollectionsHere(input: { workspaceId: string }): Promise<{ kept: boolean }>;
+        };
+        const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+        const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
+        await api.keepCollectionsHere({ workspaceId });
+        return await api.dataset({ workspaceId, action: "create", ...JSON.parse(request) });
+      },
+      JSON.stringify({ definition: guests }),
+    );
+    const made = (await readdir(join(temp.rootPath, "Guests"))).map((name) => `Guests/${name}`);
+    expect(made).toContain("Guests/dataset.json");
+    for (const path of made) {
+      await expect.poll(() => recorded(path), { timeout: 60_000 }).toBeGreaterThan(0);
+    }
+    await writeFile(join(gate, "go"), "");
+    const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
+    await expect(reply).toHaveCount(1);
+    await expect(room.getByTestId("chats-lane-stop-agent-run")).toHaveCount(0);
+
+    // The run holds only Nova's file.
+    const details = await openRunDetails(page, reply);
+    const runId = (await details.getByTestId("chats-run-id").textContent())!;
+    const plan = JSON.parse(
+      (await runDohcCli(temp, ["history", "agent-run-plan", runId, "--json"])).stdout,
+    ) as PlanUndoAgentRunResult;
+    const credited = [...plan.restorable, ...plan.skipped].map((item) => item.path).sort();
+    expect(credited.filter((path) => path !== layout)).toEqual(["notes/plan.txt"]);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
