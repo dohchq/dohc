@@ -696,11 +696,12 @@ export function CanvasRuntimeHost(props: {
           // the conversation that holds the thread before opening it.
           return findNoticeChat(workspaceId, target).then((place) => {
             if (signal.aborted) return null;
-            // A comment opens beside its file, at that comment.
+            // A comment opens beside its file, at that comment and the reply it names.
             if (place?.open === "file" && place.thread.path !== null) {
               requestFileComment(workspaceId, place.thread.path, {
                 kind: "open",
                 threadIds: [place.thread.id],
+                ...(place.focusMessageId ? { messageId: place.focusMessageId } : {}),
               });
               openHomeFile(place.thread.path);
               return null;

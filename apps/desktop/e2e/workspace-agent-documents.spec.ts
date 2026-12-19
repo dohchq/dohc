@@ -10,6 +10,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertDesktopEngineHealthy, launchDesktopApp } from "./helpers/desktopApp";
 import { waitForCliEndpoint } from "./helpers/dohcCli";
+import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import { ydocUpdateAuthors } from "./helpers/engineDb";
 import {
   cleanupDesktopWorkspace,
@@ -17,7 +18,11 @@ import {
   createTempWorkspace,
   openHomeFile,
   openWorkspaceFromFirstRun,
+  seedCloudCredentials,
+  seedWorkspaceManifest,
+  seedWorkspaceRegistry,
   waitForWorkspaceFile,
+  waitForWorkspaceReady,
   writeWorkspaceFiles,
   type TempWorkspace,
 } from "./helpers/workspace";
@@ -526,6 +531,109 @@ test("an agent creates a document and comments on it where the person reads comm
     await page.screenshot({ path: testInfo.outputPath("agent-comment.png") });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("a Notice about a reply opens its file with that reply in view", async ({}, testInfo) => {
+  test.setTimeout(240_000);
+  const temp = await createTempWorkspace();
+  let desktop: Desktop | null = null;
+  let relay: SyncRelayHandle | null = null;
+  const owner = "comment-reply-notice-owner";
+  const token = `test:${owner}`;
+  const workspaceId = "comment-reply-notice";
+  try {
+    // Notices about messages reach a person through their server.
+    relay = await spawnSyncRelay({ dbPath: join(temp.baseDir, "relay", "relay.sqlite") });
+    const claim = await fetch(`${relay.baseUrl}/sync/workspaces`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId }),
+    });
+    expect(claim.ok).toBe(true);
+    await seedWorkspaceManifest(temp, workspaceId);
+    await seedWorkspaceRegistry(temp, [
+      {
+        workspaceId,
+        rootPath: temp.rootPath,
+        remote: { serverUrl: relay.baseUrl, ownerUserId: owner },
+      },
+    ]);
+    await seedCloudCredentials(temp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      userId: owner,
+      token,
+    });
+    await writeWorkspaceFiles(temp, [
+      { path: "notes/plan.md", contents: "# Plan\n\nLeave at 5.\n" },
+    ]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { app, page } = desktop;
+    await waitForWorkspaceReady(page);
+    await waitForWorkspaceFile(page, workspaceId, "notes/plan.md");
+    await waitForCliEndpoint(temp.homeDir);
+
+    // A long conversation on the file, so its card is taller than the column.
+    const comment = await agentCli(temp, "fileChatStart", {
+      path: "notes/plan.md",
+      title: "Timing",
+      body: "Is 5 too early?",
+    });
+    if (!comment.ok) throw new Error(`fileChatStart failed: ${comment.reason}`);
+    const thread = comment.threadId;
+    for (let turn = 1; turn <= 12; turn += 1)
+      await agentCli(temp, "reply", {
+        thread,
+        body: `Point ${turn}: ${"the first train, the walk up, and where we eat after. ".repeat(4)}`,
+        attachments: [],
+        needsDecision: false,
+      });
+    const read = await agentCli(temp, "chat", { threadId: thread });
+    const last = read.ok && "messages" in read ? read.messages.at(-1) : undefined;
+    if (!last) throw new Error("the comment has no replies");
+
+    await fetch(`${relay.baseUrl}/sync/notices`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        noticeId: "plan-reply",
+        recipientUserId: owner,
+        workspaceId,
+        kind: "mention",
+        title: "Kit replied about the plan",
+        body: "Point 12",
+        target: { thread, message: last.id },
+        originInstallId: "another-computer",
+      }),
+    }).then((posted) => expect(posted.status).toBe(200));
+    // Main reads the account's Notices when a window gains focus.
+    await app.evaluate(({ app, BrowserWindow }) =>
+      app.emit("browser-window-focus", {}, BrowserWindow.getAllWindows()[0]!),
+    );
+    await page.getByTestId("notice-center-toggle").click();
+    const row = page
+      .getByTestId("notice-center")
+      .locator('li[data-testid^="sent-notice-"]')
+      .filter({ hasText: "Kit replied about the plan" });
+    await expect(row).toHaveCount(1, { timeout: 60_000 });
+    await row.click();
+
+    const card = page
+      .getByTestId("canvas-file-modal")
+      .locator(`[data-testid="file-comment"][data-thread-id="${thread}"]`);
+    await expect(card).toHaveAttribute("aria-current", "true");
+    await expect(card.getByTestId("file-comment-message")).toHaveCount(13);
+    await expect(card.getByText("Point 12:")).toBeInViewport();
+    await page.screenshot({ path: testInfo.outputPath("reply-in-view.png") });
+  } finally {
+    // The relay's database is in the workspace's folder, so it stops first.
+    await cleanupDesktopWorkspace(desktop, {
+      cleanup: async () => {
+        await relay?.stop();
+        await temp.cleanup();
+      },
+    });
   }
 });
 

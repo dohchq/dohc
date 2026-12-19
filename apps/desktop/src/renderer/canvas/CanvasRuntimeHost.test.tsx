@@ -993,6 +993,53 @@ describe("CanvasRuntimeHost", () => {
     expect(api.listChatChannels).toHaveBeenCalledTimes(1);
   });
 
+  it("opens a reply's Notice in its file, at that reply", async () => {
+    const thread = { id: "thread-c", title: "Friday plan", createdAtMs: 1, updatedAtMs: 1 };
+    const message = (id: string, body: string) => ({
+      id,
+      threadId: thread.id,
+      presentation: { group: "human", hue: null, self: false },
+      authorKind: "human",
+      authorDisplayName: "Sam",
+      body,
+      createdAtMs: 1,
+    });
+    setupBridge({
+      listChatChannels: vi.fn(async () => ({
+        channels: [],
+        fileThreads: [{ ...thread, path: "Notes/plan.md" }],
+      })),
+      listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [thread] })),
+      listChatMessages: vi.fn(async () => ({
+        messages: [message("first-c", "Dawn is 5:40."), message("reply-c", "Leave at 5.")],
+      })),
+      listChatReactions: vi.fn(async () => ({ reactions: [], viewerAuthorId: "me" })),
+    });
+    const scrolled: Element[] = [];
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolled.push(this);
+      },
+    });
+    try {
+      let runtime: CanvasRuntimeHandle | null = null;
+      renderHost(vi.fn(), { openChat: vi.fn(), onRuntime: (next) => (runtime = next) });
+      await screen.findByTestId("canvas-body");
+
+      act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c", message: "reply-c" }));
+      const [card] = await screen.findAllByTestId("file-comment");
+      await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
+      const reply = within(card!).getByText("Leave at 5.").closest("li");
+      // The card can be taller than the column, so the reply itself comes into view.
+      await waitFor(() => expect(scrolled.at(-1)).toBe(reply));
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it("opens a comment's Notice in its file, at that comment", async () => {
     const thread = { id: "thread-c", title: "Friday plan", createdAtMs: 1, updatedAtMs: 1 };
     // A person's comment goes by its first line, spaces collapsed and cut at 80.
