@@ -5,7 +5,7 @@ import type {
   RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
 import { createHash } from "node:crypto";
-import { type PathLike } from "node:fs";
+import { existsSync, type PathLike } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -798,6 +798,44 @@ describe("workspaceEngineCapture agent attribution", () => {
 
     await engine.setActiveAgentRun(AGENT_RUN);
     expect(vi.mocked(sleep)).toHaveBeenCalledWith(10_000, undefined, expect.anything());
+    await engine.stop();
+  });
+
+  it("records files added inside the version lock in its turn, and queues work that outlives it", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    await engine.setActiveAgentRun(AGENT_RUN);
+    const addGuests = (path: string) =>
+      engine.addFilesAs(
+        RESTORER,
+        async () => {
+          await write(root, path, "{}\n");
+          return [path];
+        },
+        (paths) => paths,
+      );
+
+    // Making a Collection writes its sources while holding the version lock.
+    expect(await engine.withVersionLock(() => addGuests("Guests/dataset.json"))).toEqual([
+      "Guests/dataset.json",
+    ]);
+    expect(await liveMomentAuthors(engine)).toEqual([[RESTORER]]);
+
+    let go!: () => void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    let late!: Promise<string[]>;
+    await engine.withVersionLock(async () => {
+      late = gate.then(() => addGuests("Hosts/dataset.json"));
+    });
+    let unlock!: () => void;
+    const held = engine.withVersionLock(() => new Promise<void>((resolve) => (unlock = resolve)));
+    // Work the first lock left running waits for the lock held now.
+    go();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(existsSync(join(root, "Hosts/dataset.json"))).toBe(false);
+    unlock();
+    await held;
+    expect(await late).toEqual(["Hosts/dataset.json"]);
     await engine.stop();
   });
 
