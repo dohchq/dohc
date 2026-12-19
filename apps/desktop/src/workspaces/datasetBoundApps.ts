@@ -85,6 +85,8 @@ export async function discoverDatasetBoundApps(input: {
   ): Promise<{ revision: DatasetRevision; schemaSql?: string; operationSource?: string }>;
   lookupLocalApps?(ids: readonly string[]): Promise<ReadonlyMap<string, LocalAppRow> | null>;
   readShareLinkPublication?(id: string, signal: AbortSignal): Promise<ShareLinkPublication | null>;
+  /** Bindings this computer has already checked against the target, so they are neither listed nor looked up. */
+  checkedHere?: ReadonlySet<string>;
   signal: AbortSignal;
   timeoutMs?: number;
 }): Promise<{ boundApps: DatasetBoundApp[]; boundAppsIncomplete?: true }> {
@@ -127,7 +129,9 @@ export async function discoverDatasetBoundApps(input: {
     (input.permissionsPage ? await safe(input.permissionsPage, undefined) : undefined);
   if (!page) return finish();
   if (page.nextCursor !== null) incomplete = true;
-  const bindings = page.permissions.filter((e) => e.kind === "app");
+  const bindings = page.permissions.filter(
+    (e) => e.kind === "app" && !input.checkedHere?.has(e.principal),
+  );
   if (bindings.length === 0) return finish();
 
   const target =
