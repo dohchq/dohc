@@ -170,6 +170,57 @@ test("@apps opens a static workspace app in the sandboxed preview", async () => 
   }
 });
 
+test("@apps tells its owner in the browser that an app stopped working, with its error", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const context = await browser.newContext();
+  try {
+    await writeWorkspaceFiles(workspace, [
+      {
+        path: "broken/app.publish.json",
+        contents: JSON.stringify({ entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} }),
+      },
+      { path: "broken/main.ts", contents: 'throw new Error("trips is undefined");\n' },
+    ]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page, app: electronApp } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await createCanvas(page);
+    const widget = await placeCanvasApp(page, "broken");
+    await widget.getByTestId("app-view-review").click();
+    const publication = page.getByTestId("app-publication-dialog");
+    await publication.getByTestId("app-publication-approve").click();
+    await expect(publication).toBeHidden();
+
+    // Open in browser hands the address to the system browser. The test takes it there instead.
+    await electronApp.evaluate(({ shell }) => {
+      const state = globalThis as typeof globalThis & { opened?: string };
+      shell.openExternal = async (url) => {
+        state.opened = url;
+      };
+    });
+    await widgetMenu(widget, "App access");
+    await publication.getByRole("button", { name: "Open in browser", exact: true }).click();
+    const opened = () =>
+      electronApp.evaluate(() => (globalThis as typeof globalThis & { opened?: string }).opened);
+    await expect.poll(opened).toBeTruthy();
+
+    const tab = await context.newPage();
+    await tab.goto((await opened())!);
+    await expect(tab.getByRole("status")).toHaveText(
+      "This app stopped working. Open it again in dohc.",
+    );
+    await expect(tab.getByText("Error: trips is undefined", { exact: true })).toBeVisible();
+    await expect(tab.locator("iframe")).toHaveCount(0);
+  } finally {
+    await context.close();
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("@apps keeps preview frames from loading workspace files", async () => {
   test.setTimeout(120_000);
   const temp = await createTempWorkspace();

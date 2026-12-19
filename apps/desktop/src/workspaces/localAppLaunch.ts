@@ -169,8 +169,10 @@ export interface LocalAppLaunchSession {
 // An app's frame is transparent. Its document reports whether the app uses a light or dark color scheme, and the
 // frame's background follows it, so an app that paints no background shows its own scheme's page, as in a browser
 // tab. This page's own words, before the app opens and after it ends, get dohc's colors.
+const APP_STOPPED_WORKING = "This app stopped working. Open it again in dohc.";
 const BOOTSTRAP_STYLE =
-  `body{margin:0}iframe{background:Canvas}body:not(:has(iframe)){background:${palette.light.bg};color:${palette.light.ink}}` +
+  `body{margin:0}iframe{background:Canvas}body:not(:has(iframe)){background:${palette.light.bg};color:${palette.light.ink};font:15px/1.5 system-ui,sans-serif;padding:8px 16px}` +
+  `#detail{font:13px/1.5 ui-monospace,monospace;opacity:.75;overflow-wrap:anywhere}` +
   `@media (prefers-color-scheme:dark){body:not(:has(iframe)){background:${palette.dark.bg};color:${palette.dark.ink}}}` +
   `@media print{#status{display:none!important}body.dohc-printing iframe{height:var(--dohc-print-h,100vh)!important}}`;
 const MAX_SESSIONS = 16,
@@ -546,6 +548,14 @@ export async function createLocalAppLaunchHost(options: {
         const eventLoop = hasEvents
           ? `let since={},backoff=500;const watch=async()=>{while(!stopped&&!lifetime.signal.aborted){if(document.hidden){await new Promise(ok=>{const go=()=>{if(!document.hidden||lifetime.signal.aborted){document.removeEventListener('visibilitychange',go);lifetime.signal.removeEventListener('abort',go);ok();}};document.addEventListener('visibilitychange',go);lifetime.signal.addEventListener('abort',go);go();});continue;}try{const er=await fetch('/events',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},body:JSON.stringify({since,holdMs:${MAX_EVENTS_HOLD_MS}}),signal:lifetime.signal});if(er.status===204||er.status===404)return;if(!er.ok)throw Error();const payload=await er.json();if(stopped)return;backoff=500;if(Array.isArray(payload?.changed)){for(const item of payload.changed){if(item&&typeof item.dataset==='string'&&typeof item.revision==='number'){since[item.dataset]=Math.max(since[item.dataset]||0,item.revision);broker.notifyDatasetChanged(item.dataset,item.revision);}}}}catch{if(stopped||lifetime.signal.aborted)return;await new Promise(ok=>{const t=setTimeout(ok,backoff);lifetime.signal.addEventListener('abort',()=>{clearTimeout(t);ok();},{once:true});});backoff=Math.min(5000,backoff*2);}}};void watch();`
           : "";
+        // dohc's own tab tells main, which shows the error beside the app. The person's own browser, from Open in
+        // browser, has no dohc around it, so the page itself says so, with the error. The verifier reads the frame
+        // itself and keeps it.
+        const crashed = launchOptions?.keepAlive
+          ? "host.crashed?.({message},{activated:false,signal:lifetime.signal}).catch(()=>{})"
+          : launchOptions?.observeBroker
+            ? "undefined"
+            : `(()=>{if(stopped)return;stop();const status=document.getElementById('status'),detail=document.createElement('p');status.textContent=${JSON.stringify(APP_STOPPED_WORKING)};detail.id='detail';detail.textContent=message.slice(0,500);status.after(detail);})()`;
         const script = `(()=>{
           const handoff=location.hash.slice(1),key='dohc-local-app-proof';history.replaceState(null,'','/bootstrap');
           const lifetime=new AbortController();let frame,proof,stopped=false;
@@ -559,7 +569,7 @@ export async function createLocalAppLaunchHost(options: {
           request.then(async r=>{if(!r.ok)throw Error();const value=await r.json();if(stopped)return;proof=value.proof;saveProof(proof);
             frame=document.createElement('iframe');frame.title='Local app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.style='display:block;border:0;width:100%;height:100vh';
             const host=${hostActions};const broker=(${appBrokerSource})(frame,(body,signal,request)=>{if(body.op==='backend.upload'){const{bytes,...meta}=body;return fetch('/backend',{method:'POST',headers:{'content-type':'application/octet-stream','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0','x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))},body:bytes,signal});}return fetch(body.op==='backend.file'?'/file':'/backend',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0'},body:request.bodyJson??JSON.stringify(body),signal});},lifetime.signal,${observe},${brokerLimits},host);
-            addEventListener('message',event=>{if(event.source!==frame.contentWindow)return;const scheme=event.data?.kind==='dohc-color-scheme'?event.data.scheme:null;if(scheme==='light'||scheme==='dark')frame.style.colorScheme=scheme;const message=event.data?.kind==='dohc-app-error'?event.data.message:null;if(typeof message==='string')host.crashed?.({message},{activated:false,signal:lifetime.signal}).catch(()=>{});},{signal:lifetime.signal});
+            addEventListener('message',event=>{if(event.source!==frame.contentWindow)return;const scheme=event.data?.kind==='dohc-color-scheme'?event.data.scheme:null;if(scheme==='light'||scheme==='dark')frame.style.colorScheme=scheme;const message=event.data?.kind==='dohc-app-error'?event.data.message:null;if(typeof message==='string')${crashed};},{signal:lifetime.signal});
             frame.srcdoc=value.html;document.body.append(frame);const enter=()=>{const at=document.activeElement;if(document.hasFocus()&&(at===document.body||at===frame))frame.contentWindow?.focus();};frame.addEventListener('load',enter,{signal:lifetime.signal});addEventListener('focus',enter,{signal:lifetime.signal});const status=document.getElementById('status');status.textContent='';status.style.margin='0';
             ${eventLoop}
             ${browserLifetime}
