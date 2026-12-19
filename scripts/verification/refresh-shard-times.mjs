@@ -4,9 +4,12 @@ import { resolve } from "node:path";
 // Small files still cost time without rounding them up to a full second.
 export const MIN_TASK_SECONDS = 0.05;
 
-// The test file a time belongs to: a package test file's own path, or a node:test file's after `node:`.
-const testFile = (key) =>
-  key.startsWith("node:") ? key.slice(5) : /^[\w-]+:/u.test(key) || !key.includes("/") ? null : key;
+// The test file a time belongs to: a package test file's own path, or the path after `node:` or
+// `self-host-native:`. Other keys, such as typecheck steps, desktop tags and native test names, name no file.
+const testFile = (key) => {
+  const path = key.replace(/^(?:node|self-host-native):/u, "");
+  return /^[^\s:]*\/[^\s:]*$/u.test(path) ? path : null;
+};
 
 /** New times from passing JavaScript results. A time for a test file that `exists` no longer finds is dropped. */
 export function refreshShardTimes(records, current = {}, exists = () => true) {

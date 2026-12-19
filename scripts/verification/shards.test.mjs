@@ -1041,6 +1041,9 @@ test("a refresh drops the times of test files that are gone and keeps the rest",
     "node:scripts/kept.test.mjs": 5,
     "typecheck:@dohc/desktop": 6,
     "desktop:@two-computer-drag": 7,
+    "self-host-native:services/share-web/src/deletedNative.integration.ts": 9,
+    "self-host-native:services/share-web/src/keptNative.integration.ts": 10,
+    "self-host-native:keeps a deleted/renamed note live": 11,
   };
   const record = {
     scope: "js",
@@ -1054,6 +1057,8 @@ test("a refresh drops the times of test files that are gone and keeps the rest",
     [unmeasured]: 2,
     "desktop:@two-computer-drag": 7,
     "node:scripts/kept.test.mjs": 5,
+    "self-host-native:keeps a deleted/renamed note live": 11,
+    "self-host-native:services/share-web/src/keptNative.integration.ts": 10,
     "typecheck:@dohc/desktop": 6,
   });
 });
