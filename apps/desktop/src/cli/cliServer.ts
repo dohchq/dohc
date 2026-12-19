@@ -4499,7 +4499,10 @@ async function dispatchWorkspace(
           .getThread({ workspaceId: context.workspaceId, threadId })
           .then(
             ({ thread }) => thread.linkedFile,
-            (error: unknown) => void options.onError?.(error),
+            (error: unknown) => {
+              options.onError?.(error);
+              return undefined;
+            },
           );
         if (linked) {
           await noticeAgentComment(context, options, {

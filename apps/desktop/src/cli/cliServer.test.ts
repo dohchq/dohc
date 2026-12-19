@@ -3253,7 +3253,7 @@ describe("CLI socket server", () => {
   });
 
   it("tells the person their agent commented on a file, unless dohc started its run", async () => {
-    const commented = vi.fn(async () => undefined);
+    const commented = vi.fn<NonNullable<CliServerOptions["agentCommented"]>>(async () => undefined);
     serverOptions.agentCommented = commented;
     const comment = (body: string) =>
       invokeAny("fileChatStart", {
