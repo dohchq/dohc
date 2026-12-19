@@ -323,9 +323,8 @@ export function CanvasInk(props: Props) {
           m.box.y + m.box.height <= selected.y + selected.height,
       )
     : [];
-  // Without a marquee around marks, Ask in Room sends every mark the person drew.
-  const marquee = chosen.length ? selected : undefined;
-  const sending = marquee ? chosen : marks.filter((m) => !m.proposal);
+  // Without a marquee, Ask in Room sends every non-proposal mark on the canvas.
+  const sending = selected ? chosen : marks.filter((m) => !m.proposal);
   const batch = marks.find((m) => m.proposal)?.proposal;
   const proposals = batch ? marks.filter((m) => m.proposal === batch) : [];
   const reviewToken = useRequestSequence([session, writable]);
@@ -476,7 +475,7 @@ export function CanvasInk(props: Props) {
     setPreview([]);
   }
   async function ask() {
-    if (!props.canAsk || !sending.length || busy || !session) return;
+    if (!props.canAsk || !sending.length || label || busy || !session) return;
     const token = request.next();
     setBusy(true);
     try {
@@ -487,7 +486,7 @@ export function CanvasInk(props: Props) {
           placements.some((p) => p.id === c.id && p.source) &&
           sending.some(
             (m) =>
-              intersects(marquee ?? m.box, c.bounds) ||
+              intersects(selected ?? m.box, c.bounds) ||
               m.bind?.start?.id === c.id ||
               m.bind?.end?.id === c.id,
           ),
@@ -732,7 +731,7 @@ export function CanvasInk(props: Props) {
               {props.canAsk && (
                 <button
                   className="cv-btn"
-                  disabled={!sending.length || busy || !!message}
+                  disabled={!sending.length || !!label || busy || !!message}
                   title="Add a picture of the selected marks, or your marks on the canvas, and widget outlines to a Room draft"
                   onClick={() => void ask()}
                 >

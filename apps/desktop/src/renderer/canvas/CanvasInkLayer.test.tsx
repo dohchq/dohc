@@ -267,6 +267,17 @@ it("narrows Ask in Room to the marks inside a marquee", async () => {
     expect(marks).toHaveLength(1);
     expect(marks[0]).toBeLessThan(100);
     expect(nearby).toEqual([]);
+
+    // An explicit marquee around empty space disables Ask in Room instead of sending everything.
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 2, clientX: 400, clientY: 800 });
+    fireEvent.pointerUp(surface, { pointerId: 2, clientX: 500, clientY: 900 });
+    expect(screen.getByRole("button", { name: "Ask in Room" }).hasAttribute("disabled")).toBe(true);
+
+    // While a Text label input is open, Ask in Room stays disabled so unfinished text isn't dropped.
+    fireEvent.click(screen.getByRole("button", { name: "Text" }));
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 3, clientX: 200, clientY: 200 });
+    expect(screen.getByLabelText("Drawing text")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ask in Room" }).hasAttribute("disabled")).toBe(true);
   } finally {
     delete proto.getScreenCTM;
     element.setPointerCapture = capture;
