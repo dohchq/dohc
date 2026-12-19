@@ -431,6 +431,53 @@ it("says why Send test didn't run when another agent holds the workspace", async
   );
 });
 
+it("shows the check after Add as still running when Settings opens again, and holds Send test until it replies", async () => {
+  const firstCheck = deferred<RunnerSelfTestResult>();
+  bridgeMock.runnerSelfTest.mockReturnValueOnce(firstCheck.promise);
+  let saved = SETTINGS;
+  const onSave = vi.fn(async (settings: DesktopUserSettings) => {
+    saved = settings;
+    bridgeMock.getUserSettings.mockResolvedValue({ settings, source: "stored" });
+    return { settings, source: "stored" as const };
+  });
+  // Settings closes and opens again inside the same visit to the workspace.
+  const settingsSheet = (open: boolean) => (
+    <WorkspaceSessionProvider workspaceId="ws-1">
+      {open ? (
+        <AgentList
+          workspaceId="ws-1"
+          workspaceName="Trip"
+          settings={saved}
+          config={null}
+          sessionRecorderOn
+          onSave={onSave}
+          onOrder={vi.fn(async () => true)}
+          onError={vi.fn()}
+          onNotice={vi.fn()}
+          onOpenSettingsFile={vi.fn()}
+        />
+      ) : null}
+    </WorkspaceSessionProvider>
+  );
+  const { rerender } = render(settingsSheet(true));
+  await addAgent("codex");
+  await waitFor(() => expect(bridgeMock.runnerSelfTest).toHaveBeenCalledOnce());
+  rerender(settingsSheet(false));
+  rerender(settingsSheet(true));
+
+  const added = Object.keys(saved.agents).find((id) => !Object.hasOwn(SETTINGS.agents, id))!;
+  const agentPage = await openAgent(saved.agents[added]!.name);
+  expect(agentPage.getByTestId("agent-check-state").textContent).toContain("Checking…");
+  expect(agentPage.getByTestId<HTMLButtonElement>("agent-check").disabled).toBe(true);
+
+  firstCheck.resolve({ ok: true, detail: "Runner self-test passed." });
+  await waitFor(() =>
+    expect(agentPage.getByTestId("agent-check-state").textContent).toMatch(/Replied in \d+ s/),
+  );
+  expect(agentPage.getByTestId<HTMLButtonElement>("agent-check").disabled).toBe(false);
+  expect(bridgeMock.runnerSelfTest).toHaveBeenCalledOnce();
+});
+
 it("asks before removing the agent automations wake, and names the one they wake next", async () => {
   const { onSave, onNotice } = renderList();
   await removeAgent("Claude Code");
