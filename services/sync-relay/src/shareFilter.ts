@@ -193,6 +193,18 @@ export function leavesOutCanvasLists(selector: ShareSelector): boolean {
   return selector.levelAt !== undefined && LEAVES_OUT_LISTS.has(selector.levelAt);
 }
 
+// Whether a share leaves `path` out as a canvas list folder below `granted`.
+// A grant of a path inside a canvas leaves out every list folder in it, so a
+// grant of the list folder itself serves nothing. This still counts it as
+// reaching the list, on purpose: a pause check fails closed.
+export function leavesOutBelow(selector: ShareSelector, granted: string, path: string): boolean {
+  return (
+    leavesOutCanvasLists(selector) &&
+    selector.levelAt!(path) === null &&
+    selector.levelAt!(granted) !== null
+  );
+}
+
 // A recipient whose share leaves canvas lists out can't start one either: a
 // list marker would take its folder out of their own share.
 function startsLeftOutList(selector: ShareSelector, path: string): boolean {

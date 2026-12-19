@@ -1521,3 +1521,192 @@ automations:
     expect(reads).toHaveLength(3);
   });
 });
+
+// A share of a canvas leaves every list folder inside it out (ADR 0023), so an
+// Edit recipient can't change the list's automations, and the relay's own
+// check doesn't stop its webhooks. Any other Edit reach still stops them.
+// The automation reach check reads the owner's share listing, which doesn't
+// say yet which folders a canvas share leaves out, so it still stops them.
+describe("outbound webhooks from a list inside a canvas folder", () => {
+  const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
+  const LIST = `${CANVAS}/${COLLECTION}`;
+  const PING_YAML = `version: 1
+automations:
+  - id: ping-hook
+    name: Ping webhook
+    when: record-added
+    do:
+      - http: https://hooks.example.com/ping
+        body:
+          title: '=record.Title'
+`;
+
+  async function canvasListWebhook(collectionPath = LIST) {
+    const { storage, handler, sent } = await setup();
+    await commitFiles(handler, [
+      { objectId: "obj-layout", path: `${CANVAS}/canvas.dohc.json`, text: '{"widgets":[]}' },
+      {
+        objectId: "obj-schema",
+        path: `${collectionPath}/collection.yaml`,
+        text: COLLECTION_SCHEMA,
+      },
+      { objectId: "obj-auto", path: `${collectionPath}/automations.yaml`, text: PING_YAML },
+    ]);
+    const parsed = parseAutomationsFile(PING_YAML);
+    if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") {
+      throw new Error("Invalid test YAML");
+    }
+    const approval = {
+      approvalDigest: computeHttpStepApprovalDigest({
+        collectionId: "obj-schema",
+        collectionPath,
+        automationId: "ping-hook",
+        step: parsed.entries[0].automation.do[0] as AutomationHttpStep,
+        secretBindings: new Map(),
+      })!,
+      collectionId: "obj-schema",
+      collectionPath,
+      automationId: "ping-hook",
+      stepOrdinal: 0,
+    };
+    const approved = await handler(
+      request(OWNER, `/sync/${WORKSPACE}/webhooks/http-approvals`, jsonBody(approval)),
+    );
+    expect(approved.status, await approved.clone().text()).toBe(200);
+    let deliveries = 0;
+    const dispatch = async () => {
+      const response = await handler(
+        request(
+          OWNER,
+          `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
+          jsonBody({
+            ...approval,
+            deliveryId: createHash("sha256").update(`delivery-${deliveries++}`).digest("hex"),
+            chainDepth: 0,
+            evaluatedSafeHeaders: [],
+            evaluatedBody: JSON.stringify({ title: "Hello" }),
+            defaultContentType: "application/json",
+          }),
+        ),
+      );
+      return { status: response.status, body: await response.json() };
+    };
+    expect(await dispatch()).toEqual({ status: 200, body: { ok: true, status: 200 } });
+    // A Group grant on a channel, with its folder.
+    const groupGrant = (paths: string[]) =>
+      expect(
+        storage.createShare({
+          share: {
+            shareId: "s-group",
+            workspaceId: WORKSPACE,
+            granterUserId: OWNER,
+            selectorJson: JSON.stringify({
+              kind: "group",
+              channelWireId: "ch-room",
+              paths,
+              versionId: null,
+            }),
+            createdAtMs: 1,
+          },
+          grant: {
+            grantId: "g-group",
+            shareId: "s-group",
+            principalKind: "user",
+            principalUserId: "collab",
+            principalEmail: null,
+            access: "read-write",
+            generation: 1,
+            status: "active",
+            createdAtMs: 1,
+            revokedAtMs: null,
+            parentGrantId: null,
+          },
+        }),
+      ).toBe(true);
+    return { handler, sent, dispatch, groupGrant };
+  }
+
+  // The relay's own check stops a webhook with this reason, before the
+  // automation reach check, which names the editor, runs.
+  const stoppedByRelay = {
+    status: 403,
+    body: expect.objectContaining({
+      ok: false,
+      error: "reach_stopped",
+      reason: "This Collection is not private.",
+    }),
+  };
+
+  it("passes the relay's own check when the owner shares the canvas at Edit", async () => {
+    const { handler, sent, dispatch } = await canvasListWebhook();
+    await createShare(handler, OWNER, WORKSPACE, {
+      recipientUserId: "editor-1",
+      paths: [CANVAS],
+      access: "edit",
+    });
+    expect(await dispatch()).toEqual({
+      status: 403,
+      body: expect.objectContaining({
+        error: "reach_stopped",
+        reason: expect.stringContaining("editor-1@dohc.test can also edit Tasks"),
+      }),
+    });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("stops when an Edit share of the list folder itself reaches it", async () => {
+    for (const paths of [[LIST], [CANVAS, LIST]]) {
+      const { handler, sent, dispatch } = await canvasListWebhook();
+      await createShare(handler, OWNER, WORKSPACE, {
+        recipientUserId: "editor-1",
+        paths,
+        access: "edit",
+      });
+      expect(await dispatch(), paths.join(", ")).toEqual(stoppedByRelay);
+      expect(sent).toHaveLength(1);
+    }
+  });
+
+  it("passes the relay's own check for a Group on the canvas, and stops for a Group on the list", async () => {
+    const room = await canvasListWebhook();
+    room.groupGrant([CANVAS]);
+    // The owner's log names no such channel, so the automation reach check
+    // counts no files for this Group, and the webhook sends.
+    expect(await room.dispatch()).toEqual({ status: 200, body: { ok: true, status: 200 } });
+    expect(room.sent).toHaveLength(2);
+
+    const list = await canvasListWebhook();
+    list.groupGrant([LIST]);
+    expect(await list.dispatch()).toEqual(stoppedByRelay);
+    expect(list.sent).toHaveLength(1);
+  });
+
+  it("stops a list outside the canvas that the same Edit share reaches", async () => {
+    const { handler, sent, dispatch } = await canvasListWebhook(COLLECTION);
+    await createShare(handler, OWNER, WORKSPACE, {
+      recipientUserId: "editor-1",
+      paths: [CANVAS, COLLECTION],
+      access: "edit",
+    });
+    expect(await dispatch()).toEqual(stoppedByRelay);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("stops when a member of the home can edit it, as before", async () => {
+    const { handler, sent, dispatch } = await canvasListWebhook();
+    const invited = await handler(
+      request(
+        OWNER,
+        `/sync/${WORKSPACE}/members/invites`,
+        jsonBody({ email: "member@dohc.test", workspaceName: "Community" }),
+      ),
+    );
+    expect(invited.status, await invited.clone().text()).toBe(200);
+    const level = await handler(
+      request(OWNER, `/sync/${WORKSPACE}/members/level`, jsonBody({ level: "edit" })),
+    );
+    expect(level.status, await level.clone().text()).toBe(200);
+    expect(await dispatch()).toEqual(stoppedByRelay);
+    expect(sent).toHaveLength(1);
+  });
+});

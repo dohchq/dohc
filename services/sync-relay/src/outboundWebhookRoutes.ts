@@ -57,6 +57,7 @@ import {
   COLLECTION_SCHEMA_FILE,
   effectiveShareSelector,
   fileSideOf,
+  leavesOutBelow,
   MAIN_VERSION_ID,
   parseStoredAnyShareSelectorJson,
 } from "./shareFilter";
@@ -144,6 +145,8 @@ function hasActiveNonOwnerEditGrantForPaths(
   sourcePaths: readonly string[],
 ): boolean {
   const looseSources = sourcePaths.map(loosePathKey);
+  let lists: readonly string[] | undefined;
+  const canvasLists = () => (lists ??= storage.canvasListFolders(workspaceId));
   for (const grant of storage.listActiveWorkspaceShareGrants(workspaceId)) {
     if (grant.principalKind === "user" && grant.principalUserId === ownerUserId) continue;
     // Unclaimed invites cannot edit anything until claimed; once claimed,
@@ -156,8 +159,8 @@ function hasActiveNonOwnerEditGrantForPaths(
       if (memberMayEdit(storage, workspaceId, grant, sourcePaths)) return true;
       continue;
     }
-    // Covering list folders inside a canvas pauses more, never less.
-    const effective = effectiveShareSelector("covered", storedSelector, grant.access);
+    // A share of a canvas leaves the list folders inside it out, so it can't edit their files.
+    const effective = effectiveShareSelector(canvasLists, storedSelector, grant.access);
     if (effective === null) return true;
     const fileSide = fileSideOf(effective);
     if (fileSide === null) continue;
@@ -165,7 +168,13 @@ function hasActiveNonOwnerEditGrantForPaths(
     if (fileSide.access !== "edit") continue;
     for (const granted of fileSide.paths) {
       const looseGranted = loosePathKey(granted);
-      if (looseSources.some((source) => pathWithinFolder(source, looseGranted))) {
+      if (
+        sourcePaths.some(
+          (source, index) =>
+            pathWithinFolder(looseSources[index]!, looseGranted) &&
+            !leavesOutBelow(fileSide, granted, source),
+        )
+      ) {
         return true;
       }
     }
