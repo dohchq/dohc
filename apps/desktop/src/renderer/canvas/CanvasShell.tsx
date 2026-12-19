@@ -143,7 +143,7 @@ import {
 } from "./canvasStore";
 import { starterTitle } from "@dohc/workspace-contracts/canvas";
 import { browserCardSource, type Card, type WorkCard } from "../../canvasLayout";
-import type { CanvasContext, Camera, Placement, Point, Source } from "./types";
+import type { Bounds, CanvasContext, Camera, Placement, Point, Source } from "./types";
 import {
   appKey,
   changeView,
@@ -902,6 +902,7 @@ function Desk({
       return ack({ error: "This canvas is not open in dohc." });
     if (!url || limit <= 0) return ack({ error: `dohc can’t open this web address. ${LIMIT}` });
     let placementId = event.placementId;
+    let placedBounds: Bounds | undefined;
     const source = { kind: "browser", url, profile } as const;
     if (placementId) {
       if (!record.layout.cards.some((c) => c.id === placementId && isBrowserCard(c)))
@@ -915,6 +916,7 @@ function Desk({
       const added = edit(canvasId, (now) => {
         const next = placeCards(now, [{ source, reference: "browser" }], center, size);
         placed = next.focus?.id;
+        placedBounds = next.focus?.bounds;
         return next.layout;
       });
       placementId = added ? placed : undefined;
@@ -932,6 +934,23 @@ function Desk({
     if (!confirmed || !live.current) return;
     // The canvas is on screen before the guest mounts, so the agent's next request finds it visible.
     if (selected.current !== canvasId) flushSync(() => select(canvasId));
+    // A new browser keeps clear of the Room and can land past the window's edge.
+    // Bring it into view, as placing one from Add does, so the person sees what the agent drives.
+    if (placedBounds && stage.current) {
+      const { x, y, width, height } = placedBounds;
+      const area = viewport({ width: window.innerWidth, height: window.innerHeight });
+      const { zoom } = cameraFor(canvasId);
+      const center = stage.current.center();
+      const halfW = area.width / (2 * zoom),
+        halfH = area.height / (2 * zoom);
+      if (
+        x < center.x - halfW ||
+        x + width > center.x + halfW ||
+        y < center.y - halfH ||
+        y + height > center.y + halfH
+      )
+        stage.current.centerOn(placedBounds);
+    }
     if (!wasRunning) launches.current.set(key, event.url);
     startRunning({ key, canvas: canvasId, title: sourceName(source), kind: "browser" });
   });
