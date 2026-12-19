@@ -45,6 +45,8 @@ export interface AgentRunUndoDialogProps {
   onSuccessNotice: (message: string, undo?: () => void) => void;
   // Opens this dialog again for the undo the operation recorded, to put it back.
   onUndoRestore?: (correlationId: string) => void;
+  // Opens this dialog again for this run, as Try again does once it has closed.
+  onReopen?: () => void;
   onError: (
     fallback: string,
     error: unknown,
@@ -114,6 +116,7 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
     onRestored,
     onSuccessNotice,
     onUndoRestore,
+    onReopen,
     onError,
     onClose,
     canvasTitles,
@@ -149,6 +152,7 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
   );
 
   const removesFiles = effectiveRestorable.some((item) => item.action === "delete");
+  const reopen = onReopen ?? null;
   const errorIdentity = `agent-run-undo:${JSON.stringify([workspaceId, kind, agentRunId])}`;
 
   async function runUndo() {
@@ -187,18 +191,25 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
         },
         (path) => !deletedPaths.has(path),
       );
-      if (!request.isCurrent(token)) return;
+      // The dialog can close while its undo runs, as when the workspace stops.
+      // Notices still say what happened; only an open dialog shows it too.
+      const shown = request.isCurrent(token);
       if (result.policyUnreadable?.length) {
         const message = unreadablePolicyMessage(result.policyUnreadable, isRestoreBatch);
-        onError(message, new Error(message), () => void planQuery.retry(), errorIdentity);
-        void planQuery.retry();
+        onError(
+          message,
+          new Error(message),
+          shown ? () => void planQuery.retry() : reopen,
+          errorIdentity,
+        );
+        if (shown) void planQuery.retry();
         return;
       }
       if (result.restored.length > 0) {
         onRestored();
       }
       if (result.failed.length > 0) {
-        setPartialResult(result);
+        if (shown) setPartialResult(result);
         const failureSummary = result.failed
           .map((item) => `${item.path}: ${item.detail}`)
           .join("; ");
@@ -209,15 +220,18 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
         onError(
           fallback,
           new Error(failureSummary),
-          () => {
-            setPartialResult(null);
-            void planQuery.retry();
-          },
+          shown
+            ? () => {
+                setPartialResult(null);
+                void planQuery.retry();
+              }
+            : reopen,
           errorIdentity,
         );
         return;
       }
       if (result.restored.length === 0) {
+        if (!shown) return;
         const changedSincePreview = result.skipped.some(
           (item) =>
             item.reason === "not-in-plan" ||
@@ -243,15 +257,14 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
       } else {
         onSuccessNotice(notice);
       }
-      onClose();
+      if (shown) onClose();
     } catch (error) {
-      if (!request.isCurrent(token)) return;
       onError(
         isRestoreBatch
           ? "dohc could not undo this restore."
           : "dohc could not undo this agent run.",
         error,
-        () => void runUndo(),
+        request.isCurrent(token) ? () => void runUndo() : reopen,
         errorIdentity,
       );
     } finally {

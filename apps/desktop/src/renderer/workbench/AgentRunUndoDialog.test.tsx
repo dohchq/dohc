@@ -36,13 +36,32 @@ function renderDialog(overrides: Partial<AgentRunUndoDialogProps> = {}) {
     onClose: vi.fn(),
     ...overrides,
   };
-  render(
+  const { unmount } = render(
     <WorkspaceSessionProvider workspaceId={props.workspaceId}>
       <AgentRunUndoDialog {...props} />
     </WorkspaceSessionProvider>,
   );
-  return props;
+  return { ...props, unmount };
 }
+
+const ONE_FILE_PLAN: PlanUndoAgentRunResult = {
+  agentRunId: "run-1",
+  agentName: "Rover",
+  planToken: "plan-token-closed",
+  truncated: false,
+  scannedChanges: 1,
+  restorable: [
+    {
+      objectId: "obj-a",
+      path: "notes/a.md",
+      earliestMomentId: "m-1",
+      latestMomentId: "m-1",
+      momentCount: 1,
+      action: "restore",
+    },
+  ],
+  skipped: [],
+};
 
 describe("AgentRunUndoDialog", () => {
   it("shows honest copy, restorable and skipped files, DangerButton for deletions, and confirms with expectedTargets", async () => {
@@ -224,6 +243,57 @@ describe("AgentRunUndoDialog", () => {
       expect.any(Function),
       expect.stringContaining("agent-run-undo:"),
     );
+  });
+
+  // The workspace stopping, or another undo opening, closes the dialog while
+  // its undo still runs.
+  it("tells Notices when the undo fails after its dialog closed, and Try again opens Undo run again", async () => {
+    planUndoAgentRun.mockResolvedValueOnce(ONE_FILE_PLAN);
+    let fail!: (cause: Error) => void;
+    undoAgentRun.mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)));
+    const onReopen = vi.fn();
+    const props = renderDialog({ onReopen });
+    fireEvent.click(await screen.findByTestId("agent-run-undo-confirm"));
+    await waitFor(() => expect(undoAgentRun).toHaveBeenCalledTimes(1));
+    props.unmount();
+
+    fail(new Error("The workspace stopped."));
+    await waitFor(() =>
+      expect(props.onError).toHaveBeenCalledWith(
+        "dohc could not undo this agent run.",
+        expect.any(Error),
+        expect.any(Function),
+        expect.stringContaining("agent-run-undo:"),
+      ),
+    );
+    vi.mocked(props.onError).mock.calls[0]![2]!();
+    expect(onReopen).toHaveBeenCalledTimes(1);
+    expect(undoAgentRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells Notices what an undo did when it finishes after its dialog closed, and leaves the next dialog open", async () => {
+    planUndoAgentRun.mockResolvedValueOnce(ONE_FILE_PLAN);
+    let finish!: (result: UndoAgentRunResult) => void;
+    undoAgentRun.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const onUndoRestore = vi.fn();
+    const props = renderDialog({ onUndoRestore });
+    fireEvent.click(await screen.findByTestId("agent-run-undo-confirm"));
+    await waitFor(() => expect(undoAgentRun).toHaveBeenCalledTimes(1));
+    props.unmount();
+
+    finish({
+      agentRunId: "run-1",
+      correlationId: "restore-agent-run-closed",
+      truncated: false,
+      restored: [{ path: "notes/a.md", restored: "text", restoredMomentId: "r-1" }],
+      skipped: [],
+      failed: [],
+    });
+    await waitFor(() =>
+      expect(props.onSuccessNotice).toHaveBeenCalledWith("Undid 1 file.", expect.any(Function)),
+    );
+    expect(props.onRestored).toHaveBeenCalledTimes(1);
+    expect(props.onClose).not.toHaveBeenCalled();
   });
 
   it("offers a visible reverse path via toast undo on success and via button on partial failure", async () => {
