@@ -1,22 +1,27 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { installFakeAgentTools, openAgentRoom } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
+import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  createSiblingWorkspaceDir,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  seedCloudCredentials,
   seedWorkspaceManifest,
+  seedWorkspaceRegistry,
   type TempWorkspace,
   openCanvasSettings,
   closeSettingsIfOpen,
   createCanvas,
+  waitForWorkspaceReady,
 } from "./helpers/workspace";
 
 const REPORT = "done: checked the exports";
@@ -534,6 +539,137 @@ test("an agent's reply in Notices opens its Room at the reply, washed and focuse
     ).toHaveCount(1);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("a Notice about a Room message in another workspace opens that Room at the message", async () => {
+  test.setTimeout(240_000);
+  const temp = await createTempWorkspace();
+  const other = await createSiblingWorkspaceDir(temp, "workspace-b");
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  let relay: SyncRelayHandle | null = null;
+  const owner = "notice-other-workspace-owner";
+  const token = `test:${owner}`;
+  const synced = "notice-other-workspace-a";
+  try {
+    relay = await spawnSyncRelay({ dbPath: join(temp.baseDir, "relay", "relay.sqlite") });
+    const claim = await fetch(`${relay.baseUrl}/sync/workspaces`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: synced }),
+    });
+    expect(claim.ok).toBe(true);
+    await seedWorkspaceManifest(temp, synced);
+    await seedWorkspaceManifest(other, "notice-other-workspace-b");
+    await seedWorkspaceRegistry(temp, [
+      {
+        workspaceId: synced,
+        rootPath: temp.rootPath,
+        remote: { serverUrl: relay.baseUrl, ownerUserId: owner },
+      },
+      { workspaceId: "notice-other-workspace-b", rootPath: other.rootPath },
+    ]);
+    await seedCloudCredentials(temp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      userId: owner,
+      token,
+    });
+    await seedRunnerSettings(temp, "report");
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { app, page } = desktop;
+    await waitForWorkspaceReady(page);
+    const room = await openAgentRoom(page);
+    const current = page.locator("[data-current-canvas]");
+    const asked = (await current.getAttribute("data-current-canvas"))!;
+    const composer = room.getByTestId("chats-lane-composer");
+    await composer.fill("plan the Saturday walk");
+    await composer.press("Enter");
+    const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
+    await expect(reply).toHaveCount(1);
+    const message = (await reply.getAttribute("data-message-id"))!;
+    const thread = await page.evaluate(async (workspaceId) => {
+      const api = (
+        window as unknown as {
+          dohcDesktop: {
+            listChatChannels(payload: {
+              workspaceId: string;
+            }): Promise<{ channels: Array<{ id: string; kind: string }> }>;
+            listChannelThreads(payload: {
+              workspaceId: string;
+              channelId: string;
+              lane: "chat";
+            }): Promise<{
+              threads: Array<{ id: string; openingMessage?: { bodySnippet: string } }>;
+            }>;
+          };
+        }
+      ).dohcDesktop;
+      for (const channel of (await api.listChatChannels({ workspaceId })).channels) {
+        if (channel.kind === "dm") continue;
+        const { threads } = await api.listChannelThreads({
+          workspaceId,
+          channelId: channel.id,
+          lane: "chat",
+        });
+        const found = threads.find((candidate) =>
+          candidate.openingMessage?.bodySnippet.includes("Saturday walk"),
+        );
+        if (found) return found.id;
+      }
+      throw new Error("the Room has no conversation");
+    }, synced);
+
+    // In the other workspace, the account's Notice names the message but not its Room.
+    await app.evaluate(({ Menu }, label) => {
+      const file = Menu.getApplicationMenu()?.items.find((item) => item.label === "File");
+      const recent = file?.submenu?.items.find((item) => item.label === "Open recent");
+      recent?.submenu?.items.find((item) => item.label === label)?.click();
+    }, basename(other.rootPath));
+    await expect(page).toHaveTitle(basename(other.rootPath));
+    await waitForWorkspaceReady(page);
+    const posted = await fetch(`${relay.baseUrl}/sync/notices`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        noticeId: "walk-mention",
+        recipientUserId: owner,
+        workspaceId: synced,
+        kind: "mention",
+        title: "Kit mentioned you",
+        body: "Can you plan the Saturday walk?",
+        target: { thread, message },
+        originInstallId: "another-computer",
+      }),
+    });
+    expect(posted.status).toBe(200);
+    // Main reads the account's Notices when a window gains focus.
+    await app.evaluate(({ app, BrowserWindow }) =>
+      app.emit("browser-window-focus", {}, BrowserWindow.getAllWindows()[0]!),
+    );
+    await page.getByTestId("notice-center-toggle").click();
+    const center = page.getByTestId("notice-center");
+    const row = center
+      .locator('li[data-testid^="sent-notice-"]')
+      .filter({ hasText: "Kit mentioned you" });
+    await expect(row).toHaveCount(1, { timeout: 60_000 });
+    await row.click();
+
+    await expect(page).toHaveTitle(basename(temp.rootPath));
+    await expect(current).toHaveAttribute("data-current-canvas", asked);
+    const landed = page.locator(
+      '[data-current-canvas] [data-canvas-room] [data-testid="chats-lane-message"].dohc-target-flash',
+    );
+    await expect(landed).toHaveCount(1);
+    await expect(landed).toHaveAttribute("data-message-id", message);
+  } finally {
+    // The relay's database is in the workspace's folder, so it stops first.
+    await cleanupDesktopWorkspace(desktop, {
+      cleanup: async () => {
+        await relay?.stop();
+        await temp.cleanup();
+      },
+    });
   }
 });
 
