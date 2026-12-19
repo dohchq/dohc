@@ -151,8 +151,8 @@ async function writeAsPerson(
   person: LocalPersonAuthor,
   options: { expectedContentHash?: string; createOnly?: boolean; signal: AbortSignal },
 ): Promise<boolean> {
-  // `absolutePath` is where the caller's check resolved; the write, and the
-  // caller's disk write after false, keep to it.
+  // `absolutePath` is where the caller's check resolved. The write keeps to
+  // it, and the check repeats before the caller writes the disk instead.
   const path = await stillChecked(rootPath, absolutePath);
   if (!capture) return false;
   // History keeps no file over this size, so capture has nothing to credit.
@@ -170,9 +170,11 @@ async function writeAsPerson(
     requirePublishedWrite(path, outcome);
     return true;
   } catch (error) {
-    if (!(error instanceof CaptureNotReadyError)) throw error;
-    await stillChecked(rootPath, absolutePath);
-    return false;
+    const notReady = error instanceof CaptureNotReadyError;
+    // Nothing was written, and the caller may write the disk next.
+    if (notReady || targetExists(error)) await stillChecked(rootPath, absolutePath);
+    if (notReady) return false;
+    throw error;
   }
 }
 
@@ -694,6 +696,7 @@ export function createWorkspaceFileMutationOwner<
               throw new Error("A live document cannot be replaced by an image attachment.");
             }
             await yDocSessions.withDocumentUnowned(authorityId, path.resolvedPath, async () => {
+              // The resolved path must still name an image.
               normalizeWorkspaceImageAssetPath(path.resolvedPath);
               const absolute = path.resolvedAbsolute;
               try {

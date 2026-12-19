@@ -1052,8 +1052,25 @@ describe("a person's own file writes", () => {
         expectedContentHash: hash("first\n"),
       }),
     ).rejects.toThrow("The file path changed.");
+    // History finds the image already there, and the path changes while it waited.
+    await mkdir(join(test.rootPath, "pictures"));
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: async () => {
+        await pointElsewhere("pictures")();
+        throw new VersionedTextStoreError("target-path-exists", "File already exists: dot.png");
+      },
+    });
+    await expect(
+      test.owner.writeAsset(trustedEvent, {
+        workspaceId,
+        relativePath: "pictures/dot.png",
+        bytes: new Uint8Array([1, 2, 3]),
+      }),
+    ).rejects.toThrow("The file path changed.");
 
     expect(capture.writes).toEqual([]);
+    await expect(access(join(test.rootPath, "other/dot.png"))).rejects.toThrow();
     expect(await readFile(join(test.rootPath, "other/plan.txt"), "utf8")).toBe("first\n");
     await expect(access(join(test.rootPath, "other/pixel.png"))).rejects.toThrow();
   });
