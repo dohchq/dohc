@@ -1491,11 +1491,32 @@ export function MarkdownView(props: {
     switchMode("wysiwyg");
   }
 
+  // A view that does not take focus by itself, such as a page on a canvas,
+  // answers Ctrl+/ once someone works in it, until they work somewhere else.
+  // Showing the source hides the editor and drops focus to the body, so focus
+  // alone would leave the page unable to switch back.
+  const ownsKeys = useRef(false);
+  useEffect(() => {
+    if (props.autoFocus !== false) return;
+    const claim = (event: Event) => {
+      ownsKeys.current = viewRef.current?.contains(event.target as Node) ?? false;
+    };
+    window.addEventListener("focusin", claim);
+    window.addEventListener("pointerdown", claim, true);
+    return () => {
+      window.removeEventListener("focusin", claim);
+      window.removeEventListener("pointerdown", claim, true);
+    };
+  }, [props.autoFocus]);
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!hasPrimaryModifier(event, window.dohcDesktop?.platform) || event.key !== "/") return;
-      // A view that does not take focus by itself leaves the shortcut alone.
-      if (props.autoFocus === false) return;
+      if (
+        props.autoFocus === false &&
+        !ownsKeys.current &&
+        !viewRef.current?.contains(document.activeElement)
+      )
+        return;
       event.preventDefault();
       // Engine mode: the same keystroke drives the source-view toggle (the
       // legacy mode cycle is meaningless there — the CRDT editor is the only

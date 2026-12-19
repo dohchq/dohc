@@ -44,6 +44,11 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     const editor = card.getByTestId("markdown-editor");
     await expect(editor).toBeFocused();
     await page.keyboard.type(" on Friday");
+    // The source shortcut answers on a canvas page that has focus, and toggles back.
+    await page.keyboard.press("Control+/");
+    await expect(card.getByTestId("view-markdown-source")).toBeVisible();
+    await page.keyboard.press("Control+/");
+    await expect(card.getByTestId("view-markdown-source")).toBeHidden();
     const line = editor.getByText("Pick up the prints on Friday");
     await line.hover();
     await line.dblclick({ position: { x: 8, y: 10 } });
