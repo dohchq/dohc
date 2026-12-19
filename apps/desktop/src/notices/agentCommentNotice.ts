@@ -19,7 +19,8 @@ export interface AgentComment {
 
 // "Nova commented on plan.md", with the comment's opening words, so the
 // person learns their agent left a comment. It opens the file at that
-// comment, and at the reply when it is one.
+// comment, and at the reply when it is one. Naming the message also marks it
+// as a reply rather than a failed run's reason.
 export function agentCommentNotice(comment: AgentComment): PostNoticeInput {
   const agent = noticeAgentName(comment.authorName);
   const what = comment.started ? `${agent} commented on` : `${agent} replied to a comment on`;
@@ -30,10 +31,7 @@ export function agentCommentNotice(comment: AgentComment): PostNoticeInput {
     kind: "agent-run",
     title: `${what} ${cutText(name, NOTICE_TITLE_MAX_CHARS - [...`${what} `].length)}`,
     body: replyExcerpt(comment.body),
-    target: {
-      thread: comment.threadId,
-      ...(comment.started ? {} : { message: comment.messageId }),
-    },
+    target: { thread: comment.threadId, message: comment.messageId },
     ...(comment.syncing ? {} : { onlyHere: true as const }),
   };
 }

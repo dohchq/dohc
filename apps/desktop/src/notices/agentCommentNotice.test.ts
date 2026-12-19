@@ -21,7 +21,8 @@ describe("agentCommentNotice", () => {
       kind: "agent-run",
       title: "Nova commented on plan.md",
       body: "Timing: Is 5 too early?",
-      target: { thread: "thread-1" },
+      // The comment's own message, so the row reads as a reply, not a failure.
+      target: { thread: "thread-1", message: "message-1" },
     });
   });
 

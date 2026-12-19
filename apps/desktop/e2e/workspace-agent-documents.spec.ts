@@ -629,6 +629,8 @@ test("a person learns from a Notice that their agent commented on a file", async
       .filter({ hasText: "commented on plan.md" });
     await expect(row).toHaveCount(1, { timeout: 30_000 });
     await expect(row).toContainText("Is 5 too early? The first train is 5:40.");
+    // It reads as the agent's comment, not as a run that failed.
+    await expect(row.getByRole("button", { name: "Details" })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("agent-comment-notice.png") });
     await row.click();
 

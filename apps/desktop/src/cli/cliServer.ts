@@ -4505,11 +4505,13 @@ async function dispatchWorkspace(
             },
           );
         if (linked) {
+          // The file's name now, if it moved since the comment started.
+          const path = await context.filePathForObjectId(linked.objectId).catch(() => null);
           await noticeAgentComment(context, options, {
             threadId,
             message,
             started: false,
-            path: linked.pathHint ?? null,
+            path: path ?? linked.pathHint ?? null,
           });
         }
       }
