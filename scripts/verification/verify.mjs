@@ -1159,6 +1159,8 @@ export async function verify(args) {
                   "--grep-invert",
                   desktopProofTags().selected.join("|"),
                   "--retries=1",
+                  // A broken build fails every test; stopping early keeps the nightly inside its time limit.
+                  "--max-failures=10",
                   "--reporter=list,json",
                 ],
                 { env },
@@ -1171,9 +1173,13 @@ export async function verify(args) {
               },
             );
           } finally {
+            try {
+              report.desktopSuite = JSON.parse(readLog(jsonReport) || "{}").stats;
+            } catch {
+              /* No report. */
+            }
             recordPlaywright("desktop-suite", jsonReport);
           }
-          report.desktopSuite = JSON.parse(readFileSync(jsonReport, "utf8")).stats;
           if (
             !(report.desktopSuite?.expected + (report.desktopSuite?.flaky ?? 0)) ||
             report.desktopSuite.unexpected

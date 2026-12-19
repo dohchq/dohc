@@ -439,6 +439,7 @@ function createVerificationFixtures(directory) {
           assert.ok(pr && fixture.desktopSuite,'Unselected desktop suite');
           assert.equal(args[args.indexOf('--grep-invert')+1],proofTags);
           assert.ok(args.includes('--retries=1'));
+          assert.ok(args.includes('--max-failures=10'));
           assert.ok(existsSync(join(repoRoot,'.dohc-dev/desktop-proofs-ran')),'The desktop suite ran before the desktop proofs');
           writeFileSync(join(repoRoot,'.dohc-dev/desktop-suite-ran'),'yes');
           const failed=process.env.FIXTURE_FAULT==='suite-failed';
@@ -446,6 +447,8 @@ function createVerificationFixtures(directory) {
             stats:{expected:failed?2:3,unexpected:failed?1:0,flaky:0,skipped:1},
             suites:[{suites:[{specs:[{title:'a card moves on the board',ok:!failed,file:'board.spec.ts',tests:[{...(failed?{status:'unexpected'}:{}),results:[{status:failed?'failed':'passed',duration:4000}]}]}]}]}],
           }));
+          // Playwright exits with a failure when a test fails.
+          if(failed) throw Object.assign(Error('fixture desktop suite failed'),{commandExitFailure:true});
           return {stdout:''};
         }
         writeFileSync(join(repoRoot,'.dohc-dev/desktop-proofs-ran'),'yes');
@@ -795,7 +798,7 @@ test(
                     /did not pass every required proof: .*@new-page-edit-link/,
                   shared: /fixture package test failed/,
                   "native-first": /fixture native proof failed/,
-                  "suite-failed": /The desktop suite did not complete a passing test run/,
+                  "suite-failed": /fixture desktop suite failed/,
                 };
                 assert.match(result.stderr, messages[fault]);
                 if (fault === "native-first") {
@@ -838,6 +841,17 @@ test(
                     result.stdout,
                   );
                 } else if (fault === "suite-failed") {
+                  assert.equal(
+                    report.steps.find((step) => step.name === "desktop-suite").verdict,
+                    "FAIL",
+                  );
+                  // A failed suite still reports its counts.
+                  assert.deepEqual(report.desktopSuite, {
+                    expected: 2,
+                    unexpected: 1,
+                    flaky: 0,
+                    skipped: 1,
+                  });
                   assert.deepEqual(report.failed, [
                     { step: "desktop-suite", test: "board.spec.ts › a card moves on the board" },
                   ]);
