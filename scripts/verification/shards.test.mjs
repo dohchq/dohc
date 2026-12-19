@@ -21,6 +21,7 @@ import {
   verifyCompletedCloud,
 } from "./cloud-aggregate.mjs";
 import { JS_SHARDS } from "./cloud.mjs";
+import { refreshShardTimes } from "./refresh-shard-times.mjs";
 import {
   RUST_ARCHIVE_PROOFS,
   RUST_POLICY_STEPS,
@@ -1026,4 +1027,38 @@ test("exhausted workflow allowance fails reads and downloads immediately with on
         "The repository's hourly GitHub API allowance for workflow runs is used up. Re-run all jobs after the reset time.",
     });
   }
+});
+
+test("a refresh drops the times of test files that are gone and keeps the rest", () => {
+  const kept = "apps/desktop/src/kept.test.ts";
+  const unmeasured = "packages/fixture/src/unmeasured.test.ts";
+  const deleted = "apps/desktop/src/deleted.test.ts";
+  const current = {
+    [kept]: 1,
+    [unmeasured]: 2,
+    [deleted]: 3,
+    [`node:scripts/${"deleted"}.test.mjs`]: 4,
+    "node:scripts/kept.test.mjs": 5,
+    "typecheck:@dohc/desktop": 6,
+    "desktop:@two-computer-drag": 7,
+    "self-host-native:services/share-web/src/deletedNative.integration.ts": 9,
+    "self-host-native:services/share-web/src/keptNative.integration.ts": 10,
+    "self-host-native:keeps a deleted/renamed note live": 11,
+  };
+  const record = {
+    scope: "js",
+    verdict: "PASS",
+    tests: [{ id: `vitest:@dohc/desktop:desktop:${kept}`, seconds: 8 }],
+    steps: [],
+  };
+  const exists = (file) => !file.includes("deleted");
+  assert.deepEqual(refreshShardTimes([record], current, exists), {
+    [kept]: 8,
+    [unmeasured]: 2,
+    "desktop:@two-computer-drag": 7,
+    "node:scripts/kept.test.mjs": 5,
+    "self-host-native:keeps a deleted/renamed note live": 11,
+    "self-host-native:services/share-web/src/keptNative.integration.ts": 10,
+    "typecheck:@dohc/desktop": 6,
+  });
 });

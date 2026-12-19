@@ -1,10 +1,18 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 // Small files still cost time without rounding them up to a full second.
 export const MIN_TASK_SECONDS = 0.05;
 
-export function refreshShardTimes(records, current = {}) {
+// The test file a time belongs to: a package test file's own path, or the path after `node:` or
+// `self-host-native:`. Other keys, such as typecheck steps, desktop tags and native test names, name no file.
+const testFile = (key) => {
+  const path = key.replace(/^(?:node|self-host-native):/u, "");
+  return /^[^\s:]*\/[^\s:]*$/u.test(path) ? path : null;
+};
+
+/** New times from passing JavaScript results. A time for a test file that `exists` no longer finds is dropped. */
+export function refreshShardTimes(records, current = {}, exists = () => true) {
   const samples = new Map();
   for (const record of records) {
     if (record.scope !== "js" || record.verdict !== "PASS" || !Array.isArray(record.tests))
@@ -30,7 +38,12 @@ export function refreshShardTimes(records, current = {}) {
       samples.set(key, values);
     }
   }
-  const weights = { ...current };
+  const weights = Object.fromEntries(
+    Object.entries(current).filter(([key]) => {
+      const file = testFile(key);
+      return file === null || exists(file);
+    }),
+  );
   for (const [key, values] of samples) {
     values.sort((a, b) => a - b);
     const middle = Math.floor(values.length / 2);
@@ -45,6 +58,9 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   if (!paths.length) throw new Error("Supply one or more js-result.json paths.");
   const output = new URL("./shard-times.json", import.meta.url);
   const records = paths.map((path) => JSON.parse(readFileSync(path, "utf8")));
-  const weights = refreshShardTimes(records, JSON.parse(readFileSync(output, "utf8")));
+  const root = resolve(import.meta.dirname, "../..");
+  const weights = refreshShardTimes(records, JSON.parse(readFileSync(output, "utf8")), (file) =>
+    existsSync(resolve(root, file)),
+  );
   writeFileSync(output, JSON.stringify(weights, null, 2) + "\n");
 }
