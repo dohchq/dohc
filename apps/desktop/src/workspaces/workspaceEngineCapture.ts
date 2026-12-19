@@ -2119,6 +2119,8 @@ export function createWorkspaceEngineCapture(
   // Whether the last run asked for, or the run capture still credits, is an agent's.
   let agentRunAsked = false;
   let agentRunApplied = false;
+  // Imports copying with no run; a run starting waits for them.
+  const addingWithoutRun = new Set<Promise<unknown>>();
   const durableLocalListeners = new Set<(path: string) => void>();
   let ydocOpenAbort = new AbortController();
   const captureWaitAbort = new AbortController();
@@ -6865,6 +6867,11 @@ export function createWorkspaceEngineCapture(
       return enqueueResult("daemon capture authorship", async () => {
         const engine = await engineStore();
         if (run === null) await engine.flushCapture?.();
+        // What landed before, imports still copying included, is not the run's.
+        else
+          await Promise.allSettled(addingWithoutRun).then(() =>
+            engine.flushCapture?.().catch(() => undefined),
+          );
         await engine.setCaptureAuthor?.(
           run === null
             ? null
@@ -7305,7 +7312,13 @@ export function createWorkspaceEngineCapture(
       };
       // Holding capture through a large copy delays saves, so only a run that
       // capture would credit is worth it.
-      if (stopped || shuttingDown || !(agentRunAsked || agentRunApplied)) return run();
+      if (stopped || shuttingDown || !(agentRunAsked || agentRunApplied)) {
+        const adding = run();
+        addingWithoutRun.add(adding);
+        const done = () => addingWithoutRun.delete(adding);
+        adding.then(done, done);
+        return adding;
+      }
       return enqueueResult("authored file add", async () => {
         const engine = await engineStore();
         const { holdCapture, renewCapture, releaseCapture } = engine;

@@ -753,6 +753,38 @@ describe("workspaceEngineCapture agent attribution", () => {
     await engine.stop();
   });
 
+  it("credits a run that starts during an import only after the import landed", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const requests: Request[] = [];
+    const engine = liveCapture(root, new VersionedLoopbackEngine(), { requests });
+    const sent = (method: string) => requests.findIndex((request) => request.method === method);
+    let landed = -1;
+
+    await engine.addFilesAs(
+      RESTORER,
+      async () => {
+        await write(root, "notes/trip.txt", "Trip notes\n");
+        // The person asks the agent for something while the copy goes on.
+        const starting = engine.setActiveAgentRun(AGENT_RUN);
+        // Time for a run start that does not wait to reach the engine.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        await write(root, "notes/dot.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00]));
+        landed = requests.length;
+        void starting;
+        return ["notes/trip.txt", "notes/dot.png"];
+      },
+      (paths) => paths,
+    );
+    await engine.flush();
+
+    // Capture records the import with nobody's name before the agent is credited.
+    expect(sent("capture.setAuthor")).toBeGreaterThanOrEqual(landed);
+    expect(requests.slice(landed, sent("capture.setAuthor")).map((r) => r.method)).toContain(
+      "capture.flush",
+    );
+    await engine.stop();
+  });
+
   it("records a dropped folder's rule before the files it hides, and nothing through a link", async () => {
     const root = await createTestScratch("dohc-engine-capture-");
     const engine = liveCapture(root, new VersionedLoopbackEngine());
