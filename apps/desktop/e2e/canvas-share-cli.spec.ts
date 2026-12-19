@@ -1,0 +1,215 @@
+import { expect, test } from "@playwright/test";
+import type { CliResultByVerb } from "@dohc/cli/protocol";
+import { join } from "node:path";
+import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
+import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
+import { claimRelayWorkspace } from "./helpers/relayPeer";
+import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
+import {
+  cleanupDesktopWorkspace,
+  closeCanvasSyncSettings,
+  createCanvas,
+  createCanvasList,
+  createTempWorkspace,
+  openWorkspaceFromFirstRun,
+  seedCloudCredentials,
+  seedWorkspaceManifest,
+  seedWorkspaceRegistry,
+  showReceivedShares,
+} from "./helpers/workspace";
+
+type ApiWindow = { dohcDesktop: DohcDesktopBridge };
+const OWNER = "e2e-cli-canvas-owner";
+const RECIPIENT = "e2e-cli-canvas-recipient";
+const OWNER_WS = "cli-canvas-share-owner";
+
+// The owner's agent shares a canvas from the command line: the canvas by its
+// title, the person by email, one list by its id. The person's own desktop
+// lists it in Sharing. The agent then changes the level and ends the share,
+// and the person's access follows.
+test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level and ends it from the CLI", async () => {
+  test.setTimeout(480_000);
+  const ownerTemp = await createTempWorkspace();
+  const recipientTemp = await createTempWorkspace();
+  let relay: SyncRelayHandle | null = null;
+  let owner: LaunchedDesktopApp | null = null;
+  let recipient: LaunchedDesktopApp | null = null;
+  try {
+    relay = await spawnSyncRelay({ dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite") });
+    await claimRelayWorkspace({
+      baseUrl: relay.baseUrl,
+      token: `test:${OWNER}`,
+      workspaceId: OWNER_WS,
+    });
+    await seedWorkspaceManifest(ownerTemp, OWNER_WS);
+    await seedWorkspaceRegistry(ownerTemp, [
+      {
+        workspaceId: OWNER_WS,
+        rootPath: ownerTemp.rootPath,
+        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
+      },
+    ]);
+    await seedCloudCredentials(ownerTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${OWNER}@dohc.test`,
+      userId: OWNER,
+      token: `test:${OWNER}`,
+    });
+    owner = await launchDesktopApp({ workspace: ownerTemp });
+    await openWorkspaceFromFirstRun(owner.page, ownerTemp);
+    const title = await createCanvas(owner.page);
+    await createCanvasList(owner.page, "Stock");
+    const dataset = <T>(input: Record<string, unknown>) =>
+      owner!.page.evaluate(
+        async (request) =>
+          (window as unknown as ApiWindow).dohcDesktop.dataset(request as never) as Promise<T>,
+        { workspaceId: OWNER_WS, ...input },
+      );
+    const stock = async () =>
+      (
+        await dataset<{
+          datasets: Array<{ datasetId: string; datasetPath: string; name: string }>;
+        }>({ action: "list" })
+      ).datasets.find((entry) => entry.name === "Stock");
+    await expect.poll(stock, { timeout: 30_000 }).toBeTruthy();
+    const { datasetId, datasetPath } = (await stock())!;
+    const { dataset: described } = await dataset<{
+      dataset: { operations: Array<{ operationId: string; kind: string }> };
+    }>({ action: "describe", datasetPath });
+    const create = described.operations.find((entry) => entry.kind === "create")!.operationId;
+    await waitForCliEndpoint(ownerTemp.homeDir);
+    const cli = async <V extends keyof CliResultByVerb>(...args: string[]) =>
+      JSON.parse((await runDohcCli(ownerTemp, ["--json", ...args])).stdout) as CliResultByVerb[V];
+    const cliRefusal = (...args: string[]) =>
+      runDohcCli(ownerTemp, ["--json", ...args]).then(
+        ({ stdout }) => `succeeded: ${stdout}`,
+        (error: { stdout?: string }) => error.stdout || String(error),
+      );
+
+    // Below Edit, a list's writes are refused before the relay is asked.
+    expect(
+      await cliRefusal(
+        "share",
+        "canvas",
+        title,
+        "--to",
+        `${RECIPIENT}@dohc.test`,
+        "--list",
+        `${datasetId}=${create}`,
+      ),
+    ).toContain("At View or Comment, a list can only be read.");
+
+    // The owner pushes the Room's channel and the list on its own cadence;
+    // the relay grants the canvas once it has both.
+    let shared: CliResultByVerb["shareCanvas"] | null = null;
+    let lastRefusal = "";
+    await expect
+      .poll(
+        async () => {
+          try {
+            shared = await cli<"shareCanvas">(
+              "share",
+              "canvas",
+              title,
+              "--to",
+              `${RECIPIENT}@dohc.test`,
+              "--list",
+              datasetId,
+            );
+            return "shared";
+          } catch (error) {
+            lastRefusal = String((error as { stdout?: string }).stdout ?? error);
+            return lastRefusal;
+          }
+        },
+        { timeout: 90_000, intervals: [2_000] },
+      )
+      .toBe("shared");
+    const { shareId, grantId } = shared!;
+    expect(shared!.access).toBe("view");
+
+    const recipientLog = () =>
+      fetch(`${relay!.baseUrl}/sync/shares/${encodeURIComponent(shareId)}/log?since=0&limit=1`, {
+        headers: { authorization: `Bearer test:${RECIPIENT}` },
+      }).then((response) => response.status);
+    expect(await recipientLog()).toBe(200);
+    // What the relay grants the person, as their own account reads it.
+    const recipientAccess = async () => {
+      const listing = (await (
+        await fetch(`${relay!.baseUrl}/sync/shares`, {
+          headers: { authorization: `Bearer test:${RECIPIENT}` },
+        })
+      ).json()) as {
+        received?: Array<{ shareId: string; access: string }>;
+      };
+      const grant = listing.received?.find((entry) => entry.shareId === shareId);
+      return grant?.access ?? "none";
+    };
+    expect(await recipientAccess()).toBe("view");
+
+    // The person's own desktop lists the canvas in Sharing, shared with them.
+    await seedWorkspaceManifest(recipientTemp, "cli-canvas-recipient-own");
+    await seedWorkspaceRegistry(recipientTemp, [
+      { workspaceId: "cli-canvas-recipient-own", rootPath: recipientTemp.rootPath },
+    ]);
+    await seedCloudCredentials(recipientTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${RECIPIENT}@dohc.test`,
+      userId: RECIPIENT,
+      token: `test:${RECIPIENT}`,
+    });
+    recipient = await launchDesktopApp({ workspace: recipientTemp });
+    const page = recipient.page;
+    await openWorkspaceFromFirstRun(page, recipientTemp);
+    // The canvas and its Room each list as a received share; this is the canvas.
+    const rows = page.getByTestId("canvas-sync-sheet").getByTestId("sharing-received-row");
+    const row = rows.and(page.locator(`[data-share-id="${shareId}"]`));
+    const levelShown = async () => {
+      await showReceivedShares(page);
+      const text = await row
+        .getByTestId("sharing-row-level")
+        .textContent({ timeout: 5_000 })
+        .catch(() => "");
+      await closeCanvasSyncSettings(page);
+      return text?.toLowerCase() ?? "";
+    };
+    await expect.poll(levelShown, { timeout: 60_000, intervals: [2_000] }).toContain("view");
+    await showReceivedShares(page);
+    await page
+      .getByTestId("canvas-sync-sheet")
+      .screenshot({ path: test.info().outputPath("shared-with-me.png") });
+    await closeCanvasSyncSettings(page);
+
+    // Edit, then the share ends: the relay stops serving the person.
+    const raised = await cli<"shareLevel">("share", "level", shareId, grantId, "edit");
+    expect(raised).toMatchObject({ grantId, access: "edit", status: "active" });
+    expect(await recipientAccess()).toBe("edit");
+    // Sharing checks again at most once a minute.
+    await expect.poll(levelShown, { timeout: 150_000, intervals: [5_000] }).toContain("edit");
+    const ended = await cli<"shareEnd">("share", "end", shareId, grantId);
+    expect(ended).toMatchObject({ grantId, status: "revoked" });
+    await expect.poll(recipientLog, { timeout: 30_000 }).not.toBe(200);
+    await expect.poll(recipientAccess).toBe("none");
+    await expect
+      .poll(
+        async () => {
+          await showReceivedShares(page);
+          // The canvas's Room ends with it.
+          const active = await rows.and(page.locator('[data-status="active"]')).count();
+          await closeCanvasSyncSettings(page);
+          return active;
+        },
+        { timeout: 150_000, intervals: [5_000] },
+      )
+      .toBe(0);
+    expect(owner.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+    expect(recipient.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await relay?.stop();
+    await cleanupDesktopWorkspace(recipient, recipientTemp);
+    await cleanupDesktopWorkspace(owner, ownerTemp);
+  }
+});

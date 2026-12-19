@@ -21,6 +21,11 @@ import {
   ShareLinkAgentDisconnectInput,
   ShareLinkAgentsInput,
 } from "@dohc/workspace-contracts/share-link-agents";
+import {
+  ShareCanvasInput,
+  ShareGrantInput,
+  ShareLevelInput,
+} from "@dohc/workspace-contracts/canvas-share";
 import { GUIDE_TEXT, GUIDES } from "./guides";
 import { MCP_TOOL_LEVELS } from "./mcpAdvertisement";
 import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
@@ -69,6 +74,7 @@ import {
   getShareCopyDetails,
   listLinkAgents,
   disconnectLinkAgent,
+  changeShare,
   createDocument,
   createRecord,
   dataset,
@@ -498,6 +504,39 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       annotations: CHANGE_SERVER,
     },
     async (args) => text(await disconnectLinkAgent(ctx, args)),
+  );
+
+  register(
+    "dohc_share_canvas",
+    {
+      description:
+        "Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. Requires the original workspace and its signed-in owner account. canvas is a folder, id or title from dohc_list_canvases. Each list is a datasetId you own; without operationIds it comes with its read operations, and below edit a list can only be read. The person sees the Room's whole history and the canvas layout as it is, including each widget's saved filters and web addresses. Lists come only when named. Returns shareId and grantId for dohc_set_share_level and dohc_end_share, and the invite link when there is one.",
+      inputSchema: ShareCanvasInput.shape,
+      annotations: ADD_SERVER,
+    },
+    async (args) => text(await changeShare(ctx, "shareCanvas", args)),
+  );
+
+  register(
+    "dohc_set_share_level",
+    {
+      description:
+        "Change what a person can do on a share: view, comment or edit. A canvas share's Room and lists follow. Requires the original workspace and its signed-in owner account.",
+      inputSchema: ShareLevelInput.shape,
+      annotations: CHANGE_SERVER,
+    },
+    async (args) => text(await changeShare(ctx, "shareLevel", args)),
+  );
+
+  register(
+    "dohc_end_share",
+    {
+      description:
+        "End a person's share, with a canvas share's Room and lists. To give access back, share again; rows a list stamped with the old grant stay with it. Requires the original workspace and its signed-in owner account.",
+      inputSchema: ShareGrantInput.shape,
+      annotations: CHANGE_SERVER,
+    },
+    async (args) => text(await changeShare(ctx, "shareEnd", args)),
   );
 
   register(

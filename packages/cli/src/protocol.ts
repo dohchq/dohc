@@ -28,6 +28,13 @@ import {
   ShareLinkAgentsInput,
 } from "@dohc/workspace-contracts/share-link-agents";
 import {
+  ShareCanvasInput,
+  ShareCanvasResult,
+  ShareGrantInput,
+  ShareGrantResult,
+  ShareLevelInput,
+} from "@dohc/workspace-contracts/canvas-share";
+import {
   AccessAnswer,
   AccessRefreshResult,
   ObjectAccessInput,
@@ -1054,6 +1061,27 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
   z
     .object({
       ...requestBase,
+      verb: z.literal("shareCanvas"),
+      args: ShareCanvasInput.extend(argsBase).strict(),
+    })
+    .strict(),
+  z
+    .object({
+      ...requestBase,
+      verb: z.literal("shareLevel"),
+      args: ShareLevelInput.extend(argsBase).strict(),
+    })
+    .strict(),
+  z
+    .object({
+      ...requestBase,
+      verb: z.literal("shareEnd"),
+      args: ShareGrantInput.extend(argsBase).strict(),
+    })
+    .strict(),
+  z
+    .object({
+      ...requestBase,
       verb: z.literal("members"),
       args: z.object({ ...argsBase, request: AgentMembersRequest }).strict(),
     })
@@ -1383,6 +1411,9 @@ export const CLI_CAPABILITIES = distinct(
     shareCopy: ["share.copy.read"],
     shareAgents: ["share.link.agents.list"],
     shareDisconnect: ["share.link.agent.disconnect"],
+    shareCanvas: ["share.canvas.create"],
+    shareLevel: ["share.grant.access.set"],
+    shareEnd: ["share.grant.revoke"],
     members: Object.values(MEMBERS_CAPABILITIES).filter((id) => id !== MEMBERS_CAPABILITIES.leave),
     accountDeletePreview: ["account.delete.preview"],
     accountDelete: ["account.delete"],
@@ -3035,6 +3066,9 @@ export const cliResultSchemas = distinct(
     shareCopy: ShareCopyResult,
     shareAgents: ListRelayShareLinkAgentsResult,
     shareDisconnect: DisconnectRelayShareLinkAgentResult,
+    shareCanvas: ShareCanvasResult,
+    shareLevel: ShareGrantResult,
+    shareEnd: ShareGrantResult,
     members: MembersResult,
     accountDeletePreview: ServerAccountDeletionPreview,
     accountDelete: ServerAccountDeleteResult,

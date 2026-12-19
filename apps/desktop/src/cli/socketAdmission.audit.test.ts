@@ -113,6 +113,7 @@ const OPTIONAL_CONTEXT = new Set([
   "stopSync",
   "shareCopy",
   "shareLinkAgents",
+  "canvasShares",
   "members",
   "memberApps",
   "access",

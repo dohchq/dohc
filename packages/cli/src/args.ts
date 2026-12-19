@@ -1,4 +1,10 @@
 import { CanvasFolder, CanvasReadInput } from "@dohc/workspace-contracts/canvas";
+import {
+  ShareCanvasInput,
+  ShareLevel,
+  type ShareGrantInput,
+  type ShareLevelInput,
+} from "@dohc/workspace-contracts/canvas-share";
 import { ChatFileMentionsInput } from "@dohc/workspace-contracts/chat-file-mentions";
 import {
   InboxAddInput,
@@ -122,6 +128,9 @@ type CliCommandBody =
   | { verb: "shareCopy"; shareId: string; grantId: string }
   | { verb: "shareAgents"; shareId: string; grantId: string; cursor?: string }
   | { verb: "shareDisconnect"; shareId: string; grantId: string; connectionId: string }
+  | ({ verb: "shareCanvas" } & ShareCanvasInput)
+  | ({ verb: "shareLevel" } & ShareLevelInput)
+  | ({ verb: "shareEnd" } & ShareGrantInput)
   | { verb: "members"; request: AgentMembersRequest }
   | { verb: "accountDeletePreview" }
   | { verb: "accountDelete"; server: string; previewToken: string }
@@ -3258,9 +3267,89 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     },
   },
   share: {
-    summary: "Read copy details, and list and disconnect a link's agents.",
+    summary:
+      "Share a canvas with someone, change or end their access, read copy details, and list and disconnect a link's agents.",
     notes: ["Requires the original workspace and its signed-in owner account."],
     verbs: {
+      canvas: {
+        verb: "shareCanvas",
+        capabilityId: "share.canvas.create",
+        summary: "Share a canvas, its Room and the lists you name with one person by email.",
+        operands: "<canvas>",
+        flags: [
+          { name: "--to", value: "email", text: "The person to share with." },
+          { name: "--level", value: "view|comment|edit", text: "What they can do. Default: view." },
+          {
+            name: "--list",
+            value: "datasetId[=operationId,...]",
+            text: "Include a list you own, with these operations or its read operations. Repeat for each list.",
+          },
+        ],
+        notes: [
+          "<canvas> is a canvas folder (canvas-<id>), its id, or its title, from dohc canvas list.",
+          "They see the Room's whole history and the canvas layout as it is, including each widget's saved filters and web addresses. Lists come only when you name them.",
+          "At view or comment, a list can only be read.",
+        ],
+        parse: (input) => {
+          const [canvas, ...extra] = input.operands;
+          noExtraArgs(extra, "share canvas");
+          const lists = allValues(input, "--list").map((entry) => {
+            const at = entry.indexOf("=");
+            return at < 0
+              ? { datasetId: entry }
+              : { datasetId: entry.slice(0, at), operationIds: entry.slice(at + 1).split(",") };
+          });
+          const parsed = ShareCanvasInput.safeParse({
+            canvas,
+            to: lastValue(input, "--to"),
+            level: lastValue(input, "--level"),
+            ...(lists.length ? { lists } : {}),
+          });
+          if (!parsed.success) {
+            const at = parsed.error.issues[0]?.path[0];
+            return fail(
+              at === "canvas"
+                ? "Provide a canvas."
+                : at === "to"
+                  ? "Provide the person's email with --to."
+                  : at === "level"
+                    ? "Choose view, comment, or edit."
+                    : "Give each --list as datasetId or datasetId=operationId,...",
+            );
+          }
+          return { verb: "shareCanvas", ...parsed.data };
+        },
+      },
+      level: {
+        verb: "shareLevel",
+        capabilityId: "share.grant.access.set",
+        summary: "Change what a person can do on a share: view, comment, or edit.",
+        operands: "<shareId> <grantId> <view|comment|edit>",
+        notes: ["A canvas share's Room and lists follow its level."],
+        parse: (input) => {
+          const [shareId, grantId, level, ...extra] = input.operands;
+          noExtraArgs(extra, "share level");
+          if (!shareId || !grantId) return fail("Provide a share id and grant id.");
+          const parsed = ShareLevel.safeParse(level);
+          if (!parsed.success) return fail("Choose view, comment, or edit.");
+          return { verb: "shareLevel", shareId, grantId, level: parsed.data };
+        },
+      },
+      end: {
+        verb: "shareEnd",
+        capabilityId: "share.grant.revoke",
+        summary: "End a person's share, with a canvas share's Room and lists.",
+        operands: "<shareId> <grantId>",
+        notes: [
+          "To give access back, share again. Rows a list stamped with the old grant stay with it.",
+        ],
+        parse: (input) => {
+          const [shareId, grantId, ...extra] = input.operands;
+          noExtraArgs(extra, "share end");
+          if (!shareId || !grantId) return fail("Provide a share id and grant id.");
+          return { verb: "shareEnd", shareId, grantId };
+        },
+      },
       copy: {
         verb: "shareCopy",
         capabilityId: "share.copy.read",

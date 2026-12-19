@@ -2283,6 +2283,7 @@ describe("CLI socket server", () => {
         stopSync: reached,
         shareCopy: reached,
         shareLinkAgents: port,
+        canvasShares: port,
         keptCopies: port,
         retainedCopies: port,
         ownerAppResponses: reached,
@@ -2294,6 +2295,9 @@ describe("CLI socket server", () => {
         ["shareCopy", { shareId: "share", grantId: "grant" }],
         ["shareAgents", { shareId: "share", grantId: "grant" }],
         ["shareDisconnect", { shareId: "share", grantId: "grant", connectionId: "connection" }],
+        ["shareCanvas", { canvas: "Shop", to: "sam@example.com", level: "view" }],
+        ["shareLevel", { shareId: "share", grantId: "grant", level: "edit" }],
+        ["shareEnd", { shareId: "share", grantId: "grant" }],
         ["keptCopies", {}],
         ["saveKeptCopy", { id: 1 }],
         ["retainedCopies", {}],
@@ -3999,6 +4003,145 @@ describe("CLI socket server", () => {
   // A joined workspace: the person's view of a whole workspace someone else
   // owns. Agents post in its Groups at Comment and Edit, as the person does,
   // and every other write refuses with one reason.
+  describe("share canvas", () => {
+    const canvasId = "8f14e45f-ceea-467a-9a36-dedd4bea2543";
+    const share = { shareId: "share-1", grantId: "grant-1", access: "view" as const };
+    const rules = {
+      revision: 3,
+      revisionSha256: "a".repeat(64),
+      actions: [
+        { operationId: "list", name: "List stock", readOnly: true },
+        { operationId: "sell", name: "Sell", readOnly: false },
+      ],
+    };
+    let create: ReturnType<typeof vi.fn>;
+    let dataset: ReturnType<typeof vi.fn>;
+    const args = (extra: Record<string, unknown>) => ({
+      cwd: workspaceRoot,
+      actor: "agent" as const,
+      to: "sam@example.com",
+      level: "view" as const,
+      canvas: "shop",
+      ...extra,
+    });
+
+    beforeEach(async () => {
+      await mkdir(join(workspaceRoot, `canvas-${canvasId}`), { recursive: true });
+      await writeFile(
+        join(workspaceRoot, `canvas-${canvasId}`, "canvas.dohc.json"),
+        JSON.stringify({
+          version: 1,
+          id: canvasId,
+          title: "Shop",
+          channelName: "shop",
+          roomId: "room-wire-1",
+          cards: [],
+        }),
+      );
+      create = vi.fn(async () => share);
+      dataset = vi.fn(async (request: { action: string }) =>
+        request.action === "list"
+          ? {
+              kind: "list",
+              datasets: [{ datasetId: "stock", datasetPath: "lists/stock/dataset.json" }],
+              nextCursor: null,
+            }
+          : { kind: "permissions", rules },
+      );
+      context = {
+        ...context,
+        dataset: dataset as unknown as CliWorkspaceContext["dataset"],
+        canvasShares: {
+          create,
+          setLevel: vi.fn(async () => ({ grantId: "grant-1", access: "edit", status: "active" })),
+          end: vi.fn(async () => ({ grantId: "grant-1", access: "view", status: "revoked" })),
+        } as unknown as CliWorkspaceContext["canvasShares"],
+      };
+    });
+
+    it("fills in the canvas folder, its Room, its title and each list's rules", async () => {
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "stock" }] })),
+      ).resolves.toEqual(share);
+      expect(create).toHaveBeenCalledWith({
+        canvasFolder: `canvas-${canvasId}`,
+        channelWireId: "room-wire-1",
+        access: "view",
+        subjectName: "Shop",
+        // With no operations named, a list brings its read operations.
+        lists: [
+          {
+            datasetId: "stock",
+            operationIds: ["list"],
+            revision: 3,
+            revisionSha256: "a".repeat(64),
+          },
+        ],
+        recipientEmail: "sam@example.com",
+      });
+      expect(dataset).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "permissions",
+          datasetPath: "lists/stock/dataset.json",
+          expectedDatasetId: "stock",
+        }),
+        null,
+      );
+    });
+
+    it("refuses a list's writes below Edit before asking the relay", async () => {
+      const lists = [{ datasetId: "stock", operationIds: ["list", "sell"] }];
+      for (const level of ["view", "comment"] as const)
+        await expect(invokeAny("shareCanvas", args({ level, lists }))).rejects.toThrow(
+          "At View or Comment, a list can only be read. Share the canvas at Edit to let them change it.",
+        );
+      expect(create).not.toHaveBeenCalled();
+      await invokeAny("shareCanvas", args({ level: "edit", lists }));
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          access: "edit",
+          lists: [expect.objectContaining({ operationIds: ["list", "sell"] })],
+        }),
+      );
+    });
+
+    it("refuses a list it can't find and a canvas it can't name", async () => {
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "elsewhere" }] })),
+      ).rejects.toThrow("Only lists you own in this home can come with a canvas.");
+      await expect(invokeAny("shareCanvas", args({ canvas: "Print fair" }))).rejects.toThrow(
+        "No canvas matches Print fair.",
+      );
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it("refuses in a read-only view and a joined workspace", async () => {
+      for (const joined of [false, true]) {
+        context = { ...context, readOnly: true, joined };
+        await expect(invokeAny("shareCanvas", args({}))).rejects.toThrow(
+          "Open the original workspace to share its canvases.",
+        );
+        const grant = { cwd: workspaceRoot, actor: "agent" as const, shareId: "s", grantId: "g" };
+        await expect(invokeAny("shareLevel", { ...grant, level: "edit" })).rejects.toThrow(
+          "Open the original workspace to change its shares.",
+        );
+        await expect(invokeAny("shareEnd", grant)).rejects.toThrow(
+          "Open the original workspace to change its shares.",
+        );
+      }
+      expect(create).not.toHaveBeenCalled();
+      expect(context.canvasShares!.setLevel).not.toHaveBeenCalled();
+      expect(context.canvasShares!.end).not.toHaveBeenCalled();
+    });
+
+    it("returns a relay refusal as its plain message", async () => {
+      create.mockRejectedValueOnce(new Error("They already have this canvas. Change their level."));
+      await expect(invokeAny("shareCanvas", args({}))).rejects.toThrow(
+        "dohc: They already have this canvas. Change their level.",
+      );
+    });
+  });
+
   describe("in a joined workspace", () => {
     function joinAs(access: "view" | "comment" | "edit") {
       chatRow = {

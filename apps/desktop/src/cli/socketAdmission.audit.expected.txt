@@ -2726,6 +2726,50 @@ a person: {"ok":false,"error":"dohc: reached:context.shareLinkAgents.list"} | co
 a person, agent run here: {"ok":false,"error":"dohc: reached:context.shareLinkAgents.list"} | counted error | reached openWorkspace → context.shareLinkAgents.list({"shareId":"share-1","grantId":"grant-1"})
 agent you run: {"ok":false,"error":"dohc: reached:context.shareLinkAgents.list"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.shareLinkAgents.list({"shareId":"share-1","grantId":"grant-1"})
 agent you run, agent run here: {"ok":false,"error":"dohc: reached:context.shareLinkAgents.list"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.shareLinkAgents.list({"shareId":"share-1","grantId":"grant-1"})
+## shareCanvas #1 {"canvas":"Shop","to":"sam@example.com","level":"view"}
+owner, from a subfolder: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+received share, workspace named by id: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+joined workspace: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+read-only view, no optional ports: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+no optional ports: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
+path outside the workspace: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+path with a colon: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+agent run in another workspace: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+agent run here, caller not proven: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+proven agent run: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+a person: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+a person, agent run here: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+agent you run: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
+agent you run, agent run here: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
+## shareCanvas #2 {"canvas":"Shop","to":"sam@example.com","level":"edit","lists":[{"datasetId":"stock"}]}
+owner, from a subfolder: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+received share, workspace named by id: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+joined workspace: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+read-only view, no optional ports: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+no optional ports: {"ok":false,"error":"dohc: Open the original workspace to share its canvases."} | counted refused | reached openWorkspace
+unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
+path outside the workspace: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+path with a colon: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+agent run in another workspace: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+agent run here, caller not proven: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+proven agent run: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+a person: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+a person, agent run here: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached openWorkspace
+agent you run: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
+agent you run, agent run here: {"ok":false,"error":"dohc: No canvas matches Shop. Pass a folder from dohc canvas list."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
 ## shareCopy #1 {"shareId":"share-1","grantId":"grant-1"}
 owner, from a subfolder: {"ok":false,"error":"dohc: reached:context.shareCopy"} | counted error | reached openWorkspace → context.shareCopy({"shareId":"share-1","grantId":"grant-1"})
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
@@ -2770,6 +2814,50 @@ a person: {"ok":false,"error":"dohc: reached:context.shareLinkAgents.disconnect"
 a person, agent run here: {"ok":false,"error":"dohc: reached:context.shareLinkAgents.disconnect"} | counted error | reached openWorkspace → context.shareLinkAgents.disconnect({"shareId":"share-1","grantId":"grant-1","connectionId":"conn-1"})
 agent you run: {"ok":false,"error":"dohc: reached:context.shareLinkAgents.disconnect"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.shareLinkAgents.disconnect({"shareId":"share-1","grantId":"grant-1","connectionId":"conn-1"})
 agent you run, agent run here: {"ok":false,"error":"dohc: reached:context.shareLinkAgents.disconnect"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.shareLinkAgents.disconnect({"shareId":"share-1","grantId":"grant-1","connectionId":"conn-1"})
+## shareEnd #1 {"shareId":"share-1","grantId":"grant-1"}
+owner, from a subfolder: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+received share, workspace named by id: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+joined workspace: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+read-only view, no optional ports: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+no optional ports: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
+path outside the workspace: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+path with a colon: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+agent run in another workspace: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+agent run here, caller not proven: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+proven agent run: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+a person: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+a person, agent run here: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+agent you run: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+agent you run, agent run here: {"ok":false,"error":"dohc: reached:context.canvasShares.end"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.canvasShares.end({"shareId":"share-1","grantId":"grant-1"})
+## shareLevel #1 {"shareId":"share-1","grantId":"grant-1","level":"comment"}
+owner, from a subfolder: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+received share, workspace named by id: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+joined workspace: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+read-only view, no optional ports: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+no optional ports: {"ok":false,"error":"dohc: Open the original workspace to change its shares."} | counted refused | reached openWorkspace
+unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
+path outside the workspace: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+path with a colon: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+agent run in another workspace: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+agent run here, caller not proven: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+proven agent run: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+a person: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+a person, agent run here: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+agent you run: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
+agent you run, agent run here: {"ok":false,"error":"dohc: reached:context.canvasShares.setLevel"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.canvasShares.setLevel({"shareId":"share-1","grantId":"grant-1","level":"comment"})
 ## show #1 {"target":"general","peek":true}
 owner, from a subfolder: {"ok":false,"error":"dohc: reached:context.store.listChannels"} | counted error | reached openWorkspace → onRead({"threadId":"general"}) → context.store.listChannels({"workspaceId":"ws-1"})
 received share: {"ok":false,"error":"dohc: reached:context.store.listChannels"} | counted error | reached openWorkspace → onRead({"threadId":"general"}) → context.store.listChannels({"workspaceId":"ws-1"})

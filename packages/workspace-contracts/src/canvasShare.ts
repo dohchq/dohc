@@ -1,0 +1,46 @@
+import { z } from "zod";
+
+// Share a canvas with one person (ADR 0023). The caller names the canvas, the
+// person and the lists. Main fills in the canvas folder, its Room, its title
+// and each list's current rules, and the relay grants all of it in one step.
+const Id = z.string().min(1).max(200);
+export const ShareLevel = z.enum(["view", "comment", "edit"]);
+export type ShareLevel = z.infer<typeof ShareLevel>;
+
+export const ShareCanvasInput = z
+  .object({
+    canvas: z.string().trim().min(1).max(256),
+    to: z
+      .string()
+      .trim()
+      .max(320)
+      .regex(/^[^\s@]+@[^\s@]+$/, "Give the person's email address."),
+    level: ShareLevel.default("view"),
+    // No operationIds: the list comes with its read operations.
+    lists: z
+      .array(z.object({ datasetId: Id, operationIds: z.array(Id).min(1).max(128).optional() }))
+      .max(64)
+      .optional(),
+  })
+  .strict();
+export type ShareCanvasInput = z.infer<typeof ShareCanvasInput>;
+
+export const ShareCanvasResult = z
+  .object({
+    shareId: Id,
+    grantId: Id,
+    access: ShareLevel,
+    browserInvitationUrl: z.string().url().optional(),
+  })
+  .strict();
+export type ShareCanvasResult = z.infer<typeof ShareCanvasResult>;
+
+export const ShareGrantInput = z.object({ shareId: Id, grantId: Id }).strict();
+export type ShareGrantInput = z.infer<typeof ShareGrantInput>;
+export const ShareLevelInput = ShareGrantInput.extend({ level: ShareLevel }).strict();
+export type ShareLevelInput = z.infer<typeof ShareLevelInput>;
+
+export const ShareGrantResult = z
+  .object({ grantId: Id, access: ShareLevel, status: z.enum(["active", "revoked"]) })
+  .strict();
+export type ShareGrantResult = z.infer<typeof ShareGrantResult>;

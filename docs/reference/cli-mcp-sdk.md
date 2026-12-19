@@ -39,7 +39,7 @@ When an agent connects, the server sends short instructions and serves the skill
 | **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_react_to_chat`](#dohc_react_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
 | **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_list_workspace_secrets`](#dohc_list_workspace_secrets), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
 | **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
-| **Sharing and connected agents** | [`dohc_read_share_copy`](#dohc_read_share_copy), [`dohc_list_link_agents`](#dohc_list_link_agents), [`dohc_disconnect_link_agent`](#dohc_disconnect_link_agent), [`dohc_members`](#dohc_members), [`dohc_collection_access`](#dohc_collection_access), [`dohc_list_member_apps`](#dohc_list_member_apps), [`dohc_inspect_member_app`](#dohc_inspect_member_app), [`dohc_read_member_app_source`](#dohc_read_member_app_source), [`dohc_share_member_app`](#dohc_share_member_app), [`dohc_fork_member_app`](#dohc_fork_member_app), [`dohc_promote_member_app`](#dohc_promote_member_app), [`dohc_withdraw_member_app`](#dohc_withdraw_member_app), [`dohc_set_member_app_sharing`](#dohc_set_member_app_sharing) |
+| **Sharing and connected agents** | [`dohc_share_canvas`](#dohc_share_canvas), [`dohc_set_share_level`](#dohc_set_share_level), [`dohc_end_share`](#dohc_end_share), [`dohc_read_share_copy`](#dohc_read_share_copy), [`dohc_list_link_agents`](#dohc_list_link_agents), [`dohc_disconnect_link_agent`](#dohc_disconnect_link_agent), [`dohc_members`](#dohc_members), [`dohc_collection_access`](#dohc_collection_access), [`dohc_list_member_apps`](#dohc_list_member_apps), [`dohc_inspect_member_app`](#dohc_inspect_member_app), [`dohc_read_member_app_source`](#dohc_read_member_app_source), [`dohc_share_member_app`](#dohc_share_member_app), [`dohc_fork_member_app`](#dohc_fork_member_app), [`dohc_promote_member_app`](#dohc_promote_member_app), [`dohc_withdraw_member_app`](#dohc_withdraw_member_app), [`dohc_set_member_app_sharing`](#dohc_set_member_app_sharing) |
 | **Internal sync, live-document, and recovery** | [`dohc_stop_workspace_sync`](#dohc_stop_workspace_sync), [`dohc_list_live_documents`](#dohc_list_live_documents), [`dohc_stop_live_editing`](#dohc_stop_live_editing), [`dohc_read_held_change`](#dohc_read_held_change), [`dohc_held_note_change`](#dohc_held_note_change), [`dohc_save_recovery_copy`](#dohc_save_recovery_copy), [`dohc_retry_kept_edits`](#dohc_retry_kept_edits), [`dohc_stop_again`](#dohc_stop_again), [`dohc_keep_outside_change`](#dohc_keep_outside_change), [`dohc_list_kept_copies`](#dohc_list_kept_copies), [`dohc_save_kept_copy`](#dohc_save_kept_copy), [`dohc_discard_protected_copy`](#dohc_discard_protected_copy), [`dohc_list_retained_copies`](#dohc_list_retained_copies), [`dohc_delete_retained_copies`](#dohc_delete_retained_copies), [`dohc_list_outside_changes`](#dohc_list_outside_changes), [`dohc_restore_protected_copy`](#dohc_restore_protected_copy), [`dohc_resume_live_editing`](#dohc_resume_live_editing) |
 | **dohc app updates** | [`dohc_check_for_update`](#dohc_check_for_update), [`dohc_download_update`](#dohc_download_update), [`dohc_restart_to_update`](#dohc_restart_to_update) |
 
@@ -1078,7 +1078,43 @@ Returns `{ agentRunId, agentName, planToken, truncated, scannedChanges, restorab
 
 ---
 
-**Sharing and connected agents.** Inspect owned share codes, manage agents connected through a share link, manage the workspace's members, and share and review Member apps.
+**Sharing and connected agents.** Share a canvas with someone and change or end their access, inspect owned share codes, manage agents connected through a share link, manage the workspace's members, and share and review Member apps.
+
+### `dohc_share_canvas`
+
+Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. Requires the original workspace and its signed-in owner account. canvas is a folder, id or title from dohc_list_canvases. Each list is a datasetId you own; without operationIds it comes with its read operations, and below edit a list can only be read. The person sees the Room's whole history and the canvas layout as it is, including each widget's saved filters and web addresses. Lists come only when named. Returns shareId and grantId for dohc_set_share_level and dohc_end_share, and the invite link when there is one.
+
+Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
+
+- `canvas`: `string`. Required.
+- `to`: `string`. Required.
+- `level`: `"view" | "comment" | "edit"`
+- `lists`: `({ datasetId: string, operationIds?: string[] })[]`
+
+Returns `{ shareId, grantId, access, browserInvitationUrl? }`.
+
+### `dohc_set_share_level`
+
+Change what a person can do on a share: view, comment or edit. A canvas share's Room and lists follow. Requires the original workspace and its signed-in owner account.
+
+Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
+
+- `shareId`: `string`. Required.
+- `grantId`: `string`. Required.
+- `level`: `"view" | "comment" | "edit"`. Required.
+
+Returns `{ grantId, access, status }`.
+
+### `dohc_end_share`
+
+End a person's share, with a canvas share's Room and lists. To give access back, share again; rows a list stamped with the old grant stay with it. Requires the original workspace and its signed-in owner account.
+
+Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
+
+- `shareId`: `string`. Required.
+- `grantId`: `string`. Required.
+
+Returns `{ grantId, access, status }`.
 
 ### `dohc_read_share_copy`
 
@@ -2053,9 +2089,49 @@ With `--json`, prints `{ schemaVersion, ref: { kind: "path", path, versionId } |
 
 ### `dohc share`
 
-Read copy details, and list and disconnect a link's agents.
+Share a canvas with someone, change or end their access, read copy details, and list and disconnect a link's agents.
 
 Requires the original workspace and its signed-in owner account.
+
+#### `dohc share canvas`
+
+```sh
+dohc share canvas <canvas> [options]
+```
+
+Share a canvas, its Room and the lists you name with one person by email.
+
+<canvas> is a canvas folder (canvas-<id>), its id, or its title, from dohc canvas list. They see the Room's whole history and the canvas layout as it is, including each widget's saved filters and web addresses. Lists come only when you name them. At view or comment, a list can only be read.
+
+- `--to <email>`: The person to share with.
+- `--level <view|comment|edit>`: What they can do. Default: view.
+- `--list <datasetId[=operationId,...]>`: Include a list you own, with these operations or its read operations. Repeat for each list.
+
+With `--json`, prints `{ schemaVersion, shareId, grantId, access, browserInvitationUrl? }`.
+
+#### `dohc share level`
+
+```sh
+dohc share level <shareId> <grantId> <view|comment|edit> [options]
+```
+
+Change what a person can do on a share: view, comment, or edit.
+
+A canvas share's Room and lists follow its level.
+
+With `--json`, prints `{ schemaVersion, grantId, access, status }`.
+
+#### `dohc share end`
+
+```sh
+dohc share end <shareId> <grantId> [options]
+```
+
+End a person's share, with a canvas share's Room and lists.
+
+To give access back, share again. Rows a list stamped with the old grant stay with it.
+
+With `--json`, prints `{ schemaVersion, grantId, access, status }`.
 
 #### `dohc share copy`
 

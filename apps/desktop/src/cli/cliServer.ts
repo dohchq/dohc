@@ -59,6 +59,7 @@ import {
   withRoomLayout,
   type RoomBuild,
 } from "./canvas";
+import { shareCanvas } from "./shareCanvas";
 import { roomBrowser, type CliBrowser } from "./browser";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
@@ -626,6 +627,18 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
     ): Promise<
       import("@dohc/workspace-contracts/share-link-agents").DisconnectRelayShareLinkAgentResult
     >;
+  };
+  /** Share a canvas, change a share's level, or end it (canvasShareActions.ts). */
+  canvasShares?: {
+    create(
+      body: import("../ipc/canvasShareActions").CanvasShareBody,
+    ): Promise<CliResultByVerb["shareCanvas"]>;
+    setLevel(
+      input: import("@dohc/workspace-contracts/canvas-share").ShareLevelInput,
+    ): Promise<CliResultByVerb["shareLevel"]>;
+    end(
+      input: import("@dohc/workspace-contracts/canvas-share").ShareGrantInput,
+    ): Promise<CliResultByVerb["shareEnd"]>;
   };
   members?(
     request: import("@dohc/cli/members").AgentMembersRequest,
@@ -2875,6 +2888,22 @@ async function dispatchWorkspace(
         grantId: request.args.grantId,
         connectionId: request.args.connectionId,
       });
+    case "shareCanvas":
+      return shareCanvas(context, {
+        canvas: request.args.canvas,
+        to: request.args.to,
+        level: request.args.level,
+        ...(request.args.lists ? { lists: request.args.lists } : {}),
+      });
+    case "shareLevel":
+    case "shareEnd": {
+      if (context.readOnly || !context.canvasShares)
+        throw new CliCommandError("Open the original workspace to change its shares.");
+      const grant = { shareId: request.args.shareId, grantId: request.args.grantId };
+      return request.verb === "shareLevel"
+        ? context.canvasShares.setLevel({ ...grant, level: request.args.level })
+        : context.canvasShares.end(grant);
+    }
     case "members": {
       // A joined workspace reaches the owner's Members with the person's own
       // account. Any other share view has none.

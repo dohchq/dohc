@@ -649,6 +649,20 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       return renderMembers(result as CliResultByVerb["members"]);
     case "shareDisconnect":
       return `Disconnected ${(result as CliResultByVerb["shareDisconnect"]).connectionId}`;
+    case "shareCanvas": {
+      const shared = result as CliResultByVerb["shareCanvas"];
+      return [
+        `Shared at ${shared.access}. Share ${shared.shareId}, grant ${shared.grantId}.`,
+        ...(shared.browserInvitationUrl ? [`Invite link: ${shared.browserInvitationUrl}`] : []),
+      ].join("\n");
+    }
+    case "shareLevel":
+    case "shareEnd": {
+      const grant = result as CliResultByVerb["shareLevel"];
+      return grant.status === "revoked"
+        ? `Ended grant ${grant.grantId}.`
+        : `Grant ${grant.grantId} is now ${grant.access}.`;
+    }
     case "automationList":
     case "automationSwitch":
     case "automationHost":

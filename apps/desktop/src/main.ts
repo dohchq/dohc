@@ -361,6 +361,7 @@ import {
 import { createShareCopyHandler, createShareCopyReader } from "./ipc/shareCopyHandler";
 import { shareCopyOperations } from "./ipc/shareCopyOperations";
 import { createShareLinkAgentActions } from "./ipc/shareLinkAgentActions";
+import { createCanvasShareActions } from "./ipc/canvasShareActions";
 import {
   createJoinedWorkspaceGroupAction,
   createOwnedWorkspaceGroupAction,
@@ -8174,6 +8175,18 @@ const shareLinkAgentsForCli = createShareLinkAgentActions<RegistryEntry>({
   relayJson: relayShareJsonWithCredentials,
   relayShareErrorCopy,
 });
+// Share a canvas, and change or end a share, for agents through the CLI and MCP.
+const canvasShares = createCanvasShareActions<RegistryEntry>({
+  remoteForWorkspace,
+  currentCredentialGeneration: () => credentialCacheGeneration,
+  relayResponse: (credentials, path, init) =>
+    relayShareResponseWithCredentials(credentials, path, init),
+  sharesChanged: (workspaceId) => {
+    receivedShareAcquisition.invalidate();
+    invalidateHistoryLabels(workspaceId);
+    shareRosters.sharesChanged(workspaceId);
+  },
+});
 // The Members page, and agents through the CLI and MCP, through one set of actions.
 const workspaceMembers = createWorkspaceMembersActions<RegistryEntry, CloudSessionCredentials>({
   remoteForWorkspace,
@@ -8442,6 +8455,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   },
   shareCopy: shareCopyReader,
   shareLinkAgents: shareLinkAgentsForCli,
+  canvasShares,
   workspaceMembers,
   memberApps,
   beforeMove: moveAcceptedEdits.beforeMove,

@@ -202,6 +202,9 @@ const LISTED_CAPABILITIES = {
   "share.live.refusals.list": capability("List live document refusals."),
   "share.live.retry": capability("Retry live editing for a share."),
   "share.create": capability("Create a share for a named recipient."),
+  "share.canvas.create": capability("Share a canvas, its Room and chosen lists with one person.", {
+    mcp: { owner: ["dohc_share_canvas"] },
+  }),
   "share.link.create": capability("Create a new share from paths or a version with a share link."),
   "share.link.add": capability("Add a share link to an existing share."),
   "share.links.list": capability("List the workspace's share links."),
@@ -222,9 +225,13 @@ const LISTED_CAPABILITIES = {
   "share.discussion.pause": capability("Pause a share's discussion."),
   "share.discussion.resume": capability("Resume a share's discussion."),
   "share.grant.promote": capability("Promote a share grant."),
-  "share.grant.access.set": capability("Change a person's access on a share."),
+  "share.grant.access.set": capability("Change a person's access on a share.", {
+    mcp: { owner: ["dohc_set_share_level"] },
+  }),
   "share.grant.invitation.resend": capability("Email a person their share invitation again."),
-  "share.grant.revoke": capability("Revoke a share grant."),
+  "share.grant.revoke": capability("Revoke a share grant.", {
+    mcp: { owner: ["dohc_end_share"] },
+  }),
   "share.live.document.stop": capability("Stop live editing for a document.", {
     mcp: { owner: ["dohc_stop_live_editing", "dohc_stop_again"] },
   }),
