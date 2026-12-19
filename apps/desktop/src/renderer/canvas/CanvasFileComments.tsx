@@ -1,3 +1,4 @@
+import { COMMENT_RESOLVED_EMOJI } from "@dohc/workspace-contracts/engine";
 import { Check, MessageSquarePlus, X } from "lucide-react";
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatMessageRecord, ChatThreadRecord } from "../../ipc/bridgeContract";
@@ -28,9 +29,8 @@ import type { Report } from "./types";
 // each Comment is a chat linked to the file, its first message the comment and
 // the rest replies.
 
-// A ✅ on the latest message resolves a comment, so a reply opens it again. Every app
-// already syncs reactions: one without Resolve shows the ✅.
-const RESOLVED = "✅";
+// A ✅ on the latest message resolves a comment, as the agent's `fileChats` reads it.
+const RESOLVED = COMMENT_RESOLVED_EMOJI;
 type Comment = {
   thread: ChatThreadRecord;
   messages: ChatMessageRecord[];

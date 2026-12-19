@@ -14,6 +14,8 @@ const listed = {
       createdAtMs: 1,
       updatedAtMs: 2,
       linkedPathHint: "old-plan.md",
+      quote: "ship on Friday",
+      resolved: true,
     },
   ],
 };

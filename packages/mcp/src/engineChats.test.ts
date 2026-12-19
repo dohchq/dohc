@@ -15,6 +15,7 @@ import {
   listChanges,
   listFileChats,
   readChange,
+  reactToChat,
   readChat,
   replyToChat,
   startGroupChat,
@@ -79,7 +80,7 @@ const results = {
     ok: true,
     path: moment.path,
     fileObjectId: "object_1",
-    threads: [thread],
+    threads: [{ ...thread, quote: "the agenda", resolved: true }],
   },
   chat: {
     ok: true,
@@ -128,11 +129,12 @@ const results = {
     resolvedMessageId: "msg_1",
     warning: PROVENANCE_WARNING,
   },
+  react: { threadId: "th_1", messageId: "msg_1", emoji: "✅", state: "added" as const },
 } satisfies {
   [
     Verb in Extract<
       CliVerb,
-      "moments" | "moment" | "fileChats" | "chat" | "groupsFull" | "post" | "reply"
+      "moments" | "moment" | "fileChats" | "chat" | "groupsFull" | "post" | "reply" | "react"
     >
   ]: CliResultByVerb[Verb];
 };
@@ -313,6 +315,36 @@ describe("desktop CLI proxy", () => {
         ok: false,
         reason: "dohc: message is not an open decision: msg_1",
       });
+    });
+  });
+
+  it("sets the agent's reaction with the state it names, under engine ids", async () => {
+    await withWorkspace(async (base) => {
+      const { ctx, requests } = recordingContext({ ...base, runId: "run_1" });
+
+      await expect(
+        reactToChat(ctx, { messageId: message.id, emoji: "✅", state: "added" }),
+      ).resolves.toEqual({
+        ok: true,
+        threadId: "thread-1",
+        messageId: "message-1",
+        emoji: "✅",
+        state: "added",
+      });
+
+      expect(requests.map((request) => [request.verb, request.args])).toEqual([
+        [
+          "react",
+          {
+            cwd: base.root,
+            actor: "agent",
+            runId: "run_1",
+            message: message.id,
+            emoji: "✅",
+            state: "added",
+          },
+        ],
+      ]);
     });
   });
 

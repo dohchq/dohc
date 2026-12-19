@@ -5621,7 +5621,7 @@
       "edit"
     ],
     "name": "dohc_list_file_chats",
-    "description": "List the dohc Chats linked to a workspace file. Chats follow the file's stable dohc identity across renames. Requires the workspace engine.",
+    "description": "List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. Requires the workspace engine.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7952,6 +7952,51 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
+    }
+  },
+  {
+    "levels": [
+      "owner"
+    ],
+    "name": "dohc_react_to_chat",
+    "description": "Add (`state: \"added\"`) or remove (`state: \"removed\"`) the agent's reaction on a dohc Chat message. Sending the same state again changes nothing. Message ids come from dohc_read_chat. To resolve a comment on a file, as the person's Resolve does, add ✅ to the comment's latest message; a reply opens it again, and removing the agent's ✅ opens it again unless someone else's ✅ is there.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "emoji": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "added",
+            "removed"
+          ]
+        }
+      },
+      "required": [
+        "messageId",
+        "emoji",
+        "state"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
     }
   },
   {

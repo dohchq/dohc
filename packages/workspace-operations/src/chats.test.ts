@@ -82,6 +82,37 @@ describe("group lists", () => {
   });
 });
 
+describe("fileChats", () => {
+  it("lists each comment's passage and whether a ✅ on its latest message resolves it", async () => {
+    const store = new MemoryChatStore();
+    const linkedFile = { objectId: "object-a", linkedAtMs: 1 };
+    const agent = { authorId: "agent-1", kind: "agent" as const, displayName: "Claude" };
+    const sam = { authorId: "user-sam", kind: "human" as const, displayName: "Sam" };
+    // Resolved by the agent's ✅ on the latest message.
+    const done = Object.assign(store.addThread({ id: "thread-done", linkedFile }), {
+      quote: "leave at 5",
+    });
+    store.addMessage({ id: "done-1", threadId: done.id, body: "> leave at 5\n\nToo early?" });
+    store.addReaction(store.addMessage({ id: "done-2", threadId: done.id }), "✅", agent);
+    // A reply after the ✅ opens it again; a 👍 resolves nothing.
+    const reopened = store.addThread({ id: "thread-reopened", linkedFile });
+    store.addReaction(store.addMessage({ id: "reopened-1", threadId: reopened.id }), "✅", sam);
+    store.addReaction(store.addMessage({ id: "reopened-2", threadId: reopened.id }), "👍", sam);
+    const host = memoryHost(store, { files: { "notes/a.md": "object-a" } });
+
+    const listed = await listFileChats(host, "notes/a.md", "darwin");
+
+    expect(listed.ok && listed.threads).toEqual([
+      expect.objectContaining({ id: "thread-done", quote: "leave at 5", resolved: true }),
+      expect.not.objectContaining({ quote: expect.anything() }),
+    ]);
+    expect(listed.ok && listed.threads[1]).toMatchObject({
+      id: "thread-reopened",
+      resolved: false,
+    });
+  });
+});
+
 describe("chat", () => {
   it("reads a thread with its decisions, dispatch state and projection under engine ids", async () => {
     const store = new MemoryChatStore();

@@ -266,6 +266,8 @@ const reactArgsSchema = z
     runId: z.string().min(1).optional(),
     message: z.string().min(1),
     emoji: z.string().min(1),
+    // Absent toggles, as the command does. MCP names the state, so a retry changes nothing.
+    state: z.enum(["added", "removed"]).optional(),
   })
   .strict();
 const chatDeleteArgsSchema = z.object({ ...argsBase, message: z.string().min(1) }).strict();
@@ -1996,7 +1998,12 @@ const fileChatsResultSchema = z.discriminatedUnion("ok", [
       ok: z.literal(true),
       path: z.string().min(1),
       fileObjectId: z.string().min(1).nullable(),
-      threads: z.array(rawChatThreadSchema),
+      // `quote` is the passage a comment is on; `resolved` says a ✅ is on its latest message.
+      threads: z.array(
+        rawChatThreadSchema
+          .extend({ quote: z.string().optional(), resolved: z.boolean() })
+          .strict(),
+      ),
     })
     .strict(),
   rawFailureSchema,

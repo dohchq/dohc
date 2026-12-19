@@ -4490,14 +4490,14 @@ async function dispatchWorkspace(
       if (!target.rootMessage) {
         throw new CliCommandError(`no such message: ${request.args.message}`);
       }
-      // Each invocation toggles, resolved to added or removed within its
-      // one admitted write.
+      // Without a state each invocation toggles, resolved to added or removed
+      // within its one admitted write.
       const reaction = await options.chatWrites.setReaction(context, {
         writer: chatWriter(context.writer),
         threadId: target.thread.thread.id,
         messageId: target.rootMessage.id,
         emoji: request.args.emoji,
-        state: "toggle",
+        state: request.args.state ?? "toggle",
       });
       await notifyWrite(options, context, "chat");
       return {
