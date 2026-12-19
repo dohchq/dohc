@@ -69,6 +69,7 @@ import {
 } from "../workspaces/datasetAddress";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { LocalAppRow } from "../workspaces/localAppStore";
+import { intakeAppId } from "../workspaces/localIntakes";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { MAIN_ONLY_SCHEMA_CHANGES } from "../workspaces/localPreviewStore";
 import { collectionHistoryAuthors, type CollectionHistoryNames } from "./collectionHistoryAuthors";
@@ -804,6 +805,7 @@ export function createDatasetHandler<
               previousRevision?: DatasetRevision;
               previousSources?: { schemaSql: string; operationSource: string };
               initialPermissionsPage?: DatasetPermissionsPage;
+              checkedHere?: ReadonlySet<string>;
             } = {},
           ) => {
             const found = await discoverDatasetBoundApps({
@@ -837,7 +839,10 @@ export function createDatasetHandler<
               ...(found.boundAppsIncomplete ? { boundAppsIncomplete: true as const } : {}),
             };
           };
-          const preparedWithBoundApps = async (prepared: LocalDatasetMigrationPreparation) => {
+          const preparedWithBoundApps = async (
+            prepared: LocalDatasetMigrationPreparation,
+            checkedHere?: ReadonlySet<string>,
+          ) => {
             const approved = await Promise.resolve()
               .then(() => data.approvedArtifacts(prepared.revision.datasetId))
               .catch(() => null);
@@ -869,10 +874,44 @@ export function createDatasetHandler<
                   targetSources,
                   previousRevision: prepared.previousRevision,
                   previousSources,
+                  checkedHere,
                 })),
                 ...tablesWithoutReadWarnings(prepared.revision.definition),
               }),
             };
+          };
+          // A form published from a list kept here is checked by the list's own migration, which
+          // refuses a change that would stop it, here and again as it commits. An optional field
+          // leaves what the form sends valid, so its links need no review. If this can't be told, review.
+          const formLinksCheckedHere = async (
+            datasetId: string,
+            next: DatasetRevision,
+            sources: { schemaSql: string; operationSource: string },
+          ): Promise<ReadonlySet<string> | undefined> => {
+            if (shared) return undefined;
+            try {
+              const place = await dependencies.collectionPlace?.(
+                operation.workspace,
+                datasetId,
+                operation.signal,
+              );
+              current();
+              if (place?.kind !== "here") return undefined;
+              const { intakes } = await localHost();
+              if (
+                intakes.changeRefusal(datasetId, next, sources.schemaSql, sources.operationSource)
+              )
+                return undefined;
+              return new Set(
+                intakes
+                  .list()
+                  .filter((record) => record.local.datasetId === datasetId)
+                  .map((record) => intakeAppId(record.deploymentId)),
+              );
+            } catch (error) {
+              if (operation.signal.aborted) throw error;
+              return undefined;
+            }
           };
           const textsAt = async (paths: string[]) => {
             const files = await withSourceAdapter(async (adapter) =>
@@ -1610,7 +1649,14 @@ export function createDatasetHandler<
                 "The Collection change differs from this review. Refresh the Collection and prepare it again.",
               );
             }
-            return await preparedWithBoundApps(prepared);
+            return await preparedWithBoundApps(
+              prepared,
+              input.action === "prepareSchemaChange" &&
+                input.change.kind === "addField" &&
+                !input.change.field.required
+                ? await formLinksCheckedHere(input.datasetId, expected, generated)
+                : undefined,
+            );
           }
           if (input.action === "prepareMigration") {
             if (request.action !== "prepareMigration")

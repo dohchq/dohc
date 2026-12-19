@@ -352,6 +352,60 @@ it("refuses a breaking required field before writing any revision files, while a
   ).rejects.toThrow("Attempted to write revision files");
 });
 
+it("checks a published form itself for an optional field, and leaves other changes to review", async () => {
+  const { host, revision, record } = await fixture();
+  host.intakes.save(record({ registered: true, phase: "live" }));
+  const files = new Map(Object.entries(generateDatasetSources(definition).files));
+  const dataset = createDatasetHandler({
+    flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
+    withWorkspaceOperation: async (_caller, _id, work) =>
+      work({
+        workspace: { workspaceId: "w" },
+        signal: new AbortController().signal,
+        scope: "window:1",
+        assertCurrent() {},
+      }),
+    hostForWorkspace: async () => host,
+    collectionPlace: async () => ({ kind: "here" }),
+    withAdapter: async (_workspace, work) => work(sourceCaptureAdapter(files)),
+    createSources: async (_workspace, sources) => {
+      for (const [path, source] of Object.entries(sources)) files.set(path, source);
+    },
+  });
+  const prepare = async (change: Record<string, unknown>) => {
+    const result = await dataset("owner", {
+      action: "prepareSchemaChange",
+      workspaceId: "w",
+      datasetPath: "data/dataset.json",
+      revision: revision.revision,
+      revisionSha256: revision.revisionSha256,
+      change: { tableId: id(2), ...change },
+    });
+    if (result.kind !== "migration-prepared") throw new Error("Expected a review");
+    await dataset("owner", {
+      action: "discard",
+      workspaceId: "w",
+      preparationId: result.preparationId,
+    });
+    return result;
+  };
+  // The list's own migration refuses anything that would stop the form, so an optional field needs no other check.
+  const optional = await prepare({
+    kind: "addField",
+    field: { name: "Status", type: "text", required: false, unique: false },
+  });
+  expect(optional.boundAppsIncomplete).toBeUndefined();
+  expect(optional.boundApps).toBeUndefined();
+  for (const change of [
+    {
+      kind: "addField",
+      field: { name: "Stage", type: "text", required: true, unique: false, default: "New" },
+    },
+    { kind: "renameField", fieldId: id(5), name: "Details" },
+  ])
+    expect((await prepare(change)).boundAppsIncomplete).toBe(true);
+});
+
 it.each(["rename", "add", "type"])(
   "keeps pending submissions deliverable through a list change (%s)",
   async (change) => {
