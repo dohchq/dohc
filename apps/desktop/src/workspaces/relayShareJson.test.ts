@@ -46,3 +46,31 @@ describe("a relay-share JSON call the relay refuses as signed out", () => {
     });
   });
 });
+
+describe("a canvas share the relay refuses", () => {
+  const refused = (path: string, body: { code: string; error: string }, status: number) =>
+    createRelayShareJson({
+      fetch: async () => new Response(JSON.stringify({ ok: false, ...body }), { status }),
+      unauthorized: async () => false,
+      sessionEnded: () => false,
+    })(credentials, path, { method: "POST", body: "{}" }).catch(
+      (caught: unknown) => (caught as Error).message,
+    );
+
+  it("shows the relay's own words, as for a Room that hasn't synced or a second share", async () => {
+    const room = {
+      code: "invalid_chat",
+      error: "The relay has not received this group yet. Try again after it syncs.",
+    };
+    const again = {
+      code: "conflict",
+      error: "This canvas is already shared with this person. Change its level instead.",
+    };
+    expect(await refused("/sync/w/canvas-shares", room, 400)).toBe(room.error);
+    expect(await refused("/sync/w/canvas-shares", again, 409)).toBe(again.error);
+    // A file share keeps its own words for the same code.
+    expect(await refused("/sync/w/shares", room, 400)).toBe(
+      "dohc cannot share this Group yet. Wait for it to sync, then try again.",
+    );
+  });
+});

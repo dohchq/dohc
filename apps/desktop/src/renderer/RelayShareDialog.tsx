@@ -5,6 +5,7 @@ import { withErrorWords } from "../ipc/errorWords";
 import { appShareNotices, type AppShareNotice } from "./appShareNotice";
 import { bridge } from "./bridge";
 import { SYNC_UNCONFIRMED_ACCOUNT } from "./cloudSyncWords";
+import { useCanvasShareLists } from "./canvas/CanvasShareLists";
 import { EmailShareForm } from "./EmailShareForm";
 import { invitationCanBeBrowserLink, nextInvitationCopy } from "./invitationCopy";
 import { notSentWords } from "./notSentWords";
@@ -45,7 +46,13 @@ import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 
 export type RelayShareTarget =
-  | { kind: "paths"; paths: [string, ...string[]]; label?: string }
+  | {
+      kind: "paths";
+      paths: [string, ...string[]];
+      label?: string;
+      // Sharing a canvas folder: `label` is its title, and `room` its Room's wire id once it has one.
+      canvas?: { id: string; room: string | null };
+    }
   | { kind: "version"; versionId: string; versionName?: string };
 
 // Fits the dialog under Overlay's 6rem top and above its 1rem bottom and the
@@ -254,6 +261,8 @@ export function RelayShareDialog(props: {
     },
   });
   const notices = noticeQuery.value ?? [];
+  const canvas = props.target.kind === "paths" ? props.target.canvas : undefined;
+  const canvasLists = useCanvasShareLists(props.workspaceId, held ? null : (canvas?.id ?? null));
   const [invitedRevision, setInvitedRevision] = useState(0);
   const scopeNow = useRef(scope);
   scopeNow.current = scope;
@@ -372,6 +381,7 @@ export function RelayShareDialog(props: {
               workspaceId={props.workspaceId}
               target={props.target}
               retiredGrantIds={local.retired}
+              canvasLists={canvasLists}
               onSent={() => props.shareRemovals?.changed?.(props.workspaceId)}
               onCreated={({ browserInvitation, ...person }) => {
                 local.keep({ ...person, email: person.name, generation: 1 });

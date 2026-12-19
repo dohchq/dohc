@@ -1226,11 +1226,34 @@ export function createRelaySharesIpcHandlers<
         "This came to you through a share. Copy it into your own files to share it onward.",
       );
     }
+    const { canvas } = input;
+    if (canvas && (input.paths?.length !== 1 || input.versionId))
+      throw new Error("Share one canvas at a time.");
     return ownerRelayShareOperation(
       operation,
       async (operation, credentials, session) => {
-        await beforeEditHosting(operation, input.access);
         const workspace = operation.workspace;
+        // A new canvas's Room reaches the relay with what sync recorded, so it can be shared at once.
+        await (canvas
+          ? pushRecordedFirst(() => dependencies.pushRecorded(workspace.workspaceId))
+          : beforeEditHosting(operation, input.access));
+        const base = `/sync/${encodeURIComponent(workspace.workspaceId)}`;
+        const { recipientEmail, access } = input;
+        // A canvas comes with its Room and the lists the owner included, in one relay operation.
+        const [path, body] = canvas
+          ? [
+              `${base}/canvas-shares`,
+              { recipientEmail, access, canvasFolder: input.paths![0], ...canvas },
+            ]
+          : [
+              `${base}/shares`,
+              {
+                recipientEmail,
+                access,
+                ...(input.paths ? { paths: input.paths } : {}),
+                ...(input.versionId ? { versionId: input.versionId } : {}),
+              },
+            ];
         const created = await session.run(
           changingGrants(workspace.workspaceId, () =>
             relayShareJsonWithCredentials<{
@@ -1239,15 +1262,7 @@ export function createRelaySharesIpcHandlers<
               browserInvitationUrl?: string;
               invitationEmail?: unknown;
               invitationEmailLimit?: unknown;
-            }>(credentials, `/sync/${encodeURIComponent(workspace.workspaceId)}/shares`, {
-              method: "POST",
-              body: JSON.stringify({
-                recipientEmail: input.recipientEmail,
-                access: input.access,
-                ...(input.paths ? { paths: input.paths } : {}),
-                ...(input.versionId ? { versionId: input.versionId } : {}),
-              }),
-            }),
+            }>(credentials, path, { method: "POST", body: JSON.stringify(body) }),
           ),
         );
         const shareCode = buildShareCode({

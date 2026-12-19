@@ -168,6 +168,7 @@ export interface CanvasRuntimeHandle {
   openHomeFiles: (initialQuery?: string) => void;
   openHomeFile: (path: string, heading?: HeadingTarget) => void;
   openSharePath: (path: string) => void;
+  openShareTarget: (target: RelayShareTarget) => void;
   openConflicts: () => void;
   openRebuildEngineStore: () => void;
   openNoticeTarget: (target: NoticeTarget) => void;
@@ -1294,6 +1295,7 @@ export function CanvasRuntimeHost(props: {
       openHomeFiles,
       openHomeFile,
       openSharePath,
+      openShareTarget,
       openConflicts,
       openRebuildEngineStore,
       openNoticeTarget: (target) => {
@@ -1334,6 +1336,7 @@ export function CanvasRuntimeHost(props: {
       openHomeFiles,
       openHomeFile,
       openSharePath,
+      openShareTarget,
       openConflicts,
       openRebuildEngineStore,
       openNoticeTarget,

@@ -425,7 +425,8 @@ export function personAccessOptions(
     : [{ value: "view" }, { value: "edit" }];
   const maxRank = maxAccess !== undefined ? shareAccessRank(maxAccess) : null;
   const includeComment =
-    currentAccess === "comment" || (maxRank !== null && shareAccessRank("comment") <= maxRank);
+    !offered.some((option) => option.value === "comment") &&
+    (currentAccess === "comment" || (maxRank !== null && shareAccessRank("comment") <= maxRank));
   const withComment = includeComment
     ? [offered[0]!, { value: "comment" as const }, ...offered.slice(1)]
     : offered;

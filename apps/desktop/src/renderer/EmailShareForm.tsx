@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { SHARE_ACCESS_VALUES } from "@dohc/security-contract/share-selector";
 import { isComposingKey } from "./ui/keys";
 import type {
   CreateRelaySharePayload,
@@ -6,6 +7,13 @@ import type {
   ShareAccess,
 } from "../ipc/bridgeContract";
 import { AutomationShareNote, useAutomationShareCheck } from "./automationShareCheck";
+import {
+  CanvasShareLists,
+  CanvasShareTerms,
+  pickedAt,
+  type CanvasListsRead,
+  type Picked,
+} from "./canvas/CanvasShareLists";
 import type { RelayShareTarget } from "./RelayShareDialog";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
@@ -17,10 +25,15 @@ import { INVITATION_SECRET } from "./shareCopySecrets";
 import { useRequestSequence } from "./useRequestSequence";
 import { isEmail } from "./workbench/memberPicker";
 
+const CORE_LEVELS = ["view", "edit"] as const;
+const NO_LISTS: CanvasListsRead = { lists: [], missed: false, retry: () => undefined };
+
+// A canvas share also offers Comment, which lets the person post in its Room.
 export function accessOptions(
-  _target: RelayShareTarget,
+  target: RelayShareTarget,
 ): ReadonlyArray<{ value: ShareAccess; description: string; testId: string }> {
-  return (["view", "edit"] as const).map((value) => ({
+  const levels = target.kind === "paths" && target.canvas ? SHARE_ACCESS_VALUES : CORE_LEVELS;
+  return levels.map((value) => ({
     value,
     description: SHARE_ACCESS_DESCRIPTIONS[value],
     testId: `share-access-${value}`,
@@ -43,6 +56,8 @@ export function EmailShareForm(props: {
   // People whose invitation this form no longer offers to copy: their access
   // was removed here, or it ended.
   retiredGrantIds?: readonly string[];
+  // With a canvas target: the lists on it that the owner can include.
+  canvasLists?: CanvasListsRead;
   // A share was made, so whoever lists this selection's people shows them.
   onCreated?: (person: {
     shareId: string;
@@ -55,6 +70,10 @@ export function EmailShareForm(props: {
 }) {
   const [email, setEmail] = useState("");
   const [access, setAccess] = useState<ShareAccess>("view");
+  // A canvas's lists the owner includes, each with the actions chosen. None at first.
+  const canvas = props.target.kind === "paths" ? props.target.canvas : undefined;
+  const lists = props.canvasLists ?? NO_LISTS;
+  const [picked, setPicked] = useState<Picked>({});
   const [phase, setPhase] = useState<"idle" | "checking" | "creating">("idle");
   const [error, setError] = useState<{ words: string; address: boolean } | null>(null);
   const [made, setInvited] = useState<{
@@ -117,6 +136,9 @@ export function EmailShareForm(props: {
     }
     setPhase("creating");
     try {
+      if (canvas && !canvas.room)
+        throw new Error("This canvas's Room hasn't synced yet. Try again after it syncs.");
+      const included = pickedAt(lists.lists, picked, asked.access);
       const payload: CreateRelaySharePayload = {
         workspaceId: props.workspaceId,
         recipientEmail: asked.recipientEmail,
@@ -124,6 +146,17 @@ export function EmailShareForm(props: {
         ...(props.target.kind === "version"
           ? { versionId: props.target.versionId }
           : { paths: props.target.paths }),
+        ...(canvas?.room && {
+          canvas: {
+            channelWireId: canvas.room,
+            subjectName: props.target.kind === "paths" ? (props.target.label ?? "") : "",
+            lists: lists.lists.flatMap(({ datasetId, revision, revisionSha256 }) =>
+              included[datasetId]
+                ? [{ datasetId, operationIds: included[datasetId], revision, revisionSha256 }]
+                : [],
+            ),
+          },
+        }),
       };
       const result = await bridge().createRelayShare(payload);
       props.onSent?.();
@@ -131,6 +164,7 @@ export function EmailShareForm(props: {
         if (warned) automations.forget();
         setInvited({ result, share: asked });
         setEmail("");
+        setPicked({});
         props.onCreated?.({
           shareId: result.shareId,
           grantId: result.grantId,
@@ -184,7 +218,12 @@ export function EmailShareForm(props: {
             testId="share-access"
             width={288}
             align="end"
-            onPick={(next) => edit(() => setAccess(next))}
+            onPick={(next) =>
+              edit(() => {
+                setAccess(next);
+                setPicked((now) => pickedAt(lists.lists, now, next));
+              })
+            }
           />
           <PrimaryButton
             type="button"
@@ -196,14 +235,30 @@ export function EmailShareForm(props: {
             {phase === "checking"
               ? "Checking automations…"
               : phase === "creating"
-                ? "Inviting…"
-                : note?.warning
-                  ? "Invite anyway"
-                  : "Invite"}
+                ? canvas
+                  ? "Sharing…"
+                  : "Inviting…"
+                : `${canvas ? "Share" : "Invite"}${note?.warning ? " anyway" : ""}`}
           </PrimaryButton>
         </div>
       </div>
 
+      {canvas ? (
+        <div className="mt-3 flex flex-col gap-3">
+          <CanvasShareLists
+            lists={lists.lists}
+            missed={lists.missed}
+            onRetry={lists.retry}
+            access={access}
+            picked={picked}
+            disabled={phase === "creating"}
+            onPick={(datasetId, ids) =>
+              edit(() => setPicked((now) => ({ ...now, [datasetId]: ids })))
+            }
+          />
+          <CanvasShareTerms />
+        </div>
+      ) : null}
       {note?.warning || note?.failed ? (
         <div className="mt-2">
           <AutomationShareNote note={note} />

@@ -4872,6 +4872,27 @@ export const CreateRelaySharePayload = z.object({
   // sends nothing has not chosen `view`, it has failed to say what the share
   // grants.
   access: SHARE_ACCESS,
+  // Sharing a canvas (ADR 0023): `paths` names its folder, and the relay adds
+  // its Room and the lists the owner included, each with the operations chosen.
+  canvas: z
+    .object({
+      channelWireId: z.string().min(1).max(256),
+      subjectName: z.string().min(1).max(1000),
+      lists: z
+        .array(
+          z
+            .object({
+              datasetId: OPAQUE_ID,
+              operationIds: z.array(OPAQUE_ID).min(1).max(128),
+              revision: z.number().int().positive(),
+              revisionSha256: z.string().regex(/^[0-9a-f]{64}$/),
+            })
+            .strict(),
+        )
+        .max(64),
+    })
+    .strict()
+    .optional(),
 });
 export type CreateRelaySharePayload = z.infer<typeof CreateRelaySharePayload>;
 

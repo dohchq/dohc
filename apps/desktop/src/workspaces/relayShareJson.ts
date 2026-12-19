@@ -153,9 +153,14 @@ export function createRelayShareJson(dependencies: {
       ) {
         return { kind: "unavailable" };
       }
+      // A canvas share's refusals already say what to do, such as waiting for its Room to sync.
+      const words =
+        path.endsWith("/canvas-shares") && response.status < 500 && typeof data?.error === "string"
+          ? data.error
+          : relayShareErrorCopy(response.status, data);
       const failure =
         liveStopRelayError(data) ??
-        Object.assign(new Error(relayShareErrorCopy(response.status, data)), {
+        Object.assign(new Error(words), {
           status: response.status,
         });
       throw datasetRoute
