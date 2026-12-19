@@ -882,29 +882,36 @@ export function createDatasetHandler<
           };
           // A form published from a list kept here is checked by the list's own migration, which
           // refuses a change that would stop it, here and again as it commits. An optional field
-          // leaves what the form sends valid, so its links need no review.
+          // leaves what the form sends valid, so its links need no review. If this can't be told, review.
           const formLinksCheckedHere = async (
             datasetId: string,
             next: DatasetRevision,
             sources: { schemaSql: string; operationSource: string },
           ): Promise<ReadonlySet<string> | undefined> => {
             if (shared) return undefined;
-            const place = await dependencies.collectionPlace?.(
-              operation.workspace,
-              datasetId,
-              operation.signal,
-            );
-            current();
-            if (place?.kind !== "here") return undefined;
-            const { intakes } = await localHost();
-            if (intakes.changeRefusal(datasetId, next, sources.schemaSql, sources.operationSource))
+            try {
+              const place = await dependencies.collectionPlace?.(
+                operation.workspace,
+                datasetId,
+                operation.signal,
+              );
+              current();
+              if (place?.kind !== "here") return undefined;
+              const { intakes } = await localHost();
+              if (
+                intakes.changeRefusal(datasetId, next, sources.schemaSql, sources.operationSource)
+              )
+                return undefined;
+              return new Set(
+                intakes
+                  .list()
+                  .filter((record) => record.local.datasetId === datasetId)
+                  .map((record) => intakeAppId(record.deploymentId)),
+              );
+            } catch (error) {
+              if (operation.signal.aborted) throw error;
               return undefined;
-            return new Set(
-              intakes
-                .list()
-                .filter((record) => record.local.datasetId === datasetId)
-                .map((record) => intakeAppId(record.deploymentId)),
-            );
+            }
           };
           const textsAt = async (paths: string[]) => {
             const files = await withSourceAdapter(async (adapter) =>

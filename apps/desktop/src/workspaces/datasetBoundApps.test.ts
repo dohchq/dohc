@@ -455,6 +455,61 @@ describe("discoverDatasetBoundApps", () => {
     });
     expect(incomplete).toEqual({ boundApps: [], boundAppsIncomplete: true });
 
+    // A binding this computer already checked is skipped. The others are still looked up.
+    const checked = await discoverDatasetBoundApps({
+      datasetId: rev1.datasetId,
+      targetRevision: rev1,
+      permissionsPage: async () => ({
+        permissions: ["intake:form", remoteDevicePubId].map((principal) => ({
+          kind: "app" as const,
+          principal,
+          current: true,
+          metadata: {
+            kind: "dataset",
+            datasetId: rev1.datasetId,
+            revision: 1,
+            revisionSha256: rev1.revisionSha256,
+            operationIds: [id(10)],
+          },
+        })),
+        nextCursor: null,
+      }),
+      lookupLocalApps: async (ids) => {
+        expect(ids).toEqual([remoteDevicePubId]);
+        return new Map();
+      },
+      readShareLinkPublication: async () => null,
+      checkedHere: new Set(["intake:form"]),
+      signal: new AbortController().signal,
+    });
+    expect(checked).toEqual({ boundApps: [], boundAppsIncomplete: true });
+    const onlyChecked = await discoverDatasetBoundApps({
+      datasetId: rev1.datasetId,
+      targetRevision: rev1,
+      permissionsPage: async () => ({
+        permissions: [
+          {
+            kind: "app",
+            principal: "intake:form",
+            current: true,
+            metadata: {
+              kind: "dataset",
+              datasetId: rev1.datasetId,
+              revision: 1,
+              revisionSha256: rev1.revisionSha256,
+              operationIds: [id(10)],
+            },
+          },
+        ],
+        nextCursor: null,
+      }),
+      lookupLocalApps: async () => new Map(),
+      readShareLinkPublication: async () => null,
+      checkedHere: new Set(["intake:form"]),
+      signal: new AbortController().signal,
+    });
+    expect(onlyChecked).toEqual({ boundApps: [] });
+
     const ac = new AbortController();
     ac.abort(new Error("switched workspace"));
     await expect(
