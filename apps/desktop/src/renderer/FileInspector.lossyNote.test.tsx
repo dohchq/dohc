@@ -174,8 +174,29 @@ describe("a lossy note", () => {
     expect(bridge.openEngineYDocSession).not.toHaveBeenCalled();
   });
 
-  it("warns before Edit anyway, and opens the editor only once the person confirms", async () => {
+  it("opens the editor on Edit anyway without a warning when History keeps the original", async () => {
     const bridge = bridgeFor([{ text: LOSSY, contentHash: sha(LOSSY) }]);
+    bridge.openEngineYDocSession.mockResolvedValue({
+      available: true,
+      initialUpdate: Y.encodeStateAsUpdate(markdownToYDoc(WRITTEN)),
+      lineageGeneration: 1,
+      headSha256: sha(LOSSY),
+    });
+    const user = userEvent.setup();
+    render(<FileInspector workspaceId="ws-1" path="a.md" />);
+
+    await user.click(await screen.findByTestId("lossy-note-edit-anyway"));
+    await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByTestId("markdown-editor").getAttribute("contenteditable")).toBe("true"),
+    );
+  });
+
+  it("warns before Edit anyway when History can't confirm the original, and opens the editor once the person confirms", async () => {
+    const bridge = bridgeFor([{ text: LOSSY, contentHash: sha(LOSSY) }]);
+    // History's latest moment holds older text than the person read.
+    bridge.readEngineMoment.mockResolvedValue({ moment: { afterText: "# Older\n" } });
     // The session opens on the bytes the person read, so consent covers it.
     bridge.openEngineYDocSession.mockResolvedValue({
       available: true,
@@ -187,11 +208,9 @@ describe("a lossy note", () => {
     render(<FileInspector workspaceId="ws-1" path="a.md" />);
 
     await user.click(await screen.findByTestId("lossy-note-edit-anyway"));
-    const dialog = screen.getByRole("dialog", { name: "Edit this note anyway?" });
-    await waitFor(() =>
-      expect(dialog.textContent).toContain(
-        "Saving rewrites the parts dohc cannot keep as written. History keeps the original.",
-      ),
+    const dialog = await screen.findByRole("dialog", { name: "Edit this note anyway?" });
+    expect(dialog.textContent).toContain(
+      "Saving rewrites the parts dohc cannot keep as written. dohc could not confirm that History can restore the original.",
     );
     expect(bridge.listEngineMoments).toHaveBeenCalledWith({
       workspaceId: "ws-1",
@@ -207,7 +226,7 @@ describe("a lossy note", () => {
     expect(bridge.openEngineYDocSession).not.toHaveBeenCalled();
 
     await user.click(screen.getByTestId("lossy-note-edit-anyway"));
-    await user.click(screen.getByTestId("lossy-note-edit-anyway-confirm"));
+    await user.click(await screen.findByTestId("lossy-note-edit-anyway-confirm"));
     await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(screen.getByTestId("markdown-editor").getAttribute("contenteditable")).toBe("true"),

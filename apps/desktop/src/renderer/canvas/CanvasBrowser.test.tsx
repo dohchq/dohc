@@ -271,6 +271,22 @@ it("hands the page and its selection to the Room draft without sending it", asyn
   expect(localStorage.getItem(key)).not.toContain("secret");
 });
 
+it("offers to open the page in the person's browser when it blocks a download", async () => {
+  const ctx = context();
+  render(browser(ctx, { running: true }));
+  await act(async () => {});
+  act(() => state("https://example.com/files"));
+  act(() => emit({ kind: "download-blocked", viewId: viewId(), filename: "price-list.pdf" }));
+  expect(ctx.report).toHaveBeenCalledExactlyOnceWith(
+    "dohc did not download price-list.pdf. Download it from your own browser.",
+    undefined,
+    null,
+    "browser-download:" + viewId(),
+    undefined,
+    { label: "Open in browser", run: expect.any(Function), ends: true },
+  );
+});
+
 it("clips the page to a note beside it", async () => {
   const ctx = context();
   render(browser(ctx, { running: true }));

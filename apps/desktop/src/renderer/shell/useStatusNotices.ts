@@ -47,6 +47,8 @@ export interface StatusSteps {
   signInAgain?: (() => void) | undefined;
   confirmSyncAccount?: (() => void) | undefined;
   openSyncSettings?: (() => void) | undefined;
+  // The title bar's next update step, absent while none can run.
+  updateApp?: NoticeAction | undefined;
 }
 
 // Owner live delivery, and only while it is retrying: what stopped, and the
@@ -222,7 +224,12 @@ function liveDeliveryCopy(
 // ring has shown in the title bar this long.
 const QUIET_RETRY_MS = 15_000;
 function quietLiveRetry(reason: SyncStatusResult["ownerLiveDeliveryReason"]): boolean {
-  return reason === "server-unreachable" || reason === "live-hosting-unavailable";
+  return (
+    reason === "server-unreachable" ||
+    reason === "live-hosting-unavailable" ||
+    reason === "live-history-held" ||
+    reason === "live-start-failing"
+  );
 }
 
 // Whether `key` has stayed the same, and not null, for `ms`. A key that
@@ -425,6 +432,7 @@ export function useStatusNotices(input: {
     signInAgain,
     confirmSyncAccount,
     openSyncSettings,
+    updateApp,
   } = input.steps;
 
   // Derived from the status, never accumulated: a snapshot that repeats
@@ -440,7 +448,7 @@ export function useStatusNotices(input: {
   const liveDeliveryReason = status?.ownerLiveDeliveryReason;
   const liveRetryKey =
     status?.ownerLiveDelivery === "retrying"
-      ? `${workspaceId}:retrying:${liveDeliveryReason && !quietLiveRetry(liveDeliveryReason) ? liveDeliveryReason : "transient"}`
+      ? `${workspaceId}:retrying:${liveDeliveryReason ?? "transient"}`
       : null;
   const serverNamed = titleBarNamesServer(status, input.failedSaves);
   const liveDeliveryKey = useLasted(
@@ -748,8 +756,9 @@ export function useStatusNotices(input: {
             ? "Update dohc to sync again."
             : "Ask the server's operator to update it, then restart dohc."
         } Your changes stay on this computer.`,
-        // An app update lives on the title bar's Update button.
+        // An app update offers the title bar's next update step.
         ...(update === "server" ? { target: { to: "server-connection" } as const } : {}),
+        ...(update === "app" && updateApp ? { actions: [updateApp] } : {}),
         Icon: CloudOff,
       });
     } else if (state === "not-connected") {
@@ -910,5 +919,6 @@ export function useStatusNotices(input: {
     signInAgain,
     confirmSyncAccount,
     openSyncSettings,
+    updateApp,
   ]);
 }

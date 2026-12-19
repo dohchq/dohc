@@ -203,7 +203,7 @@ describe("engine markdown source view", () => {
     render(<FileInspector workspaceId="ws-1" path="a.md" />);
     if (isLossyMarkdown(source)) {
       fireEvent.click(await screen.findByTestId("lossy-note-edit-anyway"));
-      fireEvent.click(screen.getByTestId("lossy-note-edit-anyway-confirm"));
+      fireEvent.click(await screen.findByTestId("lossy-note-edit-anyway-confirm"));
       await waitFor(() =>
         expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledWith(
           expect.objectContaining({ allowLossySourceSha256: sha(source) }),

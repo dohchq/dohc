@@ -6,6 +6,7 @@ import type {
 
 import type { CanvasView, Point, Source } from "../../canvasLayout";
 import type { ErrorDetailField } from "../shell/copyDetails";
+import type { ShellError } from "../shell/useShellError";
 import type { TypeAheadHold } from "./typeAhead";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 export type { Placement } from "../../canvasPlacement";
@@ -18,6 +19,7 @@ export type Report = (
   retry?: (() => void) | null,
   identity?: string,
   details?: ReadonlyArray<ErrorDetailField>,
+  action?: ShellError["action"],
 ) => void;
 export interface CanvasContext {
   changeView?(id: string, view: CanvasView): void;

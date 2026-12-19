@@ -23,6 +23,7 @@ import { SAVE_STATE } from "./ui/StateMark";
 import { TOPMATTER_READ_ONLY_FLAG } from "./pageTopmatter";
 import { HeldChangeDialog } from "./heldChangeReview";
 import { HeldNoteDrop } from "./HeldNoteDrop";
+import { useRequestSequence } from "./useRequestSequence";
 
 // A file view's actions, at the right end of its editor group's tab row: the
 // tab already names the file, so no header repeats it above the page. They
@@ -413,6 +414,7 @@ export function LossyNoteNotice(props: {
   // Each opening of the warning asks History again: capture can record an
   // outside edit after the note opened.
   const [opened, setOpened] = useState(0);
+  const check = useRequestSequence([props.workspaceId, props.path, props.contentHash]);
   // History keeps the original only when its latest moment for the file
   // recorded these exact bytes. A path files.toml leaves out has none to
   // restore. Neither has a file capture has not recorded yet, or an outside
@@ -421,8 +423,9 @@ export function LossyNoteNotice(props: {
   // about History.
   const asked = `${props.workspaceId}\u0000${props.path}\u0000${props.contentHash}\u0000${opened}`;
   const [history, setHistory] = useState<{ asked: string; keeps: HistoryKeeps } | null>(null);
+  // A held change asks in the open dialog. Otherwise the click already asked.
   useEffect(() => {
-    if (!confirming) return;
+    if (!confirming || !props.held) return;
     let live = true;
     void historyKeeps(props.workspaceId, props.path, props.contentHash).then(
       (keeps) => {
@@ -433,7 +436,26 @@ export function LossyNoteNotice(props: {
     return () => {
       live = false;
     };
-  }, [confirming, asked, props.workspaceId, props.path, props.contentHash]);
+  }, [confirming, props.held, asked, props.workspaceId, props.path, props.contentHash]);
+  // When History keeps the original, Edit anyway needs no warning.
+  async function editAnyway(edit: () => void) {
+    if (props.held) setOpened((count) => count + 1);
+    else {
+      // A later click asks again, and only its answer counts.
+      const token = check.next();
+      const keeps = await historyKeeps(props.workspaceId, props.path, props.contentHash).catch(
+        () => null,
+      );
+      if (!check.isCurrent(token)) return;
+      if (keeps === "kept") {
+        edit();
+        props.onNotice?.("Editing. History keeps the original.");
+        return;
+      }
+      setHistory(keeps === null ? null : { asked, keeps });
+    }
+    setConfirming(true);
+  }
   const historyLine =
     history?.asked !== asked
       ? null
@@ -472,10 +494,7 @@ export function LossyNoteNotice(props: {
           <button
             type="button"
             data-testid="lossy-note-edit-anyway"
-            onClick={() => {
-              setOpened((count) => count + 1);
-              setConfirming(true);
-            }}
+            onClick={() => void editAnyway(onEditAnyway)}
             className="whitespace-nowrap text-muted hover:text-ink"
           >
             Edit anyway

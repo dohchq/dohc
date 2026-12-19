@@ -388,8 +388,9 @@ describe("CanvasFileModal", () => {
     const page = render(modal("tasks/collection.yaml", null));
     expect((await screen.findByTestId("mock-collection-page")).dataset.focus).toBe("restock");
     // A Notice that arrives while the source shows brings the Collection view back.
-    fireEvent.click(screen.getByRole("button", { name: "View schema" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show source" }));
     expect(screen.queryByTestId("mock-collection-page")).toBeNull();
+    expect(screen.getByRole("button", { name: "Back to list" })).toBeTruthy();
     focus.seq = 3;
     page.rerender(modal("tasks/collection.yaml", null));
     expect((await screen.findByTestId("mock-collection-page")).dataset.focus).toBe("restock");

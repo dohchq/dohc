@@ -46,11 +46,11 @@ test("a new note in a synced workspace is format 2 @new-note-format", async () =
       timeout: 60_000,
     });
 
-    await createHomeNote(page, "Trip", "Pack bags.");
+    const trip = await createHomeNote(page, "Pack bags.");
     const editor = page.getByTestId("markdown-editor").first();
     await expect(editor).toHaveAttribute("data-note-format", "2", { timeout: 15_000 });
     await expect
-      .poll(() => readFile(join(temp.rootPath, "Trip.md"), "utf8").catch(() => ""), {
+      .poll(() => readFile(join(temp.rootPath, trip), "utf8").catch(() => ""), {
         timeout: 20_000,
       })
       .toMatch(/Pack bags\.\s*$/);

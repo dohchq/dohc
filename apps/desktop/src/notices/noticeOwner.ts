@@ -45,6 +45,18 @@ function rememberTold(key: string): void {
   }
 }
 
+// Keeps `items` as what this computer told, and says whether one is new.
+function toldNew(key: string, items: readonly string[]): boolean {
+  const told = new Set<unknown>();
+  try {
+    const before = localStorage.getItem(key);
+    localStorage.setItem(key, JSON.stringify(items));
+    const parsed: unknown = JSON.parse(before ?? "[]");
+    if (Array.isArray(parsed)) for (const item of parsed) told.add(item);
+  } catch {}
+  return items.some((item) => !told.has(item));
+}
+
 // One cause's notice, which only `NoticeOwner.open` makes.
 export interface CauseNotice<Code extends FailureCode> {
   // A failure of this cause arrived. Call it when the failure arrives, before
@@ -92,6 +104,10 @@ export class NoticeOwner {
     const key = `${this.workspaceId}\0${kind}`;
     if (facts === null) {
       toldConditions.delete(key);
+      if (CONDITIONS[kind].told)
+        try {
+          localStorage.removeItem(`dohc:${kind}-told:${this.workspaceId}`);
+        } catch {}
       if (this.filed.delete(kind)) this.sink.clearKind(kind);
       return;
     }
@@ -107,6 +123,8 @@ export class NoticeOwner {
       const stored = `dohc:${kind}-notice:${this.workspaceId}`;
       if (!told && toldBefore(stored)) return;
       rememberTold(stored);
+    } else if (condition.told) {
+      toast = toldNew(`dohc:${kind}-told:${this.workspaceId}`, condition.told(facts));
     }
     toldConditions.set(key, { news, dismissed: false });
     this.filed.set(kind, news);

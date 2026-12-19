@@ -11,13 +11,14 @@ import type { Report, Source } from "./types";
 export function useCanvasReport(): Report {
   const errors = useContext(ShellErrorReporter);
   return useCallback<Report>(
-    (message, cause, retry, identity, details) =>
+    (message, cause, retry, identity, details, action) =>
       errors?.({
         message: cause === undefined ? message : withErrorWords(message, cause),
         cause,
         retry,
         ...(identity ? { identity } : {}),
         ...(details?.length ? { details } : {}),
+        ...(action ? { action } : {}),
       }),
     [errors],
   );

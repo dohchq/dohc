@@ -6,6 +6,7 @@ import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasHomeFilesModal } from "./CanvasHomeFilesModal";
 
 const api = vi.hoisted(() => ({
+  platform: "win32",
   files: [] as WorkspaceFileEntry[],
   listWorkspaceFiles: vi.fn(),
   createWorkspaceFile: vi.fn(),
@@ -26,7 +27,12 @@ function notes(count: number): WorkspaceFileEntry[] {
   }));
 }
 
-function modal(files: readonly WorkspaceFileEntry[], revision = 0, initialQuery?: string) {
+function modal(
+  files: readonly WorkspaceFileEntry[],
+  revision = 0,
+  initialQuery?: string,
+  onOpenFile = vi.fn(),
+) {
   return (
     <WorkspaceSessionProvider workspaceId="home">
       <CanvasHomeFilesModal
@@ -34,7 +40,7 @@ function modal(files: readonly WorkspaceFileEntry[], revision = 0, initialQuery?
         files={files}
         revision={revision}
         {...(initialQuery === undefined ? {} : { initialQuery })}
-        onOpenFile={vi.fn()}
+        onOpenFile={onOpenFile}
         onRefreshFiles={vi.fn()}
         onClose={vi.fn()}
       />
@@ -196,4 +202,25 @@ it("starts a new filter at the top with the first rows", async () => {
   fireEvent.change(screen.getByLabelText("Filter files"), { target: { value: "" } });
   expect(list.scrollTop).toBe(0);
   expect(screen.getAllByTestId("home-file-row")).toHaveLength(200);
+});
+
+it("creates an untitled note at the top of the home in one click and opens it", async () => {
+  api.files = [
+    { path: "Untitled.md", kind: "file" },
+    { path: "notes/Untitled 2.md", kind: "file" },
+  ];
+  api.createWorkspaceFile.mockImplementation(async ({ relativePath }) => ({ path: relativePath }));
+  const onOpenFile = vi.fn();
+  render(modal([], 0, undefined, onOpenFile));
+  await waitFor(() => expect(rowPaths()).toContain("Untitled.md"));
+
+  fireEvent.click(screen.getByTestId("home-new-note"));
+  await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith("Untitled 2.md"));
+  expect(api.createWorkspaceFile).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "home",
+    relativePath: "Untitled 2.md",
+    initialText: "",
+    exclusive: true,
+  });
+  expect(screen.queryByRole("textbox", { name: "New note name" })).toBeNull();
 });

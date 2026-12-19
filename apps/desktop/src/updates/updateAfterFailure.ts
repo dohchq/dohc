@@ -38,10 +38,14 @@ export function createUpdateAfterFailure(dependencies: {
     const notice = new AbortController();
     // The person closing the notice stops the wait; the caller's exit runs.
     const closed = Promise.withResolvers<null>();
+    let downloadedWithConsent = false;
     const version = await Promise.race([
       controller.awaitUpdate(
         dependencies.bounds ?? FAILURE_UPDATE_BOUNDS,
-        (found) => dependencies.confirmDownload(failure, found),
+        async (found) => {
+          downloadedWithConsent = await dependencies.confirmDownload(failure, found);
+          return downloadedWithConsent;
+        },
         (found) => {
           void dependencies.showDownloading(failure, found, notice.signal).then(() => {
             if (!notice.signal.aborted) closed.resolve(null);
@@ -51,7 +55,11 @@ export function createUpdateAfterFailure(dependencies: {
       closed.promise,
     ]).finally(() => notice.abort());
     if (!version) return false;
-    if (!(await dependencies.confirmRestart(failure, version))) return false;
+    // When dohc could not start, yes to this download is yes to opening it. An
+    // update downloaded before this run, or after a window failure, still asks.
+    const consented =
+      downloadedWithConsent && (failure === "startup" || failure === "unfinished-launch");
+    if (!consented && !(await dependencies.confirmRestart(failure, version))) return false;
     const result = await dependencies.install();
     return result.accepted || result.cancelled === true;
   }

@@ -295,6 +295,44 @@ it("keeps the drop marker while dragging over a tab's own label", () => {
   expect(fair!.dataset.drop).toBeUndefined();
 });
 
+it("opens Rename for the canvas whose tab is double-clicked", () => {
+  const renamed = tabs.map((tab) => ({
+    ...tab,
+    rename: vi.fn(),
+  }));
+  observeResizes();
+  Element.prototype.scrollIntoView = vi.fn();
+  render(
+    <CanvasFooter
+      ctx={{ title: "Shop" } as CanvasContext}
+      id="Shop"
+      tabs={renamed.map((tab) => ({
+        ...tab,
+        actions: () => [
+          { id: "pin", label: "Pin", onSelect: vi.fn() },
+          "separator" as const,
+          { id: "rename", label: "Rename", onSelect: tab.rename },
+        ],
+      }))}
+      picker={null}
+      createLabel="New canvas"
+      moveCanvas={vi.fn()}
+      select={vi.fn()}
+      create={vi.fn()}
+      creating={false}
+      add={vi.fn()}
+      expanded={false}
+      focusMode={false}
+      toggleFocus={vi.fn()}
+    >
+      {null}
+    </CanvasFooter>,
+  );
+  fireEvent.doubleClick(screen.getByRole("button", { name: "Print fair" }));
+  expect(renamed[1]!.rename).toHaveBeenCalledOnce();
+  expect(renamed[0]!.rename).not.toHaveBeenCalled();
+});
+
 it("scrolls the current tab back into view when the focus-mode strip collapses", async () => {
   const actions = [{ id: "rename", label: "Rename", onSelect: vi.fn() }];
   const menuTabs = tabs.map((tab) => ({ ...tab, actions: () => actions }));

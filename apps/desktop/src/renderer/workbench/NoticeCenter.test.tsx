@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
+import type { NoticeAction } from "./NoticeCenter";
 import { NoticeCenter } from "./NoticeCenter";
 import { useStatusNotices } from "../shell/useStatusNotices";
 
@@ -37,6 +38,7 @@ type StatusProps = {
   onSignInAgain?: () => void;
   onConfirmSyncAccount?: () => void;
   onOpenSyncSettings?: () => void;
+  updateApp?: NoticeAction;
 };
 type NoticeProps = Partial<Parameters<typeof NoticeCenter>[0]> & StatusProps;
 
@@ -69,6 +71,7 @@ function ShellNotices(props: NoticeProps) {
       signInAgain: props.onSignInAgain,
       confirmSyncAccount: props.onConfirmSyncAccount,
       openSyncSettings: props.onOpenSyncSettings,
+      updateApp: props.updateApp,
     },
   });
   return (
@@ -280,7 +283,10 @@ describe("live editing Notices", () => {
     ["live-start-failing", "resume"],
     ["conflict-parent-withheld", null],
   ] as const)("%s offers %s from the Notice", async (reason, step) => {
-    const user = userEvent.setup();
+    // dohc fixes these by itself, so their Notice waits for the retry to last.
+    const quiet = reason === "live-history-held" || reason === "live-start-failing";
+    if (quiet) vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup(quiet ? { advanceTimers: vi.advanceTimersByTime } : {});
     const onRetryLiveDelivery = vi.fn();
     const onResumeLiveEditing = vi.fn();
     renderNotices({
@@ -288,6 +294,10 @@ describe("live editing Notices", () => {
       onRetryLiveDelivery,
       onResumeLiveEditing,
     });
+    if (quiet) {
+      expect(screen.queryByTestId("owner-live-delivery-toast")).toBeNull();
+      act(() => vi.advanceTimersByTime(15_000));
+    }
     await user.click(screen.getByTestId("notice-center-toggle"));
     const row = screen.getByTestId("notice-owner-live-delivery");
     expect(row.textContent).not.toMatch(/Live documents/);
@@ -299,6 +309,27 @@ describe("live editing Notices", () => {
     await user.click(tryAgain!);
     expect(onRetryLiveDelivery).toHaveBeenCalledTimes(step === "retry" ? 1 : 0);
     expect(onResumeLiveEditing).toHaveBeenCalledTimes(step === "resume" ? 1 : 0);
+  });
+
+  it("keeps a dismissal to its own quiet reason", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const workspaceId = "ws-quiet-reasons";
+    const { rerender } = renderNotices({
+      workspaceId,
+      syncStatus: liveDeliveryStatus("retrying", "live-history-held"),
+    });
+    act(() => vi.advanceTimersByTime(15_000));
+    await user.click(screen.getByRole("button", { name: "Dismiss live editing notice" }));
+    expect(screen.queryByTestId("owner-live-delivery-toast")).toBeNull();
+    rerender(
+      noticeElement({
+        workspaceId,
+        syncStatus: liveDeliveryStatus("retrying", "server-unreachable"),
+      }),
+    );
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(screen.getByTestId("owner-live-delivery-toast")).toBeTruthy();
   });
 
   it("starts each refused share again from the refusals Notice", async () => {
@@ -456,6 +487,31 @@ function keptEditsStatus(
     ],
   };
 }
+
+describe("the Notice asking for a newer dohc", () => {
+  const outdated: SyncStatusResult = { ...liveDeliveryStatus("active"), updateRequired: "app" };
+
+  it("offers the title bar's next update step", async () => {
+    const user = userEvent.setup();
+    const onClick = vi.fn();
+    renderNotices({ syncStatus: outdated, updateApp: { label: "Restart to update", onClick } });
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const row = screen.getByTestId("notice-relay-update-required");
+    await user.click(within(row).getByRole("button", { name: "Restart to update" }));
+    expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  it("offers no step while none can run", async () => {
+    const user = userEvent.setup();
+    renderNotices({ syncStatus: outdated });
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    expect(
+      within(screen.getByTestId("notice-relay-update-required")).queryAllByRole("button", {
+        name: /update/i,
+      }),
+    ).toEqual([]);
+  });
+});
 
 function liveDeliveryStatus(
   ownerLiveDelivery: NonNullable<SyncStatusResult["ownerLiveDelivery"]>,

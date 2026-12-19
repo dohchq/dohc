@@ -29,10 +29,13 @@ interface Condition<K extends ConditionKind> {
   row(facts: ConditionFacts[K]): ConditionRow;
   // The person hears it once on this computer, not once each launch.
   oncePerComputer?: true;
+  // What this computer remembers telling. Only an item it has not told toasts.
+  told?(facts: ConditionFacts[K]): readonly string[];
 }
 
 export const CONDITIONS: { [K in ConditionKind]: Condition<K> } = {
   "drive-no-atomic-placement": {
+    oncePerComputer: true,
     row: () => ({
       message:
         "This drive cannot protect a file if another program changes it while dohc saves it. Keep this workspace on your computer's main drive to avoid data loss.",
@@ -74,6 +77,7 @@ export const CONDITIONS: { [K in ConditionKind]: Condition<K> } = {
     }),
   },
   "kept-files": {
+    told: ({ paths }) => paths.map(([, copy]) => copy),
     row: ({ paths, openFolder }) => ({
       message:
         "dohc kept recovery copies of files. Review the copies in .dohc/engine/displaced inside your workspace folder.",
