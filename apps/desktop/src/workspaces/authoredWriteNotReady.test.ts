@@ -167,6 +167,9 @@ describe("writeAuthoredFile while capture is still taking in files", () => {
     let down = true;
     let copies = 0;
     try {
+      // An agent run was asked for, so the import tries to hold capture.
+      const run = { agentId: "agent", onBehalfOf: "local", agentRunId: "run", depth: 0 };
+      void capture.setActiveAgentRun(run).catch(() => undefined);
       const imported = await capture.addFilesAs(
         PERSON,
         async () => {

@@ -50,6 +50,7 @@ vi.mock("node:timers/promises", { spy: true });
 vi.mock("node:fs/promises", { spy: true });
 
 const RESTORER = { kind: "human", humanId: "local-person" } as const;
+const AGENT_RUN = { agentId: "test-agent", onBehalfOf: "local", agentRunId: "run", depth: 0 };
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -707,11 +708,20 @@ describe("workspaceEngineCapture agent attribution", () => {
     await engine.stop();
   });
 
-  it("records the files an import adds under the person, while capture records nothing", async () => {
+  it("records the files an import adds during a run under the person, while capture records nothing", async () => {
     const root = await createTestScratch("dohc-engine-capture-");
     const requests: Request[] = [];
     const engine = liveCapture(root, new VersionedLoopbackEngine(), { requests });
     const sent = (method: string) => requests.findIndex((request) => request.method === method);
+
+    // With no agent running, capture credits nobody, so the import holds nothing.
+    await engine.addFilesAs(
+      RESTORER,
+      async () => [],
+      (paths) => paths,
+    );
+    expect(sent("capture.hold")).toBe(-1);
+    await engine.setActiveAgentRun(AGENT_RUN);
 
     const outcome = await engine.addFilesAs(
       RESTORER,
@@ -740,6 +750,34 @@ describe("workspaceEngineCapture agent attribution", () => {
     );
     await expect(failed).rejects.toThrow("The copy failed.");
     expect(copies).toBe(1);
+    await engine.stop();
+  });
+
+  it("records a dropped folder's rule before the files it hides, and nothing through a link", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    const elsewhere = await createTestScratch("dohc-engine-capture-elsewhere-");
+    await write(elsewhere, "key.txt", "not the person's\n");
+    await mkdir(join(root, "notes"), { recursive: true });
+    await engine.setActiveAgentRun(AGENT_RUN);
+
+    await engine.addFilesAs(
+      RESTORER,
+      async () => {
+        await write(root, "Plans/salary.md", "Salary\n");
+        await write(root, "Plans/.dohc-access", "members: none\n");
+        // The folder the copy made is a link by the time History reads it.
+        await symlink(elsewhere, join(root, "notes/photos"), "junction");
+        return ["Plans/salary.md", "Plans/.dohc-access", "notes/photos/key.txt"];
+      },
+      (paths) => paths,
+    );
+
+    const moments = (await engine.listMoments({ limit: 50 })).moments;
+    expect(moments.map((moment) => moment.path).reverse()).toEqual([
+      "Plans/.dohc-access",
+      "Plans/salary.md",
+    ]);
     await engine.stop();
   });
 });
