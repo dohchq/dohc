@@ -403,19 +403,16 @@ window.addEventListener("message",event=>{
       await fields.getByRole("button", { name: "Add field", exact: true }).click();
       await expect(fields).toBeHidden();
       await expect(widget("table")).toContainText("Status");
-      // The link keeps the form it published: a new visitor fills in the same fields, and the answer arrives.
-      const later = `After Status ${tag}`;
+      // The link keeps the form it published: a new visitor sees the same fields, without Status.
+      // An answer sent after this arrives in the step below, once the owner's computer is back.
       const next = await visitor();
       await openAppLink(next, appUrl);
-      await expect(formOf(next).getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
+      await expect(
+        formOf(next).getByRole("textbox", { name: "Request", exact: true }),
+      ).toBeVisible();
       await expect(formOf(next).getByLabel("Status", { exact: true })).toHaveCount(0);
-      await page.screenshot({ path: info.outputPath("field-added.png") });
       await next.screenshot({ path: info.outputPath("form-after-field.png") });
-      await fill(formOf(next), later);
-      await formOf(next).getByRole("button", { name: "Submit", exact: true }).click();
-      await expect(formOf(next).getByRole("status")).toHaveText("Response received.");
       await next.close();
-      await listShows(widget("table"), later);
       // Breaking schema edits (removing a field the published form collects) are refused before writing revision files.
       const before = await readdir(join(workspace.rootPath, LIST), { recursive: true });
       await widget("table").getByRole("button", { name: "Add field", exact: true }).click();
