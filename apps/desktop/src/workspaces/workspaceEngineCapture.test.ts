@@ -5,7 +5,7 @@ import type {
   RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
 import { createHash } from "node:crypto";
-import { existsSync, type PathLike } from "node:fs";
+import { type PathLike } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -803,7 +803,8 @@ describe("workspaceEngineCapture agent attribution", () => {
 
   it("records files added inside the version lock in its turn, and queues work that outlives it", async () => {
     const root = await createTestScratch("dohc-engine-capture-");
-    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    const requests: Request[] = [];
+    const engine = liveCapture(root, new VersionedLoopbackEngine(), { requests });
     await engine.setActiveAgentRun(AGENT_RUN);
     const addGuests = (path: string) =>
       engine.addFilesAs(
@@ -827,15 +828,20 @@ describe("workspaceEngineCapture agent attribution", () => {
     await engine.withVersionLock(async () => {
       late = gate.then(() => addGuests("Hosts/dataset.json"));
     });
-    let unlock!: () => void;
-    const held = engine.withVersionLock(() => new Promise<void>((resolve) => (unlock = resolve)));
-    // Work the first lock left running waits for the lock held now.
-    go();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(existsSync(join(root, "Hosts/dataset.json"))).toBe(false);
-    unlock();
-    await held;
+    // Work the first lock left running waits for the lock someone holds now,
+    // so it never holds capture alongside that lock's own add.
+    await engine.withVersionLock(async () => {
+      go();
+      await addGuests("Hosts/plan.txt");
+    });
     expect(await late).toEqual(["Hosts/dataset.json"]);
+    let holds = 0;
+    for (const { method } of requests) {
+      if (method === "capture.hold") holds += 1;
+      if (method === "capture.release") holds -= 1;
+      expect(holds).toBeLessThanOrEqual(1);
+    }
+    expect(requests.filter(({ method }) => method === "capture.hold")).toHaveLength(3);
     await engine.stop();
   });
 
