@@ -383,6 +383,62 @@ describe("the Collections list", () => {
     expect(lists()).toBe(3);
     expect(shown.filter((name) => name === "Sign-ups").length).toBeGreaterThanOrEqual(2);
   });
+
+  it("shows a rename elsewhere once a screen starts showing the list, or the app comes back to the front, 30 s on", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const server = testServer();
+      let name = "Sign-ups";
+      server.on("POST", "/sync/ws-a/ops/collections", () =>
+        ops({ ...listed([D, name]), nextCursor: null }, "0.5.2"),
+      );
+      server.on("GET", feedPath("ws-a", "0.5.2"), held);
+      const { data } = open(server);
+      const lists = () => count(server, "/sync/ws-a/ops/collections");
+      const shownName = () => data.state(views.collections).value?.[0]?.name;
+      // All work shows the list, then closes.
+      const home = data.subscribe(views.collections, () => {});
+      await vi.waitFor(() => expect(shownName()).toBe("Sign-ups"));
+      home();
+
+      // The Library opens on a canvas within 30 s of that read: the list stands.
+      name = "Registrations";
+      vi.advanceTimersByTime(29_000);
+      const early = data.subscribe(views.collections, () => {});
+      await settled();
+      expect(lists()).toBe(1);
+      early();
+
+      // It opens again later and reads the list again.
+      vi.advanceTimersByTime(1_000);
+      const library = data.subscribe(views.collections, () => {});
+      await vi.waitFor(() => expect(shownName()).toBe("Registrations"));
+      expect(lists()).toBe(2);
+
+      // The app goes to the background with the Library open, and comes back too soon, then later.
+      name = "Members";
+      data.pause();
+      vi.advanceTimersByTime(10_000);
+      data.resume();
+      await settled();
+      expect(lists()).toBe(2);
+      data.pause();
+      vi.advanceTimersByTime(20_000);
+      data.resume();
+      await vi.waitFor(() => expect(shownName()).toBe("Members"));
+      expect(lists()).toBe(3);
+
+      // With nothing showing the list, a return to the front reads nothing.
+      library();
+      data.pause();
+      vi.advanceTimersByTime(60_000);
+      data.resume();
+      await settled();
+      expect(lists()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("the read cache and the sign-in", () => {

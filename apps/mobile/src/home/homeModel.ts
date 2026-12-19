@@ -524,13 +524,11 @@ const sameItem = (before: HomeItem, item: HomeItem) =>
       sameFields(before.row, item.row)
     : sameFields(before, item);
 
-// Renaming, archiving or restoring a Collection changes no file, so no change feed reports it: Home, and a chat's chip
-// for a Collection, read the list again when they show, at most this often.
-export const COLLECTIONS_RECHECK_MS = 30_000;
 /**
- * The check of the Collections list that Home and a Collection's chat chip make as they show: it reads the list again
- * unless the server gave it in the last `COLLECTIONS_RECHECK_MS`. It never reads over a read on its way, which would
- * drop that read's answer, nor after a failed read, which the list's failure notice offers to try again.
+ * The check of the Collections list that Home and a Collection's chat chip make as they show, as no change feed reports
+ * a rename: it reads the list again unless the server gave it in the last `views.collections.readsAgainMs`. It never
+ * reads over a read on its way, which would drop that read's answer, nor after a failed read, which the list's failure
+ * notice offers to try again.
  */
 export function checkCollections(
   data: Pick<WorkspaceData, "state" | "refresh">,
@@ -538,6 +536,6 @@ export function checkCollections(
 ): void {
   const state = data.state(views.collections);
   if (state.loading || state.problem !== null) return;
-  if (state.readAt !== undefined && now - state.readAt < COLLECTIONS_RECHECK_MS) return;
+  if (state.readAt !== undefined && now - state.readAt < views.collections.readsAgainMs) return;
   void data.refresh(views.collections);
 }
