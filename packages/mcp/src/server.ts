@@ -1475,7 +1475,8 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         emoji: z.string().min(1).max(32),
         state: z.enum(["added", "removed"]),
       },
-      annotations: CHANGE_SERVER,
+      // The same state again changes nothing.
+      annotations: { ...CHANGE_SERVER, idempotentHint: true },
     },
     async (args) => text(await reactToChat(ctx, args)),
   );
