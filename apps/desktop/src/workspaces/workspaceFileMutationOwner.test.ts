@@ -790,6 +790,34 @@ describe("a person's own file writes", () => {
     expect(await readFile(join(test.rootPath, "notes/plan.txt"), "utf8")).toBe("second\n");
   });
 
+  it("writes nothing for a save of the text the file already holds", async () => {
+    const test = await harness();
+    const capture = recordingCapture(test.rootPath);
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: capture.writeAuthoredFile,
+    });
+    const workspaceId = test.workspace.workspaceId;
+    await writeFile(join(test.rootPath, "plan.txt"), "first\n");
+    const save = (text: string, expected: string) =>
+      test.owner.writeText(trustedEvent, {
+        workspaceId,
+        relativePath: "plan.txt",
+        text,
+        expectedContentHash: hash(expected),
+      });
+
+    await expect(save("first\n", "first\n")).resolves.toEqual({
+      status: "written",
+      contentHash: hash("first\n"),
+    });
+    expect(capture.writes).toEqual([]);
+    // The file changed since the editor read it: the write decides.
+    await writeFile(join(test.rootPath, "plan.txt"), "theirs\n");
+    await save("first\n", "first\n");
+    expect(capture.writes).toHaveLength(1);
+  });
+
   it("writes the disk itself where History does not record the path or capture is not ready", async () => {
     const test = await harness();
     const capture = recordingCapture(test.rootPath);

@@ -737,15 +737,20 @@ async function saveTextAs(
   capture: MutationCapture | null,
   signal: AbortSignal,
 ): Promise<WriteWorkspaceTextResult | null> {
+  const contentHash = createHash("sha256").update(text).digest("hex");
   try {
-    const written = await withOrderedWorkspaceTargetPathInLease(rootPath, lease, realTarget, () =>
-      writeAsPerson(capture, rootPath, realTarget, text, person, { expectedContentHash, signal }),
+    const written = await withOrderedWorkspaceTargetPathInLease(
+      rootPath,
+      lease,
+      realTarget,
+      async () =>
+        // Text the file already holds needs no write, and History no new row.
+        (contentHash === expectedContentHash &&
+          (await readCurrentContentHash(realTarget)) === contentHash) ||
+        writeAsPerson(capture, rootPath, realTarget, text, person, { expectedContentHash, signal }),
     );
     if (!written) return null;
-    return {
-      status: "written",
-      contentHash: createHash("sha256").update(text).digest("hex"),
-    };
+    return { status: "written", contentHash };
   } catch (error) {
     if (!(error instanceof AuthoredTextChangedError)) throw error;
     return { status: "conflict", currentContentHash: await readCurrentContentHash(realTarget) };

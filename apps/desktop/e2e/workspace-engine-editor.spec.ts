@@ -829,3 +829,40 @@ test("creating a version while a rich doc is live flushes + closes the session (
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
+
+test("a save that puts a text file back as it was adds no History row", async () => {
+  test.setTimeout(120_000);
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const path = "notes/plan.txt";
+  const rows = () => momentTextsForPath(temp.rootPath, path);
+  try {
+    await writeWorkspaceFiles(temp, [{ path, contents: "Plan\n" }]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    const workspace = await openWorkspaceFromFirstRun(page, temp);
+    await waitForWorkspaceFile(page, workspace.workspaceId, path);
+    await expect.poll(() => rows().length, { timeout: 60_000 }).toBeGreaterThan(0);
+    const before = rows().length;
+    await openHomeFile(page, path);
+    const content = page.getByTestId("view-text-editor").locator(".cm-content");
+    await expect(content).toHaveAttribute("contenteditable", "true");
+
+    // A letter typed and taken back saves the text as it was.
+    await content.click();
+    await page.keyboard.press(DOCUMENT_END);
+    await page.keyboard.insertText("x");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("ControlOrMeta+s");
+    // A real change saves after it, so its row shows the first save is done.
+    await page.keyboard.insertText("Done.");
+    await page.keyboard.press("ControlOrMeta+s");
+    await expect
+      .poll(() => rows().some((text) => text.includes("Done.")), { timeout: 15_000 })
+      .toBe(true);
+    expect(rows()).toHaveLength(before + 1);
+    expect(await readFile(join(temp.rootPath, path), "utf8")).toBe("Plan\nDone.");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
