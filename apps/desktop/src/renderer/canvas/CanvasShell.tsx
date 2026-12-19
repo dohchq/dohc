@@ -1935,18 +1935,7 @@ function Desk({
     if (runtime.workspaceStopped || !activation || handledActivationRef.current === activation.id)
       return;
     handledActivationRef.current = activation.id;
-    const { target } = activation;
-    // A message, as a work link names it, opens where it is named without the
-    // lookup the canvas makes for a Notice row's chat.
-    if (target.to === "chat" && target.message !== undefined) {
-      deskCallbackRef.current.openChatTarget({
-        channelId: target.channel ?? null,
-        threadId: target.thread,
-        messageId: target.message,
-      });
-    } else {
-      runtime.openNoticeTarget(target);
-    }
+    runtime.openNoticeTarget(activation.target);
     onActivationHandled?.(activation.id);
   }, [activation, onActivationHandled, runtime]);
   return (

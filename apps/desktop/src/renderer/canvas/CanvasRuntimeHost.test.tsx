@@ -958,6 +958,41 @@ describe("CanvasRuntimeHost", () => {
     },
   );
 
+  // A Notice from another workspace, such as a mention, names the message but
+  // not its Room; a work link to a file's conversation names no Room either.
+  it("opens a chat Notice that names no Room in the Room holding its thread, and a file conversation's link as named", async () => {
+    const room = { id: "chan-1", kind: "group", name: "Walks" };
+    const api = setupBridge({
+      listChatChannels: vi.fn(async () => ({ channels: [room], fileThreads: [] })),
+      listChannelThreads: vi.fn(async ({ lane }: { lane: "chat" | "posts" }) => ({
+        threads: lane === "chat" ? [{ id: "thread-1", title: "Saturday walk" }] : [],
+      })),
+    }).api;
+    const desk = { openChat: vi.fn(), openAgentSettings: vi.fn() };
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { ...desk, onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+
+    act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-1", message: "msg-1" }));
+    await waitFor(() =>
+      expect(desk.openChat).toHaveBeenCalledWith({
+        channelId: "chan-1",
+        threadId: "thread-1",
+        messageId: "msg-1",
+      }),
+    );
+
+    act(() =>
+      runtime!.openNoticeTarget({ to: "chat", channel: null, thread: "file-1", message: "msg-2" }),
+    );
+    expect(desk.openChat).toHaveBeenLastCalledWith({
+      channelId: null,
+      threadId: "file-1",
+      messageId: "msg-2",
+    });
+    expect(api.listChatChannels).toHaveBeenCalledTimes(1);
+  });
+
   it("opens a comment's Notice in its file, at that comment", async () => {
     const thread = { id: "thread-c", title: "Friday plan", createdAtMs: 1, updatedAtMs: 1 };
     // A person's comment goes by its first line, spaces collapsed and cut at 80.

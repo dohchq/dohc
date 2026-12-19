@@ -12,8 +12,9 @@ export type NoticeTarget =
   // A folder in Files, such as a share mounted in shared-with-me.
   | { to: "folder"; path: string }
   // A conversation, at a message or at a run's last message when one is named.
-  // `channel` is the Group or DM that holds the thread, when the opener knows it.
-  | { to: "chat"; thread: string; channel?: string; message?: string; run?: string }
+  // `channel` is the Group or DM that holds the thread, when the opener knows it,
+  // or null for a file's conversation, as a work link names it.
+  | { to: "chat"; thread: string; channel?: string | null; message?: string; run?: string }
   // A Group, DM, or agent chat as a whole.
   | { to: "chat-channel"; channel: string }
   // A Collection's views, by its folder.
@@ -54,7 +55,7 @@ export function workLinkTarget(
   return {
     to: "chat",
     thread: message.threadId,
-    ...(message.channelId === null ? {} : { channel: message.channelId }),
+    channel: message.channelId,
     message: message.messageId,
   };
 }

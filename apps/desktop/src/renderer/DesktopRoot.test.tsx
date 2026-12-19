@@ -259,7 +259,7 @@ describe("DesktopRoot routing and links", () => {
     );
     expect(await activation()).toEqual({
       id: 2,
-      target: { to: "chat", thread: "thread-1", message: "msg-1" },
+      target: { to: "chat", channel: null, thread: "thread-1", message: "msg-1" },
     });
     fireEvent.click(screen.getByTestId("handle-activation"));
     expect(await activation()).toBeNull();
