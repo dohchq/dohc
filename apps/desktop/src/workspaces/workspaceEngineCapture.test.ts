@@ -18,6 +18,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { protectedWriteCopies } from "./protectedWriteCopies";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLiveSessions } from "../testing/liveEngineSessions";
@@ -782,6 +783,21 @@ describe("workspaceEngineCapture agent attribution", () => {
     expect(requests.slice(landed, sent("capture.setAuthor")).map((r) => r.method)).toContain(
       "capture.flush",
     );
+    await engine.stop();
+  });
+
+  it("starts a run during an import that never finishes once the wait runs out", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    void engine.addFilesAs(
+      RESTORER,
+      () => new Promise<string[]>(() => {}),
+      (paths) => paths,
+    );
+    vi.mocked(sleep).mockResolvedValueOnce(undefined);
+
+    await engine.setActiveAgentRun(AGENT_RUN);
+    expect(vi.mocked(sleep)).toHaveBeenCalledWith(10_000, undefined, expect.anything());
     await engine.stop();
   });
 

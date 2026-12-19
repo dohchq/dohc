@@ -136,6 +136,7 @@ import { atomicReplaceFile } from "../atomicReplaceFile";
 import { SECRET_KEY_RELATIVE_PATH } from "./workspaceDataKey";
 import { folderEntriesOrNone } from "./folderEntries";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { isInside } from "../security/pathContainment";
 import { outsideWriteCopies, OutsideWriteCopyError } from "./outsideWriteCopies";
 import {
@@ -6867,11 +6868,19 @@ export function createWorkspaceEngineCapture(
       return enqueueResult("daemon capture authorship", async () => {
         const engine = await engineStore();
         if (run === null) await engine.flushCapture?.();
-        // What landed before, imports still copying included, is not the run's.
-        else
-          await Promise.allSettled(addingWithoutRun).then(() =>
-            engine.flushCapture?.().catch(() => undefined),
-          );
+        else {
+          // What landed before, imports still copying included, is not the
+          // run's. A copy still going after 10 s (900 files took 3 s), or at
+          // quit, goes to the run as before.
+          if (addingWithoutRun.size > 0)
+            await Promise.race([
+              Promise.allSettled(addingWithoutRun),
+              delay(10_000, undefined, { signal: captureWaitAbort.signal, ref: false }).catch(
+                () => undefined,
+              ),
+            ]);
+          await engine.flushCapture?.().catch(() => undefined);
+        }
         await engine.setCaptureAuthor?.(
           run === null
             ? null
