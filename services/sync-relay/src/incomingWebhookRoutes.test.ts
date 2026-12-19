@@ -2058,66 +2058,228 @@ describe("signed incoming webhooks", () => {
 describe("incoming webhooks on a list inside a canvas folder", () => {
   const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
   const LIST = `${CANVAS}/Leads`;
+  const LIST_YAML = "id: col_leads\nname: Leads\n";
 
-  async function canvasListWebhook() {
+  // A home with one canvas, before any list.
+  async function canvasHome() {
     const { storage, handler } = await setup();
-    [
-      [`${CANVAS}/canvas.dohc.json`, '{"widgets":[]}'],
-      [`${LIST}/collection.yaml`, "id: col_leads\nname: Leads\n"],
-    ].forEach(([path, text], originSeq) => {
+    let originSeq = 0;
+    const commit = (path: string, text: string) => {
       const bytes = new TextEncoder().encode(text);
       const sha = createHash("sha256").update(bytes).digest("hex");
       storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 1_000 });
+      const seq = originSeq++;
       storage.appendLogBatch({
         workspaceId: "ws-1",
         originId: "owner-origin",
         ops: [
           {
-            originSeq,
+            originSeq: seq,
             opKind: "moment.append",
             payloadJson: JSON.stringify({
               versionId: "main",
-              objectId: `obj_${originSeq}`,
-              momentId: `mom_${originSeq}`,
+              objectId: `obj_${seq}`,
+              momentId: `mom_${seq}`,
               operation: "write",
               path,
               payloadAfterPath: path,
               payloadAfterBlobSha256: sha,
               payloadAfterContentKind: "text",
               payloadAfterByteLength: bytes.byteLength,
-              recordedAtMs: 1_000 + originSeq,
+              recordedAtMs: 1_000 + seq,
             }),
-            recordedAtMs: 1_000 + originSeq,
+            recordedAtMs: 1_000 + seq,
           },
         ],
       });
-    });
-    const createWebhook = async (name: string) => {
+      return `obj_${seq}`;
+    };
+    commit(`${CANVAS}/canvas.dohc.json`, '{"widgets":[]}');
+    const createWebhook = async (name: string, collectionPath = LIST) => {
       const created = await handler(
         request("owner", "/sync/ws-1/webhooks", {
-          ...jsonBody({ name, collectionPath: LIST }),
+          ...jsonBody({ name, collectionPath }),
           method: "POST",
         }),
       );
       expect(created.status, await created.clone().text()).toBe(201);
+      return (await created.json()) as { webhook: { webhookId: string }; token: string };
     };
-    await createWebhook("Leads Hook");
-    const paused = () => storage.incomingWebhooks.list("ws-1").map((webhook) => webhook.paused);
-    expect(paused()).toEqual([false]);
-    return { storage, handler, createWebhook, paused };
+    const paused = () =>
+      Object.fromEntries(
+        storage.incomingWebhooks.list("ws-1").map((webhook) => [webhook.name, webhook.paused]),
+      );
+    let grants = 0;
+    const grant = (selector: Record<string, unknown>, access: string) => {
+      const id = `grant_${grants++}`;
+      expect(
+        storage.createShare({
+          share: {
+            shareId: `shr_${id}`,
+            workspaceId: "ws-1",
+            granterUserId: "owner",
+            selectorJson: JSON.stringify(selector),
+            createdAtMs: 3_000,
+          },
+          grant: {
+            grantId: id,
+            shareId: `shr_${id}`,
+            principalKind: "user",
+            principalUserId: `recipient-${id}`,
+            principalEmail: null,
+            access,
+            generation: 1,
+            status: "active",
+            createdAtMs: 3_000,
+            revokedAtMs: null,
+            parentGrantId: null,
+          },
+        }),
+      ).toBe(true);
+    };
+    return { storage, handler, commit, createWebhook, paused, grant };
   }
 
-  it("keeps running when the owner shares the canvas at Edit", async () => {
-    const { handler, createWebhook, paused } = await canvasListWebhook();
+  async function canvasListWebhook() {
+    const home = await canvasHome();
+    const listObjectId = home.commit(`${LIST}/collection.yaml`, LIST_YAML);
+    const created = await home.createWebhook("Leads Hook");
+    expect(home.paused()).toEqual({ "Leads Hook": false });
+    return { ...home, ...created, listObjectId };
+  }
+
+  it("keeps running and delivering when the owner shares the canvas at Edit", async () => {
+    const { storage, handler, createWebhook, paused, webhook, token, listObjectId } =
+      await canvasListWebhook();
     await createShare(handler, "owner", "ws-1", {
       recipientUserId: "editor-1",
       paths: [CANVAS],
       access: "edit",
     });
-    expect(paused()).toEqual([false]);
+    expect(paused()).toEqual({ "Leads Hook": false });
     // A new webhook on the list starts unpaused while the canvas is shared.
     await createWebhook("Second Hook");
-    expect(paused()).toEqual([false, false]);
+    expect(paused()).toEqual({ "Leads Hook": false, "Second Hook": false });
+
+    // An event still reaches the list, and the relay admits the record it writes.
+    const post = await handler(
+      publicHookRequest(token, {
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "After canvas share" }),
+      }),
+    );
+    expect(post.status, await post.clone().text()).toBe(202);
+    const host = storage.readAutomationHost({
+      workspaceId: "ws-1",
+      ownerUserId: "owner",
+      server: { label: "dohc server" },
+      nowMs: 1_760_000_000_000,
+    }).host!;
+    const written: Array<{ path: string; text: string }> = [];
+    // The replica pushes each record it writes to the relay log, as the automation server does.
+    const sync = async () => {
+      for (const [originSeq, { path, text }] of written.entries()) {
+        const bytes = new TextEncoder().encode(text);
+        const sha = createHash("sha256").update(bytes).digest("hex");
+        storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 2_000 });
+        const pushed = await handler(
+          request("owner", "/sync/ws-1/log", {
+            ...jsonBody({
+              originId: "automation-server-origin",
+              ops: [
+                {
+                  originSeq,
+                  opKind: "moment.append",
+                  recordedAtMs: 1_760_000_002_000,
+                  payload: {
+                    versionId: "main",
+                    objectId: `obj_record_${originSeq}`,
+                    momentId: `mom_record_${originSeq}`,
+                    operation: "write",
+                    path,
+                    payloadAfterPath: path,
+                    payloadAfterBlobSha256: sha,
+                    payloadAfterContentKind: "text",
+                    payloadAfterByteLength: bytes.byteLength,
+                    recordedAtMs: 1_760_000_002_000,
+                    authors: [
+                      {
+                        kind: "automation",
+                        automationId: `webhook:${webhook.webhookId}`,
+                        onBehalfOf: "owner",
+                        depth: 0,
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            method: "POST",
+          }),
+        );
+        expect(pushed.status, await pushed.clone().text()).toBe(200);
+      }
+    };
+    const drained = await drainIncomingWebhooksForWorkspace({
+      storage,
+      workspaceId: "ws-1",
+      ownerUserId: "owner",
+      leaseId: "lease-canvas-list",
+      adapter: {
+        getActiveVersion: async () => ({ id: "main" }),
+        listTextFilePage: async () => ({ files: [] }),
+        readTextFile: async ({ path }) =>
+          path === `${LIST}/collection.yaml` ? { objectId: listObjectId, text: LIST_YAML } : null,
+        writeTextFile: async ({ path, text }) => {
+          written.push({ path, text });
+          return { objectId: `obj_record_${written.length - 1}` };
+        },
+        getCollectionRecord: async () => {
+          throw new Error("not_found");
+        },
+      },
+      sync,
+      isRecordPublished: (path) =>
+        storage.currentFileObjectId({ workspaceId: "ws-1", versionId: "main", path }) !== undefined,
+      currentGeneration: () => host.generation,
+      nowMs: () => 1_760_000_001_000,
+      hold: () => () => undefined,
+      onWritten: () => undefined,
+      onError: (_, error) => {
+        throw error;
+      },
+    });
+    expect(written.map((file) => file.path.startsWith(`${LIST}/`))).toEqual([true]);
+    expect(drained.settled).toBe(1);
+    expect(paused()).toEqual({ "Leads Hook": false, "Second Hook": false });
+  });
+
+  it("starts a webhook unpaused on a list created after the canvas was shared", async () => {
+    const { handler, commit, createWebhook, paused } = await canvasHome();
+    await createShare(handler, "owner", "ws-1", {
+      recipientUserId: "editor-1",
+      paths: [CANVAS],
+      access: "edit",
+    });
+    commit(`${LIST}/collection.yaml`, LIST_YAML);
+    await createWebhook("Leads Hook");
+    expect(paused()).toEqual({ "Leads Hook": false });
+  });
+
+  it("keeps running when a Group's folder is the canvas, and pauses when it's the list", async () => {
+    const room = await canvasListWebhook();
+    room.grant(
+      { kind: "group", channelWireId: "ch-room", paths: [CANVAS], versionId: null },
+      "read-write",
+    );
+    expect(room.paused()).toEqual({ "Leads Hook": false });
+
+    const list = await canvasListWebhook();
+    list.grant(
+      { kind: "group", channelWireId: "ch-leads", paths: [LIST], versionId: null },
+      "read-write",
+    );
+    expect(list.paused()).toEqual({ "Leads Hook": true });
   });
 
   it("pauses when a share of the list folder itself reaches it", async () => {
@@ -2128,35 +2290,26 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
         paths,
         access: "view",
       });
-      expect(paused(), paths.join(", ")).toEqual([true]);
+      expect(paused(), paths.join(", ")).toEqual({ "Leads Hook": true });
     }
+  });
+
+  it("pauses a list outside the canvas that the same share reaches", async () => {
+    const { handler, commit, createWebhook, paused } = await canvasListWebhook();
+    commit("Tasks/collection.yaml", "id: col_tasks\nname: Tasks\n");
+    await createWebhook("Tasks Hook", "Tasks");
+    await createShare(handler, "owner", "ws-1", {
+      recipientUserId: "editor-1",
+      paths: [CANVAS, "Tasks"],
+      access: "edit",
+    });
+    expect(paused()).toEqual({ "Leads Hook": false, "Tasks Hook": true });
   });
 
   it("pauses when a whole-version share or a member of the home reaches it, as before", async () => {
     const version = await canvasListWebhook();
-    version.storage.createShare({
-      share: {
-        shareId: "shr_version",
-        workspaceId: "ws-1",
-        granterUserId: "owner",
-        selectorJson: JSON.stringify({ paths: [], versionId: "version-1" }),
-        createdAtMs: 3_000,
-      },
-      grant: {
-        grantId: "grt_version",
-        shareId: "shr_version",
-        principalKind: "user",
-        principalUserId: "viewer-1",
-        principalEmail: null,
-        access: "view",
-        generation: 1,
-        status: "active",
-        createdAtMs: 3_000,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
-    expect(version.paused()).toEqual([true]);
+    version.grant({ paths: [], versionId: "version-1" }, "view");
+    expect(version.paused()).toEqual({ "Leads Hook": true });
 
     const member = await canvasListWebhook();
     expect(
@@ -2172,6 +2325,6 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
         nowMs: 3_000,
       }).ok,
     ).toBe(true);
-    expect(member.paused()).toEqual([true]);
+    expect(member.paused()).toEqual({ "Leads Hook": true });
   });
 });

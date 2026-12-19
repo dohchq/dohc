@@ -441,6 +441,8 @@ export function collectionHasAnyActiveShareGrant(
   collectionPath: string,
 ): boolean {
   const looseCollection = loosePathKey(collectionPath);
+  let lists: readonly string[] | undefined;
+  const canvasLists = () => (lists ??= storage.canvasListFolders(workspaceId));
   for (const grant of listActiveWorkspaceShareGrants(storage, workspaceId)) {
     if (grant.principalKind === "user" && grant.principalUserId === ownerUserId) continue;
     // Unclaimed email and workspace member invites admit no one until claimed.
@@ -460,11 +462,7 @@ export function collectionHasAnyActiveShareGrant(
       continue;
     }
     // A share of a canvas leaves the list folders inside it out, so it doesn't reach them.
-    const effective = effectiveShareSelector(
-      () => storage.canvasListFolders(workspaceId),
-      storedSelector,
-      grant.access,
-    );
+    const effective = effectiveShareSelector(canvasLists, storedSelector, grant.access);
     if (effective === null) return true;
     const fileSide = fileSideOf(effective);
     if (fileSide === null) continue;

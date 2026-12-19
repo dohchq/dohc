@@ -145,6 +145,8 @@ function hasActiveNonOwnerEditGrantForPaths(
   sourcePaths: readonly string[],
 ): boolean {
   const looseSources = sourcePaths.map(loosePathKey);
+  let lists: readonly string[] | undefined;
+  const canvasLists = () => (lists ??= storage.canvasListFolders(workspaceId));
   for (const grant of storage.listActiveWorkspaceShareGrants(workspaceId)) {
     if (grant.principalKind === "user" && grant.principalUserId === ownerUserId) continue;
     // Unclaimed invites cannot edit anything until claimed; once claimed,
@@ -158,11 +160,7 @@ function hasActiveNonOwnerEditGrantForPaths(
       continue;
     }
     // A share of a canvas leaves the list folders inside it out, so it can't edit their files.
-    const effective = effectiveShareSelector(
-      () => storage.canvasListFolders(workspaceId),
-      storedSelector,
-      grant.access,
-    );
+    const effective = effectiveShareSelector(canvasLists, storedSelector, grant.access);
     if (effective === null) return true;
     const fileSide = fileSideOf(effective);
     if (fileSide === null) continue;

@@ -1541,12 +1541,16 @@ automations:
           title: '=record.Title'
 `;
 
-  async function canvasListWebhook() {
-    const { handler, sent } = await setup();
+  async function canvasListWebhook(collectionPath = LIST) {
+    const { storage, handler, sent } = await setup();
     await commitFiles(handler, [
       { objectId: "obj-layout", path: `${CANVAS}/canvas.dohc.json`, text: '{"widgets":[]}' },
-      { objectId: "obj-schema", path: `${LIST}/collection.yaml`, text: COLLECTION_SCHEMA },
-      { objectId: "obj-auto", path: `${LIST}/automations.yaml`, text: PING_YAML },
+      {
+        objectId: "obj-schema",
+        path: `${collectionPath}/collection.yaml`,
+        text: COLLECTION_SCHEMA,
+      },
+      { objectId: "obj-auto", path: `${collectionPath}/automations.yaml`, text: PING_YAML },
     ]);
     const parsed = parseAutomationsFile(PING_YAML);
     if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") {
@@ -1555,13 +1559,13 @@ automations:
     const approval = {
       approvalDigest: computeHttpStepApprovalDigest({
         collectionId: "obj-schema",
-        collectionPath: LIST,
+        collectionPath,
         automationId: "ping-hook",
         step: parsed.entries[0].automation.do[0] as AutomationHttpStep,
         secretBindings: new Map(),
       })!,
       collectionId: "obj-schema",
-      collectionPath: LIST,
+      collectionPath,
       automationId: "ping-hook",
       stepOrdinal: 0,
     };
@@ -1588,7 +1592,38 @@ automations:
       return { status: response.status, body: await response.json() };
     };
     expect(await dispatch()).toEqual({ status: 200, body: { ok: true, status: 200 } });
-    return { handler, sent, dispatch };
+    // A Group grant on a channel, with its folder.
+    const groupGrant = (paths: string[]) =>
+      expect(
+        storage.createShare({
+          share: {
+            shareId: "s-group",
+            workspaceId: WORKSPACE,
+            granterUserId: OWNER,
+            selectorJson: JSON.stringify({
+              kind: "group",
+              channelWireId: "ch-room",
+              paths,
+              versionId: null,
+            }),
+            createdAtMs: 1,
+          },
+          grant: {
+            grantId: "g-group",
+            shareId: "s-group",
+            principalKind: "user",
+            principalUserId: "collab",
+            principalEmail: null,
+            access: "read-write",
+            generation: 1,
+            status: "active",
+            createdAtMs: 1,
+            revokedAtMs: null,
+            parentGrantId: null,
+          },
+        }),
+      ).toBe(true);
+    return { handler, sent, dispatch, groupGrant };
   }
 
   // The relay's own check stops a webhook with this reason, before the
@@ -1630,6 +1665,31 @@ automations:
       expect(await dispatch(), paths.join(", ")).toEqual(stoppedByRelay);
       expect(sent).toHaveLength(1);
     }
+  });
+
+  it("passes the relay's own check for a Group on the canvas, and stops for a Group on the list", async () => {
+    const room = await canvasListWebhook();
+    room.groupGrant([CANVAS]);
+    // The owner's log names no such channel, so the automation reach check
+    // counts no files for this Group, and the webhook sends.
+    expect(await room.dispatch()).toEqual({ status: 200, body: { ok: true, status: 200 } });
+    expect(room.sent).toHaveLength(2);
+
+    const list = await canvasListWebhook();
+    list.groupGrant([LIST]);
+    expect(await list.dispatch()).toEqual(stoppedByRelay);
+    expect(list.sent).toHaveLength(1);
+  });
+
+  it("stops a list outside the canvas that the same Edit share reaches", async () => {
+    const { handler, sent, dispatch } = await canvasListWebhook(COLLECTION);
+    await createShare(handler, OWNER, WORKSPACE, {
+      recipientUserId: "editor-1",
+      paths: [CANVAS, COLLECTION],
+      access: "edit",
+    });
+    expect(await dispatch()).toEqual(stoppedByRelay);
+    expect(sent).toHaveLength(1);
   });
 
   it("stops when a member of the home can edit it, as before", async () => {
