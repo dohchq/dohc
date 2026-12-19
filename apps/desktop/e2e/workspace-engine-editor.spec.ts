@@ -650,6 +650,44 @@ test("@restart-durability-engine-outage typing during an engine outage saves onc
   }
 });
 
+test("a text file saved while History's engine is down still saves to disk", async () => {
+  test.setTimeout(120_000);
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const path = "notes/plan.txt";
+  const onDisk = () => readFile(join(temp.rootPath, path), "utf8").catch(() => "");
+  try {
+    await writeWorkspaceFiles(temp, [{ path, contents: "Plan\n" }]);
+    // The engine stays down long enough for the save to happen before it returns.
+    desktop = await launchDesktopApp({
+      workspace: temp,
+      env: { DOHC_TEST_ENGINE_RESTART_BACKOFF_MS: "30000" },
+    });
+    const { page } = desktop;
+    const workspace = await openWorkspaceFromFirstRun(page, temp);
+    await waitForWorkspaceFile(page, workspace.workspaceId, path);
+    await openHomeFile(page, path);
+    const content = page.getByTestId("view-text-editor").locator(".cm-content");
+    await expect(content).toHaveAttribute("contenteditable", "true");
+
+    const appPid = desktop.app.process().pid!;
+    const before = await engineDaemonPids(appPid);
+    expect(before.length).toBeGreaterThan(0);
+    for (const pid of before) await hardKillPid(pid);
+    await expect.poll(() => engineDaemonPids(appPid)).toEqual([]);
+
+    await content.click();
+    await page.keyboard.press(DOCUMENT_END);
+    await page.keyboard.insertText("Saved while the engine was down.");
+    await page.keyboard.press("ControlOrMeta+s");
+    await expect.poll(onDisk, { timeout: 15_000 }).toBe("Plan\nSaved while the engine was down.");
+    await expect(page.getByTestId("view-text-save-state")).toHaveAttribute("data-state", "saved");
+    expect(await engineDaemonPids(appPid)).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
 test("renaming a property of a live document keeps its place and comments through save and reopen", async () => {
   test.setTimeout(180_000);
   const temp = await createTempWorkspace();

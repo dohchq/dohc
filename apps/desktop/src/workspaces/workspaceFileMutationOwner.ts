@@ -141,9 +141,8 @@ const targetExists = (error: unknown) =>
  * Writes the person's file through the engine, so History credits the person
  * when the write lands and no agent run holding the workspace can claim it
  * when capture sees the file later. Answers false, having written nothing,
- * where History does not record the path or capture is still taking in files
- * or paused; the caller then writes the disk itself, as capture records the
- * same either way.
+ * where History does not record the path or cannot take the write now; the
+ * caller then writes the disk itself, as capture records the same either way.
  */
 async function writeAsPerson(
   capture: MutationCapture | null,

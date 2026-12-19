@@ -535,7 +535,9 @@ export interface WorkspaceEngineCapture {
   // Writes text or bytes with an explicit per-operation author. This never changes the
   // workspace's ambient agent slot. Returns the resolved path where the
   // write landed. With `typedNotReady`, it throws CaptureNotReadyError,
-  // having written nothing, while capture is still taking in files or is paused. With `expectedContentHash`, it first settles every change
+  // having written nothing, when History cannot take the write before it is
+  // sent: capture is still taking in files or paused, the engine is
+  // unavailable or stopping, or it refuses the path. With `expectedContentHash`, it first settles every change
   // the daemon has seen, so none lands over this write, then writes only
   // while the file on disk still hashes to it, and otherwise throws
   // AuthoredTextChangedError. A caller that replaces a file the editor can
@@ -1274,8 +1276,8 @@ export class AuthoredTextChangedError extends Error {
   }
 }
 
-// An authored write found capture still taking in files, or paused, before
-// it sent anything to the engine. Nothing was written.
+// An authored write found History unable to take it before it sent anything
+// to the engine. Nothing was written.
 export class CaptureNotReadyError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : "Workspace is still updating. Try again.", {
@@ -6866,6 +6868,11 @@ export function createWorkspaceEngineCapture(
     writeAuthoredFile(absolutePath, content, submittedAuthor, writeOptions = {}) {
       // The author as submitted, before the write waits for its turn.
       const author = structuredClone(submittedAuthor);
+      if (writeOptions.typedNotReady && (stopped || shuttingDown)) {
+        return Promise.reject(
+          new CaptureNotReadyError(new Error("Workspace engine is shutting down.")),
+        );
+      }
       return enqueueResult("write authored file", async () => {
         refuseCallerOperationId(writeOptions.correlationId);
         refuseCallerOperationId(writeOptions.requestId);
@@ -6884,20 +6891,24 @@ export function createWorkspaceEngineCapture(
         if (path.length === 0 || isAbsolute(path) || path === ".." || path.startsWith("../")) {
           throw new Error(`Authored text path escapes the workspace: ${absolutePath}.`);
         }
-        const policy = await readPolicyForTask();
-        assertEngineWritablePath(path, policy);
+        // Until the write is sent, a failure means History cannot take it now
+        // and nothing was written.
+        const beforeSend = async <T>(step: () => Promise<T>): Promise<T> => {
+          try {
+            return await step();
+          } catch (error) {
+            throw writeOptions.typedNotReady ? new CaptureNotReadyError(error) : error;
+          }
+        };
+        await beforeSend(async () => assertEngineWritablePath(path, await readPolicyForTask()));
         if (writeOptions.signal?.aborted) {
           throw new Error("The write was cancelled.");
         }
-        const engine = await engineStore();
-        try {
+        const engine = await beforeSend(engineStore);
+        const versionId = await beforeSend(async () => {
           await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
-        } catch (error) {
-          throw writeOptions.typedNotReady && isCaptureBusy(error)
-            ? new CaptureNotReadyError(error)
-            : error;
-        }
-        const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
+          return writeOptions.versionId ?? (await activeVersionIdOf(engine));
+        });
         // A version switch ahead of this write can leave the content hash unchanged.
         if (
           writeOptions.expectedVersionId !== undefined &&
