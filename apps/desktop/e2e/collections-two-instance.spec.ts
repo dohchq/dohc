@@ -171,6 +171,18 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
     await expect(
       page.locator('section[aria-label="Doing"] [role="listitem"][aria-label="Zephyr"]'),
     ).toBeVisible();
+    // What B's window hears from here on, so a board that stays stale says
+    // whether the pull's activity reached it.
+    await page.evaluate(() => {
+      const win = window as unknown as {
+        boardActivity: unknown[];
+        dohcDesktop: Pick<DohcDesktopBridge, "onWorkspaceActivity">;
+      };
+      win.boardActivity = [];
+      win.dohcDesktop.onWorkspaceActivity((event) => {
+        win.boardActivity.push({ at: Date.now(), ...event });
+      });
+    });
 
     // Device A drags Apollo to Doing. Its board sets the grouped field in the
     // record's live document session and settles it to the file. The same
@@ -216,6 +228,7 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
         { timeout: 90_000, intervals: [2000] },
       )
       .toBe(true);
+    const onDisk = Date.now();
 
     // The pulled apply must land in B's INDEX — the views read the index,
     // not the file, so this separates an engine indexing gap from a view
@@ -245,11 +258,42 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
         { timeout: 30_000, intervals: [1000] },
       )
       .toBe("Doing");
+    const indexed = Date.now();
 
     // Device B's open board moves the card with no manual refresh: the
     // pulled apply fires the collection's activity refresh and the board
     // re-renders from the index.
-    await expect(doingApollo).toBeVisible({ timeout: 30_000 });
+    await expect(doingApollo)
+      .toBeVisible({ timeout: 30_000 })
+      .catch(async (error: unknown) => {
+        // Names the layer: no activity after the pull is a delivery gap; a
+        // board query that answers Doing is a view refresh gap.
+        const heard = await page.evaluate(async (id) => {
+          const win = window as unknown as {
+            boardActivity: unknown[];
+            dohcDesktop: Pick<DohcDesktopBridge, "queryCollectionRecords">;
+          };
+          const board = await win.dohcDesktop.queryCollectionRecords({
+            workspaceId: id,
+            collectionPath: "tasks",
+            groupBy: "Status",
+            resolveRelations: true,
+          });
+          return {
+            activity: win.boardActivity,
+            boardQuery: board.groups?.map((group) => ({
+              value: group.value,
+              records: group.records.map((record) => record.path),
+            })),
+          };
+        }, workspaceId);
+        throw new Error(
+          `B's board kept Apollo in Todo. File on disk at ${onDisk}, index Doing at ${indexed}. ` +
+            `What B's window heard since the board opened, and what the board's query answers now: ` +
+            JSON.stringify(heard),
+          { cause: error },
+        );
+      });
     await expect(todoApollo).toHaveCount(0);
   } finally {
     // Stop the daemon and relay children before removing the temp tree they
