@@ -706,4 +706,40 @@ describe("workspaceEngineCapture agent attribution", () => {
     expect(await liveMomentAuthors(engine)).toContainEqual([author]);
     await engine.stop();
   });
+
+  it("records the files an import adds under the person, while capture records nothing", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const requests: Request[] = [];
+    const engine = liveCapture(root, new VersionedLoopbackEngine(), { requests });
+    const sent = (method: string) => requests.findIndex((request) => request.method === method);
+
+    const outcome = await engine.addFilesAs(
+      RESTORER,
+      async () => {
+        expect(sent("capture.hold")).toBeGreaterThanOrEqual(0);
+        await write(root, "notes/trip.txt", "Trip notes\n");
+        await write(root, "notes/dot.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00]));
+        return { imported: ["notes/trip.txt", "notes/dot.png"] };
+      },
+      (result) => result.imported,
+    );
+
+    expect(outcome.imported).toEqual(["notes/trip.txt", "notes/dot.png"]);
+    expect(await liveMomentAuthors(engine)).toEqual([[RESTORER], [RESTORER]]);
+    expect(sent("capture.release")).toBeGreaterThan(sent(VERSIONED_METHOD.textWrite));
+
+    // A copy that fails once it started is not run again.
+    let copies = 0;
+    const failed = engine.addFilesAs(
+      RESTORER,
+      async () => {
+        copies += 1;
+        throw new Error("The copy failed.");
+      },
+      () => [],
+    );
+    await expect(failed).rejects.toThrow("The copy failed.");
+    expect(copies).toBe(1);
+    await engine.stop();
+  });
 });

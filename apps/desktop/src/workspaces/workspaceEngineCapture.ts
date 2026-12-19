@@ -906,6 +906,15 @@ export interface WorkspaceEngineCapture {
     work: (engine: AuthoredPathChanges) => Promise<Result>,
     removed: (result: Result) => readonly string[],
   ): Promise<Result>;
+  // Runs `work`, which adds files to the disk, while capture records nothing,
+  // then records the files `added` names under `author`, so an agent running
+  // meanwhile is not credited with them. Capture records anything else once
+  // the hold ends. When History cannot hold capture, `work` runs on its own.
+  addFilesAs<Result>(
+    author: MomentWriteAuthor,
+    work: () => Promise<Result>,
+    added: (result: Result) => readonly string[],
+  ): Promise<Result>;
   // Apply runs on the same capture chain as local batch capture and version
   // operations. The task owns apply, materialization, and the cursor commit.
   // Fetch and push run off the chain. Returned
@@ -7278,6 +7287,53 @@ export function createWorkspaceEngineCapture(
             await endCaptureHold((holdId) => releaseCapture.call(engine, holdId), holdId);
           }
         });
+      });
+    },
+
+    addFilesAs(submittedAuthor, work, added) {
+      const author = structuredClone(submittedAuthor);
+      let started = false;
+      const run = () => {
+        started = true;
+        return work();
+      };
+      if (stopped || shuttingDown) return run();
+      return enqueueResult("authored file add", async () => {
+        const engine = await engineStore();
+        const { holdCapture, renewCapture, releaseCapture } = engine;
+        if (!holdCapture || !renewCapture || !releaseCapture) return await run();
+        await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
+        const versionId = await activeVersionIdOf(engine);
+        const policy = await readPolicyForTask();
+        const { holdId, leaseMs } = await holdCapture.call(engine, {});
+        const lease = keepCaptureHold((id) => renewCapture.call(engine, id), holdId, leaseMs);
+        try {
+          const result = await run();
+          for (const path of added(result)) {
+            try {
+              assertEngineWritablePath(path, policy);
+              const disk = await readDiskTextState(rootPath, path);
+              if (disk.kind !== "text" && disk.kind !== "binary") continue;
+              // Each file is its own row, as a file the window creates is.
+              const metadata = {
+                origin: localFileOrApi(author),
+                summary: `Created ${pathBasename(path)}`,
+                correlationId: `authored-write-${createId()}`,
+              };
+              await writeIfChanged(engine, versionId, path, disk, metadata, author);
+            } catch {
+              // Capture records this file once the hold ends.
+            }
+          }
+          return result;
+        } finally {
+          lease.stop();
+          await endCaptureHold((id) => releaseCapture.call(engine, id), holdId);
+        }
+      }).catch((error: unknown) => {
+        // History could not hold capture, and nothing was added yet.
+        if (!started) return work();
+        throw error;
       });
     },
 

@@ -472,6 +472,100 @@ test("Undo run leaves out the person's own saves made just before and during the
   }
 });
 
+// Imports files into the page's only workspace the way a drop does, and answers what landed.
+async function importFromWindow(
+  page: Page,
+  droppedPaths: string[],
+  targetDir: string,
+): Promise<string[]> {
+  return await page.evaluate(
+    async ({ droppedPaths, targetDir }) => {
+      type Api = {
+        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+        importWorkspaceFiles(input: {
+          workspaceId: string;
+          droppedPaths: string[];
+          targetDir: string;
+        }): Promise<{ imported: string[] }>;
+      };
+      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
+      return (await api.importWorkspaceFiles({ workspaceId, droppedPaths, targetDir })).imported;
+    },
+    { droppedPaths, targetDir },
+  );
+}
+
+test("Undo run leaves out files the person imports during the run", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await seedWorkspaceManifest(temp, "agent-run-undo-import-e2e");
+    await writeWorkspaceFiles(temp, [{ path: "notes/plan.txt", contents: "Initial plan\n" }]);
+    const outside = join(temp.baseDir, "outside");
+    await mkdir(join(outside, "photos"), { recursive: true });
+    await writeFile(join(outside, "trip.txt"), "Trip notes\n");
+    await writeFile(join(outside, "photos", "dot.png"), Buffer.from(PNG_SIGNATURE));
+    const gate = join(temp.baseDir, "run-gate");
+    await mkdir(gate, { recursive: true });
+    await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }], gate);
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    const page = desktop.page;
+    const room = await openAgentRoom(page);
+    await waitForCliEndpoint(temp.homeDir);
+    const layout = await canvasLayoutPath(temp);
+    const recorded = async (path: string) =>
+      (
+        JSON.parse((await runDohcCli(temp, ["--json", "history", "list", path])).stdout) as {
+          count: number;
+        }
+      ).count;
+    await expect.poll(() => recorded(layout), { timeout: 60_000 }).toBeGreaterThan(0);
+    const composer = room.getByTestId("chats-lane-composer");
+    await composer.fill("update the plan");
+    await composer.press("Enter");
+
+    // While Nova is running, the person drops a file and a folder into notes.
+    await expect.poll(() => existsSync(join(gate, "started")), { timeout: 60_000 }).toBe(true);
+    const imported = await importFromWindow(
+      page,
+      [join(outside, "trip.txt"), join(outside, "photos")],
+      "notes",
+    );
+    expect(imported.sort()).toEqual(["notes/photos/dot.png", "notes/trip.txt"]);
+    for (const path of imported) {
+      await expect.poll(() => recorded(path), { timeout: 60_000 }).toBeGreaterThan(0);
+    }
+    await writeFile(join(gate, "go"), "");
+    const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
+    await expect(reply).toHaveCount(1);
+    await expect(room.getByTestId("chats-lane-stop-agent-run")).toHaveCount(0);
+
+    // The run holds only Nova's file.
+    const details = await openRunDetails(page, reply);
+    const runId = (await details.getByTestId("chats-run-id").textContent())!;
+    const plan = JSON.parse(
+      (await runDohcCli(temp, ["history", "agent-run-plan", runId, "--json"])).stdout,
+    ) as PlanUndoAgentRunResult;
+    const credited = [...plan.restorable, ...plan.skipped].map((item) => item.path).sort();
+    expect(credited.filter((path) => path !== layout)).toEqual(["notes/plan.txt"]);
+
+    // History names the person for what they imported.
+    const history = await openHomeHistory(page);
+    for (const path of imported) {
+      await expect(
+        history
+          .locator(`[data-testid="engine-moment-open"][data-moment-path="${path}"]`)
+          .first()
+          .getByTestId("engine-moment-source"),
+      ).toContainText("Sam");
+    }
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
 test("Undo run takes a widget Nova placed back off the canvas and keeps its page", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;

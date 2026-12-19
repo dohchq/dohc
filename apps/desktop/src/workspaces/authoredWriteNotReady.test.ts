@@ -147,4 +147,41 @@ describe("writeAuthoredFile while capture is still taking in files", () => {
       await capture.stop();
     }
   });
+
+  it("imports files on its own while History's engine is down", async () => {
+    const root = await createTestScratch("dohc-add-files-engine-down-");
+    const workspaceId = "add-files-engine-down";
+    const capture = createWorkspaceEngineCapture({
+      workspaceId,
+      rootPath: root,
+      attachmentId: Symbol(workspaceId),
+      rustEngineSessions: mockDaemonSessions({
+        rootPath: root,
+        workspaceId,
+        loopback: new VersionedLoopbackEngine(),
+        beforeRequest: () => {
+          if (down) throw new EngineDaemonUnavailableError("The engine stopped.");
+        },
+      }),
+    });
+    let down = true;
+    let copies = 0;
+    try {
+      const imported = await capture.addFilesAs(
+        PERSON,
+        async () => {
+          copies += 1;
+          await writeFile(join(root, "trip.txt"), "Trip notes\n");
+          return ["trip.txt"];
+        },
+        (added) => added,
+      );
+      expect(imported).toEqual(["trip.txt"]);
+      expect(copies).toBe(1);
+      expect(await readFile(join(root, "trip.txt"), "utf8")).toBe("Trip notes\n");
+    } finally {
+      down = false;
+      await capture.stop();
+    }
+  });
 });
