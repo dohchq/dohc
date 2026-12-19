@@ -270,15 +270,16 @@ export interface OwnerLiveChangeRecord<Workspace> {
  * sent yet, and without it the server can't start the note. Waits at most
  * 10 s: a push that fails or takes longer lets the action go ahead without it.
  */
-async function pushRecordedFirst(push: () => Promise<void>): Promise<void> {
+async function pushRecordedFirst(
+  push: () => Promise<void>,
+  before = "live hosting",
+): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
       Promise.resolve()
         .then(push)
-        .catch((error: unknown) =>
-          console.warn("[desktop] sync before live hosting failed:", error),
-        ),
+        .catch((error: unknown) => console.warn(`[desktop] sync before ${before} failed:`, error)),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, 10_000);
       }),
@@ -1235,7 +1236,10 @@ export function createRelaySharesIpcHandlers<
         const workspace = operation.workspace;
         // A new canvas's Room reaches the relay with what sync recorded, so it can be shared at once.
         await (canvas
-          ? pushRecordedFirst(() => dependencies.pushRecorded(workspace.workspaceId))
+          ? pushRecordedFirst(
+              () => dependencies.pushRecorded(workspace.workspaceId),
+              "a canvas share",
+            )
           : beforeEditHosting(operation, input.access));
         const base = `/sync/${encodeURIComponent(workspace.workspaceId)}`;
         const { recipientEmail, access } = input;

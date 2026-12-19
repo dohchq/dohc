@@ -414,6 +414,7 @@ import {
 } from "node:fs";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { listFolderOnDisk, webhooksAShareReaches } from "./ipc/incomingWebhookShareReach";
 import { homedir, hostname, release as osRelease, type as osType } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -6601,21 +6602,18 @@ async function incomingWebhookShareStops(
 ): Promise<Array<{ webhookId: string; name: string; collectionPath: string }>> {
   const state = await listIncomingWebhooksState(workspaceId).catch(() => null);
   if (!state || state.kind !== "ready") return [];
-  const normalizedPaths = sharePaths.map((path) => looseSharePathKey(path));
-  return state.webhooks
-    .filter((webhook) => {
-      if (webhook.paused) return false;
-      const hookPath = looseSharePathKey(webhook.collectionPath);
-      return normalizedPaths.some(
-        (path) =>
-          path === "" || path === "." || hookPath === path || hookPath.startsWith(`${path}/`),
-      );
-    })
-    .map((webhook) => ({
-      webhookId: webhook.webhookId,
-      name: webhook.name,
-      collectionPath: webhook.collectionPath,
-    }));
+  // The list folders of this home, read from disk as the relay reads them from its log.
+  const reached = await webhooksAShareReaches(
+    state.webhooks,
+    sharePaths,
+    looseSharePathKey,
+    listFolderOnDisk(findWorkspace(workspaceId)?.rootPath),
+  );
+  return reached.map((webhook) => ({
+    webhookId: webhook.webhookId,
+    name: webhook.name,
+    collectionPath: webhook.collectionPath,
+  }));
 }
 
 const RelayHttpApprovals = z.object({

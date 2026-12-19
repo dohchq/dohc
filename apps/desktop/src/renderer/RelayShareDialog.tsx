@@ -50,8 +50,8 @@ export type RelayShareTarget =
       kind: "paths";
       paths: [string, ...string[]];
       label?: string;
-      // Sharing a canvas folder: `label` is its title, and `room` its Room's wire id once it has one.
-      canvas?: { id: string; room: string | null };
+      // Sharing a canvas folder: `label` is its title. The sheet reads its Room live.
+      canvas?: { id: string };
     }
   | { kind: "version"; versionId: string; versionName?: string };
 

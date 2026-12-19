@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { workReferences } from "../../canvasLayout";
@@ -8,19 +8,27 @@ import { OperationPicker, shareableOperations } from "../CollectionPermissionsDi
 import { RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { readLayout, resolveCards } from "./canvasStore";
+import { readLayout, readRoomWire, resolveCards } from "./canvasStore";
 
-export type Picked = Readonly<Record<string, readonly string[]>>;
+/** A list the owner included, under the rules they saw when they picked. */
+export type ListPick = {
+  revision: number;
+  revisionSha256: string;
+  operationIds: readonly string[];
+};
+export type Picked = Readonly<Record<string, ListPick>>;
 export type CanvasListsRead = ReturnType<typeof useCanvasShareLists>;
 
 /**
  * The lists of this home with a widget on the canvas, each a Data Collection.
  * Another owner's list, received under shared-with-me, can't come with it.
+ * The Room's wire id follows the canvas's chats while the sheet is open.
  */
 const NO_LISTS: readonly DatasetDescription[] = [];
 
 export function useCanvasShareLists(workspaceId: string, canvasId: string | null) {
-  const query = useWorkspaceQuery(useWorkspaceSession(), {
+  const session = useWorkspaceSession();
+  const query = useWorkspaceQuery(session, {
     key: `canvas-share-lists:${canvasId}`,
     manual: canvasId === null,
     load: async () => {
@@ -44,10 +52,28 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
       };
     },
   });
+  const room = useWorkspaceQuery(session, {
+    key: `canvas-share-room:${canvasId}`,
+    manual: canvasId === null,
+    load: () => readRoomWire(workspaceId, canvasId!),
+  });
+  const { retry: reread } = room;
+  useEffect(() => {
+    if (canvasId === null) return;
+    return bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+      if (event.chatChanged || !event.paths) void reread();
+    });
+  }, [canvasId, reread, workspaceId]);
   return {
     lists: query.value?.lists ?? NO_LISTS,
     missed: !!query.value?.missed || query.error !== null,
-    retry: () => void query.retry(),
+    retry: (): void => void query.retry(),
+    /** The Room's wire id, null while it has none, undefined before the first read. */
+    room: room.value,
+    /** Reads the Room's wire id now. */
+    readRoom: () =>
+      canvasId === null ? Promise.resolve(null) : readRoomWire(workspaceId, canvasId),
   };
 }
 
@@ -55,19 +81,58 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
 export const offeredAt = (dataset: DatasetDescription, access: ShareAccess) =>
   shareableOperations(dataset).filter((operation) => access === "edit" || operation.readOnly);
 
-/** What stays picked at `access`, leaving out any list with nothing left. */
+const sameRules = (dataset: DatasetDescription, pick: ListPick | undefined): pick is ListPick =>
+  pick !== undefined &&
+  pick.revision === dataset.revision &&
+  pick.revisionSha256 === dataset.revisionSha256;
+
+/**
+ * What stays picked at `access`: only lists on the canvas whose rules are the
+ * ones the owner saw, each with only the actions this level offers. A list
+ * whose picked actions this level drops goes back to Not shared.
+ */
 export function pickedAt(
   lists: readonly DatasetDescription[],
   picked: Picked,
   access: ShareAccess,
-) {
-  const kept: Record<string, string[]> = {};
+): Picked {
+  const kept: Record<string, ListPick> = {};
   for (const dataset of lists) {
+    const pick = picked[dataset.datasetId];
+    if (!sameRules(dataset, pick)) continue;
     const offered = offeredAt(dataset, access).map((operation) => operation.operationId);
-    const ids = (picked[dataset.datasetId] ?? []).filter((id) => offered.includes(id));
-    if (ids.length) kept[dataset.datasetId] = ids;
+    const operationIds = pick.operationIds.filter((id) => offered.includes(id));
+    if (offered.length && (operationIds.length || !pick.operationIds.length))
+      kept[dataset.datasetId] = { ...pick, operationIds };
   }
   return kept;
+}
+
+/** The lists a share carries, each under the rules the owner saw. */
+export function includedLists(
+  lists: readonly DatasetDescription[],
+  picked: Picked,
+  access: ShareAccess,
+) {
+  return Object.entries(pickedAt(lists, picked, access)).flatMap(([datasetId, pick]) =>
+    pick.operationIds.length
+      ? [
+          {
+            datasetId,
+            operationIds: [...pick.operationIds],
+            revision: pick.revision,
+            revisionSha256: pick.revisionSha256,
+          },
+        ]
+      : [],
+  );
+}
+
+/** Why a list offers nothing at this level, said in one line. */
+function nothingOffered(dataset: DatasetDescription) {
+  return shareableOperations(dataset).length
+    ? "Its actions change records, so it can come only at Can edit."
+    : "It has no actions you can share.";
 }
 
 export function CanvasShareLists(props: {
@@ -77,10 +142,11 @@ export function CanvasShareLists(props: {
   access: ShareAccess;
   picked: Picked;
   disabled: boolean;
-  onPick: (datasetId: string, operationIds: string[]) => void;
+  onPick: (dataset: DatasetDescription, operationIds: string[] | null) => void;
 }) {
   const heading = useId();
   if (!props.lists.length && !props.missed) return null;
+  const shown = pickedAt(props.lists, props.picked, props.access);
   return (
     <section aria-labelledby={heading} className="flex flex-col gap-2">
       <SectionLabel as="h3" id={heading} className="m-0">
@@ -94,8 +160,10 @@ export function CanvasShareLists(props: {
       {props.lists.map((dataset) => {
         const { datasetId, name } = dataset;
         const offered = offeredAt(dataset, props.access);
-        const chosen = props.picked[datasetId] ?? [];
+        const pick = shown[datasetId];
+        const chosen = pick?.operationIds ?? [];
         const reads = offered.filter((operation) => operation.readOnly);
+        const label = chosen.length ? "Leave out" : pick ? "Cancel" : "Include";
         return (
           <div
             key={datasetId}
@@ -105,25 +173,30 @@ export function CanvasShareLists(props: {
             <div className="flex items-center gap-2 text-[13px]">
               <span className="min-w-0 flex-1 truncate text-ink">{name}</span>
               {chosen.length ? null : <span className="text-[12px] text-muted">Not shared</span>}
-              <SecondaryButton
-                size="compact"
-                disabled={props.disabled || (!chosen.length && !reads.length)}
-                aria-label={`${chosen.length ? "Leave out" : "Include"} ${name}`}
-                onClick={() =>
-                  props.onPick(datasetId, chosen.length ? [] : reads.map((op) => op.operationId))
-                }
-              >
-                {chosen.length ? "Leave out" : "Include"}
-              </SecondaryButton>
+              {offered.length ? (
+                <SecondaryButton
+                  size="compact"
+                  disabled={props.disabled}
+                  aria-label={`${pick && !chosen.length ? "Cancel including" : label} ${name}`}
+                  onClick={() =>
+                    props.onPick(dataset, pick ? null : reads.map((op) => op.operationId))
+                  }
+                >
+                  {label}
+                </SecondaryButton>
+              ) : null}
             </div>
-            {chosen.length ? (
+            {offered.length ? null : (
+              <p className="m-0 text-[12px] leading-4 text-muted">{nothingOffered(dataset)}</p>
+            )}
+            {pick ? (
               <div className="pl-3">
                 <OperationPicker
                   operations={offered}
                   selected={chosen}
                   disabled={props.disabled}
                   legend={`What they can do in ${name}`}
-                  onChange={(ids) => props.onPick(datasetId, ids)}
+                  onChange={(ids) => props.onPick(dataset, ids)}
                 />
               </div>
             ) : null}
@@ -134,22 +207,22 @@ export function CanvasShareLists(props: {
   );
 }
 
-/** What the person gets with a canvas, said plainly. */
+/** What the person you invite gets with a canvas, said plainly. */
 export function CanvasShareTerms() {
   return (
-    <ul
-      data-testid="canvas-share-terms"
-      className="m-0 flex list-disc flex-col gap-1 pl-4 text-[12px] leading-4 text-muted"
-    >
-      <li>
-        The person sees the Room's whole history, including messages that quote lists or files you
-        don't include.
-      </li>
-      <li>
-        The canvas layout comes along as it is, with each widget's saved search and filter text and
-        each web widget's address.
-      </li>
-      <li>Lists come along only when you include them.</li>
-    </ul>
+    <div data-testid="canvas-share-terms" className="flex flex-col gap-1">
+      <p className="m-0 text-[12px] leading-4 text-muted">When you invite someone by email:</p>
+      <ul className="m-0 flex list-disc flex-col gap-1 pl-4 text-[12px] leading-4 text-muted">
+        <li>
+          The person sees the Room's whole history, including messages that quote lists or files you
+          don't include.
+        </li>
+        <li>
+          The canvas layout comes along as it is, with each widget's saved search and filter text
+          and each web widget's address.
+        </li>
+        <li>Lists come along only when you include them.</li>
+      </ul>
+    </div>
   );
 }

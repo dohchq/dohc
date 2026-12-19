@@ -463,9 +463,11 @@ export function PersonAccessRow(props: {
   const report = useContext(ShellErrorReporter);
   const clearNotice = useContext(ShellNoticeClear);
   const automations = useAutomationShareCheck(workspaceId, target);
+  const isCanvas = target.kind === "paths" && !!target.canvas;
   const options = useMemo(
     () => personAccessOptions(target, person.access, person.grantId, props.maxAccess),
-    [person.access, person.grantId, props.maxAccess, target.kind],
+    // The options read only the target's kind and whether it is a canvas.
+    [person.access, person.grantId, props.maxAccess, target.kind, isCanvas],
   );
   const shareOf = (access: ShareAccess) => ({
     recipientEmail: person.email,

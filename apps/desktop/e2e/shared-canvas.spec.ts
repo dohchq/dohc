@@ -35,6 +35,7 @@ type Described = {
 };
 const OWNER = "e2e-canvas-owner";
 const RECIPIENT = "e2e-canvas-recipient";
+const EDITOR = "e2e-canvas-editor";
 const OWNER_WS = "shared-canvas-owner";
 
 // The owner shares one canvas folder by name and grants the recipient one of
@@ -323,19 +324,22 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
   }
 });
 
-// From an empty home, the owner shares a canvas with two lists through Share
-// canvas…, including one list at View. The recipient sees the canvas by its
-// title, the included list's rows, and the other list as not shared. The
-// owner raises the share to Edit in the same sheet, and the recipient changes
-// a row once the owner adds the list's edit action.
+// From an empty home, the owner opens Share canvas… from the canvas's tab and
+// shares it with one of its two lists at View, in one click. The recipient
+// sees the canvas by its title, the included list's rows, and the other list
+// as not shared. The owner raises that share to Edit in the same sheet, then
+// invites a second person at Edit with the list's edit action, who changes a
+// row the owner then reads.
 test("@canvas-cutover-shares Share canvas… shares the canvas with one included list, then Edit", async () => {
   test.setTimeout(300_000);
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
+  const editorTemp = await createTempWorkspace();
   const ws = "share-sheet-owner";
   let relay: SyncRelayHandle | null = null;
   let owner: LaunchedDesktopApp | null = null;
   let recipient: LaunchedDesktopApp | null = null;
+  let editor: LaunchedDesktopApp | null = null;
   try {
     relay = await spawnSyncRelay({
       dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite"),
@@ -357,6 +361,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     for (const [temp, user] of [
       [ownerTemp, OWNER],
       [recipientTemp, RECIPIENT],
+      [editorTemp, EDITOR],
     ] as const)
       await seedCloudCredentials(temp, {
         serverUrl: relay.baseUrl,
@@ -408,102 +413,127 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     const stock = await seeded("Stock", "Lanterns");
     const prices = await seeded("Prices", "Secret price");
 
-    // The sheet lists both lists, shares neither until the owner includes one, and Share makes the share.
-    await desk.getByRole("button", { name: "Workspace menu" }).click();
+    // A second canvas brings the tab strip. The first canvas's tab menu opens its Share sheet,
+    // which lists both lists and shares neither until the owner includes one.
+    await createCanvas(desk);
+    const tabs = desk.getByRole("navigation", { name: "Open canvases" });
+    await tabs.getByRole("button", { name: title, exact: true }).click({ button: "right" });
     await desk.getByRole("menuitem", { name: "Share canvas…" }).click();
     const sheet = desk.getByTestId("share-dialog");
     await expect(sheet.getByRole("heading", { name: `Share ${title}` })).toBeVisible();
     const pricesRow = sheet.getByTestId(`canvas-share-list-${prices.datasetId}`);
+    const stockRow = sheet.getByTestId(`canvas-share-list-${stock.datasetId}`);
     await expect(pricesRow).toContainText("Not shared", { timeout: 30_000 });
     await sheet.getByRole("button", { name: "Include Stock" }).click();
-    await expect(sheet.getByTestId(`canvas-share-list-${stock.datasetId}`)).not.toContainText(
-      "Not shared",
-    );
+    await expect(stockRow).not.toContainText("Not shared");
+    // One click shares, at View.
     await sheet.getByTestId("share-email").fill(`${RECIPIENT}@dohc.test`);
     await sheet.getByTestId("share-create").click();
     await expect(sheet.getByTestId("share-invited")).toContainText(`${RECIPIENT}@dohc.test`, {
       timeout: 30_000,
     });
+    await expect(sheet.getByTestId("share-automation-warning")).toHaveCount(0);
     const level = sheet.locator('[data-testid^="share-person-access-"]').first();
     await expect(level).toContainText("Can view");
 
-    const shared = await desk.evaluate(async (path) => {
-      const api = (window as unknown as ApiWindow).dohcDesktop;
-      const row = (await api.listRelayShares()).granted.find(
-        (entry) =>
-          entry.revokedAtMs === null &&
-          JSON.stringify(entry.selector) === JSON.stringify({ paths: [path], versionId: null }),
-      )!;
-      const details = await api.getShareCopyDetails({
-        shareId: row.shareId,
-        grantId: row.grantId,
-      });
-      return {
-        shareId: row.shareId,
-        grantId: row.grantId,
-        shareCode: details.status === "active" ? details.shareCode : "",
-        subjectName: row.subjectName,
-      };
-    }, folder);
-    expect(shared.subjectName).toBe(title);
-    // Wait until the share serves the layout and Stock's reference, so the
-    // recipient's first pull has them. Prices' reference is never served.
-    await expect
-      .poll(
-        async () => {
-          const log = await fetch(
-            `${relay!.baseUrl}/sync/shares/${encodeURIComponent(shared.shareId)}/log?since=0&limit=500&includeReferences=true`,
-            { headers: { authorization: `Bearer test:${RECIPIENT}` } },
-          );
-          if (log.status !== 200) return `status:${log.status}`;
-          const { ops, workReferences = [] } = (await log.json()) as {
-            ops: Array<{ payload: { path?: string; payloadAfterPath?: string } }>;
-            workReferences?: unknown[];
+    const grantFor = (user: string) =>
+      desk.evaluate(
+        async ({ path, user }) => {
+          const api = (window as unknown as ApiWindow).dohcDesktop;
+          const row = (await api.listRelayShares()).granted.find(
+            (entry) =>
+              entry.revokedAtMs === null &&
+              entry.recipientUserId === user &&
+              JSON.stringify(entry.selector) === JSON.stringify({ paths: [path], versionId: null }),
+          )!;
+          const details = await api.getShareCopyDetails({
+            shareId: row.shareId,
+            grantId: row.grantId,
+          });
+          return {
+            shareId: row.shareId,
+            grantId: row.grantId,
+            shareCode: details.status === "active" ? details.shareCode : "",
+            subjectName: row.subjectName,
           };
-          const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
-          return paths.has(`${folder}/canvas.dohc.json`) && workReferences.length === 1
-            ? "served"
-            : "";
         },
-        { timeout: 90_000, intervals: [1_000] },
-      )
-      .toBe("served");
+        { path: folder, user },
+      );
+    const shared = await grantFor(RECIPIENT);
+    expect(shared.subjectName).toBe(title);
+    // Wait until a share serves the layout and Stock's reference, so the
+    // recipient's first pull has them. Prices' reference is never served.
+    const served = (shareId: string, user: string) =>
+      expect
+        .poll(
+          async () => {
+            const log = await fetch(
+              `${relay!.baseUrl}/sync/shares/${encodeURIComponent(shareId)}/log?since=0&limit=500&includeReferences=true`,
+              { headers: { authorization: `Bearer test:${user}` } },
+            );
+            if (log.status !== 200) return `status:${log.status}`;
+            const { ops, workReferences = [] } = (await log.json()) as {
+              ops: Array<{ payload: { path?: string; payloadAfterPath?: string } }>;
+              workReferences?: unknown[];
+            };
+            const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
+            return paths.has(`${folder}/canvas.dohc.json`) && workReferences.length === 1
+              ? "served"
+              : "";
+          },
+          { timeout: 90_000, intervals: [1_000] },
+        )
+        .toBe("served");
+    await served(shared.shareId, RECIPIENT);
 
+    const openShare = async (app: LaunchedDesktopApp, shareCode: string) => {
+      const page = app.page;
+      await page.getByTestId("first-run-open-share").click();
+      await page.getByTestId("open-share-code").fill(shareCode);
+      await expect(page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
+      await page.getByTestId("open-share-start").click();
+      await expect(page.getByTestId("shared-workspace-view")).toHaveAttribute(
+        "data-ready",
+        "true",
+        { timeout: 60_000 },
+      );
+      await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible({
+        timeout: 60_000,
+      });
+      const list = canvasWidget(page, "Stock");
+      await expect(list.getByRole("grid")).toContainText("Lanterns", { timeout: 60_000 });
+      await expect(canvasWidget(page, "Not shared")).toContainText("isn't part of this share");
+      await expect(page.getByText("Secret price")).toHaveCount(0);
+      return list;
+    };
     recipient = await launchDesktopApp({ workspace: recipientTemp });
-    const page = recipient.page;
-    await page.getByTestId("first-run-open-share").click();
-    await page.getByTestId("open-share-code").fill(shared.shareCode);
-    await expect(page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
-    await page.getByTestId("open-share-start").click();
-    await expect(page.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
-      timeout: 60_000,
-    });
-    await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible({
-      timeout: 60_000,
-    });
-    const list = canvasWidget(page, "Stock");
-    const grid = list.getByRole("grid");
-    await expect(grid).toContainText("Lanterns", { timeout: 60_000 });
-    await expect(canvasWidget(page, "Not shared")).toContainText("isn't part of this share");
-    await expect(page.getByText("Secret price")).toHaveCount(0);
+    await openShare(recipient, shared.shareCode);
 
-    // The owner raises the share to Edit in the sheet, and adds Stock's edit
-    // action through Collection access, as changing a list's actions from the
-    // sheet is a follow-up.
+    // The owner raises the share to Edit in the sheet, in one click.
     await level.click();
     await desk.getByTestId(`share-person-access-${shared.grantId}-edit`).click();
     await expect(level).toContainText("Can edit", { timeout: 30_000 });
-    await dataset({
-      action: "setGrant",
-      datasetPath: stock.datasetPath,
-      grantId: shared.grantId,
-      grant: {
-        revision: stock.revision,
-        revisionSha256: stock.revisionSha256,
-        operationIds: [stock.op("read").operationId, stock.op("edit").operationId],
-        discover: true,
-      },
+    await expect(sheet.getByTestId("share-automation-warning")).toHaveCount(0);
+    await cleanupDesktopWorkspace(recipient, recipientTemp);
+    recipient = null;
+
+    // A second person is invited at Edit with Stock's edit action, through the sheet alone.
+    await sheet.getByTestId("share-email").fill(`${EDITOR}@dohc.test`);
+    await sheet.getByTestId("share-access").click();
+    await desk.getByTestId("share-access-edit").click();
+    await sheet.getByRole("button", { name: "Include Stock" }).click();
+    await stockRow.getByRole("checkbox", { name: /^Edit record/ }).check();
+    await sheet.getByTestId("share-create").click();
+    await expect(sheet.getByTestId("share-invited")).toContainText(`${EDITOR}@dohc.test`, {
+      timeout: 30_000,
     });
+    await expect(sheet.getByTestId("share-automation-warning")).toHaveCount(0);
+    const editing = await grantFor(EDITOR);
+    await served(editing.shareId, EDITOR);
+
+    editor = await launchDesktopApp({ workspace: editorTemp });
+    const list = await openShare(editor, editing.shareCode);
+    const grid = list.getByRole("grid");
     const readStock = () =>
       dataset({
         action: "invoke",
@@ -514,25 +544,24 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
         input: { limit: 10 },
         idempotencyKey: `read-stock-${Date.now()}`,
       }).then((answer) => JSON.stringify(answer));
-    // Refresh until the recipient's copy holds Edit and the list opens its cell editor.
-    const editor = grid.locator("[data-cell-editor] input");
+    const editorInput = grid.locator("[data-cell-editor] input");
     await expect
       .poll(
         async () => {
-          await page.getByRole("button", { name: "Refresh", exact: true }).click();
           await grid.getByRole("gridcell").filter({ hasText: "Lanterns" }).click();
-          await page.keyboard.press("F2");
-          return editor.count();
+          await editor!.page.keyboard.press("F2");
+          return editorInput.count();
         },
         { timeout: 60_000, intervals: [1_000] },
       )
       .toBe(1);
-    await editor.fill("Paper lanterns");
-    await editor.press("Enter");
+    await editorInput.fill("Paper lanterns");
+    await editorInput.press("Enter");
     await expect(list).toContainText("Paper lanterns");
     await expect.poll(readStock, { timeout: 30_000 }).toContain("Paper lanterns");
   } finally {
     await relay?.stop();
+    await cleanupDesktopWorkspace(editor, editorTemp);
     await cleanupDesktopWorkspace(recipient, recipientTemp);
     await cleanupDesktopWorkspace(owner, ownerTemp);
   }

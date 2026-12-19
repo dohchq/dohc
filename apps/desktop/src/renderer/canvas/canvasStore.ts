@@ -115,6 +115,15 @@ async function openIndexed(
   return { layout, hash, channel };
 }
 
+/** The wire id of the canvas's Room, or null while the Room has none. */
+export async function readRoomWire(workspaceId: string, id: string): Promise<string | null> {
+  const [{ layout }, { channels }] = await Promise.all([
+    readLayout(workspaceId, id),
+    bridge().listChatChannels({ workspaceId, localOnly: true, omitFileThreads: true }),
+  ]);
+  return matchingRoom(layout, channels)?.wireId ?? null;
+}
+
 export function openCanvas(
   workspaceId: string,
   id: string,

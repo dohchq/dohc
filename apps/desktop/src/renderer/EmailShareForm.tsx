@@ -10,8 +10,10 @@ import { AutomationShareNote, useAutomationShareCheck } from "./automationShareC
 import {
   CanvasShareLists,
   CanvasShareTerms,
+  includedLists,
   pickedAt,
   type CanvasListsRead,
+  type ListPick,
   type Picked,
 } from "./canvas/CanvasShareLists";
 import type { RelayShareTarget } from "./RelayShareDialog";
@@ -26,7 +28,14 @@ import { useRequestSequence } from "./useRequestSequence";
 import { isEmail } from "./workbench/memberPicker";
 
 const CORE_LEVELS = ["view", "edit"] as const;
-const NO_LISTS: CanvasListsRead = { lists: [], missed: false, retry: () => undefined };
+const NO_LISTS: CanvasListsRead = {
+  lists: [],
+  missed: false,
+  retry: () => undefined,
+  room: null,
+  readRoom: async () => null,
+};
+const NO_ROOM = "This canvas's Room isn't on your server yet. Share turns on when it arrives.";
 
 // A canvas share also offers Comment, which lets the person post in its Room.
 export function accessOptions(
@@ -74,6 +83,8 @@ export function EmailShareForm(props: {
   const canvas = props.target.kind === "paths" ? props.target.canvas : undefined;
   const lists = props.canvasLists ?? NO_LISTS;
   const [picked, setPicked] = useState<Picked>({});
+  // Picks belong to one invite: after the relay refused it, a new address starts over.
+  const [refused, setRefused] = useState(false);
   const [phase, setPhase] = useState<"idle" | "checking" | "creating">("idle");
   const [error, setError] = useState<{ words: string; address: boolean } | null>(null);
   const [made, setInvited] = useState<{
@@ -94,6 +105,10 @@ export function EmailShareForm(props: {
     setPhase("idle");
     setError(null);
   }, [props.workspaceId]);
+  // Lists read again keep only the picks made under the rules they still have.
+  useEffect(() => {
+    setPicked((now) => pickedAt(lists.lists, now, access));
+  }, [lists.lists, access]);
   useLayoutEffect(() => {
     const focused = document.activeElement;
     const free = focused === null || focused === document.body;
@@ -101,6 +116,7 @@ export function EmailShareForm(props: {
   }, [made, error]);
 
   const busy = phase !== "idle";
+  const noRoom = !!canvas && lists.room === null;
   const share = { recipientEmail: email.trim(), access };
   const note = automations.noteFor(share);
   const invitedNote = invited ? automations.noteFor(invited.share) : null;
@@ -135,10 +151,10 @@ export function EmailShareForm(props: {
       }
     }
     setPhase("creating");
+    let sent = false;
     try {
-      if (canvas && !canvas.room)
-        throw new Error("This canvas's Room hasn't synced yet. Try again after it syncs.");
-      const included = pickedAt(lists.lists, picked, asked.access);
+      const room = canvas ? await lists.readRoom() : null;
+      if (canvas && !room) throw new Error(NO_ROOM);
       const payload: CreateRelaySharePayload = {
         workspaceId: props.workspaceId,
         recipientEmail: asked.recipientEmail,
@@ -146,18 +162,15 @@ export function EmailShareForm(props: {
         ...(props.target.kind === "version"
           ? { versionId: props.target.versionId }
           : { paths: props.target.paths }),
-        ...(canvas?.room && {
+        ...(room && {
           canvas: {
-            channelWireId: canvas.room,
+            channelWireId: room,
             subjectName: props.target.kind === "paths" ? (props.target.label ?? "") : "",
-            lists: lists.lists.flatMap(({ datasetId, revision, revisionSha256 }) =>
-              included[datasetId]
-                ? [{ datasetId, operationIds: included[datasetId], revision, revisionSha256 }]
-                : [],
-            ),
+            lists: includedLists(lists.lists, picked, asked.access),
           },
         }),
       };
+      sent = true;
       const result = await bridge().createRelayShare(payload);
       props.onSent?.();
       if (current()) {
@@ -165,6 +178,7 @@ export function EmailShareForm(props: {
         setInvited({ result, share: asked });
         setEmail("");
         setPicked({});
+        setRefused(false);
         props.onCreated?.({
           shareId: result.shareId,
           grantId: result.grantId,
@@ -174,7 +188,13 @@ export function EmailShareForm(props: {
         });
       }
     } catch (cause) {
-      if (current()) setError({ words: ipcErrorMessage(cause), address: false });
+      if (!current()) return;
+      setError({ words: ipcErrorMessage(cause), address: false });
+      // A refusal can mean a list's rules changed: read them again, so the owner picks anew.
+      if (canvas && sent) {
+        setRefused(true);
+        lists.retry();
+      }
     } finally {
       if (current()) setPhase("idle");
     }
@@ -201,6 +221,10 @@ export function EmailShareForm(props: {
               edit(() => {
                 setEmail(next);
                 setError(null);
+                if (refused) {
+                  setPicked({});
+                  setRefused(false);
+                }
               });
             }}
             onKeyDown={(event) => {
@@ -229,7 +253,7 @@ export function EmailShareForm(props: {
             type="button"
             className="shrink-0"
             data-testid="share-create"
-            disabled={busy}
+            disabled={busy || noRoom}
             onClick={() => void createShare()}
           >
             {phase === "checking"
@@ -245,6 +269,11 @@ export function EmailShareForm(props: {
 
       {canvas ? (
         <div className="mt-3 flex flex-col gap-3">
+          {noRoom ? (
+            <p data-testid="canvas-share-no-room" className="m-0 text-[12px] leading-4 text-muted">
+              {NO_ROOM}
+            </p>
+          ) : null}
           <CanvasShareLists
             lists={lists.lists}
             missed={lists.missed}
@@ -252,8 +281,16 @@ export function EmailShareForm(props: {
             access={access}
             picked={picked}
             disabled={phase === "creating"}
-            onPick={(datasetId, ids) =>
-              edit(() => setPicked((now) => ({ ...now, [datasetId]: ids })))
+            onPick={(dataset, operationIds) =>
+              edit(() =>
+                setPicked((now) => {
+                  const next: Record<string, ListPick> = { ...now };
+                  const { datasetId, revision, revisionSha256 } = dataset;
+                  if (operationIds === null) delete next[datasetId];
+                  else next[datasetId] = { revision, revisionSha256, operationIds };
+                  return next;
+                }),
+              )
             }
           />
           <CanvasShareTerms />

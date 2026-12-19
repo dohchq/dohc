@@ -1359,7 +1359,7 @@ function Desk({
             kind: "paths",
             paths: [canvasFolder(canvas)],
             label: record.layout.title,
-            canvas: { id: canvas, room: record.channel.wireId ?? null },
+            canvas: { id: canvas },
           });
         },
       },

@@ -66,11 +66,34 @@ describe("a canvas share the relay refuses", () => {
       code: "conflict",
       error: "This canvas is already shared with this person. Change its level instead.",
     };
-    expect(await refused("/sync/w/canvas-shares", room, 400)).toBe(room.error);
+    expect(await refused("/sync/w/canvas-shares", room, 400)).toBe(
+      "The relay has not received this Room yet. Try again after it syncs.",
+    );
     expect(await refused("/sync/w/canvas-shares", again, 409)).toBe(again.error);
     // A file share keeps its own words for the same code.
     expect(await refused("/sync/w/shares", room, 400)).toBe(
       "dohc cannot share this Group yet. Wait for it to sync, then try again.",
+    );
+  });
+
+  it("says what a bare default means for a canvas, never the relay's code words", async () => {
+    const canvas = "/sync/w/canvas-shares";
+    expect(
+      await refused(canvas, { code: "invalid_chat", error: "chat is not shareable" }, 400),
+    ).toBe("This canvas's Room can't be shared.");
+    expect(await refused(canvas, { code: "not_found", error: "not found" }, 404)).toBe(
+      "Your server doesn't have this canvas or its lists yet. Wait for them to sync.",
+    );
+    expect(await refused(canvas, { code: "not_found", error: " " }, 404)).toBe(
+      "Your server doesn't have this canvas or its lists yet. Wait for them to sync.",
+    );
+    const owned = {
+      code: "not_found",
+      error: "Only lists you own in this home can come with a canvas.",
+    };
+    expect(await refused(canvas, owned, 404)).toBe(owned.error);
+    expect(await refused(canvas, { code: "conflict", error: "conflict" }, 409)).toBe(
+      "dohc could not share this canvas. Try again.",
     );
   });
 });
