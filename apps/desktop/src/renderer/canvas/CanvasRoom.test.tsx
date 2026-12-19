@@ -199,12 +199,33 @@ it("keeps typing through setup, including a delayed settings read, without chang
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
 });
 
-it("offers agent settings in both Room controls when the only agent is off", async () => {
+it("offers agent settings in the Room agent menu, not a prompt, when the only agent is off", async () => {
   const settings = { ...nova, settings: settingsWithAgent({ enabled: false }) };
   render(room("Shop", settings));
-  expect(screen.getByRole("button", { name: "Agent settings" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Agent settings" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /^Room agent/ }));
   expect(within(await screen.findByTestId("room-agents")).getByText("Agent settings")).toBeTruthy();
+});
+
+it("stops prompting for setup once the person picks No agent or posts, keeping the Room agent menu", async () => {
+  const prompt = () => screen.queryByRole("button", { name: "Set up an agent" });
+  start("Shop", empty);
+  const view = render(room("Shop", empty));
+  expect(prompt()).toBeTruthy();
+  await choose(/^Room agent/, "room-agents", "No agent");
+  expect(prompt()).toBeNull();
+  start("Fair", empty);
+  view.rerender(room("Fair", empty));
+  await screen.findByText(/Send a message/);
+  expect(prompt()).toBeTruthy();
+  write("One idea");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(started()).toHaveLength(1));
+  await waitFor(() => expect(prompt()).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Room agent, No agent" }));
+  expect(
+    within(await screen.findByTestId("room-agents")).getByText("Set up an agent…"),
+  ).toBeTruthy();
 });
 
 it("remembers first setup in hidden Rooms through reordering and a change of tool", () => {

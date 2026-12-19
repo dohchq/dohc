@@ -462,6 +462,18 @@ describe("share-level tool profiles", () => {
     expect((await connectedToolNames(view)).names).toEqual(["dohc_read_file"]);
   });
 
+  it("tells a chat agent to carry work through and ask only when blocked", async () => {
+    const ctx = parseArgs(["--workspace", "/w", "--home", "/h", "--tool", "dohc_reply_to_chat"]);
+    const { client } = await connectedToolNames(ctx);
+    const instructions = client.getInstructions() ?? "";
+    expect(instructions).toContain("carry routine work through on sensible defaults");
+    expect(instructions).toContain('Skip routine progress updates and "what next?" menus.');
+    expect(instructions).toContain(
+      "Set needsDecision (with options) only when blocked on a choice only the person can make",
+    );
+    expect(instructions).not.toContain("keep progress and questions");
+  });
+
   it.each(["view", "comment", "edit"] as const)(
     "offers the %s profile the read tools and only its joined-workspace tools",
     async (shareAccess) => {

@@ -121,7 +121,7 @@ export function roomRunInstructions(form: "argument" | "mcp", offersTitle: boole
       ? "dohc_browser_open, dohc_browser_snapshot, dohc_browser_act and the other dohc_browser_* tools"
       : "dohc browser open, snapshot, act and the other dohc browser verbs";
   const naming = offersTitle
-    ? "On your first reply, including a progress update, suggest a short project name in " +
+    ? "On your first reply, suggest a short project name in " +
       (form === "mcp" ? "`canvasTitle`" : '`--canvas-title "<name>"`') +
       ". Use the person's language, 1–3 words, at most 18 characters (9 wide characters). Omit it if the request is vague. Keep private details out. "
     : "";
@@ -134,7 +134,7 @@ export function roomRunInstructions(form: "argument" | "mcp", offersTitle: boole
       ? "dohc_read_drawing and suggest new marks with dohc_edit_drawing. "
       : "dohc drawing read and suggest new marks with dohc drawing edit. ") +
     "Aim arrows at current widget edges. Use canvas anchors and placement bounds to locate moved endpoints. Leave existing marks intact. " +
-    "Use existing records and authorized files where relevant. Keep existing paths and bindings. Create new reusable apps and durable lists in separate folders at the home root in your Library outside the canvas. Store records in Data Collections, using approved operations. Give the list an owner-only read operation. Keep private reads out of visitor forms. Edit the actual app source with current file hashes. Never edit canvas.dohc.json directly. Verify the frontend and place the app here, including after changes. A dry run can check form startup and inputs. Leave actual submission to the owner. Place a list too when requested. For a new app with no data or using only lists created in this run, use prepareLocal then approve with its approvalId and candidateDigest to open it here. For edits, just verify and save. For other access, let the owner decide in the widget. Never publish or share it. Do not suggest syncing the home to publish an app. Report the returned work link, what you verified, and any access the owner still needs to allow. If a step fails, say what was saved and how to finish. " +
+    "Use existing records and authorized files where relevant. Keep existing paths and bindings. Create new reusable apps and durable lists in separate folders at the home root in your Library outside the canvas. Store records in Data Collections, using approved operations. Give the list an owner-only read operation. Keep private reads out of visitor forms. Edit the actual app source with current file hashes. Never edit canvas.dohc.json directly. Verify the frontend and place the app here, including after changes. verifyFrontend runs against a throwaway empty copy; fill and submit the form there with steps and expectBackend instead of asking the owner to test it. Place a list too when requested. For a new app with no data or using only lists created in this run, use prepareLocal then approve with its approvalId and candidateDigest to open it here. Do not use stage or approveStaged in a Room; create the list, then use prepareLocal and approve. For edits, just verify and save. For other access, let the owner decide in the widget. Never publish or share it. Do not suggest syncing the home to publish an app. Report the returned work link, what you verified, and any access the owner still needs to allow. If a step fails, say what was saved and how to finish. " +
     naming
   );
 }

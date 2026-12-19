@@ -342,7 +342,7 @@ function chatInstruction(
         : waits
           ? ", and wait for answers with dohc_wait_for_messages when polling"
           : "";
-  return `- When working on a dohc chat request, keep progress and questions (needsDecision, options) in that thread with dohc_reply_to_chat instead of your host tool's replies or question box${readAnswers}.`;
+  return `- When working on a dohc chat request, carry routine work through on sensible defaults, then reply in that thread with dohc_reply_to_chat, saying what you did and chose, instead of your host tool's replies or question box${readAnswers}. Skip routine progress updates and "what next?" menus. Set needsDecision (with options) only when blocked on a choice only the person can make: widening access, another person's data, spending money or using credentials, publishing outside dohc, or an irreversible action.`;
 }
 
 function buildInstructions(exposes: (name: keyof typeof MCP_TOOL_CAPABILITIES) => boolean): string {

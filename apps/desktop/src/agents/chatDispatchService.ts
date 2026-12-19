@@ -498,7 +498,7 @@ function buildRunnerPrompt(
       : "";
   const report =
     form === "mcp"
-      ? "When you finish, say what you made or changed, by name, and write each file as `@[path]`, with its path from the workspace root, so a person can open it. Answer a quick question in a few sentences. For building or debugging work, also say what works now and what is left, in short lines or a list. Leave out tool logs. For each thing you couldn't do, write one line: what you couldn't do, then dohc's reason. " +
+      ? "When you finish, say what you made or changed, by name, and write each file as `@[path]`, with its path from the workspace root, so a person can open it. Answer a quick question in a few sentences. For building or debugging work, also say what works now, plus anything you could not finish and why, in short lines or a list. Leave out tool logs. For each thing you couldn't do, write one line: what you couldn't do, then dohc's reason. " +
         (inRoom
           ? ""
           : "Don't ask the person to approve anything, change a setting, or share their screen. ")
@@ -524,7 +524,7 @@ function buildRunnerPrompt(
 
 ## Report contract
 
-${instructionsFile}Work on the request represented by this thread. ${workspaceTools}${canvas}${approvals}${report}${links}${replyInstruction}${quiet} On long tasks, post progress the way a teammate would. ${decisionInstruction}`;
+${instructionsFile}Work on the request represented by this thread. ${workspaceTools}${canvas}${approvals}${report}${links}${replyInstruction}${quiet} Finish the request before replying. Post a progress update only when work takes minutes and the person would otherwise see nothing. Do not end by asking what to do next or listing optional follow-ups; ask only when blocked on a choice only the person can make. ${decisionInstruction}`;
 }
 
 export function createChatDispatchService(options: ChatDispatchServiceOptions) {

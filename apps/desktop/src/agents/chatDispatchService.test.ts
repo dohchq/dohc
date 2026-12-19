@@ -909,6 +909,11 @@ describe("chatDispatchService", () => {
     expect(prompt).toContain("Audit the rollback plan.");
     expect(prompt).toContain(`dohc chat reply ${first.threadId} --as-agent "<report>"`);
     expect(prompt).toContain("Your final text is not shown anywhere");
+    expect(prompt).toContain("Finish the request before replying.");
+    expect(prompt).toContain(
+      "Do not end by asking what to do next or listing optional follow-ups; ask only when blocked on a choice only the person can make.",
+    );
+    expect(prompt).not.toContain("post progress the way a teammate would");
     expect(firstSpawn.options).toMatchObject({
       cwd: fixture.root,
       detached: true,
@@ -2016,7 +2021,7 @@ describe("chatDispatchService", () => {
   const APPROVALS =
     "Nobody can approve actions during this run, so anything that needs approval is refused. Do what you can without it.";
   const REPORT =
-    "When you finish, say what you made or changed, by name, and write each file as `@[path]`, with its path from the workspace root, so a person can open it. Answer a quick question in a few sentences. For building or debugging work, also say what works now and what is left, in short lines or a list. Leave out tool logs. For each thing you couldn't do, write one line: what you couldn't do, then dohc's reason. Don't ask the person to approve anything, change a setting, or share their screen.";
+    "When you finish, say what you made or changed, by name, and write each file as `@[path]`, with its path from the workspace root, so a person can open it. Answer a quick question in a few sentences. For building or debugging work, also say what works now, plus anything you could not finish and why, in short lines or a list. Leave out tool logs. For each thing you couldn't do, write one line: what you couldn't do, then dohc's reason. Don't ask the person to approve anything, change a setting, or share their screen.";
 
   it.each(["claude", "codex"] as const)(
     "gives a %s run an automation started only the reply tool, and no tool that writes",
