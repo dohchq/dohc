@@ -25,7 +25,7 @@ export type CommentPlaces = ReadonlyMap<string, number | null>;
 
 export type FileCommentRequest =
   | { kind: "comment"; quote: string }
-  // `messageId` is the reply a Notice is about, in the first comment.
+  // `messageId` is the reply a Notice is about, in `threadIds[0]`.
   | { kind: "open"; threadIds: string[]; messageId?: string };
 
 type Entry = {

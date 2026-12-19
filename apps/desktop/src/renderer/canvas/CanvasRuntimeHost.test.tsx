@@ -1011,7 +1011,11 @@ describe("CanvasRuntimeHost", () => {
       })),
       listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [thread] })),
       listChatMessages: vi.fn(async () => ({
-        messages: [message("first-c", "Dawn is 5:40."), message("reply-c", "Leave at 5.")],
+        messages: [
+          message("first-c", "Dawn is 5:40."),
+          message("reply-c", "Leave at 5."),
+          message("later-c", "Agreed."),
+        ],
       })),
       listChatReactions: vi.fn(async () => ({ reactions: [], viewerAuthorId: "me" })),
     });
@@ -1032,7 +1036,8 @@ describe("CanvasRuntimeHost", () => {
       const [card] = await screen.findAllByTestId("file-comment");
       await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
       const reply = within(card!).getByText("Leave at 5.").closest("li");
-      // The card can be taller than the column, so the reply itself comes into view.
+      // The card can be taller than the column, so the reply itself comes into
+      // view, not the card or its last message.
       await waitFor(() => expect(scrolled.at(-1)).toBe(reply));
     } finally {
       if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
