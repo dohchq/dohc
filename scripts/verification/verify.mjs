@@ -452,6 +452,8 @@ export async function verify(args) {
   const full = args.includes("--full");
   // A failed step stops the rest of a PR run unless it keeps going. A full run, such as the nightly, always keeps going so triage sees every failure.
   const keepGoing = full || args.includes("--keep-going");
+  // The nightly on the Windows host also runs the rest of the desktop suite after the desktop proofs.
+  const desktopSuite = args.includes("--desktop-suite");
   const detach = args.includes("--detach");
   const inline = args.includes("--inline");
   // Names who a queued run belongs to when T3 does not know its thread.
@@ -472,6 +474,10 @@ export async function verify(args) {
   }
   if (full && !["pr", "plan"].includes(mode))
     throw new Error("--full is available only for PR verification and planning.");
+  if (desktopSuite && (mode !== "pr" || !full || job === "rust"))
+    throw new Error(
+      "--desktop-suite is available only for a full PR verification that runs JavaScript.",
+    );
   if (args.includes("--keep-going") && mode !== "pr")
     throw new Error("--keep-going is available only for PR verification.");
   if (jobIndex >= 0 && (mode !== "pr" || !["rust", "js"].includes(job)))
@@ -725,6 +731,10 @@ export async function verify(args) {
       if (queue && keepGoing && !full)
         throw new Error(
           "The queue keeps going only with --full. Add --full, or --inline to keep going in this checkout.",
+        );
+      if (queue && desktopSuite)
+        throw new Error(
+          "The queue runs the desktop suite only in the nightly. Submit one with pnpm verify:queue nightly, or add --inline to run it in this checkout.",
         );
       if (queue) {
         // The service verifies the commit in its own checkout, so this checkout is free to change now.
@@ -1133,6 +1143,43 @@ export async function verify(args) {
               `The desktop gate did not pass every required proof: ${tags.required.join(", ")}.`,
             );
         }
+        // The nightly's desktop suite: every desktop test the proofs above leave out, so with them it runs the
+        // whole suite once. A test that passes on its retry is reported as flaky, not failed.
+        async function desktopSuiteProofs() {
+          const jsonReport = join(output, "desktop-suite-playwright.json");
+          try {
+            await proofStep(
+              "desktop-suite",
+              ...desktopProofCommand(
+                [
+                  "--config",
+                  "apps/desktop/playwright.config.ts",
+                  "--output",
+                  join(output, "desktop-suite"),
+                  "--grep-invert",
+                  desktopProofTags().selected.join("|"),
+                  "--retries=1",
+                  "--reporter=list,json",
+                ],
+                { env },
+              ),
+              {
+                ...env,
+                PLAYWRIGHT_JSON_OUTPUT_NAME: jsonReport,
+                DOHC_QA_OUTPUT: output,
+                DOHC_REQUIRE_ENGINE_E2E: "1",
+              },
+            );
+          } finally {
+            recordPlaywright("desktop-suite", jsonReport);
+          }
+          report.desktopSuite = JSON.parse(readFileSync(jsonReport, "utf8")).stats;
+          if (
+            !(report.desktopSuite?.expected + (report.desktopSuite?.flaky ?? 0)) ||
+            report.desktopSuite.unexpected
+          )
+            throw new Error("The desktop suite did not complete a passing test run.");
+        }
         if (mode !== "pr") return desktopProofs();
         // namedRecipientAuthenticatedNative drives Chromium in the native step.
         await proofStep(
@@ -1153,8 +1200,15 @@ export async function verify(args) {
         await Promise.allSettled([
           beside(nativeProofs),
           beside(async () => {
-            await accountProofs();
-            await desktopProofs();
+            // The suite runs after the proofs fail too: a run with the suite always keeps going.
+            const proofs = accountProofs().then(desktopProofs);
+            if (!desktopSuite) return proofs;
+            const [proofResult, suiteResult] = await Promise.allSettled([
+              proofs,
+              proofs.catch(() => {}).then(desktopSuiteProofs),
+            ]);
+            if (proofResult.status === "rejected") throw proofResult.reason;
+            if (suiteResult.status === "rejected") throw suiteResult.reason;
           }),
         ]);
         if (first) throw first;

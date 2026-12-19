@@ -433,7 +433,23 @@ function createVerificationFixtures(directory) {
           return {stdout:''};
         }
         const restartTags=['@restart-durability-idle-external','@restart-durability-overlapping-typing','@restart-durability-capture-before-reopen','@restart-durability-person-agent'];
-        const expected=process.env.FIXTURE_MODE==='e2e'?['--project','fixture']:['--grep',pr?'@verification-smoke|@canvas-cutover-home|@canvas-cutover-shares|'+restartTags.join('|')+'|@self-host-onboarding|@share-link-agent-sign-in|@live-owner-open|@new-page-edit-link|@new-note-format|@two-computer-drag|@two-computer-conflict':'@verification-smoke'];
+        const proofTags='@verification-smoke|@canvas-cutover-home|@canvas-cutover-shares|'+restartTags.join('|')+'|@self-host-onboarding|@share-link-agent-sign-in|@live-owner-open|@new-page-edit-link|@new-note-format|@two-computer-drag|@two-computer-conflict';
+        // The nightly's desktop suite runs every desktop test the proofs leave out, after them.
+        if(args.includes('--grep-invert')) {
+          assert.ok(pr && fixture.desktopSuite,'Unselected desktop suite');
+          assert.equal(args[args.indexOf('--grep-invert')+1],proofTags);
+          assert.ok(args.includes('--retries=1'));
+          assert.ok(existsSync(join(repoRoot,'.dohc-dev/desktop-proofs-ran')),'The desktop suite ran before the desktop proofs');
+          writeFileSync(join(repoRoot,'.dohc-dev/desktop-suite-ran'),'yes');
+          const failed=process.env.FIXTURE_FAULT==='suite-failed';
+          writeFileSync(options.env.PLAYWRIGHT_JSON_OUTPUT_NAME,JSON.stringify({
+            stats:{expected:failed?2:3,unexpected:failed?1:0,flaky:0,skipped:1},
+            suites:[{suites:[{specs:[{title:'a card moves on the board',ok:!failed,file:'board.spec.ts',tests:[{...(failed?{status:'unexpected'}:{}),results:[{status:failed?'failed':'passed',duration:4000}]}]}]}]}],
+          }));
+          return {stdout:''};
+        }
+        writeFileSync(join(repoRoot,'.dohc-dev/desktop-proofs-ran'),'yes');
+        const expected=process.env.FIXTURE_MODE==='e2e'?['--project','fixture']:['--grep',pr?proofTags:'@verification-smoke'];
         assert.ok(args.some((arg,index)=>arg===expected[0] && args[index+1]===expected[1]));
         const restartTitles=restartTags.map((tag,index)=>process.env.FIXTURE_FAULT==='restart-missing'||process.env.FIXTURE_FAULT==='restart-one-missing'&&index===3?'unrelated restart spec':tag+' restart proof');
         const titles=[process.env.FIXTURE_FAULT==='smoke-missing'?'unrelated passing spec':'@verification-smoke persistence',...(pr?['@canvas-cutover-home cutover home proof','@canvas-cutover-shares cutover shares proof']:[]),...(pr?restartTitles:[]),...(pr?[process.env.FIXTURE_FAULT==='onboarding-missing'?'@verification-smoke another persistence':'@self-host-onboarding account and sync','@share-link-agent-sign-in agent sign-in',process.env.FIXTURE_FAULT==='owner-open-missing'?'unrelated owner open spec':'@live-owner-open owner open',process.env.FIXTURE_FAULT==='new-page-link-missing'?'unrelated new page spec':'@new-page-edit-link new page','@new-note-format new note','@two-computer-drag drag','@two-computer-conflict conflict']:[])];
@@ -475,7 +491,15 @@ test(
     t.after(() => rmSync(directory, { recursive: true, force: true }));
     const { fixtures, base, branch } = createVerificationFixtures(directory);
     const cases = [];
-    for (const [mode, job, fault, changed = "pnpm-lock.yaml", full = false, keepGoing = false] of [
+    for (const [
+      mode,
+      job,
+      fault,
+      changed = "pnpm-lock.yaml",
+      full = false,
+      keepGoing = false,
+      desktopSuite = false,
+    ] of [
       ["pr", null, null],
       ["pr", "rust", null],
       ["pr", "js", null],
@@ -521,6 +545,10 @@ test(
       ["pr", null, "js", undefined, false, true],
       // A run that keeps going reports the native proof's failure even when a package test fails after it.
       ["pr", "js", "native-first", undefined, false, true],
+      // The nightly runs the rest of the desktop suite after the proofs, even when a proof fails.
+      ["pr", null, null, null, true, false, true],
+      ["pr", "js", "desktop-cancelled", null, true, false, true],
+      ["pr", "js", "suite-failed", null, true, false, true],
     ])
       cases.push(
         t.test(
@@ -531,6 +559,7 @@ test(
             changed ?? "empty diff",
             full ? "full" : "",
             keepGoing ? "keep-going" : "",
+            desktopSuite ? "desktop-suite" : "",
           ]
             .filter(Boolean)
             .join(" "),
@@ -602,6 +631,7 @@ test(
                       ...(job ? ["--job", job] : []),
                       ...(full ? ["--full"] : []),
                       ...(keepGoing ? ["--keep-going"] : []),
+                      ...(desktopSuite ? ["--desktop-suite"] : []),
                       ...(fault === "shared" ? ["--inline"] : []),
                     ]
                   : mode === "e2e"
@@ -656,6 +686,7 @@ test(
                       desktop,
                       warm,
                       keepGoing,
+                      desktopSuite,
                       incremental: expectedIncremental,
                       repositoryTests,
                     }),
@@ -673,6 +704,8 @@ test(
               );
               const report = JSON.parse(readFileSync(join(root, ".dohc-dev/report.json"), "utf8"));
               if (keepGoing) assert.equal(report.repositoryTests, "test:repo");
+              assert.equal(existsSync(join(root, ".dohc-dev/desktop-suite-ran")), desktopSuite);
+              assert.equal(report.desktopSuite !== undefined, desktopSuite);
               if (preQueueFault) {
                 assert.equal(result.status, 1, result.stderr);
                 assert.match(
@@ -700,7 +733,7 @@ test(
                   report.steps.every((step) => ["PASS", "FAIL", "NOT RUN"].includes(step.verdict)),
                 );
                 assert.equal(report.final, true);
-                assert.equal(report.keepGoing, keepGoing);
+                assert.equal(report.keepGoing, keepGoing || full);
                 if (fault === "rust-and-js") assert.match(report.rustError, /fixture Rust failed/);
                 if (fault === "js" && rust) {
                   const verdicts = Object.fromEntries(
@@ -762,6 +795,7 @@ test(
                     /did not pass every required proof: .*@new-page-edit-link/,
                   shared: /fixture package test failed/,
                   "native-first": /fixture native proof failed/,
+                  "suite-failed": /The desktop suite did not complete a passing test run/,
                 };
                 assert.match(result.stderr, messages[fault]);
                 if (fault === "native-first") {
@@ -803,7 +837,20 @@ test(
                     ),
                     result.stdout,
                   );
+                } else if (fault === "suite-failed") {
+                  assert.deepEqual(report.failed, [
+                    { step: "desktop-suite", test: "board.spec.ts › a card moves on the board" },
+                  ]);
+                  assert.deepEqual(report.rerun, [
+                    'pnpm qa:e2e -- board.spec.ts --grep "(^| )board\\.spec\\.ts a card moves on the board( @\\S+)*$"',
+                  ]);
                 } else if (fault === "desktop-cancelled") {
+                  if (desktopSuite)
+                    assert.equal(
+                      report.steps.find((step) => step.name === "desktop-suite").verdict,
+                      "PASS",
+                      "the suite runs after a failed proof",
+                    );
                   assert.deepEqual(report.failed, [
                     { step: "desktop", test: "fixture.spec.ts › @verification-smoke persistence" },
                   ]);
@@ -917,6 +964,7 @@ test(
                     ...(js
                       ? ["typecheck", "tests", "self-host-native", "browser-install", "accounts"]
                       : []),
+                    ...(desktopSuite ? ["desktop-suite"] : []),
                   ].sort(),
                 );
                 if (rust && js)
