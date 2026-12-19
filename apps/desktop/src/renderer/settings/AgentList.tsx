@@ -58,6 +58,7 @@ import { useAgentsListening } from "../useAgentsListening";
 import { useChatDispatchPaused } from "../useChatDispatchPaused";
 import { usePersonalAgents, type PersonalAgentsState } from "../usePersonalAgents";
 import { useRequestSequence } from "../useRequestSequence";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { ownPresentation } from "../workbench/actorPresentation";
 import { ChatAvatar, useAgentInk } from "../workbench/ChatAvatar";
 import {
@@ -86,6 +87,7 @@ import {
   type AgentListRow,
 } from "./agentRemoval";
 import { RemoveAgentDialog } from "./agentDialogs";
+import { updateAgentChecks, useAgentChecks } from "./agentChecks";
 import { ArchivedAgents, archivedAgentChats, useAgentChats } from "./ArchivedAgents";
 import { T3_CODE } from "./T3CodeThread";
 import { archivedChatsFor } from "../../settings/archivedChats";
@@ -696,15 +698,11 @@ export function AgentList(props: {
         className="px-4 py-4"
       />
     ) : null;
-  const [checking, setChecking] = useState<string | null>(null);
-  const [checks, setChecks] = useState<Record<string, CheckState>>({});
-  // A check's answer belongs to the workspace that asked for it.
+  // A check's answer belongs to the visit to the workspace that asked for it.
+  const session = useWorkspaceSession();
+  const { checking, results: checks } = useAgentChecks(session);
   const requests = useRequestSequence([workspaceId]);
   const [opened, setOpened] = useState<string | null>(null);
-  useEffect(() => {
-    setChecking(null);
-    setChecks({});
-  }, [workspaceId]);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [sheet, setSheet] = useState<AddRequest | null>(null);
   const [adding, setAdding] = useState(false);
@@ -909,9 +907,7 @@ export function AgentList(props: {
         );
         return;
       }
-      const token = requests.current();
-      const shows = () => open.current && requests.isCurrent(token);
-      setChecking(agent.id);
+      updateAgentChecks(session, (current) => ({ ...current, checking: agent.id }));
       const started = performance.now();
       let next: CheckState | null;
       try {
@@ -954,12 +950,13 @@ export function AgentList(props: {
         }
         next = { status: "failed" };
       }
-      if (!shows()) return;
       const done = next;
-      if (done) setChecks((current) => ({ ...current, [agent.id]: done }));
-      setChecking(null);
+      updateAgentChecks(session, (current) => ({
+        checking: current.checking === agent.id ? null : current.checking,
+        results: done ? { ...current.results, [agent.id]: done } : current.results,
+      }));
     },
-    [onClearError, onError, requests, workspaceId],
+    [onClearError, onError, session, workspaceId],
   );
 
   // The ids an added agent can't take. An agent you run never takes the

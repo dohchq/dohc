@@ -96,13 +96,9 @@ test("Set up an agent in the Room opens the Settings sheet, each installed tool 
         tool === "claude" ? "Hello app plan" : "Starts with the next message",
       );
       const checkState = settings.getByTestId("agent-check-state");
-      // Settings closed while Ada's first check ran, so her page shows no result.
-      // A test sent while that check still runs finds the workspace busy.
-      if (tool === "claude")
-        await expect(async () => {
-          await checkState.getByRole("button").click({ timeout: 5_000 });
-          await expect(checkState).toContainText(/Replied in \d+ s/u, { timeout: 10_000 });
-        }).toPass({ timeout: 60_000 });
+      // Settings closed while Ada's first check ran. Her page still shows that
+      // check, running or answered, and nobody has to send another.
+      await expect(checkState).toContainText(/Checking…|Replied in \d+ s/u);
       await expect(checkState).toContainText(/Replied in \d+ s/u);
       // Close on the Agents page goes back to Settings, which closes in turn.
       await settings.getByRole("button", { name: "Close", exact: true }).click();
