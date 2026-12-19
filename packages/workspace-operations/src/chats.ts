@@ -17,6 +17,7 @@ import type {
   LinkedChatStore,
   ThreadDispatchPauseState,
 } from "@dohc/workspace-contracts/engine";
+import { COMMENT_RESOLVED_EMOJI } from "@dohc/workspace-contracts/engine";
 import { validateUserReadPath } from "@dohc/workspace-contracts/workspace-paths";
 import {
   cliGroupKind,
@@ -619,7 +620,22 @@ export async function listFileChats(
       ok: true as const,
       path: validated.normalized,
       fileObjectId,
-      threads: threads.map(rawChatThread),
+      threads: await Promise.all(
+        threads.map(async (thread) => {
+          const [messages, reactions] = await Promise.all([
+            host.store.listMessages({ workspaceId: host.workspaceId, threadId: thread.id }),
+            host.store.listReactions({ workspaceId: host.workspaceId, threadId: thread.id }),
+          ]);
+          const latest = messages.at(-1);
+          return {
+            ...rawChatThread(thread),
+            ...(thread.quote ? { quote: thread.quote } : {}),
+            resolved: reactions.some(
+              (each) => each.messageId === latest?.id && each.emoji === COMMENT_RESOLVED_EMOJI,
+            ),
+          };
+        }),
+      ),
     };
   } catch (error) {
     return failure(error, `failed to list chats for: ${path}`, host.errorDetail);

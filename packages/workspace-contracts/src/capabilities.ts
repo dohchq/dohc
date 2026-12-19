@@ -634,7 +634,9 @@ const LISTED_CAPABILITIES = {
       edit: ["dohc_reply_to_chat"],
     },
   }),
-  "chat.react": capability("Add your reaction to a message, or remove it if it is already there."),
+  "chat.react": capability("Add your reaction to a message, or remove it if it is already there.", {
+    mcp: { owner: ["dohc_react_to_chat"] },
+  }),
   "chat.search": capability("Search message text and thread titles."),
   "chat.export": capability("Save threads as Markdown files, one file per thread."),
   "history.list": capability("List changes to files, newest first.", {

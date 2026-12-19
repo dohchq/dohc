@@ -498,11 +498,12 @@ test("an agent creates a document and comments on it where the person reads comm
       "> Friday 14\n\nBook the early train.",
     ]);
 
-    // The agent resolves the person's comment with a ✅, and it moves under Resolved.
+    // The agent resolves the person's comment with a ✅, as dohc_react_to_chat sends it,
+    // and it moves under Resolved.
     const latest = read.ok && "messages" in read ? read.messages.at(-1) : undefined;
     if (!latest) throw new Error("the person's comment has no message");
     await expect(
-      agentCli(temp, "react", { message: latest.id, emoji: "✅" }),
+      agentCli(temp, "react", { message: latest.id, emoji: "✅", state: "added" }),
     ).resolves.toMatchObject({ state: "added" });
     await expect(toggle).toHaveText("Comments1");
     const resolved = modal.getByTestId("file-comments-resolved");
@@ -523,6 +524,16 @@ test("an agent creates a document and comments on it where the person reads comm
         return chat.ok && "messages" in chat ? chat.messages.at(-1)?.reactions : undefined;
       })
       .toEqual([expect.objectContaining({ emoji: "✅", authorKind: "human" })]);
+    // The agent's list says which comments are resolved, and what each one quotes.
+    const after = await agentCli(temp, "fileChats", { path: "notes/itinerary.md" });
+    expect(
+      after.ok && after.threads.map(({ id, quote, resolved }) => ({ id, quote, resolved })),
+    ).toEqual(
+      expect.arrayContaining([
+        { id: mine.id, quote: "Friday 14", resolved: true },
+        { id: threadId, quote: expect.any(String), resolved: true },
+      ]),
+    );
     await page.screenshot({ path: testInfo.outputPath("agent-comment.png") });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

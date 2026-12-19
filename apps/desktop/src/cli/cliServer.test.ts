@@ -711,6 +711,23 @@ describe("CLI socket server", () => {
     }
   });
 
+  it("sets a reaction to the state it names, and toggles one without", async () => {
+    const root = await post({ group: "general", actor: "human", body: "Leave at 5?" });
+    const react = (state?: "added" | "removed") =>
+      invoke("react", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        message: root.messageId,
+        emoji: "✅",
+        ...(state ? { state } : {}),
+      });
+    // A retry of a named state changes nothing.
+    expect((await react("added")).state).toBe("added");
+    expect((await react("added")).state).toBe("added");
+    expect((await react()).state).toBe("removed");
+    expect((await react("removed")).state).toBe("removed");
+  });
+
   describe("an agent you run", () => {
     const terminalArgs = () => ({
       cwd: workspaceRoot,

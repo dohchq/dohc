@@ -1162,6 +1162,10 @@ export interface ChatReaction {
   atMs: number;
 }
 
+// A ✅ by anyone on the latest message of a file's comment resolves it, so a
+// reply opens it again. Every app already syncs reactions.
+export const COMMENT_RESOLVED_EMOJI = "✅";
+
 interface ChatFollow {
   workspaceId: WorkspaceId;
   ownerUserId: string;

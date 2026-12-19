@@ -221,6 +221,7 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_start_group_chat: ["chat.post"],
     dohc_start_file_chat: ["file.chat.start"],
     dohc_reply_to_chat: ["chat.reply"],
+    dohc_react_to_chat: ["chat.react"],
     dohc_query_collection: ["collection.query"],
     dohc_read_record: ["collection.record.read"],
     dohc_set_record_fields: ["collection.record.edit"],
@@ -2865,6 +2866,27 @@ export async function replyToChat(
       ? { resolvedMessageId: engineMessageId(result.resolvedMessageId) }
       : {}),
     ...(result.warning !== undefined ? { warning: result.warning } : {}),
+  };
+}
+
+// Set the agent's reaction on a message. The state is named, so a retry changes nothing.
+export async function reactToChat(
+  ctx: ToolContext,
+  args: { messageId: string; emoji: string; state: "added" | "removed" },
+) {
+  const result = await requestCli(ctx, "react", {
+    ...(ctx.runId !== undefined ? { runId: ctx.runId } : {}),
+    message: args.messageId,
+    emoji: args.emoji,
+    state: args.state,
+  });
+  if ("ok" in result) return result;
+  return {
+    ok: true as const,
+    threadId: engineThreadId(result.threadId),
+    messageId: engineMessageId(result.messageId),
+    emoji: result.emoji,
+    state: result.state,
   };
 }
 

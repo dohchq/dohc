@@ -90,6 +90,7 @@ import {
   waitForMessages,
   listFileChats,
   readChat,
+  reactToChat,
   replyToChat,
   reportNothing,
   startGroupChat,
@@ -1228,7 +1229,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_list_file_chats",
     {
       description:
-        "List the dohc Chats linked to a workspace file. Chats follow the file's stable dohc identity across renames. Requires the workspace engine.",
+        "List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. Requires the workspace engine.",
       inputSchema: {
         path: z.string().min(1).max(4096),
       },
@@ -1462,6 +1463,22 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         await replyToChat(ctx, { ...args, body, canvasTitle }, agentName(), reported(model)),
       );
     },
+  );
+
+  register(
+    "dohc_react_to_chat",
+    {
+      description:
+        "Add (`state: \"added\"`) or remove (`state: \"removed\"`) the agent's reaction on a dohc Chat message. Sending the same state again changes nothing. Message ids come from dohc_read_chat. To resolve a comment on a file, as the person's Resolve does, add ✅ to the comment's latest message; a reply opens it again, and removing the agent's ✅ opens it again unless someone else's ✅ is there.",
+      inputSchema: {
+        messageId: z.string().min(1).max(200),
+        emoji: z.string().min(1).max(32),
+        state: z.enum(["added", "removed"]),
+      },
+      // The same state again changes nothing.
+      annotations: { ...CHANGE_SERVER, idempotentHint: true },
+    },
+    async (args) => text(await reactToChat(ctx, args)),
   );
 
   register(

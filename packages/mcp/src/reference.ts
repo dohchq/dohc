@@ -410,6 +410,7 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_start_file_chat: { cli: "fileChatStart" },
     dohc_reply_to_chat:
       "`{ ok: true, threadId, messageId, parentMessageId?, resolvedMessageId?, warning? }`, or `{ ok: true, threadId, nothingToReport: true }`",
+    dohc_react_to_chat: "`{ ok: true, threadId, messageId, emoji, state }`",
     dohc_query_collection: { cli: "collectionQuery" },
     dohc_read_record: { cli: "collectionRecord" },
     dohc_set_record_fields: { cli: "collectionSetFields" },
@@ -723,6 +724,7 @@ const HAND_TOOL_GROUPS = {
       "dohc_read_chat",
       "dohc_start_group_chat",
       "dohc_reply_to_chat",
+      "dohc_react_to_chat",
       "dohc_list_file_chats",
       "dohc_start_file_chat",
       "dohc_wait_for_messages",
