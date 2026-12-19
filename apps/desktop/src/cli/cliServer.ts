@@ -4506,7 +4506,12 @@ async function dispatchWorkspace(
           );
         if (linked) {
           // The file's name now, if it moved since the comment started.
-          const path = await context.filePathForObjectId(linked.objectId).catch(() => null);
+          const path = await context
+            .filePathForObjectId(linked.objectId)
+            .catch((error: unknown) => {
+              options.onError?.(error);
+              return null;
+            });
           await noticeAgentComment(context, options, {
             threadId,
             message,
