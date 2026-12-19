@@ -664,9 +664,6 @@ function Desk({
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
-  // Activity without paths, such as an oversized burst or a resync, may have
-  // changed any file, so every file widget rereads.
-  const [broadFileRevision, setBroadFileRevision] = useState(0);
   // The Library preview of a file also rereads once the file is gone.
   const [goneFiles, setGoneFiles] = useState<Record<string, number>>({});
   const recovery = recoveries.find((r) => r.draft.id === id);
@@ -1003,16 +1000,18 @@ function Desk({
       if (e.workspaceId && e.workspaceId !== workspaceId) return;
       if (e.chatChanged || !e.paths) setRevision((r) => r + 1);
       if (!activityAffectsFiles(e)) return;
-      if (!e.paths) setBroadFileRevision((r) => r + 1);
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
+      const shown = new Set<string>();
+      for (const s of sources.current.values()) if (s.kind === "file") shown.add(s.path);
+      // Activity without paths, such as an oversized burst or a resync, may have
+      // changed any file, so every widget's file waits to reread like a named one.
+      if (!paths) held.current.push(...shown);
       // A sync notice in the same batch as a save leaves the save's paths in namedPaths.
       const named = paths ?? e.namedPaths?.filter((p) => !markerId(p));
       if (named?.length) {
-        const shown = new Set<string>();
-        for (const s of sources.current.values()) if (s.kind === "file") shown.add(s.path);
         reread(named.filter((p) => !shown.has(p)));
-        held.current.push(...named.filter((p) => shown.has(p)));
+        if (paths) held.current.push(...named.filter((p) => shown.has(p)));
       }
       if (!paths || e.pathSetChanged || paths.length) listing.schedule();
       if (
@@ -2181,7 +2180,7 @@ function Desk({
                       <CanvasFile
                         ctx={contextForCard}
                         path={path}
-                        revision={(changedFiles[path] ?? 0) + broadFileRevision}
+                        revision={changedFiles[path] ?? 0}
                         onEditorReady={
                           visible && focusFile === p.id && active === p.id && !sheet
                             ? focusCreatedFile

@@ -271,6 +271,8 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
     await rm(join(workspace.rootPath, "Notes.txt"));
     await expect(notes).toHaveAttribute("data-cv-kind", "unavailable");
     expect(await sawReadError()).toBeUndefined();
+    // New widgets stack with their titles showing; the title brings this one to the front.
+    await widget.locator(".cv-grip").click();
     await widget.getByRole("button", { name: "Choose again", exact: true }).click();
     await placeFromFiles("Prices.txt");
 
@@ -284,6 +286,65 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
     await expect(widget).toContainText("Tote bag 14");
     await notice.getByRole("button", { name: "Undo" }).click();
     await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-cutover @canvas-relink a widget whose file was renamed among many other changes goes straight to Unavailable", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [
+      { path: "Notes.txt", contents: "Bring tape\n" },
+      { path: "Price list.txt", contents: "Tote bag 12\n" },
+    ]);
+    await mkdir(join(workspace.rootPath, "Batch"));
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    const place = async (name: string, text: string) => {
+      await button("Add").click();
+      const library = page.getByRole("dialog", { name: "Add to canvas" });
+      await library
+        .getByRole("navigation", { name: "Categories" })
+        .getByRole("button", { name: "Files", exact: true })
+        .click();
+      await library.getByRole("button", { name: new RegExp(`^Preview ${name}`) }).click();
+      await library.getByRole("button", { name: "Add to canvas", exact: true }).click();
+      const placed = page.locator('[data-cv-kind="file"]').filter({ hasText: text });
+      await expect(placed).toHaveCount(1);
+      return page.locator(`[data-cv-id="${await placed.getAttribute("data-cv-id")}"]`);
+    };
+    // Notes stays on the canvas shown before, hidden but kept ready.
+    const notes = await place("Notes", "Bring tape");
+    await createCanvas(page);
+    const widget = await place("Price list", "Tote bag 12");
+    await widget.evaluate((element) => {
+      const seen = window as Window & { sawReadError?: string };
+      new MutationObserver(() => {
+        if (/could not (read|confirm)/i.test(element.textContent ?? ""))
+          seen.sawReadError ??= element.textContent ?? "";
+      }).observe(element, { subtree: true, childList: true, characterData: true });
+    });
+
+    // More changes than one activity batch names, as when an agent or a sync writes many files:
+    // the batch reaches the canvas without paths.
+    await Promise.all([
+      rename(join(workspace.rootPath, "Price list.txt"), join(workspace.rootPath, "Prices.txt")),
+      writeFile(join(workspace.rootPath, "Notes.txt"), "Bring scissors\n"),
+      ...Array.from({ length: 600 }, (_, i) =>
+        writeFile(join(workspace.rootPath, "Batch", `Item ${i}.txt`), `${i}\n`),
+      ),
+    ]);
+    await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
+    // A widget on the hidden canvas still shows the edit.
+    await expect(notes).toContainText("Bring scissors");
+    expect(
+      await page.evaluate(() => (window as Window & { sawReadError?: string }).sawReadError),
+    ).toBeUndefined();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
