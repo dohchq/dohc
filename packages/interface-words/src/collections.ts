@@ -60,8 +60,14 @@ export const collectionWords = {
     `Sorted by ${field}, ${ascending ? "ascending" : "descending"}`,
   /** The views the phone adds to a document Collection's saved ones. */
   list: "List",
-  widgetFilters: "This phone can’t apply the filters saved on this widget.",
-  openWithoutFilters: "Open without filters",
+  searchFor: (text: string) => `“${text}”`,
+  filterCount: (count: number) => (count === 1 ? "1 filter" : `${count} filters`),
+  savedBoard: (field: string) => `Board by ${field} · Shown as a list`,
+  savedCalendar: (field: string) => `Calendar by ${field} · All dates in a list`,
+  emptyValue: "Empty",
+  resetView: "Reset view",
+  viewUnavailable: "This saved view is unavailable. Check its fields and filters on desktop.",
+  noViewMatches: "No records match this view.",
   board: "Board",
   calendar: "Calendar",
   /** A board's lane for records without a value. */

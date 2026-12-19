@@ -1,10 +1,9 @@
-import { collectionWords } from "@dohc/interface-words/collections";
+import { useCanvasSession } from "../CanvasSession";
 import { canvasWords } from "@dohc/interface-words/workspace";
 import { useRouter } from "expo-router";
 import { useLayoutEffect, useMemo, useReducer } from "react";
 import { Platform } from "react-native";
 import { useAccountStores } from "../../account/AccountProvider";
-import { confirm } from "../../confirm";
 import { useVisible } from "../../conversation/useVisible";
 import { views } from "../../server/workspaceData";
 import { useFailureReport, useFeed, useView } from "../../workspace/useView";
@@ -16,9 +15,6 @@ const inactive = {
   open: (_id: string) => {},
   refresh: () => {},
 };
-const confirmFilters = () =>
-  confirm({ title: collectionWords.widgetFilters, confirm: collectionWords.openWithoutFilters });
-
 /** Pass null unless the connected owner canvas is ready. Keep the input stable while the same layout is visible. */
 export function useCanvasSources(
   canvas: Canvas | null,
@@ -26,6 +22,7 @@ export function useCanvasSources(
 ): typeof inactive {
   const { data, signIn, apps, collections } = useAccountStores();
   const { push } = useRouter();
+  const { openList } = useCanvasSession();
   const visible = useVisible();
   const { report, clear } = useFailureReport();
   const reach = useFeed().state.reach;
@@ -41,7 +38,7 @@ export function useCanvasSources(
         signIn,
         apps,
         lists,
-        confirmFilters,
+        openList,
         push,
         android: Platform.OS === "android",
         closeLibrary: () => setSheet(null),
@@ -54,7 +51,7 @@ export function useCanvasSources(
       },
       changed,
     );
-  }, [visible, data, signIn, canvas, apps, collections, push, clear, report, setSheet]);
+  }, [visible, data, signIn, canvas, apps, collections, openList, push, clear, report, setSheet]);
   useLayoutEffect(() => () => clear("canvas-browser"), [actions, clear]);
   useLayoutEffect(() => actions?.start(), [actions]);
   useLayoutEffect(() => {

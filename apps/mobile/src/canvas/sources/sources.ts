@@ -1,3 +1,5 @@
+import { collectionWords } from "@dohc/interface-words/collections";
+import type { TableTarget } from "../../collections/collectionStore";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   safeBrowserTitle,
@@ -23,9 +25,10 @@ export type Canvas = { workspaceId: string; instance: number; cards: readonly Ca
 export type Source =
   | { kind: "browser"; name: string; host: string; desktop: boolean }
   | { kind: "loading" | "unavailable" }
-  | { kind: "page" | "sketch" | "file" | "app" | "list"; name: string };
+  | { kind: "list"; name: string; presentation?: string; caption?: string }
+  | { kind: "page" | "sketch" | "file" | "app"; name: string };
 type Route =
-  | { pathname: "/page" | "/file" | "/sketch" | "/collection"; params: Record<string, string> }
+  | { pathname: "/page" | "/file" | "/sketch"; params: Record<string, string> }
   | "/app-run";
 type Host = {
   signIn: Pick<SignIn, "client" | "isCurrent">;
@@ -43,7 +46,7 @@ type Host = {
     }>;
   }>;
   browserFailure(retry: () => void): void;
-  confirmFilters(): Promise<boolean>;
+  openList(datasetId: string, target: TableTarget): void;
 };
 
 // Expo decodes query values again in useLocalSearchParams.
@@ -94,6 +97,23 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       "browser" in c ? [[c.id, startPage(c, signIn.client.origin)] as const] : [],
     ),
   );
+  const labels = new Map<string, { presentation?: string; caption: string }>();
+  const counts = new Map<string, number>();
+  for (const card of cards.values()) {
+    if ("browser" in card) continue;
+    const { kind, search, filters } = card.view ?? { kind: "table" };
+    const key = card.reference + kind;
+    const count = (counts.get(key) ?? 0) + 1;
+    counts.set(key, count);
+    if (kind === "table" && count === 1 && !search && !filters?.length) continue;
+    const type = kind === "table" ? collectionWords.list : collectionWords[kind];
+    const presentation = count > 1 ? type + " " + count : kind === "table" ? undefined : type;
+    const parts = [
+      search && collectionWords.searchFor(search),
+      filters?.length ? collectionWords.filterCount(filters.length) : null,
+    ];
+    labels.set(card.id, { presentation, caption: parts.filter(Boolean).join(" · ") });
+  }
   const reads = requestGenerations();
   const taps = requestGenerations();
   let closed = true;
@@ -174,17 +194,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     shown.set(reference, source.kind === "app" ? { kind: "unavailable" } : source);
     changed();
     if (to?.kind === "collection" && source.kind === "list") {
-      if (view?.filters?.length && (!(await host.confirmFilters()) || !here())) return;
-      return host.push({
-        pathname: "/collection",
-        params: {
-          ...scope,
-          id: param(to.datasetId),
-          table: param(to.tableId),
-          ...(view?.search ? { search: param(view.search) } : {}),
-          ...(view?.sort ? { field: view.sort.fieldId, direction: view.sort.direction } : {}),
-        },
-      });
+      return host.openList(to.datasetId, { tableId: to.tableId, kind: "table", ...view });
     }
     if (
       to?.kind === "file" &&
@@ -208,7 +218,10 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const card = cards.get(cardId);
       if (!card || !live()) return { kind: "unavailable" };
       if (opening === cardId) return { kind: "loading" };
-      return pages.get(cardId)?.source ?? shown.get(card.reference) ?? { kind: "loading" };
+      const source = pages.get(cardId)?.source ?? shown.get(card.reference);
+      const label = labels.get(cardId);
+      if (source?.kind === "list" && label) return { ...source, ...label };
+      return source ?? { kind: "loading" };
     },
     start() {
       closed = false;

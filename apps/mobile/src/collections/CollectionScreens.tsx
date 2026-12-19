@@ -27,6 +27,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import { useCanvasSession } from "../canvas/CanvasSession";
 import { useLatest } from "../useLatest";
 import { ProblemLine } from "../account/ProblemLine";
 import { outsideLink } from "../apps/appNavigation";
@@ -57,6 +58,7 @@ import {
   recordRowKey,
   type RecordAction,
   type RecordChange,
+  type CollectionView,
   type TableTarget,
   type WorkspaceCollections,
 } from "./collectionStore";
@@ -70,26 +72,32 @@ import { NewRecordSheet } from "./NewRecordSheet";
 const nothing = () => () => undefined;
 
 export function CollectionScreen() {
-  const { id, table, workspace, instance, search, field, direction } = useLocalSearchParams();
+  const { id, table, ticket } = useLocalSearchParams();
   const { collections, data } = useAccountStores();
-  const target = useMemo<TableTarget | undefined>(() => {
-    if (typeof table !== "string" || !table) return;
-    return {
-      tableId: table,
-      search: typeof search === "string" ? search.trim().slice(0, 200) : "",
-      sort:
-        typeof field === "string" && (direction === "asc" || direction === "desc")
-          ? { fieldId: field, direction }
-          : null,
-    };
-  }, [table, search, field, direction]);
+  const { list, clearList } = useCanvasSession();
+  const [opened] = useState(() => (list && list.ticket === ticket ? list : null));
+  useEffect(() => {
+    if (opened && opened === list) clearList();
+  }, [opened, list, clearList]);
+  const direct = useMemo(
+    () => (typeof table === "string" && table ? { tableId: table } : undefined),
+    [table],
+  );
+  const datasetId = opened?.datasetId ?? id;
+  const target = opened?.target ?? direct;
   if (
     !collections ||
-    typeof id !== "string" ||
-    !id ||
-    (table !== undefined && !target) ||
-    (workspace !== undefined &&
-      (workspace !== data?.workspaceId || instance !== String(data?.instance) || !target))
+    !data?.isOpen() ||
+    collections.workspaceId !== data.workspaceId ||
+    typeof datasetId !== "string" ||
+    !datasetId ||
+    (table !== undefined && !direct) ||
+    ((ticket !== undefined || opened) &&
+      (!opened ||
+        ticket !== opened.ticket ||
+        data.joined ||
+        opened.instance !== data.instance ||
+        opened.workspaceId !== data.workspaceId))
   )
     return (
       <>
@@ -99,9 +107,9 @@ export function CollectionScreen() {
     );
   return (
     <Records
-      key={JSON.stringify([data?.instance, id, target])}
+      key={JSON.stringify([data.instance, datasetId, table, ticket])}
       collections={collections}
-      datasetId={id}
+      datasetId={datasetId}
       target={target}
     />
   );
@@ -110,6 +118,37 @@ export function CollectionScreen() {
 /** The field that names a record in its row and its title: the table's primary field, or its first. */
 const leadField = (table: CollectionTable) =>
   table.fields.find((field) => field.fieldId === table.primaryFieldId) ?? table.fields[0];
+
+function widgetSummary(target: TableTarget, table: CollectionTable, view: CollectionView) {
+  const field = (id?: string) => table.fields.find((f) => f.fieldId === id);
+  const by = field(target.field);
+  const heading =
+    by && target.kind === "calendar"
+      ? collectionWords.savedCalendar(by.name)
+      : by && target.kind === "board"
+        ? collectionWords.savedBoard(by.name)
+        : null;
+  const parts = [];
+  for (const { fieldId, value } of target.filters ?? []) {
+    const f = field(fieldId);
+    if (!f || (f.type === "relation" && !f.relation)) continue;
+    const text =
+      value === null
+        ? collectionWords.emptyValue
+        : typeof value === "boolean"
+          ? value
+            ? collectionWords.checked
+            : collectionWords.notChecked
+          : typeof value === "string" && (f.type === "text" || !value)
+            ? collectionWords.searchFor(value)
+            : (rowText(shownValue(f, value, view.files, view.relations[fieldId]), f.name) ??
+              JSON.stringify(value));
+    parts.push(f.name + " · " + text);
+  }
+  const sorted = field(view.sort?.fieldId);
+  if (sorted && view.sort) parts.push(sorted.name + (view.sort.direction === "asc" ? " ↑" : " ↓"));
+  return { heading, parts };
+}
 
 function Records({
   collections,
@@ -149,20 +188,30 @@ function Records({
   const view = state?.datasetId === datasetId && state.target === target ? state : null;
   const description = view?.description;
   const table = description?.tables.find((table) => table.tableId === view?.tableId);
+  const widget = target?.kind ? target : undefined;
+  const savedSearch = widget?.search ?? "";
+  const savedSort = widget?.sort ?? null;
+  const query = widget ? searchInput : searchInput.trim();
+  const changed =
+    searchInput !== savedSearch ||
+    (!!view &&
+      (view.sort?.fieldId !== savedSort?.fieldId || view.sort?.direction !== savedSort?.direction));
   const clearQuery = useCallback(() => {
-    setSearchInput("");
-    void collections.setQuery({ search: "", sort: null });
-  }, [collections]);
+    setSearchInput(savedSearch);
+    void collections.setQuery({ search: savedSearch, sort: savedSort });
+  }, [collections, savedSearch, savedSort]);
   useEffect(() => {
     if (view) setSearchInput(view.search);
     setCreating(false);
   }, [view?.tableId]);
   useEffect(() => {
-    if (!view || searchInput.trim() === view.search) return;
-    const timer = setTimeout(() => void collections.setQuery({ search: searchInput.trim() }), 250);
+    if (!view || query === view.search) return;
+    const timer = setTimeout(() => {
+      if (collections.view() === view) void collections.setQuery({ search: query });
+    }, 250);
     return () => clearTimeout(timer);
-  }, [searchInput, view?.search, collections]);
-  useBackCloses(Boolean(searchInput || view?.sort), clearQuery);
+  }, [query, view, collections]);
+  useBackCloses(changed, clearQuery);
   const open = useCallback(
     (record: CollectionRecord) => {
       collections.openRecord(record);
@@ -215,10 +264,12 @@ function Records({
       title: collectionWords.sortBy,
       options: items.map((i) => ({ label: i.label })),
     });
-    if (picked !== null) items[picked]?.run();
+    if (picked !== null && collections.view()?.target === target && navigation.isFocused())
+      items[picked]?.run();
   };
-  const showSort = sortable.length > 0 && !view?.refused;
-  const showCreate = table?.canCreate;
+  const unavailable = !!widget && !!view?.queryUnsupported;
+  const showSort = sortable.length > 0 && !view?.refused && !unavailable;
+  const showCreate = table?.canCreate && !unavailable;
   const sheetOpen =
     creating && Boolean(showCreate && table && newKey && table.createFields.length > 0);
 
@@ -235,7 +286,7 @@ function Records({
     pickSort: () => void pickSort(),
     create: () => (createsWithFields ? setCreating(true) : void collections.create().then(added)),
   });
-  const heading = description?.name ?? "";
+  const heading = (widget && table ? table.name : description?.name) ?? "";
   const options = useMemo(
     () => ({
       title: heading,
@@ -312,9 +363,46 @@ function Records({
       </>
     );
 
+  const summary = widget && table && !unavailable ? widgetSummary(widget, table, view) : null;
   const header = (
     <>
-      {description.tables.length > 1 ? (
+      {widget ? (
+        <View style={styles.widget}>
+          <Text numberOfLines={2} style={[styles.detail, { color: theme.muted }]}>
+            {summary?.heading ?? description.name}
+          </Text>
+          {summary?.parts.length || changed ? (
+            <View style={styles.criteria}>
+              {summary?.parts.length ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ flexShrink: 1, flexGrow: 0 }}
+                  contentContainerStyle={{ gap: 8 }}
+                >
+                  {summary.parts.map((part, i) => (
+                    <Text
+                      numberOfLines={1}
+                      key={i}
+                      style={[
+                        styles.criterion,
+                        { backgroundColor: theme.panel, color: theme.ink, borderColor: theme.line },
+                      ]}
+                    >
+                      {part}
+                    </Text>
+                  ))}
+                </ScrollView>
+              ) : null}
+              {changed ? (
+                <View>
+                  <ActionPill label={collectionWords.resetView} onPress={clearQuery} />
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      ) : description.tables.length > 1 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -350,11 +438,11 @@ function Records({
           })}
         </ScrollView>
       ) : null}
-      {table && supportsSearch(table.fields) && !view.refused ? (
+      {table && supportsSearch(table.fields) && !view.refused && !unavailable ? (
         <CollectionSearchBar
           value={searchInput}
           onChangeText={setSearchInput}
-          onSubmit={() => void collections.setQuery({ search: searchInput.trim() })}
+          onSubmit={() => void collections.setQuery({ search: query })}
           onClear={() => {
             setSearchInput("");
             void collections.setQuery({ search: "" });
@@ -409,7 +497,9 @@ function Records({
           ) : null
         }
         ListEmptyComponent={
-          view.queryUnsupported ? (
+          unavailable ? (
+            <EmptyLine text={collectionWords.viewUnavailable} />
+          ) : view.queryUnsupported ? (
             <View style={styles.unsupported}>
               <EmptyLine text={collectionWords.queryUnsupported} />
               <ActionPill label={collectionWords.clear} onPress={clearQuery} />
@@ -419,7 +509,15 @@ function Records({
           ) : view.reading === "first" ? (
             <HoldRow />
           ) : view.problem ? undefined : (
-            <EmptyLine text={view.search ? collectionWords.noMatches : collectionWords.noRecords} />
+            <EmptyLine
+              text={
+                view.search
+                  ? collectionWords.noMatches
+                  : widget?.filters?.length
+                    ? collectionWords.noViewMatches
+                    : collectionWords.noRecords
+              }
+            />
           )
         }
         ListFooterComponent={view.reading === "more" ? <HoldRow /> : undefined}
@@ -877,6 +975,15 @@ function RecordHeader({
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  widget: { paddingHorizontal: 16, paddingVertical: 8, gap: 6 },
+  criteria: { flexDirection: "row", alignItems: "center", gap: 8 },
+  criterion: {
+    fontSize: 15,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   tabsWrap: { flexGrow: 0 },
   tables: { gap: 8, paddingHorizontal: 16, paddingVertical: 8 },
   table: {

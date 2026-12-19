@@ -56,7 +56,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     loadBrowser: vi.fn(async () => browser),
     browserFailure: vi.fn(),
     push: vi.fn(),
-    confirmFilters: vi.fn(async () => true),
+    openList: vi.fn(),
   };
   const changed = vi.fn();
   const actions = canvasSources({ workspaceId, instance: 4, cards }, host, changed);
@@ -120,37 +120,46 @@ it("reads unique work references by key, skipping Room and malformed cards acros
   expect(s.source("copy")).toEqual({ kind: "unavailable" });
 });
 
-it("uses the original table for both placements, with their own query and filter confirmation", async () => {
+it("opens two placements of one table with their own labels and exact queries", async () => {
+  const board = {
+    kind: "board",
+    field: "state",
+    search: " shop ",
+    sort: { fieldId: "price", direction: "desc" },
+  } as const;
+  const calendar = {
+    kind: "calendar",
+    field: "date",
+    filters: [
+      { fieldId: "price", value: 0 },
+      { fieldId: "tags", value: ["a", "b"] },
+    ],
+  } as const;
   const s = setup([
-    {
-      id: "one",
-      reference: ref(1),
-      view: { kind: "table", search: "shop", sort: { fieldId: "price", direction: "desc" } },
-    },
-    {
-      id: "two",
-      reference: ref(1),
-      view: { kind: "table", search: "fair", filters: [{ fieldId: "price", value: 12 }] },
-    },
+    { id: "one", reference: ref(1), view: board },
+    { id: "two", reference: ref(1), view: calendar },
+    { id: "three", reference: ref(1), view: { ...board, field: "city" } },
   ]);
   s.server.on("POST", path, reply({ [ref(1)]: list }));
-  s.confirmFilters.mockResolvedValueOnce(false);
   const close = s.start();
-  await s.open("two");
-  expect(s.push).not.toHaveBeenCalled();
   await s.open("one");
   await s.open("two");
-  const params = { ...scope, id: "inventory", table: "items" };
-  expect(s.push.mock.calls).toEqual([
-    [
-      {
-        pathname: "/collection",
-        params: { ...params, search: "shop", field: "price", direction: "desc" },
-      },
-    ],
-    [{ pathname: "/collection", params: { ...params, search: "fair" } }],
+  expect(s.source("one")).toMatchObject({
+    name: "Stock",
+    presentation: "Board",
+    caption: "“ shop ”",
+  });
+  expect(s.source("two")).toMatchObject({
+    name: "Stock",
+    presentation: "Calendar",
+    caption: "2 filters",
+  });
+  expect(s.source("three")).toMatchObject({ presentation: "Board 2" });
+  expect(s.openList.mock.calls).toEqual([
+    ["inventory", { tableId: "items", ...board }],
+    ["inventory", { tableId: "items", ...calendar }],
   ]);
-  expect(s.confirmFilters).toHaveBeenCalledTimes(2);
+  expect(s.push).not.toHaveBeenCalled();
   close();
 });
 
@@ -193,7 +202,7 @@ it("keeps a failed retry on its widget and opens the recovered source on a later
   expect(s.source("one")).toEqual({ kind: "loading" });
   await retry;
   expect(s.source("one")).toEqual({ kind: "unavailable" });
-  expect(s.confirmFilters).not.toHaveBeenCalled();
+  expect(s.openList).not.toHaveBeenCalled();
   expect(s.push).not.toHaveBeenCalled();
   await s.open("one");
   expect(s.push).toHaveBeenCalledWith({
@@ -291,11 +300,16 @@ it("preserves literal percent sequences through Expo navigation to files and lis
       createElement(LocalRouteParamsContext, { value }, createElement(Destination)),
     );
   }
-  expect(received).toMatchObject([{ path: file }, { search: "%20" }]);
+  expect(received).toMatchObject([{ path: file }]);
+  expect(s.openList).toHaveBeenCalledWith("inventory", {
+    tableId: "items",
+    kind: "table",
+    search: "%20",
+  });
   stop();
 });
 
-it("keeps a pending filter choice and visible names during an unrelated refresh", async () => {
+it("never hands off a saved query after the selected canvas closes", async () => {
   const s = setup([
     {
       id: "one",
@@ -303,22 +317,15 @@ it("keeps a pending filter choice and visible names during an unrelated refresh"
       view: { kind: "table", filters: [{ fieldId: "price", value: 12 }] },
     },
   ]);
-  const choice = deferred<boolean>();
-  const batch = deferred<Answer>();
+  const pending = deferred<Answer>();
   const stock = reply({ [ref(1)]: list });
-  s.server.on("POST", path, stock, stock, () => batch.promise);
-  s.confirmFilters.mockReturnValueOnce(choice.promise);
+  s.server.on("POST", path, stock, () => pending.promise);
   const stop = s.start();
   const opening = s.open("one");
-  await vi.waitFor(() => expect(s.confirmFilters).toHaveBeenCalledOnce());
-  const refreshing = s.refresh();
-  expect.soft(s.source("one")).toEqual({ kind: "list", name: "Stock" });
-  batch.resolve(stock);
-  await refreshing;
-  choice.resolve(true);
-  await opening;
-  expect(s.push).toHaveBeenCalledOnce();
   stop();
+  pending.resolve(stock);
+  await opening;
+  expect(s.openList).not.toHaveBeenCalled();
 });
 
 const web = (id: string, url: string, profile: "default" | "incognito" = "default") =>
@@ -455,4 +462,26 @@ it("checks the current canvas again after Android chooses a browser", async () =
   await opening;
   expect(s.browser.openBrowserAsync).not.toHaveBeenCalled();
   expect(s.browserFailure).not.toHaveBeenCalled();
+});
+
+it("distinguishes multiple placements of the same list switched to table", async () => {
+  const s = setup([
+    { id: "a", reference: ref(1) },
+    {
+      id: "b",
+      reference: ref(1),
+      view: { kind: "table", filters: [{ fieldId: "paid", value: true }] },
+    },
+    {
+      id: "c",
+      reference: ref(1),
+      view: { kind: "table", filters: [{ fieldId: "paid", value: false }] },
+    },
+  ]);
+  s.server.on("POST", path, reply({ [ref(1)]: list }));
+  const close = s.start();
+  await s.refresh();
+  expect(s.source("b")).not.toEqual(s.source("c"));
+  expect(s.source("b")).toMatchObject({ presentation: "List 2" });
+  close();
 });
