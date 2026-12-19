@@ -2,7 +2,6 @@ import type { RecordShareMove } from "./workspaceShareMoves";
 import { duplicateWorkspaceFile } from "./workspaceDuplicate";
 import { DuplicateWorkspaceFilePayload, DuplicateWorkspaceFileResult } from "../ipc/bridgeContract";
 import { createHash, randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
   MAX_VERSIONED_BINARY_FILE_BYTES,
@@ -152,34 +151,45 @@ async function writeAsPerson(
   person: LocalPersonAuthor,
   options: { expectedContentHash?: string; createOnly?: boolean; signal: AbortSignal },
 ): Promise<boolean> {
+  // `absolutePath` is where the caller's check resolved; the write, and the
+  // caller's disk write after false, keep to it.
+  const path = await stillChecked(rootPath, absolutePath);
   if (!capture) return false;
   // History keeps no file over this size, so capture has nothing to credit.
   const size = typeof content === "string" ? Buffer.byteLength(content) : content.byteLength;
   if (size > MAX_VERSIONED_BINARY_FILE_BYTES) return false;
-  const target = await assertResolvedWorkspacePath({
-    rootPath,
-    absolutePath,
-    spelled: absolutePath,
-    label: "File path",
-    access: "write",
-  });
-  const path = target.relative.replaceAll("\\", "/");
   if (!historyPathAdmission(await readWorkspaceEnginePolicy(rootPath))(path)) return false;
   try {
-    const outcome = await capture.writeAuthoredFile(target.resolvedAbsolute, content, person, {
+    const outcome = await capture.writeAuthoredFile(absolutePath, content, person, {
       ...options,
       typedNotReady: true,
       beforeWrite: async (resolvedAbsolute) => {
-        if (resolvedAbsolute !== target.resolvedAbsolute)
-          throw new Error("The file path changed. Check where the path now points.");
+        if (resolvedAbsolute !== absolutePath) throw pathChanged();
       },
     });
     requirePublishedWrite(path, outcome);
     return true;
   } catch (error) {
-    if (error instanceof CaptureNotReadyError) return false;
-    throw error;
+    if (!(error instanceof CaptureNotReadyError)) throw error;
+    await stillChecked(rootPath, absolutePath);
+    return false;
   }
+}
+
+const pathChanged = () => new Error("The file path changed. Check where the path now points.");
+
+// Answers the workspace path of a file already checked, refusing when the
+// path no longer resolves where that check did.
+async function stillChecked(rootPath: string, checked: string): Promise<string> {
+  const target = await assertResolvedWorkspacePath({
+    rootPath,
+    absolutePath: checked,
+    spelled: checked,
+    label: "File path",
+    access: "write",
+  });
+  if (target.resolvedAbsolute !== checked) throw pathChanged();
+  return target.relative.replaceAll("\\", "/");
 }
 
 /**
@@ -684,10 +694,8 @@ export function createWorkspaceFileMutationOwner<
               throw new Error("A live document cannot be replaced by an image attachment.");
             }
             await yDocSessions.withDocumentUnowned(authorityId, path.resolvedPath, async () => {
-              const absolute = join(
-                workspace.rootPath,
-                normalizeWorkspaceImageAssetPath(path.resolvedPath),
-              );
+              normalizeWorkspaceImageAssetPath(path.resolvedPath);
+              const absolute = path.resolvedAbsolute;
               try {
                 const written = await withOrderedWorkspaceTargetPathInLease(
                   workspace.rootPath,
