@@ -2052,3 +2052,126 @@ describe("signed incoming webhooks", () => {
     ).toBe(404);
   });
 });
+
+// A share of a canvas leaves every list folder inside it out (ADR 0023), so
+// the list's webhooks stay private. Any other reach still pauses them.
+describe("incoming webhooks on a list inside a canvas folder", () => {
+  const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
+  const LIST = `${CANVAS}/Leads`;
+
+  async function canvasListWebhook() {
+    const { storage, handler } = await setup();
+    [
+      [`${CANVAS}/canvas.dohc.json`, '{"widgets":[]}'],
+      [`${LIST}/collection.yaml`, "id: col_leads\nname: Leads\n"],
+    ].forEach(([path, text], originSeq) => {
+      const bytes = new TextEncoder().encode(text);
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 1_000 });
+      storage.appendLogBatch({
+        workspaceId: "ws-1",
+        originId: "owner-origin",
+        ops: [
+          {
+            originSeq,
+            opKind: "moment.append",
+            payloadJson: JSON.stringify({
+              versionId: "main",
+              objectId: `obj_${originSeq}`,
+              momentId: `mom_${originSeq}`,
+              operation: "write",
+              path,
+              payloadAfterPath: path,
+              payloadAfterBlobSha256: sha,
+              payloadAfterContentKind: "text",
+              payloadAfterByteLength: bytes.byteLength,
+              recordedAtMs: 1_000 + originSeq,
+            }),
+            recordedAtMs: 1_000 + originSeq,
+          },
+        ],
+      });
+    });
+    const createWebhook = async (name: string) => {
+      const created = await handler(
+        request("owner", "/sync/ws-1/webhooks", {
+          ...jsonBody({ name, collectionPath: LIST }),
+          method: "POST",
+        }),
+      );
+      expect(created.status, await created.clone().text()).toBe(201);
+    };
+    await createWebhook("Leads Hook");
+    const paused = () => storage.incomingWebhooks.list("ws-1").map((webhook) => webhook.paused);
+    expect(paused()).toEqual([false]);
+    return { storage, handler, createWebhook, paused };
+  }
+
+  it("keeps running when the owner shares the canvas at Edit", async () => {
+    const { handler, createWebhook, paused } = await canvasListWebhook();
+    await createShare(handler, "owner", "ws-1", {
+      recipientUserId: "editor-1",
+      paths: [CANVAS],
+      access: "edit",
+    });
+    expect(paused()).toEqual([false]);
+    // A new webhook on the list starts unpaused while the canvas is shared.
+    await createWebhook("Second Hook");
+    expect(paused()).toEqual([false, false]);
+  });
+
+  it("pauses when a share of the list folder itself reaches it", async () => {
+    for (const paths of [[LIST], [CANVAS, LIST]]) {
+      const { handler, paused } = await canvasListWebhook();
+      await createShare(handler, "owner", "ws-1", {
+        recipientUserId: "viewer-1",
+        paths,
+        access: "view",
+      });
+      expect(paused(), paths.join(", ")).toEqual([true]);
+    }
+  });
+
+  it("pauses when a whole-version share or a member of the home reaches it, as before", async () => {
+    const version = await canvasListWebhook();
+    version.storage.createShare({
+      share: {
+        shareId: "shr_version",
+        workspaceId: "ws-1",
+        granterUserId: "owner",
+        selectorJson: JSON.stringify({ paths: [], versionId: "version-1" }),
+        createdAtMs: 3_000,
+      },
+      grant: {
+        grantId: "grt_version",
+        shareId: "shr_version",
+        principalKind: "user",
+        principalUserId: "viewer-1",
+        principalEmail: null,
+        access: "view",
+        generation: 1,
+        status: "active",
+        createdAtMs: 3_000,
+        revokedAtMs: null,
+        parentGrantId: null,
+      },
+    });
+    expect(version.paused()).toEqual([true]);
+
+    const member = await canvasListWebhook();
+    expect(
+      member.storage.members.invite({
+        workspaceId: "ws-1",
+        actorUserId: "owner",
+        email: "member@dohc.test",
+        recipientUserId: "member-1",
+        workspaceName: "Home",
+        newShareId: () => "shr_members",
+        newMemberId: () => "mem_active",
+        newGrantId: () => "grt_active",
+        nowMs: 3_000,
+      }).ok,
+    ).toBe(true);
+    expect(member.paused()).toEqual([true]);
+  });
+});

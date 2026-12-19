@@ -30,6 +30,7 @@ import {
   COLLECTION_SCHEMA_FILE,
   effectiveShareSelector,
   fileSideOf,
+  leavesOutBelow,
   MAIN_VERSION_ID,
   parseStoredAnyShareSelectorJson,
 } from "../shareFilter";
@@ -458,8 +459,12 @@ export function collectionHasAnyActiveShareGrant(
       if (reach.folderLevel(collectionPath) !== null) return true;
       continue;
     }
-    // Covering list folders inside a canvas pauses more, never less.
-    const effective = effectiveShareSelector("covered", storedSelector, grant.access);
+    // A share of a canvas leaves the list folders inside it out, so it doesn't reach them.
+    const effective = effectiveShareSelector(
+      () => storage.canvasListFolders(workspaceId),
+      storedSelector,
+      grant.access,
+    );
     if (effective === null) return true;
     const fileSide = fileSideOf(effective);
     if (fileSide === null) continue;
@@ -467,7 +472,10 @@ export function collectionHasAnyActiveShareGrant(
     if (fileSide.paths.length === 0) return true;
     for (const granted of fileSide.paths) {
       const looseGranted = loosePathKey(granted);
-      if (pathWithinFolder(looseCollection, looseGranted)) {
+      if (
+        pathWithinFolder(looseCollection, looseGranted) &&
+        !leavesOutBelow(fileSide, granted, collectionPath)
+      ) {
         return true;
       }
     }
