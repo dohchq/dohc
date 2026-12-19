@@ -25,10 +25,11 @@ For completed tests, `result` points to the last attempt's `result.json`.
 | Missing, queued, or running | Report the state and stop. |
 | Cancelled or superseded | Submit a fresh nightly, report it, and stop. |
 | Error | Report the host failure from `reason` and stop without changing code. |
-| Passed | Report commit, duration, `flaky`, and `slowest`. Flag flakes seen in another run in the past 7 days of `history.jsonl`. Stop. |
+| Passed | Report commit, duration, `flaky`, and `slowest`, and on Windows the `desktopSuite` counts. Flag flakes seen in another run in the past 7 days of `history.jsonl`. Stop. |
 | Failed | Trace the failure below. |
 
 1. Read the failing step's log and reproduce only the failing tests at the request's `head`. For `rust-linux`, use your own WSL clone.
+   For `desktop-suite`, the Windows nightly's run of every desktop test the proofs leave out, `failed` names each test and `rerun` its `pnpm qa:e2e` command. Its traces and screenshots are in the attempt's `desktop-suite/` folder.
 2. Use the request's commits for `git bisect start <head> <base>`. Run `git bisect run <focused-command>`, record the first bad commit, then `git bisect reset`.
 3. Revert that squash commit with `git revert <sha>` or make a small, clear fix. Explain the failure and link the original PR. Treat a pure revert as routine.
 4. Once reviewed and verified, merge the fix. Comment on the original PR with the failure and fix link.

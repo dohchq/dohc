@@ -238,16 +238,21 @@ async function holdLegacyLane({ entry, signal, lanes }) {
   });
 }
 
+/** The verifier's arguments for a request. Only the Windows host's nightly runs the desktop suite. */
+export const workerArgs = (request, platform = process.platform) => [
+  "scripts/verification/verify.mjs",
+  "pr",
+  "--base",
+  request.base,
+  ...(request.scope === "all" ? [] : ["--job", request.scope]),
+  ...(request.full ? ["--full"] : []),
+  ...(request.nightly && request.full && request.scope === "all" && platform === "win32"
+    ? ["--desktop-suite"]
+    : []),
+];
+
 async function defaultWorker({ lane, request, grant, output, signal }) {
-  const args = [
-    "scripts/verification/verify.mjs",
-    "pr",
-    "--base",
-    request.base,
-    ...(request.scope === "all" ? [] : ["--job", request.scope]),
-    ...(request.full ? ["--full"] : []),
-  ];
-  await run(process.execPath, args, {
+  await run(process.execPath, workerArgs(request), {
     cwd: lane,
     signal,
     log: join(output, "worker.log"),

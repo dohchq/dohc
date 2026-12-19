@@ -20,7 +20,7 @@ import {
   submit,
   terminalStates,
 } from "./queue.mjs";
-import { runService } from "./queue-service.mjs";
+import { runService, workerArgs } from "./queue-service.mjs";
 import { failureKind } from "./verify.mjs";
 
 const entry = (id, request, state = "queued", extra = {}) => ({
@@ -34,6 +34,22 @@ const entry = (id, request, state = "queued", extra = {}) => ({
     ...request,
   },
   status: { state, attempts: [], ...extra },
+});
+
+test("only the Windows host's nightly runs the desktop suite", () => {
+  const nightly = { base: "b", scope: "all", full: true, nightly: true };
+  const suite = (request, platform) => workerArgs(request, platform).includes("--desktop-suite");
+  assert.deepEqual(workerArgs(nightly, "win32"), [
+    "scripts/verification/verify.mjs",
+    "pr",
+    "--base",
+    "b",
+    "--full",
+    "--desktop-suite",
+  ]);
+  assert.equal(suite(nightly, "darwin"), false);
+  assert.equal(suite({ ...nightly, nightly: undefined }, "win32"), false, "a full PR run");
+  assert.equal(suite({ base: "b", scope: "all" }, "win32"), false, "a PR run");
 });
 
 test("a submission joins the same live work, reuses a pass, and replaces a queued commit on its branch", () => {

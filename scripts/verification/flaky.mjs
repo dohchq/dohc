@@ -221,7 +221,8 @@ export function rerunCommand(row) {
   if (at < 0 || !/^[\w./-]+$/u.test(file)) return null;
   // Playwright matches a test by its file, its title, then its tags.
   const title = `"(^| )${literally(file)} ${literally(name)}( @\\S+)*$"`;
-  if (step === "desktop") return `pnpm qa:e2e -- ${file} --grep ${title}`;
+  if (step === "desktop" || step === "desktop-suite")
+    return `pnpm qa:e2e -- ${file} --grep ${title}`;
   if (step === "accounts")
     return `node apps/desktop/scripts/run-playwright.mjs --config services/workspace-api/playwright.config.ts ${file} --grep ${title}`;
   // vitest matches a test's suites and name joined by spaces, and a name can contain " > ".

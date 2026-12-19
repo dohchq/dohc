@@ -108,6 +108,8 @@ A move never stops or starts a run. The service records each move with its reaso
 
 Every night at 03:07, the host verifies main's head in full: every job, package, repository test, and proof. It runs before the rest of the line and keeps going after a failure. It also runs each desktop unit test file in its own worker, so it catches tests that only pass because of another file. A head that already passed isn't run again.
 
+On the Windows host, the nightly also runs the rest of the desktop suite after the desktop proofs, so every desktop e2e test runs once a night. PR checks run only the proofs. The step is `desktop-suite`, and it runs even when a proof failed. A test that passes on its one retry is listed under `flaky`, not `failed`. In the attempt's folder, `desktop-suite.log` has the run, `desktop-suite-playwright.json` the report, and `desktop-suite/` each failed test's trace, screenshot, and app logs. The step runs about 108 tests in about 50 minutes, and stops after ten failed tests so a broken build cannot run the nightly past its time limit. `pnpm verify:pr --full --desktop-suite --inline` runs it in your own checkout.
+
 A failed nightly means a merged change broke main, or the PR checks missed something. Find the change and revert or fix it the same day. Submit a nightly by hand with `pnpm verify:queue nightly`. The [`verification-triage`](../../.agents/skills/verification-triage/SKILL.md) skill has the steps.
 
 ## Slowest tests
