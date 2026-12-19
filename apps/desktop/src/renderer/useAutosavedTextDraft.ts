@@ -237,6 +237,13 @@ export function useAutosavedTextDraft(props: {
       setSaveState(saveProblem("error", "dohc could not confirm the file was saved."));
   }
 
+  // A conflict already set the draft aside and put the file's text here, so
+  // a failed flush sets aside only what someone typed since.
+  function captureFailedFlushUnlessSetAside() {
+    if (flushConflict.current && !unsavedDraft.current) return;
+    captureFailedFlush();
+  }
+
   function acceptSnapshot(
     snapshot: {
       body: string;
@@ -820,7 +827,7 @@ export function useAutosavedTextDraft(props: {
         const inFlight = flushInFlight.current;
         if (!options?.captureOnFailure) return inFlight;
         return inFlight.catch((error) => {
-          captureFailedFlush();
+          captureFailedFlushUnlessSetAside();
           throw error;
         });
       }
@@ -851,7 +858,7 @@ export function useAutosavedTextDraft(props: {
             throw new Error("The file changed on disk while dohc saved it.");
           }
         } catch (error) {
-          if (options?.captureOnFailure) captureFailedFlush();
+          if (options?.captureOnFailure) captureFailedFlushUnlessSetAside();
           throw error;
         } finally {
           flushBarrier.current = false;
