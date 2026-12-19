@@ -790,6 +790,7 @@ import { createNoticeStore, type NoticeSession, type NoticeStore } from "./notic
 import { createWorkspaceRefusalNotices } from "./notices/workspaceRefusalNotices";
 import { noticeReachFor } from "./notices/noticeReach";
 import { agentNotices } from "./notices/agentNotices";
+import { agentCommentNotice } from "./notices/agentCommentNotice";
 import { z } from "zod";
 import {
   createCloudCredentialStore,
@@ -8425,6 +8426,13 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   },
   notices: async (workspaceId) =>
     agentNotices((await noticeStore().list()).notices, workspaceSummaries(), workspaceId),
+  agentCommented: (comment) =>
+    noticeStore().postNotice(
+      agentCommentNotice({
+        ...comment,
+        syncing: findWorkspace(comment.workspaceId)?.remote !== undefined,
+      }),
+    ),
   anyAgentRun,
   agentSetup: {
     readHost: (workspaceId) => scheduleHostState(workspaceId),

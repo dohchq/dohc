@@ -3252,6 +3252,54 @@ describe("CLI socket server", () => {
     expect(reached).not.toHaveBeenCalled();
   });
 
+  it("tells the person their agent commented on a file, unless dohc started its run", async () => {
+    const commented = vi.fn(async () => undefined);
+    serverOptions.agentCommented = commented;
+    const comment = (body: string) =>
+      invokeAny("fileChatStart", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        path: "tracked.md",
+        title: "Timing",
+        body,
+      });
+    const started = await comment("Is 5 too early?");
+    if (!("threadId" in started)) throw new Error("expected the comment to start");
+    const reply = (actor: "agent" | "human", thread: string, body: string) =>
+      invoke("reply", {
+        cwd: workspaceRoot,
+        actor,
+        thread,
+        body,
+        attachments: [],
+        needsDecision: false,
+      });
+    await reply("agent", started.threadId, "Or leave at 6.");
+    // A person's reply, and an agent's outside a file, are not a comment by your agent.
+    await reply("human", started.threadId, "5 is fine.");
+    const group = await post({ group: "general", actor: "human", body: "Lunch?" });
+    await reply("agent", group.threadId, "Noon.");
+    // A run dohc started ends with its own Notice.
+    holdRun("run_dispatched");
+    await comment("Bring water.");
+
+    expect(commented.mock.calls.map(([call]) => call)).toEqual([
+      expect.objectContaining({
+        workspaceId: WORKSPACE_ID,
+        started: true,
+        path: "tracked.md",
+        body: "Is 5 too early?",
+      }),
+      expect.objectContaining({
+        workspaceId: WORKSPACE_ID,
+        started: false,
+        path: "tracked.md",
+        body: "Or leave at 6.",
+      }),
+    ]);
+    expect(commented.mock.calls[1]![0].threadId).toBe(commented.mock.calls[0]![0].threadId);
+  });
+
   it("requires owner-local authority and refuses all automation publication actions", async () => {
     context.appPublication = vi.fn(async () => ({ kind: "cancelled" as const }));
     const request = {
