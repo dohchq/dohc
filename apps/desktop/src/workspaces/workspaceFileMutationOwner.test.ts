@@ -98,9 +98,16 @@ async function harness(
     trashItem?: (path: string) => Promise<void>;
     beforeDocumentMutation?: (authorityId: symbol, path: string) => Promise<void>;
     beforeOperation?: () => Promise<void>;
+    // The home is opened through a link to the folder that holds its files.
+    linkedRoot?: boolean;
   } = {},
 ) {
-  const rootPath = await mkdtemp(join(tmpdir(), "dohc-file-mutations-"));
+  const realRoot = await mkdtemp(join(tmpdir(), "dohc-file-mutations-"));
+  const rootPath = options.linkedRoot ? `${realRoot}-link` : realRoot;
+  if (options.linkedRoot) {
+    await symlink(realRoot, rootPath, process.platform === "win32" ? "junction" : "dir");
+    roots.push(realRoot);
+  }
   roots.push(rootPath);
   const workspace: TestWorkspace = {
     workspaceId: `workspace-${roots.length}`,
@@ -945,5 +952,126 @@ describe("a person's own file writes", () => {
       }),
     ).rejects.toThrow("already exists");
     expect(await readFile(join(test.rootPath, "a.txt"), "utf8")).toBe("theirs\n");
+  });
+
+  it("saves, creates and pastes through History in a home opened through a link", async () => {
+    const test = await harness({ linkedRoot: true });
+    const capture = recordingCapture(test.rootPath);
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: capture.writeAuthoredFile,
+    });
+    const workspaceId = test.workspace.workspaceId;
+    await writeFile(join(test.rootPath, "plan.txt"), "first\n");
+
+    await test.owner.createFile(trustedEvent, {
+      workspaceId,
+      relativePath: "notes/new.txt",
+      initialText: "new\n",
+      exclusive: true,
+    });
+    await expect(
+      test.owner.writeText(trustedEvent, {
+        workspaceId,
+        relativePath: "plan.txt",
+        text: "second\n",
+        expectedContentHash: hash("first\n"),
+      }),
+    ).resolves.toEqual({ status: "written", contentHash: hash("second\n") });
+    await test.owner.writeAsset(trustedEvent, {
+      workspaceId,
+      relativePath: "assets/pixel.png",
+      bytes: new Uint8Array([1, 2, 3]),
+    });
+
+    expect(capture.writes.map((write) => write.path)).toEqual([
+      "notes/new.txt",
+      "plan.txt",
+      "assets/pixel.png",
+    ]);
+  });
+
+  it("writes only where the window's path check resolved", async () => {
+    let repoint: (() => Promise<void>) | null = null;
+    const test = await harness({
+      beforeDocumentMutation: async () => {
+        await repoint?.();
+      },
+    });
+    const capture = recordingCapture(test.rootPath);
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: capture.writeAuthoredFile,
+    });
+    const workspaceId = test.workspace.workspaceId;
+    const kind = process.platform === "win32" ? "junction" : "dir";
+    await mkdir(join(test.rootPath, "notes"));
+    await mkdir(join(test.rootPath, "assets"));
+    await mkdir(join(test.rootPath, "other"));
+    await writeFile(join(test.rootPath, "notes/plan.txt"), "first\n");
+    await writeFile(join(test.rootPath, "other/plan.txt"), "first\n");
+    // The folder resolves somewhere else by the time the write starts.
+    const pointElsewhere = (folder: string) => async () => {
+      repoint = null;
+      await rm(join(test.rootPath, folder), { recursive: true, force: true });
+      await symlink(join(test.rootPath, "other"), join(test.rootPath, folder), kind);
+    };
+
+    repoint = pointElsewhere("notes");
+    await expect(
+      test.owner.writeText(trustedEvent, {
+        workspaceId,
+        relativePath: "notes/plan.txt",
+        text: "second\n",
+        expectedContentHash: hash("first\n"),
+      }),
+    ).rejects.toThrow("The file path changed.");
+    repoint = pointElsewhere("assets");
+    await expect(
+      test.owner.writeAsset(trustedEvent, {
+        workspaceId,
+        relativePath: "assets/pixel.png",
+        bytes: new Uint8Array([1, 2, 3]),
+      }),
+    ).rejects.toThrow("The file path changed.");
+    // History cannot take the write, and the path changes while it waited.
+    await mkdir(join(test.rootPath, "drafts"));
+    await writeFile(join(test.rootPath, "drafts/plan.txt"), "first\n");
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: async () => {
+        await pointElsewhere("drafts")();
+        throw new CaptureNotReadyError(new Error("Workspace is still updating. Try again."));
+      },
+    });
+    await expect(
+      test.owner.writeText(trustedEvent, {
+        workspaceId,
+        relativePath: "drafts/plan.txt",
+        text: "second\n",
+        expectedContentHash: hash("first\n"),
+      }),
+    ).rejects.toThrow("The file path changed.");
+    // History finds the image already there, and the path changes while it waited.
+    await mkdir(join(test.rootPath, "pictures"));
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: async () => {
+        await pointElsewhere("pictures")();
+        throw new VersionedTextStoreError("target-path-exists", "File already exists: dot.png");
+      },
+    });
+    await expect(
+      test.owner.writeAsset(trustedEvent, {
+        workspaceId,
+        relativePath: "pictures/dot.png",
+        bytes: new Uint8Array([1, 2, 3]),
+      }),
+    ).rejects.toThrow("The file path changed.");
+
+    expect(capture.writes).toEqual([]);
+    await expect(access(join(test.rootPath, "other/dot.png"))).rejects.toThrow();
+    expect(await readFile(join(test.rootPath, "other/plan.txt"), "utf8")).toBe("first\n");
+    await expect(access(join(test.rootPath, "other/pixel.png"))).rejects.toThrow();
   });
 });

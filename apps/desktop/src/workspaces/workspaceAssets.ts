@@ -120,12 +120,12 @@ export interface WorkspaceMaterializePath {
 export async function resolveWorkspaceMaterializePath(
   rootPath: string,
   relativePath: string,
-): Promise<WorkspaceMaterializePath> {
+): Promise<WorkspaceMaterializePath & { resolvedAbsolute: string }> {
   const validated = validateUserMaterializePath(relativePath, { platform: process.platform });
   if (!validated.ok) {
     throw new Error(`Invalid materialize path (${validated.reason}): ${relativePath}`);
   }
-  const { relative: resolvedPath } = await assertResolvedWorkspacePath({
+  const { relative: resolvedPath, resolvedAbsolute } = await assertResolvedWorkspacePath({
     rootPath,
     absolutePath: join(rootPath, validated.normalized),
     spelled: relativePath,
@@ -135,6 +135,7 @@ export async function resolveWorkspaceMaterializePath(
   return {
     requestedPath: validated.normalized,
     resolvedPath: resolvedPath.replaceAll("\\", "/"),
+    resolvedAbsolute,
   };
 }
 
