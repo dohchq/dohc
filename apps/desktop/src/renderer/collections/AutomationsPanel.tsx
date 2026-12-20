@@ -542,6 +542,10 @@ export function useCollectionAutomations(
     version: 0,
   });
   const request = useRequestSequence([workspaceId, collectionPath]);
+  // CollectionPage's pending record refresh depends on reload. A new error
+  // reporter from the window must not cancel it between activity and repaint.
+  const reportError = useRef(onError);
+  reportError.current = onError;
   const reload = useCallback(async () => {
     const token = request.next();
     // Null while the page is still finding its Collection's folder.
@@ -562,9 +566,13 @@ export function useCollectionAutomations(
       }
     } catch (error) {
       if (request.isCurrent(token))
-        onError("dohc could not read this Collection's automations.", error, () => void reload());
+        reportError.current(
+          "dohc could not read this Collection's automations.",
+          error,
+          () => void reload(),
+        );
     }
-  }, [workspaceId, collectionPath, onError]);
+  }, [workspaceId, collectionPath]);
   useEffect(() => {
     void reload();
   }, [reload]);
