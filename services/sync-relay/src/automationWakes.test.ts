@@ -40,13 +40,19 @@ async function world() {
   const list = (user = "owner") =>
     storage.readNoticeChanges({ recipientUserId: user, cursor: null, limit: 200, nowMs: clock })
       .notices;
-  const dismiss = async (noticeId: string, user: string, installId?: string) => {
+  const dismiss = async (
+    noticeId: string,
+    user: string,
+    installId?: string,
+    receiptOnly = false,
+  ) => {
     const response = await handler(
       request(
         user,
         "/sync/notices/marks",
         jsonBody({
           marks: [{ noticeId, mark: "dismissed" }],
+          ...(receiptOnly ? { receiptOnly } : {}),
           ...(installId === undefined ? {} : { installId }),
         }),
       ),
@@ -67,6 +73,17 @@ async function world() {
 }
 
 describe("relay-only agent wake notices", () => {
+  it("checks a delivery receipt without taking a pending wake", async () => {
+    const w = await world();
+    const id = w.post();
+    expect(await w.dismiss(id, "owner", "laptop", true)).toEqual([]);
+    expect(w.list()[0]?.wake).toEqual(wake);
+    expect(await w.dismiss(id, "owner", "desktop")).toEqual([id]);
+    expect(await w.dismiss(id, "owner", "laptop", true)).toEqual([]);
+    expect(await w.dismiss(id, "owner", "desktop", true)).toEqual([id]);
+    expect(await w.dismiss(id, "another", "desktop", true)).toEqual([]);
+  });
+
   it("keeps an unverifiable wake visible without delivering or awarding it", async () => {
     const w = await world();
     const id = w.post();

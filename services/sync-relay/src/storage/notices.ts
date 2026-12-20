@@ -118,6 +118,7 @@ export interface MarkNoticesInput {
   // The computer that dismisses. A first dismissal names it, and it hears
   // "first" again when it asks again.
   installId?: string;
+  receiptOnly?: boolean;
   nowMs: number;
 }
 
@@ -337,17 +338,12 @@ export function postAutomationWake(
       originInstallId: "server",
       nowMs: input.nowMs,
     });
+    const payload = JSON.stringify({ ...input.wake, origin: "owner" });
     storage.db
       .prepare(
         "INSERT INTO sync_relay_automation_wakes (recipient_user_id, notice_id, payload_json, claim_id, key_seed) VALUES (?, ?, ?, ?, ?)",
       )
-      .run(
-        input.ownerUserId,
-        noticeId,
-        JSON.stringify({ ...input.wake, origin: "owner" }),
-        input.claimId,
-        input.keySeed,
-      );
+      .run(input.ownerUserId, noticeId, payload, input.claimId, input.keySeed);
     return result();
   });
 }
@@ -1086,7 +1082,7 @@ export function markNotices(
   input: MarkNoticesInput,
 ): { dismissed: string[]; repeated: string[] } {
   for (const mark of input.marks) {
-    if (!mark.withdraw || mark.mark !== "dismissed") continue;
+    if (input.receiptOnly || !mark.withdraw || mark.mark !== "dismissed") continue;
     // A sender can withdraw only copies they posted under this exact id.
     const copies = storage.db
       .prepare(`SELECT recipient_user_id,notice_id FROM sync_relay_notices
@@ -1210,6 +1206,7 @@ export function markNotices(
         if (held?.winner_install_id === input.installId && authorized && !floored(noticeId))
           dismissed.push(noticeId);
       }
+      if (input.receiptOnly) continue;
       const row = read.get(input.recipientUserId, noticeId, input.nowMs);
       if (!row || row.dismissed_at_ms !== null || (mark === "read" && row.read_at_ms !== null))
         continue;

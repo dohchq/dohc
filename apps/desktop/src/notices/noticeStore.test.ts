@@ -11,7 +11,11 @@ import {
 } from "@dohc/sync-relay/testing";
 import type { SyncRelayHandler } from "@dohc/sync-relay";
 import type { SyncRelayStorage } from "@dohc/sync-relay/storage";
-import { type NoticeReach } from "@dohc/workspace-contracts/relay";
+import {
+  NOTICE_DISMISSED_RETENTION_MS,
+  NOTICE_LIST_ROW_LIMIT,
+  type NoticeReach,
+} from "@dohc/workspace-contracts/relay";
 import { switcherNameFor } from "../automations/automationNotices";
 import {
   createAutomationWakeConsumer,
@@ -491,7 +495,15 @@ describe("the relay hands an agent wake to one owner computer", () => {
 
   it.each(
     ["during", "after"].flatMap((timing) =>
-      ["pending", "other", "here"].map((winner) => ({ timing, winner })),
+      [
+        "pending",
+        "other",
+        "here",
+        "other-evicted",
+        "here-evicted",
+        "other-expired",
+        "here-expired",
+      ].map((winner) => ({ timing, winner })),
     ),
   )(
     "handles relay refresh $timing the first drain when an older desktop stripped the wake origin (winner $winner)",
@@ -512,11 +524,40 @@ describe("the relay hands an agent wake to one owner computer", () => {
         // The upgrading computer still has an unclaimed intent if the
         // dismissal response was lost, even when it won the relay claim.
         const claimant = await computer(laptop.signedIn, {
-          installId: winner === "here" ? "install-a" : "other",
+          installId: winner.startsWith("here") ? "install-a" : "other",
         });
         expect(
           await claimant.store.dismissFirst({ store: "account", noticeId }, claimant.signedIn!.key),
         ).toBe("first");
+        if (winner.endsWith("-expired")) clock += NOTICE_DISMISSED_RETENTION_MS;
+        if (winner.endsWith("-evicted")) {
+          const listed = () =>
+            server.storage
+              .readNoticeChanges({
+                recipientUserId: "owner",
+                cursor: null,
+                limit: 10,
+                nowMs: clock,
+              })
+              .notices.some((row) => row.noticeId === noticeId);
+          for (let i = 0; i < NOTICE_LIST_ROW_LIMIT; i++) {
+            if (i === NOTICE_LIST_ROW_LIMIT - 1) expect(listed()).toBe(true);
+            server.storage.postNotice({
+              noticeId: `fill-${i}`,
+              recipientUserId: "owner",
+              reach: { workspaceId: WORKSPACE },
+              kind: "mention",
+              title: "Update",
+              body: "",
+              target: {},
+              originInstallId: "install-a",
+              senderUserId: "owner",
+              senderLabel: "Ice",
+              nowMs: clock + i + 1,
+            });
+          }
+          expect(listed()).toBe(false);
+        }
       }
       const reopened = await computer(laptop.signedIn, { directory: laptop.directory });
       expect(await reopened.store.pendingAutomationWakes()).toEqual([]);
@@ -561,8 +602,10 @@ describe("the relay hands an agent wake to one owner computer", () => {
       if (timing === "after") await reopened.store.sync();
       await drain;
       expect(delivered).toEqual(winner === "pending" ? [wake.body] : []);
-      expect((await reopened.store.list()).notices).toEqual(
-        winner === "here"
+      expect(
+        (await reopened.store.list()).notices.filter((row) => !row.noticeId.startsWith("fill-")),
+      ).toEqual(
+        winner.startsWith("here")
           ? [expect.objectContaining({ store: "local", body: expect.stringContaining("verify") })]
           : [],
       );

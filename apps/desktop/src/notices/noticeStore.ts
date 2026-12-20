@@ -496,15 +496,7 @@ export function createNoticeStore(deps: {
       });
       // Older desktops saved the payload and cursor but dropped the relay's
       // origin check. Refresh those rows without resetting posts or marks.
-      if (
-        file.rows.some(
-          (row) =>
-            row.kind === "automation-wake" &&
-            row.wake &&
-            !row.ownerStarted &&
-            row.dismissedAtMs === null,
-        )
-      )
+      if (file.rows.some((row) => row.wake && !row.ownerStarted && row.dismissedAtMs === null))
         file.cursor = null;
       accountFiles.set(name, file);
       if (pruneAccount(file) || read.upgraded) await saveAccount(account, file);
@@ -1414,10 +1406,25 @@ export function createNoticeStore(deps: {
           (candidate) => candidate.noticeId === ref.noticeId,
         )?.changeSeq ?? null,
     );
+    const result = await relayDismissal(session, ref.noticeId);
+    if (result === "unanswered") return result;
+    await locked(async () => {
+      const file = await loadAccount(session.account);
+      const row = file.rows.find((candidate) => candidate.noticeId === ref.noticeId);
+      if (row && row.changeSeq === sentAtSeq) row.dismissedAtMs ??= nowMs();
+      file.marks = file.marks.filter((waiting) => waiting.noticeId !== ref.noticeId);
+      await saveAccount(session.account, file);
+    });
+    deps.onChanged();
+    return result;
+  }
+
+  async function relayDismissal(session: NoticeSession, noticeId: string, receiptOnly = false) {
     let dismissed: unknown;
     try {
       const response = await relay(session, "/sync/notices/marks", {
-        marks: [{ noticeId: ref.noticeId, mark: "dismissed" }],
+        marks: [{ noticeId, mark: "dismissed" }],
+        ...(receiptOnly ? { receiptOnly } : {}),
         // The relay names the first to dismiss, and tells this computer
         // "first" again when it asks again.
         installId: deps.installId(),
@@ -1426,7 +1433,7 @@ export function createNoticeStore(deps: {
         ?.dismissed;
     } catch (error) {
       if (
-        ref.noticeId.startsWith(AUTOMATION_WAKE_PREFIX) &&
+        noticeId.startsWith(AUTOMATION_WAKE_PREFIX) &&
         error instanceof RelayRefusal &&
         error.reason === "refused"
       ) {
@@ -1438,15 +1445,7 @@ export function createNoticeStore(deps: {
     }
     // An older relay does not say which dismissal was first.
     if (!Array.isArray(dismissed)) return "unanswered";
-    await locked(async () => {
-      const file = await loadAccount(session.account);
-      const row = file.rows.find((candidate) => candidate.noticeId === ref.noticeId);
-      if (row && row.changeSeq === sentAtSeq) row.dismissedAtMs ??= nowMs();
-      file.marks = file.marks.filter((waiting) => waiting.noticeId !== ref.noticeId);
-      await saveAccount(session.account, file);
-    });
-    deps.onChanged();
-    return dismissed.includes(ref.noticeId) ? "first" : "not-first";
+    return dismissed.includes(noticeId) ? "first" : "not-first";
   }
 
   // Takes back a notice this computer posted, as a skipped schedule's notice
@@ -1539,22 +1538,16 @@ export function createNoticeStore(deps: {
         const file = await loadAccount(session.account);
         if (!session.isCurrent() || file.cursor === null || file.hasMore) return "defer";
         const row = file.rows.find((row) => row.noticeId === intent.noticeId);
-        if (!row) return "missing";
-        if (row.dismissedAtMs !== null) return "dismissed";
+        if (!row || row.dismissedAtMs !== null) return "receipt";
         return row.ownerStarted ? "defer" : "shown";
       });
       if (status === "defer") return "defer";
       if (status === "shown") return;
-      if (status === "dismissed") {
-        // Replay only a completed dismissal. This computer may have won
-        // and lost the response, or another computer took the request.
-        const receipt = await dismissFirst(
-          { store: "account", noticeId: intent.noticeId },
-          intent.account,
-        );
-        if (receipt === "unanswered") return "defer";
-        if (receipt === "not-first") return;
-      }
+      // The receipt can outlive the notice. Only a lost reply on this
+      // computer warrants a local skip. Never take a pending wake here.
+      const receipt = await relayDismissal(session, intent.noticeId, true);
+      if (receipt === "unanswered" || !session.isCurrent()) return "defer";
+      if (receipt === "not-first") return;
     }
     await postNotice({
       ...SKIPPED_AGENT_WAKE,
