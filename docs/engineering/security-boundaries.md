@@ -1237,13 +1237,14 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   account fencing, and workspace ownership before every mutation. Each workspace is capped at
   20 incoming webhooks. Raw tokens are shown once at creation or rotation and stored only as
   keyed `HMAC-SHA256(DOHC_RELAY_LINK_KEY, ...)` digests compared in constant time.
-- **Agent setup doors.** The owner's local agents (including Room agents and external agents in
-  owned workspaces) can read the automation host, move it to the server, and list, create, rename,
-  pause, resume, rotate, and delete incoming webhooks through the CLI and MCP. The MCP tools are
-  owner-level only, and the socket refuses a received share. The desktop handler then refuses a
-  shared view, a workspace the caller doesn't own, and automation-chained agent runs (`depth > 0`,
-  which also run read-only without shell). The relay checks stay the same: these doors use the
-  desktop owner session.
+- **Agent setup doors.** You and the agents you run can read the automation host, move it to the
+  server, and list, create, rename, pause, resume, rotate, and delete incoming webhooks through the
+  CLI and MCP. These are owner-only commands, so the socket refuses a Room's agent and an automation
+  in any home. An agent you run proves who it is with its own secret from Settings › Agents, and
+  while a Room run or an automation works on this computer, a caller must prove it is neither. The
+  MCP tools are owner-level only, and the socket refuses a received share. The desktop handler then
+  refuses a shared view and a workspace the caller doesn't own. The relay checks stay the same:
+  these doors use the desktop owner session.
   Moving the host checks the generation the agent read and never takes over from a computer
   that hasn't handed over. A created or rotated address enters the agent's transcript, and the
   tool text tells the agent it is a secret. Records a webhook adds are written by whoever posts,

@@ -410,6 +410,8 @@ export function createChatRunnerProcess(
     dohcTools: RunDohcTools;
     // True for automation-chained runs (depth > 0); false for owner runs and self-tests.
     chained?: boolean;
+    // A Room's own run, which leaves out the person's own dohc MCP entries.
+    room?: boolean;
     shell?: boolean;
     memory?: MemoryTurn;
     // Replaces the profile's own model for this run only.
@@ -485,6 +487,7 @@ export function createChatRunnerProcess(
           platform,
           readOnly,
           chained: input.chained === true,
+          room: input.room === true,
           shell: input.shell === true,
           memory: readOnly ? undefined : input.memory,
           ...(input.model === undefined ? {} : { model: input.model }),
@@ -601,6 +604,21 @@ export function createChatRunnerProcess(
     }
   }
 
+  // What a run left running ends when the run exits, before its slot frees, as
+  // Windows's job ends it there. A process that left the run's group is not
+  // reached.
+  function endProcessGroup(processHandle: RunnerProcess): void {
+    if (platform === "win32" || !validPid(processHandle.pid)) return;
+    try {
+      (options.killProcessGroup ?? ((pid, nextSignal) => process.kill(pid, nextSignal)))(
+        -processHandle.pid,
+        "SIGKILL",
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") reportError(error);
+    }
+  }
+
   function terminateWithEscalation(
     processHandle: RunnerProcess,
     existing: ReturnType<typeof setTimeout> | null,
@@ -633,5 +651,5 @@ export function createChatRunnerProcess(
     });
   }
 
-  return { spawnConfiguredRunner, terminateWithEscalation, terminateForAppQuit };
+  return { spawnConfiguredRunner, terminateWithEscalation, terminateForAppQuit, endProcessGroup };
 }

@@ -319,8 +319,8 @@ interface DesktopCliServerDependencies<State> {
   findWorkspace(workspaceId: string): RegistryEntry | null;
   /** The agent you run with this id in this computer's settings, or null. */
   agentYouRun(agentId: string): Promise<{ name: string } | null>;
-  // The SHA-256 of the secret this agent you run proves itself with, or null.
-  agentSecretHash(agentId: string): Promise<string | null>;
+  // The SHA-256s of the secrets this agent you run proves itself with.
+  agentSecretHashes(agentId: string): Promise<readonly string[]>;
   agentWaiting?: CliServerOptions["agentWaiting"];
   listWorkspaces(): RegistryEntry[];
   openWorkspaceActivity(workspace: RegistryEntry): Promise<unknown>;
@@ -1760,7 +1760,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             }
           : null;
       },
-      agentSecretHash: dependencies.agentSecretHash,
+      agentSecretHashes: dependencies.agentSecretHashes,
       agentWaiting: dependencies.agentWaiting,
       // The renderer did not make this change, so its windows hear about it
       // here. Some CLI writes, such as provisioning General, skip chatWrites,

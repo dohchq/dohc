@@ -490,6 +490,7 @@ const LISTED_CAPABILITIES = {
   "agent.secret.issue": capability(
     "Make a new secret for an agent you run, which its MCP config carries.",
   ),
+  "agent.secret.read": capability("Read which agents you run have a secret on this computer."),
   "agent.thread.connect": capability(
     "Connect one of your agents to its own thread in another tool.",
   ),

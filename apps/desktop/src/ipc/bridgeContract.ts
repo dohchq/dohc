@@ -8710,6 +8710,15 @@ export const agentSecretOperations = {
     result: z.strictObject({ secret: z.string().regex(/^[a-f0-9]{64}$/) }),
     guard: "trusted-sender",
   },
+  // The agents you run with a secret. One without must be reconnected.
+  readAgentSecrets: {
+    capabilityId: "agent.secret.read",
+    scope: "device",
+    channel: "desktop:read-agent-secrets",
+    payload: z.strictObject({}),
+    result: z.strictObject({ agentIds: z.array(AgentId) }),
+    guard: "trusted-sender",
+  },
 } as const satisfies OperationTable;
 
 export const personalAgentsOperations = {

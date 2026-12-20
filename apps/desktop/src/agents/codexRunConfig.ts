@@ -10,6 +10,7 @@ import {
 import { homedir, userInfo } from "node:os";
 import { posix, win32 } from "node:path";
 import { parse } from "smol-toml";
+import { runsDohcMcp } from "./ownerDohcServers";
 
 type Table = Record<string, unknown>;
 type ConfigTable = { file: string; table: Table };
@@ -449,6 +450,8 @@ export function codexRunConfig(input: {
   files: CodexConfigFiles | null;
   readOnly?: boolean;
   replyOnly?: boolean;
+  // A Room's own run (ToolRun.room).
+  room?: boolean;
   readConfig?: (path: string) => string;
   realPath?: (path: string) => string;
   readLink?: (path: string) => string | null;
@@ -514,6 +517,9 @@ export function codexRunConfig(input: {
         : [
             `permissions.${profile}={extends=':workspace',filesystem={${filesystem.join(",")}}${network}}`,
             `default_permissions='${profile}'`,
+            ...(input.room
+              ? ownerDohcServers(tables ?? []).map((name) => `mcp_servers.${name}.enabled=false`)
+              : []),
           ]),
       `projects={${projects.join(",")}}`,
       ...(input.platform === "win32" && input.readOnly
@@ -555,6 +561,23 @@ export const READ_ONLY_DISABLED_FEATURES = [
 ] as const;
 
 export const REPLY_ONLY_DISABLED_FEATURES = ["shell_tool", "unified_exec", "view_image"] as const;
+
+// The person's own entries that run dohc's MCP server, other than the run's.
+function ownerDohcServers(tables: readonly ConfigTable[]): string[] {
+  const names = tables.flatMap(({ table }) =>
+    isTable(table.mcp_servers)
+      ? Object.entries(table.mcp_servers).flatMap(([name, entry]) =>
+          name !== "dohc" && runsDohcMcp(entry) ? [name] : [],
+        )
+      : [],
+  );
+  const unnamed = names.find((name) => !/^[A-Za-z0-9_-]+$/u.test(name));
+  if (unnamed !== undefined)
+    throw new Error(
+      `dohc can't leave \`${unnamed}\` out of a Room's run. Rename it in your Codex config.toml using only letters, digits, - and _.`,
+    );
+  return [...new Set(names)];
+}
 
 // The MCP servers the person's config names, other than dohc's. A --config
 // key splits at each dot, so a name with other characters stays on, and the

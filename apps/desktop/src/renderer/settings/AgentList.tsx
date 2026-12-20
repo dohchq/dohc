@@ -59,6 +59,7 @@ import { useAgentsListening } from "../useAgentsListening";
 import { useChatDispatchPaused } from "../useChatDispatchPaused";
 import { usePersonalAgents, type PersonalAgentsState } from "../usePersonalAgents";
 import { useRequestSequence } from "../useRequestSequence";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { ownPresentation } from "../workbench/actorPresentation";
 import { ChatAvatar, useAgentInk } from "../workbench/ChatAvatar";
@@ -301,6 +302,8 @@ function AgentRow(props: {
   nameClash: boolean;
   // For an agent with a thread: dohc forwards the open workspace's messages to it.
   serves: boolean;
+  // An agent you run with no secret, whose config must be copied again.
+  reconnect: boolean;
   onOpen: () => void;
 }) {
   const { agent } = props;
@@ -326,7 +329,12 @@ function AgentRow(props: {
       {off ? "Off" : props.serves ? "On" : "Not in this workspace"}
     </span>
   ) : !launched ? (
-    props.listening ? (
+    props.reconnect ? (
+      <span className="inline-flex items-center gap-1 text-warning">
+        <TriangleAlert size={12} aria-hidden />
+        Reconnect: copy its config again
+      </span>
+    ) : props.listening ? (
       <span className="inline-flex items-center gap-1 text-success">
         <Ear size={12} aria-hidden />
         Listening
@@ -708,6 +716,11 @@ export function AgentList(props: {
   // A check's answer belongs to the visit to the workspace that asked for it.
   const session = useWorkspaceSession();
   const { checking, results: checks } = useAgentChecks(session);
+  // The agents you run with a secret. One without shows Reconnect.
+  const secrets = useWorkspaceQuery(session, {
+    key: "agent-secrets",
+    load: () => bridge().readAgentSecrets({}),
+  });
   const requests = useRequestSequence([workspaceId]);
   const [opened, setOpened] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -1184,6 +1197,12 @@ export function AgentList(props: {
 
   const mcpConfig = (agentId: string, secret?: string) =>
     config && !("unavailable" in config) ? configSnippet(config, agentId, secret) : null;
+  // Each copy makes a new secret, and the agent's earlier ones keep working.
+  const copyMcpConfig = async (agentId: string) => {
+    const { secret } = await bridge().issueAgentSecret({ agentId });
+    void secrets.retry();
+    return mcpConfig(agentId, secret);
+  };
   const mcpUnavailable = config && "unavailable" in config ? config.message : null;
   const activeRun = props.run?.activeRun ?? null;
 
@@ -1213,7 +1232,8 @@ export function AgentList(props: {
             workspaceId={workspaceId}
             workspaceName={props.workspaceName}
             tools={tools}
-            mcpConfig={(secret) => mcpConfig(agent.id, secret)}
+            mcpConfig={mcpConfig(agent.id)}
+            copyMcpConfig={() => copyMcpConfig(agent.id)}
             mcpUnavailable={mcpUnavailable}
             listening={listening.has(agent.id)}
             paused={paused}
@@ -1394,6 +1414,12 @@ export function AgentList(props: {
                   forAutomations={choosing && automation?.id === row.agent.id}
                   nameClash={takenByPersonal(row.agent.name)}
                   serves={row.agent.workspaces?.includes(workspaceId) ?? false}
+                  reconnect={
+                    !row.agent.launch &&
+                    !row.agent.thread &&
+                    secrets.value !== undefined &&
+                    !secrets.value.agentIds.includes(row.agent.id)
+                  }
                   onOpen={() => openPage(row.agent.id)}
                 />
               ),
@@ -1476,6 +1502,7 @@ export function AgentList(props: {
           onDetectAgain={() => void detectTools()}
           hue={newHue}
           mcpConfig={mcpConfig}
+          copyMcpConfig={copyMcpConfig}
           mcpUnavailable={mcpUnavailable}
           mcpAgentId={idFor(false, "agent")}
           agentLink={agentLinkChoice(personal.state, linkWorkspaceId, props.workspaceName)}

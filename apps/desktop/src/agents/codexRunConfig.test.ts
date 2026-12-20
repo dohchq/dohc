@@ -147,6 +147,29 @@ describe("a dohc Codex run", () => {
     expect(entry(other, "default_permissions=")).not.toBe(`default_permissions=${profile}`);
   });
 
+  it("leaves the person's own dohc servers out of a Room's run and keeps their others", () => {
+    const room = (user: string) =>
+      codexRunConfig({
+        rootPath: "/w",
+        runId: "run_1",
+        platform: "linux",
+        files: { requirements: [], config: [USER], managedPreferences: [] },
+        room: true,
+        realPath: (path) => path,
+        readConfig: (path) => (path === USER ? user : missing(path)),
+      });
+    const entries = room(
+      "[mcp_servers.github]\ncommand = 'gh'\n[mcp_servers.mine]\ncommand = 'node'\nargs = ['/opt/dohc/cli-bin/dohc-mcp.mjs']\n[mcp_servers.secret]\ncommand = 'x'\nenv_vars = ['DOHC_AGENT_SECRET']\n[mcp_servers.dohc]\ncommand = 'dohc-mcp'\n",
+    );
+    expect(entries.filter((entry) => entry.includes(".enabled="))).toEqual([
+      "mcp_servers.mine.enabled=false",
+      "mcp_servers.secret.enabled=false",
+    ]);
+    expect(() => room("[mcp_servers.'my.dohc']\ncommand = 'dohc-mcp'\n")).toThrow(
+      "dohc can't leave `my.dohc` out of a Room's run.",
+    );
+  });
+
   it("only reads the workspace when read-only, starts none of the person's own tools, and still doesn't trust the workspace", () => {
     const entries = codexRunConfig({
       rootPath: "C:\\Users\\Sam\\dohc\\personal",

@@ -219,8 +219,10 @@ import {
   namesDohc,
   pathFreeFailure,
   pathRuleOf,
+  refuseOwnerOnlyIn,
   refusePathColon,
   resolveCliWorkspace,
+  ROOM_BUILD_ACTIONS,
   tokenMatches,
   versionsUnavailable,
   withCallerPaths,
@@ -890,9 +892,9 @@ export interface CliServerOptions {
   // The agent you run with this id in this computer's settings, as it reads
   // and writes in the workspace, or null when no agent you run has the id.
   connectedAgent(workspaceId: string, agentId: string): Promise<CliConnectedAgent | null>;
-  // The SHA-256 of the secret Settings › Agents gave this agent you run, or
-  // null when it has none, such as one set up before agents had secrets.
-  agentSecretHash(agentId: string): Promise<string | null>;
+  // The SHA-256s of the secrets Settings › Agents gave this agent you run, or
+  // none, such as for one set up before agents had secrets.
+  agentSecretHashes(agentId: string): Promise<readonly string[]>;
   // An agent you run started a chat wait. The returned function runs once
   // when the wait ends, aborts or times out.
   agentWaiting?(agentId: string): (hold?: boolean) => void;
@@ -2952,23 +2954,14 @@ async function dispatchWorkspace(
           "workspaceId does not match this workspace. Read workspaceId from .dohc/manifest.json or dohc_list_workspaces.",
         );
       const appRequest = request.args.request;
+      // What publishes an app is owner-only (socketAdmission.ts), except the
+      // Room build that places it on the canvas for its owner's review.
       const roomBuild =
         context.inRoomRun &&
         context.run &&
         context.writer.actor === "agent" &&
-        ["prepareLocal", "approve", "cancel"].includes(appRequest.action);
-      // The handler refuses Room confirmations of deploy and rollback itself, so it's not re-checked here.
-      if (
-        !roomBuild &&
-        ["approve", "approveStaged", "createLink", "updateIsland"].includes(
-          request.args.request.action,
-        ) &&
-        context.inRoomRun
-      )
-        throw new CliCommandError(
-          "A Room agent is working in this home. Place the app on the canvas for its owner to review or try again after the run ends.",
-        );
-      if (context.writer.agent.depth > 0)
+        ROOM_BUILD_ACTIONS.has(appRequest.action);
+      if (context.chainedRun || context.writer.agent.depth > 0)
         throw new CliCommandError("Automations cannot use app publication.");
       const agent =
         context.writer.actor === "agent"
@@ -2996,15 +2989,10 @@ async function dispatchWorkspace(
       if (request.args.request.action === "export" && !request.args.request.savePath)
         throw new CliCommandError("Collection export requires an explicit savePath.");
       const action = request.args.request.action;
-      if (
-        context.inRoomRun &&
-        (action === "setGrant" ||
-          action === "setDefaults" ||
-          (context.readOnly && (action === "approve" || action === "approveMigration")))
-      )
-        throw new CliCommandError(
-          "A Room agent is working in this home. Use the list's approved operations or try again after the run ends.",
-        );
+      // Grants are owner-only everywhere (socketAdmission.ts). Approving in
+      // another person's workspace is too.
+      if (context.readOnly && (action === "approve" || action === "approveMigration"))
+        refuseOwnerOnlyIn(context, options);
       if (
         !context.dataset ||
         (context.readOnly &&
@@ -4450,6 +4438,9 @@ async function dispatchWorkspace(
       if (selfTestReplyId !== null)
         return { threadId: request.args.thread, messageId: selfTestReplyId };
       const { threadId, messages } = await readReplyThread(context, chats, request.args.thread);
+      // dohc binds the run's thread when it starts the run.
+      if (context.chainedRun && threadId !== context.callerRun?.threadId)
+        throw new CliCommandError("An automation's agent replies only in the thread that woke it.");
       const parent = request.args.to
         ? resolveMessageInThread(request.args.to, messages)
         : actor === "agent"

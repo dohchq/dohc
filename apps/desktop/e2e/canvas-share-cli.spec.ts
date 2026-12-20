@@ -205,18 +205,15 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
     await sheet.getByTestId("agent-runs-with-mcp").click();
     await sheet.getByTestId("agent-add-name").fill("Terminal");
     await sheet.getByTestId("agent-add-next").click();
-    const copy = sheet.getByTestId("agent-add-config-copy");
+    // The config shows what was copied; settings.spec checks the clipboard.
     const shown = sheet.getByTestId("mcp-config");
-    await expect(shown).toContainText("Copy to make this agent's secret");
     const copied = await holdSystemClipboard(test.info(), async (remainingMs) => {
-      await copy.click({ timeout: remainingMs() });
+      await sheet.getByTestId("agent-add-config-copy").click({ timeout: remainingMs() });
       await expect(shown).toContainText(/"DOHC_AGENT_SECRET": "[a-f0-9]{64}"/, {
         timeout: remainingMs(),
       });
-      return owner!.app.evaluate(({ clipboard }) => clipboard.readText());
+      return shown.innerText();
     });
-    expect(copied.replaceAll("\r\n", "\n")).toBe(await shown.innerText());
-    await shown.screenshot({ path: test.info().outputPath("agent-config.png") });
     await sheet.getByTestId("agent-add-confirm").click();
     await expect(sheet).toHaveCount(0);
     await owner.page.keyboard.press("Escape");

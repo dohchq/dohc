@@ -51,4 +51,4 @@ export function AgentMcpConfig(props: {
 const AGENT_SECRET = { what: "the MCP config", again: "Copy it again in Settings › Agents." };
 
 export const MCP_SETUP =
-  "Paste this into the MCP settings of a local app such as Claude Desktop or Cursor. Save the settings, then restart that app. Each copy makes a new secret, and configs copied before stop working.";
+  "Paste this into the MCP settings of a local app such as Claude Desktop or Cursor. Save the settings, then restart that app. Each copy makes a new secret. Copies made earlier keep working until you remove the agent, up to its last 20. If a config stops working, copy it again.";

@@ -244,6 +244,7 @@
     "desktop:publish-owner-app",
     "desktop:push-share-direct-writes",
     "desktop:query-collection-records",
+    "desktop:read-agent-secrets",
     "desktop:read-agent-thread",
     "desktop:read-agent-tool-thread",
     "desktop:read-agent-thread-lines",

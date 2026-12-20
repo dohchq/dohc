@@ -96,10 +96,12 @@ async function runnerFixture(
     shell = false,
     rootPath = root,
     chained = false,
+    room = false,
   ) =>
     runner.spawnConfiguredRunner({
       shell,
       chained,
+      room,
       rootPath,
       runId: "run-1",
       agentName: "Nova",
@@ -646,6 +648,47 @@ describe("OpenCode runs", () => {
       expect(checks).toEqual([]);
     },
   );
+
+  it("leaves the person's own dohc servers out of a Room's run and keeps their others", async () => {
+    const mine = { type: "local", command: ["node", "/opt/dohc/cli-bin/dohc-mcp.mjs"] };
+    const { calls, spawn } = await runnerFixture("linux", false, "x64", {
+      runCodexCheck: async (_command, _args, options) => {
+        const run = config(options.env).mcp;
+        return JSON.stringify({
+          mcp: { github: { type: "local", command: ["gh"] }, mine: { ...mine, ...run.mine } },
+        });
+      },
+    });
+    await spawn("", () => undefined, opencode, "all", false, undefined, false, true);
+    const run = config(calls[0]!.options.env);
+    expect(run.mcp.mine).toEqual({ enabled: false });
+    expect(run.mcp.github).toBeUndefined();
+
+    // Claude Code can't leave one out, so the run can't use its tools.
+    const dir = await createTestScratch("dohc-claude-config-");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+    const claude = await runnerFixture("linux");
+    writeFileSync(
+      join(dir, ".claude.json"),
+      JSON.stringify({
+        mcpServers: {
+          "my dohc": { command: "node", args: ["/opt/dohc/cli-bin/dohc-mcp.mjs"] },
+          github: { command: "gh" },
+        },
+        projects: {
+          [claude.root]: { mcpServers: { cli: { command: "dohc", args: ["mcp"] } } },
+          "/elsewhere": { mcpServers: { far: { command: "dohc-mcp" } } },
+        },
+      }),
+    );
+    const profile = { tool: "claude", executable: process.execPath } as const;
+    await claude.spawn("", () => undefined, profile, "all", false, undefined, false, true);
+    await claude.spawn("", () => undefined, profile, "all");
+    const denied = (args: string[]) =>
+      args.flatMap((arg, at) => (args[at - 1] === "--disallowedTools" ? [arg] : []));
+    expect(denied(claude.calls[0]!.args)).toEqual(["mcp__my_dohc", "mcp__cli", "Edit(/.dohc/**)"]);
+    expect(denied(claude.calls[1]!.args)).toEqual(["Edit(/.dohc/**)"]);
+  });
 
   it("turns off the person's other OpenCode servers in a reply-only run, which reads and replies only and keeps no session", async () => {
     const checks: { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }[] = [];

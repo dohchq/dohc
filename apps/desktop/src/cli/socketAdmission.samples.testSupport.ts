@@ -181,6 +181,23 @@ export const SOCKET_SAMPLES: {
         principalKey: "person:sam",
       },
     },
+    {
+      request: {
+        action: "claimRecovery",
+        workspaceId: WORKSPACE,
+        transferId: ID(8),
+        manifestSha256: HEX64,
+        sourceCursor: {
+          workspaceId: WORKSPACE,
+          datasetId: ID(9),
+          hostEpoch: "epoch-1",
+          approvedRevisionHash: HEX64,
+          revision: 1,
+          digest: HEX64,
+        },
+        oldHostStopped: true,
+      },
+    },
   ],
   appPublication: [
     { request: { action: "stage", workspaceId: WORKSPACE, appRoot: "apps/hello" } },
@@ -213,6 +230,25 @@ export const SOCKET_SAMPLES: {
         workspaceId: WORKSPACE,
         shareId: "share-1",
         appUserId: ID(7),
+      },
+    },
+    // A deploy that confirms a review, and the review's approval.
+    {
+      request: {
+        action: "deploy",
+        workspaceId: WORKSPACE,
+        appRoot: "apps/hello",
+        operationId: ID(10),
+        approvalId: ID(11),
+        candidateDigest: HEX64,
+      },
+    },
+    {
+      request: {
+        action: "approve",
+        workspaceId: WORKSPACE,
+        approvalId: ID(11),
+        candidateDigest: HEX64,
       },
     },
   ],

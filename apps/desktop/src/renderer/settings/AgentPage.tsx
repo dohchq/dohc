@@ -725,9 +725,10 @@ export function AgentPage(props: {
   // What the open workspace goes by.
   workspaceName: string;
   tools: AgentToolsResult | null;
-  // For an agent you run: its MCP config with `secret`, or with the secret's
-  // place when none, or null when this workspace has none.
-  mcpConfig: (secret?: string) => string | null;
+  // For an agent you run: its MCP config with the secret's place, or null when
+  // this workspace has none. Copying makes a new secret and returns the config.
+  mcpConfig: string | null;
+  copyMcpConfig: () => Promise<string | null>;
   // Why this workspace has no MCP config, when it says.
   mcpUnavailable: string | null;
   listening: boolean;
@@ -1013,16 +1014,13 @@ export function AgentPage(props: {
           <div data-testid="agent-connect" className={BOX}>
             <AgentMcpConfig
               key={props.workspaceId}
-              config={props.mcpConfig()}
+              config={props.mcpConfig}
               unavailable={props.mcpUnavailable}
               copyTestId="mcp-config-copy"
-              getText={async () => {
-                const { secret } = await bridge().issueAgentSecret({ agentId: agent.id });
-                return props.mcpConfig(secret);
-              }}
+              getText={props.copyMcpConfig}
             />
           </div>
-          {props.mcpConfig() !== null ? (
+          {props.mcpConfig !== null ? (
             <p data-testid="agent-mcp-note" className="m-0 mt-2 text-[12px] text-muted">
               {MCP_SETUP}
             </p>

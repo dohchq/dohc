@@ -148,6 +148,7 @@ export const codexDriver: AgentToolDriver = {
         behindCmd,
         readOnly,
         replyOnly: readOnly,
+        room: run.room === true,
       }),
     ];
     const args = agentProfileArguments(

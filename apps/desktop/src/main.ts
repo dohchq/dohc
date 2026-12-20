@@ -1189,10 +1189,10 @@ const forgottenShareViews = createForgottenShareViews({
 });
 // The secrets agents you run prove themselves with (settings/agentSecrets.ts).
 const agentSecrets = createAgentSecrets(join(stateDir(), "agent-secrets.json"));
-// The hash an agent you run in settings proves itself against, or null.
-async function agentSecretHash(agentId: string): Promise<string | null> {
+// The hashes an agent you run in settings proves itself against.
+async function agentSecretHashes(agentId: string): Promise<readonly string[]> {
   const agent = agentYouRun((await readCachedUserSettingsFile(stateDir())).settings, agentId);
-  return agent ? agentSecrets.hash(agent) : null;
+  return agent ? agentSecrets.hashes(agent) : [];
 }
 
 // A preview left by a dohc that ended while its dialog was open goes now.
@@ -8616,7 +8616,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   findWorkspace,
   agentYouRun: async (agentId) =>
     agentYouRun((await readCachedUserSettingsFile(stateDir())).settings, agentId),
-  agentSecretHash,
+  agentSecretHashes,
   agentWaiting: (agentId) => agentWaits.begin(agentId),
   listWorkspaces,
   openWorkspaceActivity,
@@ -10479,6 +10479,10 @@ const settingsIpc = createSettingsIpc<
     chatWakes.resume();
     // The save comes first, so the pass that follows reads the saved agents.
     agentThreads().settingsChanged();
+    // A removed agent's configs stop working, even if a new agent reuses its id.
+    void agentSecrets
+      .keepOnly(new Set(listAgents(settings.settings).map((agent) => agent.id)))
+      .catch((error: unknown) => console.warn("dohc could not remove an agent's secrets", error));
     phoneAppSender?.settingChanged(settings.settings.apps.sendToPhones);
   },
   publishRunners: () => {
@@ -14164,6 +14168,16 @@ function registerIpcHandlers(): AgentDoors {
           "dohc could not make a secret because this agent isn't one you connect with MCP.",
         );
       return { secret: await agentSecrets.issue(agentId) };
+    },
+    readAgentSecrets: async () => {
+      const { settings } = await readCachedUserSettingsFile(stateDir());
+      const agents = listAgents(settings).filter((agent) => !agent.launch && !agent.thread);
+      const proven = await Promise.all(
+        agents.map(async (agent) =>
+          (await agentSecrets.hashes(agent)).length > 0 ? agent.id : null,
+        ),
+      );
+      return { agentIds: proven.filter((id) => id !== null) };
     },
   });
 

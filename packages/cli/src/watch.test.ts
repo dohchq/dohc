@@ -67,8 +67,14 @@ describe("chat watch", () => {
     });
     const secret = "c".repeat(64);
     expect(
-      parseCliArguments(["chat", "watch", "--agent-id", "terminal", "--agent-secret", secret], {}),
+      parseCliArguments(
+        ["chat", "watch", "--once", "--agent-id", "terminal", "--agent-secret", secret],
+        {},
+      ),
     ).toMatchObject({ agentId: "terminal", agentSecret: secret });
+    expect(() =>
+      parseCliArguments(["chat", "watch", "--agent-id", "terminal", "--agent-secret", secret], {}),
+    ).toThrow("A watch keeps running, so set DOHC_AGENT_SECRET instead of --agent-secret");
     expect(() =>
       parseCliArguments(["chat", "watch", "--agent-id", "terminal", "--agent-secret", "x"], {}),
     ).toThrow("--agent-secret requires the secret Settings › Agents shows");

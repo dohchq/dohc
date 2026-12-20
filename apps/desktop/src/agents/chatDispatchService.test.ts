@@ -1967,6 +1967,16 @@ describe("chatDispatchService", () => {
     expect(fixture.notices).toEqual([]);
   });
 
+  it("ends what a run left running when it exits, before its slot frees", async () => {
+    const fixture = await createFixture();
+    await createAgentThread(fixture, { body: "Start a server.", authorUserId: "user_local" });
+    await activate(fixture);
+    const { process } = fixture.spawnCalls[0]!;
+    process.emitExit(0);
+    expect(fixture.killCalls).toEqual([{ pid: -process.pid!, signal: "SIGKILL" }]);
+    expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(true);
+  });
+
   it("times out a run, posts the timeout notice, and escalates its process group", async () => {
     vi.useFakeTimers();
     const fixture = await createFixture({
