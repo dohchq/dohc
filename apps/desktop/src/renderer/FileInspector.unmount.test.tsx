@@ -413,4 +413,53 @@ describe("markdown editor unmount flush", () => {
     await waitFor(() => expect(content.textContent).toBe("External"));
     expect(loadStoredDrafts(Date.now()).map((draft) => draft.text)).toEqual(["Base One"]);
   });
+
+  // History saved the text, then the file changed before the text reached it.
+  async function closeDuringKeptSave(typedDuringSave: string) {
+    useAutoAdvancingFakeTimers();
+    const externalHash = "5".repeat(64);
+    bridgeMock.readWorkspaceText
+      .mockResolvedValueOnce({ text: "Base", truncated: false, contentHash: "4".repeat(64) })
+      .mockResolvedValue({ text: "External", truncated: false, contentHash: externalHash });
+    const kept = deferred<Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>>();
+    bridgeMock.writeWorkspaceText.mockReturnValueOnce(kept.promise);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(
+      <FileInspector
+        workspaceId="ws-1"
+        path="notes/plain.txt"
+        refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 1 }}
+      />,
+    );
+    const content = await findTextEditorContent();
+    await user.click(content);
+    await user.keyboard("{End} One");
+    await advanceAutosaveDebounce();
+    await waitFor(() => expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1));
+    if (typedDuringSave) await user.keyboard(typedDuringSave);
+    const closing = settlePendingEditorDrafts();
+    await act(async () => {
+      kept.resolve({ status: "conflict", currentContentHash: externalHash, keptInHistory: true });
+    });
+    expect(await closing).toBe(true);
+    await waitFor(() => expect(content.textContent).toBe("External"));
+    expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1);
+  }
+
+  it("says History kept a save the file changed under, and sets nothing aside", async () => {
+    await closeDuringKeptSave("");
+    const chip = screen.getByTestId("view-text-save-state");
+    expect(chip.getAttribute("data-state")).toBe("kept-in-history");
+    expect(chip.textContent).toContain("Kept in History");
+    expect(screen.queryByTestId("orphaned-draft-notice")).toBeNull();
+    expect(loadStoredDrafts(Date.now())).toEqual([]);
+  });
+
+  it("sets aside what the person typed after a save History kept", async () => {
+    await closeDuringKeptSave(" Two");
+    await screen.findByTestId("orphaned-draft-notice");
+    expect(loadStoredDrafts(Date.now())).toEqual([
+      expect.objectContaining({ path: "notes/plain.txt", text: "Base One Two" }),
+    ]);
+  });
 });
