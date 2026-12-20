@@ -252,16 +252,27 @@ const OWNER_LIVE_REFUSALS_BODY =
   "Others cannot edit some shared files live. Your edits are saved on this computer. Try again to start live editing for them.";
 
 // Pages whose edits the server refused, each read-only until its owner acts.
-// Only edits this computer keeps can go in the file by a Stop.
+// Only edits this computer keeps can go in the file by a Stop, so when the
+// server keeps some, the body names the pages a Stop acts on.
 const REFUSED_EDITS_TITLE = "Live editing paused";
+const fileName = (path: string): string => path.split("/").pop() ?? path;
 const pagesNamed = (paths: readonly string[]): string =>
-  paths.length === 1 ? (paths[0]!.split("/").pop() ?? paths[0]!) : `${paths.length} pages`;
-function refusedEditsBody(paths: readonly string[], retry: boolean, stop: boolean): string {
-  const next = stop
-    ? " Try again, or stop live editing to put them in the file."
-    : retry
-      ? " Try again to send them again."
-      : "";
+  paths.length === 1 ? fileName(paths[0]!) : `${paths.length} pages`;
+function refusedEditsBody(
+  paths: readonly string[],
+  retry: boolean,
+  stoppable: readonly string[],
+): string {
+  const next =
+    stoppable.length === paths.length
+      ? " Try again, or stop live editing to put them in the file."
+      : stoppable.length === 1
+        ? ` Try again, or stop live editing for ${fileName(stoppable[0]!)} to put its edits in the file.`
+        : stoppable.length > 1
+          ? ` Try again, or stop live editing for ${stoppable.length} of them to put their edits in the file.`
+          : retry
+            ? " Try again to send them again."
+            : "";
   return `The server refused live edits to ${pagesNamed(paths)}. Your edits are kept.${next}`;
 }
 // A Stop took a page's kept edits but could not write them to its file.
@@ -656,7 +667,7 @@ export function useStatusNotices(input: {
         body: refusedEditsBody(
           refused.map((row) => row.path),
           !!retry,
-          !!stop,
+          refused.filter(canStopRefused).map((row) => row.path),
         ),
         rows: refused,
         actions: [
