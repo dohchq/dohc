@@ -34,6 +34,7 @@ import { ipcErrorMessage } from "../ipcError";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
+import { pageFileStem } from "../workbench/new-file-name";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
@@ -74,8 +75,16 @@ const profiles = [
   ["incognito", "Incognito", "Clears when closed"],
 ] as const;
 
-function NewBrowser({ ctx, close }: { ctx: CanvasContext; close: () => void }) {
-  const [address, setAddress] = useState("");
+function NewBrowser({
+  ctx,
+  close,
+  initial = "",
+}: {
+  ctx: CanvasContext;
+  close: () => void;
+  initial?: string;
+}) {
+  const [address, setAddress] = useState(initial);
   const [profile, setProfile] = useState<(typeof profiles)[number][0]>("default");
   const [error, setError] = useState("");
   return (
@@ -372,10 +381,27 @@ export function KeepTablesHere({ ctx, onKept }: { ctx: CanvasContext; onKept: ()
 }
 
 const markdown: LibraryItem = {
-  title: "Markdown",
+  title: "Note",
   detail: "New file",
   source: { kind: "file", path: "Untitled.md" },
 };
+
+// Keep the original spelling for names. A file such as plan.md isn't a command.
+function listSuggestion(query: string): { kind: ListKind; name: string } | undefined {
+  const text = query.replace(/^new\s+/i, "");
+  const prefix = /^(lists?|tables?|tasks?|boards?|kanban|calendars?)(?:\s+(.+))?$/i.exec(text);
+  const suffix = prefix ? null : /^(.+?)\s+(lists?|tables?|boards?|calendars?)$/i.exec(text);
+  const word = prefix?.[1] ?? suffix?.[2];
+  if (!word) return;
+  const kind = /^(board|kanban)/i.test(word)
+    ? "board"
+    : /^calendar/i.test(word)
+      ? "calendar"
+      : "table";
+  // “Shopping list” is a natural name. “New board Spring Fair” names the board Spring Fair.
+  const name = suffix ? (/^lists?$/i.test(word) ? text : suffix[1]!) : (prefix?.[2] ?? "");
+  return { kind, name };
+}
 
 export function CanvasAdd({
   ctx,
@@ -397,7 +423,7 @@ export function CanvasAdd({
   const [choosing, choose] = useState<Extract<Source, { kind: "table" }>>();
   const [filter, setFilter] = useState("");
   const [creating, setCreating] = useState(false);
-  const [drafting, setDrafting] = useState(false);
+  const [drafted, setDraft] = useState<ListKind | "browser">();
   const [savingList, setSavingList] = useState(false);
   const [limit, setLimit] = useState(60);
   const session = useWorkspaceSession();
@@ -426,14 +452,25 @@ export function CanvasAdd({
     () => new Set(ctx.files.filter((f) => f.path.endsWith("/cover.png")).map((f) => f.path)),
     [ctx.files],
   );
-  const needle = foldCase(filter.trim());
+  const query = filter.trim();
+  const needle = foldCase(query);
   useLayoutEffect(() => {
     if (results.current) results.current.scrollTop = 0;
   }, [needle]);
   const browsing = section === "Files";
   const library = section === "Library";
-  const showMarkdown = library && !spotlight && "markdown md note".includes(needle);
-  const showRoom = !noRoom && library && !spotlight && "room".includes(needle);
+  const suggest = library && !spotlight && !noRoom;
+  const note = suggest
+    ? /^(?:new\s+)?(?:markdown|md|notes?|pages?)(?:\s+(.+))?$/i.exec(query)
+    : null;
+  const noteName = note?.[1] ? pageFileStem(note[1].replace(/\.md$/i, ""), bridge().platform) : "";
+  const showMarkdown = suggest && (!needle || !!note);
+  const showRoom = suggest && (!needle || /^(rooms?|chat)$/.test(needle));
+  const address = /^(?:https?:\/\/|localhost:)\S+$/i.test(query) ? query : "";
+  const showBrowser =
+    suggest && (address || /^(?:new )?(?:browsers?|web|web ?pages?|websites?)$/.test(needle));
+  const showImport = suggest && /^(?:import(?: files?)?|files?|from device)$/.test(needle);
+  const suggestion = suggest ? listSuggestion(query) : undefined;
   const layout = section === "Board" ? "board" : section === "Calendar" ? "calendar" : null;
   const listKind: ListKind | null = section === "Table" ? "table" : layout;
   const choosingFor =
@@ -536,14 +573,21 @@ export function CanvasAdd({
         continue;
       }
       if (browsing && !needle && containingFolder(item) !== folder) continue;
-      if (needle && !matches(item.source.path, `${item.title} ${item.detail}`)) continue;
+      const namedTable =
+        item.source.kind === "table" &&
+        suggestion?.kind === "table" &&
+        suggestion.name &&
+        foldCase(item.title) === foldCase(suggestion.name);
+      if (needle && !namedTable && !matches(item.source.path, `${item.title} ${item.detail}`))
+        continue;
       items.push(item);
     }
     if (browsing || library) {
       for (const { path, title, parent, detail, folded, inDeleted } of fileIndex) {
         if (spotlight && inDeleted) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
-        if (!inScope(path) || (needle && !folded.includes(needle))) continue;
+        const namedNote = noteName && foldCase(title) === foldCase(noteName + ".md");
+        if (!inScope(path) || (needle && !namedNote && !folded.includes(needle))) continue;
         items.push({
           title,
           detail,
@@ -565,6 +609,9 @@ export function CanvasAdd({
     browsing,
     library,
     needle,
+    noteName,
+    suggestion?.kind,
+    suggestion?.name,
     fileIndex,
     ctx.folders,
     ctx.title,
@@ -579,12 +626,12 @@ export function CanvasAdd({
     setFilter("");
     select(undefined);
     setCreating(false);
-    setDrafting(false);
+    setDraft(undefined);
     setLimit(60);
   }
   useLayoutEffect(() => {
     if (!creating) search.current?.focus();
-  }, [section, folder, selected, creating, choosing, drafting]);
+  }, [section, folder, selected, creating, choosing, drafted]);
 
   function add(source: Source) {
     if (layout && source.kind === "table" && !source.view?.field) {
@@ -604,18 +651,18 @@ export function CanvasAdd({
   ];
   // A read again after a change keeps its list, so only a first read says Loading.
   const pending = queries.some((query) => query.pending && query.value === undefined);
-  const drafted = drafting && listKind;
-  const fresh = listKind && !choosingFor && tables.value && tables.error === null && (
+  const freshKind = listKind ?? suggestion?.kind;
+  const fresh = freshKind && !choosingFor && tables.value && tables.error === null && (
     <button
       className="cv-add-entry"
-      aria-label={`New ${listKind}`}
-      onClick={() => setDrafting(true)}
+      aria-label={suggestion?.name ? `New ${freshKind}, ${suggestion.name}` : `New ${freshKind}`}
+      onClick={() => setDraft(freshKind)}
     >
-      <span className="cv-art" data-art={listKind} data-new aria-hidden>
+      <span className="cv-art" data-art={freshKind} data-new aria-hidden>
         <Plus size={30} />
       </span>
-      <span>New {listKind}</span>
-      <small>Blank list</small>
+      <span>New {freshKind}</span>
+      <small>{suggestion?.name || "Blank list"}</small>
     </button>
   );
   // Search puts existing matches before new ones, so Enter reuses what is there.
@@ -626,14 +673,14 @@ export function CanvasAdd({
           className="cv-add-entry"
           onClick={() => {
             close();
-            void createMarkdown(ctx);
+            void createMarkdown(ctx, noteName ? { title: noteName } : undefined);
           }}
         >
           <CanvasArtwork workspaceId={ctx.workspaceId} item={markdown} />
           <span>{markdown.title}</span>
           <small>
             <FileText size={13} />
-            {markdown.detail}
+            {noteName || markdown.detail}
           </small>
         </button>
       )}
@@ -648,6 +695,30 @@ export function CanvasAdd({
         </button>
       )}
       {fresh}
+      {showBrowser && (
+        <button className="cv-add-entry" onClick={() => setDraft("browser")}>
+          <span className="cv-art" aria-hidden>
+            <Globe size={30} />
+          </span>
+          <span>Browser</span>
+          <small>{address || "Open a web page"}</small>
+        </button>
+      )}
+      {showImport && (
+        <button
+          className="cv-add-entry"
+          onClick={() => {
+            close();
+            void importCanvasFiles(ctx);
+          }}
+        >
+          <span className="cv-art" aria-hidden>
+            <HardDrive size={30} />
+          </span>
+          <span>Import files</span>
+          <small>From device</small>
+        </button>
+      )}
     </>
   );
   const heading = drafted
@@ -687,7 +758,7 @@ export function CanvasAdd({
               aria-label="Back"
               disabled={savingList}
               onClick={() => {
-                if (drafted) setDrafting(false);
+                if (drafted) setDraft(undefined);
                 else if (choosingFor) navigate(section);
                 else if (selected) select(undefined);
                 else if (browsing && folder) navigate("Files", dirnameOf(folder));
@@ -737,21 +808,21 @@ export function CanvasAdd({
             </button>
           </div>
         </>
+      ) : section === "Browser" || drafted === "browser" ? (
+        <div className="cv-add-body">
+          <NewBrowser ctx={ctx} close={close} initial={address} />
+        </div>
       ) : drafted ? (
         <div className="cv-add-body">
           <NewList
             ctx={ctx}
             kind={drafted}
-            name={filter.trim()}
+            name={suggestion?.name ?? query}
             busy={savingList}
             setBusy={setSavingList}
             onKept={tables.retry}
             done={close}
           />
-        </div>
-      ) : section === "Browser" ? (
-        <div className="cv-add-body">
-          <NewBrowser ctx={ctx} close={close} />
         </div>
       ) : (
         <>
@@ -776,7 +847,12 @@ export function CanvasAdd({
                     first?.focus();
                   }
                   // Until a first read finishes, an empty result must not create something new.
-                  if (event.key === "Enter" && first && needle && (list.length || !pending)) {
+                  if (
+                    event.key === "Enter" &&
+                    first &&
+                    needle &&
+                    (list.length || (!pending && queries.every((query) => !query.error)))
+                  ) {
                     event.preventDefault();
                     first.click();
                   }
@@ -978,7 +1054,9 @@ export function CanvasAdd({
               {!list.length &&
                 !showMarkdown &&
                 !showRoom &&
-                !(fresh && !needle) &&
+                !fresh &&
+                !showBrowser &&
+                !showImport &&
                 !pending &&
                 queries.every((query) => !query.error) && (
                   <p role="status">

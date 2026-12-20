@@ -37,7 +37,7 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await button("New canvas").click();
     await expect(page.getByTestId("chats-lane-composer")).toBeFocused();
     await button("Add").hover();
-    await button("Markdown").click();
+    await button("Note").click();
     // Typing at once, before the note exists, keeps every key.
     await page.keyboard.type("Pick up the prints", { delay: 30 });
     const card = page.locator('[data-cv-kind="file"]');
@@ -58,7 +58,7 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await expect(card.getByTestId("page-title")).toBeVisible();
     await button("Back to canvas").click();
     await button("Add").click();
-    await page.getByRole("button", { name: /Markdown.*New/ }).click();
+    await page.getByRole("button", { name: "Note New file" }).click();
     const secondCard = card.filter({ hasText: "Untitled 2" });
     const second = secondCard.getByTestId("markdown-editor");
     await secondCard.waitFor({ state: "attached" });
