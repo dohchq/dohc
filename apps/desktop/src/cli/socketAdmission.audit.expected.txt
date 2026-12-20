@@ -1113,11 +1113,11 @@ owner, from a subfolder: {"ok":true,"result":{"canvases":[{"folder":"canvas-<uui
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
 received share, workspace named by id: {"ok":true,"result":{"canvases":[{"folder":"canvas-<uuid>","title":"Shop","widgetCount":0}]}} | counted - | reached openWorkspace
 outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
-read-only view: {"ok":false,"error":"dohc: chats are not available in a read-only shared view"} | counted refused | reached nothing
-joined workspace: {"ok":false,"error":"dohc: Only the owner's computer does this."} | counted refused | reached nothing
-read-only view, no optional ports: {"ok":false,"error":"dohc: chats are not available in a read-only shared view"} | counted refused | reached nothing
-read-only view, proven agent run: {"ok":false,"error":"dohc: chats are not available in a read-only shared view"} | counted refused | reached nothing
-read-only view, agent run elsewhere: {"ok":false,"error":"dohc: chats are not available in a read-only shared view"} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: reached:context.receivedCanvas"} | counted error | reached openWorkspace → context.receivedCanvas()
+joined workspace: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+read-only view, no optional ports: {"ok":false,"error":"dohc: Only the owner's agents can use canvas commands in this home."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: Open this shared canvas with an agent you run."} | counted refused | reached nothing
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 no optional ports: {"ok":true,"result":{"canvases":[{"folder":"canvas-<uuid>","title":"Shop","widgetCount":0}]}} | counted - | reached openWorkspace
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":true,"result":{"canvases":[{"folder":"canvas-<uuid>","title":"Shop","widgetCount":0}]}} | counted - | reached openWorkspace
@@ -1187,11 +1187,11 @@ owner, from a subfolder: {"ok":true,"result":{"title":"Shop","folder":"canvas-<u
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
 received share, workspace named by id: {"ok":true,"result":{"title":"Shop","folder":"canvas-<uuid>","references":[],"widgets":[]}} | counted - | reached openWorkspace
 outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
-read-only view: {"ok":false,"error":"dohc: chats are not available in a read-only shared view"} | counted refused | reached nothing
-joined workspace: {"ok":false,"error":"dohc: Only the owner's computer does this."} | counted refused | reached nothing
-read-only view, no optional ports: {"ok":false,"error":"dohc: chats are not available in a read-only shared view"} | counted refused | reached nothing
-read-only view, proven agent run: {"ok":false,"error":"dohc: chats are not available in a read-only shared view"} | counted refused | reached nothing
-read-only view, agent run elsewhere: {"ok":false,"error":"dohc: chats are not available in a read-only shared view"} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: reached:context.receivedCanvas"} | counted error | reached openWorkspace → context.receivedCanvas()
+joined workspace: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+read-only view, no optional ports: {"ok":false,"error":"dohc: Only the owner's agents can use canvas commands in this home."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: Open this shared canvas with an agent you run."} | counted refused | reached nothing
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 no optional ports: {"ok":true,"result":{"title":"Shop","folder":"canvas-<uuid>","references":[],"widgets":[]}} | counted - | reached openWorkspace
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":true,"result":{"title":"Shop","folder":"canvas-<uuid>","references":[],"widgets":[]}} | counted - | reached openWorkspace
@@ -3592,11 +3592,11 @@ owner, from a subfolder: {"ok":false,"error":"dohc: reached:options.reads.linksW
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
 received share, workspace named by id: {"ok":false,"error":"dohc: reached:options.reads.linksWork"} | counted error | reached options.reads.linksWork({"workspaceId":"ws-1","rootPath":"<scratch>/workspace","readOnly":false,"joined":false}, {"references":["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]})
 outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
-read-only view: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: reached:options.reads.linksWork"} | counted error | reached options.reads.linksWork({"workspaceId":"ws-1","rootPath":"<scratch>/workspace","readOnly":true,"joined":false}, {"references":["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]})
 joined workspace: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
-read-only view, no optional ports: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
-read-only view, proven agent run: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
-read-only view, agent run elsewhere: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+read-only view, no optional ports: {"ok":false,"error":"dohc: Workspace links are unavailable."} | counted refused | reached nothing
+read-only view, proven agent run: {"ok":false,"error":"dohc: Open this shared canvas with an agent you run."} | counted refused | reached nothing
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 no optional ports: {"ok":false,"error":"dohc: Workspace links are unavailable."} | counted refused | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.reads.linksWork"} | counted error | reached options.reads.linksWork({"workspaceId":"ws-1","rootPath":"<scratch>/workspace","readOnly":false,"joined":false}, {"references":["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]})

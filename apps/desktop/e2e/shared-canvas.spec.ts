@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import type { CliResultByVerb } from "@dohc/cli/protocol";
+import { connectDesktopMcp } from "@dohc/mcp/capability-exposure-fixture";
+import { parseCliResult, type CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -318,6 +319,57 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
         .getByRole("navigation", { name: "Shared files" })
         .getByRole("button", { name: pagePath, exact: true }),
     ).toBeVisible();
+
+    const config = await page.evaluate(
+      (workspaceId) => (window as unknown as ApiWindow).dohcDesktop.getMcpConfig({ workspaceId }),
+      received,
+    );
+    if ("unavailable" in config) throw new Error(config.message);
+    expect(config.args.slice(-2)).toEqual(["--share-access", "edit"]);
+    const agent = await connectDesktopMcp(config);
+    const call = (name: string, input: Record<string, unknown> = {}) =>
+      agent.callTool({ name, arguments: input });
+    const recipientCli = (...args: string[]) =>
+      runDohcCli({ homeDir: config.home, rootPath: config.workspacePath }, ["--json", ...args]);
+    try {
+      const tools = (await agent.listTools()).tools.map((tool) => tool.name);
+      expect(tools).not.toContain("dohc_place_widget");
+      expect(tools).not.toContain("dohc_share_canvas");
+      const listed = await call("dohc_list_canvases");
+      expect(listed.isError, JSON.stringify(listed.content)).not.toBe(true);
+      expect(listed.structuredContent).toMatchObject({
+        canvases: [{ title, folder, widgetCount: 2 }],
+      });
+      const read = await call("dohc_read_canvas", { canvas: folder });
+      expect(read.structuredContent).toMatchObject({
+        folder,
+        title,
+        references: expect.arrayContaining([reference]),
+      });
+      const { references } = parseCliResult("canvasRead", read.structuredContent);
+      expect(references).toHaveLength(2);
+      const resolved = await call("dohc_links_work", { references });
+      expect(parseCliResult("linksWork", resolved.structuredContent).links).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ reference, open: { to: "file", path: pagePath } }),
+          expect.objectContaining({
+            open: { to: "data", datasetId: stock.datasetId, tableId: expect.any(String) },
+          }),
+        ]),
+      );
+      expect(JSON.stringify(resolved)).not.toContain(prices.datasetId);
+      expect(JSON.parse((await recipientCli("canvas", "show")).stdout)).toEqual(
+        read.structuredContent,
+      );
+      await expect(recipientCli("canvas", "place", "--", reference)).rejects.toThrow(/read-only/);
+      await cli("share", "end", shared.shareId, grantId);
+      expect((await call("dohc_read_canvas")).isError).toBe(true);
+      expect((await call("dohc_list_canvases")).isError).toBe(true);
+      expect((await call("dohc_links_work", { references })).isError).toBe(true);
+      await expect(recipientCli("canvas", "show")).rejects.toThrow();
+    } finally {
+      await agent.close();
+    }
   } finally {
     await relay?.stop();
     await cleanupDesktopWorkspace(recipient, recipientTemp);

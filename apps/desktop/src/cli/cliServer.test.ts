@@ -912,7 +912,7 @@ describe("CLI socket server", () => {
     expect(object).toHaveBeenCalledOnce();
   });
 
-  it("gives helpers paths they can open from their own folder and refuses received work", async () => {
+  it("gives helpers paths they can open from their own folder and refuses mounted work", async () => {
     const inside = join(workspaceRoot, "Club");
     const mounted = join(workspaceRoot, "shared-with-me", "Team");
     await mkdir(inside);
@@ -942,7 +942,32 @@ describe("CLI socket server", () => {
       { ...app, path: "Form" },
     ]);
     registryWorkspace.readOnly = true;
+    registryWorkspace.joined = true;
     await expect(lookup(workspaceRoot)).rejects.toThrow("in a folder others share with you");
+  });
+
+  it("lists just the received canvas and refuses placement, other canvases and ended reads", async () => {
+    callerRunSecret = undefined;
+    registryWorkspace.readOnly = context.readOnly = true;
+    const folder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+    const reader = { cwd: workspaceRoot, actor: "agent" as const };
+    const canvas = { title: "Market", folder, widgets: [], references: [] };
+    context.receivedCanvas = async () => canvas;
+    await expect(invokeAny("canvasList", reader)).resolves.toEqual({
+      canvases: [{ title: "Market", folder, widgetCount: 0 }],
+    });
+    await expect(invokeAny("canvasRead", { ...reader, canvas: folder })).resolves.toEqual(canvas);
+    await expect(
+      invokeAny("canvasRead", { ...reader, canvas: folder.replace("311", "411") }),
+    ).rejects.toThrow(/shared canvas/);
+    await expect(
+      invokeAny("canvasPlace", { ...reader, reference: "A".repeat(43) }),
+    ).rejects.toThrow(/read-only/);
+    context.receivedCanvas = async () => {
+      throw new Error("Access ended.");
+    };
+    await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/ended/);
+    await expect(invokeAny("canvasList", reader)).rejects.toThrow(/ended/);
   });
 
   it("uses the authenticated Room for both canvas doors and preserves a concurrent layout edit", async () => {

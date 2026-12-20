@@ -150,7 +150,12 @@ const CHAT_IN_RECEIVED_SHARE =
 // What a verb does from a received share's folder: it runs ("anywhere"), is
 // refused with one of the sentences above, or gives its own refusal as its
 // answer.
-type ReceivedShareRule = "anywhere" | "owner" | "chat" | { readonly answer: unknown };
+type ReceivedShareRule =
+  | "standalone"
+  | "anywhere"
+  | "owner"
+  | "chat"
+  | { readonly answer: unknown };
 
 // The sentence a read-only shared view answers a write of each kind.
 const READ_ONLY_REFUSALS = {
@@ -482,7 +487,8 @@ export async function admitSocketCall(
   if (admission.share !== "anywhere") {
     workspace ??= await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
     if (await isInReceivedShare(request.args.cwd, workspace)) {
-      if (admission.share === "owner") throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
+      if (admission.share === "owner" || admission.share === "standalone")
+        throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
       if (admission.share === "chat") throw new CliCommandError(CHAT_IN_RECEIVED_SHARE);
       return { at: "refused", answer: admission.share.answer };
     }
@@ -514,6 +520,13 @@ export async function admitSocketCall(
     workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
   if (!workspace) throw new CliCommandError("not inside a dohc workspace");
   const found = workspace;
+  if (admission.share === "standalone" && found.readOnly) {
+    if (found.joined) throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
+    // A personal profile is never a run dispatched by a Room or an automation.
+    if (caller.runSecret !== undefined)
+      throw new CliCommandError("Open this shared canvas with an agent you run.");
+    admission.ownerOnly = true;
+  }
   if (isDeclaredRequest(request)) {
     // A read with a read-only rule is refused by that rule when it opens, after
     // the caller's checks, as a workspace verb is. A window read runs without

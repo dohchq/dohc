@@ -4,7 +4,7 @@ import type { OperationFamily } from "./operationDeclaration";
 export const CANVAS_DECLARATIONS = {
   canvasList: {
     access: "read",
-    admission: { receivedShare: "owner", readOnlyWorkspace: "refuse-chat" },
+    admission: { receivedShare: "standalone", readOnlyWorkspace: "handler-decides" },
     capabilityId: "canvas.list",
     input: CanvasListInput,
     result: CanvasListResult,
@@ -12,22 +12,21 @@ export const CANVAS_DECLARATIONS = {
     cli: {
       verb: "canvasList",
       command: ["canvas", "list"],
-      summary: "List canvases in this home.",
+      summary: "List canvases in this home or the canvas shared with you.",
       operands: "",
       example: [],
     },
     mcp: {
       tool: "dohc_list_canvases",
-      levels: ["owner"],
+      levels: ["owner", "view", "comment", "edit"],
       group: "files-and-links",
-      notShared: "Only the owner's agents can list canvases in this home.",
       description:
-        "List non-deleted canvases in this home with their folder, title, widget count, and optional drawing path. Pass a folder as `canvas` to dohc_read_canvas or dohc_place_widget when a home has more than one canvas.",
+        "List the canvas shared with you or non-deleted canvases in this home with their folder, title, widget count, and optional drawing path. Pass a folder as `canvas` to dohc_read_canvas or dohc_place_widget when a home has more than one canvas.",
     },
   },
   canvasRead: {
     access: "read",
-    admission: { receivedShare: "owner", readOnlyWorkspace: "refuse-chat" },
+    admission: { receivedShare: "standalone", readOnlyWorkspace: "handler-decides" },
     capabilityId: "canvas.read",
     input: CanvasReadInput,
     result: CanvasReadResult,
@@ -48,11 +47,10 @@ export const CANVAS_DECLARATIONS = {
     },
     mcp: {
       tool: "dohc_read_canvas",
-      levels: ["owner"],
+      levels: ["owner", "view", "comment", "edit"],
       group: "files-and-links",
-      notShared: "Only the owner's agents can inspect canvases in this home.",
       description:
-        "Inspect a canvas in this home. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.",
+        "Inspect the canvas shared with you or a canvas in this home. A shared canvas includes only available files and granted lists. Resolve their references with dohc_links_work. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.",
     },
   },
 } as const satisfies OperationFamily;

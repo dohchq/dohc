@@ -94,6 +94,20 @@ requires `caller.userId === expectedUserId` (returning 409 on account switch),
 looks up the verified email server-side, re-checks the session and live
 publication, and issues the same scoped `appUserId` as emailed codes.
 
+## A desktop agent reads a canvas shared by name
+
+In a received canvas's own desktop profile, `canvas list`, `canvas show`, and
+`links work` use the signed-in recipient's current grant. The desktop checks
+the relay, account, grant generation, and exact canvas folder before reading
+and again before returning results. An agent needs the relay online for these
+reads. A membership or a folder under `shared-with-me` cannot use this route.
+
+The agent sees only widget references that resolve to available files inside
+the share or lists with a current read operation for that table. Lists open
+by ID. The agent gets no private app paths, browser addresses, or Room
+conversations from these operations. Only the original home can place widgets.
+Ending access stops further canvas reads. It cannot recall copies already delivered.
+
 ## Agents act with their link's access
 
 An agent connection holds no authority beyond its link grant. The relay keeps

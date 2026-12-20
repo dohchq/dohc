@@ -559,9 +559,7 @@ Returns `{ versionId, results: ({ path, fragment } | { path, create, fragment } 
 
 ### `dohc_links_work`
 
-Find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a Data Collection, use dohc_dataset describe and the approved read action. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.
-
-Work links are resolved in the owning workspace.
+In a shared canvas, resolve available file and granted list widgets by reference. In a home, find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a Data Collection, use dohc_dataset describe and the approved read action. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.
 
 - `references`: `string[]`. Required.
 
@@ -569,9 +567,7 @@ Returns `{ links: { kind, reference, label, open, versionId? }[] }`.
 
 ### `dohc_list_canvases`
 
-List non-deleted canvases in this home with their folder, title, widget count, and optional drawing path. Pass a folder as `canvas` to dohc_read_canvas or dohc_place_widget when a home has more than one canvas.
-
-Only the owner's agents can list canvases in this home.
+List the canvas shared with you or non-deleted canvases in this home with their folder, title, widget count, and optional drawing path. Pass a folder as `canvas` to dohc_read_canvas or dohc_place_widget when a home has more than one canvas.
 
 No arguments.
 
@@ -579,9 +575,7 @@ Returns `{ canvases: { folder, title, widgetCount, drawing? }[] }`.
 
 ### `dohc_read_canvas`
 
-Inspect a canvas in this home. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.
-
-Only the owner's agents can inspect canvases in this home.
+Inspect the canvas shared with you or a canvas in this home. A shared canvas includes only available files and granted lists. Resolve their references with dohc_links_work. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.
 
 - `canvas`: `string`
 
@@ -1504,7 +1498,7 @@ With `--json`, prints `{ schemaVersion, title, widgetId, status, link }`.
 dohc canvas list [options]
 ```
 
-List canvases in this home.
+List canvases in this home or the canvas shared with you.
 
 With `--json`, prints `{ schemaVersion, canvases: { folder, title, widgetCount, drawing? }[] }`.
 
@@ -1659,7 +1653,7 @@ With `--json`, prints `{ schemaVersion, versionId, results: ({ path, fragment } 
 dohc links work <reference>... [options]
 ```
 
-Find the current app, Data Collection or record named in a chat link.
+Resolve work links in a home or received canvas.
 
 With `--json`, prints `{ schemaVersion, links: { kind, reference, label, open, versionId? }[] }`.
 

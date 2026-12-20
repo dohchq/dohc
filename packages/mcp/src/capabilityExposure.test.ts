@@ -31,6 +31,17 @@ it("sends no one to the retired Live documents screen in tool descriptions", asy
     expect(JSON.stringify(tool), tool.name).not.toMatch(/Live documents/);
 });
 
+it.each(["view", "comment", "edit"] as const)(
+  "offers canvas reads without placement at %s",
+  async (level) => {
+    const names = (await advertisedCapabilityTools(level)).map((tool) => tool.name);
+    expect(names).toEqual(
+      expect.arrayContaining(["dohc_read_canvas", "dohc_list_canvases", "dohc_links_work"]),
+    );
+    expect(names).not.toContain("dohc_place_widget");
+  },
+);
+
 it("offers workspace setup only to the owner's own agents", async () => {
   const setup = [
     "dohc_read_automation_host",

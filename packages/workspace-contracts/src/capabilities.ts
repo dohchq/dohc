@@ -575,8 +575,8 @@ const LISTED_CAPABILITIES = {
   "work.link.resolve": capability(
     "Find the message a work link names, in the window's workspace or another on the link's server.",
   ),
-  "canvas.list": capability("List non-deleted canvases in the owning home."),
-  "canvas.read": capability("Read a canvas in the owning home."),
+  "canvas.list": capability("List canvases in a home or a received canvas share."),
+  "canvas.read": capability("Read a canvas in a home or a received canvas share."),
   "canvas.widget.place": capability(
     "Place a Markdown page, app or list on a canvas in the owning home.",
     {
