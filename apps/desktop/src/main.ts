@@ -8053,10 +8053,10 @@ const localDatasetHostFor = async (
     operation.assertCurrent();
     return host;
   });
-// Sends a joined workspace's own Group posts and file comments to the owner,
-// with Comment or Edit in its Groups or on some file, for the account that
-// joined. The engine and
-// relay check each one's own level. Anything else sends nothing.
+// Sends a received share's own posts to the owner at Comment or Edit, for the
+// account that received it: a joined workspace's Group posts and file
+// comments, a live path share's file comments. The engine and relay check each
+// one's own level. A version share and anything else send nothing.
 function shareViewChatPush(
   workspace: RegistryEntry & { attachmentId?: symbol },
   relay: { baseUrl: string; token: string },
@@ -8067,7 +8067,8 @@ function shareViewChatPush(
   if (
     !view ||
     !view.shareId ||
-    pin?.wholeWorkspace !== true ||
+    pin === null ||
+    pin.versionId !== null ||
     scope === null ||
     !shareViewTakesPosts(scope)
   )

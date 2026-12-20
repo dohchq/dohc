@@ -1039,6 +1039,7 @@ describe("CanvasRuntimeHost", () => {
       })),
       listFileComments: vi.fn(async () => ({
         fileObjectId: "object-1",
+        canComment: true,
         comments: [
           {
             thread,
@@ -1095,6 +1096,7 @@ describe("CanvasRuntimeHost", () => {
       })),
       listFileComments: vi.fn(async () => ({
         fileObjectId: "object-1",
+        canComment: true,
         comments: [thread, { ...untitled, createdAtMs: 2, updatedAtMs: 2 }].map((each) => ({
           thread: each,
           messages: [
@@ -1190,6 +1192,7 @@ describe("CanvasRuntimeHost", () => {
       // Main answers with the ✅ on each comment's latest message only.
       listFileComments: vi.fn(async () => ({
         fileObjectId: "object-1",
+        canComment: true,
         comments: [
           thread("thread-mine", "Fix the date"),
           thread("thread-replied", "Earlier train"),
@@ -1313,6 +1316,7 @@ describe("CanvasRuntimeHost", () => {
     setupBridge({
       listFileComments: vi.fn(async () => ({
         fileObjectId: "object-1",
+        canComment: true,
         comments: [
           {
             thread,
@@ -1354,7 +1358,11 @@ describe("CanvasRuntimeHost", () => {
 
   it("drops a comment's draft on Escape and keeps the file window open", async () => {
     setupBridge({
-      listFileComments: vi.fn(async () => ({ fileObjectId: "object-1", comments: [] })),
+      listFileComments: vi.fn(async () => ({
+        fileObjectId: "object-1",
+        canComment: true,
+        comments: [],
+      })),
     });
     let runtime: CanvasRuntimeHandle | null = null;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
@@ -1375,7 +1383,11 @@ describe("CanvasRuntimeHost", () => {
     let started!: (value: { thread: { id: string } }) => void;
     const sendChatMessage = vi.fn(async () => ({}));
     setupBridge({
-      listFileComments: vi.fn(async () => ({ fileObjectId: "object-1", comments: [] })),
+      listFileComments: vi.fn(async () => ({
+        fileObjectId: "object-1",
+        canComment: true,
+        comments: [],
+      })),
       createFileChat: vi.fn(() => new Promise((resolve) => (started = resolve))),
       sendChatMessage,
     });

@@ -428,11 +428,15 @@ export function registerChatsIpcHandlers<
       const scope = await requireChatScope(input.workspaceId);
       const { workspace, store } = scope;
       const fileObjectId = await chatFileObjectId(scope, input.path);
-      const comments = await readFileComments(store, workspace.workspaceId, fileObjectId);
-      if (comments.length === 0) return { fileObjectId, comments: [] };
+      const [comments, canComment] = await Promise.all([
+        readFileComments(store, workspace.workspaceId, fileObjectId),
+        fileObjectId !== null && chatWrites.mayComment(chatWritePlace(scope), fileObjectId),
+      ]);
+      if (comments.length === 0) return { fileObjectId, canComment, comments: [] };
       const presentation = await presentationRequest(workspace, store, operation.assertCurrent);
       return {
         fileObjectId,
+        canComment,
         comments: await Promise.all(
           comments.map(async ({ thread, messages, resolvedMarks }) => {
             const viewerAuthorId = await viewerAuthorIdFor(workspace, thread.id, store);

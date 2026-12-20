@@ -447,14 +447,14 @@ describe("chat writes", () => {
   });
 
   it.each(["send", "file"] as const)(
-    "refuses %s in a received share before any store read",
+    "refuses %s in a received share at View before any store read",
     async (kind) => {
       const test = fixture();
       test.row.shareView = {
         shareId: "share",
         granterEmail: "owner@test.invalid",
         genericChatWritable: true,
-        grantedSelector: { paths: ["notes"], versionId: null, access: "edit" },
+        grantedSelector: { paths: ["notes"], versionId: null, access: "view" },
       };
       const linkedFile = vi.fn(async () => ({ objectId: "object", pathHint: "notes.md" }));
       const write =
@@ -468,6 +468,104 @@ describe("chat writes", () => {
       expectNothingWritten(test);
     },
   );
+
+  // A received canvas is a path share on the canvas's folder.
+  describe("a received canvas", () => {
+    const FILES_ONLY = "In a shared view you can comment on its files only.";
+    function canvas(access: "view" | "comment" | "edit", versionId: string | null = null) {
+      const test = fixture();
+      delete test.row.remote;
+      test.row.shareView = {
+        shareId: "canvas-share",
+        granterEmail: "owner@test.invalid",
+        genericChatWritable: false,
+        relayUrl: "https://relay.test",
+        recipientUserId: "user-1",
+        grantedSelector: { paths: ["plans"], versionId, access },
+      };
+      return test;
+    }
+    // A thread on plans/day-1.md, which the canvas holds.
+    function onFile(test: ReturnType<typeof canvas>) {
+      test.store.findThreadChannelId.mockResolvedValue(null);
+      test.store.getThread.mockResolvedValue({
+        thread: {
+          id: "thread",
+          workspaceId: "workspace",
+          title: "Food",
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          linkedFile: { objectId: "object", pathHint: "plans/day-1.md", linkedAtMs: 1 },
+        },
+        channel: null,
+        messageCount: 1,
+      });
+    }
+    const linkedFile = async () => ({ objectId: "object", pathHint: "plans/day-1.md" });
+
+    it.each(["comment", "edit"] as const)(
+      "comments, replies and resolves on its files at %s as the account that received it",
+      async (access) => {
+        const test = canvas(access);
+        onFile(test);
+        await expect(test.writes.mayComment(test.place, "object")).resolves.toBe(true);
+        await test.writes.createFileThread(test.place, { title: "Food", linkedFile });
+        await test.writeEach.send();
+        await test.writes.setReaction(test.place, {
+          writer: PERSON,
+          threadId: "thread",
+          messageId: "message",
+          emoji: "✅",
+          state: "added",
+        });
+        expect(test.store.createThread).toHaveBeenCalledOnce();
+        expect(test.store.sendMessage.mock.calls[0]?.[0].authorUserId).toBe("user-1");
+        expect(test.store.setReaction.mock.calls[0]?.[0].author.authorId).toBe("user-1");
+        await vi.waitFor(() =>
+          expect(test.effects.pushShareViewChat).toHaveBeenCalledWith("workspace"),
+        );
+        expect(test.effects.queueCloudSync).not.toHaveBeenCalled();
+      },
+    );
+
+    it("takes no post in a channel, whatever its level", async () => {
+      const test = canvas("edit");
+      // A thread start names its channel, so it refuses before any store read.
+      await expect(test.writeEach.start()).rejects.toThrow(FILES_ONLY);
+      expect(test.store.findThreadChannelId).not.toHaveBeenCalled();
+      expect(test.warmCredentials).not.toHaveBeenCalled();
+      // A thread in a Group the store holds takes the path share's level
+      // nowhere: its Room has its own share.
+      for (const kind of ["send", "react"] as const) {
+        await expect(test.writeEach[kind]()).rejects.toThrow(FILES_ONLY);
+      }
+      expectNothingWritten(test);
+    });
+
+    it("takes no comment at View, through a version share, or from another account", async () => {
+      for (const [test, refusal] of [
+        [canvas("view"), "Chats are read-only in this shared view."],
+        [canvas("comment", "version-1"), "Chats are read-only in this shared view."],
+        [
+          (() => {
+            const other = canvas("comment");
+            other.setCredentials(signedIn("user-2"));
+            return other;
+          })(),
+          "This computer is signed in to a different",
+        ],
+      ] as const) {
+        onFile(test);
+        await expect(test.writes.mayComment(test.place, "object")).resolves.toBe(false);
+        await expect(
+          test.writes.createFileThread(test.place, { title: "Food", linkedFile }),
+        ).rejects.toThrow(refusal);
+        await expect(test.writeEach.send()).rejects.toThrow(refusal);
+        expectNothingWritten(test);
+        expect(test.effects.pushShareViewChat).not.toHaveBeenCalled();
+      }
+    });
+  });
 
   describe("a joined workspace", () => {
     const JOINED_REACH = "In a joined workspace you can post in Groups and comment on files only.";

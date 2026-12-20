@@ -59,6 +59,8 @@ function fixture(
       shareId: "share",
       granterEmail: "owner@example.test",
       genericChatWritable: true,
+      relayUrl: "https://relay.test",
+      recipientUserId: "owner",
       grantedSelector: {
         paths: ["notes"],
         versionId: null,
@@ -607,8 +609,9 @@ describe("chat sender binding", () => {
 
 describe("registered chat writes", () => {
   // Each handler must hand its write to chatWrites rather than the store: a
-  // share scope reaching a store method would mean one bypassed it.
-  for (const kind of ["view", "comment", "edit", "ended", "damaged"] as const) {
+  // share scope reaching a store method would mean one bypassed it. Comment
+  // and Edit comment on their files (chatWrites.test.ts).
+  for (const kind of ["view", "ended", "damaged"] as const) {
     it.each(mutations)(
       `${kind} scope refuses $name before any chat store operation`,
       async (mutation) => {
@@ -694,6 +697,8 @@ describe("a file's comments in one read", () => {
 
       expect(read).toMatchObject({
         fileObjectId: "object",
+        // View reads them and writes none.
+        canComment: kind === "local",
         comments: [
           {
             thread: { id: "thread", title: "Notes" },
@@ -721,7 +726,7 @@ describe("a file's comments in one read", () => {
         workspaceId: "workspace",
         path: "notes/a.md",
       }),
-    ).resolves.toEqual({ fileObjectId: null, comments: [] });
+    ).resolves.toEqual({ fileObjectId: null, canComment: false, comments: [] });
     expect(test.storeMethods.listThreadsForFile).not.toHaveBeenCalled();
   });
 });
@@ -735,7 +740,7 @@ describe("registered channels and personal chat projections", () => {
         channelId: "channel",
         body: "First",
       }),
-    ).rejects.toThrow("Chats are read-only in this shared view.");
+    ).rejects.toThrow("In a shared view you can comment on its files only.");
     for (const method of Object.values(test.storeMethods)) expect(method).not.toHaveBeenCalled();
   });
 });
