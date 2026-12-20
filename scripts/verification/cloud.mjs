@@ -37,6 +37,7 @@ import {
 import { runBounded } from "./js-tests.mjs";
 import { plannedTask } from "./slow-tasks.mjs";
 import { waitForPreparation } from "./wait-preparation.mjs";
+import { receivePostgresImage } from "./postgres-image.mjs";
 import { git, pnpm, readJson, repoRoot, run } from "./process.mjs";
 import {
   nodeTestFailures,
@@ -471,7 +472,10 @@ export async function cloudJavascript(part, index = 0) {
               ["desktop", "accounts", "self-host-native"].includes(group.kind),
           )
         ) {
-          database = await step("postgres", () => postgres(output));
+          database = await step("postgres", async () => {
+            await receivePostgresImage(output, { wait: waitForPreparation });
+            return postgres(output);
+          });
           process.env.POSTGRES_URL = database.url;
         }
         await runJavascript(shard, record, save, {
