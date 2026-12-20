@@ -832,22 +832,39 @@ export const DatasetPreparation = z
   })
   .strict();
 export type DatasetPreparation = z.infer<typeof DatasetPreparation>;
-export const DatasetBoundApp = z
-  .object({
-    scope: z.enum(["local", "link", "workspace", "owner"]),
-    publicationId: sha256,
-    authorityRevision: z.number().int().positive(),
-    appRoot: z.string().min(1).max(1024),
-    alias: z.string().min(1).max(64).optional(),
-    shareId: z.string().min(1).max(200).optional(),
-    grantId: z.string().min(1).max(200).optional(),
-    pinnedRevision: z.number().int().positive(),
-    pinnedRevisionSha256: sha256,
-    operationIds: z.array(identity).min(1).max(128),
-    status: z.enum(["compatible", "needs-refresh", "incompatible"]),
-    reasons: z.array(z.string().min(1).max(512)).max(16).optional(),
-  })
-  .strict();
+const boundAppReasons = z.array(z.string().min(1).max(512)).max(16).optional();
+export const DatasetBoundApp = z.union([
+  z
+    .object({
+      scope: z.enum(["local", "link", "workspace", "owner"]),
+      publicationId: sha256,
+      authorityRevision: z.number().int().positive(),
+      appRoot: z.string().min(1).max(1024),
+      alias: z.string().min(1).max(64).optional(),
+      shareId: z.string().min(1).max(200).optional(),
+      grantId: z.string().min(1).max(200).optional(),
+      pinnedRevision: z.number().int().positive(),
+      pinnedRevisionSha256: sha256,
+      operationIds: z.array(identity).min(1).max(128),
+      status: z.enum(["compatible", "needs-refresh", "incompatible"]),
+      reasons: boundAppReasons,
+    })
+    .strict(),
+  // A form published from a List kept on this computer. It follows the List's changes by itself,
+  // and only ending its link fixes one that would stop.
+  z
+    .object({
+      scope: z.literal("form"),
+      publicationId: z.string().regex(/^intake:[0-9a-f-]{36}$/),
+      appRoot: z.string().min(1).max(1024),
+      pinnedRevision: z.number().int().positive(),
+      pinnedRevisionSha256: sha256,
+      operationIds: z.array(identity).min(1).max(128),
+      status: z.enum(["compatible", "incompatible"]),
+      reasons: boundAppReasons,
+    })
+    .strict(),
+]);
 export type DatasetBoundApp = z.infer<typeof DatasetBoundApp>;
 export const DatasetMigrationPreparation = z
   .object({

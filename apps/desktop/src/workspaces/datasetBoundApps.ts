@@ -1,5 +1,9 @@
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
-import { type AppDatasetCapability, type DatasetRevision } from "@dohc/security-contract/dataset";
+import {
+  type AppDatasetBinding,
+  type AppDatasetCapability,
+  type DatasetRevision,
+} from "@dohc/security-contract/dataset";
 import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import { assessAppDatasetDrift } from "@dohc/security-contract/dataset-authorization";
 import type { DatasetBoundApp, DatasetPermissionsPage } from "@dohc/cli/dataset";
@@ -72,6 +76,12 @@ const capFor = (capabilities: readonly unknown[], datasetId: string) =>
       (c as AppDatasetCapability).datasetId === datasetId,
   );
 
+export interface LocalFormJudgement {
+  appRoot: string;
+  binding: AppDatasetBinding;
+  refusal: string | null;
+}
+
 export async function discoverDatasetBoundApps(input: {
   datasetId: string;
   targetRevision: DatasetRevision | (() => Promise<DatasetRevision>);
@@ -85,8 +95,15 @@ export async function discoverDatasetBoundApps(input: {
   ): Promise<{ revision: DatasetRevision; schemaSql?: string; operationSource?: string }>;
   lookupLocalApps?(ids: readonly string[]): Promise<ReadonlyMap<string, LocalAppRow> | null>;
   readShareLinkPublication?(id: string, signal: AbortSignal): Promise<ShareLinkPublication | null>;
-  /** Bindings this computer has already checked against the target, so they are neither listed nor looked up. */
-  checkedHere?: ReadonlySet<string>;
+  /**
+   * Forms published from this List on this computer, each judged against the target by the form's own rule:
+   * `refusal` says why the form would stop, or is null. Null when one of `ids` may be such a form but it can't tell.
+   */
+  judgeLocalForms?(
+    ids: readonly string[],
+    target: DatasetRevision,
+    targetSources: { schemaSql: string; operationSource: string } | undefined,
+  ): Promise<ReadonlyMap<string, LocalFormJudgement> | null>;
   signal: AbortSignal;
   timeoutMs?: number;
 }): Promise<{ boundApps: DatasetBoundApp[]; boundAppsIncomplete?: true }> {
@@ -129,9 +146,7 @@ export async function discoverDatasetBoundApps(input: {
     (input.permissionsPage ? await safe(input.permissionsPage, undefined) : undefined);
   if (!page) return finish();
   if (page.nextCursor !== null) incomplete = true;
-  const bindings = page.permissions.filter(
-    (e) => e.kind === "app" && !input.checkedHere?.has(e.principal),
-  );
+  let bindings = page.permissions.filter((e) => e.kind === "app");
   if (bindings.length === 0) return finish();
 
   const target =
@@ -139,6 +154,38 @@ export async function discoverDatasetBoundApps(input: {
       ? await safe(input.targetRevision, undefined)
       : input.targetRevision;
   if (!target) return { boundApps: [], boundAppsIncomplete: true };
+
+  if (input.judgeLocalForms) {
+    const forms = await safe(
+      () =>
+        input.judgeLocalForms!(
+          bindings.filter((e) => e.current).map((e) => e.principal),
+          target,
+          input.targetSources,
+        ),
+      null,
+    );
+    if (!forms) incomplete = true;
+    for (const [principal, form] of forms ?? []) {
+      boundApps.push({
+        scope: "form",
+        publicationId: principal,
+        appRoot: form.appRoot,
+        pinnedRevision: form.binding.revision,
+        pinnedRevisionSha256: form.binding.revisionSha256,
+        operationIds: [...form.binding.operationIds],
+        status: form.refusal ? "incompatible" : "compatible",
+        ...(form.refusal
+          ? {
+              reasons: [
+                form.refusal.length > 512 ? `${form.refusal.slice(0, 509)}...` : form.refusal,
+              ],
+            }
+          : {}),
+      });
+    }
+    bindings = bindings.filter((e) => !forms?.has(e.principal));
+  }
 
   const localRows = input.lookupLocalApps
     ? await safe(() => input.lookupLocalApps!(bindings.map((e) => e.principal)), null)
@@ -160,7 +207,7 @@ export async function discoverDatasetBoundApps(input: {
   ]);
   const add = async (
     meta: Pick<
-      DatasetBoundApp,
+      Exclude<DatasetBoundApp, { scope: "form" }>,
       "scope" | "publicationId" | "authorityRevision" | "appRoot" | "shareId" | "grantId"
     >,
     cap: AppDatasetCapability,

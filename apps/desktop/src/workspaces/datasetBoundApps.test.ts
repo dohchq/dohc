@@ -455,61 +455,6 @@ describe("discoverDatasetBoundApps", () => {
     });
     expect(incomplete).toEqual({ boundApps: [], boundAppsIncomplete: true });
 
-    // A binding this computer already checked is skipped. The others are still looked up.
-    const checked = await discoverDatasetBoundApps({
-      datasetId: rev1.datasetId,
-      targetRevision: rev1,
-      permissionsPage: async () => ({
-        permissions: ["intake:form", remoteDevicePubId].map((principal) => ({
-          kind: "app" as const,
-          principal,
-          current: true,
-          metadata: {
-            kind: "dataset",
-            datasetId: rev1.datasetId,
-            revision: 1,
-            revisionSha256: rev1.revisionSha256,
-            operationIds: [id(10)],
-          },
-        })),
-        nextCursor: null,
-      }),
-      lookupLocalApps: async (ids) => {
-        expect(ids).toEqual([remoteDevicePubId]);
-        return new Map();
-      },
-      readShareLinkPublication: async () => null,
-      checkedHere: new Set(["intake:form"]),
-      signal: new AbortController().signal,
-    });
-    expect(checked).toEqual({ boundApps: [], boundAppsIncomplete: true });
-    const onlyChecked = await discoverDatasetBoundApps({
-      datasetId: rev1.datasetId,
-      targetRevision: rev1,
-      permissionsPage: async () => ({
-        permissions: [
-          {
-            kind: "app",
-            principal: "intake:form",
-            current: true,
-            metadata: {
-              kind: "dataset",
-              datasetId: rev1.datasetId,
-              revision: 1,
-              revisionSha256: rev1.revisionSha256,
-              operationIds: [id(10)],
-            },
-          },
-        ],
-        nextCursor: null,
-      }),
-      lookupLocalApps: async () => new Map(),
-      readShareLinkPublication: async () => null,
-      checkedHere: new Set(["intake:form"]),
-      signal: new AbortController().signal,
-    });
-    expect(onlyChecked).toEqual({ boundApps: [] });
-
     const ac = new AbortController();
     ac.abort(new Error("switched workspace"));
     await expect(
@@ -529,5 +474,97 @@ describe("discoverDatasetBoundApps", () => {
       timeoutMs: 25,
     });
     expect(stalled).toEqual({ boundApps: [], boundAppsIncomplete: true });
+  });
+  it("lists a form published from this computer as judged, and looks up only the other apps", async () => {
+    const form = `intake:${id(50)}`;
+    const other = sha("device-a-local");
+    const binding = (principal: string, current = true) => ({
+      kind: "app" as const,
+      principal,
+      current,
+      metadata: {
+        kind: "dataset" as const,
+        datasetId: rev1.datasetId,
+        revision: 1,
+        revisionSha256: rev1.revisionSha256,
+        operationIds: [id(11)],
+      },
+    });
+    const discover = (
+      principals: Array<ReturnType<typeof binding>>,
+      judge: Parameters<typeof discoverDatasetBoundApps>[0]["judgeLocalForms"],
+    ) =>
+      discoverDatasetBoundApps({
+        datasetId: rev1.datasetId,
+        targetRevision: rev2,
+        targetSources: { schemaSql: "schema", operationSource: "operations" },
+        permissionsPage: async () => ({ permissions: principals, nextCursor: null }),
+        judgeLocalForms: judge,
+        lookupLocalApps: async (ids) => {
+          expect(ids).not.toContain(form);
+          return new Map();
+        },
+        readShareLinkPublication: async () => null,
+        signal: new AbortController().signal,
+      });
+    const judged =
+      (refusal: string | null) =>
+      async (ids: readonly string[], target: { revisionSha256: string }, sources: unknown) => {
+        expect([ids, target.revisionSha256, sources]).toEqual([
+          expect.arrayContaining([form]),
+          rev2.revisionSha256,
+          { schemaSql: "schema", operationSource: "operations" },
+        ]);
+        return new Map([
+          [
+            form,
+            {
+              appRoot: "Forms/Requests",
+              binding: {
+                kind: "dataset" as const,
+                datasetId: rev1.datasetId,
+                revision: 1,
+                revisionSha256: rev1.revisionSha256,
+                operationIds: [id(11)],
+              },
+              refusal,
+            },
+          ],
+        ]);
+      };
+    const entry = {
+      scope: "form",
+      publicationId: form,
+      appRoot: "Forms/Requests",
+      pinnedRevision: 1,
+      pinnedRevisionSha256: rev1.revisionSha256,
+      operationIds: [id(11)],
+    };
+    expect(await discover([binding(form)], judged(null))).toEqual({
+      boundApps: [{ ...entry, status: "compatible" }],
+    });
+    expect(
+      await discover([binding(form)], judged("Cannot remove Name while it collects it.")),
+    ).toEqual({
+      boundApps: [
+        { ...entry, status: "incompatible", reasons: ["Cannot remove Name while it collects it."] },
+      ],
+    });
+    // Another app that can't be found still leaves the check unfinished.
+    expect(await discover([binding(form), binding(other)], judged(null))).toEqual({
+      boundApps: [{ ...entry, status: "compatible" }],
+      boundAppsIncomplete: true,
+    });
+    // A form that can't be judged, or whose link no longer matches the List, is not called compatible.
+    expect(await discover([binding(form)], async () => null)).toEqual({
+      boundApps: [],
+      boundAppsIncomplete: true,
+    });
+    expect(
+      await discover([binding(form, false)], async (ids) => {
+        expect(ids).toEqual([]);
+        return new Map();
+      }),
+    ).toEqual({ boundApps: [], boundAppsIncomplete: true });
   });
 });
