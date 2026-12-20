@@ -1,0 +1,1050 @@
+//! Which heads History treats as holding its bytes on disk.
+//!
+//! Capture's startup list, a file found missing and a first look at a file all
+//! ask whether a head's exact bytes reached its path. The table test pins
+//! today's answer for each writer and job state. Each `should_panic` test is a
+//! known bug; the fix removes the attribute.
+
+use dohc_engine_collab::LeaseRegistry;
+use dohc_engine_domain::{
+    CaptureIngest, CaptureIngestBinary, CaptureRetire, CreateNamedVersion, DomainError,
+    DuplicateFile, MergeTextFileFromVersion, RenameTextFile, ResolveConflictKind,
+    ResolveTextConflict, RollbackTextFileMutation, WriteBinary, WriteText,
+};
+use dohc_engine_runtime::{
+    ActiveVersionSwitch, ActorHandle, CancellationToken, HistoryUndoResult, MergeTextFileResult,
+    NoFaults, PostCommitMaterializeOutcome as Outcome, WorkspaceSupervisor, WriteConditions,
+};
+use dohc_engine_storage::{EngineStore, StorageError, hex_sha256};
+use dohc_engine_sync::MomentMaterializationChange;
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const WS: &str = "ownership";
+const BYTES: &[u8] = &[0, 255, 13, 10];
+
+fn write(version: &str, path: &str, body: &str, moment: &str, origin: &str) -> WriteText {
+    WriteText {
+        workspace_id: WS.into(),
+        version_id: version.into(),
+        object_id: format!("object-{moment}"),
+        path: path.into(),
+        text: body.into(),
+        moment_id: moment.into(),
+        metadata_origin: origin.into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: 10,
+        request_id: Some(moment.into()),
+    }
+}
+
+fn token() -> CancellationToken {
+    CancellationToken::new()
+}
+
+/// One way a head reaches a path, with its bytes on disk afterwards.
+#[derive(Clone, Copy, Debug)]
+enum Writer {
+    Capture,
+    CaptureBinary,
+    Authored,
+    AuthoredBinary,
+    LocalFile,
+    Ydoc,
+    Merge,
+    Resolve,
+    Rollback,
+    Rename,
+    Duplicate,
+    Sync,
+    /// Switching the active version projects that version's heads. It needs a
+    /// store of its own, since a switch moves every file in the workspace.
+    Switch,
+}
+
+impl Writer {
+    const ALL: [Writer; 13] = [
+        Writer::Capture,
+        Writer::CaptureBinary,
+        Writer::Authored,
+        Writer::AuthoredBinary,
+        Writer::LocalFile,
+        Writer::Ydoc,
+        Writer::Merge,
+        Writer::Resolve,
+        Writer::Rollback,
+        Writer::Rename,
+        Writer::Duplicate,
+        Writer::Sync,
+        Writer::Switch,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Writer::Capture => "capture",
+            Writer::CaptureBinary => "capture-binary",
+            Writer::Authored => "authored",
+            Writer::AuthoredBinary => "authored-binary",
+            Writer::LocalFile => "local-file",
+            Writer::Ydoc => "ydoc",
+            Writer::Merge => "merge",
+            Writer::Resolve => "resolve",
+            Writer::Rollback => "rollback",
+            Writer::Rename => "rename",
+            Writer::Duplicate => "duplicate",
+            Writer::Sync => "sync",
+            Writer::Switch => "switch",
+        }
+    }
+
+    fn binary(self) -> bool {
+        matches!(self, Writer::CaptureBinary | Writer::AuthoredBinary)
+    }
+}
+
+struct Fixture {
+    scratch: ScratchDir,
+    db: PathBuf,
+    supervisor: WorkspaceSupervisor,
+    actor: ActorHandle,
+    forks: usize,
+}
+
+/// Close the store before the scratch folder goes, also when a test panics.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.supervisor.close(&self.db);
+    }
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let scratch = ScratchDir::new().unwrap();
+        let db = engine_db_path(&scratch).unwrap();
+        let supervisor = WorkspaceSupervisor::new();
+        let actor = supervisor.open(&db, 1).unwrap().actor;
+        actor
+            .ensure_main_version(WS.into(), 1, Arc::new(NoFaults), token())
+            .await
+            .unwrap();
+        Fixture {
+            scratch,
+            db,
+            supervisor,
+            actor,
+            forks: 0,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.scratch.path()
+    }
+
+    fn disk(&self, path: &str) -> PathBuf {
+        self.root().join(path)
+    }
+
+    fn put(&self, path: &str, bytes: &[u8]) {
+        let file = self.disk(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+
+    async fn publish(&self, input: WriteText, conditions: WriteConditions) -> Outcome {
+        self.actor
+            .versioned_text_publish(
+                input,
+                self.root().into(),
+                conditions,
+                None,
+                Arc::new(()),
+                Arc::new(NoFaults),
+                token(),
+            )
+            .await
+            .unwrap()
+            .materialize_outcome
+    }
+
+    async fn capture(&self, path: &str, body: &str) {
+        self.put(path, body.as_bytes());
+        self.actor
+            .capture_ingest(
+                CaptureIngest {
+                    workspace_id: WS.into(),
+                    version_id: "main".into(),
+                    path: path.into(),
+                    text: body.into(),
+                    metadata_origin: "capture".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 10,
+                    request_id: None,
+                    claim_foreign_head: false,
+                },
+                LeaseRegistry::new(),
+                Arc::new(NoFaults),
+                token(),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn fork(&mut self) -> String {
+        self.forks += 1;
+        let id = format!("fork-{}", self.forks);
+        self.actor
+            .create_named_version(
+                CreateNamedVersion {
+                    workspace_id: WS.into(),
+                    new_version_id: id.clone(),
+                    name: id.clone(),
+                    from_version_id: "main".into(),
+                    now_ms: 20,
+                    request_id: None,
+                },
+                Arc::new(NoFaults),
+                token(),
+            )
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn merge(&self, from: &str, path: &str, key: &str) -> MergeTextFileResult {
+        let execution = self
+            .actor
+            .versioned_text_merge(
+                MergeTextFileFromVersion {
+                    workspace_id: WS.into(),
+                    target_version_id: "main".into(),
+                    source_version_id: from.into(),
+                    path: path.into(),
+                    object_id: format!("object-{key}"),
+                    moment_id: key.into(),
+                    request_id: Some(key.into()),
+                    conflict_id: format!("conflict-{key}"),
+                    metadata_origin: "api".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 30,
+                },
+                self.root().into(),
+                Arc::new(()),
+                Arc::new(NoFaults),
+                token(),
+            )
+            .await
+            .unwrap();
+        if !matches!(execution.merge, MergeTextFileResult::Conflict { .. }) {
+            assert_eq!(execution.materialize_outcome, Outcome::Applied);
+        }
+        execution.merge
+    }
+
+    /// Put a head at `path` the way `writer` does, leaving its bytes on disk.
+    async fn produce(&mut self, writer: Writer, path: &str) {
+        let key = path.replace(['/', '.'], "-");
+        let body = format!("{} body", writer.name());
+        match writer {
+            Writer::Capture => self.capture(path, &body).await,
+            Writer::CaptureBinary => {
+                self.put(path, BYTES);
+                self.actor
+                    .capture_ingest_binary(
+                        CaptureIngestBinary {
+                            workspace_id: WS.into(),
+                            version_id: "main".into(),
+                            path: path.into(),
+                            bytes: BYTES.to_vec(),
+                            metadata_origin: "capture".into(),
+                            metadata_summary: None,
+                            metadata_correlation_id: None,
+                            author_json: None,
+                            now_ms: 10,
+                            request_id: None,
+                            claim_foreign_head: false,
+                        },
+                        LeaseRegistry::new(),
+                        Arc::new(NoFaults),
+                        token(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            Writer::Authored => {
+                let input = write("main", path, &body, &key, "api");
+                let outcome = self.publish(input, create()).await;
+                assert_eq!(outcome, Outcome::Applied);
+            }
+            Writer::AuthoredBinary => {
+                let text = write("main", path, "", &key, "api");
+                let input = WriteBinary {
+                    workspace_id: text.workspace_id,
+                    version_id: text.version_id,
+                    object_id: text.object_id,
+                    path: text.path,
+                    bytes: BYTES.to_vec(),
+                    moment_id: text.moment_id,
+                    metadata_origin: text.metadata_origin,
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 10,
+                    request_id: text.request_id,
+                };
+                let outcome = self
+                    .actor
+                    .versioned_binary_write_with_conditions(
+                        input,
+                        self.root().into(),
+                        create(),
+                        None,
+                        Arc::new(()),
+                        Arc::new(NoFaults),
+                        token(),
+                    )
+                    .await
+                    .unwrap()
+                    .materialize_outcome;
+                assert_eq!(outcome, Outcome::Applied);
+            }
+            // The window saved the file, then recorded what it wrote.
+            Writer::LocalFile | Writer::Ydoc => {
+                self.put(path, body.as_bytes());
+                let origin = writer.name();
+                self.actor
+                    .versioned_text_write(
+                        write("main", path, &body, &key, origin),
+                        Arc::new(NoFaults),
+                        token(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            Writer::Merge => {
+                let base = write("main", path, "base", &format!("{key}-base"), "api");
+                assert_eq!(self.publish(base, create()).await, Outcome::Applied);
+                let feature = self.fork().await;
+                let incoming = write(&feature, path, &body, &format!("{key}-in"), "api");
+                self.actor
+                    .versioned_text_write(incoming, Arc::new(NoFaults), token())
+                    .await
+                    .unwrap();
+                let merged = self.merge(&feature, path, &key).await;
+                assert!(matches!(merged, MergeTextFileResult::Write { .. }));
+            }
+            Writer::Resolve => {
+                let base = write("main", path, "a\nb", &format!("{key}-base"), "api");
+                assert_eq!(self.publish(base, create()).await, Outcome::Applied);
+                let feature = self.fork().await;
+                let ours = write("main", path, "a\nours", &format!("{key}-ours"), "api");
+                let outcome = self.publish(ours, WriteConditions::default()).await;
+                assert_eq!(outcome, Outcome::Applied);
+                let theirs = write(&feature, path, "a\ntheirs", &format!("{key}-in"), "api");
+                self.actor
+                    .versioned_text_write(theirs, Arc::new(NoFaults), token())
+                    .await
+                    .unwrap();
+                let MergeTextFileResult::Conflict { conflict, .. } =
+                    self.merge(&feature, path, &format!("{key}-merge")).await
+                else {
+                    panic!("diverged sides must conflict");
+                };
+                let (_, placed) = self
+                    .actor
+                    .conflict_resolve_indexed(
+                        ResolveTextConflict {
+                            workspace_id: WS.into(),
+                            conflict_id: conflict.conflict_id,
+                            resolution: ResolveConflictKind::ApplyMerged { text: body.clone() },
+                            object_id: format!("object-{key}"),
+                            write_moment_id: key.clone(),
+                            delete_moment_id: format!("{key}-delete"),
+                            metadata_origin: "api".into(),
+                            metadata_summary: None,
+                            metadata_correlation_id: None,
+                            author_json: None,
+                            now_ms: 40,
+                            request_id: Some(key.clone()),
+                            conflict_answer_budget_bytes: usize::MAX,
+                        },
+                        LeaseRegistry::new(),
+                        self.root().into(),
+                        Arc::new(()),
+                        Arc::new(NoFaults),
+                        token(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(placed, "the resolution reaches disk");
+            }
+            Writer::Rollback => {
+                let first = write("main", path, &body, &format!("{key}-first"), "api");
+                assert_eq!(self.publish(first, create()).await, Outcome::Applied);
+                let undone = format!("{key}-undone");
+                let second = write("main", path, "undone", &undone, "api");
+                let outcome = self.publish(second, WriteConditions::default()).await;
+                assert_eq!(outcome, Outcome::Applied);
+                self.actor
+                    .versioned_text_rollback(
+                        RollbackTextFileMutation {
+                            workspace_id: WS.into(),
+                            version_id: "main".into(),
+                            path: path.into(),
+                            mutation_moment_id: undone,
+                            request_id: Some(key.clone()),
+                            metadata_origin: "api".into(),
+                            author_json: None,
+                        },
+                        self.root().into(),
+                        Arc::new(()),
+                        Arc::new(NoFaults),
+                        token(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            // The desktop moves the file under a capture hold, then records
+            // the rename as a local-file change.
+            Writer::Rename => {
+                let from = path.replace(".md", ".before.md");
+                self.capture(&from, &body).await;
+                std::fs::rename(self.disk(&from), self.disk(path)).unwrap();
+                self.actor
+                    .versioned_text_rename(
+                        RenameTextFile {
+                            workspace_id: WS.into(),
+                            version_id: "main".into(),
+                            from_path: from,
+                            to_path: path.into(),
+                            moment_id: key.clone(),
+                            request_id: Some(key.clone()),
+                            metadata_origin: "local-file".into(),
+                            metadata_summary: None,
+                            metadata_correlation_id: None,
+                            author_json: None,
+                            now_ms: 30,
+                        },
+                        self.root().into(),
+                        Arc::new(()),
+                        Arc::new(NoFaults),
+                        token(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            Writer::Duplicate => {
+                let from = path.replace(".md", ".source.md");
+                self.capture(&from, &body).await;
+                let operation = self
+                    .actor
+                    .duplicate_file(
+                        DuplicateFile {
+                            workspace_id: WS.into(),
+                            version_id: "main".into(),
+                            from_path: from,
+                            to_path: path.into(),
+                            operation_id: format!("dohc-operation:{key}"),
+                            author_json: None,
+                            now_ms: 30,
+                        },
+                        self.root().into(),
+                        Arc::new(NoFaults),
+                    )
+                    .await
+                    .unwrap();
+                let placed = self
+                    .actor
+                    .history_undo_place(
+                        WS.into(),
+                        HistoryUndoResult {
+                            operation_id: operation.operation_id.clone(),
+                            version_id: operation.version_id,
+                            moments: operation.moments,
+                            compensation_operation_id: operation.operation_id,
+                            deduped: false,
+                            materialized: false,
+                            not_restored: vec![],
+                        },
+                        self.root().into(),
+                        Arc::new(()),
+                        40,
+                        |_| {},
+                    )
+                    .await;
+                assert!(placed.materialized, "the duplicate reaches disk");
+            }
+            Writer::Switch => unreachable!("see Fixture::switched"),
+            // Sync stores a received head with origin `sync`, then projects it.
+            Writer::Sync => {
+                self.actor
+                    .versioned_text_write(
+                        write("main", path, &body, &key, "sync"),
+                        Arc::new(NoFaults),
+                        token(),
+                    )
+                    .await
+                    .unwrap();
+                self.actor
+                    .materialize_relay_page(
+                        WS.into(),
+                        self.root().into(),
+                        vec![MomentMaterializationChange {
+                            version_id: "main".into(),
+                            path: path.into(),
+                            operation: "write",
+                            content_kind: "text",
+                        }],
+                        Arc::new(()),
+                        30,
+                        token(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        let expected = if writer.binary() {
+            BYTES.to_vec()
+        } else {
+            body.into_bytes()
+        };
+        assert_eq!(
+            std::fs::read(self.disk(path)).unwrap(),
+            expected,
+            "{writer:?} leaves its bytes at {path}"
+        );
+    }
+
+    /// Put a head at each path in a new version, then switch to it so the
+    /// switch places those heads. Returns the version.
+    async fn switched(&mut self, paths: &[String]) -> String {
+        for path in paths {
+            let key = path.replace(['/', '.'], "-");
+            let base = write("main", path, "main body", &format!("{key}-base"), "api");
+            assert_eq!(self.publish(base, create()).await, Outcome::Applied);
+        }
+        let version = self.fork().await;
+        for path in paths {
+            let key = path.replace(['/', '.'], "-");
+            // A switch job's generation is this timestamp. Keep it far from
+            // any moment order, as a real clock is.
+            let mut input = write(&version, path, "switch body", &key, "api");
+            input.now_ms = 1_000_000;
+            self.actor
+                .versioned_text_write(input, Arc::new(NoFaults), token())
+                .await
+                .unwrap();
+        }
+        self.actor
+            .set_active_version(
+                ActiveVersionSwitch {
+                    workspace_id: WS.into(),
+                    version_id: version.clone(),
+                    root_dir: self.root().into(),
+                    self_writes: Arc::new(()),
+                    now_ms: 50,
+                },
+                Arc::new(NoFaults),
+                token(),
+            )
+            .await
+            .unwrap();
+        for path in paths {
+            assert_eq!(std::fs::read(self.disk(path)).unwrap(), b"switch body");
+        }
+        version
+    }
+
+    async fn seeded(&self) -> Vec<(String, String)> {
+        self.actor
+            .capture_manifest_seed(WS.into(), "main".into())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.path, entry.sha256))
+            .collect()
+    }
+
+    async fn moments(&self) -> usize {
+        self.actor
+            .list_moments(dohc_engine_domain::ListMomentsQuery {
+                workspace_id: WS.into(),
+                version_id: None,
+                object_id: None,
+                limit: 1000,
+                before_moment_order: None,
+            })
+            .await
+            .unwrap()
+            .moments
+            .len()
+    }
+}
+
+fn create() -> WriteConditions {
+    WriteConditions {
+        create_only: true,
+        expected_sha256: None,
+        path_clear_since: None,
+    }
+}
+
+fn sha(bytes: impl AsRef<[u8]>) -> String {
+    hex_sha256(bytes.as_ref())
+}
+
+fn seeded_with(seed: &[(String, String)], path: &str, body: &str) -> bool {
+    seed.iter().any(|(p, s)| p == path && *s == sha(body))
+}
+
+/// Known bug: a renamed file drops out of capture's startup list, so an edit or
+/// delete made while dohc is closed never reaches History.
+#[tokio::test]
+#[should_panic(expected = "renamed file is missing from capture's startup list")]
+async fn renamed_file_stays_in_capture_startup_list() {
+    let mut fixture = Fixture::new().await;
+    fixture.produce(Writer::Rename, "notes/b.md").await;
+    let seed = fixture.seeded().await;
+    assert!(
+        seeded_with(&seed, "notes/b.md", "rename body"),
+        "renamed file is missing from capture's startup list: {seed:?}"
+    );
+}
+
+/// Known bug: a text merge or conflict resolution dohc wrote to disk drops out
+/// of capture's startup list.
+#[tokio::test]
+#[should_panic(expected = "merged file is missing from capture's startup list")]
+async fn merged_and_resolved_files_stay_in_capture_startup_list() {
+    let mut fixture = Fixture::new().await;
+    fixture.produce(Writer::Merge, "merged.md").await;
+    fixture.produce(Writer::Resolve, "resolved.md").await;
+    let seed = fixture.seeded().await;
+    assert!(
+        seeded_with(&seed, "merged.md", "merge body"),
+        "merged file is missing from capture's startup list: {seed:?}"
+    );
+    assert!(
+        seeded_with(&seed, "resolved.md", "resolve body"),
+        "resolved file is missing from capture's startup list: {seed:?}"
+    );
+}
+
+/// Known bug: a file received by sync and written to disk is missing from
+/// capture's startup list.
+#[tokio::test]
+#[should_panic(expected = "synced file is missing from capture's startup list")]
+async fn synced_file_stays_in_capture_startup_list() {
+    let mut fixture = Fixture::new().await;
+    fixture.produce(Writer::Sync, "synced.md").await;
+    let seed = fixture.seeded().await;
+    assert!(
+        seeded_with(&seed, "synced.md", "sync body"),
+        "synced file is missing from capture's startup list: {seed:?}"
+    );
+}
+
+/// Known bug: when History has not taken in the file on disk, an agent write
+/// that names the disk's hash is recorded in History but never reaches disk.
+/// Either outcome below is acceptable: the write lands, or History is unchanged
+/// and nothing is left beside the file.
+#[tokio::test]
+#[should_panic(expected = "refused agent write changed History")]
+async fn agent_write_lands_or_leaves_history_unchanged() {
+    let fixture = Fixture::new().await;
+    let placed = write("main", "plan.md", "first", "first", "api");
+    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
+    fixture.put("plan.md", b"edited outside");
+    let siblings = || {
+        std::fs::read_dir(fixture.root())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("plan.md")
+            })
+            .count()
+    };
+    let (moments, files) = (fixture.moments().await, siblings());
+
+    let agent = WriteText {
+        author_json: Some(r#"[{"kind":"agent","agentId":"agent","onBehalfOf":"local"}]"#.into()),
+        ..write("main", "plan.md", "agent text", "agent", "api")
+    };
+    let conditions = WriteConditions {
+        expected_sha256: Some(sha("edited outside")),
+        ..WriteConditions::default()
+    };
+    let landed = match fixture
+        .actor
+        .versioned_text_publish(
+            agent,
+            fixture.root().into(),
+            conditions,
+            None,
+            Arc::new(()),
+            Arc::new(NoFaults),
+            token(),
+        )
+        .await
+    {
+        Ok(result) => result.materialize_outcome == Outcome::Applied,
+        Err(_) => false,
+    };
+    if landed {
+        assert_eq!(
+            std::fs::read(fixture.disk("plan.md")).unwrap(),
+            b"agent text"
+        );
+    } else {
+        assert_eq!(
+            (fixture.moments().await, siblings()),
+            (moments, files),
+            "refused agent write changed History or left a file beside plan.md"
+        );
+    }
+}
+
+/// The jobs at a head's path when the probes run.
+#[derive(Clone, Copy, Debug)]
+enum State {
+    AsWritten,
+    OwnPending,
+    OwnConflict,
+    OwnCancelled,
+    NewerComplete,
+    NewerPending,
+}
+
+impl State {
+    const ALL: [State; 6] = [
+        State::AsWritten,
+        State::OwnPending,
+        State::OwnConflict,
+        State::OwnCancelled,
+        State::NewerComplete,
+        State::NewerPending,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            State::AsWritten => "as-written",
+            State::OwnPending => "own-pending",
+            State::OwnConflict => "own-conflict",
+            State::OwnCancelled => "own-cancelled",
+            State::NewerComplete => "newer-complete",
+            State::NewerPending => "newer-pending",
+        }
+    }
+}
+
+enum Probe {
+    Answer(char),
+    Storage(StorageError),
+}
+
+impl From<StorageError> for Probe {
+    fn from(error: StorageError) -> Self {
+        Probe::Storage(error)
+    }
+}
+
+/// Run `f` in a transaction that always rolls back, so probes never interfere.
+/// `Y` means the head counts as capture's, `.` that it does not.
+fn probe(
+    store: &mut EngineStore,
+    f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<char, DomainError>,
+) -> char {
+    let outcome = store.write_with(&NoFaults, |tx| {
+        let answer = match f(tx) {
+            Ok(answer) => answer,
+            Err(DomainError::CaptureNotOwned) => '.',
+            Err(error) => panic!("probe failed: {error:?}"),
+        };
+        Err::<(), _>(Probe::Answer(answer))
+    });
+    match outcome {
+        Err(Probe::Answer(answer)) => answer,
+        Err(Probe::Storage(error)) => panic!("probe failed: {error:?}"),
+        Ok(_) => unreachable!("probes always roll back"),
+    }
+}
+
+fn retire(version: &str, path: &str, allow_ydoc_origin: bool) -> CaptureRetire {
+    CaptureRetire {
+        workspace_id: WS.into(),
+        version_id: version.into(),
+        path: path.into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        now_ms: 50,
+        request_id: None,
+        only_if_text_head: false,
+        only_if_capture_origin: true,
+        allow_ydoc_origin,
+    }
+}
+
+fn owned(retired: bool) -> char {
+    if retired { 'Y' } else { '.' }
+}
+
+/// The head at `path`: its content hash and its latest moment's order.
+fn head(conn: &rusqlite::Connection, version: &str, path: &str) -> (String, i64) {
+    conn.query_row(
+        "SELECT CASE COALESCE(s.content_kind, 'text') WHEN 'binary' THEN s.binary_sha256 \
+           ELSE s.blob_sha256 END, m.moment_order \
+         FROM path_aliases a JOIN snapshots s USING (workspace_id, version_id, object_id) \
+         JOIN moments m ON m.workspace_id = s.workspace_id AND m.moment_id = s.latest_moment_id \
+         WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
+        rusqlite::params![WS, version, path],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+/// Put the jobs at `path` into `state`. False when the writer left no job of
+/// its own to change.
+fn apply(conn: &rusqlite::Connection, version: &str, path: &str, state: State) -> bool {
+    let (content, order) = head(conn, version, path);
+    let own = |status: &str| {
+        conn.execute(
+            "UPDATE materialization_jobs SET status = ?1 \
+             WHERE workspace_id = ?2 AND target_path = ?3 AND target_generation = ?4",
+            rusqlite::params![status, WS, path, order],
+        )
+        .unwrap()
+            > 0
+    };
+    let newer = |status: &str| {
+        conn.execute(
+            "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+               preimage_present, preimage_sha256, target_generation, status, created_at_ms, \
+               completed_at_ms, operation, workspace_id) \
+             VALUES (?1, ?2, ?3, 1, ?3, ?4, ?5, 60, 60, 'write', ?6)",
+            rusqlite::params![
+                format!("newer_{path}"),
+                path,
+                content,
+                order + 1000,
+                status,
+                WS
+            ],
+        )
+        .unwrap();
+        true
+    };
+    match state {
+        State::AsWritten => true,
+        State::OwnPending => own("pending"),
+        State::OwnConflict => own("conflict"),
+        State::OwnCancelled => own("cancelled"),
+        State::NewerComplete => newer("complete"),
+        State::NewerPending => newer("pending"),
+    }
+}
+
+/// Today's answers, one row per writer and job state. Columns:
+///
+/// 1. In capture's startup list.
+/// 2. Retired when the file is deleted (`allow_ydoc_origin`).
+/// 3. Retired when the file stops being trackable (no `allow_ydoc_origin`).
+/// 4. Retired when the file is gone and last held the head's bytes.
+/// 5. Taken over by capture on first sight of different bytes.
+///
+/// `n/a` marks a writer with no job of its own to put in that state.
+const TODAY: &str = "\
+capture         as-written     YYYYY
+capture         own-pending    n/a
+capture         own-conflict   n/a
+capture         own-cancelled  n/a
+capture         newer-complete YYYYY
+capture         newer-pending  YYYYY
+capture-binary  as-written     YYYYY
+capture-binary  own-pending    YYYYY
+capture-binary  own-conflict   YYYYY
+capture-binary  own-cancelled  YYYYY
+capture-binary  newer-complete YYYYY
+capture-binary  newer-pending  YYYYY
+authored        as-written     YY.Y.
+authored        own-pending    .....
+authored        own-conflict   ...Y.
+authored        own-cancelled  ...Y.
+authored        newer-complete ...Y.
+authored        newer-pending  .....
+authored-binary as-written     YY.Y.
+authored-binary own-pending    .....
+authored-binary own-conflict   ...Y.
+authored-binary own-cancelled  ...Y.
+authored-binary newer-complete ...Y.
+authored-binary newer-pending  .....
+local-file      as-written     ...Y.
+local-file      own-pending    n/a
+local-file      own-conflict   n/a
+local-file      own-cancelled  n/a
+local-file      newer-complete ...Y.
+local-file      newer-pending  .....
+ydoc            as-written     YY.Y.
+ydoc            own-pending    n/a
+ydoc            own-conflict   n/a
+ydoc            own-cancelled  n/a
+ydoc            newer-complete YY.Y.
+ydoc            newer-pending  YY.Y.
+merge           as-written     ...Y.
+merge           own-pending    .....
+merge           own-conflict   ...Y.
+merge           own-cancelled  ...Y.
+merge           newer-complete ...Y.
+merge           newer-pending  .....
+resolve         as-written     ...Y.
+resolve         own-pending    .....
+resolve         own-conflict   ...Y.
+resolve         own-cancelled  ...Y.
+resolve         newer-complete ...Y.
+resolve         newer-pending  .....
+rollback        as-written     ...Y.
+rollback        own-pending    .....
+rollback        own-conflict   ...Y.
+rollback        own-cancelled  ...Y.
+rollback        newer-complete ...Y.
+rollback        newer-pending  .....
+rename          as-written     ...Y.
+rename          own-pending    n/a
+rename          own-conflict   n/a
+rename          own-cancelled  n/a
+rename          newer-complete ...Y.
+rename          newer-pending  .....
+duplicate       as-written     ...Y.
+duplicate       own-pending    .....
+duplicate       own-conflict   ...Y.
+duplicate       own-cancelled  ...Y.
+duplicate       newer-complete ...Y.
+duplicate       newer-pending  .....
+sync            as-written     ...Y.
+sync            own-pending    n/a
+sync            own-conflict   n/a
+sync            own-cancelled  n/a
+sync            newer-complete ...Y.
+sync            newer-pending  .....
+switch          as-written     ...Y.
+switch          own-pending    n/a
+switch          own-conflict   n/a
+switch          own-cancelled  n/a
+switch          newer-complete ...Y.
+switch          newer-pending  .....
+";
+
+/// Pins whether History treats each head's bytes as on disk, for every writer
+/// and job state. A change here changes when capture records, retires or
+/// leaves a file alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disk_ownership_by_writer_and_job_state() {
+    let cells = |writer: Writer| {
+        State::ALL.map(|state| {
+            let extension = if writer.binary() { "bin" } else { "md" };
+            let path = format!("{}/{}.{extension}", writer.name(), state.name());
+            (writer, state, path)
+        })
+    };
+    let mut fixture = Fixture::new().await;
+    let mut produced = Vec::new();
+    for writer in Writer::ALL {
+        if !matches!(writer, Writer::Switch) {
+            for (writer, state, path) in cells(writer) {
+                fixture.produce(writer, &path).await;
+                produced.push((writer, state, path));
+            }
+        }
+    }
+    let mut table = answers(fixture, "main", &produced).await;
+
+    let mut fixture = Fixture::new().await;
+    let switched = cells(Writer::Switch);
+    let paths: Vec<String> = switched.iter().map(|(_, _, path)| path.clone()).collect();
+    let version = fixture.switched(&paths).await;
+    table.push_str(&answers(fixture, &version, &switched).await);
+
+    if table != TODAY {
+        eprintln!("today's answers:\n{table}");
+    }
+    assert_eq!(table, TODAY);
+}
+
+/// Close the fixture, put each cell's jobs in its state and probe each head.
+async fn answers(fixture: Fixture, version: &str, cells: &[(Writer, State, String)]) -> String {
+    fixture.supervisor.close(&fixture.db).unwrap();
+    let conn = rusqlite::Connection::open(&fixture.db).unwrap();
+    let applied: Vec<bool> = cells
+        .iter()
+        .map(|(_, state, path)| apply(&conn, version, path, *state))
+        .collect();
+    let heads: Vec<String> = cells
+        .iter()
+        .map(|(_, _, path)| head(&conn, version, path).0)
+        .collect();
+    drop(conn);
+
+    let mut store = EngineStore::open(&fixture.db, 2).unwrap();
+    let seed: BTreeSet<String> = dohc_engine_domain::capture_manifest_seed(&store, WS, version)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    let mut table = String::new();
+    for (((writer, state, path), applied), sha256) in cells.iter().zip(applied).zip(heads) {
+        let answers = if applied {
+            let retired = |store: &mut EngineStore, allow_ydoc_origin: bool| {
+                probe(store, |tx| {
+                    let input = retire(version, path, allow_ydoc_origin);
+                    let retired = dohc_engine_domain::capture_retire_in_tx(tx, &input)?;
+                    Ok(owned(retired.retired.is_some()))
+                })
+            };
+            [
+                owned(seed.contains(path)),
+                retired(&mut store, true),
+                retired(&mut store, false),
+                probe(&mut store, |tx| {
+                    let input = retire(version, path, true);
+                    let retired =
+                        dohc_engine_domain::capture_retire_absent_in_tx(tx, &input, &sha256)?;
+                    Ok(owned(retired.retired.is_some()))
+                }),
+                probe(&mut store, |tx| {
+                    let input = CaptureIngest {
+                        workspace_id: WS.into(),
+                        version_id: version.into(),
+                        path: path.clone(),
+                        text: "seen on disk".into(),
+                        metadata_origin: "capture".into(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        author_json: None,
+                        now_ms: 50,
+                        request_id: None,
+                        claim_foreign_head: false,
+                    };
+                    dohc_engine_domain::capture_ingest_in_tx(tx, &input).map(|_| 'Y')
+                }),
+            ]
+            .iter()
+            .collect::<String>()
+        } else {
+            "n/a".into()
+        };
+        table.push_str(&format!(
+            "{:<15} {:<14} {answers}\n",
+            writer.name(),
+            state.name()
+        ));
+    }
+    table
+}
