@@ -868,7 +868,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           <p className="m-0 text-[12px] text-muted">
             {selectedRemovableField.type === "button"
               ? `Removing ${selectedRemovableField.name} removes the button from this ${props.canvas ? "list" : "table"}. You'll review this change before applying.`
-              : `Removing ${selectedRemovableField.name} permanently deletes its values from existing records. You'll review affected values before applying.`}
+              : `Removing ${selectedRemovableField.name} also removes any values saved in it. You’ll see what changes before you decide.`}
           </p>
         )}
         {kind === "addField" && (
