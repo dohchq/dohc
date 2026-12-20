@@ -42,6 +42,7 @@ import { useCollectionCopiesLeftNotice } from "./useCollectionCopiesLeftNotice";
 import { useCollectionsWaitingNotice } from "./useCollectionsWaitingNotice";
 import { useDocumentSaveNotices } from "./useDocumentSaveNotices";
 import { useKeptCopyNotices } from "./useKeptCopyNotices";
+import { useLiveEditingSteps, type StatusReads } from "./useLiveEditingSteps";
 import { useMergeRemovalNotices } from "./useMergeRemovalNotices";
 import { useOutsideChangeNotices } from "./useOutsideChangeNotices";
 import { usePhoneAppNotices } from "./usePhoneAppNotices";
@@ -103,6 +104,9 @@ export interface WorkspaceNoticesHandle {
   // Files capture holds in this workspace: main's latest push, else the status read.
   heldFiles: readonly CaptureFileHold[] | undefined;
   retryHeldCapture: ReturnType<typeof useCaptureHoldNotices>;
+  // Pages whose refused live edits can be tried again now, and a page's own Try again.
+  retryablePages: readonly string[];
+  retryRefusedPage: (path: string) => void;
   refreshKeptCopies: ReturnType<typeof useKeptCopyNotices>;
   refreshActivityNotices: () => void;
   onHistoryRestored: (momentId?: string) => void;
@@ -121,6 +125,8 @@ export interface WorkspaceNoticesProps {
   syncStatus: SyncStatusResult | null;
   // The workspace finished opening, so reads that need it can start.
   ready: boolean;
+  // The sync status reads a live-editing step waits on before it runs again.
+  statusReads: StatusReads;
   // The notices sent to this person, from DesktopRoot's useSentNotices.
   sentNotices?: SentNotices | undefined;
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
@@ -135,13 +141,6 @@ export interface WorkspaceNoticesProps {
   onOpenRecoveryMoment?: ((momentId: string, path: string) => void) | undefined;
   onOpenConflicts?: (() => void) | undefined;
   onRebuildEngineStore?: (() => void) | undefined;
-  onRetryLiveDelivery?: (() => void) | undefined;
-  onResumeLiveEditing?: (() => void) | undefined;
-  onRetryLiveShares?: (() => void) | undefined;
-  onRetryRefusedEdits?: (() => void) | undefined;
-  onStopRefusedPages?: (() => void) | undefined;
-  onWriteKeptEditsAgain?: (() => void) | undefined;
-  onSaveKeptEditsCopy?: (() => void) | undefined;
   onConnectServer?: ((serverUrl?: string) => void) | undefined;
   onSignInAgain?: (() => void) | undefined;
   onConfirmSyncAccount?: (() => void) | undefined;
@@ -378,6 +377,15 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     show: showCaptureHolds,
     reportShellError,
     reportShellFailure,
+  });
+  const liveSteps = useLiveEditingSteps({
+    workspaceId,
+    syncStatus,
+    statusReads: props.statusReads,
+    reportError: reportShellError,
+    showSuccess: showSuccessNotice,
+    showWarning: showWarningNotice,
+    openFile,
   });
 
   const shareMounts = useShareMounts(
@@ -673,13 +681,13 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       // An owned home has no shared view to refresh.
       refreshShareView: () => undefined,
       rebuildEngineStore: () => latest.current.onRebuildEngineStore?.(),
-      retryLiveDelivery: props.onRetryLiveDelivery,
-      resumeLiveEditing: props.onResumeLiveEditing,
-      retryLiveShares: props.onRetryLiveShares,
-      retryRefusedEdits: props.onRetryRefusedEdits,
-      stopRefusedPages: props.onStopRefusedPages,
-      writeKeptEditsAgain: props.onWriteKeptEditsAgain,
-      saveKeptEditsCopy: props.onSaveKeptEditsCopy,
+      retryLiveDelivery: liveSteps.retryLiveDelivery,
+      resumeLiveEditing: liveSteps.resumeLiveEditing,
+      retryLiveShares: liveSteps.retryLiveShares,
+      retryRefusedEdits: liveSteps.retryRefusedEdits,
+      stopRefusedPages: liveSteps.stopRefusedPages,
+      writeKeptEditsAgain: liveSteps.writeKeptEditsAgain,
+      saveKeptEditsCopy: liveSteps.saveKeptEditsCopy,
       openSharingDeclined,
       connectServer: props.onConnectServer ? () => latest.current.onConnectServer?.() : undefined,
       signInAgain: props.onSignInAgain,
@@ -1066,6 +1074,8 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       onWorkspaceSettingsRead,
       heldFiles,
       retryHeldCapture,
+      retryablePages: liveSteps.retryablePages,
+      retryRefusedPage: liveSteps.retryRefusedPage,
       refreshKeptCopies,
       refreshActivityNotices,
       onHistoryRestored,
@@ -1096,6 +1106,8 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       onWorkspaceSettingsRead,
       heldFiles,
       retryHeldCapture,
+      liveSteps.retryablePages,
+      liveSteps.retryRefusedPage,
       refreshKeptCopies,
       refreshActivityNotices,
       onHistoryRestored,

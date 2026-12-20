@@ -21,7 +21,12 @@ import type { Notice, NoticeAction, StatusNotice } from "../workbench/NoticeCent
 import { UPDATE_REQUIRED_LABEL, titleBarNamesServer } from "../workbench/WorkspaceSyncStatus";
 import { queueHoldsNote } from "../fileViewHost";
 import { errorDetails } from "./copyDetails";
-import { canRetryRefused, canStopRefused, unwrittenKeptEdits } from "./liveTryAgain";
+import {
+  canRetryRefused,
+  canStopRefused,
+  canWriteKeptEditsAgain,
+  unwrittenKeptEdits,
+} from "./liveTryAgain";
 
 // What the person can do about a status row. An absent step offers nothing.
 export interface StatusSteps {
@@ -681,9 +686,7 @@ export function useStatusNotices(input: {
       });
     }
     if (unwrittenKey) {
-      const write = unwritten.some((row) => row.recovery === "not-written")
-        ? writeKeptEditsAgain
-        : undefined;
+      const write = unwritten.some(canWriteKeptEditsAgain) ? writeKeptEditsAgain : undefined;
       const copy = saveKeptEditsCopy;
       keptEditsNotice({
         id: "owner-live-unwritten-edits",

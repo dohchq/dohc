@@ -250,11 +250,15 @@ function Owner(props: OwnerProps) {
   );
 }
 
+// A home whose status is never read again.
+const NO_STATUS_READS = { counts: { started: 0, answered: 0 }, readAgain: async () => undefined };
+
 function Canvas({ onHandle, ...rest }: OwnerProps & { workspace: WorkspaceSummary }) {
   const notices = useWorkspaceNotices({
     userSettings: null,
     syncStatus: SYNCED,
     ready: true,
+    statusReads: NO_STATUS_READS,
     refreshWorkspaceRegistry: async () => [],
     onOpenTarget: async () => null,
     ...rest,

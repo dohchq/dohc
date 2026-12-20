@@ -17,7 +17,6 @@ import type {
   EngineStoreRefusal,
   ListWorkspaceFilesResult,
   MenuCommand,
-  OwnerLiveQuarantine,
   RebuildEngineStoreResult,
   RelayShareReceivedRow,
   SyncStatusResult,
@@ -45,7 +44,7 @@ import {
   watchLiveSessions,
 } from "../documentVersionKey";
 import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
-import { FileViewHostProvider, liveEditingPausedEntries, queueHoldsNote } from "../fileViewHost";
+import { FileViewHostProvider, liveEditingPausedEntries } from "../fileViewHost";
 import type { HeadingTarget } from "../MarkdownView";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { OpenSharedView, shareLevel } from "../OpenSharedView";
@@ -69,18 +68,7 @@ import {
   findNoticeAutomation,
   type NoticeAutomationPlace,
 } from "../shell/findNoticeAutomation";
-import {
-  canRetryRefused,
-  resumeLiveEditing,
-  retryLiveShares,
-  retryRefusedEdits,
-  saveKeptEditsCopy,
-  stopRefusedPages,
-  unwrittenKeptEdits,
-  writeKeptEditsAgain,
-  type LiveTryAgain,
-} from "../shell/liveTryAgain";
-import { namedList } from "../../ipc/errorWords";
+import type { StatusReads } from "../shell/useLiveEditingSteps";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
@@ -280,6 +268,11 @@ export function CanvasRuntimeHost(props: {
   // The current query's read, for a step that ends after the query changed.
   const retrySyncStatusRef = useRef(retrySyncStatus);
   retrySyncStatusRef.current = retrySyncStatus;
+  // The reads a live-editing step in Notices waits on.
+  const liveStatusReads = useMemo<StatusReads>(
+    () => ({ counts: statusReads.current, readAgain: () => retrySyncStatusRef.current() }),
+    [],
+  );
   useEffect(() => {
     if (statusReady) void retrySyncStatus();
   }, [statusReady, retrySyncStatus]);
@@ -522,148 +515,6 @@ export function CanvasRuntimeHost(props: {
     [workspaceId, retrySyncStatus, props.onEngineStoreRebuilt],
   );
 
-  const retryLiveDeliveryRef = useRef<() => void>(() => undefined);
-  const retryLiveDelivery = useCallback(() => {
-    void bridge()
-      .retryOwnerLiveDelivery({ workspaceId })
-      .catch((error: unknown) => {
-        noticesRef.current?.reportError(
-          "dohc could not retry live editing for this workspace.",
-          error,
-          () => retryLiveDeliveryRef.current(),
-        );
-      });
-  }, [workspaceId]);
-  retryLiveDeliveryRef.current = retryLiveDelivery;
-  // Each workspace's live-editing steps, with the last status read started
-  // before each ended. A click is dropped while its step runs and until a
-  // status read started after it is answered, so it cannot act on rows the
-  // step already changed.
-  const liveSteps = useRef(new Map<string, number>());
-  // A live-editing Notice's Try again. Each document or share that fails
-  // again is reported with its files.
-  const tryLiveAgain = useCallback(
-    (
-      step: string,
-      run: (workspaceId: string) => Promise<LiveTryAgain>,
-      none: string,
-      again: () => void,
-      couldNot = "dohc could not start live editing for",
-    ) => {
-      const running = `${workspaceId}\0${step}`;
-      const ended = liveSteps.current.get(running);
-      if (ended !== undefined && statusReads.current.answered <= ended) return;
-      liveSteps.current.set(running, Infinity);
-      const reportHere = () => {
-        const notices = noticesRef.current;
-        return notices?.workspaceId === workspaceId ? notices : null;
-      };
-      void run(workspaceId)
-        .finally(() => {
-          liveSteps.current.set(running, statusReads.current.started);
-          return retrySyncStatusRef.current();
-        })
-        .then(
-          ({ tried, failed, told = [] }) => {
-            const notices = reportHere();
-            if (!notices) return;
-            if (tried === 0) notices.showWarning(none);
-            for (const said of told)
-              if (said.tone === "success")
-                notices.showSuccess(
-                  said.message,
-                  undefined,
-                  undefined,
-                  { label: "Open", run: () => openHomeFile(said.open) },
-                  { to: "file", path: said.open },
-                );
-              else notices.showWarning(said.message, { paths: said.paths });
-            for (const { names, error } of failed)
-              notices.reportError(`${couldNot} ${namedList(names)}.`, error, again);
-          },
-          (error: unknown) =>
-            reportHere()?.reportError("dohc could not try live editing again.", error, again),
-        );
-    },
-    [workspaceId, openHomeFile],
-  );
-  // The refused pages as the latest status names them, so a Try again from an
-  // error row acts on the current refusal.
-  const refusedRef = useRef<OwnerLiveQuarantine[]>([]);
-  refusedRef.current = (syncStatus?.ownerLiveQuarantines ?? []).filter(queueHoldsNote);
-  const unwrittenRef = useRef<OwnerLiveQuarantine[]>([]);
-  unwrittenRef.current = (syncStatus?.ownerLiveQuarantines ?? []).filter(unwrittenKeptEdits);
-  const retryRefused = useCallback(
-    (path?: string) =>
-      tryLiveAgain(
-        `retry:${path ?? ""}`,
-        (id) =>
-          retryRefusedEdits(
-            id,
-            refusedRef.current.filter((row) => path === undefined || row.path === path),
-          ),
-        path === undefined
-          ? "No page in this workspace can try live editing again now."
-          : "This page has no edits to retry right now.",
-        () => retryRefused(path),
-      ),
-    [tryLiveAgain],
-  );
-  const retryAllRefused = useCallback(() => retryRefused(), [retryRefused]);
-  const stopRefused = useCallback(
-    () =>
-      tryLiveAgain(
-        "stop",
-        (id) => stopRefusedPages(id, refusedRef.current),
-        "No page in this workspace can stop live editing now.",
-        () => stopRefused(),
-        "dohc could not stop live editing for",
-      ),
-    [tryLiveAgain],
-  );
-  const writeUnwritten = useCallback(
-    () =>
-      tryLiveAgain(
-        "write",
-        (id) => writeKeptEditsAgain(id, unwrittenRef.current),
-        "No page in this workspace has kept edits to write now.",
-        () => writeUnwritten(),
-        "dohc could not write the kept edits for",
-      ),
-    [tryLiveAgain],
-  );
-  const copyUnwritten = useCallback(
-    () =>
-      tryLiveAgain(
-        "copy",
-        (id) => saveKeptEditsCopy(id, unwrittenRef.current),
-        "No page in this workspace has kept edits to save now.",
-        () => copyUnwritten(),
-        "dohc could not save a copy of the kept edits for",
-      ),
-    [tryLiveAgain],
-  );
-  const resumeLive = useCallback(
-    () =>
-      tryLiveAgain(
-        "resume",
-        resumeLiveEditing,
-        "No document in this workspace can resume live editing now.",
-        () => resumeLive(),
-      ),
-    [tryLiveAgain],
-  );
-  const retryShares = useCallback(
-    () =>
-      tryLiveAgain(
-        "shares",
-        retryLiveShares,
-        "No share in this workspace is waiting to start live editing.",
-        () => retryShares(),
-      ),
-    [tryLiveAgain],
-  );
-
   const changePrivacy = useCallback(
     (privacy: PrivacySettings) => {
       const current = props.settings;
@@ -882,6 +733,7 @@ export function CanvasRuntimeHost(props: {
     userSettings: props.settings,
     syncStatus,
     ready,
+    statusReads: liveStatusReads,
     sentNotices: props.sentNotices,
     refreshWorkspaceRegistry: props.refreshWorkspaceRegistry,
     onSwitchWorkspace: props.onSwitchWorkspace,
@@ -892,13 +744,6 @@ export function CanvasRuntimeHost(props: {
     onOpenRecoveryMoment: (momentId, path) => openHomeHistory({ momentId, path }),
     onOpenConflicts: openConflicts,
     onRebuildEngineStore: openRebuildEngineStore,
-    onRetryLiveDelivery: retryLiveDelivery,
-    onResumeLiveEditing: resumeLive,
-    onRetryLiveShares: retryShares,
-    onRetryRefusedEdits: retryAllRefused,
-    onStopRefusedPages: stopRefused,
-    onWriteKeptEditsAgain: writeUnwritten,
-    onSaveKeptEditsCopy: copyUnwritten,
     onConnectServer: openConnectServer,
     onSignInAgain: openSignInAgain,
     onConfirmSyncAccount: () => openSyncSheet("sync"),
@@ -1513,7 +1358,7 @@ export function CanvasRuntimeHost(props: {
   // Keyed on the notes themselves: a status read that changes anything else
   // must not repaint every open page.
   const fileViewFacts = JSON.stringify({
-    retryable: refusedRef.current.filter(canRetryRefused).map((row) => row.path),
+    retryable: notices.retryablePages,
     paused: liveEditingPausedEntries(
       syncStatus?.ownerLivePausedPaths,
       syncStatus?.ownerLiveQuarantines,
@@ -1533,7 +1378,7 @@ export function CanvasRuntimeHost(props: {
       ) &&
       !isHistoryPaused(syncStatus),
   });
-  const { retryHeldCapture } = notices;
+  const { retryHeldCapture, retryRefusedPage } = notices;
   const fileViewHost = useMemo(() => {
     const facts = JSON.parse(fileViewFacts) as {
       retryable: string[];
@@ -1546,7 +1391,7 @@ export function CanvasRuntimeHost(props: {
       workspaceId,
       liveEditingPaused: new Map(facts.paused),
       retryablePages: new Set(facts.retryable),
-      retryRefused,
+      retryRefused: retryRefusedPage,
       pendingShare: new Set(facts.pendingShare),
       captureHeld: new Set(facts.held),
       retryHeldCapture: (path: string) => void retryHeldCapture(path),
@@ -1554,7 +1399,14 @@ export function CanvasRuntimeHost(props: {
       openMomentDiff: (momentId: string, path: string) => openHomeHistory({ momentId, path }),
       markNotices: aboutNotices,
     };
-  }, [workspaceId, fileViewFacts, retryRefused, retryHeldCapture, openHomeHistory, aboutNotices]);
+  }, [
+    workspaceId,
+    fileViewFacts,
+    retryRefusedPage,
+    retryHeldCapture,
+    openHomeHistory,
+    aboutNotices,
+  ]);
 
   return renderNotices(
     <FileViewHostProvider value={fileViewHost}>
