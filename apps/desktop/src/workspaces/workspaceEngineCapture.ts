@@ -537,7 +537,9 @@ export interface WorkspaceEngineCapture {
   // write landed. With `typedNotReady`, it throws CaptureNotReadyError,
   // having written nothing, when History cannot take the write before it is
   // sent: capture is still taking in files or paused, the engine is
-  // unavailable or stopping, or it refuses the path. With `expectedContentHash`, it first settles every change
+  // unavailable or stopping, it refuses the path, or, with
+  // `expectedContentHash`, History does not yet hold that text for the path.
+  // With `expectedContentHash`, it first settles every change
   // the daemon has seen, so none lands over this write, then writes only
   // while the file on disk still hashes to it, and otherwise throws
   // AuthoredTextChangedError. A caller that replaces a file the editor can
@@ -6907,7 +6909,18 @@ export function createWorkspaceEngineCapture(
         const engine = await beforeSend(engineStore);
         const versionId = await beforeSend(async () => {
           await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
-          return writeOptions.versionId ?? (await activeVersionIdOf(engine));
+          const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
+          // The engine puts a write on disk only over the text History holds.
+          // A file changed outside dohc that capture has not taken in, such as
+          // one edited while dohc was closed, would refuse the write as a
+          // conflict although it holds what the caller expects.
+          const expected = writeOptions.expectedContentHash;
+          if (writeOptions.typedNotReady && expected !== undefined) {
+            const head = await engine.readTextFile({ workspaceId, versionId, path });
+            if (head?.sha256 !== expected)
+              throw new Error(`History has not taken in ${path} as it is on disk yet.`);
+          }
+          return versionId;
         });
         // A version switch ahead of this write can leave the content hash unchanged.
         if (
