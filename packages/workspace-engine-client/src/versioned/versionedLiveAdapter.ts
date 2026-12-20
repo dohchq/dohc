@@ -1639,6 +1639,11 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return result.applied;
   }
 
+  /** Only a matching unrelatedSince proves all intervening changes missed these inputs. */
+  async remoteChangesForPaths(since: number, paths: readonly string[]) {
+    return this.workspaceRequest(WORKSPACE_METHOD.syncRemoteChanges, { since, paths: [...paths] });
+  }
+
   /**
    * Collection updates wait for an ordinary pull that has not committed its
    * last page. The engine answers from the pull's durable token.

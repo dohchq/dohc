@@ -2022,6 +2022,14 @@ fn moment_append_head_fast_forward_write_delete_and_rename_updates_alias_snapsho
         apply_moment_envelope(&mut rename_store, &rename, &NoFaults).expect("rename"),
         ApplyOutcome::new(ApplyDisposition::Applied(0))
     );
+    let mut touched = rename_store
+        .read_with(|conn| {
+            dohc_engine_storage::remote_changes::remote_paths_since_in(conn, "ws", 0, 1)
+        })
+        .unwrap()
+        .expect("scoped remote rename");
+    touched.sort();
+    assert_eq!(touched, ["new.md", "old.md", "peer-old.md"]);
     assert_eq!(
         aliases(&rename_store, "object-rename"),
         ["new.md"],

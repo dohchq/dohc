@@ -1933,16 +1933,29 @@ impl EngineService {
         &self,
         ctx: &RequestContext,
         handle: Option<WorkspaceHandle>,
+        params: Value,
     ) -> Result<Value, WireError> {
+        #[derive(Deserialize)]
+        struct Params {
+            since: Option<i64>,
+            #[serde(default)]
+            paths: Vec<String>,
+        }
+        let Params { since, paths } = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
-        let applied = Self::read_under_ctx(
+        let (applied, unrelated_since) = Self::read_under_ctx(
             &cancellation,
             "sync.remoteChanges",
-            open.actor.remote_changes_applied(open.workspace_id.clone()),
+            open.actor
+                .remote_changes_applied(open.workspace_id.clone(), since, paths),
         )
         .await?;
-        Ok(json!({ "applied": applied }))
+        let mut result = json!({ "applied": applied });
+        if let Some(start) = unrelated_since {
+            result["unrelatedSince"] = json!(start);
+        }
+        Ok(result)
     }
 
     /// `sync.firstExportsHeldOpen`: the paths whose first file record waits

@@ -650,6 +650,7 @@ import {
   canAutoUpdateApp,
   decideLiveBuild,
   isSoloPersonalLiveReloadAllowed,
+  liveBuildIntervalIsClean,
 } from "./workspaces/liveReloadPolicy";
 import {
   CollectionAutomations,
@@ -12369,6 +12370,7 @@ function registerIpcHandlers(): AgentDoors {
     automatic?: boolean;
     after: string | undefined;
     baselineRemoteChanges: number | undefined;
+    previousInputs?: readonly string[] | undefined;
     onSelected(paths: readonly string[]): void;
   }): Promise<
     | { kind: "needs-review"; latch?: boolean }
@@ -12385,20 +12387,35 @@ function registerIpcHandlers(): AgentDoors {
     const workspaceId = workspace.workspaceId;
     const current = () => operation.assertCurrent();
     const readPaths = [appRoot];
-    const readRemoteChanges = () =>
-      withEngineAdapter(workspace, (adapter) => adapter.remoteChangesApplied()).catch(() => null);
-    const beforeCaptureRemoteChanges = await readRemoteChanges();
+    const readRemoteChanges = (since: number | undefined, paths: readonly string[]) =>
+      withEngineAdapter(
+        workspace,
+        async (adapter): Promise<{ applied: number; unrelatedSince?: number }> =>
+          since === undefined
+            ? { applied: await adapter.remoteChangesApplied() }
+            : adapter.remoteChangesForPaths(since, paths),
+      ).catch(() => null);
+    const before = await readRemoteChanges(baselineRemoteChanges, [
+      appRoot,
+      ...(input.previousInputs ?? []),
+    ]);
     current();
     if (
-      baselineRemoteChanges !== undefined &&
-      beforeCaptureRemoteChanges !== baselineRemoteChanges
+      !before ||
+      !liveBuildIntervalIsClean({
+        baselineRemoteChanges,
+        beforeCaptureRemoteChanges: before.applied,
+        afterCaptureRemoteChanges: before.applied,
+        unrelatedSince: before.unrelatedSince,
+      })
     ) {
       return { kind: "needs-review", latch: true };
     }
+    const start = baselineRemoteChanges ?? before.applied;
     const apps = (await localDatasetHostFor(workspace, signal)).apps;
     const approved = apps.verificationPublication(publicationId).candidate;
     const scrub = createDiagnosticScrubber(workspace.rootPath ?? []);
-    const prepared = await (async () => {
+    const capture = await (async () => {
       const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
       current();
       return withEngineAdapter(workspace, (adapter) =>
@@ -12424,13 +12441,27 @@ function registerIpcHandlers(): AgentDoors {
           },
         ),
       );
-    })().catch((error: unknown) => {
+    })().then(
+      (prepared) => ({ prepared }),
+      (error: unknown) => ({ error }),
+    );
+    current();
+    const final = await readRemoteChanges(start, readPaths);
+    current();
+    const interval = {
+      baselineRemoteChanges,
+      beforeCaptureRemoteChanges: before.applied,
+      afterCaptureRemoteChanges: final?.applied ?? null,
+      unrelatedSince: final?.unrelatedSince,
+    };
+    // A remote edit can make an input invalid or remove it while we compile.
+    if (!liveBuildIntervalIsClean(interval)) return { kind: "needs-review", latch: true };
+    if ("error" in capture) {
+      const { error } = capture;
       throw new Error(scrub(error instanceof Error ? error.message : String(error)));
-    });
-    current();
+    }
+    const { prepared } = capture;
     if (!prepared) throw new Error("dohc could not capture this app. Restart dohc and try again.");
-    const afterCaptureRemoteChanges = await readRemoteChanges();
-    current();
     const currentEntry = findWorkspace(workspaceId);
     const decision = await decideLiveBuild({
       approved,
@@ -12441,23 +12472,20 @@ function registerIpcHandlers(): AgentDoors {
       syncedOrPaused: currentEntry
         ? Boolean(currentEntry.remote || currentEntry.pausedRemote)
         : null,
-      baselineRemoteChanges,
-      beforeCaptureRemoteChanges,
-      afterCaptureRemoteChanges,
+      ...interval,
       history: () => apps.history(appRoot, "main"),
       // Inputs may sit beside the app's folder, so every file the build read is checked.
       soloAllowed: () => liveReloadAllowed(workspaceId, readPaths),
       onMain: () => automaticSourceAllowed(workspaceId),
     });
     if (decision.kind === "needs-review") return decision;
-    if (decision.kind === "unchanged")
-      return { kind: "unchanged", remoteChanges: afterCaptureRemoteChanges! };
+    if (decision.kind === "unchanged") return { kind: "unchanged", remoteChanges: start };
     current();
     return {
       kind: "built",
       files: prepared.files,
       sourceRevision: prepared.candidate.sourceRevision,
-      remoteChanges: afterCaptureRemoteChanges!,
+      remoteChanges: start,
     };
   };
   const appNetwork =
@@ -12590,6 +12618,7 @@ function registerIpcHandlers(): AgentDoors {
       automatic,
       after,
       baselineRemoteChanges,
+      previousInputs,
       onSelected,
     }) =>
       workspaceAuthorities.withOperation(workspaceId, async (operation) => {
@@ -12608,6 +12637,7 @@ function registerIpcHandlers(): AgentDoors {
             automatic,
             after,
             baselineRemoteChanges,
+            previousInputs,
             onSelected,
           });
           if (captured.kind !== "built") return captured;

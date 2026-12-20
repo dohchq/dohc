@@ -2168,9 +2168,6 @@ pub fn apply_committed_with_settlement_limit(
             }
             integer(append.seq, 1, SAFE)?;
             insert_application(tx, &held, &event, append.seq)?;
-            if !own_draft {
-                dohc_engine_storage::count_remote_change_in_tx(tx, &key.workspace_id)?;
-            }
             // The session host commits every accepted frame of a live-shared
             // document as local, the owner's and each collaborator's alike,
             // so the host is the one computer that claims its field changes
@@ -2212,6 +2209,14 @@ pub fn apply_committed_with_settlement_limit(
                         reason: format!("automation claim insert failed: {error}"),
                     })
                 })?;
+            }
+            if !own_draft {
+                if automation_claims.is_empty() {
+                    dohc_engine_storage::remote_changes::count_remote_paths_in_tx(tx, &key.workspace_id, &[&b.current_path])?;
+                } else {
+                    // A claimed automation may write outside the document.
+                    dohc_engine_storage::count_remote_change_in_tx(tx, &key.workspace_id)?;
+                }
             }
             accepted_history::append_native(tx, &held, &event, working_reserve_bytes)?;
             let readback = read_application(tx, &held.namespace, &event.metadata.accepted.receipt)?

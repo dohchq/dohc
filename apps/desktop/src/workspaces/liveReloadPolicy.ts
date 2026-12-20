@@ -140,46 +140,45 @@ export function isSoloPersonalLiveReloadAllowed(input: {
   return true;
 }
 
-/**
- * Verifies local-edit provenance for a Live Reload build using the engine's
- * durable `remoteChangesApplied` counter.
- *
- * Even if a former editor was downgraded to View or used an Edit link that was
- * later revoked (and omitted from the share listing), any synced change they
- * made increments `remoteChangesApplied`. Refusing unreviewed diffs when remote
- * changes exist, and latching `needs-review` whenever `remoteChangesApplied`
- * moves during a Live Reload session or capture, guarantees another person's
- * synced change never builds and runs unreviewed.
- */
-export function checkLiveReloadSourceProvenance(input: {
-  syncedOrPaused: boolean;
-  matchesApproved: boolean;
+type LiveBuildInterval = {
   baselineRemoteChanges: number | undefined;
   beforeCaptureRemoteChanges: number | null;
   afterCaptureRemoteChanges: number | null;
-}): "allow" | "needs-review-latched" {
-  const {
-    syncedOrPaused,
-    matchesApproved,
-    baselineRemoteChanges,
-    beforeCaptureRemoteChanges,
-    afterCaptureRemoteChanges,
-  } = input;
-  const initial = baselineRemoteChanges === undefined;
+  unrelatedSince?: number | undefined;
+};
+
+/** A changed count needs proof covering all inputs back to the first capture,
+ * including files a later build reads for the first time. */
+export function liveBuildIntervalIsClean(input: LiveBuildInterval): boolean {
+  const before = input.beforeCaptureRemoteChanges;
+  const after = input.afterCaptureRemoteChanges;
+  const start = input.baselineRemoteChanges ?? before;
+  return (
+    start !== null &&
+    before !== null &&
+    after !== null &&
+    Number.isSafeInteger(start) &&
+    Number.isSafeInteger(before) &&
+    Number.isSafeInteger(after) &&
+    start >= 0 &&
+    before >= start &&
+    after >= before &&
+    (after === start || input.unrelatedSince === start)
+  );
+}
+
+export function checkLiveReloadSourceProvenance(
+  input: LiveBuildInterval & {
+    syncedOrPaused: boolean;
+    matchesApproved: boolean;
+  },
+): "allow" | "needs-review-latched" {
+  if (!liveBuildIntervalIsClean(input)) return "needs-review-latched";
   if (
-    beforeCaptureRemoteChanges === null ||
-    afterCaptureRemoteChanges === null ||
-    !Number.isSafeInteger(beforeCaptureRemoteChanges) ||
-    !Number.isSafeInteger(afterCaptureRemoteChanges) ||
-    beforeCaptureRemoteChanges < 0 ||
-    afterCaptureRemoteChanges !== beforeCaptureRemoteChanges
+    input.baselineRemoteChanges === undefined &&
+    !input.matchesApproved &&
+    (input.syncedOrPaused || input.beforeCaptureRemoteChanges !== 0)
   ) {
-    return "needs-review-latched";
-  }
-  if (!initial && beforeCaptureRemoteChanges !== baselineRemoteChanges) {
-    return "needs-review-latched";
-  }
-  if (initial && !matchesApproved && (syncedOrPaused || beforeCaptureRemoteChanges > 0)) {
     return "needs-review-latched";
   }
   return "allow";
@@ -197,33 +196,30 @@ export type LiveBuildDecision =
  * would otherwise review: grants, likely secrets, inputs outside the app folder, a revision in the app's
  * history so a restore holds, and the home being on Main. `soloAllowed` and `onMain` run only when reached.
  */
-export async function decideLiveBuild(input: {
-  approved: AppPublicationCandidate;
-  prepared: { candidate: AppPublicationCandidate; likelySecrets: readonly unknown[] };
-  appRoot: string;
-  automatic: boolean;
-  /** The revision this view built last, or undefined for the approved one. */
-  after: string | undefined;
-  /** Whether the home syncs or its sync is paused, or null once it is no longer open. */
-  syncedOrPaused: boolean | null;
-  baselineRemoteChanges: number | undefined;
-  beforeCaptureRemoteChanges: number | null;
-  afterCaptureRemoteChanges: number | null;
-  history(): readonly { sourceRevision: string }[];
-  soloAllowed(): Promise<boolean>;
-  onMain(): Promise<boolean>;
-}): Promise<LiveBuildDecision> {
+export async function decideLiveBuild(
+  input: LiveBuildInterval & {
+    approved: AppPublicationCandidate;
+    prepared: { candidate: AppPublicationCandidate; likelySecrets: readonly unknown[] };
+    appRoot: string;
+    automatic: boolean;
+    /** The revision this view built last, or undefined for the approved one. */
+    after: string | undefined;
+    /** Whether the home syncs or its sync is paused, or null once it is no longer open. */
+    syncedOrPaused: boolean | null;
+    history(): readonly { sourceRevision: string }[];
+    soloAllowed(): Promise<boolean>;
+    onMain(): Promise<boolean>;
+  },
+): Promise<LiveBuildDecision> {
   const { approved, prepared, appRoot } = input;
   const candidate = prepared.candidate;
   if (!diffAppCapabilities(approved, candidate).unchanged) return { kind: "needs-review" };
   if (
     input.syncedOrPaused === null ||
     checkLiveReloadSourceProvenance({
+      ...input,
       syncedOrPaused: input.syncedOrPaused,
       matchesApproved: candidate.sourceRevision === approved.sourceRevision,
-      baselineRemoteChanges: input.baselineRemoteChanges,
-      beforeCaptureRemoteChanges: input.beforeCaptureRemoteChanges,
-      afterCaptureRemoteChanges: input.afterCaptureRemoteChanges,
     }) !== "allow"
   )
     return { kind: "needs-review", latch: true };

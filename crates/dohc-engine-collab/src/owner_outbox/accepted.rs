@@ -288,7 +288,11 @@ fn apply_ordered_in_tx(
         }
     }
     if elsewhere {
-        dohc_engine_storage::count_remote_change_in_tx(tx, workspace_id)?;
+        dohc_engine_storage::remote_changes::count_remote_paths_in_tx(
+            tx,
+            workspace_id,
+            &[&b.current_path],
+        )?;
     }
     prune_in(tx, b)?;
     if checkpoint_digest != observed.checkpoint_digest {

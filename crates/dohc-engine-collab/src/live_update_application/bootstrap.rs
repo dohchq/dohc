@@ -233,7 +233,7 @@ where
         if marker.head_update_seq != 0 || marker.lineage_claim_id.as_deref() != Some(&input.baseline_digest) { return Err(E::from(ApplicationError::Corrupt)); }
         insert_bootstrap(tx, &held, &input, marker.head_update_seq).map_err(E::from)?;
         // The baseline is a document from elsewhere. A replay returns above.
-        dohc_engine_storage::count_remote_change_in_tx(tx, &binding.workspace_id).map_err(E::from)?;
+        dohc_engine_storage::remote_changes::count_remote_paths_in_tx(tx, &binding.workspace_id, &[&binding.current_path]).map_err(E::from)?;
         accepted_history::initialize(tx, &held, &base).map_err(E::from)?;
         follow_up(tx, &written, &held.namespace, binding)?;
         let readback = read_bootstrap(tx, &held).map_err(E::from)?.ok_or_else(|| E::from(ApplicationError::Corrupt))?;

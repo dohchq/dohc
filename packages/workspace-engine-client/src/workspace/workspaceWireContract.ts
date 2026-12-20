@@ -582,7 +582,10 @@ export type WorkspaceMethodParamsMap = {
   [WORKSPACE_METHOD.automationsPress]: AutomationPressParams;
   [WORKSPACE_METHOD.automationsClaimSchedule]: AutomationClaimScheduleParams;
   [WORKSPACE_METHOD.automationsScheduleMarks]: WorkspaceEmptyParams;
-  [WORKSPACE_METHOD.syncRemoteChanges]: WorkspaceEmptyParams;
+  [WORKSPACE_METHOD.syncRemoteChanges]: WorkspaceJsonObject & {
+    since?: number;
+    paths?: string[];
+  };
   [WORKSPACE_METHOD.syncCollectionsWaiting]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.syncFirstExportsHeldOpen]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.ydocHeldChange]: WorkspaceJsonObject & { path: string };
@@ -1658,6 +1661,7 @@ const WorkspaceResultSchemas = {
    */
   [WORKSPACE_METHOD.syncRemoteChanges]: mutableStruct({
     applied: Schema.Int,
+    unrelatedSince: Schema.optionalKey(Schema.Int),
   }),
   /** Collections updates wait for an ordinary pull to commit its last page. */
   [WORKSPACE_METHOD.syncCollectionsWaiting]: mutableStruct({

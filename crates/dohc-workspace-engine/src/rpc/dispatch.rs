@@ -506,7 +506,10 @@ impl EngineService {
             "sync.probe" => {
                 Box::pin(self.sync_probe(&ctx, request.workspace, request.params)).await?
             }
-            "sync.remoteChanges" => self.sync_remote_changes(&ctx, request.workspace).await?,
+            "sync.remoteChanges" => {
+                self.sync_remote_changes(&ctx, request.workspace, request.params)
+                    .await?
+            }
             "sync.firstExportsHeldOpen" => {
                 self.sync_first_exports_held_open(&ctx, request.workspace)
                     .await?

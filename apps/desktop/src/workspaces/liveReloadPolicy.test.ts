@@ -324,6 +324,32 @@ describe("checkLiveReloadSourceProvenance", () => {
       "needs-review-latched",
     );
   });
+
+  it("allows remote changes only with complete evidence back to the start of the session", () => {
+    const capture = {
+      baselineRemoteChanges: 4,
+      beforeCaptureRemoteChanges: 5,
+      afterCaptureRemoteChanges: 6,
+    };
+    expect(check({ ...capture, unrelatedSince: 4 })).toBe("allow");
+    expect(check({ ...capture, unrelatedSince: 5 })).toBe("needs-review-latched");
+    expect(check({ ...capture, unrelatedSince: 4, afterCaptureRemoteChanges: 4 })).toBe(
+      "needs-review-latched",
+    );
+    expect(check({ ...capture, unrelatedSince: 4, beforeCaptureRemoteChanges: null })).toBe(
+      "needs-review-latched",
+    );
+  });
+
+  it("still requires approved source when unrelated changes arrive during initial capture", () => {
+    const capture = {
+      beforeCaptureRemoteChanges: 4,
+      afterCaptureRemoteChanges: 5,
+      unrelatedSince: 4,
+    };
+    expect(check(capture)).toBe("needs-review-latched");
+    expect(check({ ...capture, matchesApproved: true })).toBe("allow");
+  });
 });
 
 describe("decideLiveBuild", () => {

@@ -9,6 +9,9 @@
 //! counts twice and a crash never loses a count. The count only grows, except
 //! that restoring a backup replaces it with the backup's: compare for
 //! equality, never for order.
+//!
+//! Live reload can also ask which paths changed since its first read on
+//! this connection. Losing that evidence falls back to the durable count.
 
 use crate::error::StorageError;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -18,13 +21,110 @@ pub fn count_remote_change_in_tx(
     conn: &Connection,
     workspace_id: &str,
 ) -> Result<(), StorageError> {
-    conn.execute(
+    increment(conn, workspace_id).map(|_| ())
+}
+
+fn increment(conn: &Connection, workspace_id: &str) -> Result<i64, StorageError> {
+    conn.query_row(
         "INSERT INTO remote_changes (workspace_id, applied) VALUES (?1, 1) \
-         ON CONFLICT(workspace_id) DO UPDATE SET applied = applied + 1",
-        params![workspace_id],
+         ON CONFLICT(workspace_id) DO UPDATE SET applied = applied + 1 RETURNING applied",
+        [workspace_id],
+        |row| row.get(0),
+    )
+    .map_err(StorageError::persist_public)
+}
+
+/// Count a change whose complete file scope is known. An empty slice is
+/// reserved for operations known to touch no file. An unscoped count, a
+/// reopened connection or an eviction breaks the run of covered counts.
+pub fn count_remote_paths_in_tx(
+    conn: &Connection,
+    workspace_id: &str,
+    paths: &[&str],
+) -> Result<(), StorageError> {
+    let applied = increment(conn, workspace_id)?;
+    if paths
+        .iter()
+        .any(|path| path.is_empty() || path.len() > 4096)
+    {
+        return Ok(());
+    }
+    // The empty key covers (since, last]. Other keys keep just their last
+    // touch, even when edits alternate between several documents.
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS remote_paths (
+            workspace TEXT, path TEXT, last INTEGER, since INTEGER,
+            PRIMARY KEY(workspace, path)
+        ) STRICT;",
     )
     .map_err(StorageError::persist_public)?;
+    conn.execute(
+        "INSERT INTO temp.remote_paths VALUES (?1,'',?2,?2-1)
+         ON CONFLICT(workspace,path) DO UPDATE SET
+           since=CASE WHEN last=?2-1 THEN since ELSE ?2-1 END, last=?2",
+        params![workspace_id, applied],
+    )
+    .map_err(StorageError::persist_public)?;
+    for path in paths {
+        conn.execute(
+            "INSERT INTO temp.remote_paths VALUES (?1,?2,?3,NULL)
+             ON CONFLICT(workspace,path) DO UPDATE SET last=?3",
+            params![workspace_id, path, applied],
+        )
+        .map_err(StorageError::persist_public)?;
+    }
+    // Bound the cache independently of the number of files in the home.
+    if conn
+        .query_row("SELECT count(*) FROM temp.remote_paths", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(StorageError::corrupt_public)?
+        > 4096
+    {
+        conn.execute("DELETE FROM temp.remote_paths", [])
+            .map_err(StorageError::persist_public)?;
+    }
     Ok(())
+}
+
+/// None unless every count since the baseline has a known scope.
+pub fn remote_paths_since_in(
+    conn: &Connection,
+    workspace_id: &str,
+    since: i64,
+    applied: i64,
+) -> Result<Option<Vec<String>>, StorageError> {
+    if since < 0
+        || since >= applied
+        || !conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE name='remote_paths')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(StorageError::corrupt_public)?
+    {
+        return Ok(None);
+    }
+    let covered: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM temp.remote_paths
+         WHERE workspace=?1 AND path='' AND since<=?2 AND last=?3)",
+            params![workspace_id, since, applied],
+            |row| row.get(0),
+        )
+        .map_err(StorageError::corrupt_public)?;
+    if !covered {
+        return Ok(None);
+    }
+    let mut stmt = conn
+        .prepare("SELECT path FROM temp.remote_paths WHERE workspace=?1 AND path<>'' AND last>?2")
+        .map_err(StorageError::corrupt_public)?;
+    stmt.query_map(params![workspace_id, since], |row| row.get(0))
+        .map_err(StorageError::corrupt_public)?
+        .collect::<Result<_, _>>()
+        .map(Some)
+        .map_err(StorageError::corrupt_public)
 }
 
 /// How many changes that did not originate on this computer the engine has
@@ -48,6 +148,64 @@ pub fn remote_changes_applied_in(
 mod tests {
     use super::*;
     use crate::{EngineStore, NoFaults};
+
+    #[test]
+    fn path_evidence_covers_only_the_contiguous_run_on_this_connection() {
+        let dir = dohc_test_scratch::ScratchDir::new_named("remote-paths").unwrap();
+        let path = dir.join("engine.db");
+        let mut store = EngineStore::open(&path, 1).unwrap();
+        let read = |store: &EngineStore, since| {
+            store
+                .read_with(|conn| {
+                    remote_paths_since_in(conn, "ws", since, remote_changes_applied_in(conn, "ws")?)
+                })
+                .unwrap()
+        };
+        store
+            .write_with(&NoFaults, |tx| {
+                count_remote_paths_in_tx(tx, "ws", &["a.md"])?;
+                count_remote_paths_in_tx(tx, "ws", &["b.md"])?;
+                count_remote_paths_in_tx(tx, "ws", &["a.md"])?;
+                count_remote_paths_in_tx(tx, "ws", &[])?;
+                count_remote_paths_in_tx(tx, "other", &["unrelated.md"])
+            })
+            .unwrap();
+        let mut paths = read(&store, 0).unwrap();
+        paths.sort();
+        assert_eq!(paths, ["a.md", "b.md"]);
+        assert_eq!(read(&store, 2).unwrap(), ["a.md"]);
+        assert!(read(&store, 3).unwrap().is_empty());
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute_batch("SAVEPOINT abandoned").unwrap();
+                count_remote_paths_in_tx(tx, "ws", &["rolled-back"])?;
+                tx.execute_batch("ROLLBACK TO abandoned; RELEASE abandoned")
+                    .unwrap();
+                count_remote_paths_in_tx(tx, "ws", &["kept"])
+            })
+            .unwrap();
+        assert_eq!(read(&store, 4).unwrap(), ["kept"]);
+        store
+            .write_with(&NoFaults, |tx| count_remote_change_in_tx(tx, "ws"))
+            .unwrap();
+        assert_eq!(read(&store, 5), None);
+        store
+            .write_with(&NoFaults, |tx| {
+                count_remote_paths_in_tx(tx, "ws", &["c.md"])
+            })
+            .unwrap();
+        assert_eq!(read(&store, 5), None);
+        assert_eq!(read(&store, 6).unwrap(), ["c.md"]);
+        drop(store);
+        let reopened = EngineStore::open(&path, 2).unwrap();
+        assert_eq!(read(&reopened, 6), None);
+        assert_eq!(
+            reopened
+                .read_with(|conn| remote_changes_applied_in(conn, "ws"))
+                .unwrap(),
+            7
+        );
+    }
 
     #[test]
     fn the_count_grows_per_workspace_and_survives_reopening() {

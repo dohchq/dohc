@@ -3,10 +3,14 @@ import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
 import { randomBytes, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { mintLocalhostCa } from "../../../services/share-web/src/testing/localhostCa";
+import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
+import { resolveEngineBinary } from "../src/testing/engineBinary";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
+import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { sharedDatasetViewerOrigin } from "./helpers/sharedDatasetBrowser";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
@@ -144,15 +148,30 @@ function appFrame(page: Page, electronApp: ElectronApplication) {
   };
 }
 
-test("@canvas-synced-live-reload runs live reload and isolated visitor preview from a solo synced canvas widget", async () => {
-  test.setTimeout(300_000);
+test("@canvas-synced-live-reload keeps rebuilding a private app while someone edits another canvas and isolates visitor preview", async () => {
+  test.setTimeout(420_000);
   const workspace = await createTempWorkspace();
+  const other = await createTempWorkspace();
   const workspaceId = randomUUID();
   let desktop: LaunchedDesktopApp | null = null;
+  let recipient: LaunchedDesktopApp | null = null;
   let relay: SyncRelayHandle | null = null;
+  let proxy: Awaited<ReturnType<typeof startServerProxy>> | undefined;
   try {
+    const ca = await mintLocalhostCa(workspace.baseDir);
+    const env = {
+      NODE_EXTRA_CA_CERTS: ca.caPath,
+      DOHC_ENGINE_TEST_RELAY_CA_MODE: "1",
+      DOHC_ENGINE_TEST_RELAY_CA_FILE: ca.caPath,
+      DOHC_E2E_ALLOW_INSECURE_LOOPBACK_RELAY: "0",
+      DOHC_TEST_SYNC_DEBOUNCE_MS: "150",
+      DOHC_TEST_SYNC_BACKOFF_MS: "250",
+    };
+    proxy = await startServerProxy(ca);
+    const origin = proxy.origin;
     relay = await spawnSyncRelay({
       dbPath: join(workspace.baseDir, "relay", "relay.sqlite"),
+      editLinks: { engineExecutable: resolveEngineBinary(), publicOrigin: origin, trustEnv: env },
       appPublications: true,
       linkBoundary: {
         linkKey: randomBytes(32).toString("base64url"),
@@ -160,6 +179,7 @@ test("@canvas-synced-live-reload runs live reload and isolated visitor preview f
         publicViewerOrigin: sharedDatasetViewerOrigin,
       },
     });
+    proxy.routeRelayTo(relay.baseUrl);
     const token = `test:${OWNER}`;
     const claim = await fetch(`${relay.baseUrl}/sync/workspaces`, {
       method: "POST",
@@ -172,13 +192,14 @@ test("@canvas-synced-live-reload runs live reload and isolated visitor preview f
       {
         workspaceId,
         rootPath: workspace.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
+        remote: { serverUrl: origin, ownerUserId: OWNER },
       },
     ]);
     await seedCloudCredentials(workspace, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
+      serverUrl: origin,
+      relayUrl: origin,
       userId: OWNER,
+      email: `${OWNER}@dohc.test`,
       token,
     });
     await writeWorkspaceFiles(workspace, [
@@ -203,10 +224,7 @@ test("@canvas-synced-live-reload runs live reload and isolated visitor preview f
       { path: `${APP}/data/operations.js`, contents: generateDatasetOperations(definition) },
     ]);
 
-    desktop = await launchDesktopApp({
-      workspace,
-      env: { DOHC_TEST_SYNC_DEBOUNCE_MS: "150", DOHC_TEST_SYNC_BACKOFF_MS: "250" },
-    });
+    desktop = await launchDesktopApp({ workspace, env });
     const { page, app: electronApp } = desktop;
     await expect(
       page.getByRole("button", { name: "New canvas", exact: true }).first(),
@@ -250,6 +268,44 @@ test("@canvas-synced-live-reload runs live reload and isolated visitor preview f
       });
     });
 
+    await createCanvas(page);
+    const folder = `canvas-${await page.locator("[data-current-canvas]").getAttribute("data-current-canvas")}`;
+    const plan = `${folder}/Plan.md`;
+    await writeWorkspaceFiles(workspace, [{ path: plan, contents: "# Plan\n\nBring tea.\n" }]);
+    await waitForWorkspaceFile(page, workspaceId, plan);
+    const recipientEmail = "e2e-recipient@dohc.test";
+    const share = await page.evaluate(
+      (input) =>
+        (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.createRelayShare(
+          input,
+        ),
+      { workspaceId, recipientEmail, paths: [folder], access: "edit" as const },
+    );
+    await seedCloudCredentials(other, {
+      serverUrl: origin,
+      relayUrl: origin,
+      email: recipientEmail,
+      userId: "e2e-recipient",
+      token: "test:e2e-recipient",
+    });
+    recipient = await launchDesktopApp({ workspace: other, env });
+    const editor = recipient.page;
+    await editor.getByTestId("first-run-open-share").click();
+    await editor.getByTestId("open-share-code").fill(share.shareCode);
+    await editor.getByTestId("open-share-start").click();
+    await expect(editor.getByTestId("shared-workspace-view")).toHaveAttribute(
+      "data-ready",
+      "true",
+      { timeout: 90_000 },
+    );
+    await editor.getByRole("tab", { name: "Files", exact: true }).click();
+    await editor
+      .getByRole("navigation", { name: "Shared files" })
+      .getByRole("button", { name: plan, exact: true })
+      .click();
+    const note = editor.getByTestId("markdown-editor");
+    await expect(note).toContainText("Bring tea.", { timeout: 60_000 });
+
     await test.step("Place the app on a Canvas and verify it opens cleanly without a mode bar", async () => {
       await createCanvas(page);
       await page.getByRole("button", { name: "Add", exact: true }).click();
@@ -267,11 +323,21 @@ test("@canvas-synced-live-reload runs live reload and isolated visitor preview f
     await expect.poll(() => frame.text("#items"), { timeout: 30_000 }).toBe("none");
     await expect(page.getByTestId("canvas-app-mode-bar")).toHaveCount(0);
 
-    await test.step("Live reload rebuilds edits automatically on a solo synced canvas widget", async () => {
+    await test.step("A page edit from the other canvas arrives before the owner's next build", async () => {
       await widget.getByRole("button", { name: "Widget settings" }).click();
       await page.getByRole("menuitemradio", { name: "Live reload", exact: true }).click();
       const bar = page.getByTestId("canvas-app-mode-bar");
       await expect(bar).toContainText("Live reload on");
+
+      await note.click();
+      await editor.keyboard.press(process.platform === "darwin" ? "Meta+End" : "Control+End");
+      await editor.keyboard.type(" Bring coffee too.");
+      await expect
+        .poll(() => readFile(join(workspace.rootPath, plan), "utf8").catch(() => ""), {
+          timeout: 120_000,
+          intervals: [1000],
+        })
+        .toContain("Bring coffee too.");
 
       await writeFile(join(workspace.rootPath, APP, "app.tsx"), renderAppSource("Orders v2"));
       await expect.poll(() => frame.text("h1"), { timeout: 30_000 }).toBe("Orders v2");
@@ -355,8 +421,10 @@ test("@canvas-synced-live-reload runs live reload and isolated visitor preview f
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     try {
+      await cleanupDesktopWorkspace(recipient, other);
       await relay?.stop();
     } finally {
+      await proxy?.close();
       await cleanupDesktopWorkspace(desktop, workspace);
     }
   }

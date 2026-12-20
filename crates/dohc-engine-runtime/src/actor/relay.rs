@@ -22,6 +22,40 @@ use dohc_engine_sync_http::HttpRelayTransport;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
+// A build watches folders as well as individual files. Include a change
+// replacing an ancestor, and aliases on a case-insensitive disk.
+fn disjoint_paths(inputs: &[String], changed: &[String]) -> bool {
+    use dohc_engine_files::floor::path_collision_key;
+    let inputs: Vec<_> = inputs.iter().map(|path| path_collision_key(path)).collect();
+    let within = |a: &str, b: &str| {
+        b.is_empty() || a == b || a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'))
+    };
+    changed.iter().all(|path| {
+        let key = path_collision_key(path);
+        !inputs
+            .iter()
+            .any(|input| within(input, &key) || within(&key, input))
+    })
+}
+
+#[test]
+fn live_build_inputs_include_ancestors_descendants_and_disk_aliases() {
+    let inputs = ["Orders".to_owned(), "common/Café.ts".to_owned()];
+    for path in [
+        "orders/app.ts",
+        "ORDERS. ",
+        "common",
+        "COMMON/Cafe\u{301}.ts",
+    ] {
+        assert!(!disjoint_paths(&inputs, &[path.to_owned()]), "{path}");
+    }
+    assert!(disjoint_paths(
+        &inputs,
+        &["orders-archive/a".into(), "shared/page.md".into()]
+    ));
+    assert!(!disjoint_paths(&[String::new()], &["other/page.md".into()]));
+}
+
 #[cfg(not(test))]
 use dohc_engine_storage::NoFaults as CursorFaults;
 #[cfg(test)]
@@ -1285,15 +1319,28 @@ impl ActorHandle {
         .await
     }
 
-    /// How many changes that did not originate on this computer the engine
-    /// has applied to the workspace; 0 before the first.
-    pub async fn remote_changes_applied(&self, workspace_id: String) -> Result<i64, RuntimeError> {
+    /// Read the count and its optional path evidence together on the writer.
+    pub async fn remote_changes_applied(
+        &self,
+        workspace_id: String,
+        since: Option<i64>,
+        paths: Vec<String>,
+    ) -> Result<(i64, Option<i64>), RuntimeError> {
         self.run(move |store, _cache| {
-            store
-                .read_with(|conn| {
-                    dohc_engine_storage::remote_changes_applied_in(conn, &workspace_id)
-                })
-                .map_err(RuntimeError::from)
+            store.read_with(|conn| {
+                let applied = dohc_engine_storage::remote_changes_applied_in(conn, &workspace_id)?;
+                let Some(start) = since.filter(|_| !paths.is_empty()) else {
+                    return Ok((applied, None));
+                };
+                let changed = dohc_engine_storage::remote_changes::remote_paths_since_in(
+                    conn,
+                    &workspace_id,
+                    start,
+                    applied,
+                )?;
+                let unrelated = changed.is_some_and(|changed| disjoint_paths(&paths, &changed));
+                Ok((applied, unrelated.then_some(start)))
+            })
         })
         .await
     }
