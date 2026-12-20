@@ -63,7 +63,7 @@ type ViewState =
   | { status: "checking" }
   // `ended`: this view had opened the app, so its approval ended since.
   | { status: "unapproved"; ended: boolean }
-  // `launch` keys the webview, so each launch gets a new guest. `visitors`: the tab can run as a share link's visitor.
+  // `launch` keys the webview, so each launch gets a new guest. `visitors`: the app can run as a share link's visitor.
   | {
       status: "open";
       url: string;
@@ -114,12 +114,12 @@ export function useAppView(options: {
   const [framed, setFramed] = useState(false);
   const [ended, setEnded] = useState(false);
   const [publicationId, setPublicationId] = useState<string | null>(null);
-  // Live reload is per tab and never remembered: each open starts with it off.
+  // Live reload is per view and never remembered: each open starts with it off.
   const [liveReload, setLiveReload] = useState(false);
   const [liveIssue, setLiveIssue] = useState<LiveIssue | null>(null);
   const liveReloadOn = useRef(liveReload);
   liveReloadOn.current = liveReload;
-  // The share-link visitor the owner runs the app as, per tab. None: the owner.
+  // The share-link visitor the owner runs the app as, per view. None: the owner.
   const [visitor, setVisitor] = useState<AppViewVisitor | undefined>(undefined);
   const visitorRef = useRef(visitor);
   const theme = useColorScheme();
@@ -314,7 +314,7 @@ export function useAppView(options: {
       if (!on) setLiveIssue(null);
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
-      // Turning it off closed the tab's app when the approved one couldn't open again.
+      // Turning it off closed the app when the approved one couldn't open again.
       if (on) reportError?.(LIVE_RELOAD_FAILED, cause, null);
       else fail(APP_OPEN_FAILED, cause);
     }
@@ -599,7 +599,7 @@ export function useAppView(options: {
   };
 }
 
-/** The tab's body under its toolbar. Only this part changes with the app's state. */
+/** The Widget's body. Only this part changes with the app's state. */
 export function AppViewBody(props: { view: AppView; onReview: () => void }) {
   const { view } = props;
   const { state } = view;

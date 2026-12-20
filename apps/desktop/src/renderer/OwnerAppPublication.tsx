@@ -80,8 +80,6 @@ const APP_LINK_SECRET = {
   again: "Open Review app to copy it again.",
 } as const;
 
-export { appLinkUrl };
-
 /** The local launcher answers with a loopback address only. Anything else never reaches the browser. */
 export function localLaunchUrl(raw: string): string | null {
   let url: URL;
