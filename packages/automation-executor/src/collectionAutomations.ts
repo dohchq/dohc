@@ -3136,10 +3136,15 @@ export class CollectionAutomations {
 
   /**
    * The switched-on steps that can run now and would stop if this share
-   * were made, for the share dialog. Only the owner's computer makes
-   * shares, so any other roster stops nothing.
+   * were made, for the share dialog, checked against `roster`, a listing
+   * made for it. Only the owner's computer makes shares, so any other
+   * roster stops nothing, and an unknown one is "unknown".
    */
-  async shareImpact(share: ReachShare): Promise<CollectionAutomationShareStop[]> {
+  async shareImpact(
+    share: ReachShare,
+    roster: ReachRoster,
+  ): Promise<CollectionAutomationShareStop[] | "unknown"> {
+    if (roster.kind === "unknown") return "unknown";
     await this.ready();
     const writable = this.writableCollections();
     const automations: OwnedAutomation[] = [];
@@ -3160,7 +3165,7 @@ export class CollectionAutomations {
         steps: this.reachSteps(collectionPath, automation),
       };
     });
-    const stopped = shareImpactOf(await this.options.roster(), share, reach);
+    const stopped = shareImpactOf(roster, share, reach);
     return stopped.flatMap(({ automationId, step }): CollectionAutomationShareStop[] => {
       const index = reach.findIndex((candidate) => candidate.id === automationId);
       const owner = automations[index];

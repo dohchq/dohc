@@ -16,6 +16,12 @@ export const SHARE_ROSTER_REFRESH_MS = 10 * 60_000;
 // Before a run, a roster listed longer ago than this is listed again if the
 // relay answers. Listings are also at most this frequent when they fail.
 export const SHARE_ROSTER_FRESH_MS = 60_000;
+// How long a share's check waits for a running pull before it lists.
+const SHARE_PULL_WAIT_MS = 10_000;
+const NOT_OPEN: ReachRoster = {
+  kind: "unknown",
+  problem: { kind: "unchecked", next: "Open this workspace, then try again." },
+};
 const SYNC_AGAIN = "Sync this workspace in Settings › Sync and sharing, then try again.";
 
 /**
@@ -80,6 +86,8 @@ interface RosterState {
   // many are still running.
   pullStarts: number;
   pullsRunning: number;
+  // Called when the last running pull ends.
+  pullsEnded: Array<() => void>;
   // A pull mark could not be saved. The roster is unknown until a mark or an
   // answered listing is saved.
   markFailed: boolean;
@@ -163,6 +171,7 @@ export function createShareRosters(dependencies: {
         lastAttemptMs: null,
         pullStarts: 0,
         pullsRunning: 0,
+        pullsEnded: [],
         markFailed: false,
         noAnswer: null,
         unsaved: null,
@@ -360,6 +369,48 @@ export function createShareRosters(dependencies: {
     return await known(workspaceId, state, overlapped());
   }
 
+  // Resolves once no pull is running, the workspace closed, or after SHARE_PULL_WAIT_MS.
+  function pullsSettled(state: RosterState): Promise<void> {
+    if (state.retired || state.pullsRunning === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const settle = () => {
+        clearTimeout(timer);
+        const waiting = state.pullsEnded.indexOf(settle);
+        if (waiting !== -1) state.pullsEnded.splice(waiting, 1);
+        resolve();
+      };
+      const timer = setTimeout(settle, SHARE_PULL_WAIT_MS);
+      timer.unref?.();
+      state.pullsEnded.push(settle);
+    });
+  }
+
+  // Who can edit now, for the share dialog, from a listing that starts after
+  // this call: unknown when it gets no answer, or a pull overlaps it twice.
+  async function forShare(workspaceId: string): Promise<ReachRoster> {
+    const state = stateFor(workspaceId);
+    const entry = dependencies.findWorkspace(workspaceId);
+    if (!entry || (!entry.remote && !entry.pausedRemote) || entry.shareView)
+      return await known(workspaceId, state, false);
+    // A pull running when the listing starts overlaps it, as one the push
+    // just started may, so each listing waits for running pulls first.
+    await pullsSettled(state);
+    if (state.retired) return NOT_OPEN;
+    let listed = await refresh(workspaceId);
+    if (listed === "requested" && pulledSinceListing(workspaceId, state)) {
+      await pullsSettled(state);
+      if (state.retired) return NOT_OPEN;
+      listed = await refresh(workspaceId);
+    }
+    save(workspaceId, state);
+    if (listed !== "requested")
+      return {
+        kind: "unknown",
+        problem: { kind: "unchecked", next: state.noAnswer?.next ?? "Try again in a moment." },
+      };
+    return await known(workspaceId, state, pulledSinceListing(workspaceId, state));
+  }
+
   // What this computer knows now, with no listing.
   async function known(
     workspaceId: string,
@@ -368,11 +419,7 @@ export function createShareRosters(dependencies: {
   ): Promise<ReachRoster> {
     const entry = dependencies.findWorkspace(workspaceId);
     if (state.unsaved && state.unsaved.context !== context(workspaceId)) state.unsaved = null;
-    if (!entry)
-      return {
-        kind: "unknown",
-        problem: { kind: "unchecked", next: "Open this workspace, then try again." },
-      };
+    if (!entry) return NOT_OPEN;
     const noAnswer = state.noAnswer;
     const remote = entry.remote ?? entry.pausedRemote;
     const next =
@@ -423,6 +470,7 @@ export function createShareRosters(dependencies: {
       state.again = false;
       state.retired = true;
       state.unsaved = null;
+      for (const settle of state.pullsEnded.splice(0)) settle();
     },
 
     /** This computer created, ended, or changed a share. Null names no workspace, so every open one refreshes. */
@@ -475,6 +523,7 @@ export function createShareRosters(dependencies: {
         if (ended) return;
         ended = true;
         state.pullsRunning -= 1;
+        if (state.pullsRunning === 0) for (const settle of state.pullsEnded.splice(0)) settle();
       };
     },
 
@@ -516,6 +565,7 @@ export function createShareRosters(dependencies: {
     },
 
     forRun,
+    forShare,
 
     /**
      * What the roster says now, without listing again, for showing reach.

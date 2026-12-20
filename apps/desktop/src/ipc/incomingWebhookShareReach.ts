@@ -1,6 +1,5 @@
-import { isCanvasFolder } from "@dohc/workspace-contracts/canvas";
+import { canvasListsLeftOut } from "@dohc/automation-executor/canvas-lists-left-out";
 import type { IncomingWebhooksState } from "@dohc/workspace-contracts/incoming-webhooks";
-import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { stripWindowsAliasSuffix, validateUserWritePath } from "@dohc/workspace-core";
 
 // A path as the relay's pause check compares it (`loosePathKey` in
@@ -85,16 +84,11 @@ export function webhooksAShareReaches<W extends { collectionPath: string; paused
     const stored = validated.ok ? validated.normalized : null;
     return { loose: looseKey(stored ?? raw), stored };
   });
-  // As `listsLeftOut` and `leavesOutBelow` in services/sync-relay/src/shareFilter.ts.
-  const folders =
-    listFolders !== null &&
-    granted.some(({ stored }) => stored !== null && isCanvasFolder(stored.split("/", 1)[0]))
-      ? listFolders.map(pathCollisionKey)
-      : null;
-  const leftOut = (path: string) => {
-    const at = pathCollisionKey(path);
-    return folders!.some((folder) => at === folder || at.startsWith(`${folder}/`));
-  };
+  // The same rule the automation reach check uses for outbound webhooks.
+  const leavesOutBelow = canvasListsLeftOut(
+    granted.flatMap(({ stored }) => (stored === null ? [] : [stored])),
+    listFolders,
+  );
   return webhooks.filter((webhook) => {
     if (webhook.paused) return false;
     const hook = looseKey(webhook.collectionPath);
@@ -102,8 +96,9 @@ export function webhooksAShareReaches<W extends { collectionPath: string; paused
       const within =
         loose === "" || loose === "." || hook === loose || hook.startsWith(`${loose}/`);
       if (!within) return false;
-      if (folders === null || stored === null) return true;
-      return !(leftOut(webhook.collectionPath) && !leftOut(stored));
+      return leavesOutBelow === null || stored === null
+        ? true
+        : !leavesOutBelow(stored, webhook.collectionPath);
     });
   });
 }

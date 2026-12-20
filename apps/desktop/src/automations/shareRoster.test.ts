@@ -83,6 +83,8 @@ async function listed(shares: unknown, links: unknown[] = []): Promise<RosterLis
     relay({
       "/sync/shares?workspaceId=ws-trip": { status: 200, body: shares },
       "/sync/ws-trip/shares/links": { status: 200, body: { ok: true, links } },
+      // A server that doesn't list canvas list folders, as an older one.
+      "/sync/ws-trip/webhooks": { status: 404, body: {} },
     }),
   );
   if (answer.kind !== "answered") throw new Error("the relay answered every request");
@@ -264,6 +266,109 @@ describe("keeping the roster current", () => {
       }),
     };
   }
+
+  // A listing whose canvas list folders couldn't be read knows none, even
+  // when the saved roster named some: a folder the server records later,
+  // such as the canvas folder itself, can give back what the old ones left out.
+  it.each([
+    ["the server recorded the canvas folder itself and the folders couldn't be read", {}],
+    ["the server's folders grew past what it lists", { canvasListFolders: undefined }],
+  ])("stops a canvas list's webhook again when %s", async (_why, read) => {
+    const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
+    const stock = { path: `${CANVAS}/Stock`, name: "Stock" };
+    const canvasShare = { ...ana, selector: { paths: [CANVAS], versionId: null } };
+    const listing = { grants: [canvasShare], links: [], formerGrants: [], endedGrants: [] };
+    store.setShareRoster(WORKSPACE, { ...listing, canvasListFolders: [stock.path] }, false);
+    const { rosters: r, list } = rosters(async () => ({
+      kind: "answered",
+      listing: { ...listing, ...read },
+    }));
+    const http: ReachStep = { kind: "http", target: "hooks.example.com", stepOrdinal: 0 };
+    const runs = async () =>
+      checkAutomationReach(await r.cached(WORKSPACE), {
+        id: "a",
+        collection: stock,
+        codeFiles: [],
+        steps: [http],
+      })[0];
+    expect(await runs()).toEqual({ allowed: true });
+    const roster = await r.forRun(WORKSPACE);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(roster).toMatchObject({ kind: "owner" });
+    expect(roster).not.toHaveProperty("canvasListFolders");
+    expect(await runs()).toMatchObject({ allowed: false });
+  });
+
+  it("lists again for a share's check, even when fresh, and knows no one when that listing gets no answer or a pull overlaps it", async () => {
+    seed();
+    const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
+    let answer = async (): Promise<RosterAnswer> => ({ kind: "answered", listing });
+    const { rosters: r, list } = rosters(() => answer());
+    expect(await r.forRun(WORKSPACE)).toMatchObject({ kind: "owner" });
+    expect(await r.forShare(WORKSPACE)).toMatchObject({ kind: "owner" });
+    expect(list).toHaveBeenCalledTimes(2);
+    // The saved roster doesn't stand in.
+    answer = async () => failing;
+    expect(await r.forShare(WORKSPACE)).toEqual(unchecked(failing.next));
+    // A pull starts during each listing.
+    answer = async () => {
+      r.pullStarting(WORKSPACE)();
+      return { kind: "answered", listing };
+    };
+    expect(await r.forShare(WORKSPACE)).toMatchObject({ kind: "unknown" });
+    expect(list).toHaveBeenCalledTimes(5);
+    // A pull running before it lists ends first, so it doesn't overlap.
+    answer = async () => ({ kind: "answered", listing });
+    const endPull = r.pullStarting(WORKSPACE);
+    const checked = r.forShare(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(list).toHaveBeenCalledTimes(5);
+    endPull();
+    expect(await checked).toMatchObject({ kind: "owner" });
+    expect(list).toHaveBeenCalledTimes(6);
+  });
+
+  it("waits for a pull that starts during a share's listing before listing again", async () => {
+    seed();
+    const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
+    let endPull: (() => void) | null = null;
+    const { rosters: r, list } = rosters(async () => {
+      endPull ??= r.pullStarting(WORKSPACE);
+      return { kind: "answered", listing };
+    });
+    const checked = r.forShare(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(list).toHaveBeenCalledTimes(1);
+    endPull!();
+    expect(await checked).toMatchObject({ kind: "owner" });
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits ten seconds at most for a running pull before a share's listing", async () => {
+    seed();
+    const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
+    const { rosters: r, list } = rosters(async () => ({ kind: "answered", listing }));
+    r.pullStarting(WORKSPACE);
+    const checked = r.forShare(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(list).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(1);
+    // The pull overlapped that listing, so it waits again and lists once more.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await checked).toMatchObject({ kind: "unknown" });
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a share's check stop waiting for a pull when the workspace closes", async () => {
+    seed();
+    const { rosters: r, list } = rosters(async () => failing);
+    r.pullStarting(WORKSPACE);
+    const checked = r.forShare(WORKSPACE);
+    r.close(WORKSPACE);
+    expect(await checked).toMatchObject({ kind: "unknown" });
+    expect(list).not.toHaveBeenCalled();
+  });
 
   it("refuses the pull when the mark cannot be saved, and names the write", async () => {
     seed();

@@ -6,10 +6,27 @@ import {
   SHARE_ACCESS_VALUES,
 } from "@dohc/security-contract/share-selector";
 import type { FormerEditor, ReachRoster, RosterGrant, RosterProblem } from "./automationReach";
+import { inCanvasFolder } from "./canvasListsLeftOut";
 
 // 50 pages of 1,000 grants or share links. Past this the listing is not one dohc can
 // check.
 const MAX_INVENTORY_PAGES = 50;
+// The relay lists at most this many canvas list folders
+// (MAX_LISTED_CANVAS_LIST_FOLDERS). Past it, they are unknown.
+const MAX_CANVAS_LIST_FOLDERS = 2_000;
+const CanvasListFolders = z
+  .array(z.string().min(1).max(4_096).refine(inCanvasFolder))
+  .max(MAX_CANVAS_LIST_FOLDERS);
+// The relay's own refusal, as a server without incoming webhooks gives it.
+// Its standard errors carry a `code`, such as a busy server's, so they don't match.
+const RelayRefusal = z
+  .object({
+    ok: z.literal(false),
+    error: z.string(),
+    webhooks: z.array(z.unknown()).optional(),
+    canvasListFolders: z.unknown().optional(),
+  })
+  .strict();
 
 const EndedHolder = z.object({
   grantId: z.string().min(1).max(256),
@@ -136,6 +153,15 @@ const ListedLinkSchema = z
   })
   .refine((link) => link.automationsGeneration === null || declaresFilePaths(link.grant));
 
+// A grant whose paths reach into a canvas folder, which leaves the canvas's
+// list folders out (ADR 0023). Automations it wrote, perhaps in a folder that
+// became a list after, wait for the owner once, as a former editor's do.
+function reachesCanvas(grant: z.infer<typeof GrantSchema>): boolean {
+  return grant.selector.kind !== "chat" && grant.selector.kind !== "workspace"
+    ? grant.selector.paths.some(inCanvasFolder)
+    : false;
+}
+
 // A recorded automation write requires a file scope: stored file paths, or
 // a membership's whole workspace. Group paths remain historical scope when
 // its channel no longer serves files.
@@ -194,6 +220,10 @@ export type RosterListing =
       links: ListedLink[];
       formerGrants: FormerGrant[];
       endedGrants: EndedGrant[];
+      // The list folders inside canvas folders that the relay leaves out of a
+      // canvas share, including folders that once held a list. Absent when
+      // the relay didn't list them all.
+      canvasListFolders?: string[];
     }
   | { grants: null; problem: Exclude<RosterProblem, { kind: "unchecked" }> };
 
@@ -205,6 +235,7 @@ const StoredRoster = z.union([
     links: z.array(ListedLinkSchema),
     formerGrants: z.array(FormerGrantSchema),
     endedGrants: z.array(EndedGrantSchema),
+    canvasListFolders: CanvasListFolders.optional(),
   }),
   z.object({ grants: z.null(), problem: ProblemSchema }),
 ]);
@@ -372,7 +403,10 @@ function grantedListing(
     const lowered =
       files?.memberReach?.role === "member" &&
       files.memberReach.rules.some(([, level]) => level !== "edit");
-    if (generation !== null && (revoked || files?.access !== "edit" || lowered)) {
+    if (
+      generation !== null &&
+      (revoked || files?.access !== "edit" || lowered || reachesCanvas(grant.data))
+    ) {
       formerGrants.push({ grant: grant.data, automationsGeneration: generation });
     }
   }
@@ -438,6 +472,21 @@ const byGrantId = (left: { grantId: string }, right: { grantId: string }) =>
  * Each answer is read as it arrives. Damage or a refusal decides the listing
  * at once, whatever happens to the requests after it.
  */
+/**
+ * A relay response for `listRosterGrants`. A body cut off after the headers
+ * throws, as no answer. A whole body that isn't JSON reads as undefined.
+ */
+export async function rosterResponse(
+  response: Response,
+): Promise<{ status: number; body: unknown }> {
+  const text = await response.text();
+  try {
+    return { status: response.status, body: JSON.parse(text) };
+  } catch {
+    return { status: response.status, body: undefined };
+  }
+}
+
 export async function listRosterGrants(
   workspaceId: string,
   get: (path: string) => Promise<{ status: number; body: unknown }>,
@@ -445,9 +494,14 @@ export async function listRosterGrants(
   let partial = false;
   const noAnswer = (next: string) =>
     ({ ok: false, answer: { kind: "unanswered", next, partial } }) as const;
-  async function read(
+  // The relay's response, or no answer. With `refusals`, the relay's own 503
+  // is a response.
+  async function ask(
     path: string,
-  ): Promise<{ ok: true; body: unknown } | { ok: false; answer: RosterAnswer }> {
+    refusals = false,
+  ): Promise<
+    { ok: true; response: { status: number; body: unknown } } | { ok: false; answer: RosterAnswer }
+  > {
     let response: { status: number; body: unknown };
     try {
       response = await get(path);
@@ -455,13 +509,21 @@ export async function listRosterGrants(
       return noAnswer("Check your connection, then try again.");
     }
     if (response.status === 401) return noAnswer("Sign in again, then try again.");
-    if (response.status === 408 || response.status === 429 || response.status >= 500) {
+    const refused =
+      refusals && response.status === 503 && RelayRefusal.safeParse(response.body).success;
+    if (response.status === 408 || response.status === 429 || (response.status >= 500 && !refused))
       return noAnswer("Your server is not answering. Try again later.");
-    }
-    if (response.status < 200 || response.status >= 300)
-      return { ok: false, answer: UNUSABLE_ROSTER };
+    return { ok: true, response };
+  }
+  async function read(
+    path: string,
+  ): Promise<{ ok: true; body: unknown } | { ok: false; answer: RosterAnswer }> {
+    const asked = await ask(path);
+    if (!asked.ok) return asked;
+    const { status, body } = asked.response;
+    if (status < 200 || status >= 300) return { ok: false, answer: UNUSABLE_ROSTER };
     partial = true;
-    return { ok: true, body: response.body };
+    return { ok: true, body };
   }
 
   const grants: ListedGrant[] = [];
@@ -508,12 +570,30 @@ export async function listRosterGrants(
     if (cursors.has(cursor)) return UNUSABLE_ROSTER;
     cursors.add(cursor);
   }
+  // The canvas list folders, from the owner's webhook listing. The shares
+  // answered, so one that gets no answer makes the roster unknown until a
+  // listing answers. It counts against the owner's webhook-management rate
+  // limit, so a 429 is no answer.
+  const folders = await ask(`/sync/${encodeURIComponent(workspaceId)}/webhooks`, true);
+  if (!folders.ok) return folders.answer;
+  const canvasListFolders = canvasListFoldersIn(folders.response);
   return answered({
     grants: grants.sort(byGrantId),
     links: links.sort((left, right) => byGrantId(left.grant, right.grant)),
     formerGrants: formerGrants.sort((left, right) => byGrantId(left.grant, right.grant)),
     endedGrants: endedGrants.sort(byGrantId),
+    ...(canvasListFolders ? { canvasListFolders } : {}),
   });
+}
+
+// The canvas list folders an answer gives, or null when it doesn't give them
+// all, as an older server or one past the bound doesn't. Their absence only
+// keeps every list reached. A server without incoming webhooks gives them
+// with its 503.
+function canvasListFoldersIn(response: { status: number; body: unknown }): string[] | null {
+  if (response.status !== 200 && response.status !== 503) return null;
+  const parsed = z.object({ canvasListFolders: CanvasListFolders }).safeParse(response.body);
+  return parsed.success ? parsed.data.canvasListFolders : null;
 }
 
 /** A saved listing as this build reads it, or null when it cannot. */
@@ -540,6 +620,7 @@ export function ownerRoster(ownerUserId: string, listing: unknown, next: string)
       ),
       ...links.flatMap(formerLinkOf),
     ],
+    ...(stored.canvasListFolders ? { canvasListFolders: stored.canvasListFolders } : {}),
   };
 }
 
@@ -574,6 +655,11 @@ function formerEditorOf(
 function formerLinkOf(link: ListedLink): FormerEditor[] {
   const generation = link.automationsGeneration;
   if (generation === null) return [];
-  if (!link.ended && rosterGrantOf(link.grant).files?.access === "edit") return [];
+  if (
+    !link.ended &&
+    rosterGrantOf(link.grant).files?.access === "edit" &&
+    !reachesCanvas(link.grant)
+  )
+    return [];
   return formerEditorOf(link.grant, generation, "link");
 }

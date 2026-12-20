@@ -55,6 +55,7 @@ import {
 } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 import { formulaProblems } from "@dohc/automation-executor/automation-plan";
+import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
 import {
   AUTOMATIONS_FILE_NAME,
   type CollectionAutomations,
@@ -106,10 +107,15 @@ export function registerCollectionAutomationsIpc<
   serverRuns: ServerRuns;
   /** Whether a request failed because the relay could not be reached, as offline. */
   relayUnreachable(error: unknown): boolean;
+  /** Sends what sync recorded, as a share does, so the server judges what the share will meet. */
+  pushRecorded(workspaceId: string): Promise<void>;
+  /** Who can edit the workspace, listed again for a share's automation check. */
+  rosterForShare(workspaceId: string): Promise<ReachRoster>;
   /** Active incoming webhooks that creating this share would automatically pause. */
   incomingWebhookShareStops?(
     workspaceId: string,
     paths: readonly string[],
+    options: { pushed: true },
   ): Promise<IncomingWebhookSharePause[] | "unknown">;
 }): void {
   const { serverRuns } = dependencies;
@@ -498,25 +504,36 @@ export function registerCollectionAutomationsIpc<
         if (dependencies.sharedViewOf(input.workspaceId)) {
           return { stops: [] };
         }
+        // One push serves both checks.
+        await dependencies.pushRecorded(input.workspaceId);
         const [stops, pausedWebhooks] = await Promise.all([
           input.access === "edit"
-            ? operation.state.collectionAutomations.shareImpact({
-                paths: input.paths,
-                versionId: null,
-                access: input.access,
-                recipientEmail: input.recipientEmail,
-              })
+            ? dependencies.rosterForShare(input.workspaceId).then((roster) =>
+                operation.state.collectionAutomations.shareImpact(
+                  {
+                    paths: input.paths,
+                    versionId: null,
+                    access: input.access,
+                    recipientEmail: input.recipientEmail,
+                  },
+                  roster,
+                ),
+              )
             : Promise.resolve([]),
           dependencies.incomingWebhookShareStops
             ? dependencies
-                .incomingWebhookShareStops(input.workspaceId, input.paths)
+                .incomingWebhookShareStops(input.workspaceId, input.paths, { pushed: true })
                 .catch(unlessOffline([]))
             : Promise.resolve([]),
         ]);
-        if (pausedWebhooks === "unknown") return { stops, webhooksUnchecked: true };
         return {
-          stops,
-          ...(pausedWebhooks.length > 0 ? { pausedWebhooks } : {}),
+          stops: stops === "unknown" ? [] : stops,
+          ...(stops === "unknown" ? { automationsUnchecked: true as const } : {}),
+          ...(pausedWebhooks === "unknown"
+            ? { webhooksUnchecked: true as const }
+            : pausedWebhooks.length > 0
+              ? { pausedWebhooks }
+              : {}),
         };
       },
     );

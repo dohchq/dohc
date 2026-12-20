@@ -644,9 +644,26 @@ export function createIncomingWebhookRoutes(options: {
     if (!options.limiters.admin.allow(ownerUserId, options.nowMs())) {
       return webhookJson({ ok: false, error: "too many webhook management requests" }, 429);
     }
+    // The folders a canvas share leaves out, including ones that once held a
+    // list. The owner's desktop uses them to tell which webhooks and
+    // automation steps a share reaches, so the listing gives them even when
+    // this server has no incoming webhooks. Past the budget the field is left
+    // out, and the desktop then counts every list within a shared path rather
+    // than trust part of the list.
+    const listedFolders = () => {
+      const canvasListFolders = options.storage.canvasListFolders(route.workspaceId);
+      return canvasListFolders.length <= MAX_LISTED_CANVAS_LIST_FOLDERS
+        ? { canvasListFolders }
+        : {};
+    };
+    const listing = route.route === "workspace-webhooks" && request.method === "GET";
     if (!options.linkKey) {
       return webhookJson(
-        { ok: false, error: "incoming webhooks are not configured on this server" },
+        {
+          ok: false,
+          error: "incoming webhooks are not configured on this server",
+          ...(listing ? listedFolders() : {}),
+        },
         503,
       );
     }
@@ -662,23 +679,17 @@ export function createIncomingWebhookRoutes(options: {
                 "Incoming webhooks require server-hosted automations, which are not enabled on this server.",
               // There are none, so a share pauses none.
               webhooks: [],
+              ...listedFolders(),
             },
             503,
           );
         }
-        // The folders a canvas share leaves out, including ones that once held a
-        // list, so the owner's desktop can tell which webhooks a share would pause.
-        // Past the budget the field is left out, and the desktop then counts every
-        // webhook within a shared path rather than trust part of the list.
-        const canvasListFolders = options.storage.canvasListFolders(route.workspaceId);
         return webhookJson(
           {
             ok: true,
             webhooks,
             limit: MAX_INCOMING_WEBHOOKS_PER_WORKSPACE,
-            ...(canvasListFolders.length <= MAX_LISTED_CANVAS_LIST_FOLDERS
-              ? { canvasListFolders }
-              : {}),
+            ...listedFolders(),
           },
           200,
         );
