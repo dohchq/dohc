@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   closeTestStorages,
@@ -8,6 +7,7 @@ import {
   request,
   testHandler,
   testStorage,
+  type HandlerOverrides,
 } from "../../../../services/sync-relay/src/testing";
 import {
   parseCanvasListFolders,
@@ -58,7 +58,9 @@ afterEach(async () => {
   await closeTestStorages();
 });
 
-const ownerSession: ResolveAccountSession = async (req) => {
+const ownerSession: NonNullable<HandlerOverrides["resolvePhoneCapableAccountSession"]> = async (
+  req,
+) => {
   const userId = /^Bearer user:([^ ]+)$/u.exec(req.headers.get("authorization") ?? "")?.[1];
   if (!userId) throw new Error("no session");
   return {
