@@ -31,7 +31,6 @@ vi.mock("../shell/lazyViews", async () => {
   return {
     LazyCollectionPage: (props: {
       collectionPath: string;
-      onError: (fallback: string, error: unknown, retry: null, identity: string) => void;
       readOnly?: boolean;
       receivedShare?: boolean;
       automationFocus: { automationId: string } | null;
@@ -53,18 +52,6 @@ vi.mock("../shell/lazyViews", async () => {
       return (
         <div data-testid="mock-collection-page" data-focus={props.automationFocus?.automationId}>
           {props.collectionPath}
-          <button
-            onClick={() =>
-              props.onError(
-                "Couldn’t read",
-                new Error("offline"),
-                null,
-                "collection-read:" + props.collectionPath,
-              )
-            }
-          >
-            Fail read
-          </button>
         </div>
       );
     },
@@ -133,32 +120,6 @@ const NO_COMMENTS = {
 };
 
 describe("CanvasFileModal", () => {
-  it("keeps the identity of a read failure so recovery can clear it", async () => {
-    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32" });
-    const report = vi.fn();
-    render(
-      <CanvasFileModal
-        workspaceId="home"
-        path="tasks/collection.yaml"
-        files={[]}
-        revision={0}
-        versionEpoch={0}
-        mountContentEpoch={0}
-        report={report}
-        notice={vi.fn()}
-        onOpenPath={vi.fn()}
-        onClose={vi.fn()}
-      />,
-      { wrapper: session("home") },
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "Fail read" }));
-    expect(report).toHaveBeenCalledWith(
-      "Couldn’t read",
-      expect.any(Error),
-      null,
-      "collection-read:tasks",
-    );
-  });
   it("reports partial creation failures to onFailure and resumes with the same recordId on retry", async () => {
     const createCollectionRecord = vi
       .fn()

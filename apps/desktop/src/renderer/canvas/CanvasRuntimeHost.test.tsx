@@ -896,6 +896,33 @@ describe("CanvasRuntimeHost", () => {
     expect(allowed).toBe(true);
   });
 
+  it("clears a Collection read Notice when Try again in the file window succeeds", async () => {
+    const getCollection = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockResolvedValue({
+        schema: {
+          name: "Tasks",
+          description: null,
+          fields: [{ name: "title", type: "text" }],
+          views: [],
+        },
+        objectId: "tasks",
+        reasons: [],
+      });
+    setupBridge({ getCollection });
+    renderHost();
+    const notices = await screen.findByTestId("notice-center-toggle");
+    const before = notices.getAttribute("aria-label");
+    fireEvent.click(screen.getByTestId("trigger-collection-target"));
+    const error = await screen.findByTestId("collection-error", {}, { timeout: 5000 });
+    await waitFor(() => expect(notices.getAttribute("aria-label")).not.toBe(before));
+    fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByTestId("collection-error")).toBeNull());
+    expect(getCollection).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(notices.getAttribute("aria-label")).toBe(before));
+  });
+
   it("says when the canvas cannot open a Notice, and opens Collection and automation targets", async () => {
     setupBridge();
     renderHost();
