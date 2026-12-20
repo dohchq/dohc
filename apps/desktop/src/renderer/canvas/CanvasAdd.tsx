@@ -162,7 +162,8 @@ type PickerProps = {
   initialSection?: Section | "New list";
   onOpenCanvas?: (folder: string) => void;
   findCanvases?: readonly Layout[];
-  onOpenWidget?: (location: WidgetLocation, line?: number) => void;
+  // `match`: where a Search match in the widget's file lands.
+  onOpenWidget?: (location: WidgetLocation, match?: ScrollTarget) => void;
   onOpenConversation?: (target: Conversation) => void;
   deletedFolders?: ReadonlySet<string>;
   onBrowseFiles?: () => void;
@@ -1241,7 +1242,12 @@ export function CanvasAdd({
                         .join(", ")}
                       onClick={() => {
                         if (!spotlight) add(source);
-                        else if (location && item.line) onOpenWidget?.(location, item.line);
+                        else if (location && item.line && source.kind === "file")
+                          onOpenWidget?.(location, {
+                            path: source.path,
+                            line: item.line,
+                            nonce: nextLinkNavigation(),
+                          });
                         else if (location) onOpenWidget?.(location);
                         else if (source.kind !== "file") select(item);
                         else {

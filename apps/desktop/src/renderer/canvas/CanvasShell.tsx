@@ -79,12 +79,7 @@ import { useDismiss } from "../ui/useDismiss";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
 import { openExistingFolder } from "../NewWorkspaceCard";
-import {
-  nextLinkNavigation,
-  type HeadingTarget,
-  type PageEditor,
-  type ScrollTarget,
-} from "../MarkdownView";
+import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isHtmlPath } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
@@ -2642,7 +2637,7 @@ function Desk({
                 );
                 if (card) stage.current?.centerOn(card.bounds);
               }}
-              onOpenWidget={({ canvas, card, reference }, line) => {
+              onOpenWidget={({ canvas, card, reference }, match) => {
                 const target = records
                   .find((r) => r.layout.id === canvas)
                   ?.layout.cards.find((c) => c.id === card && c.reference === reference);
@@ -2650,15 +2645,10 @@ function Desk({
                   ctx.notice("That widget is no longer on the canvas.");
                   return;
                 }
-                const source = sources.current.get(reference);
                 flushSync(() => {
                   select(canvas);
                   setActive(card);
-                  if (line && source?.kind === "file")
-                    setLanding({
-                      card,
-                      match: { path: source.path, line, nonce: nextLinkNavigation() },
-                    });
+                  if (match) setLanding({ card, match });
                 });
                 stage.current?.centerOn(target.bounds);
               }}
