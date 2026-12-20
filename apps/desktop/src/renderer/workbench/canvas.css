@@ -57,17 +57,3 @@
 [data-widget-heading] :is([data-tab-join], [data-pane-corner], [data-split-action]),
 [data-widget-heading] > span[aria-hidden] { display: none; }
 [data-widget-heading]:not(:hover, :focus-within) :is(.tab-add, [role="tab"] button) { opacity: 0; }
-
-[data-app-tools="compact"] {
-  order: 1;
-  border: 0;
-  padding: 6px 12px;
-}
-[data-app-tools="compact"] > :not(:has([data-app-approval])),
-[data-app-tools="compact"] > div > :not([data-app-approval]),
-[data-app-tools="compact"] [data-app-approval] > button:not([data-app-records], [data-status]) { display:none; }
-[data-app-tools="compact"] [data-app-approval] {
-  display: flex;
-  justify-content: space-between;
-  width: 100%;
-}

@@ -2,7 +2,6 @@
 import { act, cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useContext } from "react";
 import type {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
@@ -17,7 +16,6 @@ import {
   useAppView,
   type AppOpenCollection,
 } from "./AppView";
-import { AppReviewCollectionContext } from "./appReviewCollectionContext";
 import { WidgetFrame } from "./canvas/WidgetSettings";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
@@ -31,6 +29,7 @@ type OpenRequest = {
   viewId: string;
   colorScheme: "light" | "dark";
   inEditorTab: boolean;
+  canvasPlacementId: string;
   visitor?: "signedOut" | "a" | "b";
 };
 type AppViewRequest =
@@ -95,14 +94,16 @@ const prepared: Extract<OwnerAppPublicationResult, { kind: "prepared" }> = {
 
 let approved = true;
 let launches = 0;
+// Main offers live reload and visitors only to an owner's own app on Main.
+let ownerTools = false;
 const opened = (request: OpenRequest): AppViewResult => ({
   kind: "opened",
   viewId: request.viewId,
   publicationId,
   url: `http://127.0.0.1:4310${++launches}/`,
   partition: `dohc-app-view-${request.viewId}`,
-  liveReload: request.inEditorTab,
-  visitors: request.inEditorTab,
+  liveReload: ownerTools,
+  visitors: ownerTools,
 });
 const appView = vi.fn(async (request: AppViewRequest): Promise<AppViewResult> => {
   if (request.action === "open")
@@ -154,7 +155,6 @@ const api = {
 // jsdom has no <webview>: it renders as an unknown element, so these stand in for Electron's methods.
 const guest = {
   reload: vi.fn(),
-  stop: vi.fn(),
   goBack: vi.fn(),
   goForward: vi.fn(),
   canGoBack: vi.fn(() => true),
@@ -175,13 +175,36 @@ async function openedView() {
   fire("did-stop-loading");
 }
 const viewIdOf = () =>
-  (appView.mock.calls.find(([request]) => request.action === "open")![0] as OpenRequest).viewId;
+  (appView.mock.calls.filter(([request]) => request.action === "open").at(-1)![0] as OpenRequest)
+    .viewId;
 const opens = () => appView.mock.calls.filter(([request]) => request.action === "open").length;
 const toolbar = () => within(screen.getByTestId("app-view-host").querySelector("header")!);
+// Keys typed in the app reach dohc as shortcuts main forwards.
+function press(key: string, modifiers: { ctrlKey?: boolean } = {}) {
+  emit({
+    viewId: viewIdOf(),
+    kind: "shortcut",
+    key,
+    code: key,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    metaKey: false,
+    ...modifiers,
+  });
+}
+// A blocked download offers to open the app in the browser.
+async function openInBrowser() {
+  emit({ viewId: viewIdOf(), kind: "download-blocked", filename: "receipt.pdf" });
+  const notice = notices.report.mock.calls.at(-1)![0];
+  expect(notice.action.label).toBe("Open in browser");
+  await act(async () => notice.action.run());
+}
 
 const notices = { report: vi.fn(), clear: vi.fn(), appNotice: vi.fn() };
 type HarnessProps = {
   canvasPlacementId?: string;
+  approvals?: number;
   workspaceId?: string;
   siteRoot?: string;
   visible?: boolean;
@@ -192,7 +215,6 @@ type HarnessProps = {
 function AppViewHost(props: HarnessProps) {
   const workspaceId = props.workspaceId ?? "ws-shop";
   const appRoot = props.siteRoot ?? "preorders";
-  const reviewHost = useContext(AppReviewCollectionContext);
   const view = useAppView({
     workspaceId,
     appRoot,
@@ -200,9 +222,8 @@ function AppViewHost(props: HarnessProps) {
     enabled: true,
     visible: props.visible ?? true,
     focused: props.focused ?? true,
-    focusRequest: 0,
-    ...(props.canvasPlacementId && { canvasPlacementId: props.canvasPlacementId }),
-    approvals: reviewHost?.localApprovals(appRoot, "main") ?? 0,
+    canvasPlacementId: props.canvasPlacementId ?? "orders",
+    approvals: props.approvals ?? 0,
     holdFocus: false,
     notices,
     onOpenCollection: props.onOpenCollection,
@@ -212,19 +233,6 @@ function AppViewHost(props: HarnessProps) {
     <div data-testid="app-view-host">
       <header>
         <span>{appRoot === "preorders" ? "Preorders" : appRoot}</span>
-        <button
-          type="button"
-          data-testid="app-view-reload"
-          aria-label={view.loading ? "Stop loading" : "Reload app"}
-          disabled={!view.canReload}
-          onClick={() => (view.loading ? view.stop() : view.reload())}
-        />
-        <button
-          type="button"
-          data-testid="app-view-open-browser"
-          disabled={!view.canOpenInBrowser}
-          onClick={() => void view.openInBrowser()}
-        />
         {view.state.status === "open" && view.state.liveReload ? (
           <button
             type="button"
@@ -269,10 +277,11 @@ function Page(props: HarnessProps) {
   );
 }
 
-describe("an owner app in its tab", () => {
+describe("an owner app in its Widget", () => {
   beforeEach(() => {
     approved = true;
     launches = 0;
+    ownerTools = false;
     vi.stubGlobal("dohcDesktop", api);
     Object.assign(prototype, guest);
     document.documentElement.dataset.theme = "light";
@@ -318,7 +327,6 @@ describe("an owner app in its tab", () => {
     appView.mockImplementationOnce(() => answer.promise);
     render(<Page />);
     expect(await screen.findByTestId("app-view-checking")).toBeTruthy();
-    expect((screen.getByTestId("app-view-reload") as HTMLButtonElement).disabled).toBe(true);
     // The paper renders before the effect that asks to open the app.
     await waitFor(() =>
       expect(appView).toHaveBeenCalledWith(expect.objectContaining({ action: "open" })),
@@ -332,6 +340,7 @@ describe("an owner app in its tab", () => {
       viewId: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),
       colorScheme: "light",
       inEditorTab: false,
+      canvasPlacementId: "orders",
     });
     await act(async () => answer.resolve(opened(request)));
     const view = webview();
@@ -340,17 +349,13 @@ describe("an owner app in its tab", () => {
     expect(view.className).toContain("bg-bg");
     expect(view.className).toContain("opacity-0");
     expect(screen.getByTestId("app-view-loading").className).toContain("dohc-reveal-if-slow");
-    await userEvent.setup().click(screen.getByRole("button", { name: "Stop loading" }));
-    expect(guest.stop).toHaveBeenCalledOnce();
     fire("did-stop-loading");
     expect(webview().className).not.toContain("opacity-0");
     expect(screen.queryByTestId("app-view-loading")).toBeNull();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Reload app" }));
+    press("F5");
     expect(guest.reload).toHaveBeenCalledOnce();
-    fire("did-start-loading");
-    expect(screen.getByRole("button", { name: "Stop loading" })).toBe(
-      screen.getByTestId("app-view-reload"),
-    );
+    press("r", { ctrlKey: true });
+    expect(guest.reload).toHaveBeenCalledTimes(2);
   });
 
   it("fails on a main-frame load error or a crash, and ignores aborts and subframes", async () => {
@@ -373,7 +378,7 @@ describe("an owner app in its tab", () => {
     expect(notices.report).toHaveBeenLastCalledWith(
       expect.objectContaining({ message: APP_OPEN_FAILED }),
     );
-    await userEvent.setup().click(screen.getByTestId("app-view-reload"));
+    press("F5");
     await openedView();
     expect(opens()).toBe(2);
     fire("render-process-gone", { details: { reason: "crashed", exitCode: 1 } });
@@ -408,28 +413,14 @@ describe("an owner app in its tab", () => {
   });
 
   it("opens the app again when a fix for its crash is approved, and only then", async () => {
-    let approvals = 0;
-    const host = {
-      openReview: () => undefined,
-      closeReview: () => undefined,
-      isReviewOpen: () => false,
-      localApprovals: () => approvals,
-    };
-    const Hosted = () => (
-      <AppReviewCollectionContext.Provider value={{ ...host }}>
-        <Page />
-      </AppReviewCollectionContext.Provider>
-    );
-    const view = render(<Hosted />);
+    const view = render(<Page approvals={0} />);
     await openedView();
     // An approval made while the app runs is not one of a fix for a later crash.
-    approvals = 1;
-    view.rerender(<Hosted />);
+    view.rerender(<Page approvals={1} />);
     emit({ viewId: viewIdOf(), kind: "app-crashed", message: "TypeError: trips is undefined" });
     expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
     expect(opens()).toBe(1);
-    approvals = 2;
-    view.rerender(<Hosted />);
+    view.rerender(<Page approvals={2} />);
     await openedView();
     expect(opens()).toBe(2);
   });
@@ -447,8 +438,6 @@ describe("an owner app in its tab", () => {
     ).toBeTruthy();
     expect(opens()).toBe(2);
     expect(screen.queryByTestId("app-view-webview")).toBeNull();
-    expect((screen.getByTestId("app-view-reload") as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByTestId("app-view-open-browser") as HTMLButtonElement).disabled).toBe(true);
     cleanup();
 
     approved = true;
@@ -482,8 +471,6 @@ describe("an owner app in its tab", () => {
     const onOpenCollection = vi.fn();
     const { rerender } = render(<Page onOpenCollection={onOpenCollection} />);
     await openedView();
-    // Only a page that can open a Collection beside the app asks main for the ability.
-    expect(appView).toHaveBeenCalledWith(expect.objectContaining({ inEditorTab: true }));
     const request = {
       viewId: viewIdOf(),
       kind: "app-open-collection",
@@ -511,23 +498,27 @@ describe("an owner app in its tab", () => {
     expect(onOpenCollection).toHaveBeenCalledTimes(2);
   });
 
-  it("opens the app in the browser from the toolbar, and refuses an address off this device", async () => {
+  it("opens the app in the browser from a blocked download, and refuses an address off this device", async () => {
     const reportError = vi.fn();
     render(<Page reportError={reportError} />);
     await openedView();
-    await userEvent.setup().click(screen.getByTestId("app-view-open-browser"));
+    await openInBrowser();
     expect(publishOwnerApp).toHaveBeenCalledWith({
       action: "launchLocal",
       workspaceId: "ws-shop",
       publicationId,
     });
-    expect(api.openExternalUrl).toHaveBeenCalledExactlyOnceWith({ url: "http://127.0.0.1:43123/" });
+    await waitFor(() =>
+      expect(api.openExternalUrl).toHaveBeenCalledExactlyOnceWith({
+        url: "http://127.0.0.1:43123/",
+      }),
+    );
     publishOwnerApp.mockResolvedValueOnce({
       kind: "localLaunched",
       publicationId,
       url: "http://localhost:43123/",
     });
-    await userEvent.setup().click(screen.getByTestId("app-view-open-browser"));
+    await openInBrowser();
     await waitFor(() =>
       expect(reportError).toHaveBeenCalledWith(
         "dohc could not open this app in your browser.",
@@ -538,7 +529,7 @@ describe("an owner app in its tab", () => {
     expect(api.openExternalUrl).toHaveBeenCalledOnce();
   });
 
-  it("drops a browser open that answers after its tab closed or moved to another workspace", async () => {
+  it("drops a browser open that answers after its Widget closed or moved to another workspace", async () => {
     const reportError = vi.fn();
     let launch = deferred<OwnerAppPublicationResult>();
     publishOwnerApp.mockImplementation((request) =>
@@ -546,7 +537,7 @@ describe("an owner app in its tab", () => {
     );
     const view = render(<Page workspaceId="ws-old" reportError={reportError} />);
     await openedView();
-    await userEvent.setup().click(screen.getByTestId("app-view-open-browser"));
+    await openInBrowser();
     view.rerender(<Page workspaceId="ws-shop" reportError={reportError} />);
     await waitFor(() =>
       expect(appView).toHaveBeenCalledWith(
@@ -556,7 +547,7 @@ describe("an owner app in its tab", () => {
     await act(async () => launch.reject(new Error("engine stopped")));
     await openedView();
     launch = deferred<OwnerAppPublicationResult>();
-    await userEvent.setup().click(screen.getByTestId("app-view-open-browser"));
+    await openInBrowser();
     view.unmount();
     await act(async () =>
       launch.resolve({ kind: "localLaunched", publicationId, url: "http://127.0.0.1:43123/" }),
@@ -599,13 +590,14 @@ describe("an owner app in its tab", () => {
     expect(toolbar().getByText("Preorders")).toBeTruthy();
   });
 
-  it("turns live reload on in the owner's tab and shows why a save didn't run", async () => {
+  it("turns live reload on where main offers it and shows why a save didn't run", async () => {
     const { unmount } = render(<Page />);
     await openedView();
     expect(screen.queryByTestId("app-view-live-reload")).toBeNull();
     unmount();
     appView.mockClear();
-    render(<Page onOpenCollection={() => undefined} />);
+    ownerTools = true;
+    render(<Page />);
     const toggle = await screen.findByTestId("app-view-live-reload");
     const user = userEvent.setup();
     const viewId = viewIdOf();
@@ -628,7 +620,7 @@ describe("an owner app in its tab", () => {
     );
     emit({ viewId, kind: "live-reloaded" } as never);
     expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
-    // A save that crashes the app keeps the tab, so the next save can bring it back.
+    // A save that crashes the app keeps it open, so the next save can bring it back.
     emit({ viewId, kind: "app-crashed", message: "TypeError: trips is undefined" });
     expect(screen.getByTestId("app-view-live-issue").textContent).toBe(
       `${LIVE_CRASHED}TypeError: trips is undefined`,
@@ -657,7 +649,8 @@ describe("an owner app in its tab", () => {
     expect(screen.queryByTestId("app-view-as")).toBeNull();
     unmount();
     appView.mockClear();
-    render(<Page onOpenCollection={() => undefined} />);
+    ownerTools = true;
+    render(<Page />);
     const user = userEvent.setup();
     const lastOpen = () =>
       appView.mock.calls.filter(([request]) => request.action === "open").at(-1)![0];

@@ -1,12 +1,11 @@
 import { activityAffectsFiles, ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
-import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   AppWindow,
   ChevronDown,
   ChevronRight,
   CircleCheck,
   CircleDashed,
-  Database,
   EyeOff,
   History,
   Link as LinkIcon,
@@ -20,12 +19,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { sharingWords } from "@dohc/interface-words/sharing";
-import type { AddressedDatasetDescription } from "@dohc/cli/dataset";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
 
-import { createActivityCoalescer } from "./workspaceActivityCoalescer";
 import {
   OwnerAppPublicationResult,
   type OwnerAppPublicationRequest,
@@ -34,7 +31,6 @@ import {
   AppAccessSummary,
   CollectionPermissionCard,
   DatasetPermissionCard,
-  useAppDataset,
   ExternalCallsCard,
   ExternalNetworkCard,
   SignInRow,
@@ -42,11 +38,7 @@ import {
   type LinkReadChoice,
   type ReportPermissionError,
 } from "./AppPermissionsCard";
-import {
-  AppReviewCollectionContext,
-  appLinkUrl,
-  type AppReviewCollectionTarget,
-} from "./appReviewCollectionContext";
+import { appLinkUrl } from "./appReviewCollectionContext";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { Overlay } from "./Overlay";
@@ -177,43 +169,23 @@ const More = ({ children }: { children: ReactNode }) => (
 );
 
 // onLocalChange runs after anything that may change this device's approvals, so other views read them again.
-// localApproval says how an app approved here opens: in its tab, in the browser, or not at all.
+// An app approved here opens in its Widget on its own.
 // access: the shell's workspace server connection, and that server's address, so a signed-out Publish box can say so.
 // forMembers prepares the app for Workspace members as soon as it can, as after Promote.
 type PublicationProps = {
   workspaceId: string;
   appRoot: string;
   title?: string;
-  localApproval?: "tab" | "browser" | null;
   publishOnly?: boolean;
   forMembers?: boolean;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
-  onLocalApproval?: () => void;
   onCollectionsChange?: () => void;
-  onActiveShareUrl?: (url: string | null) => void;
   access?: { context: AccessContext; server: string | null };
-  version?: { id: string; name: string } | null;
-};
-
-export interface AppRecords {
-  datasets: readonly AddressedDatasetDescription[];
-  onOpen(datasetPath: string, tableId: string): void;
-}
-
-type ControlProps = PublicationProps & {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  testId: string;
-  triggerLabel?: string;
-  disabled?: boolean;
-  hideTrigger?: boolean;
-  showStatus?: boolean;
-  dataButton?: { publicationId: string | null } & Partial<AppRecords>;
 };
 
 /** Lists app source files that hold a likely secret token. It never blocks the review. */
-export function LikelySecretsWarning(props: { secrets: Prepared["likelySecrets"] }) {
+function LikelySecretsWarning(props: { secrets: Prepared["likelySecrets"] }) {
   const count = props.secrets.length;
   return (
     <div
@@ -238,66 +210,7 @@ export function LikelySecretsWarning(props: { secrets: Prepared["likelySecrets"]
   );
 }
 
-/** Review app: the person's one way to see what the app can reach, and to approve or publish it. */
-export function OwnerAppPublication(props: ControlProps) {
-  return (
-    <PublicationControl
-      key={`${props.workspaceId}\0${props.version?.id ?? "main"}\0${props.appRoot}`}
-      {...props}
-    />
-  );
-}
-
 type ReviewStatus = { status: "approved" | "changed"; approval: LocalPublication | null } | null;
-
-// A form can read choices from another table. Only the approved create action
-// identifies where its answers go. Leave other bindings to the full review.
-function useFormRecords(
-  { workspaceId, dataButton: data }: ControlProps,
-  approval: LocalPublication | null,
-) {
-  const [binding, more] =
-    data?.onOpen && approval && approval.publicationId === data.publicationId
-      ? approvedCapabilities(approval)
-      : [];
-  const form =
-    !more && binding?.kind === "dataset" && binding.createFields?.length === 1 ? binding : null;
-  const listed = data?.datasets?.find((entry) => entry.datasetId === form?.datasetId);
-  // A refresh returns the sidebar to page one. The form may still write to a later page.
-  const missing = listed ? undefined : form?.datasetId;
-  const { value, retry, error, pending } = useAppDataset(workspaceId, missing, {
-    key: JSON.stringify([workspaceId, missing, form?.revisionSha256]),
-    manual: true,
-  });
-  useEffect(() => {
-    if (!missing) return;
-    void retry();
-    // A move or second copy on a later page can leave page one unchanged.
-    const refresh = createActivityCoalescer(() => void retry());
-    const stop = bridge().onWorkspaceActivity((event) => {
-      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
-      if (activityAffectsFiles(event)) refresh.schedule();
-    });
-    return () => {
-      stop();
-      refresh.cancel();
-    };
-  }, [missing, retry, workspaceId]);
-  const dataset = listed ?? (error ? null : value);
-  if (!form) return null;
-  if (
-    !dataset?.datasetPath ||
-    dataset.archived ||
-    (dataset.datasetAddressStatus && dataset.datasetAddressStatus !== "available")
-  )
-    return null;
-  const operationId = form.createFields![0]!.operationId;
-  const create = dataset.operations.find(
-    (op) => op.operationId === operationId && op.kind === "create",
-  );
-  if (!create) return null;
-  return { datasetPath: dataset.datasetPath, tableId: create.tableId, name: dataset.name, pending };
-}
 
 // checkLocal captures waiting edits before it reads an approved app's source, so a burst of saves in the app's folder,
 // as an agent's edit makes, runs one check once the folder settles.
@@ -306,10 +219,9 @@ export function useReviewStatus(
   workspaceId: string,
   appRoot: string,
   enabled: boolean,
-  versionId = "main",
 ): ReviewStatus {
   const { value, retry } = useWorkspaceQuery<ReviewStatus>(useWorkspaceSession(), {
-    key: `app-review-status:${workspaceId}:${versionId}:${appRoot}`,
+    key: `app-review-status:${workspaceId}:main:${appRoot}`,
     manual: true,
     // A failed check shows no status until a later check answers.
     load: async () => {
@@ -318,7 +230,7 @@ export function useReviewStatus(
           action: "checkLocal",
           workspaceId,
           appRoot,
-          versionId,
+          versionId: "main",
           sourceIfApproved: true,
         });
         if (checked.kind !== "localChecked") return null;
@@ -361,87 +273,11 @@ export function useReviewStatus(
 export function OwnerAppReviewDialog(
   props: PublicationProps & {
     visible: boolean;
-    onOpenCollection?: (target: AppReviewCollectionTarget) => void;
     onClose: () => void;
     onReopen: () => void;
   },
 ) {
   return <PublicationDialog {...props} />;
-}
-
-function PublicationControl(props: ControlProps) {
-  const statusQuery = useReviewStatus(
-    props.workspaceId,
-    props.appRoot,
-    !!props.showStatus && !props.hideTrigger && !props.open && !props.disabled,
-    props.version?.id,
-  );
-  const review = props.showStatus ? statusQuery : null;
-  const status = review?.status;
-  const records = useFormRecords(props, review?.approval ?? null);
-  const reviewHost = useContext(AppReviewCollectionContext);
-  const closeDialog = () => {
-    props.onOpenChange(false);
-  };
-  return (
-    <>
-      {props.hideTrigger ? null : (
-        <SecondaryButton
-          size="compact"
-          data-testid={props.testId}
-          data-status={status ?? "review"}
-          title={status ? "Review app" : undefined}
-          className={
-            status === "changed"
-              ? "inline-flex items-center gap-1 border-warning/40! bg-warning/10! font-medium text-warning! enabled:hover:bg-warning/20! enabled:hover:text-warning!"
-              : "inline-flex items-center gap-1"
-          }
-          disabled={props.disabled}
-          onClick={() => props.onOpenChange(true)}
-        >
-          {status === "approved" ? (
-            <>
-              <CircleCheck size={12} aria-hidden className="shrink-0 text-success" />
-              Approved
-            </>
-          ) : status === "changed" ? (
-            <>
-              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
-              Source changed · Review
-            </>
-          ) : (
-            (props.triggerLabel ?? "Review app")
-          )}
-        </SecondaryButton>
-      )}
-      {props.dataButton ? (
-        <SecondaryButton
-          size="compact"
-          data-testid="app-view-data"
-          data-app-records=""
-          disabled={props.disabled || records?.pending}
-          title={records ? `Open ${records.name}` : "See which data this app can use"}
-          onClick={() =>
-            records
-              ? props.dataButton?.onOpen?.(records.datasetPath, records.tableId)
-              : props.onOpenChange(true)
-          }
-          className="inline-flex items-center gap-1"
-        >
-          <Database size={12} aria-hidden className="shrink-0" />
-          {records ? "View records" : "Data"}
-        </SecondaryButton>
-      ) : null}
-      {!reviewHost && props.open && !props.disabled ? (
-        <PublicationDialog
-          {...props}
-          visible={props.open}
-          onClose={closeDialog}
-          onReopen={() => props.onOpenChange(true)}
-        />
-      ) : null}
-    </>
-  );
 }
 
 function PublishedDatasetDetails({
@@ -450,16 +286,12 @@ function PublishedDatasetDetails({
   reportError,
   open,
   onOpenChange,
-  onOpenCollection,
-  openCollectionDisabled = false,
 }: {
   capability: AppDatasetCapability;
   workspaceId: string;
   reportError: ReportPermissionError;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onOpenCollection?: (target: AppReviewCollectionTarget) => void;
-  openCollectionDisabled?: boolean;
 }) {
   return (
     <details
@@ -474,14 +306,10 @@ function PublishedDatasetDetails({
             reportError={reportError}
             workspaceId={workspaceId}
             capability={capability}
-            onOpenCollection={onOpenCollection}
-            openCollectionDisabled={openCollectionDisabled}
             narrow
             loadDisplay
           />
-          {onOpenCollection ? null : (
-            <p className="m-0">Open the Collection to view and manage its records.</p>
-          )}
+          <p className="m-0">Open the Collection to view and manage its records.</p>
         </div>
       ) : null}
     </details>
@@ -620,13 +448,11 @@ type LocalReview = { status: "loading" } | { status: "failed" } | (Checked & { s
 function PublicationDialog(
   props: PublicationProps & {
     visible: boolean;
-    onOpenCollection?: (target: AppReviewCollectionTarget) => void;
     onClose: () => void;
     onReopen: () => void;
   },
 ) {
-  const versionId = props.version?.id ?? "main";
-  const [view, setView] = useState<"local" | "links">(props.localApproval ? "local" : "links");
+  const [view, setView] = useState<"local" | "links">("local");
   const [openDatasetDetails, setOpenDatasetDetails] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -740,14 +566,6 @@ function PublicationDialog(
   };
   const committing =
     busy === "approve" || busy === "withdraw" || busy === "revokeCollection" || responsesBusy;
-  const committingRef = useRef(committing);
-  committingRef.current = committing;
-  const openCollection = props.onOpenCollection
-    ? (target: AppReviewCollectionTarget) => {
-        if (committingRef.current) return;
-        props.onOpenCollection?.(target);
-      }
-    : undefined;
   // Backend data errors go to the shell's Notices when root passes reportShellError; otherwise this dialog's own alert line.
   const reportError: ReportPermissionError =
     props.reportError ?? ((fallback, cause) => setError(ipcErrorMessage(cause, fallback)));
@@ -888,9 +706,7 @@ function PublicationDialog(
   // Signed out of the workspace's server: Share links offers Connect server instead of reading the list.
   // The links view keeps its own errors, so only the review on this device skips the list.
   const linksSignedOut =
-    !!props.localApproval &&
-    !!props.access &&
-    accessReasonForLane(props.access.context.facts, "granted") === "signed-out";
+    !!props.access && accessReasonForLane(props.access.context.facts, "granted") === "signed-out";
   useEffect(() => {
     let current = true;
     setPublicationsLoading(true);
@@ -982,7 +798,6 @@ function PublicationDialog(
   const [phones, setPhones] = useState<Phones>(null);
   const [phonesReload, setPhonesReload] = useState(0);
   useEffect(() => {
-    if (!props.localApproval || props.version) return;
     let current = true;
     void (async () => {
       const settings = await api.getUserSettings();
@@ -1000,7 +815,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, props.localApproval, props.version, phonesReload]);
+  }, [api, props.workspaceId, props.appRoot, phonesReload]);
   const retryPhones = async (appRoot: string | null) => {
     try {
       await api.retryPhoneApp({ workspaceId: props.workspaceId, appRoot });
@@ -1016,7 +831,6 @@ function PublicationDialog(
 
   // The approval here, whether the source still matches it, and any staged review. Nothing here compiles the app.
   useEffect(() => {
-    if (!props.localApproval) return;
     let current = true;
     setLocalReview({ status: "loading" });
     clearLocal();
@@ -1026,7 +840,7 @@ function PublicationDialog(
         action: "checkLocal",
         workspaceId: props.workspaceId,
         appRoot: props.appRoot,
-        versionId,
+        versionId: "main",
       });
       if (!current) return;
       if (checked.kind !== "localChecked") throw new Error(checkFailed);
@@ -1043,15 +857,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [
-    api,
-    props.workspaceId,
-    props.appRoot,
-    props.localApproval,
-    props.publishOnly,
-    localReload,
-    versionId,
-  ]);
+  }, [api, props.workspaceId, props.appRoot, props.publishOnly, localReload]);
 
   const review = localReview.status === "ready" ? localReview : null;
   const approval = review?.approval ?? null;
@@ -1063,7 +869,7 @@ function PublicationDialog(
   const changed = review?.review === "changed";
   // Only a first review stages the island, which creates its Collections. A changed source prepares like any app, so an
   // island that now calls outside services can still be approved here.
-  const stageIsland = props.appRoot === ISLAND_APP_ROOT && versionId === "main" && !approval;
+  const stageIsland = props.appRoot === ISLAND_APP_ROOT && !approval;
   const needsCandidate = !!review && !staged && (!approval || changed);
 
   // A first review or changed source shows the exact candidate, so approval binds what the person read.
@@ -1080,7 +886,7 @@ function PublicationDialog(
               action: "prepareLocal",
               workspaceId: props.workspaceId,
               appRoot: props.appRoot,
-              versionId,
+              versionId: "main",
             },
       );
       if (result.kind === "staged" && result.stage.appRoot === props.appRoot) {
@@ -1275,7 +1081,6 @@ function PublicationDialog(
       closePreview();
       localChanged();
       if (result.collectionsApplied.length > 0) props.onCollectionsChange?.();
-      if (props.localApproval === "browser") await openApproved(result.publicationId);
       if (alive.current && mine === request.current) props.onClose();
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
@@ -1336,9 +1141,7 @@ function PublicationDialog(
       localCandidateRef.current = null;
       setLocalCandidate(null);
       localChanged();
-      props.onLocalApproval?.();
-      // An app in a tab reopens there on its own once approved.
-      if (props.localApproval === "browser") await openApproved(result.publicationId);
+      // The app reopens in its Widget on its own once approved.
       if (alive.current && mine === request.current) props.onClose();
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
@@ -1558,7 +1361,6 @@ function PublicationDialog(
         clearLocal();
         clearPrepared();
         localChanged();
-        if (props.localApproval === "browser") await openApproved(result.publicationId);
         if (alive.current && mine === request.current) props.onClose();
         return;
       }
@@ -1794,7 +1596,7 @@ function PublicationDialog(
       ? !!approval.signIn
       : !!localCandidate?.signIn;
   // The approved build keeps its access while changed source waits, so its switch stays too.
-  const shownSummary = versionId === "main" ? approval?.workSummary : undefined;
+  const shownSummary = approval?.workSummary;
   // Turning it on grants access, so the switch moves only once main confirms.
   const workSummarySwitch = shownSummary
     ? {
@@ -1823,8 +1625,7 @@ function PublicationDialog(
   // Share links show once the server returns this app's publications. It stays hidden when the workspace is not synced,
   // the server does not publish apps here, or the sync status reports the server unreachable. Any other failure keeps
   // the label with one line and Try again, which stays while it reloads. Publishing on a link never needs approval here.
-  const activeVersionId = props.version?.id ?? "main";
-  const publicationAppUrl = (publication: Publication, matchVersionId?: string): string | null => {
+  const publicationAppUrl = (publication: Publication): string | null => {
     if (
       publication.manifestUnavailable ||
       publication.appRoot !== props.appRoot ||
@@ -1834,16 +1635,9 @@ function PublicationDialog(
     )
       return null;
     const match = links.find(
-      (link) =>
-        link.shareId === publication.shareId &&
-        link.grantId === publication.grantId &&
-        (matchVersionId === undefined || (link.selector.versionId ?? "main") === matchVersionId),
+      (link) => link.shareId === publication.shareId && link.grantId === publication.grantId,
     );
-    const created =
-      createdLink?.grantId === publication.grantId &&
-      (matchVersionId === undefined || matchVersionId === "main")
-        ? createdLink.url
-        : null;
+    const created = createdLink?.grantId === publication.grantId ? createdLink.url : null;
     return appLinkUrl(match?.url ?? created, publication.publicationId);
   };
   const showLinks =
@@ -1864,24 +1658,6 @@ function PublicationDialog(
         !publication.operatorTakedown &&
         (publication.audience === "workspace") === members,
     );
-  const onActiveShareUrlRef = useRef(props.onActiveShareUrl);
-  onActiveShareUrlRef.current = props.onActiveShareUrl;
-  const resolvedShareUrl =
-    !loading &&
-    !publicationsLoading &&
-    !loadError &&
-    !publicationsError &&
-    !linksFailed &&
-    !linksHidden
-      ? (live(false)
-          .map((publication) => publicationAppUrl(publication, activeVersionId))
-          .find((url): url is string => url !== null) ?? null)
-      : undefined;
-  useEffect(() => {
-    if (props.visible && resolvedShareUrl !== undefined) {
-      onActiveShareUrlRef.current?.(resolvedShareUrl);
-    }
-  }, [props.visible, resolvedShareUrl]);
   const sourceRevision = review?.source?.sourceRevision ?? null;
   // Unknown source counts as current, so a failed check never claims changes.
   const current = (rows: OwnPublication[]) =>
@@ -2169,20 +1945,6 @@ function PublicationDialog(
                   {folder}
                 </span>
               ) : null}
-              {props.version ? (
-                <>
-                  <span
-                    data-testid="app-publication-version"
-                    className="min-w-0 truncate"
-                    title={props.version.name}
-                  >
-                    {props.version.name}
-                  </span>
-                  <span data-testid="app-publication-read-only" className="shrink-0">
-                    Read-only preview
-                  </span>
-                </>
-              ) : null}
               {paths ? (
                 <button
                   type="button"
@@ -2422,7 +2184,7 @@ function PublicationDialog(
                         : setLocalReload((value) => value + 1)
                     }
                   />
-                  {!props.version && review?.history?.length ? (
+                  {review?.history?.length ? (
                     <section aria-labelledby="app-history-title" data-testid="app-earlier-versions">
                       <h3
                         id="app-history-title"
@@ -2531,23 +2293,19 @@ function PublicationDialog(
                       data-testid="app-publish-rows"
                       className="m-0 list-none divide-y divide-line rounded-lg border border-line bg-bg p-0"
                     >
-                      {props.version ? null : (
-                        <>
-                          <AudienceRow
-                            icon={LinkIcon}
-                            testId="app-publish-link"
-                            label="Anyone with the link"
-                            {...linkRowState()}
-                          />
-                          <AudienceRow
-                            icon={Users}
-                            testId="app-publish-members"
-                            label={MEMBERS_LABEL}
-                            {...membersRowState()}
-                          />
-                          {phonesRow}
-                        </>
-                      )}
+                      <AudienceRow
+                        icon={LinkIcon}
+                        testId="app-publish-link"
+                        label="Anyone with the link"
+                        {...linkRowState()}
+                      />
+                      <AudienceRow
+                        icon={Users}
+                        testId="app-publish-members"
+                        label={MEMBERS_LABEL}
+                        {...membersRowState()}
+                      />
+                      {phonesRow}
                       <li className="flex items-center justify-end px-1.5 py-1">
                         <GhostButton disabled={rowBusy} onClick={manage}>
                           Manage publications
@@ -2566,7 +2324,7 @@ function PublicationDialog(
                 <p role="status" className="m-0 text-[13px] text-muted">
                   Preparing app…
                 </p>
-              ) : (props.publishOnly || review) && synced === false && !props.version ? (
+              ) : (props.publishOnly || review) && synced === false ? (
                 <p data-testid="app-publish-unsynced" className="m-0 text-[12px] text-muted">
                   Sync this workspace to publish it.
                 </p>
@@ -2716,11 +2474,7 @@ function PublicationDialog(
                   disabled={!!busy || responsesBusy}
                   onClick={() => void approve()}
                 >
-                  {busy === "approve"
-                    ? "Restoring…"
-                    : props.localApproval === "browser"
-                      ? "Restore and open"
-                      : "Restore version"}
+                  {busy === "approve" ? "Restoring…" : "Restore version"}
                 </PrimaryButton>
               </footer>
             </>
@@ -2796,8 +2550,6 @@ function PublicationDialog(
                         workspaceId={props.workspaceId}
                         key={collectionKey(prepared.approvalId, capability.datasetId)}
                         capability={capability}
-                        onOpenCollection={openCollection}
-                        openCollectionDisabled={committing}
                         {...(reactivating || preparedForMembers ? {} : { linkReadChoice })}
                       />
                     ) : (
@@ -3022,8 +2774,6 @@ function PublicationDialog(
                                           return next;
                                         })
                                       }
-                                      onOpenCollection={openCollection}
-                                      openCollectionDisabled={committing}
                                     />
                                   );
                                 })
@@ -3162,7 +2912,7 @@ function PublicationDialog(
                   ) : null}
                 </>
               )}
-              {synced === false || props.version || folderLink || outsideFolder ? null : (
+              {synced === false || folderLink || outsideFolder ? null : (
                 <div className="flex items-center justify-between gap-3">
                   <p className="m-0 text-[12px] text-muted">
                     Make a view link to {folderLabel} and review the app on it.
@@ -3183,22 +2933,16 @@ function PublicationDialog(
                 </div>
               )}
               <footer className="flex justify-end gap-2">
-                {props.localApproval ? (
-                  <SecondaryButton
-                    disabled={committing}
-                    onClick={() => {
-                      setError(null);
-                      setNotice(null);
-                      setView("local");
-                    }}
-                  >
-                    Back
-                  </SecondaryButton>
-                ) : (
-                  <SecondaryButton disabled={committing} onClick={props.onClose}>
-                    Cancel
-                  </SecondaryButton>
-                )}
+                <SecondaryButton
+                  disabled={committing}
+                  onClick={() => {
+                    setError(null);
+                    setNotice(null);
+                    setView("local");
+                  }}
+                >
+                  Back
+                </SecondaryButton>
                 {synced === false ? null : (
                   <PrimaryButton
                     disabled={

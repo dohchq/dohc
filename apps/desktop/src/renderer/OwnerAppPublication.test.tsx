@@ -21,7 +21,7 @@ import type {
   OwnerAppPublicationResult,
 } from "../ipc/ownerAppPublicationContract";
 import { deferred } from "../testing/deferred";
-import { OwnerAppPublication as Control, OwnerAppReviewDialog } from "./OwnerAppPublication";
+import { OwnerAppReviewDialog, useReviewStatus } from "./OwnerAppPublication";
 import { type AppPreviewResult } from "../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
@@ -189,24 +189,39 @@ const api = {
 const actions = (action: OwnerAppPublicationRequest["action"]) =>
   api.publishOwnerApp.mock.calls.map(([input]) => input).filter((input) => input.action === action);
 
-// The page owns whether the dialog is open.
+// The App Widget owns whether the dialog is open, and closes it for another app.
 function OwnerAppPublication(
-  props: Omit<ComponentProps<typeof Control>, "open" | "onOpenChange" | "testId">,
+  props: Omit<ComponentProps<typeof OwnerAppReviewDialog>, "visible" | "onClose" | "onReopen">,
 ) {
   const context = `${props.workspaceId}\0${props.appRoot}`;
   const [openFor, setOpenFor] = useState<string | null>(null);
   return (
-    <Control
-      {...props}
-      open={openFor === context}
-      onOpenChange={(open) => setOpenFor(open ? context : null)}
-      testId="app-view-review"
-    />
+    <>
+      <button type="button" onClick={() => setOpenFor(context)}>
+        Review app
+      </button>
+      {openFor === context ? (
+        <OwnerAppReviewDialog
+          {...props}
+          visible
+          onClose={() => setOpenFor(null)}
+          onReopen={() => setOpenFor(context)}
+        />
+      ) : null}
+    </>
   );
 }
 
+function ReviewStatusProbe(props: { workspaceId: string; appRoot: string }) {
+  const status = useReviewStatus(props.workspaceId, props.appRoot, true);
+  return <output data-testid="app-review-status">{status?.status ?? "review"}</output>;
+}
+
+// Opens the dialog and goes to its links through Manage publications.
 async function open() {
-  await userEvent.setup().click(screen.getByRole("button", { name: "Review app" }));
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Review app" }));
+  await user.click(await screen.findByRole("button", { name: "Manage publications" }));
   await waitFor(() => expect(screen.queryByText("Loading links…")).toBeNull());
 }
 async function review() {
@@ -418,7 +433,7 @@ describe("owner app publication", () => {
       true,
     );
     view.rerender(<OwnerAppPublication workspaceId="ws-other" appRoot="other" />);
-    await open();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Review app" }));
     await act(async () =>
       pending.resolve({
         kind: "collectionRevoked",
@@ -556,116 +571,10 @@ describe("owner app publication", () => {
           workspaceId="ws-trip"
           appRoot="trip"
           title="Trip planner"
-          localApproval="tab"
           {...props}
         />,
       );
     }
-    it("opens the records the approved form creates, even when it reads choices from another table", async () => {
-      const listeners = new Set<Parameters<typeof api.onWorkspaceActivity>[0]>();
-      api.onWorkspaceActivity.mockImplementation((listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      });
-      const form = {
-        ...localRow,
-        datasetCapability: {
-          ...approvedAccess,
-          createFields: [{ operationId: submitOperation.operationId, fieldIds: ["item"] }],
-        },
-      };
-      api.publishOwnerApp.mockImplementation(local([form]));
-      const onOpen = vi.fn();
-      const collection = {
-        datasetId: approvedAccess.datasetId,
-        name: "Orders",
-        datasetPath: "orders/dataset.json",
-        revision: approvedAccess.revision,
-        revisionSha256: approvedAccess.revisionSha256,
-        tables: [
-          { tableId: "choices", name: "Products", fields: [] },
-          { tableId: "entries", name: "Orders", fields: [] },
-        ],
-        operations: [
-          {
-            ...listOperation,
-            kind: "read" as const,
-            label: "Choices",
-            tableId: "choices",
-            fieldIds: [],
-          },
-          {
-            ...submitOperation,
-            kind: "create" as const,
-            label: "Order",
-            tableId: "entries",
-            fieldIds: ["item"],
-          },
-        ],
-      };
-      const props = {
-        workspaceId: "ws-trip",
-        appRoot: "trip",
-        showStatus: true,
-        dataButton: { publicationId: form.publicationId, datasets: [collection], onOpen },
-      };
-      const view = render(<OwnerAppPublication {...props} />);
-      await userEvent.setup().click(await screen.findByRole("button", { name: "View records" }));
-      expect(onOpen).toHaveBeenCalledWith("orders/dataset.json", "entries");
-      expect(api.dataset).not.toHaveBeenCalled();
-      // After a workspace refresh the sidebar only has page one. The approved form
-      // still needs the exact create table, even after its folder moved.
-      api.dataset
-        .mockResolvedValueOnce({
-          kind: "list",
-          datasets: [{ ...collection, datasetId: "other" }],
-          nextCursor: "next",
-        })
-        .mockResolvedValueOnce({
-          kind: "list",
-          datasets: [{ ...collection, datasetPath: "moved/dataset.json" }],
-          nextCursor: null,
-        });
-      view.rerender(
-        <OwnerAppPublication {...props} dataButton={{ ...props.dataButton, datasets: [] }} />,
-      );
-      await userEvent.setup().click(await screen.findByRole("button", { name: "View records" }));
-      expect(onOpen).toHaveBeenLastCalledWith("moved/dataset.json", "entries");
-      // A subsequent move or copy does not change page one or its cursor.
-      const change = (path: string) =>
-        act(() =>
-          listeners.forEach((listener) => listener({ workspaceId: "ws-trip", paths: [path] })),
-        );
-      const pageOne = { kind: "list", datasets: [], nextCursor: "next" };
-      api.dataset.mockResolvedValueOnce(pageOne).mockResolvedValueOnce({
-        kind: "list",
-        datasets: [{ ...collection, name: "Sales", datasetPath: "sales/dataset.json" }],
-        nextCursor: null,
-      });
-      change("sales/dataset.json");
-      await userEvent.setup().click(await screen.findByTitle("Open Sales"));
-      expect(onOpen).toHaveBeenLastCalledWith("sales/dataset.json", "entries");
-      api.dataset.mockResolvedValueOnce(pageOne).mockResolvedValueOnce({
-        kind: "list",
-        datasets: [{ ...collection, datasetAddressStatus: "ambiguous" }],
-        nextCursor: null,
-      });
-      change("copy/dataset.json");
-      await screen.findByRole("button", { name: "Data" });
-      expect(screen.queryByRole("button", { name: "View records" })).toBeNull();
-      for (const data of [
-        { publicationId: "previous" },
-        { datasets: [{ ...collection, archived: true }] },
-        { datasets: [{ ...collection, datasetAddressStatus: "ambiguous" as const }] },
-        { datasets: [{ ...collection, operations: [collection.operations[0]!] }] },
-      ]) {
-        view.rerender(
-          <OwnerAppPublication {...props} dataButton={{ ...props.dataButton, ...data }} />,
-        );
-        expect(screen.queryByRole("button", { name: "View records" })).toBeNull();
-        expect(screen.getByRole("button", { name: "Data" })).toBeTruthy();
-      }
-    });
     const openLocal = () =>
       userEvent.setup().click(screen.getByRole("button", { name: "Review app" }));
     const stateText = async () => (await screen.findByTestId("app-review-state")).textContent;
@@ -956,7 +865,7 @@ describe("owner app publication", () => {
       expect(approveButton().disabled).toBe(true);
     });
 
-    it("shows on the trigger whether the approval is current, checking again on focus and when this workspace's apps change", async () => {
+    it("tells whether the approval is current, checking again on focus and when this workspace's apps change", async () => {
       let revision = checkedSource.sourceRevision;
       let staged = false;
       let sourceFails = false;
@@ -983,13 +892,10 @@ describe("owner app publication", () => {
       });
       const appsChanged = (workspaceId: string) =>
         act(() => listeners.forEach((listener) => listener({ workspaceId })));
-      const trigger = () => screen.getByTestId("app-view-review");
+      const status = () => screen.getByTestId("app-review-status").textContent;
 
-      renderLocal({ showStatus: true });
-      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("approved"));
-      expect(screen.getByRole("button", { name: "Approved" }).getAttribute("title")).toBe(
-        "Review app",
-      );
+      render(<ReviewStatusProbe workspaceId="ws-trip" appRoot="trip" />);
+      await waitFor(() => expect(status()).toBe("approved"));
       expect(actions("checkLocal")).toEqual([
         {
           action: "checkLocal",
@@ -1002,24 +908,23 @@ describe("owner app publication", () => {
 
       revision = "e".repeat(64);
       act(() => void window.dispatchEvent(new Event("focus")));
-      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("changed"));
-      expect(screen.getByRole("button", { name: "Source changed · Review" })).toBe(trigger());
+      await waitFor(() => expect(status()).toBe("changed"));
 
       revision = checkedSource.sourceRevision;
       await appsChanged("ws-other");
       expect(actions("checkLocal")).toHaveLength(2);
       await appsChanged("ws-trip");
-      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("approved"));
+      await waitFor(() => expect(status()).toBe("approved"));
 
       sourceFails = true;
       act(() => void window.dispatchEvent(new Event("focus")));
-      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("review"));
+      await waitFor(() => expect(status()).toBe("review"));
       staged = true;
       act(() => void window.dispatchEvent(new Event("focus")));
-      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("changed"));
+      await waitFor(() => expect(status()).toBe("changed"));
       checkFails = true;
       act(() => void window.dispatchEvent(new Event("focus")));
-      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("review"));
+      await waitFor(() => expect(status()).toBe("review"));
     });
 
     it("checks the approval again once a change in the app's folder settles, as an agent's edit makes", async () => {
@@ -1037,10 +942,10 @@ describe("owner app publication", () => {
       );
       const activity = (event: { workspaceId?: string; paths?: string[] }) =>
         act(() => listeners.forEach((listener) => listener(event)));
-      const trigger = () => screen.getByTestId("app-view-review");
+      const status = () => screen.getByTestId("app-review-status").textContent;
 
-      renderLocal({ showStatus: true });
-      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("approved"));
+      render(<ReviewStatusProbe workspaceId="ws-trip" appRoot="trip" />);
+      await waitFor(() => expect(status()).toBe("approved"));
       expect(actions("checkLocal")).toHaveLength(1);
 
       revision = "e".repeat(64);
@@ -1057,7 +962,7 @@ describe("owner app publication", () => {
       } finally {
         vi.useRealTimers();
       }
-      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("changed"));
+      await waitFor(() => expect(status()).toBe("changed"));
       expect(actions("checkLocal")).toHaveLength(2);
     });
 
@@ -1172,35 +1077,6 @@ describe("owner app publication", () => {
         await waitFor(() =>
           expect(screen.getByTestId("app-publish-link-state").textContent).toBe("Published"),
         );
-      });
-    });
-
-    describe("an app that opens in the browser", () => {
-      it("never opens an approval that resolves after the workspace changed", async () => {
-        const approval = deferred<OwnerAppPublicationResult>();
-        const onLocalChange = vi.fn();
-        const answers = local();
-        api.publishOwnerApp.mockImplementation((request) =>
-          request.action === "approve" ? approval.promise : answers(request),
-        );
-        const view = renderLocal({ localApproval: "browser", onLocalChange });
-        await openLocal();
-        await ready();
-        await userEvent.setup().click(approveButton());
-        view.rerender(
-          <OwnerAppPublication
-            workspaceId="ws-other"
-            appRoot="other"
-            localApproval="browser"
-            onLocalChange={onLocalChange}
-          />,
-        );
-        await act(async () =>
-          approval.resolve({ ...published, publicationId: localRow.publicationId, local: true }),
-        );
-        expect(actions("launchLocal")).toEqual([]);
-        expect(api.openExternalUrl).not.toHaveBeenCalled();
-        expect(onLocalChange).not.toHaveBeenCalled();
       });
     });
   });
@@ -1322,13 +1198,7 @@ it.each([
     });
     vi.stubGlobal("dohcDesktop", api);
     try {
-      render(
-        <OwnerAppPublication
-          workspaceId="ws-island"
-          appRoot="workshop-island"
-          localApproval="tab"
-        />,
-      );
+      render(<OwnerAppPublication workspaceId="ws-island" appRoot="workshop-island" />);
       const user = userEvent.setup();
       await user.click(screen.getByRole("button", { name: "Review app" }));
       expect(await screen.findByRole("button", { name: "Remove approval" })).toBeTruthy();
@@ -1410,7 +1280,7 @@ it("shows declared external calls on a staged review card and waits for verified
     return answer(request);
   });
   try {
-    render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" localApproval="tab" />);
+    render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Review app" }));
     const card = await screen.findByTestId("staged-app-review-card");
@@ -1449,10 +1319,6 @@ describe("appLinkUrl and Copy app link", () => {
   it("offers Copy app link only for verified active publications whose link URL is known", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
     api.listRelayShareLinks.mockResolvedValue({
       supportedLinkAccess: ["view", "comment"],
       independentGrants: [],
@@ -1525,42 +1391,18 @@ describe("appLinkUrl and Copy app link", () => {
     });
     vi.stubGlobal("dohcDesktop", api);
     api.publishOwnerApp.mockClear();
-    const onActiveShareUrl = vi.fn();
     try {
-      render(
-        <OwnerAppPublication
-          workspaceId="ws-trip"
-          appRoot="trip"
-          onActiveShareUrl={onActiveShareUrl}
-        />,
-      );
-      await user.click(screen.getByRole("button", { name: "Review app" }));
+      render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
+      await open();
+      // userEvent.setup() installs its own clipboard, so this one goes in after opening.
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
       const copyButtons = await screen.findAllByRole("button", { name: "Copy app link" });
       expect(copyButtons).toHaveLength(1);
-      await waitFor(() =>
-        expect(onActiveShareUrl).toHaveBeenCalledWith(
-          `https://share.example/s/secret?app=${pubId}#frag`,
-        ),
-      );
       await user.click(copyButtons[0]!);
       expect(writeText).toHaveBeenCalledWith(`https://share.example/s/secret?app=${pubId}#frag`);
-
-      // In a named version preview, a Main-only link must never be published to onActiveShareUrl.
-      cleanup();
-      onActiveShareUrl.mockClear();
-      render(
-        <OwnerAppPublication
-          workspaceId="ws-trip"
-          appRoot="trip"
-          version={{ id: "v-draft", name: "Draft" }}
-          onActiveShareUrl={onActiveShareUrl}
-        />,
-      );
-      await user.click(screen.getByRole("button", { name: "Review app" }));
-      await waitFor(() => expect(onActiveShareUrl).toHaveBeenCalledWith(null));
-      expect(onActiveShareUrl).not.toHaveBeenCalledWith(
-        `https://share.example/s/secret?app=${pubId}#frag`,
-      );
     } finally {
       cleanup();
       vi.unstubAllGlobals();
@@ -1569,88 +1411,7 @@ describe("appLinkUrl and Copy app link", () => {
     }
   });
 
-  it("locks the Collection door during publication commit, even if a click-time lookup resolves mid-publish", async () => {
-    const user = userEvent.setup();
-    vi.stubGlobal("dohcDesktop", api);
-    const tableId = "00000000-0000-4000-8000-000000000020";
-    const listResponse = {
-      kind: "list" as const,
-      datasets: [
-        {
-          datasetId: datasetCapability.datasetId,
-          datasetPath: "data/orders/dataset.json",
-          datasetAddressStatus: "available" as const,
-          tables: [{ tableId, name: "Orders" }],
-        },
-      ],
-      nextCursor: null,
-    };
-    const clickRecheck = deferred<typeof listResponse>();
-    const pendingApprove = deferred<OwnerAppPublicationResult>();
-    api.dataset.mockResolvedValueOnce(listResponse).mockReturnValueOnce(clickRecheck.promise);
-    api.publishOwnerApp.mockImplementation(async (request) => {
-      if (request.action === "prepare") return { ...prepared, capabilities: [datasetCapability] };
-      if (request.action === "approve") return pendingApprove.promise;
-      if (request.action === "list") return { kind: "listed", publications: [], nextCursor: null };
-      return answer(request);
-    });
-    const openCollection = vi.fn(() => true);
-
-    function HostedReview() {
-      const [open, setOpen] = useState(false);
-      return (
-        <>
-          <button type="button" onClick={() => setOpen(true)}>
-            Review app
-          </button>
-          {open ? (
-            <OwnerAppReviewDialog
-              workspaceId="ws-trip"
-              appRoot="trip"
-              visible
-              onOpenCollection={openCollection}
-              onClose={() => setOpen(false)}
-              onReopen={() => setOpen(true)}
-            />
-          ) : null}
-        </>
-      );
-    }
-
-    try {
-      render(<HostedReview />);
-
-      await user.click(screen.getByRole("button", { name: "Review app" }));
-      await user.selectOptions(
-        await screen.findByLabelText("Publication share link"),
-        "grant-trip",
-      );
-      await user.click(screen.getByRole("button", { name: "Prepare app" }));
-
-      const door = await screen.findByTestId<HTMLButtonElement>("app-review-open-collection");
-      await user.click(door);
-      expect(door.disabled).toBe(true);
-
-      await user.click(screen.getByRole("button", { name: "Publish" }));
-      await act(async () => clickRecheck.resolve(listResponse));
-
-      expect(openCollection).not.toHaveBeenCalled();
-      expect(screen.getByRole("dialog")).toBeTruthy();
-      expect(door.disabled).toBe(true);
-
-      await act(async () => pendingApprove.resolve(published));
-      await screen.findByText("App published. Anyone with the link can open it.");
-      expect(openCollection).not.toHaveBeenCalled();
-    } finally {
-      cleanup();
-      vi.unstubAllGlobals();
-      api.publishOwnerApp.mockImplementation(answer);
-      api.dataset.mockReset();
-    }
-  });
-
   it("shows readable link labels without raw grant ids and never auto-selects edit links", async () => {
-    const user = userEvent.setup();
     vi.stubGlobal("dohcDesktop", api);
     api.listRelayShareLinks.mockResolvedValue({
       supportedLinkAccess: ["view", "comment", "edit"],
@@ -1678,7 +1439,7 @@ describe("appLinkUrl and Copy app link", () => {
     });
     try {
       render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
-      await user.click(screen.getByRole("button", { name: "Review app" }));
+      await open();
       const select = (await screen.findByLabelText("Publication share link")) as HTMLSelectElement;
       const labels = [...select.options].map((option) => option.textContent);
       expect(labels).toEqual([
@@ -1698,6 +1459,7 @@ describe("appLinkUrl and Copy app link", () => {
 
   it("opens directly to Publish rows in publishOnly mode without local review clutter", async () => {
     vi.stubGlobal("dohcDesktop", api);
+    api.publishOwnerApp.mockClear();
     const pendingLocal = deferred<OwnerAppPublicationResult>();
     api.publishOwnerApp.mockImplementation(async (request) => {
       if (request.action === "checkLocal") return pendingLocal.promise;
@@ -1710,7 +1472,6 @@ describe("appLinkUrl and Copy app link", () => {
           workspaceId="ws-trip"
           appRoot="trip"
           title="Trip"
-          localApproval="tab"
           publishOnly
           visible
           onClose={() => undefined}
@@ -1749,7 +1510,6 @@ describe("appLinkUrl and Copy app link", () => {
           workspaceId="ws-trip"
           appRoot="trip"
           title="Trip"
-          localApproval="tab"
           publishOnly
           visible
           onClose={() => undefined}
@@ -1778,7 +1538,7 @@ describe("appLinkUrl and Copy app link", () => {
     api.listRelayShareLinks.mockRejectedValueOnce(new Error("links failed"));
     try {
       render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
-      await user.click(screen.getByRole("button", { name: "Review app" }));
+      await open();
       const select = (await screen.findByLabelText("Publication share link")) as HTMLSelectElement;
       expect(select.value).toBe("workspace");
       expect(
@@ -1860,7 +1620,6 @@ describe("appLinkUrl and Copy app link", () => {
           workspaceId="ws-trip"
           appRoot="trip"
           title="Trip"
-          localApproval="tab"
           publishOnly
           visible
           onClose={() => undefined}
@@ -1933,7 +1692,7 @@ describe("appLinkUrl and Copy app link", () => {
     });
     try {
       render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
-      await user.click(screen.getByRole("button", { name: "Review app" }));
+      await open();
       const select = (await screen.findByLabelText("Publication share link")) as HTMLSelectElement;
       await waitFor(() => expect(select.value).toBe("g-folder"));
       await user.click(screen.getByRole("button", { name: "Prepare app" }));
