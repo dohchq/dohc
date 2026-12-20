@@ -5093,10 +5093,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         )
     }
 
-    /// Send a whole-workspace share view's own posts in its Groups to the
-    /// owner, through the share's append lane. Only a grant with Comment or
-    /// Edit in some Group or on some file posts. A view that never posted has
-    /// no identity and sends nothing.
+    /// Send a share view's own posts to the owner, through the share's append
+    /// lane: a membership's posts in its Groups and its Comments on the files
+    /// it holds, and a live path share's Comments on its files. Only a grant
+    /// with Comment or Edit somewhere posts. A view that never posted has no
+    /// identity and sends nothing.
     pub fn push_share_view_groups(
         &self,
         store: &mut EngineStore,
@@ -5105,30 +5106,29 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         granted: &crate::ShareGrant,
         faults: &dyn FaultInjector,
     ) -> Result<SharedChannelPushOutcome, RelayError> {
-        if granted.scope != crate::share::ShareScope::Workspace
-            || !(granted.posts_in_some_group()
-                || granted
-                    .highest()
-                    .is_some_and(crate::share::ShareAccess::takes_comments))
-        {
-            return Err(local(SyncError::InvalidInput {
-                reason: "only a membership with Comment or Edit somewhere posts in its Groups and on its files",
-            }));
-        }
+        let comments = granted
+            .highest()
+            .is_some_and(crate::share::ShareAccess::takes_comments);
+        let scope = match granted.scope {
+            crate::share::ShareScope::Workspace if comments || granted.posts_in_some_group() => {
+                SharedPushScope::WorkspaceGroups
+            }
+            crate::share::ShareScope::Paths(_) if comments && granted.version_id.is_none() => {
+                SharedPushScope::FileComments
+            }
+            _ => {
+                return Err(local(SyncError::InvalidInput {
+                    reason: "only a live share with Comment or Edit somewhere posts",
+                }));
+            }
+        };
         let Some(identity) = read_sync_identity(store, workspace_id).map_err(local)? else {
             return Ok(SharedChannelPushOutcome {
                 pushed: 0,
                 set_aside: 0,
             });
         };
-        self.push_shared_chat(
-            store,
-            workspace_id,
-            share_id,
-            &identity,
-            SharedPushScope::WorkspaceGroups,
-            faults,
-        )
+        self.push_shared_chat(store, workspace_id, share_id, &identity, scope, faults)
     }
 
     fn push_shared_chat(
@@ -8089,6 +8089,9 @@ enum SharedPushScope<'a> {
     /// the files it holds. Never a channel's create: only the relay creates a
     /// Group for a member.
     WorkspaceGroups,
+    /// A path share's Comments on the files it holds, and nothing in any
+    /// channel: a received canvas's Room has its own share.
+    FileComments,
 }
 
 fn shared_chat_op_allowed(
@@ -8102,36 +8105,78 @@ fn shared_chat_op_allowed(
             shared_channel_op_allowed(store, workspace_id, channel_wire_id, op)
         }
         SharedPushScope::WorkspaceGroups => store
-            .read_with(|conn| match op.op_kind.as_str() {
-                "chat.thread.create" => match op
-                    .payload
-                    .get("channelWireId")
-                    .and_then(serde_json::Value::as_str)
-                {
-                    Some(wire) => crate::share::wire_is_group(conn, workspace_id, wire),
-                    None => Ok(file_thread_path(conn, workspace_id, &op.payload)?.is_some()),
-                },
-                "chat.message.append"
-                | "chat.decision.set"
-                | "chat.attachment.add"
-                | "chat.reaction.set" => {
-                    let Some(thread_id) = op
-                        .payload
-                        .get("threadId")
-                        .and_then(serde_json::Value::as_str)
-                    else {
-                        return Ok(false);
-                    };
-                    match crate::share::thread_channel(conn, workspace_id, thread_id)? {
-                        Some(channel_id) => {
-                            crate::share::channel_is_group(conn, workspace_id, &channel_id)
-                        }
-                        None => thread_file_here(conn, workspace_id, thread_id),
-                    }
-                }
-                _ => Ok(false),
+            .read_with(|conn| {
+                Ok(file_comment_op(conn, workspace_id, op)?
+                    || group_post_op(conn, workspace_id, op)?)
             })
             .map_err(local),
+        SharedPushScope::FileComments => store
+            .read_with(|conn| file_comment_op(conn, workspace_id, op))
+            .map_err(local),
+    }
+}
+
+/// The thread a post, reaction, decision or attachment belongs to. None for
+/// any other op, a thread's create included.
+fn posted_thread(op: &ReplicationEnvelope) -> Option<&str> {
+    match op.op_kind.as_str() {
+        "chat.message.append"
+        | "chat.decision.set"
+        | "chat.attachment.add"
+        | "chat.reaction.set" => op
+            .payload
+            .get("threadId")
+            .and_then(serde_json::Value::as_str),
+        _ => None,
+    }
+}
+
+/// One of this view's own Comments on a file it holds: a file thread's
+/// create, or a post, reaction, decision or attachment on one.
+fn file_comment_op(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    op: &ReplicationEnvelope,
+) -> Result<bool, SyncError> {
+    if op.op_kind == "chat.thread.create" {
+        return Ok(op
+            .payload
+            .get("channelWireId")
+            .and_then(serde_json::Value::as_str)
+            .is_none()
+            && file_thread_path(conn, workspace_id, &op.payload)?.is_some());
+    }
+    let Some(thread_id) = posted_thread(op) else {
+        return Ok(false);
+    };
+    Ok(
+        crate::share::thread_channel(conn, workspace_id, thread_id)?.is_none()
+            && thread_file_here(conn, workspace_id, thread_id)?,
+    )
+}
+
+/// One of a member's own posts in a Group, or a thread's create there.
+fn group_post_op(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    op: &ReplicationEnvelope,
+) -> Result<bool, SyncError> {
+    if op.op_kind == "chat.thread.create" {
+        return match op
+            .payload
+            .get("channelWireId")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some(wire) => crate::share::wire_is_group(conn, workspace_id, wire),
+            None => Ok(false),
+        };
+    }
+    let Some(thread_id) = posted_thread(op) else {
+        return Ok(false);
+    };
+    match crate::share::thread_channel(conn, workspace_id, thread_id)? {
+        Some(channel_id) => crate::share::channel_is_group(conn, workspace_id, &channel_id),
+        None => Ok(false),
     }
 }
 
@@ -8173,7 +8218,7 @@ fn shared_chat_push_payload(
     op_kind: &str,
     mut payload: serde_json::Value,
 ) -> Result<serde_json::Value, RelayError> {
-    if !matches!(scope, SharedPushScope::WorkspaceGroups)
+    if matches!(scope, SharedPushScope::Channel(_))
         || op_kind != "chat.thread.create"
         || payload.get("channelWireId").is_some()
     {

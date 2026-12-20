@@ -134,7 +134,8 @@ pub fn workspace_is_local_only(
 /// The share-lane term is `share_view_file_lane`, and it is a fact rather
 /// than a proxy: [`record_share_view_identity`] writes that row only for an
 /// Edit grant, which is the only level whose file changes a share can drain.
-/// View and Comment record neither an identity nor a lane row.
+/// View and Comment record neither through it. A Comment view's first own
+/// chat post mints a pending identity with no lane row.
 ///
 /// `EXISTS(sync_identity)` must never stand in for that. An identity row
 /// alone cannot tell a share view that may send file changes from one that
@@ -681,7 +682,9 @@ fn create_sync_identity(
 /// The caller has already applied the level gate: only Edit reaches this
 /// function. Recording the identity and file lane together makes it
 /// impossible to create the stale Comment-only identity shape this function
-/// once supported for the removed received-chat push lane.
+/// once supported for the removed received-chat push lane. A Comment view's
+/// chat now mints its own identity on its first post, as a member's does, and
+/// `push_share_view_groups` sends it, setting aside each op the relay refuses.
 ///
 /// Idempotent by design — the caller runs it on every open and every refresh.
 /// An existing identity wins, so a later call cannot re-mint an origin and
