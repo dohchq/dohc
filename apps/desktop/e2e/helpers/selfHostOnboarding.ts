@@ -274,6 +274,8 @@ export async function startServerProxy(
     refuse?(method: string, path: string): boolean;
     /** Inspect a test client's writes, optionally losing one before it reaches the real service. */
     write?(path: string, body: string): "drop" | void;
+    /** Lose a reply after the service has accepted the request. */
+    dropReply?(path: string, status: number): boolean;
     answer?(method: string, path: string): { status: number; body: unknown } | undefined;
     delayMs?: number;
   } = {},
@@ -372,6 +374,12 @@ export async function startServerProxy(
       (response) => {
         if (barrier) {
           barrier.receive(response);
+          return;
+        }
+        if (options.dropReply?.(path, response.statusCode ?? 502)) {
+          response.on("error", () => outgoing.destroy());
+          response.once("end", () => outgoing.destroy());
+          response.resume();
           return;
         }
         if (intercept) {

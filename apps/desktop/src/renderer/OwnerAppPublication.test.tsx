@@ -1012,6 +1012,19 @@ describe("owner app publication", () => {
       }
       const linkRow = () => screen.getByTestId("app-publish-link");
 
+      it("shows the folder scope before either Create link action", async () => {
+        publishBox();
+        renderLocal();
+        await openLocal();
+        await within(linkRow()).findByRole("button", { name: "Create link" });
+        expect(linkRow().textContent).toContain("files in trip");
+        await userEvent.setup().click(screen.getByRole("button", { name: "Manage publications" }));
+        await screen.findByRole("button", { name: "Create view link" });
+        expect(screen.getByText(/files in trip/)).toBeTruthy();
+        expect(actions("createLink")).toEqual([]);
+        expect(actions("approve")).toEqual([]);
+      });
+
       it("reuses a view link to exactly the app folder and says anyone who has it can open the app", async () => {
         publishBox({ links: [row] });
         renderLocal();

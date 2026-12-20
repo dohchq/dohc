@@ -180,6 +180,7 @@ it("shows updated draft fields and Update published app when a live form has cha
     form.appRoot,
   );
   const updateButton = await screen.findByRole("button", { name: "Update published app" });
+  expect(screen.getByText(/Draft access/)).toBeTruthy();
   expect(screen.getByText("Quantity")).toBeTruthy();
   expect(screen.getByText("Number")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Copy app link" })).toBeTruthy();
@@ -189,6 +190,19 @@ it("shows updated draft fields and Update published app when a live form has cha
     workspaceId: "home",
     digest: updatedDigest,
   });
+});
+
+it("leaves a pending confirmation behind when switching forms in Published apps", async () => {
+  const other = { ...scoped, appRoot: "orders-form", deploymentId: "other" };
+  const { publishIntake } = setup(async () => ({ account, items: [scoped, other] }));
+  fireEvent.click(await screen.findByText(form.appRoot));
+  fireEvent.click(await screen.findByRole("button", { name: "End link" }));
+  expect(screen.getByRole("button", { name: "Confirm end" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Back to published apps" }));
+  fireEvent.click(await screen.findByText(other.appRoot));
+  expect(await screen.findByRole("button", { name: "End link" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Confirm end" })).toBeNull();
+  expect(publishIntake.mock.calls.some(([input]) => input.action === "end")).toBe(false);
 });
 
 it("shows Sync settings shortcut when a local app needs sync for full capabilities", async () => {
@@ -366,6 +380,8 @@ it("lists and groups published apps across pages on a synced home", async () => 
   );
   const shop = await screen.findByRole("button", { name: /apps\/shop/ });
   expect(shop.textContent).toContain("Published (2) · Disabled");
+  expect(shop.textContent).toContain("Anyone with the link");
+  expect(shop.textContent).toContain("Workspace members");
   const formButton = screen.getByRole("button", { name: /apps\/form/ });
   expect(formButton.textContent).toContain("Link changed");
   expect(screen.queryByRole("button", { name: /apps\/moved-revoked/ })).toBeNull();
@@ -404,6 +420,101 @@ it("offers Review again instead of Update published app after a failed in-place 
   const reviewAgain = screen.getByRole("button", { name: "Review again" });
   fireEvent.click(reviewAgain);
   expect(await screen.findByRole("button", { name: "Update published app" })).toBeTruthy();
+});
+
+it("keeps pre-sync forms manageable when synced publications fail and retries delivery without publishing", async () => {
+  let problem: string | undefined = "fetch failed";
+  const receive = vi.fn(async () => {
+    problem = undefined;
+  });
+  const publishIntake = vi.fn(async (input: IntakeRequest) => {
+    expect(input.action).toBe("list");
+    return { account, items: [{ ...scoped, problem }] };
+  });
+  const publishOwnerApp = vi.fn(async () => {
+    throw Error("Server offline.");
+  });
+  vi.stubGlobal("dohcDesktop", {
+    publishIntake,
+    publishOwnerApp,
+    onCloudSessionChanged: () => () => {},
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasSyncedPublishedApps workspaceId="home" onSelect={vi.fn()} receive={receive} />
+    </WorkspaceSessionProvider>,
+  );
+  expect((await screen.findByRole("alert")).textContent).toContain("Server offline.");
+  fireEvent.click(await screen.findByRole("button", { name: /Check delivery/ }));
+  expect(await screen.findByText(/Check your connection/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry delivery" }));
+  await waitFor(() => expect(screen.queryByText(/Delivery paused/)).toBeNull());
+  expect(receive).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button", { name: "End link" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Update published app|Publish app/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back to published apps" }));
+  expect(await screen.findByRole("button", { name: /requests-form.*Published/ })).toBeTruthy();
+});
+
+it("keeps an ended link closed when the last response arrives after resuming sync", async () => {
+  let items: IntakeResult["items"] = [{ ...scoped, phase: "draining", problem: "Offline." }];
+  const publishIntake = vi.fn(async () => ({ account, items }));
+  const receive = vi.fn(async () => {
+    items = [];
+  });
+  vi.stubGlobal("dohcDesktop", { publishIntake, onCloudSessionChanged: () => () => {} });
+  const panel = (paused: boolean) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasPublish
+        workspaceId="home"
+        syncedHome
+        appRoot={form.appRoot}
+        receive={paused ? undefined : receive}
+      />
+    </WorkspaceSessionProvider>
+  );
+  const { rerender } = render(panel(true));
+  expect(await screen.findByText(/Resume sync/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Retry delivery" })).toBeNull();
+  rerender(panel(false));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry delivery" }));
+  await waitFor(() => expect(screen.queryByText(/Offline/)).toBeNull());
+  expect(screen.getByText(/Link ended/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Publish app" })).toBeNull();
+});
+
+it("retries the pre-sync inventory without hiding synced apps or repeating their query", async () => {
+  const publishIntake = vi
+    .fn()
+    .mockRejectedValueOnce(Error("Forms unavailable."))
+    .mockResolvedValue({ account, items: [scoped] });
+  const publishOwnerApp = vi.fn(async () => ({
+    kind: "listed",
+    publications: [
+      {
+        appRoot: "catalog",
+        publicationId: "p",
+        audience: "workspace",
+        active: true,
+        linkCurrent: true,
+      },
+    ],
+  }));
+  vi.stubGlobal("dohcDesktop", {
+    publishIntake,
+    publishOwnerApp,
+    onCloudSessionChanged: () => () => {},
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasSyncedPublishedApps workspaceId="home" onSelect={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  expect(await screen.findByRole("button", { name: /catalog/ })).toBeTruthy();
+  expect((await screen.findByRole("alert")).textContent).toContain("Forms unavailable.");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("button", { name: /requests-form/ })).toBeTruthy();
+  expect(publishOwnerApp).toHaveBeenCalledOnce();
 });
 
 it("refreshes pre-sync links on Back and hides Review again on syncedHome failures", async () => {

@@ -56,8 +56,14 @@ test("@canvas-publish an owner publishes a form from the canvas, an outsider sub
   const writes: string[] = [];
   let loseAck = true,
     missedAck = false,
-    interruptSetup = true;
+    interruptSetup = true,
+    loseUpdateReply = false;
   const proxy = await startServerProxy(undefined, {
+    dropReply(path, status) {
+      if (!loseUpdateReply || status !== 200 || !path.endsWith("/backend/activate")) return false;
+      loseUpdateReply = false;
+      return true;
+    },
     write(path, body) {
       writes.push(path + "\n" + body);
       if (interruptSetup && path.endsWith("/backend/activate")) {
@@ -427,6 +433,31 @@ window.addEventListener("message",event=>{
       await fields.getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(fields).toBeHidden();
       expect(await readdir(join(workspace.rootPath, LIST), { recursive: true })).toEqual(before);
+      await page.getByRole("button", { name: "Workspace menu", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: /Published apps.*Check delivery/ }).click();
+      const delivery = page.getByRole("dialog", { name: "Published apps", exact: true });
+      await delivery.getByRole("button", { name: /Check delivery/ }).click();
+      await expect(delivery.getByRole("button", { name: "Retry delivery" })).toBeInViewport({
+        ratio: 1,
+      });
+      await delivery.screenshot({ path: info.outputPath("interrupted-delivery.png") });
+      const attempts = () => writes.filter((write) => write.includes('"expectedVersion"')).length;
+      const beforeRetry = attempts();
+      loseAck = false;
+      await delivery.getByRole("button", { name: "Retry delivery" }).click();
+      await expect.poll(attempts).toBeGreaterThan(beforeRetry);
+      await expect(delivery.getByText(/Delivery paused/)).toHaveCount(0);
+      await delivery.getByRole("button", { name: "Back to published apps" }).click();
+      await expect(
+        delivery.getByRole("button", { name: new RegExp(`${APP}.*Published`) }),
+      ).toBeVisible();
+      await delivery.getByRole("button", { name: "Back to Settings" }).click();
+      await page
+        .getByRole("dialog", { name: "Settings", exact: true })
+        .getByRole("button", { name: "Close", exact: true })
+        .click();
+      expect(await ownerCount(name)).toBe(1);
       await showCanvas(shop);
       await expect.poll(() => ownerCount(name), { timeout: 30_000 }).toBe(1);
 
@@ -450,11 +481,13 @@ window.addEventListener("message",event=>{
       expectNothingPrivateIn("relay", stored);
     });
 
-    await test.step("A submission while the owner's computer is off arrives once on reopening", async () => {
+    const offlineName = `Offline ${tag}`;
+    await test.step("A visitor submits while the owner's computer is off", async () => {
       await quitOwner();
-      loseAck = false;
-      const name = `Offline ${tag}`;
-      await (await submitAs(appUrl, name)).close();
+      await (await submitAs(appUrl, offlineName)).close();
+    });
+    await test.step("Only the publishing account receives the submission once on reopening", async () => {
+      const name = offlineName;
       await signIn("another-account");
       desktop = await launch();
       page = desktop.page;
@@ -483,6 +516,7 @@ window.addEventListener("message",event=>{
       await showCanvas(shop);
       await listShows(widget("table"), name);
       await expect.poll(() => ownerCount(name), { timeout: 30_000 }).toBe(1);
+      expect(await ownerCount(`Outsider ${tag}`)).toBe(1);
       await showCanvas(fair);
       await listShows(widget("table"), name);
       await showCanvas(shop);
@@ -497,6 +531,15 @@ window.addEventListener("message",event=>{
       await expect(
         dialog.getByRole("button", { name: "Update published app", exact: true }),
       ).toBeVisible();
+      loseUpdateReply = true;
+      await dialog.getByRole("button", { name: "Update published app", exact: true }).click();
+      await expect(dialog.getByRole("button", { name: "Review again" })).toBeVisible();
+      expect(loseUpdateReply).toBe(false);
+      const duringRetry = await visitor();
+      await openAppLink(duringRetry, appUrl);
+      await expect(formOf(duringRetry).getByText("Updated form v2")).toBeVisible();
+      await duringRetry.close();
+      await dialog.getByRole("button", { name: "Review again" }).click();
       await dialog.getByRole("button", { name: "Update published app", exact: true }).click();
       await expect(
         dialog.getByRole("button", { name: "Update published app", exact: true }),

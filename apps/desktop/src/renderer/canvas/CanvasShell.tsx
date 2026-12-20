@@ -2822,7 +2822,10 @@ function Desk({
                     workspaceId={workspaceId}
                     appRoot={publishRoot}
                     receive={async () => deliveryRetryRef.current?.()}
-                    onOpenSync={runtime.openSyncSettings}
+                    onOpenSync={() => {
+                      show("settings");
+                      runtime.openSyncSettings();
+                    }}
                   />
                 ) : (
                   <CanvasSyncedPublishedApps
@@ -2832,7 +2835,11 @@ function Desk({
                       setSyncedPublishRoot(root);
                     }}
                     onOpenSync={runtime.openSyncSettings}
-                    receive={async () => deliveryRetryRef.current?.()}
+                    receive={
+                      workspace.sync === "paused"
+                        ? undefined
+                        : async () => deliveryRetryRef.current?.()
+                    }
                   />
                 ))}
               {showingAgents && ctx && (
