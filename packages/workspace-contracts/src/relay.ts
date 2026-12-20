@@ -668,6 +668,11 @@ export type PostNoticeRequest = NoticeReach &
   };
 
 export const AUTOMATION_WAKE_PREFIX = "automation-wake:";
+export const SKIPPED_AGENT_WAKE = {
+  kind: "automation-notify",
+  title: "Skipped an agent request",
+  body: "dohc couldn't verify who started this automation, so it skipped this request.",
+} as const;
 
 /** A checked personal step, with no executable or destination authority. */
 export interface AutomationWake {
@@ -697,6 +702,7 @@ export function isAutomationWake(value: unknown): value is AutomationWake {
 export interface RelayNotice {
   /** Only the relay creates wake payloads. The phone's scope never carries one. */
   wake?: AutomationWake;
+  ownerStarted?: true;
   noticeId: string;
   changeSeq: number;
   // Exactly one of these is set. `workspaceId` is the workspace when the

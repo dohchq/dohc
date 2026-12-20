@@ -4,7 +4,7 @@ import { atomicReplaceFile } from "../atomicReplaceFile";
 import { dirname } from "node:path";
 import { isAutomationWake } from "@dohc/workspace-contracts/relay";
 import {
-  automationMessageId,
+  automationWakeMessageId,
   automationWakeThreadId,
   type AutomationChatMessage,
 } from "@dohc/automation-executor/automation-chat";
@@ -12,6 +12,7 @@ import type { PendingAutomationWake } from "../notices/noticeStore";
 
 export interface AutomationWakeIntent extends PendingAutomationWake {
   claimed: boolean;
+  skipped?: true;
 }
 
 export function createAutomationWakeIntents(file: string) {
@@ -82,7 +83,7 @@ export function automationWakeMessage(intent: PendingAutomationWake): Automation
   return {
     target: { kind: "agent" },
     effectId,
-    messageId: automationMessageId(effectId),
+    messageId: automationWakeMessageId(effectId),
     threadId: automationWakeThreadId(intent.wake.automationId),
     automation: {
       automationId: intent.wake.automationId,
@@ -101,6 +102,7 @@ export function automationWakeMessage(intent: PendingAutomationWake): Automation
 export function createAutomationWakeConsumer(deps: {
   intents: ReturnType<typeof createAutomationWakeIntents>;
   pending(): Promise<PendingAutomationWake[]>;
+  skipped(intent: PendingAutomationWake): Promise<void>;
   ready(intent: PendingAutomationWake, needsRunner: boolean): Promise<boolean>;
   enabled(intent: PendingAutomationWake): Promise<boolean>;
   /** Reads only an existing executor; undefined means the workspace is closed. */
@@ -127,7 +129,7 @@ export function createAutomationWakeConsumer(deps: {
           const savedKeys = new Set(
             saved.map((row) => JSON.stringify([row.account, row.noticeId])),
           );
-          const intents = [
+          const intents: AutomationWakeIntent[] = [
             ...saved,
             ...pending
               .filter((row) => !savedKeys.has(JSON.stringify([row.account, row.noticeId])))
@@ -140,7 +142,12 @@ export function createAutomationWakeConsumer(deps: {
             if (attempted.has(key)) continue;
             attempted.add(key);
             try {
-              if (!(await deps.ready(intent, false))) continue;
+              if (intent.skipped || !(await deps.ready(intent, false))) continue;
+              if (intent.ownerStarted !== true) {
+                await deps.skipped(intent);
+                await deps.intents.save({ ...intent, skipped: true });
+                continue;
+              }
               if (!(await deps.ready(intent, true)) && (await deps.enabledIfOpen(intent)) !== false)
                 continue;
               if (!intent.claimed) {

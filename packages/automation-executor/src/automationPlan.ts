@@ -39,6 +39,7 @@ import { derivedRecordId } from "./recordIds";
 import type { ReachCollection, ReachStep } from "./automationReach";
 import {
   automationMessageId,
+  automationWakeMessageId,
   automationNoticeId,
   automationThreadId,
   automationWakeThreadId,
@@ -2061,7 +2062,7 @@ export function planStep(
         {
           kind: "wake",
           effectId,
-          messageId: automationMessageId(effectId),
+          messageId: automationWakeMessageId(effectId),
           threadId: automationWakeThreadId(claim.automationId),
           person: step.person,
           body,

@@ -772,6 +772,14 @@ The executor checks each target even when it runs on the owner's computer.
 Personal steps use one person's access and remain limited to Collections only
 that person can edit. Sharing can stop steps that exceed the editors' common access.
 
+Before a personal agent runs, the executor also checks who started the chain.
+It follows saved parent claims back to the owner's action or an independent schedule.
+A shared press, a collaborator's edit or Group post, a link or form submission,
+and a webhook cannot wake the owner's agent through a later automation.
+On a connected home, an unattributed change skips the wake. Other allowed steps continue.
+The relay marks checked wakes for delivery. Desktop skips older unverified notices,
+saved intents and queued agent requests while keeping chat history and separate personal requests.
+
 When unchanged steps become allowed after an editor is removed, a step that was never allowed
 before (or whose code files changed while stopped) waits for a current editor to confirm it; a step
 that was already allowed at the exact same definition and code files before narrowing resumes

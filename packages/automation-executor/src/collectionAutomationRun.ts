@@ -44,6 +44,7 @@ import {
 } from "./automationReach";
 import {
   AutomationWakeSent,
+  automationWakeMessageId,
   NoticeNotSentError,
   type AutomationChatMessage,
   type AutomationNotice,
@@ -846,12 +847,14 @@ export async function applyChatEffect(
     return [{ kind: "message", messageId: effect.messageId, name: effect.name }];
   }
   if (effect.kind === "wake") {
+    // A saved plan may predate origin checks. Already posted messages were reconciled before apply.
+    const messageId = automationWakeMessageId(effect.effectId);
     const result = await dependencies.chat.write(
       signal,
       {
         target: { kind: "agent" },
         effectId: effect.effectId,
-        messageId: effect.messageId,
+        messageId,
         threadId: effect.threadId,
         automation: {
           automationId: run.automationId,
@@ -876,7 +879,7 @@ export async function applyChatEffect(
             ...(result.supersededBy ? { supersededBy: result.supersededBy } : {}),
           },
         ]
-      : [{ kind: "message", messageId: effect.messageId, name: WAKE_TARGET_NAME }];
+      : [{ kind: "message", messageId, name: WAKE_TARGET_NAME }];
   }
   // Each person's notice is its own effect, recorded once it is sent, so a
   // retry resumes with the people not yet notified. The outbox and the

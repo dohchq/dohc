@@ -14,7 +14,12 @@ import {
   type ProfileToolCard,
   type ProfileTool,
 } from "./agentToolCatalog";
-import { NOTICE_BODY_MAX_CHARS, NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-contracts/relay";
+import {
+  NOTICE_BODY_MAX_CHARS,
+  NOTICE_TITLE_MAX_CHARS,
+  SKIPPED_AGENT_WAKE,
+} from "@dohc/workspace-contracts/relay";
+import { OWNER_WAKE_PREFIX } from "@dohc/automation-executor/automation-chat";
 import { cutText } from "@dohc/workspace-contracts/names";
 import type { PostNoticeInput } from "../notices/noticeStore";
 import type { OwedRunNotices } from "./owedRunNotices";
@@ -1280,6 +1285,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     let unstarted: { agentId: string; sessionId: string } | null = null;
     try {
       // A claim from before a lost response can name an agent turned off since.
+      if (claim.chainDepth > 0 && !claim.run.triggerMessageId.startsWith(OWNER_WAKE_PREFIX))
+        throw new Error(SKIPPED_AGENT_WAKE.body);
       if (!agent) throw new Error("this agent is off or no longer set up");
       const profile = launchProfile(agent.launch);
       // dohc can't hold a person's own command to the reply tool, so an

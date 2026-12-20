@@ -15,6 +15,7 @@ import {
   isNoticeBody,
   isAutomationWake,
   AUTOMATION_WAKE_PREFIX,
+  SKIPPED_AGENT_WAKE,
   type AutomationWake,
   isNoticeLine,
   isNoticeTarget,
@@ -92,6 +93,7 @@ export interface PostNoticeInput {
 }
 
 export interface PendingAutomationWake {
+  ownerStarted?: true;
   account: string;
   workspaceId: string;
   noticeId: string;
@@ -258,6 +260,7 @@ function noteTitle(lead: string, path: string | null | undefined): string {
 }
 
 const RelayRow = z.object({
+  ownerStarted: z.literal(true).optional(),
   wake: z.custom<AutomationWake>(isAutomationWake).optional(),
   noticeId: NoticeRow.shape.noticeId,
   changeSeq: z.number().int().positive(),
@@ -1241,6 +1244,7 @@ export function createNoticeStore(deps: {
             target: row.target,
             createdAtMs: row.createdAtMs,
             readAtMs: readAt(row.noticeId, row.readAtMs),
+            ...(row.kind === "automation-wake" && !row.ownerStarted ? SKIPPED_AGENT_WAKE : {}),
             postedHere:
               row.senderUserId === account.userId && row.originInstallId === deps.installId(),
           });
@@ -1515,6 +1519,7 @@ export function createNoticeStore(deps: {
       return file.rows.flatMap((row) => {
         if (
           row.kind !== "automation-wake" ||
+          row.ownerStarted !== true ||
           !row.noticeId.startsWith(AUTOMATION_WAKE_PREFIX) ||
           row.originInstallId !== "server" ||
           row.senderKind !== "automation" ||
@@ -1535,6 +1540,7 @@ export function createNoticeStore(deps: {
                 workspaceId: row.workspaceId,
                 noticeId: row.noticeId,
                 wake: row.wake,
+                ownerStarted: row.ownerStarted,
               },
             ]
           : [];

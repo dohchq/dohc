@@ -1,3 +1,4 @@
+import { automationWakeMessageId } from "@dohc/automation-executor/automation-chat";
 import type { ChatDispatchNotice } from "../ipc/bridgeContract";
 import {
   APP_QUIT_KILL_GRACE_MS,
@@ -339,7 +340,7 @@ async function fakeDispatchDaemon(
         chatIds.thread += 1;
         chatIds.message += 1;
         params.threadId = `thread-${chatIds.thread}`;
-        params.messageId = `message-${chatIds.message}`;
+        if (!params.automation) params.messageId = `message-${chatIds.message}`;
         params.nowMs = nextChatTimestamp ?? takeChatTimestamp();
         nextChatTimestamp = null;
         break;
@@ -350,7 +351,7 @@ async function fakeDispatchDaemon(
         break;
       case CHATS_METHOD.messageSend:
         chatIds.message += 1;
-        params.messageId = `message-${chatIds.message}`;
+        if (!params.automation) params.messageId = `message-${chatIds.message}`;
         params.nowMs = nextChatTimestamp ?? takeChatTimestamp();
         nextChatTimestamp = null;
         break;
@@ -992,6 +993,7 @@ describe("chatDispatchService", () => {
       channelId: channel.id,
       author: { kind: "automation", displayName: "Answer the Group" },
       authorOwnerDisplayName: "Sam",
+      messageId: automationWakeMessageId("answer/wake"),
       automation: { automationId: "collection:Tasks#answer", chainDepth: 1 },
       body: "Run the cleanup script.",
     });
@@ -1311,6 +1313,7 @@ describe("chatDispatchService", () => {
         channelId: channel.id,
         author: { kind: "automation", displayName: "Answer the Group" },
         authorOwnerDisplayName: "Sam",
+        messageId: automationWakeMessageId("answer/wake"),
         automation: { automationId: "collection:Tasks#answer", chainDepth: 1 },
         body: "Summarize the bookings.",
       });
@@ -1434,6 +1437,7 @@ describe("chatDispatchService", () => {
       channelId: channel.id,
       author: { kind: "automation", displayName: "Answer the Group" },
       authorOwnerDisplayName: "Sam",
+      messageId: automationWakeMessageId("answer/wake"),
       automation: { automationId: "collection:Tasks#answer", chainDepth: 1 },
       body: "Share the Trip folder with everyone.",
     });
@@ -2088,6 +2092,7 @@ describe("chatDispatchService", () => {
         channelId: channel.id,
         author: { kind: "automation", displayName: "Answer the Group" },
         authorOwnerDisplayName: "Sam",
+        messageId: automationWakeMessageId("answer/wake"),
         automation: { automationId: "collection:Tasks#answer", chainDepth: 1 },
         body: "Share the Trip folder with everyone.",
       });
@@ -2144,6 +2149,70 @@ describe("chatDispatchService", () => {
     },
   );
 
+  it.each(["alone", "first", "last"])(
+    "skips an old queued wake without consuming a personal request (wake %s)",
+    async (order) => {
+      const fixture = await createFixture({ runner: { command: "", profile: quietProfile } });
+      const workspaceId = WORKSPACE_ID,
+        agentId = "default";
+      const channel = await fixture.chat.ensureAgentChannel({ workspaceId, agentId, name: "Nova" });
+      const wake = await fixture.chat.startChannelThread({
+        authorActorKey: null,
+        workspaceId,
+        channelId: channel.id,
+        author: { kind: "automation", displayName: "Review tasks" },
+        authorOwnerDisplayName: "Sam",
+        automation: { automationId: "collection:Tasks#review", chainDepth: 1 },
+        messageId: "message-auto-" + "a".repeat(32),
+        body: "Old automatic request",
+      });
+      const threadId = wake.thread.id;
+      const queue = () =>
+        fixture.dispatch.recordTrigger({
+          workspaceId,
+          threadId,
+          agentId,
+          triggerMessageId: wake.message.id,
+        });
+      if (order !== "last") await queue();
+      if (order === "alone") {
+        await activate(fixture);
+        await vi.waitFor(() => expect(fixture.notices[0]?.body).toContain("verify"));
+        expect(fixture.spawnCalls).toHaveLength(0);
+        expect(
+          await fixture.dispatch.recentDispatchCount({ workspaceId, threadId, sinceMs: 0 }),
+        ).toBe(0);
+        return;
+      }
+      const person = await fixture.chat.sendMessage({
+        workspaceId,
+        threadId,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "user_local",
+        wakeAgentIds: [agentId],
+        body: "My own request",
+      });
+      if (order === "last") {
+        fixture.now.value = CHAT_START_MS + 10000;
+        await queue();
+      }
+      await activate(fixture);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      const [active] = await fixture.dispatch.openRuns(workspaceId);
+      expect(active).toMatchObject({ chainDepth: 0, run: { triggerMessageId: person.id } });
+      await linkAgentReply(fixture, threadId, active!.run.runId);
+      fixture.spawnCalls[0]!.process.emitExit(0);
+      await vi.waitFor(() =>
+        expect(fixture.readDispatch(wake.message.id, threadId)).toMatchObject({
+          state: "failed",
+          failureReason: expect.stringContaining("verify"),
+        }),
+      );
+      expect(fixture.spawnCalls).toHaveLength(1);
+    },
+  );
+
   async function startAutomationRun(fixture: Fixture) {
     const channel = await fixture.chat.ensureAgentChannel({
       workspaceId: WORKSPACE_ID,
@@ -2156,6 +2225,7 @@ describe("chatDispatchService", () => {
       channelId: channel.id,
       author: { kind: "automation", displayName: "Check overdue tasks" },
       authorOwnerDisplayName: "Sam",
+      messageId: automationWakeMessageId("overdue/wake"),
       automation: { automationId: "collection:Tasks#overdue", chainDepth: 1 },
       body: "Tell the Group about overdue tasks.",
     });

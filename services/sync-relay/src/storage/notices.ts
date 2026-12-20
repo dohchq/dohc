@@ -8,6 +8,7 @@ import {
 import { createHash } from "node:crypto";
 import {
   AUTOMATION_WAKE_PREFIX,
+  SKIPPED_AGENT_WAKE,
   isAutomationWake,
   type AutomationWake,
   NOTICE_DISMISSED_RETENTION_MS,
@@ -286,6 +287,7 @@ export function postAutomationWake(
         `SELECT n.notice_id, w.claim_id, w.key_seed FROM sync_relay_notices n JOIN sync_relay_automation_wakes w
        USING (recipient_user_id, notice_id) WHERE n.recipient_user_id = ? AND n.workspace_id = ?
        AND n.dismissed_at_ms IS NULL AND n.removed_at_ms IS NULL AND json_extract(w.payload_json, '$.automationId') = ?
+       AND json_extract(w.payload_json, '$.origin') = 'owner'
        AND json_extract(w.payload_json, '$.body') = ?`,
       )
       .all(input.ownerUserId, input.workspaceId, input.wake.automationId, input.wake.body);
@@ -339,7 +341,13 @@ export function postAutomationWake(
       .prepare(
         "INSERT INTO sync_relay_automation_wakes (recipient_user_id, notice_id, payload_json, claim_id, key_seed) VALUES (?, ?, ?, ?, ?)",
       )
-      .run(input.ownerUserId, noticeId, JSON.stringify(input.wake), input.claimId, input.keySeed);
+      .run(
+        input.ownerUserId,
+        noticeId,
+        JSON.stringify({ ...input.wake, origin: "owner" }),
+        input.claimId,
+        input.keySeed,
+      );
     return result();
   });
 }
@@ -838,7 +846,15 @@ function withWakes(
       storage.workspaces.isOwnedBy(notice.workspaceId, recipientUserId)
     ) {
       const payload = readWake.get(recipientUserId, notice.noticeId);
-      if (payload) notice.wake = JSON.parse(String(payload.payload_json)) as AutomationWake;
+      if (payload) {
+        const { origin, ...wake } = JSON.parse(String(payload.payload_json)) as AutomationWake & {
+          origin?: string;
+        };
+        if (origin === "owner" && isAutomationWake(wake)) {
+          notice.wake = wake;
+          notice.ownerStarted = true;
+        } else Object.assign(notice, SKIPPED_AGENT_WAKE);
+      }
     }
   }
   return notices;
@@ -1151,13 +1167,16 @@ export function markNotices(
         keys += Number(keepKey.run(input.recipientUserId, noticeId, key, input.nowMs).changes ?? 0);
       }
       const wake = noticeId.startsWith(AUTOMATION_WAKE_PREFIX);
-      if (
-        wake &&
-        (mark === "unread" ||
-          mark === "restore" ||
-          (mark === "dismissed" && input.installId === undefined))
-      )
-        continue;
+      if (wake && (mark === "unread" || mark === "restore")) continue;
+      if (wake && mark === "dismissed") {
+        // A cached legacy payload cannot win delivery. Its notice can still be dismissed by hand.
+        const pending = storage.db
+          .prepare(
+            "SELECT json_extract(payload_json, '$.origin') AS origin FROM sync_relay_automation_wakes WHERE recipient_user_id = ? AND notice_id = ?",
+          )
+          .get(input.recipientUserId, noticeId);
+        if (pending && (pending.origin === "owner") !== (input.installId !== undefined)) continue;
+      }
       if (mark === "unread" || mark === "restore") {
         const row = read.get(input.recipientUserId, noticeId, input.nowMs);
         if (!row || row.kind === "automation-wake") continue;

@@ -1,4 +1,4 @@
-import { open, readdir, readFile } from "node:fs/promises";
+import { open, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -489,6 +489,26 @@ describe("the relay hands an agent wake to one owner computer", () => {
       nowMs: clock,
     }).noticeId;
 
+  it("shows why a cached wake from an older relay cannot run", async () => {
+    const server = await relay();
+    postWake(server);
+    const laptop = await computer(account(server, "owner"));
+    await laptop.store.sync();
+    const file = join(
+      laptop.directory,
+      (await readdir(laptop.directory)).find((name) => name.endsWith(".json"))!,
+    );
+    const cached = JSON.parse(await readFile(file, "utf8"));
+    delete cached.rows[0].ownerStarted;
+    await writeFile(file, JSON.stringify(cached));
+    const reopened = await computer(laptop.signedIn, { directory: laptop.directory });
+    expect(await reopened.store.pendingAutomationWakes()).toEqual([]);
+    expect((await reopened.store.list()).notices[0]).toMatchObject({
+      kind: "automation-notify",
+      body: expect.stringContaining("verify"),
+    });
+  });
+
   it("keeps the full payload in main, executes on one computer, and never exposes it through the UI list", async () => {
     const server = await relay();
     const id = postWake(server);
@@ -498,6 +518,7 @@ describe("the relay hands an agent wake to one owner computer", () => {
     expect(await laptop.store.pendingAutomationWakes()).toEqual([
       {
         account: laptop.signedIn!.key,
+        ownerStarted: true,
         noticeId: id,
         workspaceId: WORKSPACE,
         wake,
@@ -509,6 +530,9 @@ describe("the relay hands an agent wake to one owner computer", () => {
     const consumer = (c: Computer, name: string) =>
       createAutomationWakeConsumer({
         intents: createAutomationWakeIntents(join(c.directory, "wakes.json")),
+        skipped: async () => {
+          throw new Error("Unexpected skip");
+        },
         pending: () => c.store.pendingAutomationWakes(),
         ready: async (intent) => c.signedIn?.key === intent.account,
         enabled: async () => true,

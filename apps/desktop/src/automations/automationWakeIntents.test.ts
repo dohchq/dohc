@@ -7,6 +7,7 @@ import { createAutomationWakeConsumer, createAutomationWakeIntents } from "./aut
 import type { PendingAutomationWake } from "../notices/noticeStore";
 
 const pending: PendingAutomationWake = {
+  ownerStarted: true,
   account: "relay#owner",
   workspaceId: "workspace",
   noticeId: "automation-wake:" + "a".repeat(64),
@@ -18,6 +19,7 @@ async function world() {
   const intents = createAutomationWakeIntents(file);
   const deps = {
     intents,
+    skipped: vi.fn(async () => undefined),
     pending: async () => [pending],
     ready: vi.fn(async () => true),
     enabled: vi.fn(async () => true),
@@ -30,6 +32,28 @@ async function world() {
 }
 
 describe("durable agent wakes", () => {
+  it.each([false, true])(
+    "skips a legacy intent (claimed %s) without dropping verified work",
+    async (claimed) => {
+      const w = await world();
+      await w.intents.save({ ...pending, claimed, ownerStarted: undefined });
+      const skipped = vi.fn(async () => {});
+      const consumer = createAutomationWakeConsumer({
+        ...w.deps,
+        skipped,
+        pending: async () => [{ ...second, ownerStarted: true }],
+      });
+      await consumer.resume();
+      await createAutomationWakeConsumer({ ...w.deps, skipped, pending: async () => [] }).resume();
+      expect(skipped).toHaveBeenCalledTimes(1);
+      expect(w.deps.wake).toHaveBeenCalledTimes(1);
+      expect(w.deps.wake).toHaveBeenCalledWith(
+        expect.objectContaining({ noticeId: second.noticeId }),
+        expect.anything(),
+      );
+    },
+  );
+
   it("never runs a losing computer and keeps unavailable computers from claiming", async () => {
     const w = await world();
     w.deps.ready.mockResolvedValueOnce(false);
