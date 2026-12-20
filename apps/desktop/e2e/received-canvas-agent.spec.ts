@@ -59,7 +59,7 @@ test("@canvas-cutover-shares a recipient's agent reads granted records at View a
               { homeDir: config.home, rootPath: config.workspacePath },
               ["--as-agent", "document", "read", pagePath],
             );
-            expect(read.stdout).toBe(page.structuredContent!.markdown);
+            expect(page.structuredContent).toMatchObject({ markdown: read.stdout });
             expect(read.stderr).toContain("copy");
           }
           expect(
