@@ -223,7 +223,9 @@ export function compileClosedAppPage(
   const document = parseHtml(text(inputs.get(entry)!.bytes));
   if (document.mode === "quirks")
     throw new Error(
-      `${entry} has no <!doctype html>, so a browser shows it in quirks mode. Published apps always use standards mode. Add <!doctype html> as its first line.`,
+      document.childNodes.some(defaultTreeAdapter.isDocumentTypeNode)
+        ? `Replace the doctype in ${entry} with <!doctype html>.`
+        : `Add <!doctype html> at the start of ${entry}.`,
     );
   const scripts = new Set<string>(),
     modules: string[] = [],

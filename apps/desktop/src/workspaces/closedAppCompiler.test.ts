@@ -292,6 +292,21 @@ describe("closed app compiler", () => {
   );
 
   describe("HTML page entry", () => {
+    it("distinguishes a missing doctype from an existing one that selects quirks mode", async () => {
+      const compile = (prefix: string) =>
+        compileClosedApp({
+          entryPath: "site/index.html",
+          bounds,
+          inputs: [file("site/index.html", prefix + "<main>Welcome</main>")],
+        });
+      await expect(compile("")).rejects.toThrow(
+        "Add <!doctype html> at the start of site/index.html.",
+      );
+      await expect(compile("<!doctype other>")).rejects.toThrow(
+        "Replace the doctype in site/index.html with <!doctype html>.",
+      );
+    });
+
     const page = (
       html: string,
       ...others: Array<{ path: string; bytes: Uint8Array; sha256: string }>

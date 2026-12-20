@@ -33,7 +33,14 @@ import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration"
 import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import type { DatasetMigrationCandidate } from "@dohc/cli/dataset";
-import { isDatasetServerNotFound, withErrorWords } from "./errorWords";
+import {
+  AppInspectionError,
+  isDatasetServerNotFound,
+  readCollectionsRefusal,
+  readError,
+  withErrorWords,
+} from "./errorWords";
+import { createDiagnosticScrubber } from "../workspaces/appFrontendVerifier";
 import { MAIN_ONLY_SCHEMA_CHANGES } from "../workspaces/localPreviewStore";
 
 type SourceAdapter = AppPublicationPreparationDependencies["adapter"];
@@ -718,6 +725,12 @@ export function createLocalOwnerAppPublicationHandler<
             )
             .catch((error: unknown) => {
               current();
+              if (opening === "inspect" && !readCollectionsRefusal(error)) {
+                const scrub = createDiagnosticScrubber(operation.workspace.rootPath ?? []);
+                throw new AppInspectionError(
+                  scrub(readError(error).words ?? "Couldn’t check this app."),
+                );
+              }
               if (!newCollection || !stageable) throw error;
               return { staged: true as const };
             });
