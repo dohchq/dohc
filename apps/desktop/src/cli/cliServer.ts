@@ -1057,6 +1057,16 @@ function refusePersonWork(actor: CliActor, work: unknown): void {
   }
 }
 
+// Anyone who can post in a Room can ask its agent, so a Room run never
+// shares, re-levels or ends a share: not here, and not with its secret from
+// another home. While one works here, only an agent you run gets through.
+function refuseRoomAgentShare(context: CliWorkspaceContext): void {
+  if ((context.inRoomRun && !context.connected) || context.callerRun?.room)
+    throw new CliCommandError(
+      "The Room's agent can't share canvases. Share it yourself, ask an agent you run, or try again after the Room's run ends.",
+    );
+}
+
 // A person edits documents and records in the app. Through this socket, an
 // edit or a creation is an agent's, refused in the same words for both.
 const EDIT_AS_AGENT_REFUSAL =
@@ -2889,6 +2899,7 @@ async function dispatchWorkspace(
         connectionId: request.args.connectionId,
       });
     case "shareCanvas":
+      refuseRoomAgentShare(context);
       return shareCanvas(context, {
         canvas: request.args.canvas,
         to: request.args.to,
@@ -2897,6 +2908,7 @@ async function dispatchWorkspace(
       });
     case "shareLevel":
     case "shareEnd": {
+      refuseRoomAgentShare(context);
       if (context.readOnly || !context.canvasShares)
         throw new CliCommandError("Open the original workspace to change its shares.");
       const grant = { shareId: request.args.shareId, grantId: request.args.grantId };

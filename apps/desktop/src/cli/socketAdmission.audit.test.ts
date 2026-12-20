@@ -35,6 +35,8 @@ interface Situation {
   // An agent run in another workspace, one in this workspace that the caller
   // does not prove it is, or the caller's own run, proven by its secret.
   run?: "elsewhere" | "here" | "proven";
+  // The run is a Room's. Elsewhere, the caller holds that Room run's secret.
+  room?: true;
   // The request names its workspace by id, so it runs from the workspace's folder.
   namesWorkspace?: true;
   args?: (args: Args) => Args;
@@ -105,6 +107,16 @@ const SITUATIONS: Readonly<Record<string, Situation>> = {
   "a person, agent run here": { cwd: "subfolder", run: "here", args: asPerson },
   "agent you run": { cwd: "subfolder", args: asAgentYouRun },
   "agent you run, agent run here": { cwd: "subfolder", run: "here", args: asAgentYouRun },
+  "proven Room agent run": { cwd: "subfolder", run: "proven", room: true },
+  "Room agent run here, caller not proven": { cwd: "subfolder", run: "here", room: true },
+  "Room agent run elsewhere, caller proven": { cwd: "subfolder", run: "elsewhere", room: true },
+  "a person, Room agent run here": { cwd: "subfolder", run: "here", room: true, args: asPerson },
+  "agent you run, Room agent run here": {
+    cwd: "subfolder",
+    run: "here",
+    room: true,
+    args: asAgentYouRun,
+  },
 };
 
 // Optional members of CliWorkspaceContext and CliServerOptions. A situation
@@ -295,6 +307,19 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     joined: situation.view === "joined",
   };
   const runHere = situation.run === "here" || situation.run === "proven";
+  const roomElsewhere = situation.run === "elsewhere" && situation.room === true;
+  const runSlot: AgentRunSlot = {
+    run: {
+      agentId: "agent-1",
+      onBehalfOf: "person-1",
+      agentRunId: RUN_ID,
+      ...(situation.room
+        ? { depth: 0, room: { folder: "canvas-home", wireId: "room-1" } }
+        : { depth: 1 }),
+      dispatch: "run",
+    },
+    secret: RUN_SECRET,
+  };
   const context = ported(
     {
       ...workspace,
@@ -322,34 +347,11 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
         ? { agentId, name: "Rover", handle: "rover", requesters: [], unattributedCounts: false }
         : null;
     },
-    agentRunSlot: (): AgentRunSlot =>
-      runHere
-        ? {
-            run: {
-              agentId: "agent-1",
-              onBehalfOf: "person-1",
-              agentRunId: RUN_ID,
-              depth: 1,
-              dispatch: "run",
-            },
-            secret: RUN_SECRET,
-          }
-        : null,
+    agentRunSlot: (): AgentRunSlot => (runHere ? runSlot : null),
     anyAgentRun: () => situation.run !== undefined,
     agentRunWorkspace: (runId: string) => (runHere && runId === RUN_ID ? WORKSPACE_ID : undefined),
     agentRunBySecret: (secret: string): AgentRunSlot =>
-      runHere && secret === RUN_SECRET
-        ? {
-            run: {
-              agentId: "agent-1",
-              onBehalfOf: "person-1",
-              agentRunId: RUN_ID,
-              depth: 1,
-              dispatch: "run",
-            },
-            secret: RUN_SECRET,
-          }
-        : null,
+      (runHere || roomElsewhere) && secret === RUN_SECRET ? runSlot : null,
     localUserDisplayName: () => "Sam",
     localPersonId: () => "person-1",
     onRead(_context: unknown, target?: unknown) {
@@ -382,7 +384,7 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     JSON.stringify({
       token: TOKEN,
       protocolVersion: CLI_PROTOCOL_VERSION,
-      ...(situation.run === "proven" ? { runSecret: RUN_SECRET } : {}),
+      ...(situation.run === "proven" || roomElsewhere ? { runSecret: RUN_SECRET } : {}),
       ...(situation.namesWorkspace ? { workspaceId: WORKSPACE_ID } : {}),
       verb,
       args: { cwd: folders[situation.cwd], actor: "agent", ...args },

@@ -51,8 +51,6 @@ import {
   RelayShareDiscussionPageResponse,
   RelayShareDiscussionPauseResponse,
   RelayShareGrantPromotionResponse,
-  RelayShareGrantRetuneResponse,
-  RelayShareGrantRevokeResponse,
   RelayShareLeaveResponse,
   RelayShareLinkCreateResponse,
   RelayShareLinkDependentConflict,
@@ -64,14 +62,13 @@ import {
   RetuneRelayShareLinkResult,
   ResumeRelayShareDiscussionResult,
   RotateRelayShareLinkResult,
-  RetuneRelayShareGrantResult,
   RelayShareInvitationResendResponse,
   ResendRelayShareInvitationResult,
-  RevokeRelayShareGrantResult,
   RevokeRelayShareLinkResult,
   UnblockRelayShareDiscussionPrincipalResult,
 } from "./bridgeContract";
 import { z } from "zod";
+import { createRelayShareGrantActions } from "./relayShareGrantActions";
 import { assertOriginalWorkspace, createOwnerRelayShareOperation } from "./ownerRelayShareHandler";
 import { createShareLinkAgentActions } from "./shareLinkAgentActions";
 import { awaitCredentialGeneration, RelaySessionError } from "../mainChatIpcHandlers";
@@ -1990,41 +1987,15 @@ export function createRelaySharesIpcHandlers<
     );
   };
 
-  const retuneRelayShareGrant: Handlers["retuneRelayShareGrant"] = async (input, { operation }) => {
-    return ownerRelayShareOperation(
-      operation,
-      async (operation, credentials, session) => {
-        const relayResult = await session.run(
-          changingGrants(operation.workspace.workspaceId, () =>
-            relayShareJsonWithCredentials<unknown>(
-              credentials,
-              `/sync/shares/${encodeURIComponent(input.shareId)}/grants/${encodeURIComponent(input.grantId)}/retune`,
-              {
-                method: "POST",
-                body: JSON.stringify({
-                  workspaceId: operation.workspace.workspaceId,
-                  access: input.access,
-                }),
-              },
-            ),
-          ),
-        );
-        const parsed = RelayShareGrantRetuneResponse.safeParse(relayResult);
-        if (!parsed.success) {
-          throw new Error(relayShareErrorCopy(500, null));
-        }
-        return RetuneRelayShareGrantResult.parse({
-          grantId: parsed.data.grantId,
-          access: parsed.data.access,
-          generation: parsed.data.generation,
-          status: parsed.data.status,
-          revokedAtMs: parsed.data.revokedAtMs,
-          parentGrantId: parsed.data.parentGrantId,
-        });
-      },
-      assertOriginalWorkspace,
-    );
-  };
+  const grants = createRelayShareGrantActions<Workspace, Operation>({
+    remoteForWorkspace,
+    currentCredentialGeneration,
+    relayShareJsonWithCredentials,
+    relayShareErrorCopy,
+    sharesChanged,
+  });
+  const retuneRelayShareGrant: Handlers["retuneRelayShareGrant"] = (input, { operation }) =>
+    grants.retune(operation, input);
 
   const resendRelayShareInvitation: Handlers["resendRelayShareInvitation"] = async (
     input,
@@ -2052,42 +2023,8 @@ export function createRelaySharesIpcHandlers<
     );
   };
 
-  const revokeRelayShareGrant: Handlers["revokeRelayShareGrant"] = async (input, { operation }) => {
-    return ownerRelayShareOperation(
-      operation,
-      async (operation, credentials, session) => {
-        const relayResult = await session.run(
-          changingGrants(operation.workspace.workspaceId, () =>
-            relayShareJsonWithCredentials<unknown>(
-              credentials,
-              `/sync/shares/${encodeURIComponent(input.shareId)}/grants/${encodeURIComponent(input.grantId)}/revoke`,
-              {
-                method: "POST",
-                body: JSON.stringify({
-                  workspaceId: operation.workspace.workspaceId,
-                }),
-              },
-            ),
-          ),
-        );
-        const parsed = RelayShareGrantRevokeResponse.safeParse(relayResult);
-        if (!parsed.success) {
-          throw new Error(relayShareErrorCopy(500, null));
-        }
-        return RevokeRelayShareGrantResult.parse({
-          grantId: parsed.data.grantId,
-          access: parsed.data.access,
-          generation: parsed.data.generation,
-          status: parsed.data.status,
-          revokedAtMs: parsed.data.revokedAtMs,
-          parentGrantId: parsed.data.parentGrantId,
-          undo: parsed.data.undo,
-        });
-      },
-      assertOriginalWorkspace,
-      { allowPaused: true },
-    );
-  };
+  const revokeRelayShareGrant: Handlers["revokeRelayShareGrant"] = (input, { operation }) =>
+    grants.revoke(operation, input);
 
   return {
     listOwnerLiveDocuments: (input, { operation }) => ownerLiveDocuments.list(input, operation),

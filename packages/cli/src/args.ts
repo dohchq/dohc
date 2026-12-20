@@ -2913,6 +2913,12 @@ function withDeclaredVerbs(
 }
 
 /** Every command and verb the CLI dispatches. Help reads this table too. */
+const SHARE_CANVAS_ISSUES: Record<string, string> = {
+  canvas: "Provide a canvas.",
+  to: "Provide the person's email with --to.",
+  level: "Choose view, comment, or edit.",
+};
+
 export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclaredVerbs({
   canvas: {
     summary: "List, inspect, and add widgets to canvases in this home.",
@@ -3267,8 +3273,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     },
   },
   share: {
-    summary:
-      "Share a canvas with someone, change or end their access, read copy details, and list and disconnect a link's agents.",
+    summary: "Share a canvas, change or end a share, and read copy details and a link's agents.",
     notes: ["Requires the original workspace and its signed-in owner account."],
     verbs: {
       canvas: {
@@ -3286,9 +3291,9 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           },
         ],
         notes: [
-          "<canvas> is a canvas folder (canvas-<id>), its id, or its title, from dohc canvas list.",
-          "They see the Room's whole history and the canvas layout as it is, including each widget's saved filters and web addresses. Lists come only when you name them.",
-          "At view or comment, a list can only be read.",
+          "<canvas> is a folder, id or title from dohc canvas list.",
+          "They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Lists come only when named, and below edit can only be read.",
+          "You or an agent you run can share. The Room's agent can't, since anyone who posts in the Room can ask it.",
         ],
         parse: (input) => {
           const [canvas, ...extra] = input.operands;
@@ -3305,27 +3310,19 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             level: lastValue(input, "--level"),
             ...(lists.length ? { lists } : {}),
           });
-          if (!parsed.success) {
-            const at = parsed.error.issues[0]?.path[0];
+          if (!parsed.success)
             return fail(
-              at === "canvas"
-                ? "Provide a canvas."
-                : at === "to"
-                  ? "Provide the person's email with --to."
-                  : at === "level"
-                    ? "Choose view, comment, or edit."
-                    : "Give each --list as datasetId or datasetId=operationId,...",
+              SHARE_CANVAS_ISSUES[String(parsed.error.issues[0]?.path[0])] ??
+                "Give each --list as datasetId or datasetId=operationId,...",
             );
-          }
           return { verb: "shareCanvas", ...parsed.data };
         },
       },
       level: {
         verb: "shareLevel",
         capabilityId: "share.grant.access.set",
-        summary: "Change what a person can do on a share: view, comment, or edit.",
+        summary: "Change a share's level. A canvas share's Room and lists follow.",
         operands: "<shareId> <grantId> <view|comment|edit>",
-        notes: ["A canvas share's Room and lists follow its level."],
         parse: (input) => {
           const [shareId, grantId, level, ...extra] = input.operands;
           noExtraArgs(extra, "share level");
@@ -3338,11 +3335,8 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       end: {
         verb: "shareEnd",
         capabilityId: "share.grant.revoke",
-        summary: "End a person's share, with a canvas share's Room and lists.",
+        summary: "End a share, with a canvas share's Room and lists. To undo, share again.",
         operands: "<shareId> <grantId>",
-        notes: [
-          "To give access back, share again. Rows a list stamped with the old grant stay with it.",
-        ],
         parse: (input) => {
           const [shareId, grantId, ...extra] = input.operands;
           noExtraArgs(extra, "share end");

@@ -8179,6 +8179,8 @@ const shareLinkAgentsForCli = createShareLinkAgentActions<RegistryEntry>({
 const canvasShares = createCanvasShareActions<RegistryEntry>({
   remoteForWorkspace,
   currentCredentialGeneration: () => credentialCacheGeneration,
+  relayShareJsonWithCredentials,
+  relayShareErrorCopy,
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
   sharesChanged: (workspaceId) => {

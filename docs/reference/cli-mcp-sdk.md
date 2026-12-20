@@ -1078,11 +1078,11 @@ Returns `{ agentRunId, agentName, planToken, truncated, scannedChanges, restorab
 
 ---
 
-**Sharing and connected agents.** Share a canvas with someone and change or end their access, inspect owned share codes, manage agents connected through a share link, manage the workspace's members, and share and review Member apps.
+**Sharing and connected agents.** Share a canvas and change or end a share, inspect owned share codes, manage agents connected through a share link, manage the workspace's members, and share and review Member apps.
 
 ### `dohc_share_canvas`
 
-Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. Requires the original workspace and its signed-in owner account. canvas is a folder, id or title from dohc_list_canvases. Each list is a datasetId you own; without operationIds it comes with its read operations, and below edit a list can only be read. The person sees the Room's whole history and the canvas layout as it is, including each widget's saved filters and web addresses. Lists come only when named. Returns shareId and grantId for dohc_set_share_level and dohc_end_share, and the invite link when there is one.
+Share a canvas (folder, id or title) with one person by email at view, comment or edit (default view), with its Room and the lists you own that you name. A list without operationIds brings its read operations; below edit it can only be read. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Only the original workspace's owner or an agent they run can share; the Room's agent can't. Returns shareId, grantId and any invite link.
 
 Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
 
@@ -1095,7 +1095,7 @@ Returns `{ shareId, grantId, access, browserInvitationUrl? }`.
 
 ### `dohc_set_share_level`
 
-Change what a person can do on a share: view, comment or edit. A canvas share's Room and lists follow. Requires the original workspace and its signed-in owner account.
+Change a share's level to view, comment or edit. A canvas share's Room and lists follow. The Room's agent can't.
 
 Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
 
@@ -1107,7 +1107,7 @@ Returns `{ grantId, access, status }`.
 
 ### `dohc_end_share`
 
-End a person's share, with a canvas share's Room and lists. To give access back, share again; rows a list stamped with the old grant stay with it. Requires the original workspace and its signed-in owner account.
+End a share, with a canvas share's Room and lists. To undo, share again. The Room's agent can't.
 
 Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
 
@@ -2089,7 +2089,7 @@ With `--json`, prints `{ schemaVersion, ref: { kind: "path", path, versionId } |
 
 ### `dohc share`
 
-Share a canvas with someone, change or end their access, read copy details, and list and disconnect a link's agents.
+Share a canvas, change or end a share, and read copy details and a link's agents.
 
 Requires the original workspace and its signed-in owner account.
 
@@ -2101,7 +2101,7 @@ dohc share canvas <canvas> [options]
 
 Share a canvas, its Room and the lists you name with one person by email.
 
-<canvas> is a canvas folder (canvas-<id>), its id, or its title, from dohc canvas list. They see the Room's whole history and the canvas layout as it is, including each widget's saved filters and web addresses. Lists come only when you name them. At view or comment, a list can only be read.
+<canvas> is a folder, id or title from dohc canvas list. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Lists come only when named, and below edit can only be read. You or an agent you run can share. The Room's agent can't, since anyone who posts in the Room can ask it.
 
 - `--to <email>`: The person to share with.
 - `--level <view|comment|edit>`: What they can do. Default: view.
@@ -2115,9 +2115,7 @@ With `--json`, prints `{ schemaVersion, shareId, grantId, access, browserInvitat
 dohc share level <shareId> <grantId> <view|comment|edit> [options]
 ```
 
-Change what a person can do on a share: view, comment, or edit.
-
-A canvas share's Room and lists follow its level.
+Change a share's level. A canvas share's Room and lists follow.
 
 With `--json`, prints `{ schemaVersion, grantId, access, status }`.
 
@@ -2127,9 +2125,7 @@ With `--json`, prints `{ schemaVersion, grantId, access, status }`.
 dohc share end <shareId> <grantId> [options]
 ```
 
-End a person's share, with a canvas share's Room and lists.
-
-To give access back, share again. Rows a list stamped with the old grant stay with it.
+End a share, with a canvas share's Room and lists. To undo, share again.
 
 With `--json`, prints `{ schemaVersion, grantId, access, status }`.
 
