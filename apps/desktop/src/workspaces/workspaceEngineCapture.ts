@@ -1298,8 +1298,8 @@ export class AuthoredTextChangedError extends Error {
 }
 
 // The file holds a version History has not taken in, so the engine wrote
-// nothing to the file or History. A write that names the file's hash takes that
-// version in first.
+// nothing to the file or History. A write that names the hash of a file History
+// already tracks at that path takes that version in first.
 export class HistoryBehindDiskError extends AuthoredTextChangedError {
   constructor(path: string) {
     super(path);

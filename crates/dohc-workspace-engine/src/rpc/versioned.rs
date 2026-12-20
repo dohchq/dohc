@@ -1814,7 +1814,7 @@ mod tests {
         call(2, other).await.unwrap_err();
         // Another spelling of a path History has never tracked is not taken in.
         let case = write("PLAN.md", "agent text", Some(sha("edited outside")));
-        let _ = call(3, case).await;
+        call(3, case).await.unwrap_err();
         let dotted = write("./plan.md", "agent text", Some(sha("edited outside")));
         assert_eq!(
             call(4, dotted).await.unwrap()["materializeOutcome"],
