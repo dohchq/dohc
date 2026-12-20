@@ -956,6 +956,120 @@ describe("incoming webhooks relay routes and drain", () => {
     ]);
   });
 
+  it.each([
+    {
+      cause: "is gone",
+      schema: null,
+      reason: "Paused because the target Collection no longer exists.",
+      body: 'The Collection "Leads" was deleted, renamed or moved, so this webhook stopped. What this webhook received was not saved. Move the Collection back and resume the webhook in Settings > Automations, or create a new webhook for it and give the sender its new address. Then send it again.',
+    },
+    {
+      cause: "was replaced",
+      schema: { objectId: "obj_another_leads", text: "id: col_other\nname: Leads\n" },
+      reason: "Paused because the target Collection was replaced or moved.",
+      body: 'The Collection "Leads" was replaced by a different one, so this webhook stopped. What this webhook received was not saved. Move the original back and resume the webhook in Settings > Automations, or create a new webhook for the new one and give the sender its new address. Then send it again.',
+    },
+  ])(
+    "tells the owner when its Collection $cause, since what it received is dropped",
+    async ({ schema, reason, body }) => {
+      const { storage, handler } = await setup();
+      const bytes = new TextEncoder().encode("id: col_leads\nname: Leads\n");
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 1_000 });
+      storage.appendLogBatch({
+        workspaceId: "ws-1",
+        originId: "owner-origin",
+        ops: [
+          {
+            originSeq: 0,
+            opKind: "moment.append",
+            payloadJson: JSON.stringify({
+              versionId: "main",
+              objectId: "obj_leads",
+              momentId: "mom_leads",
+              operation: "write",
+              path: "Leads/collection.yaml",
+              payloadAfterPath: "Leads/collection.yaml",
+              payloadAfterBlobSha256: sha,
+              payloadAfterContentKind: "text",
+              payloadAfterByteLength: bytes.byteLength,
+              recordedAtMs: 1_000,
+            }),
+            recordedAtMs: 1_000,
+          },
+        ],
+      });
+      const created = await handler(
+        request("owner", "/sync/ws-1/webhooks", {
+          ...jsonBody({ name: "Shortcut", collectionPath: "Leads" }),
+          method: "POST",
+        }),
+      );
+      expect(created.status, await created.clone().text()).toBe(201);
+      const { token } = (await created.json()) as { token: string };
+      const host = storage.readAutomationHost({
+        workspaceId: "ws-1",
+        ownerUserId: "owner",
+        server: { label: "dohc server" },
+        nowMs: 1_760_000_000_000,
+      }).host!;
+      for (const text of ["first", "second"]) {
+        const post = await handler(
+          publicHookRequest(token, { headers: { "content-type": "text/plain" }, body: text }),
+        );
+        expect(post.status).toBe(202);
+      }
+
+      const writes: string[] = [];
+      const drain = () =>
+        drainIncomingWebhooksForWorkspace({
+          storage,
+          workspaceId: "ws-1",
+          ownerUserId: "owner",
+          leaseId: "lease-collection-gone",
+          adapter: {
+            getActiveVersion: async () => ({ id: "main" }),
+            listTextFilePage: async () => ({ files: [] }),
+            readTextFile: async ({ path }) => (path === "Leads/collection.yaml" ? schema : null),
+            writeTextFile: async ({ path }) => {
+              writes.push(path);
+              return { objectId: "obj" };
+            },
+            getCollectionRecord: async () => {
+              throw new Error("not_found");
+            },
+          },
+          currentGeneration: () => host.generation,
+          nowMs: () => 1_760_000_001_000,
+          hold: () => () => undefined,
+          onWritten: () => undefined,
+          onError: () => undefined,
+        });
+      await drain();
+      await drain();
+
+      expect(writes).toEqual([]);
+      const [listed] = storage.incomingWebhooks.list("ws-1");
+      expect(listed?.paused).toBe(true);
+      expect(listed?.pauseReason).toBe(reason);
+      // One Notice for the pause, not one per dropped delivery.
+      const notices = inspect(storagePath(storage), (db) =>
+        db
+          .prepare(
+            "SELECT title, body, target_json FROM sync_relay_notices WHERE workspace_id = ? AND recipient_user_id = ?",
+          )
+          .all("ws-1", "owner"),
+      ) as Array<{ title: string; body: string; target_json: string }>;
+      expect(notices).toEqual([
+        {
+          title: 'Incoming webhook "Shortcut" paused',
+          body,
+          target_json: JSON.stringify({ path: "Leads" }),
+        },
+      ]);
+    },
+  );
+
   it("refuses in-flight webhook ops atomically at log admission when a concurrent View share arrives", async () => {
     const { storage, handler } = await setup();
     const created = await handler(
