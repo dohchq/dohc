@@ -242,6 +242,33 @@ it("keeps a quarantined draft until explicit discard, then opens a fresh session
   expect(container.querySelector('[role="textbox"]')?.textContent).toBe("Draft b");
 });
 
+it.each([
+  ["wrong account", "could not open this invitation"],
+  ["revoked", "The owner removed your access."],
+])("rechecks the original edit invitation before showing files (%s)", async (reason, message) => {
+  let signedIn = false;
+  const grants: unknown[] = [];
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === "/api/account/session")
+      return jsonResponse({ user: signedIn ? { id: "alice", name: "Alice" } : null });
+    if (String(input) === "/api/live/named-documents") {
+      grants.push(JSON.parse(String(init?.body)));
+      return reason === "revoked"
+        ? jsonResponse({ code: "share_access_removed" }, 404)
+        : jsonResponse(files("original-grant", "bob"));
+    }
+    throw Error(String(input));
+  });
+  vi.stubGlobal("fetch", fetch);
+  await render("original-grant");
+  signedIn = true;
+  await click("Continue");
+  expect(grants).toEqual([{ grantId: "original-grant" }]);
+  expect(container.textContent).toContain(message);
+  expect(container.textContent).not.toContain("docs/a.md");
+  expect(container.textContent).toContain("Sign out");
+});
+
 it("refuses an account mismatch in the selected-grant response", async () => {
   vi.stubGlobal(
     "fetch",

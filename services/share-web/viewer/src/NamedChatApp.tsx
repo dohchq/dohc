@@ -159,13 +159,13 @@ export default function NamedChatApp({ grantId }: { grantId: string | null }) {
           <p>This invitation is unavailable. Open the invitation the owner shared with you.</p>
         </main>
       ) : !account ? (
-        <NamedSignIn title="Sign in to chat" busy={busy} error={error} onSignIn={signIn}>
-          {error === CHECK_FAILED && (
-            <button className="handoff-button secondary" onClick={check}>
-              Try again
-            </button>
-          )}
-        </NamedSignIn>
+        <NamedSignIn
+          title="Sign in to chat"
+          busy={busy}
+          error={error}
+          onSignIn={signIn}
+          onContinue={check}
+        />
       ) : channel ? (
         <>
           {error && (

@@ -250,7 +250,13 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
           <p>This invitation is unavailable. Open the invitation the owner shared with you.</p>
         </main>
       ) : !account ? (
-        <NamedSignIn title="Sign in to edit" busy={busy} error={error} onSignIn={signIn} />
+        <NamedSignIn
+          title="Sign in to edit"
+          busy={busy}
+          error={error}
+          onSignIn={signIn}
+          onContinue={refresh}
+        />
       ) : (
         <main className="layout named-recipient-layout">
           <nav
