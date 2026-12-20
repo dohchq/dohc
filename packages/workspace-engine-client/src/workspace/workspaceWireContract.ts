@@ -1656,8 +1656,9 @@ const WorkspaceResultSchemas = {
   }),
   /**
    * How many changes that did not originate on this computer the engine has
-   * applied to the workspace. Compare it for equality only: restoring a
-   * backup can lower it.
+   * applied to the workspace. Restoring a backup can lower the count.
+   * Only unrelatedSince matching the requested start proves a changed
+   * count missed the requested paths.
    */
   [WORKSPACE_METHOD.syncRemoteChanges]: mutableStruct({
     applied: Schema.Int,

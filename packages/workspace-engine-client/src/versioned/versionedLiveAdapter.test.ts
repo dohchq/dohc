@@ -215,6 +215,34 @@ const WORKSPACE_DECODER_CASES: Array<{
 ];
 
 describe("VersionedLiveAdapter", () => {
+  it("keeps the home count separate from evidence for a build's paths", async () => {
+    const requests: Request[] = [];
+    const adapter = new VersionedLiveAdapter(
+      {
+        close() {},
+        async sendRequest(request) {
+          requests.push(request);
+          const result = requests.length === 2 ? { applied: 7, unrelatedSince: 0 } : { applied: 7 };
+          return { id: request.id, result };
+        },
+      },
+      WORKSPACE,
+      { workspaceId: WORKSPACE },
+    );
+    expect(await adapter.remoteChangesApplied()).toBe(7);
+    const paths = ["orders", "shared/rates.ts"];
+    expect(await adapter.remoteChangesForPaths(0, paths)).toEqual({
+      applied: 7,
+      unrelatedSince: 0,
+    });
+    expect(await adapter.remoteChangesForPaths(0, paths)).toEqual({ applied: 7 });
+    expect(requests.map(({ method, params }) => [method, params])).toEqual([
+      ["sync.remoteChanges", {}],
+      ["sync.remoteChanges", { since: 0, paths }],
+      ["sync.remoteChanges", { since: 0, paths }],
+    ]);
+  });
+
   it("retries a held path with the real flush and retried result", async () => {
     const result = {
       deferredWrites: [],

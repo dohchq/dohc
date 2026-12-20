@@ -16,6 +16,9 @@
 use crate::error::StorageError;
 use rusqlite::{Connection, OptionalExtension, params};
 
+const MAX_SCOPE_ROWS: usize = 4096;
+const MAX_PATH_BYTES: usize = 4096;
+
 /// Count one applied change that did not originate on this computer.
 pub fn count_remote_change_in_tx(
     conn: &Connection,
@@ -43,9 +46,10 @@ pub fn count_remote_paths_in_tx(
     paths: &[&str],
 ) -> Result<(), StorageError> {
     let applied = increment(conn, workspace_id)?;
-    if paths
-        .iter()
-        .any(|path| path.is_empty() || path.len() > 4096)
+    if paths.len() >= MAX_SCOPE_ROWS
+        || paths
+            .iter()
+            .any(|path| path.is_empty() || path.len() > MAX_PATH_BYTES)
     {
         return Ok(());
     }
@@ -76,10 +80,10 @@ pub fn count_remote_paths_in_tx(
     // Bound the cache independently of the number of files in the home.
     if conn
         .query_row("SELECT count(*) FROM temp.remote_paths", [], |row| {
-            row.get::<_, i64>(0)
+            row.get::<_, usize>(0)
         })
         .map_err(StorageError::corrupt_public)?
-        > 4096
+        > MAX_SCOPE_ROWS
     {
         conn.execute("DELETE FROM temp.remote_paths", [])
             .map_err(StorageError::persist_public)?;
@@ -148,6 +152,34 @@ pub fn remote_changes_applied_in(
 mod tests {
     use super::*;
     use crate::{EngineStore, NoFaults};
+
+    #[test]
+    fn evicting_paths_drops_the_proof_but_keeps_the_count() {
+        let dir = dohc_test_scratch::ScratchDir::new_named("remote-eviction").unwrap();
+        let mut store = EngineStore::open(&dir.join("engine.db"), 1).unwrap();
+        store
+            .write_with(&NoFaults, |conn| {
+                let paths: Vec<_> = (1..MAX_SCOPE_ROWS).map(|i| format!("{i}.md")).collect();
+                let refs: Vec<_> = paths.iter().map(String::as_str).collect();
+                count_remote_paths_in_tx(conn, "ws", &refs).unwrap();
+                count_remote_paths_in_tx(conn, "ws", &["1.md"]).unwrap();
+                assert_eq!(
+                    remote_paths_since_in(conn, "ws", 1, 2).unwrap().unwrap(),
+                    ["1.md"]
+                );
+                count_remote_paths_in_tx(conn, "ws", &["next.md"]).unwrap();
+                assert_eq!(remote_paths_since_in(conn, "ws", 2, 3).unwrap(), None);
+                count_remote_paths_in_tx(conn, "ws", &["last.md"]).unwrap();
+                assert_eq!(remote_paths_since_in(conn, "ws", 2, 4).unwrap(), None);
+                assert_eq!(
+                    remote_paths_since_in(conn, "ws", 3, 4).unwrap().unwrap(),
+                    ["last.md"]
+                );
+                assert_eq!(remote_changes_applied_in(conn, "ws").unwrap(), 4);
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+    }
 
     #[test]
     fn path_evidence_covers_only_the_contiguous_run_on_this_connection() {

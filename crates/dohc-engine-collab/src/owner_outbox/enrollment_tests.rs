@@ -310,6 +310,34 @@ fn accept_field_frame(store: &mut EngineStore, binding: &LiveObjectBinding, byte
     }
 }
 
+#[test]
+fn a_recipient_edit_and_its_redelivery_count_only_the_shared_page_once() {
+    let (_dir, mut store, observed, checkpoint) = fixture();
+    let enrollment = input(&store, &observed, checkpoint.clone());
+    enroll(&mut store, &enrollment, &observed.limits).unwrap();
+    let before = remote_changes(&store);
+    let recipient = Ydoc::wire();
+    recipient.apply(&checkpoint).unwrap();
+    accept_field_frame(
+        &mut store,
+        &observed.binding,
+        recipient.richdoc_append_paragraph("Bring coffee too."),
+    );
+    let after = remote_changes(&store);
+    assert_eq!(after, before + 1);
+    let touched = store
+        .read_with(|conn| {
+            dohc_engine_storage::remote_changes::remote_paths_since_in(
+                conn,
+                "workspace",
+                before,
+                after,
+            )
+        })
+        .unwrap();
+    assert_eq!(touched.unwrap(), ["owner.md"]);
+}
+
 fn refuse_field_entry(
     store: &mut EngineStore,
     outbox: &str,

@@ -1329,7 +1329,14 @@ impl ActorHandle {
         self.run(move |store, _cache| {
             store.read_with(|conn| {
                 let applied = dohc_engine_storage::remote_changes_applied_in(conn, &workspace_id)?;
-                let Some(start) = since.filter(|_| !paths.is_empty()) else {
+                // A build selects at most 512 inputs, plus its root and
+                // descriptors. Larger probes get only the global count.
+                let Some(start) = since.filter(|_| {
+                    (1..=1024).contains(&paths.len())
+                        && paths.iter().all(|path| {
+                            path.len() <= dohc_engine_files::MAX_CANONICAL_WORKSPACE_PATH_BYTES
+                        })
+                }) else {
                     return Ok((applied, None));
                 };
                 let changed = dohc_engine_storage::remote_changes::remote_paths_since_in(

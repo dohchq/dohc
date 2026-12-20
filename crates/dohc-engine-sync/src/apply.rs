@@ -249,6 +249,8 @@ pub fn apply_envelope_with<T>(
     })
 }
 
+const MAX_DOCUMENT_PATHS: usize = 64;
+
 // A remote update can resolve to a different spelling here, or create a
 // recovery sibling that isn't in the materialization list. Include the
 // local object's paths on both sides and all moments this transaction adds.
@@ -259,8 +261,8 @@ fn document_paths(
     let payload = &op.payload;
     let mut stmt = tx.prepare_cached(
         "SELECT path FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3
-         UNION SELECT path FROM path_aliases WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3
-         UNION SELECT path FROM ydoc_docs WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND path IS NOT NULL",
+         UNION ALL SELECT path FROM path_aliases WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3
+         UNION ALL SELECT path FROM ydoc_docs WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND path IS NOT NULL",
     ).map_err(SyncError::corrupt)?;
     stmt.query_map(
         params![
@@ -271,6 +273,7 @@ fn document_paths(
         |row| row.get(0),
     )
     .map_err(SyncError::corrupt)?
+    .take(MAX_DOCUMENT_PATHS + 1)
     .collect::<Result<_, _>>()
     .map_err(SyncError::corrupt)
 }
@@ -289,8 +292,15 @@ fn count_applied(
         for path in stmt
             .query_map(params![ws, order], |row| row.get::<_, String>(0))
             .map_err(SyncError::corrupt)?
+            .take(MAX_DOCUMENT_PATHS + 1)
         {
             paths.push(path.map_err(SyncError::corrupt)?);
+        }
+        // Usually one document and at most a few siblings. A large fan-out
+        // must stay bounded and can never count as a partially known change.
+        if paths.len() > MAX_DOCUMENT_PATHS {
+            dohc_engine_storage::count_remote_change_in_tx(tx, ws)?;
+            return Ok(());
         }
         let mut touched: Vec<_> = paths.iter().map(String::as_str).collect();
         for field in [
