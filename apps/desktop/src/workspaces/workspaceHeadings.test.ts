@@ -83,5 +83,7 @@ describe("workspace headings", () => {
       resolveWorkspaceHeadingAnchorTarget(headings, { anchor })?.line;
     expect(line("Plan 1")).toBe(3);
     expect(line("plan")).toBe(1);
+    const cased = extractWorkspaceHeadings("## plan\n## Plan\n");
+    expect(resolveWorkspaceHeadingAnchorTarget(cased, { anchor: "Plan" })?.line).toBe(2);
   });
 });
