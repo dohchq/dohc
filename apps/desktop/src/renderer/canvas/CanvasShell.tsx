@@ -2107,7 +2107,7 @@ function Desk({
               onNewNote={(at) => void createMarkdown(contextForCard, { at })}
               onPaste={(text, files) => {
                 // A filename like plan.md is also a valid bare host.
-                if (!files.length && /^https?:\/\/\S+$/i.test(text.trim())) {
+                if (!files.length && /^(?:https?:\/\/|localhost:)\S+$/i.test(text.trim())) {
                   show("add");
                   setQuick({ address: text.trim() });
                 } else if (workspace.sync || record.channel.fileLinks?.kind === "shared") {
@@ -2523,11 +2523,16 @@ function Desk({
         <>
           {targeted?.action === "paste" && targeted.canvas === id && ctx && (
             <Panel title={"Paste into " + ctx.title + "?"} close={close}>
-              <div className="cv-form">
-                <p>
-                  Anyone with access to this folder can see{" "}
-                  {targeted.files.length ? "the files" : "the new note"}.
-                </p>
+              <p>
+                Anyone with access to this folder can see{" "}
+                {targeted.files.length === 1
+                  ? "this file"
+                  : targeted.files.length
+                    ? "these files"
+                    : "the new note"}
+                .
+              </p>
+              <footer>
                 <button className="cv-btn" autoFocus onClick={close}>
                   Cancel
                 </button>
@@ -2540,7 +2545,7 @@ function Desk({
                 >
                   Paste
                 </button>
-              </div>
+              </footer>
             </Panel>
           )}
           {targeted?.action === "style" && targetLayout && (

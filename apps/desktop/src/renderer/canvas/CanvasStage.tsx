@@ -521,6 +521,28 @@ export function CanvasStage(props: Props) {
     setDrop(null);
   });
 
+  const onPaper = (target: EventTarget | null) =>
+    (target === stage.current ||
+      target === plane.current ||
+      target === document.body ||
+      target === document.documentElement ||
+      target === window) &&
+    !expandedId &&
+    !gesture.current &&
+    !hand &&
+    !props.ink?.active &&
+    active();
+
+  const paste = useEffectEvent((event: ClipboardEvent) => {
+    if (!props.onPaste || !event.clipboardData || event.defaultPrevented || !onPaper(event.target))
+      return;
+    const files = Array.from(event.clipboardData.files);
+    const text = event.clipboardData.getData("text/plain");
+    if (!files.length && !text.trim()) return;
+    event.preventDefault();
+    props.onPaste(text, files);
+  });
+
   const shortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
     if (event.type === "keyup") {
       if (event.code === "Space") setHand(false);
@@ -559,6 +581,7 @@ export function CanvasStage(props: Props) {
     const root = stage.current!;
     window.addEventListener("keydown", shortcut);
     window.addEventListener("keyup", shortcut);
+    window.addEventListener("paste", paste);
     root.addEventListener("wheel", wheel, { passive: false });
     window.addEventListener("blur", cancel);
     const unsubscribe = window.dohcDesktop?.onAppViewEvent?.(guest);
@@ -566,6 +589,7 @@ export function CanvasStage(props: Props) {
     return () => {
       window.removeEventListener("keydown", shortcut);
       window.removeEventListener("keyup", shortcut);
+      window.removeEventListener("paste", paste);
       root.removeEventListener("wheel", wheel);
       window.removeEventListener("blur", cancel);
       unsubscribe?.();
@@ -670,14 +694,6 @@ export function CanvasStage(props: Props) {
     if (list.length) onDropFiles(list, world(live.current, at));
   }
 
-  const onPaper = (target: EventTarget) =>
-    (target === stage.current || target === plane.current) &&
-    !expandedId &&
-    !gesture.current &&
-    !hand &&
-    !props.ink?.active &&
-    active();
-
   const surface = (
     <div
       className="cv-stage"
@@ -703,14 +719,6 @@ export function CanvasStage(props: Props) {
         )
           return;
         props.onNewNote?.(world(live.current, local(client(event))));
-      }}
-      onPaste={(event) => {
-        if (!props.onPaste || event.defaultPrevented || !onPaper(event.target)) return;
-        const files = Array.from(event.clipboardData.files);
-        const text = event.clipboardData.getData("text/plain");
-        if (!files.length && !text.trim()) return;
-        event.preventDefault();
-        props.onPaste(text, files);
       }}
       onDragOver={files}
       onDrop={files}

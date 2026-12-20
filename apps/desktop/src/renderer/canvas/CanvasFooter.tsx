@@ -120,10 +120,11 @@ const literal = (text: string) => text.replace(/[\\`*_{}[\]()<>#+!|~&.:@-]/g, "\
 
 export function pasteOnCanvas(ctx: CanvasContext, text: string, files: File[]) {
   if (files.length) return importCanvasFiles(ctx, files);
-  const initialText = literal(text.replace(/\r\n?/g, "\n")).replace(
-    /([^\n])\n(?=[^\n])/g,
-    "$1  \n",
-  );
+  // Protect indented lines from code blocks and keep blank lines as hard breaks.
+  const initialText = literal(text.replace(/\r\n?/g, "\n"))
+    .replace(/=/g, "\\=")
+    .replace(/^[ \t]/gm, (first) => (first === " " ? "&#32;" : "&#9;"))
+    .replace(/^([^\n]*)\n/gm, (_, line: string) => (line ? line + "  \n" : "\\\n"));
   return createMarkdown(ctx, { initialText });
 }
 

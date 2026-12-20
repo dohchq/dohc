@@ -42,6 +42,30 @@ it("pastes filenames, line breaks and formatting as plain text", async () => {
   expect(body.content?.[0]?.content?.filter((node) => node.type === "hardBreak")).toHaveLength(2);
 });
 
+it.each([
+  "    foo.bar()",
+  "Price\n===\n$15",
+  "\t* apples\n    # oranges",
+  "==hello==",
+  "one\n\nthree",
+])("keeps plain pasted text intact: %s", async (text) => {
+  const create = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
+    path: relativePath,
+  }));
+  await pasteOnCanvas(context(create), text, []);
+  const input = create.mock.lastCall![0] as { initialText?: string };
+  const doc = parseRichdocMarkdown(input.initialText!);
+  expect(doc.content?.map((node) => node.type)).toEqual(["paragraph"]);
+  expect(
+    doc
+      .content![0]!.content?.map((node) => {
+        expect(node.marks?.length ?? 0).toBe(0);
+        return node.type === "hardBreak" ? "\n" : (node.text ?? node.attrs?.value);
+      })
+      .join(""),
+  ).toBe(text);
+});
+
 function type(text: string) {
   for (const key of text) fireEvent.keyDown(document.body, { key });
 }
