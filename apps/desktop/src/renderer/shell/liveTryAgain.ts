@@ -86,6 +86,9 @@ export const unwrittenKeptEdits = (row: OwnerLiveQuarantine): boolean =>
   row.storedOn === "this-computer" &&
   !row.saveOnly &&
   (row.recovery === "not-written" || row.recovery === "cannot-write");
+// Of those, a Stop can try writing these to the file again.
+export const canWriteKeptEditsAgain = (row: OwnerLiveQuarantine): boolean =>
+  unwrittenKeptEdits(row) && row.recovery === "not-written";
 
 // Runs `step` for each row `takes`, naming each one that fails by its file.
 async function eachRow(
@@ -125,15 +128,12 @@ export const stopRefusedPages = (workspaceId: string, rows: readonly OwnerLiveQu
 
 /** Tries again to write the kept edits a Stop took into each page's file. */
 export const writeKeptEditsAgain = (workspaceId: string, rows: readonly OwnerLiveQuarantine[]) =>
-  eachRow(
-    rows,
-    (row) => unwrittenKeptEdits(row) && row.recovery === "not-written",
-    (row) =>
-      bridge().stopOwnerLiveDocument({
-        workspaceId,
-        path: row.path,
-        again: { objectId: row.objectId, recovery: "not-written" },
-      }),
+  eachRow(rows, canWriteKeptEditsAgain, (row) =>
+    bridge().stopOwnerLiveDocument({
+      workspaceId,
+      path: row.path,
+      again: { objectId: row.objectId, recovery: "not-written" },
+    }),
   );
 
 /** Saves a copy of the kept edits next to each page's file a Stop could not write. */

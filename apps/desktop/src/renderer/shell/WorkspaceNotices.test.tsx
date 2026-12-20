@@ -250,11 +250,23 @@ function Owner(props: OwnerProps) {
   );
 }
 
+// Each status read a live editing step asks for starts and is answered at
+// once, so the step can run again.
+const statusCounts = { started: 0, answered: 0 };
+const STATUS_READS = {
+  counts: statusCounts,
+  readAgain: async () => {
+    statusCounts.started += 1;
+    statusCounts.answered = statusCounts.started;
+  },
+};
+
 function Canvas({ onHandle, ...rest }: OwnerProps & { workspace: WorkspaceSummary }) {
   const notices = useWorkspaceNotices({
     userSettings: null,
     syncStatus: SYNCED,
     ready: true,
+    statusReads: STATUS_READS,
     refreshWorkspaceRegistry: async () => [],
     onOpenTarget: async () => null,
     ...rest,
