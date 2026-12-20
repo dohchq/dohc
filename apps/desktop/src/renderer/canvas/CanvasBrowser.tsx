@@ -240,14 +240,17 @@ function LiveBrowser(props: Props) {
           setNav(event);
           const at = blank(event.url) ? here.current.launch : event.url;
           onTitle?.(safeBrowserTitle(event.title, at) || hostOf(at));
-        } else if (event.kind === "download-blocked")
+        } else if (event.kind === "download-blocked") {
+          const page = here.current.url;
           ctx.report(
             `dohc did not download ${event.filename}. Download it from your own browser.`,
             undefined,
             null,
             "browser-download:" + viewId,
+            undefined,
+            { label: "Open in browser", run: () => void openLinkExternally(page), ends: true },
           );
-        else if (event.kind === "external-link") void openLinkExternally(event.url);
+        } else if (event.kind === "external-link") void openLinkExternally(event.url);
         else if (event.kind === "open-link-beside") {
           const next = normalizeBrowserUrl(event.url);
           if (!next.ok) return ctx.report(next.error);

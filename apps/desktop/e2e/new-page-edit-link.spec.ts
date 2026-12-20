@@ -46,10 +46,6 @@ test.skip(
 type Api = DohcDesktopBridge;
 const editor = (page: Page) => page.getByTestId("markdown-editor");
 
-async function typeNewPage(page: Page, title: string, body: string): Promise<string> {
-  return createHomeNote(page, title, body);
-}
-
 test("@new-page-edit-link a note made with New page goes live through an Edit link on a self-hosted server, closed or open, and the link holder's edit reaches the owner", async ({
   browser,
 }, testInfo) => {
@@ -256,7 +252,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     );
 
     const closedBody = "Typed, closed, then shared.";
-    const closed = await typeNewPage(page, "Closed page", closedBody);
+    const closed = await createHomeNote(page, closedBody);
     await closeHomeFile(page);
     await expect(editor(page)).toHaveCount(0);
     await expect
@@ -267,7 +263,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     // --- New page, shared with its tab open, then closed: it goes live -------
     // Its file reaches the server only when the tab closes.
     const openBody = "Typed with the tab open.";
-    const open = await typeNewPage(page, "Open page", openBody);
+    const open = await createHomeNote(page, openBody);
     await shareAndEdit(
       "New page, shared with its tab open, then closed",
       open,

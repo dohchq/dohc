@@ -244,17 +244,22 @@ function NewList({
   onKept: () => void;
   done: () => void;
 }) {
-  const [draft, setDraft] = useState({ ...listDefaults[kind], name });
+  // Without a search, start from a free name, selected, so Enter creates the list.
+  const [draft, setDraft] = useState(() => {
+    let free = "Tasks";
+    for (let n = 2; !name && taken(free); n++) free = `Tasks ${n}`;
+    return { ...listDefaults[kind], name: name || free };
+  });
   const [error, setError] = useState<unknown>(null);
   const [retry, setRetry] = useState<ListPlan>();
   const refusal = readCollectionsRefusal(error);
   const held = !!refusal && HELD_COLLECTIONS_REFUSALS.includes(refusal.kind);
   const requests = useRequestSequence([ctx.workspaceId, ctx.folder]);
-  const taken = (folder: string) => {
+  function taken(folder: string) {
     const key = folder.toLowerCase();
     const matches = (path: string) => path.split("/", 1)[0]!.toLowerCase() === key;
     return ctx.folders.some(matches) || ctx.files.some((file) => matches(file.path));
-  };
+  }
   async function create() {
     if (busy || held) return;
     // An interrupted create may have already written files. Only the identical definition can finish it.
@@ -286,6 +291,7 @@ function NewList({
         required={key !== "options" || kind === "board"}
         disabled={busy}
         autoFocus={key === "name"}
+        onFocus={key === "name" ? (event) => event.currentTarget.select() : undefined}
         onChange={(event) => {
           setDraft({ ...draft, [key]: event.target.value });
           setRetry(undefined);

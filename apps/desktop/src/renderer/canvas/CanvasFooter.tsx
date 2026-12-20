@@ -328,6 +328,11 @@ export function CanvasFooter({
                 onClick={() => {
                   if (expanded || tab.id !== id) select(tab.id);
                 }}
+                onDoubleClick={() => {
+                  for (const entry of tab.actions())
+                    if (typeof entry === "object" && "onSelect" in entry && entry.id === "rename")
+                      entry.onSelect();
+                }}
               >
                 <i aria-hidden data-swatch={tab.style} />
                 <span>{tab.title}</span>

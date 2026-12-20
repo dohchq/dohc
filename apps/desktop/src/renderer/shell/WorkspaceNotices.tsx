@@ -660,6 +660,9 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     () => ({ retry: retrySyncFailure, noteDismissed }),
     [retrySyncFailure, noteDismissed],
   );
+  // The row asking for a newer dohc offers the title bar's next update step.
+  const updateStep = desktopUpdate.step;
+  const updateAction = updateStep?.action;
   const statusNotices = useStatusNotices({
     workspaceId,
     status: syncStatus,
@@ -682,6 +685,10 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       signInAgain: props.onSignInAgain,
       confirmSyncAccount: props.onConfirmSyncAccount,
       openSyncSettings: props.onOpenSyncSettings,
+      updateApp:
+        updateStep && updateAction
+          ? { label: updateStep.label, onClick: () => void desktopUpdate.run(updateAction) }
+          : undefined,
     },
   });
 

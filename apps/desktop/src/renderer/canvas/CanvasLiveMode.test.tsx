@@ -155,6 +155,28 @@ describe("CanvasLive app mode controls", () => {
     expect(mockView.toggleLiveReload).toHaveBeenCalledOnce();
   });
 
+  it("leaves a paused reload to the app's banner, keeping the visitor label and Exit preview", () => {
+    mockView.liveReload = true;
+    mockView.visitor = "b";
+    mockView.liveIssue = { kind: "review" };
+    renderAppWidget();
+    const bar = screen.getByTestId("canvas-app-mode-bar");
+    expect(bar.textContent).toContain("Viewing as Visitor B");
+    expect(bar.textContent).not.toContain("Live reload");
+    fireEvent.click(screen.getByRole("button", { name: "Exit preview" }));
+    expect(mockView.viewAs).toHaveBeenCalledWith(undefined);
+    expect(screen.getByRole("button", { name: "Turn off" })).toBeTruthy();
+  });
+
+  it("hides the mode bar when live reload is paused for review without visitor preview", () => {
+    mockView.liveReload = true;
+    mockView.liveIssue = { kind: "review" };
+    renderAppWidget();
+    expect(screen.queryByTestId("canvas-app-mode-bar")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
+    expect(screen.getByRole("menuitemradio", { name: "Live reload", hidden: true })).toBeTruthy();
+  });
+
   it("omits Live reload and View as menu items when disallowed", () => {
     mockView.state = { ...mockView.state, liveReload: false, visitors: false };
     renderAppWidget();

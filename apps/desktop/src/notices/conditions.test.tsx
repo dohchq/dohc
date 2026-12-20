@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { StrictMode, useEffect, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useShellError } from "../renderer/shell/useShellError";
-import { type ConditionFacts, type ConditionKind } from "./conditions";
+import { forgetConditionsForTests, type ConditionFacts, type ConditionKind } from "./conditions";
 
 afterEach(() => {
   cleanup();
@@ -30,6 +30,7 @@ function mount<K extends ConditionKind>(
 }
 
 // A later launch: this window's memory is gone, the profile's storage stays.
+const relaunch = forgetConditionsForTests;
 
 const openFolder = vi.fn();
 const COPY = ".dohc/engine/displaced/6a6f62.0";
@@ -46,11 +47,16 @@ function condition<K extends ConditionKind>(
 }
 
 const CONDITIONS = [
-  condition("drive-no-atomic-placement", true, {
-    message:
-      "This drive cannot protect a file if another program changes it while dohc saves it. Keep this workspace on your computer's main drive to avoid data loss.",
-    details: [["Detail", "no-atomic-placement"]],
-  }),
+  condition(
+    "drive-no-atomic-placement",
+    true,
+    {
+      message:
+        "This drive cannot protect a file if another program changes it while dohc saves it. Keep this workspace on your computer's main drive to avoid data loss.",
+      details: [["Detail", "no-atomic-placement"]],
+    },
+    "dohc:drive-no-atomic-placement-notice:",
+  ),
   condition(
     "network-share",
     { platform: "darwin" },
@@ -124,5 +130,37 @@ describe.each(CONDITIONS)("the $kind condition", ({ kind, facts, row, storageKey
     expect(first.result.current.shellErrors).toHaveLength(0);
     first.unmount();
     expect(mount(`ws-${kind}`, kind, facts).result.current.shellErrors).toHaveLength(0);
+  });
+
+  it.runIf(storageKey)("tells once per computer, not again on a later launch", () => {
+    mount(`ws-launch-${kind}`, kind, facts).unmount();
+    expect(localStorage.getItem(`${storageKey}ws-launch-${kind}`)).not.toBeNull();
+    relaunch();
+    expect(mount(`ws-launch-${kind}`, kind, facts).result.current.shellErrors).toHaveLength(0);
+  });
+});
+
+describe("recovery copies", () => {
+  const OTHER = ".dohc/engine/displaced/6b.1";
+  const copies = (...paths: string[]) => ({
+    paths: paths.map((copy) => ["", copy] as const),
+    openFolder,
+  });
+  // A later launch that finds these copies: whether their row toasts.
+  const toasts = (...paths: string[]) => {
+    relaunch();
+    const shell = mount("ws-copies", "kept-files", copies(...paths));
+    const rows = shell.result.current.shellErrors;
+    shell.unmount();
+    expect(rows).toHaveLength(1);
+    return !rows[0]!.seen;
+  };
+
+  it("toasts only for a copy this computer has not told of, and files the rest quietly", () => {
+    expect(toasts(COPY)).toBe(true);
+    expect(toasts(COPY)).toBe(false);
+    expect(toasts(COPY, OTHER)).toBe(true);
+    // A deleted copy is no news.
+    expect(toasts(OTHER)).toBe(false);
   });
 });

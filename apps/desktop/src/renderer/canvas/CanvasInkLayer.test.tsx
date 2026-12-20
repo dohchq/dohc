@@ -1,15 +1,27 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as Y from "yjs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CanvasInk } from "./CanvasInkLayer";
 import { createMark, inkScene, liveInk } from "./canvasInk";
+import type { Layout } from "../../canvasLayout";
 import type { Bounds, CanvasContext, Placement } from "./types";
 
 vi.mock("./canvasInk", async (original) => {
   const actual = await original<typeof import("./canvasInk")>();
   return { ...actual, inkScene: vi.fn(actual.inkScene) };
 });
+
+const asked = vi.hoisted(() => ({ image: vi.fn(async (..._: unknown[]) => new Uint8Array([1])) }));
+vi.mock("./inkGeometry", async (original) => ({
+  ...(await original<typeof import("./inkGeometry")>()),
+  selectionImage: asked.image,
+}));
+vi.mock("../workbench/chatAttachments", () => ({
+  addChatFiles: async () => ({ paths: ["Fair/Selection.png"] }),
+}));
+vi.mock("../bridge", () => ({ bridge: () => ({ createWorkspaceFile: async () => {} }) }));
+vi.mock("./CanvasRoom", () => ({ appendDrawingDraft: () => true }));
 
 const engine = vi.hoisted(() => ({ doc: null as unknown }));
 vi.mock("../collab/useEngineDoc", () => ({
@@ -63,6 +75,7 @@ beforeEach(() => {
   );
   engine.doc = doc;
   vi.mocked(inkScene).mockClear();
+  asked.image.mockClear();
 });
 
 afterEach(() => {
@@ -71,7 +84,13 @@ afterEach(() => {
   engine.doc = null;
 });
 
-function Stage(props: { placements: readonly Placement[]; plane?: string; active?: boolean }) {
+function Stage(props: {
+  placements: readonly Placement[];
+  plane?: string;
+  active?: boolean;
+  canAsk?: boolean;
+  cards?: Layout["cards"];
+}) {
   return (
     <div className="cv-stage">
       <div className="cv-plane" style={{ transform: props.plane }} />
@@ -79,10 +98,10 @@ function Stage(props: { placements: readonly Placement[]; plane?: string; active
         ctx={ctx}
         active={props.active ?? false}
         exists
-        canAsk={false}
+        canAsk={props.canAsk ?? false}
         onReady={() => {}}
         close={() => {}}
-        cards={[]}
+        cards={props.cards ?? []}
         boundsRef={{ current: undefined as Bounds | undefined }}
         placements={props.placements}
       />
@@ -170,4 +189,98 @@ it("adds stroke hit targets only while Draw is on", () => {
   expect(document.querySelectorAll(".cv-ink-hit")).toHaveLength(1);
   rerender(<Stage placements={[stock, orders]} />);
   expect(document.querySelector(".cv-ink-hit")).toBeNull();
+});
+
+// Two marks far apart with a widget in the gap between them. A box around all
+// the marks would cover the gap widget; each mark on its own touches nothing.
+const gap: Placement = { ...stock, id: "gap", bounds: { x: 400, y: 600, width: 100, height: 50 } };
+const widgets = [stock, orders, gap];
+const cards = widgets.map((p) => ({
+  id: p.id,
+  z: p.z,
+  bounds: p.bounds,
+  reference: p.id[0]!.repeat(43),
+})) as unknown as Layout["cards"];
+function drawApart() {
+  const ink = liveInk(engine.doc as Y.Doc, folder);
+  for (const x of [0, 1000])
+    ink.add(
+      createMark(
+        "Rectangle",
+        [
+          { x, y: 600 },
+          { x: x + 50, y: 650 },
+        ],
+        "#203b39",
+        [],
+        folder,
+        0,
+      ),
+    );
+}
+const sent = () => {
+  const [marks, nearby] = asked.image.mock.lastCall! as [{ box: Bounds }[], { id: string }[]];
+  return { marks: marks.map((m) => m.box.x), nearby: nearby.map((c) => c.id) };
+};
+
+it("asks in Room from the Pen tool with every mark and the widgets each mark touches", async () => {
+  drawApart();
+  render(<Stage placements={widgets} cards={cards} active canAsk />);
+  expect(screen.getByRole("button", { name: "Pen" }).getAttribute("aria-pressed")).toBe("true");
+  const ask = screen.getByRole("button", { name: "Ask in Room" });
+  expect(ask.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(ask);
+  await waitFor(() => expect(asked.image).toHaveBeenCalledOnce());
+  const { marks, nearby } = sent();
+  expect(marks).toHaveLength(3);
+  expect(nearby).toEqual(["stock", "orders"]);
+});
+
+it("narrows Ask in Room to the marks inside a marquee", async () => {
+  const proto = SVGElement.prototype as unknown as Record<string, unknown>;
+  const element = Element.prototype as unknown as Record<string, unknown>;
+  const capture = element.setPointerCapture;
+  proto.getScreenCTM = () => ({ a: 1, inverse: () => ({}) });
+  element.setPointerCapture = () => {};
+  vi.stubGlobal(
+    "DOMPoint",
+    class {
+      constructor(
+        readonly x: number,
+        readonly y: number,
+      ) {}
+      matrixTransform() {
+        return this;
+      }
+    },
+  );
+  try {
+    drawApart();
+    render(<Stage placements={widgets} cards={cards} active canAsk />);
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    const surface = screen.getByLabelText("Canvas drawing");
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: -40, clientY: 560 });
+    fireEvent.pointerUp(surface, { pointerId: 1, clientX: 90, clientY: 690 });
+    fireEvent.click(screen.getByRole("button", { name: "Ask in Room" }));
+    await waitFor(() => expect(asked.image).toHaveBeenCalledOnce());
+    const { marks, nearby } = sent();
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toBeLessThan(100);
+    expect(nearby).toEqual([]);
+
+    // An explicit marquee around empty space disables Ask in Room instead of sending everything.
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 2, clientX: 400, clientY: 800 });
+    fireEvent.pointerUp(surface, { pointerId: 2, clientX: 500, clientY: 900 });
+    expect(screen.getByRole("button", { name: "Ask in Room" }).hasAttribute("disabled")).toBe(true);
+
+    // While a Text label input is open, Ask in Room stays disabled so unfinished text isn't dropped.
+    fireEvent.click(screen.getByRole("button", { name: "Text" }));
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 3, clientX: 200, clientY: 200 });
+    expect(screen.getByLabelText("Drawing text")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ask in Room" }).hasAttribute("disabled")).toBe(true);
+  } finally {
+    delete proto.getScreenCTM;
+    element.setPointerCapture = capture;
+    vi.unstubAllGlobals();
+  }
 });

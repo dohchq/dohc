@@ -278,23 +278,22 @@ function CanvasApp({
         : view.visitor === "b"
           ? "Visitor B"
           : null;
+  // A paused reload already shows as the app's own banner below.
+  const reloadWords =
+    view.liveReload && view.liveIssue?.kind !== "review" ? "Live reload on" : null;
   return (
     <div className="cv-live">
       <WidgetMenuItems entries={menuEntries} />
-      {((view.liveReload && !automatic) || visitorLabel) && (
+      {((reloadWords && !automatic) || visitorLabel) && (
         <div
           role="status"
           data-testid="canvas-app-mode-bar"
           className="cv-app-ended justify-between border-b border-line px-3 py-1.5 text-[12px]"
         >
           <span className="truncate text-muted">
-            {visitorLabel ? `Viewing as ${visitorLabel}` : null}
-            {visitorLabel && view.liveReload ? " · " : null}
-            {view.liveReload
-              ? view.liveIssue?.kind === "review"
-                ? "Live reload paused"
-                : "Live reload on"
-              : null}
+            {[visitorLabel && `Viewing as ${visitorLabel}`, reloadWords]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
             {visitorLabel && (

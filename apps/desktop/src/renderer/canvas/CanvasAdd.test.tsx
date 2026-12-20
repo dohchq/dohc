@@ -199,6 +199,20 @@ it("starts a blank table, board or calendar from an empty home and places it", a
   }
 });
 
+it("starts a new list with a free name, selected, so Enter creates it", async () => {
+  const { ctx, close } = emptyHome();
+  ctx.files = [...ctx.files, { path: "Tasks/dataset.json", kind: "file" }];
+  fireEvent.click(screen.getByRole("button", { name: "Table" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New table" }));
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+  expect(input.value).toBe("Tasks 2");
+  expect(document.activeElement).toBe(input);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, "Tasks 2".length]);
+  fireEvent.submit(input.form!);
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(created().schemaPath).toBe("Tasks 2/schema.sql");
+});
+
 it("keeps a taken name and a refused store from creating anything", async () => {
   emptyHome();
   fireEvent.click(screen.getByRole("button", { name: "Board" }));

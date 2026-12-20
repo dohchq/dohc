@@ -21,14 +21,19 @@ export async function confirmDownloadDialog(
   failure: UpdateFailure,
   version: string,
 ): Promise<boolean> {
+  const quits = failure === "startup" || failure === "unfinished-launch";
+  const ask = quits ? "Download it and restart?" : "Download it?";
   const { response } = await dialog.showMessageBox({
     type: "info",
     message: failure === "startup" ? `Update ${version} is available` : FAILURE_MESSAGES[failure],
     detail:
       failure === "startup"
-        ? "It may fix what stopped dohc from starting. Download it?"
-        : `Update ${version} is available and may fix this. Download it?`,
-    buttons: ["Download", failure === "startup" ? "Quit" : "Not now"],
+        ? `It may fix what stopped dohc from starting. ${ask}`
+        : `Update ${version} is available and may fix this. ${ask}`,
+    buttons: [
+      quits ? "Download and restart" : "Download",
+      failure === "startup" ? "Quit" : "Not now",
+    ],
     defaultId: 0,
     cancelId: 1,
     noLink: true,

@@ -361,10 +361,13 @@ test("@ui-audit capture baseline screenshots", async () => {
 
     const files = await openHomeFilesModal(page);
     await files.getByTestId("home-new-note").click();
-    await expect(files.getByLabel("New note name")).toBeFocused();
+    const newNote = page.getByTestId("canvas-file-modal");
+    await expect(newNote).toHaveAttribute("aria-label", /^Untitled( \d+)?\.md$/, {
+      timeout: 15_000,
+    });
     await shoot(page, "18-new-note");
-    await page.keyboard.press("Escape");
-    await expect(files).toHaveCount(0);
+    await newNote.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(newNote).toHaveCount(0);
 
     await writeWorkspaceFiles(temp, [
       { path: "Budget.md", contents: BUDGET.replace("¥25,000 | ¥100,000", "¥30,000 | ¥120,000") },

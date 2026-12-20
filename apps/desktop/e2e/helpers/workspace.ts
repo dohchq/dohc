@@ -442,11 +442,10 @@ export async function closeHomeFile(page: Page): Promise<void> {
   await closeSettingsIfOpen(page);
 }
 
-export async function createHomeNote(page: Page, title: string, body: string): Promise<string> {
+// New note makes an untitled page at the home's top level, so the dialog's name is its path.
+export async function createHomeNote(page: Page, body: string): Promise<string> {
   const modal = await openHomeFilesModal(page);
   await modal.getByTestId("home-new-note").click();
-  await modal.getByLabel("New note name").fill(title);
-  await modal.getByRole("button", { name: "Create", exact: true }).click();
   const fileModal = page.getByTestId("canvas-file-modal");
   await expect(fileModal).toBeVisible({ timeout: 15_000 });
   const editor = fileModal.getByTestId("markdown-editor");
@@ -455,7 +454,9 @@ export async function createHomeNote(page: Page, title: string, body: string): P
   await editor.click();
   await page.keyboard.type(body);
   await expect(editor).toContainText(body);
-  return title.endsWith(".md") ? title : `${title}.md`;
+  const path = await fileModal.getAttribute("aria-label");
+  expect(path).toMatch(/^Untitled( \d+)?\.md$/);
+  return path!;
 }
 
 export async function openHomeHistory(page: Page): Promise<Locator> {

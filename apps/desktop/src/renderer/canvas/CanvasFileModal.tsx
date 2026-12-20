@@ -158,7 +158,7 @@ export function CanvasFileModal(props: {
               onClick={() => setShowSchema((current) => !current)}
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
             >
-              {showSchema ? "Collection view" : "View schema"}
+              {showSchema ? "Back to list" : "Show source"}
             </button>
           ) : null}
           {commentable ? (

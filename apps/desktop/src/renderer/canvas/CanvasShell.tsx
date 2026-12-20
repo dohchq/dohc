@@ -2216,9 +2216,7 @@ function Desk({
                           url && c.id === p.id && isBrowserCard(c)
                             ? { ...c, browser: { ...c.browser, url, title: title || undefined } }
                             : c;
-                        if (url && edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) })))
-                          notice("Start page updated.");
-                        else
+                        if (!url || !edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) })))
                           report(
                             url
                               ? "Couldn’t update the start page."
