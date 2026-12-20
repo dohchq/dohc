@@ -586,10 +586,7 @@ async function canvasFileScope(ctx: ToolContext) {
   const entry = await enclosingWorkspaceEntry(ctx);
   const view = entry?.shareView;
   const selector = view?.grantedSelector;
-  const unavailable = {
-    ok: false as const,
-    reason: "Reopen the shared canvas and check your access.",
-  };
+  const unavailable = { ok: false as const, reason: "Reopen this shared canvas in dohc." };
   if (!view) return ctx.shareAccess ? unavailable : null;
   if (!isRecord(selector) || !Array.isArray(selector.paths)) return unavailable;
   if (selector.paths.length !== 1 || !isCanvasFolder(selector.paths[0])) return null;

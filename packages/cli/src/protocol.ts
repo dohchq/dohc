@@ -2244,7 +2244,10 @@ const collectionCreateRecordResultSchema = z.discriminatedUnion("ok", [
 ]);
 
 const documentReadResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), path: z.string().min(1), markdown: z.string() }).strict(),
+  z
+    .object({ ok: z.literal(true), path: z.string().min(1), markdown: z.string() })
+    .extend({ warning: z.string().optional() })
+    .strict(),
   rawFailureSchema,
 ]);
 const documentHeldResultSchema = z.discriminatedUnion("ok", [

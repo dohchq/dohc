@@ -10,7 +10,7 @@ import { failure, pathRejected, type ErrorDetail } from "./results";
 // Live Markdown documents. The host answers through the session that holds a
 // document, and rejects when it cannot read one.
 export interface DocumentsHost {
-  read(path: string): Promise<{ path: string; markdown: string }>;
+  read(path: string): Promise<{ path: string; markdown: string; warning?: string }>;
 }
 
 export function documentsUnavailable() {

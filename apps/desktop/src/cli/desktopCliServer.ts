@@ -1144,11 +1144,18 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           if (file !== null) return { path: live.path, markdown: file };
           // The recipient's file can lag an acknowledged edit until the next pull.
           if (shareId && workspace.shareView?.grantedSelector.access === "edit") {
-            const session = await liveDocuments.openSharedDocument(workspace.workspaceId, path);
-            try {
-              live.state = encodeStateAsUpdate(session.doc);
-            } finally {
-              await session.close();
+            const session = await liveDocuments
+              .openSharedDocument(workspace.workspaceId, path)
+              .catch(async (error) => {
+                if (!(await receivedFiles()).paths.includes(path)) throw error;
+                return null;
+              });
+            if (session) {
+              try {
+                live.state = encodeStateAsUpdate(session.doc);
+              } finally {
+                await session.close();
+              }
             }
           }
           // An old-format note reads as its file, which the engine rebuilds it from when it opens.
@@ -1160,6 +1167,8 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               kind: "read-settled",
               markdown: await settledMarkdown(workspace.rootPath, live.path),
             }));
+          if (shareId && !live.state)
+            return { path, markdown, warning: "This copy may be out of date. Refresh the share." };
           return { path: live.path, markdown };
         },
         edit: async ({ path, edit, origin, allowLossySourceSha256 }) => {

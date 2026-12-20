@@ -8,6 +8,7 @@ test("@canvas-cutover-shares a recipient's agent reads granted records at View a
   await withReceivedCanvas(
     async ({
       workspaceId,
+      pagePath,
       profileAt,
       shared,
       grantId,
@@ -46,6 +47,21 @@ test("@canvas-cutover-shares a recipient's agent reads granted records at View a
             JSON.stringify({ workspaceId, ...request }),
           ]);
         try {
+          if (level === "edit") {
+            // This relay serves the share without hosting live pages.
+            const args = { path: pagePath };
+            const page = await agent.callTool({ name: "dohc_read_document", arguments: args });
+            expect(page.structuredContent).toMatchObject({
+              markdown: expect.stringContaining("Bring the float"),
+              warning: expect.stringContaining("copy"),
+            });
+            const read = await runDohcCli(
+              { homeDir: config.home, rootPath: config.workspacePath },
+              ["--as-agent", "document", "read", pagePath],
+            );
+            expect(read.stdout).toBe(page.structuredContent!.markdown);
+            expect(read.stderr).toContain("copy");
+          }
           expect(
             (await agent.callTool({ name: "dohc_read_canvas", arguments: {} })).isError,
           ).not.toBe(true);

@@ -8492,20 +8492,16 @@ const agentDoors = Promise.withResolvers<AgentDoors>();
 const cliOptions = (doors: AgentDoors): CliOptions => ({
   receivedCanvas: async (operation) => (await receivedCanvasForAgent(operation)).canvas,
   receivedFiles: async (operation) => {
-    const {
-      canvas: { folder },
-      grant,
-      assertCurrent,
-    } = await receivedCanvasForAgent(operation, []);
+    const { canvas, grant, assertCurrent } = await receivedCanvasForAgent(operation, []);
     const { files } = await createShareViewFilesForOperation(operation).list(
       { kind: "standalone", workspaceId: operation.workspace.workspaceId },
-      { under: folder, projectedOnly: true },
+      { under: canvas.folder, projectedOnly: true },
     );
     assertCurrent();
     operation.assertCurrent();
     return {
       access: grant.access,
-      paths: files.map((file) => file.path).filter((path) => path.startsWith(folder + "/")),
+      paths: files.map((file) => file.path).filter((path) => path.startsWith(canvas.folder + "/")),
     };
   },
   canvasBuildCheck,
