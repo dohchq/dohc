@@ -326,6 +326,48 @@ describe("keeping the roster current", () => {
     expect(list).toHaveBeenCalledTimes(6);
   });
 
+  it("waits for a pull that starts during a share's listing before listing again", async () => {
+    seed();
+    const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
+    let endPull: (() => void) | null = null;
+    const { rosters: r, list } = rosters(async () => {
+      endPull ??= r.pullStarting(WORKSPACE);
+      return { kind: "answered", listing };
+    });
+    const checked = r.forShare(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(list).toHaveBeenCalledTimes(1);
+    endPull!();
+    expect(await checked).toMatchObject({ kind: "owner" });
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits ten seconds at most for a running pull before a share's listing", async () => {
+    seed();
+    const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
+    const { rosters: r, list } = rosters(async () => ({ kind: "answered", listing }));
+    r.pullStarting(WORKSPACE);
+    const checked = r.forShare(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(list).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(1);
+    // The pull overlapped that listing, so it waits again and lists once more.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await checked).toMatchObject({ kind: "unknown" });
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a share's check stop waiting for a pull when the workspace closes", async () => {
+    seed();
+    const { rosters: r, list } = rosters(async () => failing);
+    r.pullStarting(WORKSPACE);
+    const checked = r.forShare(WORKSPACE);
+    r.close(WORKSPACE);
+    expect(await checked).toMatchObject({ kind: "unknown" });
+    expect(list).not.toHaveBeenCalled();
+  });
+
   it("refuses the pull when the mark cannot be saved, and names the write", async () => {
     seed();
     let fail = true;

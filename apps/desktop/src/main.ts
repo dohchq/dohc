@@ -12962,13 +12962,9 @@ function registerIpcHandlers(): AgentDoors {
       pressWindows.watch(workspaceId, claimId, sender, null),
     serverRuns,
     relayUnreachable,
-    rosterForShare: async (workspaceId) => {
-      await pushRecordedFirst(
-        () => activity.pushRecorded(workspaceId),
-        "a share's automation check",
-      );
-      return await shareRosters.forShare(workspaceId);
-    },
+    pushRecorded: (workspaceId) =>
+      pushRecordedFirst(() => activity.pushRecorded(workspaceId), "a share's checks"),
+    rosterForShare: (workspaceId) => shareRosters.forShare(workspaceId),
     incomingWebhookShareStops,
   });
 

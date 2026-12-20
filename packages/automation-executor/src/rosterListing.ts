@@ -14,7 +14,11 @@ const MAX_INVENTORY_PAGES = 50;
 // The relay lists at most this many canvas list folders
 // (MAX_LISTED_CANVAS_LIST_FOLDERS). Past it, they are unknown.
 const MAX_CANVAS_LIST_FOLDERS = 2_000;
-const CanvasListFolders = z.array(z.string().min(1).max(4_096)).max(MAX_CANVAS_LIST_FOLDERS);
+const CanvasListFolders = z
+  .array(z.string().min(1).max(4_096).refine(inCanvasFolder))
+  .max(MAX_CANVAS_LIST_FOLDERS);
+// The relay's own refusal, as a server without incoming webhooks gives it.
+const RelayRefusal = z.object({ ok: z.literal(false), error: z.string() });
 
 const EndedHolder = z.object({
   grantId: z.string().min(1).max(256),
@@ -467,9 +471,14 @@ export async function listRosterGrants(
   let partial = false;
   const noAnswer = (next: string) =>
     ({ ok: false, answer: { kind: "unanswered", next, partial } }) as const;
-  async function read(
+  // The relay's response, or no answer. With `refusals`, the relay's own 503
+  // is a response.
+  async function ask(
     path: string,
-  ): Promise<{ ok: true; body: unknown } | { ok: false; answer: RosterAnswer }> {
+    refusals = false,
+  ): Promise<
+    { ok: true; response: { status: number; body: unknown } } | { ok: false; answer: RosterAnswer }
+  > {
     let response: { status: number; body: unknown };
     try {
       response = await get(path);
@@ -477,13 +486,21 @@ export async function listRosterGrants(
       return noAnswer("Check your connection, then try again.");
     }
     if (response.status === 401) return noAnswer("Sign in again, then try again.");
-    if (response.status === 408 || response.status === 429 || response.status >= 500) {
+    const refused =
+      refusals && response.status === 503 && RelayRefusal.safeParse(response.body).success;
+    if (response.status === 408 || response.status === 429 || (response.status >= 500 && !refused))
       return noAnswer("Your server is not answering. Try again later.");
-    }
-    if (response.status < 200 || response.status >= 300)
-      return { ok: false, answer: UNUSABLE_ROSTER };
+    return { ok: true, response };
+  }
+  async function read(
+    path: string,
+  ): Promise<{ ok: true; body: unknown } | { ok: false; answer: RosterAnswer }> {
+    const asked = await ask(path);
+    if (!asked.ok) return asked;
+    const { status, body } = asked.response;
+    if (status < 200 || status >= 300) return { ok: false, answer: UNUSABLE_ROSTER };
     partial = true;
-    return { ok: true, body: response.body };
+    return { ok: true, body };
   }
 
   const grants: ListedGrant[] = [];
@@ -530,7 +547,12 @@ export async function listRosterGrants(
     if (cursors.has(cursor)) return UNUSABLE_ROSTER;
     cursors.add(cursor);
   }
-  const canvasListFolders = await listedCanvasListFolders(workspaceId, get);
+  // The canvas list folders, from the owner's webhook listing. One that
+  // gets no answer leaves the last listing standing, as above. It counts
+  // against the owner's webhook-management rate limit, so a 429 is no answer.
+  const folders = await ask(`/sync/${encodeURIComponent(workspaceId)}/webhooks`, true);
+  if (!folders.ok) return folders.answer;
+  const canvasListFolders = canvasListFoldersIn(folders.response);
   return answered({
     grants: grants.sort(byGrantId),
     links: links.sort((left, right) => byGrantId(left.grant, right.grant)),
@@ -540,21 +562,14 @@ export async function listRosterGrants(
   });
 }
 
-// The canvas list folders from the owner's webhook listing, or null when it
-// doesn't give them all. Their absence only keeps every list reached. A
-// server without incoming webhooks gives them with its 503.
-async function listedCanvasListFolders(
-  workspaceId: string,
-  get: (path: string) => Promise<{ status: number; body: unknown }>,
-): Promise<string[] | null> {
-  try {
-    const response = await get(`/sync/${encodeURIComponent(workspaceId)}/webhooks`);
-    if (response.status !== 200 && response.status !== 503) return null;
-    const parsed = z.object({ canvasListFolders: CanvasListFolders }).safeParse(response.body);
-    return parsed.success ? parsed.data.canvasListFolders : null;
-  } catch {
-    return null;
-  }
+// The canvas list folders an answer gives, or null when it doesn't give them
+// all, as an older server or one past the bound doesn't. Their absence only
+// keeps every list reached. A server without incoming webhooks gives them
+// with its 503.
+function canvasListFoldersIn(response: { status: number; body: unknown }): string[] | null {
+  if (response.status !== 200 && response.status !== 503) return null;
+  const parsed = z.object({ canvasListFolders: CanvasListFolders }).safeParse(response.body);
+  return parsed.success ? parsed.data.canvasListFolders : null;
 }
 
 /** A saved listing as this build reads it, or null when it cannot. */

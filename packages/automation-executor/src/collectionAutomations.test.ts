@@ -833,12 +833,17 @@ it("checks a share against the roster listed for it, and says when that is unkno
   const text =
     "version: 1\nautomations:\n  - id: tell\n    name: Tell\n    when: record-added\n    do:\n      - http: https://hooks.example.com/new\n";
   const listed = { kind: "owner" as const, ownerUserId: "owner", grants: [] };
+  const approved = new Set<string>();
   const { executor, evaluator, engine } = emptyExecutor(store, {
     readText: async (path) =>
       path === "Tasks/automations.yaml" ? { text, truncated: false, contentHash: "hash" } : null,
     pathExists: async () => true,
     roster: async () => listed,
     cachedRoster: async () => listed,
+    httpApprovals: {
+      read: async () => ({ approved, secrets: [] }),
+      approve: async ({ approvalDigest }) => void approved.add(approvalDigest),
+    },
     onError: (_where, error) => {
       throw error;
     },
@@ -851,6 +856,10 @@ it("checks a share against the roster listed for it, and says when that is unkno
   });
   try {
     await executor.open();
+    // The owner allows the new webhook step, so it can run now.
+    await vi.waitFor(() => expect(executor.holds()).toHaveLength(1));
+    const [hold] = executor.holds();
+    expect(await executor.confirmReach(hold!)).toBe("confirmed");
     const share = {
       paths: ["Tasks"],
       versionId: null,
@@ -860,6 +869,21 @@ it("checks a share against the roster listed for it, and says when that is unkno
     expect(await executor.shareImpact(share, listed)).toMatchObject([
       { automationName: "Tell", collectionPath: "Tasks" },
     ]);
+    // The listing made for the share wins over the stored one: there ana
+    // already edits Tasks, so this share stops nothing more.
+    const anaEdits = {
+      ...listed,
+      grants: [
+        {
+          grantId: "g-ana",
+          recipientUserId: "ana",
+          recipientEmail: "ana@dohc.test",
+          files: { paths: ["Tasks"], versionId: null, access: "edit" as const },
+          chat: null,
+        },
+      ],
+    };
+    expect(await executor.shareImpact(share, anaEdits)).toEqual([]);
     // A sync overlapped the listing, so who can edit is unknown.
     expect(
       await executor.shareImpact(share, {

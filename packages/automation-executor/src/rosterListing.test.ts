@@ -67,7 +67,8 @@ type Page = { status: number; body: unknown } | Error;
 
 function relay(pages: Record<string, Page>) {
   return vi.fn(async (path: string) => {
-    const page = pages[path];
+    // A server that doesn't list canvas list folders, as an older one.
+    const page = pages[path] ?? (path.endsWith("/webhooks") ? { status: 404, body: {} } : undefined);
     if (page === undefined) throw new Error(`unexpected ${path}`);
     if (page instanceof Error) throw page;
     return page.body !== null && typeof page.body === "object" && "granted" in page.body
@@ -239,7 +240,7 @@ describe("listing from the relay", () => {
       "/sync/shares?workspaceId=ws%20trip",
       "/sync/shares?workspaceId=ws%20trip&cursor=c%201",
       "/sync/ws%20trip/shares/links",
-      // Then the canvas list folders, which no answer here gives.
+      // Then the canvas list folders, which this server doesn't list.
       "/sync/ws%20trip/webhooks",
     ]);
   });
@@ -827,17 +828,35 @@ describe("lists a canvas share leaves out", () => {
           canvasListFolders: [STOCK, ...Array.from({ length: 2_000 }, (_, i) => `${CANVAS}/L${i}`)],
         },
       },
+      { status: 200, body: { canvasListFolders: [STOCK, "Shop/Orders"] } },
       { status: 403, body: { canvasListFolders: [STOCK] } },
-      { status: 503, body: { webhooks: [] } },
-      new Error("offline"),
+      { status: 404, body: {} },
+      { status: 503, body: { ok: false, error: "not enabled", webhooks: [] } },
     ] satisfies Page[])
       expect(await runs(listing(webhooks)), JSON.stringify(webhooks).slice(0, 80)).toMatchObject({
         allowed: false,
       });
     // A copy saved before the folders were listed has none.
-    expect(
-      readStoredRoster({ grants: [], links: [], formerGrants: [], endedGrants: [] }),
-    ).not.toHaveProperty("canvasListFolders");
+    const saved = { grants: [], links: [], formerGrants: [], endedGrants: [] };
+    expect(readStoredRoster(saved)).not.toHaveProperty("canvasListFolders");
+    // A damaged copy can't leave out a folder outside every canvas.
+    expect(readStoredRoster({ ...saved, canvasListFolders: ["Shop/Orders"] })).toBeNull();
+  });
+
+  it("leaves the last listing standing when the folders get no answer", async () => {
+    for (const webhooks of [
+      new Error("offline"),
+      { status: 401, body: {} },
+      { status: 408, body: {} },
+      { status: 429, body: { ok: false, error: "too many webhook management requests" } },
+      { status: 500, body: {} },
+      { status: 502, body: "Bad gateway" },
+      { status: 503, body: null },
+    ] satisfies Page[])
+      expect(
+        await listRosterGrants(WORKSPACE, listing(webhooks)),
+        JSON.stringify(webhooks),
+      ).toMatchObject({ kind: "unanswered", partial: true });
   });
 
   it("leaves a canvas's lists out of a Group's folder there too, and holds what the Group wrote", async () => {

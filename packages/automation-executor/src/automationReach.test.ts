@@ -691,7 +691,7 @@ describe("lists inside a shared canvas", () => {
     );
   });
 
-  it("reaches a list inside a canvas only through a grant of its own folder, whatever the server's folders say", () => {
+  it("never reaches a list inside a canvas through a file grant, whatever the server's folders say", () => {
     const secret = { path: `${CANVAS}/Secret`, name: "Secret" };
     const orders = { path: "Orders", name: "Orders" };
     const ordersShare = grant(ana, { paths: ["Orders"], access: "edit" });
@@ -708,21 +708,32 @@ describe("lists inside a shared canvas", () => {
         stopped("ana@dohc.test cannot view Secret."),
         stopped("ana@dohc.test cannot edit Secret."),
       ]);
-    // A grant of Secret's own folder, in any spelling, reaches it.
-    expect(uses(withFolders(undefined, ordersShare, canvasShare([`${CANVAS}/secret`])))).toEqual([
-      allowed,
-      allowed,
-    ]);
+    // The server leaves a list out of a grant of its own folder too, in any spelling.
+    for (const path of [secret.path, `${CANVAS}/secret`])
+      expect(uses(withFolders(undefined, ordersShare, canvasShare([path]))), path).toEqual([
+        stopped("ana@dohc.test cannot view Secret."),
+        stopped("ana@dohc.test cannot edit Secret."),
+      ]);
   });
 
-  it("notifies someone a canvas is shared with only about a list shared with them itself", () => {
+  it("doesn't notify someone a canvas or one of its lists is shared with about that list", () => {
     const viewer = (paths: string[]) => grant(ben, { paths, access: "view" });
     const tell = (roster: ReachRoster) => check(roster, notify(ben.userId, "Ben"), stock);
     for (const folders of [undefined, [stock.path]])
       expect(tell(withFolders(folders, viewer([CANVAS]))), String(folders)).toEqual(
         stopped("ben@dohc.test cannot view Stock."),
       );
-    expect(tell(withFolders(undefined, viewer([stock.path])))).toEqual(allowed);
+    expect(tell(withFolders(undefined, viewer([stock.path])))).toEqual(
+      stopped("ben@dohc.test cannot view Stock."),
+    );
+  });
+
+  it("reaches a Collection outside every canvas only by its exact path", () => {
+    const orders = { path: "Shop/Orders", name: "Orders" };
+    const uses = (paths: string[]) =>
+      check(owner(grant(ana, { paths: ["Trip"], access: "edit" }), grant(ana, { paths, access: "edit" })), find(orders));
+    expect(uses(["Shop"])).toEqual(allowed);
+    expect(uses(["shop"])).toEqual(stopped("ana@dohc.test cannot view Orders."));
   });
 
   it("leaves nothing out of a share outside every canvas, even below a folder the server names", () => {

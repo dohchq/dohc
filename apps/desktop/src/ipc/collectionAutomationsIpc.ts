@@ -107,15 +107,15 @@ export function registerCollectionAutomationsIpc<
   serverRuns: ServerRuns;
   /** Whether a request failed because the relay could not be reached, as offline. */
   relayUnreachable(error: unknown): boolean;
-  /**
-   * Who can edit the workspace, for a share's automation check: listed after
-   * sending what sync recorded, as the share does.
-   */
+  /** Sends what sync recorded, as a share does, so the server judges what the share will meet. */
+  pushRecorded(workspaceId: string): Promise<void>;
+  /** Who can edit the workspace, listed again for a share's automation check. */
   rosterForShare(workspaceId: string): Promise<ReachRoster>;
   /** Active incoming webhooks that creating this share would automatically pause. */
   incomingWebhookShareStops?(
     workspaceId: string,
     paths: readonly string[],
+    options: { pushed: true },
   ): Promise<IncomingWebhookSharePause[] | "unknown">;
 }): void {
   const { serverRuns } = dependencies;
@@ -504,6 +504,8 @@ export function registerCollectionAutomationsIpc<
         if (dependencies.sharedViewOf(input.workspaceId)) {
           return { stops: [] };
         }
+        // One push serves both checks.
+        await dependencies.pushRecorded(input.workspaceId);
         const [stops, pausedWebhooks] = await Promise.all([
           input.access === "edit"
             ? dependencies.rosterForShare(input.workspaceId).then((roster) =>
@@ -520,7 +522,7 @@ export function registerCollectionAutomationsIpc<
             : Promise.resolve([]),
           dependencies.incomingWebhookShareStops
             ? dependencies
-                .incomingWebhookShareStops(input.workspaceId, input.paths)
+                .incomingWebhookShareStops(input.workspaceId, input.paths, { pushed: true })
                 .catch(unlessOffline([]))
             : Promise.resolve([]),
         ]);

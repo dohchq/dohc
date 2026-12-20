@@ -323,14 +323,13 @@ function canEdit(person: Person, path: string): boolean {
   );
 }
 
-// Whether a person can use the Collection at `path`. A canvas share leaves
-// every list inside the canvas out, unless it names that list's folder
-// itself (ADR 0023), so a Collection inside a canvas is reached only by a
-// grant of its own folder, whatever this computer knows of the server's
-// list folders.
+// Whether a person can use the Collection at `path`. The server leaves every
+// list folder inside a canvas out of a file grant, whether or not the owner
+// includes the list and even when the grant names its folder (ADR 0023), so
+// only a membership reaches one. An included list is used through its
+// Collection operation grants (`holdsDatasetGrant`).
 function reaches(person: Person, path: string, access: "edit" | "view"): boolean {
   const inCanvas = inCanvasFolder(path);
-  const key = looseKey(path);
   return person.grants.some(({ files }) => {
     if (files === null || files.versionId !== null) return false;
     if (files.memberReach) {
@@ -338,8 +337,9 @@ function reaches(person: Person, path: string, access: "edit" | "view"): boolean
       return level !== null && (access === "view" || level === "edit");
     }
     return (
+      !inCanvas &&
       (access === "view" || files.access === "edit") &&
-      files.paths.some((granted) => (inCanvas ? looseKey(granted) === key : within(path, granted)))
+      files.paths.some((granted) => within(path, granted))
     );
   });
 }

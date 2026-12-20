@@ -44,7 +44,11 @@ function fixture(
     /** The relay's answers to the owner's server routes; null: this computer cannot ask as the owner. */
     server?: (request: ServerRequest) => ServerReply | Promise<ServerReply>;
     /** The incoming webhooks main says a share would pause. */
-    webhookStops?: () => Promise<
+    webhookStops?: (
+      workspaceId: string,
+      paths: readonly string[],
+      options: { pushed: true },
+    ) => Promise<
       Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown"
     >;
     /** Who main lists as able to edit, for a share's automation check. */
@@ -125,6 +129,7 @@ function fixture(
     target: "Budget",
     action: "change" as const,
   };
+  const pushRecorded = vi.fn(async () => {});
   const shareImpact = vi.fn(async (_share: unknown, roster: ReachRoster) =>
     roster.kind === "unknown" ? ("unknown" as const) : [shareStop],
   );
@@ -205,6 +210,7 @@ function fixture(
     watchPress: () => undefined,
     serverRuns,
     relayUnreachable: (error) => error instanceof TypeError,
+    pushRecorded,
     rosterForShare: async () =>
       options.roster ?? { kind: "owner", ownerUserId: "u-owner", grants: [] },
     ...(options.webhookStops ? { incomingWebhookShareStops: options.webhookStops } : {}),
@@ -251,6 +257,7 @@ function fixture(
     peopleFor,
     dismissStops,
     shareImpact,
+    pushRecorded,
     check,
     createFile,
     writeText,
@@ -348,6 +355,18 @@ describe("checking what a share would pause", () => {
     await expect(
       edit({ kind: "unknown", problem: { kind: "unchecked", next: "Try again in a moment." } }),
     ).resolves.toEqual({ stops: [], automationsUnchecked: true });
+  });
+
+  it("sends what sync recorded once for both checks", async () => {
+    const webhookStops = vi.fn(async () => [] as const);
+    const f = fixture({ webhookStops });
+    await f.call(CHANNELS.automationShareImpact, {
+      paths: ["Trip"],
+      access: "edit",
+      recipientEmail: "ana@dohc.test",
+    });
+    expect(f.pushRecorded).toHaveBeenCalledTimes(1);
+    expect(webhookStops).toHaveBeenCalledWith(WORKSPACE_ID, ["Trip"], { pushed: true });
   });
 });
 

@@ -2190,10 +2190,8 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
 
   it("leaves the list folders out past their budget rather than send part of them", async () => {
     const { storage, handler } = await canvasListWebhook();
-    const insert = storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL);
     // The home already has one list folder.
-    for (let i = 1; i < MAX_LISTED_CANVAS_LIST_FOLDERS; i++)
-      insert.run("ws-1", `${CANVAS}/List ${i}`);
+    addListFolders(storage, MAX_LISTED_CANVAS_LIST_FOLDERS - 1);
     const folders = async () =>
       (await (await handler(request("owner", "/sync/ws-1/webhooks"))).json()) as {
         canvasListFolders?: string[];
@@ -2201,7 +2199,7 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
       };
     const atBudget = await folders();
     expect(atBudget.canvasListFolders).toHaveLength(MAX_LISTED_CANVAS_LIST_FOLDERS);
-    insert.run("ws-1", `${CANVAS}/One more`);
+    storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL).run("ws-1", `${CANVAS}/One more`);
     const past = await folders();
     expect(past).not.toHaveProperty("canvasListFolders");
     expect(past.webhooks).toHaveLength(1);
@@ -2216,8 +2214,7 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
     "gives the list folders with its 503 %s, only to the owner",
     async (_, options, rest) => {
       const { storage, handler } = await setup(options);
-      const insert = storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL);
-      insert.run("ws-1", LIST);
+      storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL).run("ws-1", LIST);
       await createShare(handler, "owner", "ws-1", {
         recipientUserId: "editor-1",
         paths: [CANVAS],
@@ -2238,14 +2235,34 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
       // Someone the canvas is shared with can't read them.
       expect((await handler(request("editor-1", "/sync/ws-1/webhooks"))).status).toBe(404);
       // Past the budget the field is left out.
-      for (let i = 1; i <= MAX_LISTED_CANVAS_LIST_FOLDERS; i++)
-        insert.run("ws-1", `${CANVAS}/List ${i}`);
+      addListFolders(storage, MAX_LISTED_CANVAS_LIST_FOLDERS);
       const past = await listed();
       expect(past.status).toBe(503);
       expect(past.body).not.toHaveProperty("canvasListFolders");
       expect(past.body).toMatchObject(rest);
     },
   );
+
+  it("leaves the list folders out of a 503 that answers something else", async () => {
+    const { storage, handler } = await setup({ withoutLinkKey: true });
+    storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL).run("ws-1", LIST);
+    const created = await handler(
+      request("owner", "/sync/ws-1/webhooks", {
+        method: "POST",
+        ...jsonBody({ name: "Leads Hook", collectionPath: LIST }),
+      }),
+    );
+    expect(created.status).toBe(503);
+    expect(await created.json()).not.toHaveProperty("canvasListFolders");
+  });
+
+  // One transaction, so two thousand rows take milliseconds rather than seconds.
+  function addListFolders(storage: Pick<StorageContext, "db">, count: number) {
+    const insert = storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL);
+    storage.db.exec("BEGIN");
+    for (let i = 1; i <= count; i++) insert.run("ws-1", `${CANVAS}/List ${i}`);
+    storage.db.exec("COMMIT");
+  }
 
   it("keeps running and delivering when the owner shares the canvas at Edit", async () => {
     const { storage, handler, createWebhook, paused, webhook, token, listObjectId } =

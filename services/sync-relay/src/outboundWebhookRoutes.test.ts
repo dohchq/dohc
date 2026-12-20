@@ -36,6 +36,8 @@ import {
 } from "./testing";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
+import { MAX_LISTED_CANVAS_LIST_FOLDERS } from "./incomingWebhookRoutes";
+import { CANVAS_LIST_FOLDER_INSERT_SQL } from "./storage/canvasListFolders";
 import type { StorageContext } from "./storage/context";
 
 afterEach(async () => {
@@ -1623,7 +1625,7 @@ automations:
           },
         }),
       ).toBe(true);
-    return { handler, sent, dispatch, groupGrant };
+    return { storage, handler, sent, dispatch, groupGrant };
   }
 
   // The relay's own check stops a webhook with this reason, before the
@@ -1649,10 +1651,17 @@ automations:
   });
 
   it("reads the canvas list folders in process for the workspace's owner alone", async () => {
-    const { handler } = await canvasListWebhook();
+    const { storage, handler } = await canvasListWebhook();
     const read = (userId: string) => handler.readOwnerShares(userId, `/sync/${WORKSPACE}/webhooks`);
     expect(await read(OWNER)).toEqual({ status: 200, body: { canvasListFolders: [LIST] } });
     expect(await read("editor-1")).toMatchObject({ status: 404 });
+    // Past the budget the field is left out rather than give part of them.
+    const insert = storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL);
+    storage.db.exec("BEGIN");
+    for (let i = 1; i <= MAX_LISTED_CANVAS_LIST_FOLDERS; i++)
+      insert.run(WORKSPACE, `${CANVAS}/List ${i}`);
+    storage.db.exec("COMMIT");
+    expect(await read(OWNER)).toEqual({ status: 200, body: {} });
   });
 
   it("stops when an Edit share of the list folder itself reaches it", async () => {
