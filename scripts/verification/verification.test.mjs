@@ -817,7 +817,7 @@ function imageTools(t, { pull = [], artifact } = {}) {
   const warn = t.mock.method(console, "warn", () => {});
   const calls = [];
   const command = async (executable, args) => {
-    calls.push([executable, args[0]]);
+    calls.push([executable, args[0] === "image" ? args[1] : args[0]]);
     if (executable === "docker" && args[0] === "pull" && pull.length) throw pull.shift();
     if (executable === "docker" && args[0] === "image")
       return { stdout: `sha256:${"b".repeat(64)}\n` };
@@ -834,14 +834,33 @@ function imageTools(t, { pull = [], artifact } = {}) {
   return { calls, command, warnings: () => warn.mock.calls.map((call) => call.arguments[0]) };
 }
 
-test("shared preparation hands on a cached Postgres image without pulling", async (t) => {
+const IMAGE_ID = "b".repeat(64);
+
+test("shared preparation hands on a cached Postgres image and the ID its key names, without pulling", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "dohc-postgres-image-"));
   try {
     writeFileSync(join(directory, POSTGRES_IMAGE_ARCHIVE), "cached");
     const { calls, command } = imageTools(t);
-    assert.equal(await packPostgresImage(directory, command), "cache");
+    const cacheKey = `postgres-image-17-alpine-2026-W51-${IMAGE_ID}`;
+    assert.equal(await packPostgresImage(directory, { command, cacheKey }), "cache");
     assert.deepEqual(calls, []);
     assert.equal(readFileSync(join(directory, "source.txt"), "utf8"), "cache\n");
+    assert.equal(readFileSync(join(directory, "id.txt"), "utf8"), `${IMAGE_ID}\n`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("shared preparation pulls rather than hand on a cached Postgres image whose key names no ID", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "dohc-postgres-image-"));
+  try {
+    writeFileSync(join(directory, POSTGRES_IMAGE_ARCHIVE), "cached");
+    const { calls, command } = imageTools(t);
+    const cacheKey = "postgres-image-17-alpine-2026-W51-unknown";
+    assert.equal(await packPostgresImage(directory, { command, cacheKey }), "registry");
+    assert.deepEqual(calls[0], ["docker", "pull"]);
+    assert.equal(readFileSync(join(directory, POSTGRES_IMAGE_ARCHIVE), "utf8"), "packed");
+    assert.equal(readFileSync(join(directory, "id.txt"), "utf8"), `${IMAGE_ID}\n`);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -858,7 +877,7 @@ test("with no cached Postgres image, shared preparation pulls once, retrying the
       stderr: "Error response from daemon: toomanyrequests: Rate exceeded\n",
     });
     const { calls, command } = imageTools(t, { pull: [limited] });
-    const packing = packPostgresImage(directory, command);
+    const packing = packPostgresImage(directory, { command });
     while (calls.filter(([, verb]) => verb === "pull").length < 2) {
       await new Promise((done) => setImmediate(done));
       t.mock.timers.tick(1000);
@@ -867,12 +886,13 @@ test("with no cached Postgres image, shared preparation pulls once, retrying the
     assert.deepEqual(calls, [
       ["docker", "pull"],
       ["docker", "pull"],
-      ["docker", "image"],
+      ["docker", "inspect"],
       ["docker", "save"],
       ["zstd", "-T0"],
     ]);
     assert.equal(readFileSync(join(directory, POSTGRES_IMAGE_ARCHIVE), "utf8"), "packed");
     assert.equal(readFileSync(join(directory, "source.txt"), "utf8"), "registry\n");
+    assert.equal(readFileSync(join(directory, "id.txt"), "utf8"), `${IMAGE_ID}\n`);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -887,7 +907,7 @@ test("shared preparation that cannot pull the Postgres image says so and leaves 
       stderr: "Error response from daemon: toomanyrequests: Data limit exceeded\n",
     });
     const { calls, command, warnings } = imageTools(t, { pull: [exhausted] });
-    assert.match(await packPostgresImage(directory, command), /^unavailable: docker failed/u);
+    assert.match(await packPostgresImage(directory, { command }), /^unavailable: docker failed/u);
     assert.deepEqual(calls, [["docker", "pull"]]);
     assert.equal(existsSync(join(directory, POSTGRES_IMAGE_ARCHIVE)), false);
     assert.match(warnings()[0], /^Could not get the Postgres image, so each worker pulls it/u);
@@ -898,7 +918,11 @@ test("shared preparation that cannot pull the Postgres image says so and leaves 
 
 test("a worker loads the Postgres image shared preparation handed on", async (t) => {
   const { calls, command } = imageTools(t, {
-    artifact: { "source.txt": "cache\n", [POSTGRES_IMAGE_ARCHIVE]: "packed" },
+    artifact: {
+      "source.txt": "cache\n",
+      "id.txt": `${IMAGE_ID}\n`,
+      [POSTGRES_IMAGE_ARCHIVE]: "packed",
+    },
   });
   let waited;
   const source = await receivePostgresImage("out", {
@@ -913,7 +937,27 @@ test("a worker loads the Postgres image shared preparation handed on", async (t)
     ["unzip", "-o"],
     ["zstd", "-d"],
     ["docker", "load"],
+    ["docker", "inspect"],
   ]);
+});
+
+test("a worker removes a loaded Postgres image that is not the one it was handed, then pulls", async (t) => {
+  const { calls, command, warnings } = imageTools(t, {
+    artifact: {
+      "source.txt": "cache\n",
+      "id.txt": `${"c".repeat(64)}\n`,
+      [POSTGRES_IMAGE_ARCHIVE]: "packed",
+    },
+  });
+  assert.equal(await receivePostgresImage("out", { command, wait: async () => {} }), "worker pull");
+  assert.deepEqual(calls.slice(-2), [
+    ["docker", "inspect"],
+    ["docker", "rm"],
+  ]);
+  assert.match(
+    warnings()[0],
+    new RegExp(`it loaded image ${IMAGE_ID}, not the c{64} it was handed`, "u"),
+  );
 });
 
 for (const [name, wait, artifact] of [

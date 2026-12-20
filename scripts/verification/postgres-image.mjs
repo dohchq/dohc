@@ -54,6 +54,18 @@ export async function retryRateLimitedPull(
   }
 }
 
+async function imageId(command) {
+  const { stdout } = await command(
+    "docker",
+    ["image", "inspect", "--format", "{{.Id}}", POSTGRES_IMAGE],
+    { timeoutMs: 30_000 },
+  );
+  const id = stdout.trim().replace(/^sha256:/u, "");
+  if (!/^[a-f0-9]{64}$/u.test(id))
+    throw new Error(`Docker reported no image ID for ${POSTGRES_IMAGE}.`);
+  return id;
+}
+
 // Pulls the image and returns its ID, which names the cached copy.
 export async function pullPostgresImage(directory, command = run) {
   mkdirSync(directory, { recursive: true });
@@ -63,17 +75,7 @@ export async function pullPostgresImage(directory, command = run) {
       timeoutMs: 300_000,
     }),
   );
-  const { stdout } = await command(
-    "docker",
-    ["image", "inspect", "--format", "{{.Id}}", POSTGRES_IMAGE],
-    {
-      timeoutMs: 30_000,
-    },
-  );
-  const id = stdout.trim().replace(/^sha256:/u, "");
-  if (!/^[a-f0-9]{64}$/u.test(id))
-    throw new Error(`Docker reported no image ID for ${POSTGRES_IMAGE}.`);
-  return id;
+  return imageId(command);
 }
 
 export async function savePostgresImage(directory, command = run) {
@@ -88,20 +90,28 @@ export async function savePostgresImage(directory, command = run) {
   );
 }
 
-// Shared preparation: keep a restored copy, or pull once. A failure here costs nothing beyond
-// today, because each worker then pulls for itself.
-export async function packPostgresImage(directory, command = run) {
+// Shared preparation: keep a restored copy, or pull once. The cache key the copy was restored
+// under ends in its image ID, which workers check after loading it. A failure here costs nothing
+// beyond today, because each worker then pulls for itself.
+export async function packPostgresImage(
+  directory,
+  { command = run, cacheKey = process.env.POSTGRES_IMAGE_CACHE_KEY } = {},
+) {
   mkdirSync(directory, { recursive: true });
-  let source = "cache";
+  const archive = join(directory, POSTGRES_IMAGE_ARCHIVE);
+  let source = "cache",
+    id = existsSync(archive) ? cacheKey?.match(/-([a-f0-9]{64})$/u)?.[1] : undefined;
   try {
-    if (!existsSync(join(directory, POSTGRES_IMAGE_ARCHIVE))) {
+    if (!id) {
+      rmSync(archive, { force: true });
       source = "registry";
-      await pullPostgresImage(directory, command);
+      id = await pullPostgresImage(directory, command);
       await savePostgresImage(directory, command);
     }
-    console.log(`Handing the workers the Postgres image from the ${source}.`);
+    writeFileSync(join(directory, "id.txt"), `${id}\n`);
+    console.log(`Handing the workers Postgres image ${id} from the ${source}.`);
   } catch (error) {
-    rmSync(join(directory, POSTGRES_IMAGE_ARCHIVE), { force: true });
+    rmSync(archive, { force: true });
     source = `unavailable: ${error.message}`;
     console.warn(`Could not get the Postgres image, so each worker pulls it: ${error.message}`);
   }
@@ -133,6 +143,12 @@ export async function receivePostgresImage(output, { wait, command = run, now = 
       log: join(output, "postgres-image-load.log"),
       timeoutMs: 120_000,
     });
+    const expected = readFileSync(join(temporary, "id.txt"), "utf8").trim();
+    const loaded = await imageId(command);
+    if (loaded !== expected) {
+      await command("docker", ["image", "rm", "--force", POSTGRES_IMAGE], { timeoutMs: 60_000 });
+      throw new Error(`it loaded image ${loaded}, not the ${expected} it was handed`);
+    }
     console.log(
       `Loaded the Postgres image shared preparation got from the ${source} in ${seconds()} s.`,
     );

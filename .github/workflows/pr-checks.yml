@@ -393,17 +393,31 @@ jobs:
         with:
           node-version-file: .node-version
       # Workers start PostgreSQL before the engine is built, so its image goes first, in an
-      # artifact of its own. Only the Warm Postgres image workflow on main saves this cache; on a
-      # miss this job pulls once, and a worker that gets no image pulls for itself.
-      - uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      # artifact of its own. Only the Warm Postgres image workflow on main saves this cache, one
+      # entry a week named by image ID; a copy older than last week is not used. On a miss this
+      # job pulls once. None of these steps fails the job: a worker that gets no image pulls it.
+      - id: postgres-image-week
+        continue-on-error: true
+        run: |
+          echo "this=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          echo "last=$(date -u -d '7 days ago' +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - id: postgres-image-cache
         if: inputs.cache != 'cold'
+        continue-on-error: true
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: /tmp/postgres-image/postgres-image.tar.zst
-          key: postgres-image-17-alpine
-          restore-keys: postgres-image-17-alpine-
+          key: postgres-image-17-alpine-${{ steps.postgres-image-week.outputs.this }}
+          restore-keys: |
+            postgres-image-17-alpine-${{ steps.postgres-image-week.outputs.this }}-
+            postgres-image-17-alpine-${{ steps.postgres-image-week.outputs.last }}-
       - name: Get the Postgres image once
+        continue-on-error: true
+        env:
+          POSTGRES_IMAGE_CACHE_KEY: ${{ steps.postgres-image-cache.outputs.cache-matched-key }}
         run: node scripts/verification/postgres-image.mjs pack /tmp/postgres-image
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        continue-on-error: true
         with:
           name: postgres-image-${{ github.run_attempt }}
           path: /tmp/postgres-image/
