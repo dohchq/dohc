@@ -489,9 +489,13 @@ describe("the relay hands an agent wake to one owner computer", () => {
       nowMs: clock,
     }).noticeId;
 
-  it.each(["during", "after"])(
-    "handles relay refresh %s the first drain when an older desktop stripped the wake origin",
-    async (timing) => {
+  it.each(
+    ["during", "after"].flatMap((timing) =>
+      ["pending", "other", "here"].map((winner) => ({ timing, winner })),
+    ),
+  )(
+    "handles relay refresh $timing the first drain when an older desktop stripped the wake origin (winner $winner)",
+    async ({ timing, winner }) => {
       const server = await relay();
       const noticeId = postWake(server);
       const laptop = await computer(account(server, "owner"));
@@ -504,6 +508,16 @@ describe("the relay hands an agent wake to one owner computer", () => {
       delete cached.rows[0].ownerStarted;
       cached.rows[0].wake.body = "Old cached text";
       await writeFile(file, JSON.stringify(cached));
+      if (winner !== "pending") {
+        // The upgrading computer still has an unclaimed intent if the
+        // dismissal response was lost, even when it won the relay claim.
+        const claimant = await computer(laptop.signedIn, {
+          installId: winner === "here" ? "install-a" : "other",
+        });
+        expect(
+          await claimant.store.dismissFirst({ store: "account", noticeId }, claimant.signedIn!.key),
+        ).toBe("first");
+      }
       const reopened = await computer(laptop.signedIn, { directory: laptop.directory });
       expect(await reopened.store.pendingAutomationWakes()).toEqual([]);
       const intents = createAutomationWakeIntents(join(reopened.directory, "wakes.json"));
@@ -546,8 +560,12 @@ describe("the relay hands an agent wake to one owner computer", () => {
       await consumer.resume();
       if (timing === "after") await reopened.store.sync();
       await drain;
-      expect(delivered).toEqual([wake.body]);
-      expect((await reopened.store.list()).notices).toEqual([]);
+      expect(delivered).toEqual(winner === "pending" ? [wake.body] : []);
+      expect((await reopened.store.list()).notices).toEqual(
+        winner === "here"
+          ? [expect.objectContaining({ store: "local", body: expect.stringContaining("verify") })]
+          : [],
+      );
       expect(await intents.list()).toEqual([]);
     },
   );

@@ -1538,14 +1538,23 @@ export function createNoticeStore(deps: {
       const status = await locked(async () => {
         const file = await loadAccount(session.account);
         if (!session.isCurrent() || file.cursor === null || file.hasMore) return "defer";
-        const row = file.rows.find(
-          (row) => row.noticeId === intent.noticeId && row.dismissedAtMs === null,
-        );
-        if (row?.ownerStarted) return "defer";
-        return row ? "shown" : "missing";
+        const row = file.rows.find((row) => row.noticeId === intent.noticeId);
+        if (!row) return "missing";
+        if (row.dismissedAtMs !== null) return "dismissed";
+        return row.ownerStarted ? "defer" : "shown";
       });
       if (status === "defer") return "defer";
       if (status === "shown") return;
+      if (status === "dismissed") {
+        // Replay only a completed dismissal. This computer may have won
+        // and lost the response, or another computer took the request.
+        const receipt = await dismissFirst(
+          { store: "account", noticeId: intent.noticeId },
+          intent.account,
+        );
+        if (receipt === "unanswered") return "defer";
+        if (receipt === "not-first") return;
+      }
     }
     await postNotice({
       ...SKIPPED_AGENT_WAKE,
