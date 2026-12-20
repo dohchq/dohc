@@ -94,6 +94,7 @@ function validated(
 }
 function fixture(
   options: {
+    temporaryDirectory?: string;
     workspaceQuotaBytes?: number;
     deployment?: boolean;
     liveTickets?: LiveTicketStoragePolicy;
@@ -101,7 +102,7 @@ function fixture(
   } = {},
   configuredHost: LiveHostConnectionCoordinate = host,
 ) {
-  const root = mkdtempSync(join(tmpdir(), "dohc-baseline-storage-"));
+  const root = mkdtempSync(join(options.temporaryDirectory ?? tmpdir(), "dohc-baseline-storage-"));
   roots.push(root);
   const path = join(root, "volume", "relay.sqlite");
   const configPath = join(root, "deployment.json");
@@ -192,6 +193,7 @@ function fixture(
 
 export function registered(
   options: {
+    temporaryDirectory?: string;
     workspaceQuotaBytes?: number;
     baselineBytes?: Uint8Array;
     registrationPolicy?: typeof policy;

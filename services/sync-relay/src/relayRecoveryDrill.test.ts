@@ -12,6 +12,15 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  checkLab,
+  confirmedPoint,
+  mount,
+  readResults,
+  recordResults,
+  waitForPartition,
+} from "./testing/replicaDrill";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
@@ -182,19 +191,8 @@ async function canvas(h: ReturnType<typeof routes>) {
     expectedCurrentPublicationId: null,
     candidate,
   });
-  const open = async (handler: typeof h) => {
-    const response = await handler(request("ben", path));
-    expect(response.status).toBe(200);
-    return (await response.json()).accessRevision as string;
-  };
-  const first = await open(h);
-  const launch = (handler: typeof h, revision: string) =>
-    handler(
-      request("ben", `${path}/blobs/${bundle}?authorityRevision=1`, {
-        headers: { "x-dohc-canvas-revision": String(revision) },
-      }),
-    );
-  expect((await launch(h, first)).status).toBe(200);
+  const first = await openCanvas(h, path);
+  expect((await launchCanvas(h, path, bundle, first)).status).toBe(200);
   return {
     async replace() {
       await change(
@@ -211,13 +209,31 @@ async function canvas(h: ReturnType<typeof routes>) {
       expect((await h(request("ben", path))).status).toBe(404);
       await change(write(2));
     },
-    async check(handler: typeof h) {
-      expect((await launch(handler, first)).status).toBe(404);
-      const current = await launch(handler, await open(handler));
-      expect(current.status).toBe(200);
-      expect(Buffer.from(await current.arrayBuffer())).toEqual(bytes);
-    },
+    observation: { path, bundle, first },
   };
+}
+
+type Handler = ReturnType<typeof routes>;
+async function openCanvas(h: Handler, path: string) {
+  const response = await h(request("ben", path));
+  expect(response.status).toBe(200);
+  return (await response.json()).accessRevision as string;
+}
+function launchCanvas(h: Handler, path: string, bundle: string, revision: string) {
+  return h(
+    request("ben", `${path}/blobs/${bundle}?authorityRevision=1`, {
+      headers: { "x-dohc-canvas-revision": String(revision) },
+    }),
+  );
+}
+async function checkCanvas(
+  h: Handler,
+  { path, bundle, first }: Awaited<ReturnType<typeof canvas>>["observation"],
+) {
+  expect((await launchCanvas(h, path, bundle, first)).status).toBe(404);
+  const current = await launchCanvas(h, path, bundle, await openCanvas(h, path));
+  expect(current.status).toBe(200);
+  expect(Buffer.from(await current.arrayBuffer())).toEqual(appBuild().bytes);
 }
 
 // No dev, external or operator account database. Only this container can see its Postgres.
@@ -327,6 +343,203 @@ function commands(root: string) {
   };
 }
 
+type DatasetHost = Awaited<ReturnType<typeof datasets>>;
+function submit(db: DatasetHost, publicationId: string, name: string) {
+  return db.invoke(visitor, {
+    ...version,
+    operationId: id(5),
+    input: { name },
+    access: { kind: "app", appId: publicationId },
+    idempotencyKey: name,
+  });
+}
+
+async function exercise(f: ReturnType<typeof registered>, host: DatasetHost, before: () => void) {
+  const storage = f.storage as StorageContext;
+  const h = routes(storage, host);
+  const packing = { path: "packing.md", text: "Before" };
+
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+  pushFile(storage, "packing", null, packing);
+  link(storage, "s", "g");
+  const ending = link(storage, "ending", "ended");
+  const { candidate, bytes } = appBuild();
+  candidate.capabilities = [
+    resolveAppDatasetCapability(
+      {
+        kind: "dataset",
+        datasetId: id(1),
+        revision: 1,
+        revisionSha256: revision.revisionSha256,
+        operationIds: [id(5)],
+      },
+      revision,
+    ),
+  ];
+  const { publicationId } = storage.publishAppPublication({
+    workspaceId: "w",
+    ownerUserId: "owner",
+    shareId: "s",
+    grantId: "g",
+    generation: 1,
+    candidate,
+    limits,
+    nowMs: 5,
+    blobs: [{ sha256: hash(bytes), bytes }],
+  });
+  await host.activate(owner, {
+    ...scope,
+    revision,
+    schemaSql,
+    operationSource,
+    capacityBytes: 1024 * 1024,
+  });
+  host.bindPublication(owner, { ...scope, publicationId });
+  storage.mintLinkSession({
+    session: {
+      grantId: "g",
+      generation: 1,
+      capabilityHash: visitor.capabilityHash,
+      sessionId: "session",
+      mintedAtMs: 2,
+      expiresAtMs: 10000,
+    },
+  });
+
+  const app = await canvas(h);
+  const { file } = await host
+    .ownerUpload(owner, {
+      ...version,
+      idempotencyKey: "upload",
+      name: "receipt.pdf",
+      contentType: "application/pdf",
+      byteLength: receipt.length,
+    })
+    .write([receipt]);
+  await host.invoke(owner, {
+    ...version,
+    operationId: id(5),
+    input: { name: "Attached", fileId: file.fileId },
+    idempotencyKey: "attach",
+  });
+  const chat = async (...ops: ReturnType<typeof chatThreadCreate>[]) =>
+    appendLog(
+      h,
+      "owner",
+      "w",
+      ops.map((o) => logOp(o.opKind, o.payload)),
+    );
+  await chat(
+    chatThreadCreate("orders", "room"),
+    chatMessageAppend("first", "orders", "First", { authorUserId: "owner" }),
+  );
+  const first = await submit(host, publicationId, "First");
+  expect(first).toMatchObject({ result: { accepted: true }, replayed: false });
+  await access(h, ending, 200);
+
+  before();
+  const second = await submit(host, publicationId, "Second");
+  expect(second).toMatchObject({ result: { accepted: true }, replayed: false });
+  await app.replace();
+  await checkCanvas(h, app.observation);
+  pushFile(storage, "packing", packing, { ...packing, text: "After" });
+  await chat(chatMessageAppend("second", "orders", "Second", { authorUserId: "owner" }));
+  const live = storage.commitLiveUpdateJournal(f.capture(f.update("title", "Still live")));
+  expect(live.result).toMatchObject({ kind: "accepted", replayed: false });
+  for (const [shareId, grantId] of [
+    ["ending", "ended"],
+    ["share", "grant"],
+  ] as const)
+    expect(storage.revokeShareGrant({ shareId, grantId, revokedAtMs: 3000 }).ok).toBe(true);
+  const history = host.history(owner, scope).entries;
+  expect(history).toHaveLength(3);
+
+  return {
+    app: app.observation,
+    publicationId,
+    first,
+    second,
+    history,
+    fileId: file.fileId,
+    ending,
+    document: f.input.evidence.document,
+  };
+}
+
+async function verify(
+  configPath: string,
+  path: string,
+  seeded: Awaited<ReturnType<typeof exercise>>,
+  ownerId: string,
+) {
+  const { app, publicationId, first, second, history, fileId, document } = seeded;
+  const replacement = openRelayDeployment(configPath).storage;
+  try {
+    const db = await datasets(replacement, path);
+    try {
+      expect(ownerId).toBe("owner");
+      expect(replacement.workspaces.isOwnedBy("w", ownerId)).toBe(true);
+      expect(replacement.workspaces.isOwnedBy("w", "reader")).toBe(false);
+      const reopened = routes(replacement, db);
+      await access(reopened, seeded.ending, 404);
+      await checkCanvas(reopened, app);
+      for (const [name, result] of [
+        ["First", first],
+        ["Second", second],
+      ] as const)
+        expect(await submit(db, publicationId, name)).toEqual({ ...result, replayed: true });
+      const { result } = await db.invoke(owner, {
+        ...version,
+        operationId: id(6),
+        input: {},
+        idempotencyKey: "read",
+      });
+      expect(result).toHaveLength(3);
+      expect(result).toEqual(
+        expect.arrayContaining(
+          ["First", "Second", "Attached"].map((name) => expect.objectContaining({ name })),
+        ),
+      );
+      expect(result).toContainEqual(expect.objectContaining({ name: "Attached", receipt: fileId }));
+      expect(db.history(owner, scope).entries).toEqual(history);
+      const parts: Uint8Array[] = [];
+      for await (const part of db.ownerReadFile(owner, { ...version, fileId: fileId }).bytes)
+        parts.push(part);
+      expect(Buffer.concat(parts)).toEqual(receipt);
+      const log = replacement.fetchLogPage({
+        workspaceId: "w",
+        sinceRelaySeq: 0,
+        limit: 100,
+      }).rows;
+      const payloads = (kind: string) =>
+        log.filter((row) => row.opKind === kind).map((row) => JSON.parse(row.payloadJson));
+      expect(payloads("chat.message.append").map((m) => m.body)).toEqual(["First", "Second"]);
+      const moments = payloads("moment.append").filter((m) => m.objectId === "packing");
+      expect(
+        moments.map((m) =>
+          Buffer.from(replacement.getBlob("w", m.payloadAfterBlobSha256)!).toString(),
+        ),
+      ).toEqual(["Before", "After"]);
+      const journal = replacement.readLiveUpdateJournalCut({
+        document,
+      });
+      if (journal.kind !== "cut") throw Error(journal.kind);
+      const doc = new Y.Doc();
+      try {
+        Y.applyUpdate(doc, journal.cut.checkpoint.bytes);
+        for (const row of journal.cut.suffix) Y.applyUpdate(doc, row.bytes);
+        expect(doc.getMap("frontmatter").get("title")).toBe("Still live");
+      } finally {
+        doc.destroy();
+      }
+    } finally {
+      await db.close();
+    }
+  } finally {
+    replacement.close();
+  }
+}
+
 it.runIf(process.env.DOHC_RECOVERY_DRILL === "1")(
   "repairs a lost relay volume only at the current point, with current accounts and original continuity",
   async ({ onTestFinished }) => {
@@ -344,119 +557,21 @@ it.runIf(process.env.DOHC_RECOVERY_DRILL === "1")(
     const data = dirname(path),
       continuity = join(dirname(configPath), "continuity");
     const host = await datasets(storage, path);
-    const h = routes(storage, host);
-    const packing = { path: "packing.md", text: "Before" };
-    const read = (db: typeof host) =>
-      db.invoke(owner, { ...version, operationId: id(6), input: {}, idempotencyKey: "read" });
+
     const seed = async () => {
-      storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-      pushFile(storage, "packing", null, packing);
-      link(storage, "s", "g");
-      const ending = link(storage, "ending", "ended");
-      const { candidate, bytes } = appBuild();
-      candidate.capabilities = [
-        resolveAppDatasetCapability(
-          {
-            kind: "dataset",
-            datasetId: id(1),
-            revision: 1,
-            revisionSha256: revision.revisionSha256,
-            operationIds: [id(5)],
-          },
-          revision,
-        ),
-      ];
-      const { publicationId } = storage.publishAppPublication({
-        workspaceId: "w",
-        ownerUserId: "owner",
-        shareId: "s",
-        grantId: "g",
-        generation: 1,
-        candidate,
-        limits,
-        nowMs: 5,
-        blobs: [{ sha256: hash(bytes), bytes }],
+      let old!: ReturnType<typeof cli.snapshot>;
+      const observed = await exercise(f, host, () => {
+        old = cli.snapshot(path, "before");
+        expect(existsSync(join(old.dir, "dataset-blobs"))).toBe(true);
+        expect(sql(`SELECT "userId" FROM "session" WHERE id='old'`)).toBe("reader");
+        sql(`UPDATE "user" SET email='new@dohc.test' WHERE id='owner'`);
       });
-      await host.activate(owner, {
-        ...scope,
-        revision,
-        schemaSql,
-        operationSource,
-        capacityBytes: 1024 * 1024,
-      });
-      host.bindPublication(owner, { ...scope, publicationId });
-      storage.mintLinkSession({
-        session: {
-          grantId: "g",
-          generation: 1,
-          capabilityHash: visitor.capabilityHash,
-          sessionId: "session",
-          mintedAtMs: 2,
-          expiresAtMs: 10000,
-        },
-      });
-      const submit = (db: typeof host, name: string) =>
-        db.invoke(visitor, {
-          ...version,
-          operationId: id(5),
-          input: { name },
-          access: { kind: "app", appId: publicationId },
-          idempotencyKey: name,
-        });
-      const app = await canvas(h);
-      const { file } = await host
-        .ownerUpload(owner, {
-          ...version,
-          idempotencyKey: "upload",
-          name: "receipt.pdf",
-          contentType: "application/pdf",
-          byteLength: receipt.length,
-        })
-        .write([receipt]);
-      await host.invoke(owner, {
-        ...version,
-        operationId: id(5),
-        input: { name: "Attached", fileId: file.fileId },
-        idempotencyKey: "attach",
-      });
-      const chat = async (...ops: ReturnType<typeof chatThreadCreate>[]) =>
-        appendLog(
-          h,
-          "owner",
-          "w",
-          ops.map((o) => logOp(o.opKind, o.payload)),
-        );
-      await chat(
-        chatThreadCreate("orders", "room"),
-        chatMessageAppend("first", "orders", "First", { authorUserId: "owner" }),
-      );
-      const first = await submit(host, "First");
-      expect(first).toMatchObject({ result: { accepted: true }, replayed: false });
-      await access(h, ending, 200);
-      const old = cli.snapshot(path, "before");
-      expect(existsSync(join(old.dir, "dataset-blobs"))).toBe(true);
-      expect(sql(`SELECT "userId" FROM "session" WHERE id='old'`)).toBe("reader");
-      sql(`UPDATE "user" SET email='new@dohc.test' WHERE id='owner'`);
-      const second = await submit(host, "Second");
-      expect(second).toMatchObject({ result: { accepted: true }, replayed: false });
-      await app.replace();
-      await app.check(h);
-      pushFile(storage, "packing", packing, { ...packing, text: "After" });
-      await chat(chatMessageAppend("second", "orders", "Second", { authorUserId: "owner" }));
-      const live = storage.commitLiveUpdateJournal(f.capture(f.update("title", "Still live")));
-      expect(live.result).toMatchObject({ kind: "accepted", replayed: false });
-      for (const [shareId, grantId] of [
-        ["ending", "ended"],
-        ["share", "grant"],
-      ] as const)
-        expect(storage.revokeShareGrant({ shareId, grantId, revokedAtMs: 3000 }).ok).toBe(true);
-      const history = host.history(owner, scope).entries;
-      expect(history).toHaveLength(3);
       const latest = cli.snapshot(path, "after");
       expect(latest.stamp).toBeGreaterThan(old.stamp);
       // Account commits can advance independently after the last relay snapshot.
       sql(`DELETE FROM "session" WHERE id='old'`);
-      return { old, latest, app, submit, first, second, history, file, ending };
+
+      return { old, latest, observed, point: confirmedPoint(dirname(configPath)) };
     };
     const seeded = await seed().finally(async () => {
       try {
@@ -465,7 +580,8 @@ it.runIf(process.env.DOHC_RECOVERY_DRILL === "1")(
         f.close();
       }
     });
-    const { old, latest, app, submit, first, second, history, file } = seeded;
+
+    const { old, latest, observed, point } = seeded;
     // All handles are closed. Withhold the entire relay directory, including files and worker caches.
     renameSync(data, data + "-withheld");
     mkdirSync(data);
@@ -478,70 +594,68 @@ it.runIf(process.env.DOHC_RECOVERY_DRILL === "1")(
     // A separate failure case. The original independent continuity survived, at its latest stamp.
     renameSync(continuity + "-withheld", continuity);
     cli.restore(configPath, latest.dir);
-    const replacement = openRelayDeployment(configPath).storage;
-    try {
-      const db = await datasets(replacement, path);
-      try {
-        const ownerId = sql(`SELECT id FROM "user" WHERE email='new@dohc.test'`);
-        expect(ownerId).toBe("owner");
-        expect(sql(`SELECT count(*) FROM "session" WHERE id='old'`)).toBe("0");
-        expect(replacement.workspaces.isOwnedBy("w", ownerId)).toBe(true);
-        expect(replacement.workspaces.isOwnedBy("w", "reader")).toBe(false);
-        const reopened = routes(replacement, db);
-        await access(reopened, seeded.ending, 404);
-        await app.check(reopened);
-        for (const [name, result] of [
-          ["First", first],
-          ["Second", second],
-        ] as const)
-          expect(await submit(db, name)).toEqual({ ...result, replayed: true });
-        const { result } = await read(db);
-        expect(result).toHaveLength(3);
-        expect(result).toEqual(
-          expect.arrayContaining(
-            ["First", "Second", "Attached"].map((name) => expect.objectContaining({ name })),
-          ),
-        );
-        expect(result).toContainEqual(
-          expect.objectContaining({ name: "Attached", receipt: file.fileId }),
-        );
-        expect(db.history(owner, scope).entries).toEqual(history);
-        const parts: Uint8Array[] = [];
-        for await (const part of db.ownerReadFile(owner, { ...version, fileId: file.fileId }).bytes)
-          parts.push(part);
-        expect(Buffer.concat(parts)).toEqual(receipt);
-        const log = replacement.fetchLogPage({
-          workspaceId: "w",
-          sinceRelaySeq: 0,
-          limit: 100,
-        }).rows;
-        const payloads = (kind: string) =>
-          log.filter((row) => row.opKind === kind).map((row) => JSON.parse(row.payloadJson));
-        expect(payloads("chat.message.append").map((m) => m.body)).toEqual(["First", "Second"]);
-        const moments = payloads("moment.append").filter((m) => m.objectId === "packing");
-        expect(
-          moments.map((m) =>
-            Buffer.from(replacement.getBlob("w", m.payloadAfterBlobSha256)!).toString(),
-          ),
-        ).toEqual(["Before", "After"]);
-        const journal = replacement.readLiveUpdateJournalCut({
-          document: f.input.evidence.document,
-        });
-        if (journal.kind !== "cut") throw Error(journal.kind);
-        const doc = new Y.Doc();
-        try {
-          Y.applyUpdate(doc, journal.cut.checkpoint.bytes);
-          for (const row of journal.cut.suffix) Y.applyUpdate(doc, row.bytes);
-          expect(doc.getMap("frontmatter").get("title")).toBe("Still live");
-        } finally {
-          doc.destroy();
-        }
-      } finally {
-        await db.close();
-      }
-    } finally {
-      replacement.close();
-    }
+
+    const ownerId = sql(`SELECT id FROM "user" WHERE email='new@dohc.test'`);
+    expect(sql(`SELECT count(*) FROM "session" WHERE id='old'`)).toBe("0");
+    expect(confirmedPoint(dirname(configPath))).toEqual(point);
+    await verify(configPath, path, JSON.parse(JSON.stringify(observed)), ownerId);
   },
   180000,
+);
+
+const mode = process.env.DOHC_REPLICA_DRILL;
+it.runIf(mode !== undefined)(
+  "check the observed work on a different disposable storage node",
+  async () => {
+    if (mode === "verify") {
+      const { root, results } = readResults();
+      await verify(
+        join(root, "deployment.json"),
+        join(root, "volume", "relay.sqlite"),
+        results,
+        "owner",
+      );
+      checkLab(1);
+      return;
+    }
+    expect(["seed", "repeat-order", "new-order", "repeat-edit"]).toContain(mode);
+    checkLab(0);
+    const f = registered({ deployment: true, temporaryDirectory: mount });
+    const host = await datasets(f.storage, f.path);
+    try {
+      const observed = await exercise(f, host, () => {});
+      if (mode !== "seed") {
+        const replay = mode === "repeat-edit";
+        const event = f.capture(f.update("title", "Second edit"), "retry-edit");
+        const edit = () => f.storage.commitLiveUpdateJournal(event).result.kind === "accepted";
+        const order = async (name: string) => {
+          const result = await submit(host, observed.publicationId, name);
+          return (result.result as { accepted?: boolean }).accepted === true;
+        };
+        if (replay) {
+          expect(edit()).toBe(true);
+          expect(edit()).toBe(true);
+        } else expect(await order("Second")).toBe(true);
+        await waitForPartition();
+        const accepted = replay
+          ? edit()
+          : await order(mode === "repeat-order" ? "Second" : "Third");
+        console.log(mode, accepted ? "UNPROTECTED CONFIRMATION" : "No acceptance returned");
+        expect(accepted).toBe(false);
+        return;
+      }
+      const observation = recordResults(dirname(f.configPath), observed);
+      console.log(
+        "Last confirmation recorded. Save this digest outside the lab before cutting the disposable primary.",
+        observation,
+      );
+      // Never checkpoint or signal a passing test on the machine that must be lost.
+      await delay(300000);
+      throw Error("The primary was not cut during the drill.");
+    } finally {
+      await host.close();
+      f.close();
+    }
+  },
+  360000,
 );
