@@ -622,10 +622,9 @@ async fn renamed_file_stays_in_capture_startup_list() {
     );
 }
 
-/// Known bug: a text merge or conflict resolution dohc wrote to disk drops out
-/// of capture's startup list.
+/// A text merge or conflict resolution dohc wrote to disk stays in capture's
+/// startup list.
 #[tokio::test]
-#[should_panic(expected = "merged file is missing from capture's startup list")]
 async fn merged_and_resolved_files_stay_in_capture_startup_list() {
     let mut fixture = Fixture::new().await;
     fixture.produce(Writer::Merge, "merged.md").await;
@@ -924,19 +923,19 @@ ydoc            own-conflict   YY.Y.
 ydoc            own-cancelled  YY.Y.
 ydoc            newer-complete YY.Y.
 ydoc            newer-pending  YY.Y.
-merge           as-written     ...Y.
+merge           as-written     YY.Y.
 merge           own-pending    .....
 merge           own-conflict   ...Y.
 merge           own-cancelled  ...Y.
 merge           newer-complete ...Y.
 merge           newer-pending  .....
-resolve         as-written     ...Y.
+resolve         as-written     YY.Y.
 resolve         own-pending    .....
 resolve         own-conflict   ...Y.
 resolve         own-cancelled  ...Y.
 resolve         newer-complete ...Y.
 resolve         newer-pending  .....
-rollback        as-written     ...Y.
+rollback        as-written     YY.Y.
 rollback        own-pending    .....
 rollback        own-conflict   ...Y.
 rollback        own-cancelled  ...Y.
@@ -948,7 +947,7 @@ rename          own-conflict   n/a
 rename          own-cancelled  n/a
 rename          newer-complete ...Y.
 rename          newer-pending  .....
-duplicate       as-written     ...Y.
+duplicate       as-written     YY.Y.
 duplicate       own-pending    .....
 duplicate       own-conflict   ...Y.
 duplicate       own-cancelled  ...Y.

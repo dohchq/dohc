@@ -1476,7 +1476,7 @@ pub fn capture_manifest_seed(
 /// Which Y.Doc heads [`head_on_disk_sql`] counts.
 #[derive(Clone, Copy)]
 enum YdocHeads {
-    /// Only those whose producer write is no longer pending.
+    /// Only those with no matching producer write pending.
     Settled,
     /// Every one.
     Any,
@@ -1485,8 +1485,9 @@ enum YdocHeads {
 /// SQL that holds when History treats head `s` at alias `a` as its bytes on
 /// disk: a capture head, a Y.Doc head, or a head dohc placed itself (see
 /// [`placed_head_sql`]). Capture's startup list and the disk-driven retire
-/// both ask this, so a file edited or deleted while dohc was closed reaches
-/// History exactly when its head is here.
+/// both start from this rule, so an edit or delete made while dohc was closed
+/// reaches History when its head is here. The startup list also skips a Y.Doc
+/// head whose producer write is pending.
 fn head_on_disk_sql(ydoc: YdocHeads) -> String {
     let ydoc = match ydoc {
         YdocHeads::Any => format!("s.metadata_origin = '{YDOC_ORIGIN}'"),
@@ -1512,24 +1513,45 @@ fn head_on_disk_sql(ydoc: YdocHeads) -> String {
     )
 }
 
-/// SQL that holds when dohc placed head `s` at alias `a` itself: its write
-/// moment's own publication job completed there with the head's content, and
-/// no job there is pending or newer (a superseded job also reads complete).
+/// Job families whose completed write put a head's exact bytes at its path,
+/// numbered with the order of the moment that made that head. Version-switch,
+/// secret and rebuild jobs number their generations otherwise, and some
+/// complete without writing, so they never show a head is on disk. A new
+/// family counts only once it is added here.
+const HEAD_WRITE_JOBS: [&str; 9] = [
+    "authored-mat_",
+    "binary-mat_",
+    "merge-mat_",
+    "resolve-mat_",
+    "sync-mat_",
+    "ydoc-mat_",
+    "rollback-restore_",
+    "binary-rename-0-write-mat_",
+    "capture-mat_",
+];
+
+/// SQL that holds when dohc placed head `s` at alias `a` itself: a write job
+/// of [`HEAD_WRITE_JOBS`] completed there with the head's content, numbered
+/// with the order of the head's latest moment, and no job there is pending or
+/// newer since (a superseded job also reads complete).
 fn placed_head_sql() -> String {
+    let families = HEAD_WRITE_JOBS
+        .map(|prefix| format!("j.job_id GLOB '{prefix}*'"))
+        .join(" OR ");
     format!(
-        "EXISTS (SELECT 1 FROM moments m JOIN materialization_jobs j ON j.job_id = {job} \
-           AND j.workspace_id = m.workspace_id AND j.target_generation = m.moment_order \
+        "EXISTS (SELECT 1 FROM moments m JOIN materialization_jobs j \
+           ON j.workspace_id = m.workspace_id AND j.target_path = a.path \
+           AND j.status = 'complete' AND j.target_generation = m.moment_order \
          WHERE m.workspace_id = a.workspace_id AND m.moment_id = s.latest_moment_id \
            AND m.version_id = a.version_id AND m.object_id = a.object_id \
-           AND m.operation = 'write' AND j.operation = 'write' AND j.status = 'complete' \
-           AND j.target_path = a.path AND j.content_sha256 = CASE COALESCE(s.content_kind, \
+           AND j.operation = 'write' AND ({families}) \
+           AND j.content_sha256 = CASE COALESCE(s.content_kind, \
                'text') WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END \
            AND NOT EXISTS (SELECT 1 FROM materialization_jobs k WHERE k.target_path = a.path \
                 AND (k.workspace_id = a.workspace_id OR k.workspace_id = '') \
                 AND (k.status = 'pending' OR (k.status <> 'cancelled' \
                      AND k.target_generation > j.target_generation \
-                     AND k.job_id NOT LIKE 'version-switch-%'))))",
-        job = dohc_engine_storage::materialize::MOMENT_PUBLICATION_JOB_SQL,
+                     AND k.job_id NOT LIKE 'version-switch-%'))))"
     )
 }
 
