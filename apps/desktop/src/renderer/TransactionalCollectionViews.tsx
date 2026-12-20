@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BoardView,
   CalendarView,
@@ -68,6 +68,7 @@ interface Props {
   onNew(fieldId: string, value: AppBackendJson): void;
   /** Whether a new record can be made with a value in this field. */
   canNew(fieldId: string): boolean;
+  cardEntry?: { value: AppBackendJson; control: ReactNode };
 }
 type Position = { after: TransactionalCursor | null; history: Array<TransactionalCursor | null> };
 type Loaded = {
@@ -446,13 +447,20 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
                 const column = loaded.columns[index]!,
                   key = JSON.stringify(column.value),
                   position = positions[key] ?? beginning();
-                if (!position.history.length && !column.page.nextCursor) return null;
-                return pageControls(
-                  position,
-                  column.page,
-                  (next) => setPositions({ ...positions, [key]: next }),
-                  display(column.value) || "No value",
-                  false,
+                const entry =
+                  props.cardEntry?.value === column.value ? props.cardEntry.control : null;
+                if (!position.history.length && !column.page.nextCursor) return entry;
+                return (
+                  <>
+                    {entry}
+                    {pageControls(
+                      position,
+                      column.page,
+                      (next) => setPositions({ ...positions, [key]: next }),
+                      display(column.value) || "No value",
+                      false,
+                    )}
+                  </>
                 );
               }}
             />

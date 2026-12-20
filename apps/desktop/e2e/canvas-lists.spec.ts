@@ -80,6 +80,17 @@ async function addField(page: Page, name: string) {
 }
 async function addCard(list: Locator, action: string, name: string) {
   await button(list, action).click();
+  if (action !== "New record") {
+    const input = list.getByRole("textbox", { name: "Card name" });
+    await expect(input).toBeFocused();
+    await input.fill(name);
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    await expect(input).toBeFocused();
+    await input.press("Escape");
+    await expect(list.getByText(name, { exact: true }).first()).toBeVisible();
+    return;
+  }
   const panel = newRecordPanel(list);
   await fillNewRecordField(panel, "Name", name);
   await button(panel, "Create record").click();

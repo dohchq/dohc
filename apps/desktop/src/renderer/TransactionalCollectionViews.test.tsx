@@ -182,6 +182,154 @@ afterEach(() => {
   for (const [key, descriptor] of Object.entries(offsetDescriptors))
     if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
 });
+function writableBoard(requireDate = false, save?: Promise<void>, groups = ["Todo", "Done"]) {
+  const writes: AppBackendJson[] = [];
+  const invoke = async ({
+    operationId,
+    input,
+  }: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+    if (operationId === "add") {
+      writes.push(input);
+      await save;
+      return { result: { id: writes.length, version: 1 } };
+    }
+    return { result: { ...empty, group: (input as Record<string, AppBackendJson>).group! } };
+  };
+  const source: TransactionalDatasetDescription = {
+    ...dataset,
+    tables: dataset.tables.map((table) => ({
+      ...table,
+      fields: table.fields.map((field) =>
+        field.type === "date"
+          ? { ...field, required: requireDate }
+          : field.type === "select"
+            ? { ...field, options: groups }
+            : field,
+      ),
+    })),
+    operations: [
+      ...dataset.operations,
+      {
+        ...dataset.operations[1]!,
+        operationId: "add",
+        kind: "create",
+        label: "Add",
+        name: "add",
+        fieldIds: ["name", "status", "date"],
+      },
+    ],
+  };
+  const props = {
+    workspaceId: "w",
+    dataset: source,
+    tableId: "table",
+    invoke,
+    onError: vi.fn(),
+    placementView: { value: board, change: vi.fn() },
+  };
+  openCollectionChangeShell("w", props);
+  admitCollectionChanges("w");
+  const show = (dataset: TransactionalDatasetDescription) => (
+    <WidgetFrame title="Orders" actions={[]}>
+      <TransactionalCollectionPage {...props} dataset={dataset} />
+    </WidgetFrame>
+  );
+  const { rerender } = render(show(source));
+  return {
+    writes,
+    addGroup: () =>
+      rerender(
+        show({
+          ...source,
+          revision: 2,
+          revisionSha256: "b".repeat(64),
+          tables: source.tables.map((table) => ({
+            ...table,
+            fields: table.fields.map((field) =>
+              field.type === "select" ? { ...field, options: [...groups, "Later"] } : field,
+            ),
+          })),
+        }),
+      ),
+  };
+}
+
+it("locks card entry until Add is confirmed", async () => {
+  const pending = Promise.withResolvers<void>();
+  const { writes } = writableBoard(false, pending.promise);
+  await viewIdle("board");
+  fireEvent.click(await screen.findByRole("button", { name: "New in Done" }));
+  const column = within(screen.getByRole("region", { name: "Done" }));
+  const input = column.getByRole<HTMLInputElement>("textbox", { name: "Card name" });
+  fireEvent.change(input, { target: { value: "Roses" } });
+  fireEvent.click(column.getByRole("button", { name: "Add card" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  try {
+    expect(input.disabled).toBe(true);
+    for (const name of ["More fields", "Cancel", "Add card"])
+      expect(column.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+  } finally {
+    pending.resolve();
+  }
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: "Card name" })).toBeNull());
+});
+
+it("keeps a draft accessible when new rules reset the board to its first eight groups", async () => {
+  const { addGroup } = writableBoard(false, undefined, [
+    ...Array.from({ length: 8 }, (_, i) => String(i)),
+    "Done",
+  ]);
+  await viewIdle("board");
+  fireEvent.click(screen.getByRole("button", { name: "Next groups" }));
+  await screen.findByRole("region", { name: "Done" });
+  await viewIdle("board");
+  fireEvent.click(screen.getByRole("button", { name: "New in Done" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Card name" }), {
+    target: { value: "Roses" },
+  });
+  addGroup();
+  await viewIdle("board");
+  const panel = within(screen.getByRole("complementary", { name: "New record" }));
+  expect(panel.getByText("Roses")).toBeTruthy();
+  expect(panel.getByText("Done")).toBeTruthy();
+  fireEvent.click(panel.getByRole("button", { name: "Cancel" }));
+  await enabled("Next groups");
+});
+
+it("keeps the full form when a board card needs another value", async () => {
+  const { writes } = writableBoard(true);
+  await viewIdle("board");
+  fireEvent.click(await screen.findByRole("button", { name: "New in Done" }));
+  expect(screen.queryByRole("textbox", { name: "Card name" })).toBeNull();
+  expect(await screen.findByRole("complementary", { name: "New record" })).toBeTruthy();
+  expect(writes).toHaveLength(0);
+});
+
+it("creates successive board cards in the chosen group and hands a draft to the full editor", async () => {
+  const { writes } = writableBoard();
+  await viewIdle("board");
+  fireEvent.click(await screen.findByRole("button", { name: "New in Done" }));
+  const column = within(screen.getByRole("region", { name: "Done" }));
+  const input = column.getByRole<HTMLInputElement>("textbox", { name: "Card name" });
+  expect(document.activeElement).toBe(input);
+  for (const name of ["Tulips", "Daffodils"]) {
+    fireEvent.change(input, { target: { value: name } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(input.value).toBe(name);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+  }
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes).toMatchObject(
+    ["Tulips", "Daffodils"].map((name) => ({ values: { name, status: "Done" } })),
+  );
+  fireEvent.change(input, { target: { value: "Marigolds" } });
+  fireEvent.click(column.getByRole("button", { name: "More fields" }));
+  expect(await screen.findByText("Marigolds")).toBeTruthy();
+  expect(writes).toHaveLength(2);
+});
+
 it("routes board moves through approved edits with the real version, then offers Undo", async () => {
   const invoke = vi.fn(
     async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
