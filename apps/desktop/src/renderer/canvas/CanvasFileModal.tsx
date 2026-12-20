@@ -234,7 +234,7 @@ export function CanvasFileModal(props: {
                 onOpenRecord={props.onOpenPath}
                 onOpenFile={props.onOpenPath}
                 onOpenScheduleSettings={props.onOpenSettings ?? NOOP}
-                onError={(fallback, error, retry) => props.report(fallback, error, retry)}
+                onError={props.report}
                 onNotice={props.notice}
                 automationFocus={props.automationFocus ?? null}
                 onAutomationFocused={props.onAutomationFocused ?? NOOP}

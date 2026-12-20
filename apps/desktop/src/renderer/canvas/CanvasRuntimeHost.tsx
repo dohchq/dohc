@@ -1190,7 +1190,7 @@ export function CanvasRuntimeHost(props: {
   useEffect(() => bridge().onMenuCommand((command) => onMenuCommand(command)), []);
 
   const report: Report = useCallback(
-    (message, cause, retry) => notices.reportFailure({ message, cause, retry }),
+    (message, cause, retry, identity) => notices.reportFailure({ message, cause, retry, identity }),
     [notices.reportFailure],
   );
 

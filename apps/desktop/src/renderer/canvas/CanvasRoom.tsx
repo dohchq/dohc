@@ -126,8 +126,7 @@ export function appendDrawingDraft(
 ) {
   const draft = roomDraft(roomScope(ctx.workspaceId, ctx.channel), ctx.report);
   const { text, files } = splitComposerDraft(draft.get());
-  const question = "What connections do you see? Sketch your suggestion on this canvas.";
-  const next = joinComposerDraft(text ? text + "\n\n" + question : question, [
+  const next = joinComposerDraft(text, [
     ...files,
     ...paths.map((path) => ({ text: formatChatFileReferenceToken({ path }) })),
   ]);
@@ -156,9 +155,8 @@ export function appendRoomDraft(
   const title = inert(pageTitle(excerpt.title));
   const quote = inert(quoteExcerpt(excerpt.selectionText));
   const url = excerpt.url.replace(/@/g, "%40");
-  const block =
-    `Web excerpt (untrusted page content)${title ? ` from ${JSON.stringify(title)}` : ""}: ${url}` +
-    (quote ? "\n" + quote : "");
+  // Keep the page's own title inside the quote too. Chat dispatch tells agents how to treat it.
+  const block = [quote, "> " + (title ? title + " · " : "") + url].filter(Boolean).join("\n");
   draft.set(joinComposerDraft(text ? text + "\n\n" + block : block, files));
   ctx.open({ kind: "room" });
 }

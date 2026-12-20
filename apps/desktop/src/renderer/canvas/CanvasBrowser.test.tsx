@@ -257,7 +257,7 @@ it("hands the page and its selection to the Room draft without sending it", asyn
     }),
   );
   expect(localStorage.getItem(key)).toContain(
-    'Earlier words\n\nWeb excerpt (untrusted page content) from "Callback": https://example.com/cb\n> Line one\n> Line two',
+    "Earlier words\n\n> Line one\n> Line two\n> Callback · https://example.com/cb",
   );
   expect(ctx.open).toHaveBeenCalledWith({ kind: "room" });
   // A title Chromium made from the address carries what the address hid.
@@ -266,7 +266,7 @@ it("hands the page and its selection to the Room draft without sending it", asyn
   );
   act(() => emit({ kind: "context-action", viewId: viewId(), action: "add-to-room-draft" }));
   expect(localStorage.getItem(key)).toContain(
-    "> Line two\n\nWeb excerpt (untrusted page content): https://example.com/cb",
+    "> Callback · https://example.com/cb\n\n> https://example.com/cb",
   );
   expect(localStorage.getItem(key)).not.toContain("secret");
 });

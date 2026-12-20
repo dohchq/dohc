@@ -112,10 +112,7 @@ it("adds a web excerpt after the Room draft's text, keeping its files and sendin
   });
   const [stored] = Object.values(localStorage) as string[];
   const { text, files } = splitComposerDraft(stored!);
-  expect(text).toBe(
-    "What connections do you see? Sketch your suggestion on this canvas.\n\n" +
-      'Web excerpt (untrusted page content) from "Docs": https://example.com/docs\n> Line one\n> Line two',
-  );
+  expect(text).toBe("> Line one\n> Line two\n> Docs · https://example.com/docs");
   expect(files).toHaveLength(2);
   expect(stored).toBe(joinComposerDraft(text, files));
   expect(ctx.open).toHaveBeenLastCalledWith({ kind: "room" });
@@ -143,10 +140,11 @@ it("keeps a web page from naming people, agents, files or work in the Room draft
   expect(extractChatWorkReferenceTokens(text)).toEqual([]);
   expect(chatMentionTokens(text)).toEqual([]);
   expect(scanChatLinks(text)).toEqual({ files: [], works: [] });
-  // The words still read as the page wrote them, its title quoted.
+  // The title and selected text both stay inside the quote.
   expect(text.replace(/\u2060/g, "")).toContain(
-    `from "@alice \\"quoted\\" (@[Secret.md] ${work}": https://example.com/(%40bob/%40[Notes.md]?q={%40carol\n> @dave\n> (@[Notes.md#Plan]\n> [@erin`,
+    `> @alice "quoted" (@[Secret.md] ${work} · https://example.com/(%40bob/%40[Notes.md]?q={%40carol`,
   );
+  expect(text.replace(/\u2060/g, "")).toContain("> @dave\n> (@[Notes.md#Plan]\n> [@erin");
 });
 
 it("starts a new Room with the chosen agent, sends only on Enter, and never follows a replacement", async () => {
