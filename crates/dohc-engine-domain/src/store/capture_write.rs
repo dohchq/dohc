@@ -1476,7 +1476,7 @@ pub fn capture_manifest_seed(
 /// Which Y.Doc heads [`head_on_disk_sql`] counts.
 #[derive(Clone, Copy)]
 enum YdocHeads {
-    /// Only those whose producer write is no longer pending.
+    /// Only those with no matching producer write pending.
     Settled,
     /// Every one.
     Any,
@@ -1485,8 +1485,9 @@ enum YdocHeads {
 /// SQL that holds when History treats head `s` at alias `a` as its bytes on
 /// disk: a capture head, a Y.Doc head, or a head dohc placed itself (see
 /// [`placed_head_sql`]). Capture's startup list and the disk-driven retire
-/// both ask this, so a file edited or deleted while dohc was closed reaches
-/// History exactly when its head is here.
+/// both start from this rule, so an edit or delete made while dohc was closed
+/// reaches History when its head is here. The startup list also skips a Y.Doc
+/// head whose producer write is pending.
 fn head_on_disk_sql(ydoc: YdocHeads) -> String {
     let ydoc = match ydoc {
         YdocHeads::Any => format!("s.metadata_origin = '{YDOC_ORIGIN}'"),
