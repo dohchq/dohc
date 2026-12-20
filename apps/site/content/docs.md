@@ -29,7 +29,7 @@ An app can work with the same data you edit in dohc. Try it in the [Lisbon demo]
 
 ## Share your work
 
-Local apps stay on your computer. To let friends use one in a browser, [publish it to a share link](/docs/share-an-app). You'll need [dohc Drive](/#drive) or [your own server](/docs/self-host).
+Local apps stay on your computer. To let friends use one in a browser, [publish it to a share link](/docs/share-an-app). While [dohc Drive](/#drive) is paused, you'll need [your own server](/docs/self-host).
 
 ## Requirements and privacy
 

@@ -1,6 +1,6 @@
 # Set up a dohc server
 
-Run a server to sync your devices or share work with others. You can skip this setup if you work locally or have an invite to [dohc Drive](https://drive.dohc.computer).
+Run a server to sync your devices or share work with others. Local work needs no server. [dohc Drive](https://dohc.computer/#drive) is paused.
 
 For a working server, follow the steps through [Check before inviting other people](#check-before-inviting-other-people). To share an app, also [turn on publishing](#publish-apps).
 

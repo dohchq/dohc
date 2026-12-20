@@ -4,9 +4,11 @@ Publish a link so someone else can use your app in a browser. They don't need to
 
 ## Connect a server
 
-Use [dohc Drive](/#drive) if you have an invite. Otherwise, [set up a server](/docs/self-host) and [enable app publishing](/docs/self-host#publish-apps). It's off by default.
+[dohc Drive](/#drive) is paused. To publish now, [set up a server](/docs/self-host) and [enable app publishing](/docs/self-host#publish-apps). Keep the server online so people can open the app and save changes.
 
-Connect your workspace and turn on sync. Keep the server online so people can open the app and save changes.
+To collect text responses without syncing your workspace, follow the [local form instructions](/docs/self-host#publish-apps) if your desktop and server support them.
+
+For other apps, connect your workspace and turn on sync, then follow the steps below.
 
 ## Choose what to share
 
@@ -16,7 +18,7 @@ For example, [Lightbox](/examples/lightbox) has a photographer's studio and a cl
 
 ## Publish a link
 
-1. Open the app and choose **Review app**.
+1. On the app widget, choose **…** and then **Publish app**. In dohc 0.4.0, open the app and choose **Review app**.
 2. Under **Anyone with the link**, choose **Create link**. If you already have a view link for this folder, choose **Publish**.
 3. Check the files and the Collection operations the app requests. A view link can still let someone submit data through the app.
 4. Confirm with **Publish** and choose **Copy app link**.
@@ -25,6 +27,6 @@ Open the link in a private browser window before you send it. Check that you can
 
 ## Update the app
 
-After editing the source, choose **Publish changes**. The link stays the same. Anyone who has the old version open can reopen the link to get the update.
+After editing the source, choose **Publish changes** and confirm with **Publish**. People can reopen the link you already sent to get the update.
 
 See [how to publish from the command line](/docs/app-backend#share-the-app) or [how dohc checks access](/engineering/sandboxed-personal-apps).

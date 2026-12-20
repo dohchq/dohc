@@ -35,9 +35,11 @@ const mount = async (selector) => {
   await Promise.resolve();
 };
 
-it("links invited visitors to the displayed dohc Drive address", () => {
-  const link = fixture.querySelector(".drive-invited a");
-  expect(link?.href).toBe("https://drive.dohc.computer/");
+it("shows Drive availability and a working alternative at the desktop's #drive link", () => {
+  const drive = fixture.getElementById("drive");
+  expect(drive.textContent).toContain("Service paused");
+  expect(drive.querySelector('a[href="/docs/self-host#publish-apps"]')).toBeTruthy();
+  expect(drive.querySelector('a[href^="https://drive.dohc.computer"]')).toBeNull();
 });
 
 it("reveals the planner's Collection permissions at the workbench", async () => {
@@ -211,7 +213,7 @@ it("shows progress for a slow download lookup and navigates only once after repe
   expect(document.querySelector('[role="status"]')).toBeNull();
 });
 
-describe("Drive invite requests", () => {
+describe("Drive updates", () => {
   const join = async (email = "ada@example.com") => {
     await mount("#drive");
     const form = document.querySelector("[data-waitlist]");
@@ -221,7 +223,7 @@ describe("Drive invite requests", () => {
     return form;
   };
 
-  it("posts the email and source to Loops, copies them to the dohc webhook, and confirms", async () => {
+  it("sends the waitlist address only to Loops and confirms the signup", async () => {
     const outcomes = [];
     const onOutcome = (event) => outcomes.push(event.detail.outcome);
     document.addEventListener("dohc:waitlist-submitted", onOutcome);
@@ -238,15 +240,11 @@ describe("Drive invite requests", () => {
         source: "Drive waitlist",
       });
       expect(document.querySelector("[data-waitlist-status]").textContent).toContain(
-        "Request received",
+        "You're on the list",
       );
       expect(document.activeElement).toBe(document.querySelector("[data-waitlist-status]"));
       expect(outcomes).toEqual(["succeeded"]);
-      const [copyUrl, copy] = vi.mocked(fetch).mock.calls[1];
-      expect(copyUrl).toMatch(/^https:\/\/drive\.dohc\.computer\/sync\/hooks\/[\w-]+$/);
-      expect(copy).toMatchObject({ method: "POST", body: request.body, keepalive: true });
-      expect(copy.headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
-      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenCalledOnce();
     } finally {
       document.removeEventListener("dohc:waitlist-submitted", onOutcome);
     }
@@ -265,7 +263,7 @@ describe("Drive invite requests", () => {
       );
       const submit = form.querySelector('button[type="submit"]');
       expect(submit.hasAttribute("aria-disabled")).toBe(false);
-      expect(submit.textContent).toBe("Request an invite");
+      expect(submit.textContent).toBe("Get updates");
       expect(outcomes).toEqual(["rate_limited"]);
     } finally {
       document.removeEventListener("dohc:waitlist-submitted", onOutcome);
@@ -317,7 +315,7 @@ describe("Drive invite requests", () => {
     const form = await join();
     await vi.waitFor(() => expect(form.dataset.state).toBe("error"));
     expect(document.querySelector("[data-waitlist-status]").textContent).not.toContain(
-      "Request received",
+      "You're on the list",
     );
     expect(fetch).toHaveBeenCalledOnce();
   });
