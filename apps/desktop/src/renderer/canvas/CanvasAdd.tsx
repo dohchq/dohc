@@ -144,6 +144,8 @@ function NewBrowser({
 }
 
 type Section = (typeof sections)[number]["name"] | "Library";
+type Conversation = { thread: string; message?: string; room?: string };
+type ConversationItem = { conversation: Conversation; title: string; detail: string };
 type PickerProps = {
   ctx: CanvasContext;
   close: () => void;
@@ -152,6 +154,7 @@ type PickerProps = {
   onOpenCanvas?: (folder: string) => void;
   findCanvases?: readonly Layout[];
   onOpenWidget?: (location: WidgetLocation) => void;
+  onOpenConversation?: (target: Conversation) => void;
   deletedFolders?: ReadonlySet<string>;
   onBrowseFiles?: () => void;
   filePath?: string;
@@ -426,6 +429,7 @@ export function CanvasAdd({
   onOpenCanvas,
   findCanvases,
   onOpenWidget,
+  onOpenConversation,
   deletedFolders,
   noRoom,
 }: PickerProps) {
@@ -492,6 +496,19 @@ export function CanvasAdd({
     [findCanvases, places.value],
   );
   const phrase = spotlight ? query : "";
+  const recall = useWorkspaceQuery(session, {
+    key: phrase,
+    manual: true,
+    load: () =>
+      bridge().workspaceSearch({
+        workspaceId: ctx.workspaceId,
+        query: phrase,
+        surfaces: ["chat", "record"],
+        includeNeighbors: false,
+        limit: 50,
+      }),
+  });
+  const canRecall = !!phrase && phrase.length <= 512 && !!onOpenConversation;
   const content = useWorkspaceQuery(session, {
     key: phrase,
     manual: true,
@@ -499,20 +516,26 @@ export function CanvasAdd({
   });
   useEffect(() => {
     if (!phrase || phrase.length > 1000) return;
-    const timer = setTimeout(() => void content.retry(), 150);
+    const searchWork = () => {
+      void content.retry();
+      if (canRecall) void recall.retry();
+    };
+    const timer = setTimeout(searchWork, 150);
     // A note can settle after the first search has already finished.
-    const refresh = createActivityCoalescer(() => void content.retry());
+    const refresh = createActivityCoalescer(searchWork);
     const stop = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== ctx.workspaceId) return;
-      if (activityAffectsFiles(event)) refresh.schedule();
+      if (activityAffectsFiles(event) || (canRecall && event.chatChanged)) refresh.schedule();
     });
     return () => {
       clearTimeout(timer);
       refresh.cancel();
       stop();
     };
-  }, [phrase, content.retry, ctx.workspaceId]);
-  const searching = !!phrase && phrase.length <= 1000 && !content.value && !content.error;
+  }, [phrase, content.retry, ctx.workspaceId, canRecall, recall.retry]);
+  const searching =
+    (!!phrase && phrase.length <= 1000 && !content.value && !content.error) ||
+    (canRecall && !recall.value && !recall.error);
   useLayoutEffect(() => {
     if (results.current) results.current.scrollTop = 0;
   }, [needle]);
@@ -571,7 +594,11 @@ export function CanvasAdd({
     [ctx.files, ctx.canvasTitles, ctx.folder, ctx.title, deletedFolders],
   );
   const { list, sourceCount } = useMemo(() => {
-    const items: (LibraryItem | { folder: string; title: string; canvas?: boolean })[] = [];
+    const items: (
+      | LibraryItem
+      | ConversationItem
+      | { folder: string; title: string; canvas?: boolean }
+    )[] = [];
     const implementation = new Set<string>();
     const grouped: LibraryItem[] = [];
     const excerpts: LibraryItem[] = [];
@@ -656,12 +683,47 @@ export function CanvasAdd({
         continue;
       items.push(item);
     }
+    const ranked: (ConversationItem | LibraryItem)[] = [];
+    const recordPaths = new Set<string>();
+    if (canRecall && recall.value) {
+      const visible = new Set(fileIndex.filter((file) => !file.inDeleted).map((file) => file.path));
+      const rooms = new Map(findCanvases?.map((layout) => [layout.roomId, layout.title]));
+      for (const hit of recall.value.results) {
+        if (hit.kind === "record" && hit.path && visible.has(hit.path)) {
+          recordPaths.add(hit.path);
+          const name = hit.matchedFields?.find((field) => /^(name|title)$/i.test(field.name));
+          const fields = hit.matchedFields
+            ?.filter((field) => field !== name)
+            .map((field) => field.name + " · " + field.value)
+            .join(", ");
+          ranked.push({
+            title: name?.value || hit.title,
+            detail: hit.collectionPath ? "Record · " + basenameOf(hit.collectionPath) : "Record",
+            excerpt: foldCase(hit.snippet).includes(needle) ? hit.snippet : fields || hit.snippet,
+            source: { kind: "file", path: hit.path },
+          });
+        } else if (hit.kind === "chat" && hit.threadId) {
+          const room = hit.channelWireId && rooms.get(hit.channelWireId);
+          const comment =
+            hit.linkedFilePath && visible.has(hit.linkedFilePath)
+              ? basenameOf(hit.linkedFilePath)
+              : undefined;
+          if (!room && !comment) continue;
+          ranked.push({
+            title: hit.snippet || hit.title,
+            detail: room ? "Room · " + room : "Comment · " + comment,
+            conversation: { thread: hit.threadId, message: hit.messageId, room: hit.channelWireId },
+          });
+        }
+      }
+    }
     if (browsing || library) {
       const requested = noteTitle && (noteTitle + ".md").normalize();
       const literalName = requested?.toLowerCase();
       const literalNotes: LibraryItem[] = [];
       for (const { path, title, parent, detail, folded, inDeleted } of fileIndex) {
         if (library && inDeleted) continue;
+        if (recordPaths.has(path)) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
         const literalNote = literalName && title.normalize().toLowerCase() === literalName;
         const namedNote =
@@ -687,7 +749,7 @@ export function CanvasAdd({
         );
       items.unshift(...literalNotes);
     }
-    items.push(...excerpts);
+    items.push(...ranked, ...excerpts);
     if (expandedSources) items.push(...grouped);
     const list: typeof items = [];
     for (const item of items) {
@@ -699,6 +761,8 @@ export function CanvasAdd({
     return { list, sourceCount: grouped.length };
   }, [
     content.value,
+    recall.value,
+    canRecall,
     expandedSources,
     locations,
     findCanvases,
@@ -856,7 +920,7 @@ export function CanvasAdd({
   const placeholder = choosingFor
     ? "Search fields"
     : spotlight
-      ? "Search canvases, files, apps and tables"
+      ? "Search this home"
       : browsing
         ? `Search ${folderTitle}`
         : "Search library";
@@ -1093,6 +1157,21 @@ export function CanvasAdd({
                       {item.canvas ? <small>Canvas</small> : <ChevronRight size={14} />}
                     </button>
                   );
+                if ("conversation" in item)
+                  return (
+                    <button
+                      className="cv-add-entry"
+                      key={item.conversation.thread}
+                      onClick={() => {
+                        close();
+                        onOpenConversation?.(item.conversation);
+                      }}
+                    >
+                      <MessageCircle size={17} />
+                      <span>{item.title}</span>
+                      <small>{item.detail}</small>
+                    </button>
+                  );
                 const { source, title, detail, location, excerpt } = item;
                 const kind = location?.view?.kind ?? source.kind;
                 const label = location
@@ -1219,6 +1298,26 @@ export function CanvasAdd({
                 </p>
               )}
               {content.value?.notice && <p role="status">{content.value.notice}</p>}
+              {recall.error !== null && (
+                <p role="alert">
+                  Couldn’t search conversations and records.{" "}
+                  <button onClick={() => void recall.retry()}>Try again</button>
+                </p>
+              )}
+              {recall.value && !recall.value.complete && (
+                <p role="status">
+                  {recall.value.indexBuilding
+                    ? "Still indexing conversations and records."
+                    : "Some conversations or records couldn’t be searched."}{" "}
+                  <button onClick={() => void recall.retry()}>Try again</button>
+                </p>
+              )}
+              {phrase.length > 512 && phrase.length <= 1000 && (
+                <p role="status">
+                  Conversation and record searches accept 512 characters. You entered{" "}
+                  {phrase.length}.
+                </p>
+              )}
               {phrase.length > 1000 && (
                 <p role="status">
                   Content search accepts 1,000 characters. You entered {phrase.length}.
@@ -1255,6 +1354,8 @@ export function CanvasAdd({
                 !showBrowser &&
                 !showImport &&
                 !searching &&
+                !recall.error &&
+                recall.value?.complete !== false &&
                 !content.value?.notice &&
                 !content.error &&
                 phrase.length <= 1000 &&
