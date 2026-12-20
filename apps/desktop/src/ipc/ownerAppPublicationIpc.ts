@@ -17,7 +17,7 @@ import { posix } from "node:path";
 import { RelaySessionError } from "../mainChatIpcHandlers";
 import { AppReadiness } from "@dohc/cli/app-publication";
 import { CHANNELS } from "./channels";
-import { appGrantRefusal } from "@dohc/security-contract/app-grants";
+import { appGrantRefusal, carriesAppGrant } from "@dohc/security-contract/app-grants";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import { RelayShareLinkListResponse, type RelayShareLinkRow } from "./bridgeContract";
@@ -450,6 +450,17 @@ export function createOwnerAppPublicationHandler<
       ) => {
         const cas =
           expectedCurrentPublicationId === undefined ? {} : { expectedCurrentPublicationId };
+        if (selection.canvas)
+          return {
+            audience: "canvas",
+            shareId: selection.shareId,
+            grantId: selection.grantId,
+            expectedGrantGeneration: selection.canvas.generation,
+            reference: selection.canvas.reference,
+            candidate,
+            ...cas,
+            agent,
+          };
         return selection.audience === "workspace"
           ? { audience: "workspace", candidate, ...cas, agent }
           : {
@@ -563,7 +574,8 @@ export function createOwnerAppPublicationHandler<
               access: "view" | "comment" | "edit";
               selector: { paths: string[]; versionId: string | null } | null;
             }
-          | "workspace",
+          | "workspace"
+          | "canvas",
         expectedCurrentPublicationId?: string | null,
       ) => {
         session.assertCurrent();
@@ -642,13 +654,26 @@ export function createOwnerAppPublicationHandler<
           createdAt: Date.now(),
           clear,
           reactivation,
-          access: audience === "workspace" ? null : audience.access,
+          access: typeof audience === "string" ? null : audience.access,
           expectedCurrentPublicationId,
           // reviewReactivation produces an entry without source access, so secret state is unknown
           // on this computer. A rollback confirmation flow routes through owner review for safety.
           ...(reactivation ? { likelySecretsUnknown: true as const } : {}),
         });
         operation.signal.addEventListener("abort", clear, { once: true });
+        if (audience === "canvas")
+          return OwnerAppPublicationResult.parse({
+            kind: "canvasPrepared",
+            approvalId,
+            candidateDigest,
+            appRoot: candidate.appRoot,
+            sourceRevision: candidate.sourceRevision,
+            capabilities,
+            externalNetwork: false,
+            canvas: selection.canvas,
+            shareId: selection.shareId,
+            grantId: selection.grantId,
+          });
         return OwnerAppPublicationResult.parse({
           kind: "prepared",
           approvalId,
@@ -768,6 +793,7 @@ export function createOwnerAppPublicationHandler<
         )
           throw new Error("Choose an app in your workspace.");
         const query = new URLSearchParams();
+        if (input.canvasGrantId) query.set("canvasGrantId", input.canvasGrantId);
         if (input.appRoot !== undefined) query.set("appRoot", input.appRoot);
         if (input.cursor) query.set("cursor", input.cursor);
         const search = query.toString();
@@ -784,13 +810,17 @@ export function createOwnerAppPublicationHandler<
         const raw = answer.body;
         const parsed =
           raw && typeof raw === "object" && !Array.isArray(raw)
-            ? OwnerAppPublicationResult.safeParse({ ...raw, kind: "listed" })
+            ? OwnerAppPublicationResult.safeParse({
+                ...raw,
+                kind: input.canvasGrantId ? "canvasApps" : "listed",
+              })
             : null;
         if (!parsed?.success)
           throw new Error(
             "dohc could not read the server's app publications. dohc or the server needs an update.",
           );
         const result = parsed.data;
+        if (result.kind === "canvasApps") return result;
         if (
           result.kind !== "listed" ||
           (input.appRoot !== undefined &&
@@ -1338,6 +1368,8 @@ export function createOwnerAppPublicationHandler<
           return OwnerAppPublicationResult.parse({ kind: "cancelled" });
         }
         if (entry.deploy) throw new Error(`Confirm this review with ${entry.deploy.action}.`);
+        if (entry.input.canvas && (room || input.linkReads !== undefined))
+          throw new Error("Only the owner can include this app, without link access.");
         if (input.candidateDigest !== entry.candidateDigest)
           throw new Error("The app candidate changed. Review it again.");
         // Consume before the first upload so duplicate approvals cannot race.
@@ -1560,33 +1592,53 @@ export function createOwnerAppPublicationHandler<
             ),
           );
         }
-        const rawResult = await session.run(() =>
-          dependencies.relayJson(
-            remote.credentials,
-            `/sync/${encodeURIComponent(input.workspaceId)}/app-publications`,
-            {
-              method: "POST",
-              signal: operation.signal,
-              body: JSON.stringify({
-                ...publishBody(
-                  entry.input,
-                  prepared.generation,
-                  candidate,
-                  entry.expectedCurrentPublicationId,
-                ),
-                ...(entry.requireActiveBindingsFrom
-                  ? { requireActiveBindingsFrom: entry.requireActiveBindingsFrom }
-                  : {}),
-                ...(inherited && candidate.external
-                  ? { movedFromPublicationId: inherited.publicationId }
-                  : {}),
-              }),
-            },
-          ),
-        );
+        const rawResult = await session
+          .run(() =>
+            dependencies.relayJson(
+              remote.credentials,
+              `/sync/${encodeURIComponent(input.workspaceId)}/app-publications`,
+              {
+                method: "POST",
+                signal: operation.signal,
+                body: JSON.stringify({
+                  ...publishBody(
+                    entry.input,
+                    prepared.generation,
+                    candidate,
+                    entry.expectedCurrentPublicationId,
+                  ),
+                  ...(entry.requireActiveBindingsFrom
+                    ? { requireActiveBindingsFrom: entry.requireActiveBindingsFrom }
+                    : {}),
+                  ...(inherited && candidate.external
+                    ? { movedFromPublicationId: inherited.publicationId }
+                    : {}),
+                }),
+              },
+            ),
+          )
+          .catch((error: unknown) => {
+            if (
+              entry.input.canvas &&
+              error instanceof Error &&
+              "status" in error &&
+              error.status === 409 &&
+              error.message === "conflict"
+            )
+              throw new Error(
+                "Check that the app's lists are active and shared with this person under their current rules. Then review the app again.",
+              );
+            throw error;
+          });
         if (!rawResult || typeof rawResult !== "object")
           throw new Error("dohc could not read the publication result.");
         const row = rawResult as Record<string, unknown>;
+        if (entry.input.canvas)
+          return OwnerAppPublicationResult.parse({
+            kind: "published",
+            publicationId: row.publicationId,
+            authorityRevision: row.authorityRevision,
+          });
         const owner = row.owner as Record<string, unknown> | undefined;
         if (
           !owner ||
@@ -1631,8 +1683,9 @@ export function createOwnerAppPublicationHandler<
           throw new Error("A newer app preparation replaced this one.");
       };
       try {
+        if (room && input.canvas) throw new Error("Only the owner can include a canvas app.");
         const grant =
-          input.audience === "workspace"
+          input.audience === "workspace" || input.canvas
             ? null
             : await currentGrant(input.shareId!, input.grantId!);
         if (inherited && (grant?.generation !== inherited.generation || grant.access !== "view"))
@@ -1654,7 +1707,26 @@ export function createOwnerAppPublicationHandler<
           throw new Error("dohc could not capture this app. Restart dohc and try again.");
         const { candidate } = prepared;
         assertPreparing();
-        const expected = await liveVersion(input);
+        if (input.canvas) {
+          if (prepared.likelySecrets.length)
+            throw new Error("Remove possible secrets from the app before including it.");
+          if (
+            carriesAppGrant(candidate) ||
+            candidate.capabilities.some(
+              (cap) =>
+                cap.kind !== "dataset" ||
+                cap.linkReads ||
+                cap.createFields ||
+                cap.operations.some((op) => op.access === "owner"),
+            )
+          )
+            throw new Error(
+              "Choose an app that uses only shared list actions, without sign-in, outside services or private data.",
+            );
+        }
+        const expected = input.canvas
+          ? input.canvas.expectedCurrentPublicationId
+          : await liveVersion(input);
         assertPreparing();
         const publishEnvelopeBytes = Buffer.byteLength(
           JSON.stringify(publishBody(input, prepared.generation, candidate, expected)),
@@ -1668,7 +1740,14 @@ export function createOwnerAppPublicationHandler<
             "This app exceeds the supported publication size. Choose a smaller build.",
           );
         }
-        if (!grant) return await remember(prepared, input, undefined, "workspace", expected);
+        if (!grant)
+          return await remember(
+            prepared,
+            input,
+            undefined,
+            input.canvas ? "canvas" : "workspace",
+            expected,
+          );
         if (!["view", "comment", "edit"].includes(grant.access))
           throw new Error("This app link access is unavailable.");
         return await remember(

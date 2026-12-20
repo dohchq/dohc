@@ -14,6 +14,12 @@ import {
 const id = z.string().min(1).max(200);
 const memberId = z.string().min(1).max(128);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
+const canvasReference = z.string().regex(/^[a-zA-Z0-9_-]{43}$/);
+const canvasApproval = z.strictObject({
+  reference: canvasReference,
+  generation: z.number().int().positive(),
+  expectedCurrentPublicationId: hash.nullable(),
+});
 export const PublicationAgent = z.object({
   kind: z.literal("agent"),
   label: z.string().min(1).max(160).nullable(),
@@ -551,22 +557,27 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
   appPublicationAction({
     action: z.literal("list"),
     workspaceId: id,
+    canvasGrantId: id.optional(),
     appRoot: z.string().min(1).max(1024).optional(),
     cursor: hash.optional(),
-  }),
+  }).refine(
+    (value) => !value.canvasGrantId || (!value.appRoot && !value.cursor),
+    "List a canvas grant without appRoot or cursor.",
+  ),
   appPublicationAction({
     action: z.literal("prepare"),
     workspaceId: id,
     appRoot: z.string().min(1).max(1024),
     audience: z.literal("workspace").optional(),
+    canvas: canvasApproval.optional(),
     shareId: id.optional(),
     grantId: id.optional(),
   }).refine(
     (value) =>
       value.audience === "workspace"
-        ? value.shareId === undefined && value.grantId === undefined
+        ? value.shareId === undefined && value.grantId === undefined && !value.canvas
         : value.shareId !== undefined && value.grantId !== undefined,
-    'Specify "shareId" and "grantId" for a link, or "audience": "workspace" without them.',
+    'Specify "shareId" and "grantId" for a link or canvas, or "audience": "workspace" without them.',
   ),
   appPublicationAction({
     action: z.literal("approve"),
@@ -842,6 +853,30 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
     nextCursor: hash.nullable(),
   }),
   z.object({ kind: z.literal("listUnavailable") }).strict(),
+  z.strictObject({
+    kind: z.literal("canvasApps"),
+    generation: z.number().int().positive(),
+    apps: z.array(
+      z.strictObject({
+        reference: canvasReference,
+        publicationId: hash,
+        authorityRevision: z.number().int().positive(),
+      }),
+    ),
+  }),
+  PreparedApp.pick({
+    approvalId: true,
+    candidateDigest: true,
+    appRoot: true,
+    sourceRevision: true,
+    capabilities: true,
+  }).extend({
+    kind: z.literal("canvasPrepared"),
+    canvas: canvasApproval,
+    shareId: id,
+    grantId: id,
+    externalNetwork: z.literal(false),
+  }),
   AppReadiness,
   PreparedApp,
   z

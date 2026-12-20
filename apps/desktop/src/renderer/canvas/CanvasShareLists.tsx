@@ -237,6 +237,10 @@ export function CanvasShareTerms() {
           and each web widget's address.
         </li>
         <li>Lists come along only when you include them.</li>
+        <li>
+          To include a built app after inviting someone, open their access menu and choose Manage
+          apps.
+        </li>
       </ul>
     </div>
   );
