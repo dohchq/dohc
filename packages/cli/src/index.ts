@@ -874,7 +874,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
       Object.assign(request, { workspaceId: command.workspaceId });
     while (true) {
       if (options.signal?.aborted) return { exitCode: 0, stdout: "", stderr: "" };
-      let result: CliResultByVerb[keyof CliResultByVerb];
+      let result: CliResultByVerb[typeof command.verb];
       if (options.request) {
         const rawResult = await options.request(request);
         try {
